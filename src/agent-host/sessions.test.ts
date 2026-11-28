@@ -4745,6 +4745,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
         agentId: 'claude-code',
         model: null,
         effort: null,
+        targetMode: 'local',
         targets: [],
         scope: { level: 'edit', web: true },
         limits: { maxConcurrent: 3, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
@@ -4803,5 +4804,129 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(summary.status).toBe('closed')
     expect(summary.archivedAt).toBeNull()
     expect(scratch.contains(summary.projectPath)).toBe(true)
+  })
+})
+
+describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
+  it('applies origin bot_work, bot metadata, title, and strict scope enforcement on sessions.create even when global startModes is Full access', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          settings: { startModes: { codex: 'agent-full-access' } },
+          agents: {
+            name: () => 'Codex',
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            ensureReady: async () => ({ init, connection }),
+          },
+          threads: {
+            write: async () => undefined,
+            putOrigin: async () => undefined,
+          },
+        },
+      )
+      await sessions.load()
+
+      // 1. Read-only Bot work session created via sessions.create (as remote cross-host dispatch does).
+      const botMeta = {
+        botId: 'bot-aabbcc112233',
+        role: 'work' as const,
+        requestId: 'req-001122334455',
+        homeHostId: null,
+        botName: 'PR Reviewer',
+        botHandle: 'reviewer',
+        sourceKind: 'channel' as const,
+      }
+      const readSession = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        title: 'Review PR #42',
+        prompt: [{ type: 'text', text: 'Inspect PR #42' }],
+        scope: { level: 'read', web: false },
+        bot: botMeta,
+      })
+
+      expect(readSession.origin).toBe('bot_work')
+      expect(readSession.bot).toEqual(botMeta)
+      expect(readSession.title).toBe('Review PR #42')
+      expect((await sessions.toolMode(readSession.id))?.id).toBe('read-only')
+
+      const readSnap = await sessions.open(readSession.id)
+      const readThread = readSnap.session.acpSessionId
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      server.notify('turn/started', { threadId: readThread, turn: codexTurn('turn-read') })
+
+      // Command execution exceeds 'read' scope -> must pause for user approval, never auto-approve.
+      const readCmdAsk = server.request('item/commandExecution/requestApproval', {
+        threadId: readThread,
+        turnId: 'turn-read',
+        itemId: 'exec-read-1',
+        command: "/bin/zsh -lc 'rm -rf /tmp/x'",
+        cwd: '/repo',
+        commandActions: [{ type: 'unknown', command: 'rm -rf /tmp/x' }],
+      })
+      await vi.waitFor(async () => {
+        const snap = await sessions.open(readSession.id)
+        expect(snap.session.status).toBe('awaiting_permission')
+        expect(sessions.summary(readSession.id).permissionCount).toBe(1)
+      })
+      const waitingSnap = await sessions.open(readSession.id)
+      const waitingTool = waitingSnap.entries.find(
+        (e) => e.kind === 'tool' && e.permission !== null,
+      )
+      sessions.respond(
+        readSession.id,
+        (waitingTool as Extract<typeof waitingTool, { kind: 'tool' }>).permission!.requestId,
+        { optionId: 'decline' },
+      )
+      expect(await readCmdAsk.answer).toEqual({ decision: 'decline' })
+      server.notify('turn/completed', {
+        threadId: readThread,
+        turn: codexTurn('turn-read', 'completed'),
+      })
+
+      // 2. Commands-scoped Bot work session still refuses Full access (uses workspace-write)
+      //    and auto-approves in-project commands within scope.
+      const cmdSession = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        title: 'Run tests',
+        prompt: [{ type: 'text', text: 'Run test suite' }],
+        scope: { level: 'commands', web: true },
+        bot: { ...botMeta, requestId: 'req-001122334456' },
+      })
+      expect(cmdSession.origin).toBe('bot_work')
+      expect((await sessions.toolMode(cmdSession.id))?.id).toBe('workspace-write')
+
+      const cmdSnap = await sessions.open(cmdSession.id)
+      const cmdThread = cmdSnap.session.acpSessionId
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      server.notify('turn/started', { threadId: cmdThread, turn: codexTurn('turn-cmd') })
+
+      const inProjectCmd = server.request('item/commandExecution/requestApproval', {
+        threadId: cmdThread,
+        turnId: 'turn-cmd',
+        itemId: 'exec-cmd-1',
+        command: "/bin/zsh -lc 'pnpm test'",
+        cwd: '/repo',
+        commandActions: [{ type: 'unknown', command: 'pnpm test' }],
+      })
+      expect(await inProjectCmd.answer).toEqual({ decision: 'accept' })
+      server.notify('turn/completed', {
+        threadId: cmdThread,
+        turn: codexTurn('turn-cmd', 'completed'),
+      })
+    } finally {
+      connection.close()
+    }
   })
 })

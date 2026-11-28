@@ -2,7 +2,7 @@
 // dispatch pipeline, offline pending queue & online notice, merged reports & unattended limits,
 // controlled MCP mandatory confirmation cards, and Layer 3 Bot memory.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,7 @@ import {
   DELETE_BOT,
   DISPATCH_BOT_SESSION,
   HANDOFF_TO_BOT,
+  LIST_BOT_TARGETS,
   LIST_BOTS,
   UPDATE_BOT,
   type BotAnswer,
@@ -314,6 +315,7 @@ describe('BotManager & BotTools', () => {
       name: '管家',
       handle: 'mgr',
       agentId: 'claude-code',
+      targetMode: 'all',
       limits: { maxConcurrent: 1, maxDaily: 5, timeLimitMinutes: 30, maxUnattendedRounds: 2 },
     })
     await manager.sendMain({ botId: bot.id, text: '帮我看下两个项目' })
@@ -443,7 +445,7 @@ describe('BotManager & BotTools', () => {
       create: (d) => manager.create(d),
       update: (id, c) => manager.update(id, c),
       delete: (id, keep) => manager.delete(id, keep),
-      listTargets: () => manager.listTargets(),
+      listTargets: (botId) => manager.listTargets(botId),
       dispatch: (p) => manager.dispatch(p),
       workOf: (id) => manager.workOf(id),
       sendToWorkSession: (id, text) => manager.sendToWorkSession(id, text),
@@ -620,5 +622,411 @@ describe('BotManager & BotTools', () => {
     expect(sessions.deletedBots).toContain(bot2.id)
     expect(sessions.deleted).toContain(m1.sessionId)
     expect(sessions.deleted).toContain(m2.sessionId)
+  })
+
+  it('enforces safe targetMode defaults, legacy migration, and strict authorization on dispatch, preamble, external routing, and MCP list_bot_targets', async () => {
+    // 1. Default targetMode is 'local'; explicit non-empty targets default to 'selected'.
+    const localBot = await manager.create({
+      name: 'Local Bot',
+      handle: 'localbot',
+      agentId: 'claude-code',
+    })
+    expect(localBot.targetMode).toBe('local')
+
+    const inferredSelected = await manager.create({
+      name: 'Selected Bot',
+      handle: 'selbot',
+      agentId: 'claude-code',
+      targets: [{ hostId: 'host-linux', projectPath: '/srv/api', projectName: 'api' }],
+    })
+    expect(inferredSelected.targetMode).toBe('selected')
+
+    const emptySelected = await manager.create({
+      name: 'Empty Selected',
+      handle: 'emptysel',
+      agentId: 'claude-code',
+      targetMode: 'selected',
+      targets: [],
+    })
+    expect(emptySelected.targetMode).toBe('selected')
+
+    // 2. Legacy bot.json migration: missing targetMode with empty targets -> 'local'; non-empty -> 'selected'.
+    const legacyEmptyDir = path.join(tmpDir, 'bots', 'bot-legacy0001')
+    const legacyListDir = path.join(tmpDir, 'bots', 'bot-legacy0002')
+    await mkdir(legacyEmptyDir, { recursive: true })
+    await mkdir(legacyListDir, { recursive: true })
+    const baseLegacy = {
+      description: '',
+      avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      scope: { level: 'edit', web: true },
+      limits: { maxConcurrent: 2, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 5 },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 100,
+      updatedAt: 100,
+    }
+    await writeFile(
+      path.join(legacyEmptyDir, 'bot.json'),
+      JSON.stringify({
+        ...baseLegacy,
+        id: 'bot-legacy0001',
+        name: 'Legacy Empty',
+        handle: 'legacyempty',
+        targets: [],
+      }),
+    )
+    await writeFile(
+      path.join(legacyListDir, 'bot.json'),
+      JSON.stringify({
+        ...baseLegacy,
+        id: 'bot-legacy0002',
+        name: 'Legacy List',
+        handle: 'legacylist',
+        targets: [{ hostId: null, projectPath: '/Users/dev/app', projectName: 'app' }],
+      }),
+    )
+
+    // Reload a fresh BotManager against the same userDataPath to verify migration.
+    remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [
+          { path: '/srv/api', name: 'api' },
+          { path: '/srv/secret', name: 'secret' },
+        ],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+      {
+        hostId: 'host-win',
+        name: 'Windows GPU Box',
+        platform: 'win32',
+        online: true,
+        self: false,
+        projects: [{ path: 'C:\\Work\\Model', name: 'Model' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+    const projects: Project[] = [
+      { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+      { path: '/Users/dev/other', name: 'other', missing: false, lastOpenedAt: 1000 },
+    ]
+    const reloaded = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-${remoteCalls.length}`, branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    await reloaded.load()
+    try {
+      const migratedEmpty = await reloaded.get('bot-legacy0001')
+      const migratedList = await reloaded.get('bot-legacy0002')
+      expect(migratedEmpty.targetMode).toBe('local')
+      expect(migratedList.targetMode).toBe('selected')
+
+      // 3. 'local' mode allows local registered projects (including normalized paths),
+      //    rejects remote hosts, and rejects arbitrary unregistered paths.
+      const okLocal = await reloaded.dispatch({
+        botId: localBot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app/',
+        title: 'Local task',
+        prompt: 'Inspect app',
+      })
+      expect(okLocal.projectPath).toBe('/Users/dev/app')
+      expect(okLocal.status).toBe('running')
+
+      await expect(
+        reloaded.dispatch({
+          botId: localBot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Cross host denied',
+          prompt: 'Should fail',
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+
+      await expect(
+        reloaded.dispatch({
+          botId: localBot.id,
+          targetHostId: null,
+          projectPath: '/etc',
+          title: 'Arbitrary path denied',
+          prompt: 'Should fail',
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+
+      // 4. 'selected' mode with empty targets fails closed even on local registered projects.
+      await expect(
+        reloaded.dispatch({
+          botId: emptySelected.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title: 'Fail closed',
+          prompt: 'Should fail',
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+
+      // 5. 'selected' mode allows only explicit entries, respects platform path rules (Windows CI vs POSIX CS),
+      //    and rejects unauthorized hosts/projects/unregistered paths.
+      const winSelected = await reloaded.create({
+        name: 'Win Bot',
+        handle: 'winbot',
+        agentId: 'claude-code',
+        targetMode: 'selected',
+        targets: [
+          { hostId: 'host-win', projectPath: 'C:\\Work\\Model', projectName: 'Model' },
+          { hostId: 'host-linux', projectPath: '/srv/api', projectName: 'api' },
+        ],
+      })
+      // Windows path normalization matches slashes and casing.
+      const winReq = await reloaded.dispatch({
+        botId: winSelected.id,
+        targetHostId: 'host-win',
+        projectPath: 'c:/work/model/',
+        title: 'Win task',
+        prompt: 'Train',
+      })
+      expect(winReq.status).toBe('running')
+      expect(winReq.projectPath).toBe('C:\\Work\\Model')
+
+      // POSIX path comparison stays case-sensitive.
+      await expect(
+        reloaded.dispatch({
+          botId: winSelected.id,
+          targetHostId: 'host-linux',
+          projectPath: '/SRV/API',
+          title: 'Case mismatch',
+          prompt: 'Should fail',
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+
+      // Non-allowlisted project on an allowlisted host is rejected.
+      await expect(
+        reloaded.dispatch({
+          botId: winSelected.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/secret',
+          title: 'Unauthorized project',
+          prompt: 'Should fail',
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+
+      // 6. 'all' mode allows registered projects across paired computers, still rejects arbitrary paths.
+      const allBot = await reloaded.create({
+        name: 'All Bot',
+        handle: 'allbot',
+        agentId: 'claude-code',
+        targetMode: 'all',
+      })
+      const remoteOk = await reloaded.dispatch({
+        botId: allBot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/secret',
+        title: 'All mode remote',
+        prompt: 'Check secret',
+      })
+      expect(remoteOk.status).toBe('running')
+      await expect(
+        reloaded.dispatch({
+          botId: allBot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/var/log',
+          title: 'Unregistered remote path',
+          prompt: 'Should fail',
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+
+      // 7. buildMainContextPreamble only injects authorized targets for that Bot.
+      const sentBefore = sessions.sent.length
+      await reloaded.sendMain({ botId: localBot.id, text: 'Hello local bot' })
+      const localPreamble = sessions.sent[sentBefore]?.text ?? ''
+      expect(localPreamble).toContain('/Users/dev/app')
+      expect(localPreamble).not.toContain('Linux Build Box')
+      expect(localPreamble).not.toContain('/srv/api')
+
+      const sentBeforeSel = sessions.sent.length
+      await reloaded.sendMain({ botId: migratedList.id, text: 'Hello selected bot' })
+      const selPreamble = sessions.sent[sentBeforeSel]?.text ?? ''
+      expect(selPreamble).toContain('/Users/dev/app')
+      expect(selPreamble).not.toContain('/Users/dev/other')
+      expect(selPreamble).not.toContain('Linux Build Box')
+
+      // 8. resolveExternalTarget never scans unauthorized hosts or falls back outside authorized scope.
+      const resolveExternal = reloaded as unknown as {
+        resolveExternalTarget(
+          bot: unknown,
+          msg: { scope?: string | null },
+        ): Promise<{ targetHostId: string | null; projectPath: string; projectName: string } | null>
+      }
+      // Local bot asked for scope 'org/api' (only on remote Linux host) must NOT resolve to Linux host.
+      const localExt = await resolveExternal.resolveExternalTarget(
+        await reloaded.get(localBot.id),
+        { scope: 'org/api' },
+      )
+      expect(localExt?.targetHostId).toBeNull()
+      expect(localExt?.projectPath).toBe('/Users/dev/app')
+
+      // Selected bot with empty targets must return null (never fall back to local host project).
+      const emptyExt = await resolveExternal.resolveExternalTarget(
+        await reloaded.get(emptySelected.id),
+        { scope: 'org/app' },
+      )
+      expect(emptyExt).toBeNull()
+
+      // Selected bot with only '/Users/dev/app' must NOT match '/Users/dev/other' or remote '/srv/api'.
+      const selExt = await resolveExternal.resolveExternalTarget(migratedList, {
+        scope: 'org/other',
+      })
+      expect(selExt).toEqual({
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        projectName: 'app',
+      })
+
+      // 9. Revoking a Bot's target authorization after queueing an offline request blocks retryPending.
+      remoteTargets[0]!.online = false
+      const offlinePending = await reloaded.dispatch({
+        botId: winSelected.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Offline task',
+        prompt: 'Wait for host',
+      })
+      expect(offlinePending.status).toBe('waiting_host')
+      // Revoke remote host access by switching the Bot to local mode.
+      await reloaded.update(winSelected.id, { targetMode: 'local', targets: [] })
+      remoteTargets[0]!.online = true
+      await expect(reloaded.retryPending(offlinePending.id)).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+
+      // 10. MCP list_bot_targets scopes automatically to the calling Bot session and rejects cross-Bot probing.
+      const localMainSessionId = (await reloaded.get(localBot.id)).mainSessionId!
+      const tools = new BotTools({
+        list: () => reloaded.list(),
+        get: (id) => reloaded.get(id),
+        findByHandle: (handle) => {
+          const b = reloaded.findByHandle(handle)
+          return b
+            ? {
+                ...b,
+                roleMarkdown: '',
+                status: 'idle',
+                activeCount: 0,
+                needsYouCount: 0,
+                pendingHostCount: 0,
+                todayCount: 0,
+                memoryCount: 0,
+                lastActivityAt: null,
+              }
+            : null
+        },
+        create: (d) => reloaded.create(d),
+        update: (id, c) => reloaded.update(id, c),
+        delete: (id, keep) => reloaded.delete(id, keep),
+        listTargets: (botId) => reloaded.listTargets(botId),
+        dispatch: (p) => reloaded.dispatch(p),
+        workOf: (id) => reloaded.workOf(id),
+        sendToWorkSession: (id, text) => reloaded.sendToWorkSession(id, text),
+        archiveRequest: (id) => reloaded.archiveRequest(id),
+        handoff: (p) => reloaded.handoff(p),
+        countSessions: (id) => reloaded.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) =>
+          sid === localMainSessionId || sid === 'work-of-local' ? localBot.id : null,
+        sessionAgent: () => 'claude-code',
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        ask: () => null,
+        settle: () => {},
+      })
+
+      // Bot main session sees only local Home Host.
+      const mainList = await tools.call(
+        { sessionId: localMainSessionId, project: '/tmp' },
+        LIST_BOT_TARGETS,
+        {},
+      )
+      expect(mainList.isError).toBeUndefined()
+      const mainTargets = (mainList.structuredContent as { targets: BotHostTarget[] }).targets
+      expect(mainTargets).toHaveLength(1)
+      expect(mainTargets[0]?.hostId).toBeNull()
+
+      // Bot work session is also automatically scoped to its owning Bot.
+      const workList = await tools.call(
+        { sessionId: 'work-of-local', project: '/Users/dev/app' },
+        LIST_BOT_TARGETS,
+        {},
+      )
+      const workTargets = (workList.structuredContent as { targets: BotHostTarget[] }).targets
+      expect(workTargets).toHaveLength(1)
+      expect(workTargets[0]?.hostId).toBeNull()
+
+      // Bot session cannot inspect another Bot's targets or dispatch as another Bot.
+      const crossInspect = await tools.call(
+        { sessionId: localMainSessionId, project: '/tmp' },
+        LIST_BOT_TARGETS,
+        { botId: allBot.id },
+      )
+      expect(crossInspect.isError).toBe(true)
+
+      const crossDispatch = await tools.call(
+        { sessionId: localMainSessionId, project: '/tmp' },
+        DISPATCH_BOT_SESSION,
+        {
+          botId: allBot.id,
+          hostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Impersonate',
+          prompt: 'No',
+        },
+      )
+      expect(crossDispatch.isError).toBe(true)
+
+      // Regular user session can inspect all targets or filter by explicit botId.
+      const userAll = await tools.call(
+        { sessionId: 'regular-user-sess', project: '/Users/dev/app' },
+        LIST_BOT_TARGETS,
+        {},
+      )
+      expect((userAll.structuredContent as { targets: BotHostTarget[] }).targets).toHaveLength(3)
+
+      const userFiltered = await tools.call(
+        { sessionId: 'regular-user-sess', project: '/Users/dev/app' },
+        LIST_BOT_TARGETS,
+        { botId: migratedList.id },
+      )
+      const filteredTargets = (userFiltered.structuredContent as { targets: BotHostTarget[] })
+        .targets
+      expect(filteredTargets).toHaveLength(1)
+      expect(filteredTargets[0]?.projects.map((p) => p.path)).toEqual(['/Users/dev/app'])
+    } finally {
+      await reloaded.dispose()
+    }
   })
 })

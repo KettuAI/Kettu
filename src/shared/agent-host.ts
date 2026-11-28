@@ -151,6 +151,7 @@ import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
+  PermissionScope,
   RoutineChanges,
   RoutineDraft,
   RoutineRef,
@@ -1662,6 +1663,12 @@ export interface HostContract {
       worktree?: { base: string; branch?: string }
       // A role to start as, by its `ref`: its instructions go to the agent with the session.
       role?: string
+      // Optional explicit session title (used by remote Bot work dispatches).
+      title?: string
+      // Optional permission ceiling enforced on the session (e.g. remote Bot work sessions).
+      scope?: PermissionScope
+      // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
+      bot?: BotSessionRef
     }
     result: SessionSummary
   }
@@ -1741,7 +1748,7 @@ export interface HostContract {
     result: BotView
   }
   'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
-  'bots.listTargets': { params: void; result: { targets: BotHostTarget[] } }
+  'bots.listTargets': { params: { botId?: string } | void; result: { targets: BotHostTarget[] } }
   'bots.handoff': {
     params: {
       botId: string

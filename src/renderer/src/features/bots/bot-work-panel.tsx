@@ -25,6 +25,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   BOT_TERMINAL_STATUSES,
+  filterAuthorizedTargets,
   formatChannelHowToAsk,
   type BotChannelConnectionState,
   type BotChannelView,
@@ -132,6 +133,8 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [archiving, setArchiving] = useState(false)
 
+  const visibleTargets = useMemo(() => filterAuthorizedTargets(bot, targets), [bot, targets])
+
   const all = useMemo(() => requestsOfBot(requestsById, bot.id), [requestsById, bot.id])
   const active = all.filter(
     (r) =>
@@ -195,40 +198,52 @@ function WorkTab({ bot, targets }: { bot: BotView; targets: BotHostTarget[] }) {
     <div className="flex flex-col gap-4">
       <section className="flex flex-col gap-1.5">
         <h3 className="text-caption font-medium text-tertiary">{t('work.computers')}</h3>
-        <div className="flex flex-col gap-1.5">
-          {targets.map((target) => (
-            <div
-              key={target.hostId ?? 'local'}
-              className="flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-surface) px-2.5 py-2 text-caption"
-            >
-              {target.self ? (
-                <Glyph
-                  icon={target.platform === 'darwin' ? LaptopIcon : ComputerIcon}
-                  size={14}
-                  className="shrink-0 text-secondary"
-                />
-              ) : (
-                <HostIcon platform={target.platform} className="size-3.5 shrink-0 text-secondary" />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate font-medium text-primary">{target.name}</span>
-                  <span
-                    className={cn(
-                      'size-1.5 shrink-0 rounded-full',
-                      target.online ? 'bg-(--success)' : 'bg-(--border-strong)',
-                    )}
+        {visibleTargets.length === 0 ? (
+          <div className="flex flex-col items-start gap-2 rounded-lg border border-dashed border-(--border-default) bg-(--bg-surface) p-3 text-caption text-tertiary">
+            <span>{t('work.noAuthorizedTargets')}</span>
+            <Button type="button" variant="outline" size="xs" onClick={() => openBotEditor(bot.id)}>
+              {t('work.configureTargets')}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {visibleTargets.map((target) => (
+              <div
+                key={target.hostId ?? 'local'}
+                className="flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-surface) px-2.5 py-2 text-caption"
+              >
+                {target.self ? (
+                  <Glyph
+                    icon={target.platform === 'darwin' ? LaptopIcon : ComputerIcon}
+                    size={14}
+                    className="shrink-0 text-secondary"
                   />
+                ) : (
+                  <HostIcon
+                    platform={target.platform}
+                    className="size-3.5 shrink-0 text-secondary"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate font-medium text-primary">{target.name}</span>
+                    <span
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        target.online ? 'bg-(--success)' : 'bg-(--border-strong)',
+                      )}
+                    />
+                  </div>
+                  <span className="text-[11px] text-tertiary">
+                    {target.online
+                      ? t('work.workingCount', { count: target.load?.workingSessions ?? 0 })
+                      : t('work.offline')}
+                  </span>
                 </div>
-                <span className="text-[11px] text-tertiary">
-                  {target.online
-                    ? t('work.workingCount', { count: target.load?.workingSessions ?? 0 })
-                    : t('work.offline')}
-                </span>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {pendingHost.length > 0 && (

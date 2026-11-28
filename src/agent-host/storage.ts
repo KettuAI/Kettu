@@ -10,7 +10,7 @@ import type {
   VersionMoveReason,
 } from '@shared/agent-host'
 import { GITHUB_PULL_REQUEST_URL, type ProjectWorktreeSettings } from '@shared/git'
-import type { BotSessionRef } from '@shared/bots'
+import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import type { SessionTaskRef } from '@shared/workflow'
 import {
@@ -1025,6 +1025,7 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
         : {}),
       ...(isString(value.botName) ? { botName: value.botName } : {}),
       ...(isString(value.botHandle) ? { botHandle: value.botHandle } : {}),
+      ...(isBotRequestSourceKind(value.sourceKind) ? { sourceKind: value.sourceKind } : {}),
     },
   }
 }

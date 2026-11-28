@@ -30,6 +30,8 @@ import {
   BOT_ROLE_CHARS,
   isBotAvatar,
   isBotHandle,
+  isBotSessionRef,
+  isBotTargetMode,
   isBotTargetRef,
   normalizeBotChannelConfig,
   normalizeBotChannels,
@@ -905,6 +907,9 @@ function botDraft(value: unknown): BotDraft {
   if (o.avatar !== undefined && !isBotAvatar(o.avatar)) {
     throw invalidParams('avatar is invalid')
   }
+  if (o.targetMode !== undefined && !isBotTargetMode(o.targetMode)) {
+    throw invalidParams('targetMode must be local, selected, or all')
+  }
   if (
     o.targets !== undefined &&
     (!Array.isArray(o.targets) ||
@@ -932,6 +937,7 @@ function botDraft(value: unknown): BotDraft {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.targetMode === undefined ? {} : { targetMode: o.targetMode }),
     ...(o.targets === undefined ? {} : { targets: o.targets }),
     ...(o.scope === undefined ? {} : { scope: o.scope }),
     ...(limits === undefined ? {} : { limits }),
@@ -950,6 +956,7 @@ function botChanges(value: unknown): BotChanges {
     'agentId',
     'model',
     'effort',
+    'targetMode',
     'targets',
     'scope',
     'limits',
@@ -981,6 +988,12 @@ function botChanges(value: unknown): BotChanges {
   }
   if (o.effort !== undefined) {
     changes.effort = o.effort === null ? null : string(o, 'effort', 200)
+  }
+  if (o.targetMode !== undefined) {
+    if (!isBotTargetMode(o.targetMode)) {
+      throw invalidParams('targetMode must be local, selected, or all')
+    }
+    changes.targetMode = o.targetMode
   }
   if (o.targets !== undefined) {
     if (
@@ -2282,7 +2295,31 @@ export function createValidators(platform: Platform): Validators {
       const parentId = optionalString(o, 'parentId', ID_CHARS)
       const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       const role = optionalString(o, 'role', ID_CHARS)
+      const title = optionalString(o, 'title', 160)
       const options = o.options === undefined ? undefined : configValues(o.options)
+      let scope: import('@shared/routines').PermissionScope | undefined
+      if (o.scope !== undefined) {
+        if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
+        scope = { level: o.scope.level, web: o.scope.web }
+      }
+      let bot: import('@shared/bots').BotSessionRef | undefined
+      if (o.bot !== undefined) {
+        if (!isBotSessionRef(o.bot) || o.bot.role !== 'work') {
+          throw invalidParams('bot must be a valid Bot work session reference')
+        }
+        if (parentId !== undefined) {
+          throw invalidParams('Bot work sessions cannot specify parentId')
+        }
+        bot = {
+          botId: o.bot.botId,
+          role: 'work',
+          ...(o.bot.requestId !== undefined ? { requestId: o.bot.requestId } : {}),
+          ...(o.bot.homeHostId !== undefined ? { homeHostId: o.bot.homeHostId } : {}),
+          ...(o.bot.botName !== undefined ? { botName: o.bot.botName } : {}),
+          ...(o.bot.botHandle !== undefined ? { botHandle: o.bot.botHandle } : {}),
+          ...(o.bot.sourceKind !== undefined ? { sourceKind: o.bot.sourceKind } : {}),
+        }
+      }
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -2292,6 +2329,9 @@ export function createValidators(platform: Platform): Validators {
         ...(o.prompt !== undefined ? { prompt: promptContent(o.prompt) } : {}),
         ...(preparedId !== undefined ? { preparedId } : {}),
         ...(role !== undefined ? { role } : {}),
+        ...(title !== undefined ? { title } : {}),
+        ...(scope !== undefined ? { scope } : {}),
+        ...(bot !== undefined ? { bot } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree) } : {}),
       }
     },
@@ -2880,7 +2920,12 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'bots.readAvatar': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
-    'bots.listTargets': none,
+    'bots.listTargets': (params) => {
+      if (params === undefined || params === null) return undefined
+      const o = fields(params)
+      const botId = optionalString(o, 'botId', ID_CHARS)
+      return botId === undefined ? undefined : { botId }
+    },
     'bots.handoff': (params) => {
       const o = fields(params)
       return {

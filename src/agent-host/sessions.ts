@@ -343,7 +343,7 @@ import {
   type PluginDenial,
   type RequestFacts,
 } from './plugin-runtime/hooks'
-import { scopeAnswer } from './routines/scope'
+import { askingModeForScope, scopeAnswer } from './routines/scope'
 import { CONTEXT_REPORT, runReport } from './reports'
 import type { ScratchFolders } from './scratch'
 import type { WorktreeInspection } from './worktrees/api'
@@ -3699,15 +3699,21 @@ export class SessionManager {
     live.used = true
     if (params.readOnly) {
       live.routineScope = { level: 'read', web: params.bot.scope.web }
+      live.routineMode = askingModeForScope(params.bot.agentId, 'read')
     }
     this.touch(live.id)
     try {
-      live.startValues = {
-        ...this.startModeOf(params.bot.agentId),
+      const baseStart = {
         ...this.deps.options?.rememberedOf(params.bot.agentId),
         ...(params.bot.model ? { model: params.bot.model } : {}),
         ...(params.bot.effort ? { thought_level: params.bot.effort } : {}),
       }
+      live.startValues = params.readOnly
+        ? this.scopedStartValues(params.bot.agentId, baseStart)
+        : {
+            ...this.startModeOf(params.bot.agentId),
+            ...baseStart,
+          }
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -3767,16 +3773,17 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
+    live.routineScope = params.scope
+    live.routineMode = askingModeForScope(params.agentId, params.scope.level)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     live.first = { content, entryId: this.addPrompt(live, content, now) }
     this.touch(live.id)
     if (newWorktree && worktree) this.prepareWorktree(projectPath, worktree)
     try {
-      live.startValues = {
-        ...this.startModeOf(params.agentId),
+      live.startValues = this.scopedStartValues(params.agentId, {
         ...this.deps.options?.rememberedOf(params.agentId),
         ...(params.model ? { model: params.model } : {}),
-      }
+      })
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -3961,6 +3968,8 @@ export class SessionManager {
         workDetached = true
         const live = this.live.get(record.id)
         if (live) {
+          live.routineScope = null
+          live.routineMode = null
           this.update(live, { origin: 'user', bot: null })
           this.touch(live.id)
         } else {
@@ -4001,6 +4010,8 @@ export class SessionManager {
     delete record.bot
     const live = this.live.get(record.id)
     if (live) {
+      live.routineScope = null
+      live.routineMode = null
       this.update(live, { origin: 'user', bot: null })
       this.touch(live.id)
     } else {
@@ -5569,7 +5580,10 @@ export class SessionManager {
         ? { titled: true }
         : {}),
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
-      ...(record.origin === 'routine' || record.origin === 'task'
+      ...(record.origin === 'routine' ||
+      record.origin === 'task' ||
+      record.origin === 'bot_work' ||
+      (this.live.get(sessionId)?.routineScope ?? null) !== null
         ? { enforcePermissions: true }
         : {}),
     }
@@ -6666,6 +6680,10 @@ export class SessionManager {
       worktree?: { base: string; branch?: string }
       /** A role to start as, by its reference. */
       role?: string
+      /** Permission ceiling enforced on this session (e.g. remote Bot work sessions). */
+      scope?: PermissionScope
+      /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
+      bot?: BotSessionRef
     },
     portId?: string,
   ): Promise<SessionSummary> {
@@ -6704,6 +6722,9 @@ export class SessionManager {
         device: params.device,
       })
       if (adopted) return adopted
+    }
+    if (params.bot !== undefined && params.parentId !== undefined) {
+      throw invalidParams('Bot work sessions cannot specify parentId')
     }
     if (params.projectPath === null && params.parentId !== undefined) {
       throw invalidParams(t('session.subSessionProject'))
@@ -6750,14 +6771,17 @@ export class SessionManager {
       ...(projectOwner ? { projectOwner } : {}),
       ...(worktree ? { worktree } : {}),
       title: givenTitle,
-      ...(givenTitle === null ? {} : { titleSource: 'given' as const }),
+      ...(givenTitle === null
+        ? {}
+        : { titleSource: params.bot ? ('written' as const) : ('given' as const) }),
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,
       parentId: params.parentId ?? null,
-      origin: 'user',
+      origin: params.bot ? 'bot_work' : 'user',
+      ...(params.bot ? { bot: params.bot } : {}),
       description: null,
-      branch: null,
+      branch: worktree?.branch ?? null,
     }
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     const kept = joinNeeds(commandTools, roleTools)
@@ -6767,6 +6791,10 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
+    if (params.scope) {
+      live.routineScope = params.scope
+      live.routineMode = askingModeForScope(params.agentId, params.scope.level)
+    }
     if (params.startedMode) {
       live.startedMode = this.resolveStartedHold(
         { ...params, startedMode: params.startedMode },
@@ -6791,13 +6819,19 @@ export class SessionManager {
     try {
       // As a prepared session starts: the settings' start mode and the agent's remembered values,
       // then the referenced prepared session's effective options when it could not be adopted,
-      // under what the caller picked explicitly.
-      live.startValues = {
-        ...this.startModeOf(params.agentId),
-        ...this.deps.options?.rememberedOf(params.agentId),
-        ...this.preparedOptionsOf(params, projectPath, options, portId),
-        ...options,
-      }
+      // under what the caller picked explicitly. Scoped sessions never inherit Full access or
+      // override their asking mode from global defaults.
+      live.startValues = params.scope
+        ? this.scopedStartValues(params.agentId, {
+            ...this.deps.options?.rememberedOf(params.agentId),
+            ...options,
+          })
+        : {
+            ...this.startModeOf(params.agentId),
+            ...this.deps.options?.rememberedOf(params.agentId),
+            ...this.preparedOptionsOf(params, projectPath, options, portId),
+            ...options,
+          }
       await this.startNew(live)
     } catch (error) {
       if (!(error instanceof HostError && error.code === 'auth_required')) {
@@ -7555,8 +7589,8 @@ export class SessionManager {
       if (first) this.startTurn(live, first.content, this.now(), first.entryId, first.portId)
       return
     }
-    // A run starts in the strictest mode that still asks, before anything is sent.
-    if (live.record.origin === 'routine') await this.applyRoutineMode(live, runtime.connection)
+    // Scoped sessions (routines and Bot work sessions) start in their asking mode before anything is sent.
+    if (live.routineMode !== null) await this.applyRoutineMode(live, runtime.connection)
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
@@ -8334,13 +8368,25 @@ export class SessionManager {
     return harnessOf(agentId) === 'claude-code' ? process.getuid?.() !== 0 : true
   }
 
+  /** Strips any permission mode option so scoped sessions never start in a broader mode. */
+  private scopedStartValues(
+    agentId: AgentId,
+    values: Record<string, string | boolean>,
+  ): Record<string, string | boolean> {
+    const optionId = modeOptionId(agentId)
+    if (optionId === null || !(optionId in values)) return values
+    const filtered = { ...values }
+    delete filtered[optionId]
+    return filtered
+  }
+
   /**
    * Whether a session takes full access from `values` (or inherits Full access from a same-scope
    * parent session), so its agent can open it in full access at once without an extra restart;
-   * routines, workflows, plugins, and cross-scope starts never do.
+   * routines, scoped Bot sessions, workflows, plugins, and cross-scope starts never do.
    */
   private startsInFullAccess(live: Live, values: Record<string, string | boolean>): boolean {
-    if (live.routineMode !== null) return false
+    if (live.routineMode !== null || live.routineScope !== null) return false
     const { agentId } = live.record
     const optionId = modeOptionId(agentId)
     if (optionId === null) return false
@@ -9288,6 +9334,7 @@ export class SessionManager {
       !carry &&
       !live.startedMode &&
       live.routineMode === null &&
+      live.routineScope === null &&
       typeof resumeMode === 'string' &&
       isFullAccessMode(resumeMode)
     // A released session is marked closed on the connection; what the agent sends before the
@@ -13957,7 +14004,7 @@ export class SessionManager {
     if (entry?.kind !== 'tool') return null
     return scopeAnswer(
       scope,
-      live.record.projectPath,
+      workDir(live.record),
       {
         toolKind: entry.toolKind,
         locations: entry.locations.map((location) => location.path),
@@ -14092,9 +14139,12 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
-    // A run answers inside its scope while its first turn works; anything else waits for the user.
-    if (live.routineScope && live.record.origin === 'routine' && !live.routineTurnEnded) {
-      const optionId = this.routineAnswer(live, live.routineScope, request)
+    // A scoped session (routine on its first turn, or Bot work session) answers inside its scope;
+    // anything outside its scope waits for explicit user approval.
+    const scopeActive =
+      live.routineScope !== null && (live.record.origin !== 'routine' || !live.routineTurnEnded)
+    if (scopeActive) {
+      const optionId = this.routineAnswer(live, live.routineScope!, request)
       if (optionId !== null) {
         this.emit(live, [
           {

@@ -18,7 +18,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { BotView } from '@shared/bots'
+import { filterAuthorizedTargets, type BotHostTarget } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -83,7 +83,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     () => targets.find((item) => item.self)?.name ?? t('thisComputer'),
     [targets, t],
   )
-  const onlineCount = targets.filter((item) => item.online).length
+  const authorizedTargets = useMemo(
+    () => (bot ? filterAuthorizedTargets(bot, targets) : []),
+    [bot, targets],
+  )
+  const onlineCount = authorizedTargets.filter((item) => item.online).length
 
   const channelBadges = useMemo(() => {
     if (!bot) return []
@@ -191,9 +195,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             </div>
             <div className="flex items-center gap-2 text-caption text-tertiary">
               {bot.description && <span className="truncate">{bot.description}</span>}
-              {targets.length > 0 && (
+              {authorizedTargets.length > 0 && (
                 <span className="shrink-0 tabular-nums">
-                  {t('onlineHosts', { online: onlineCount, total: targets.length })}
+                  {t('onlineHosts', { online: onlineCount, total: authorizedTargets.length })}
                 </span>
               )}
             </div>
@@ -327,7 +331,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
       {quickOpen && (
         <QuickDispatchBar
-          bot={bot}
+          targets={authorizedTargets}
           onClose={() => setQuickOpen(false)}
           onDispatch={async (params) => {
             await dispatch({ botId: bot.id, ...params })
@@ -437,7 +441,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         {panelOpen && (
           <BotWorkPanel
             bot={bot}
-            targets={targets}
+            targets={authorizedTargets}
             tab={panelTab}
             onTabChange={setPanelTab}
             onMainReset={() => setViewingHistory(null)}
@@ -449,11 +453,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 }
 
 function QuickDispatchBar({
-  bot,
+  targets,
   onClose,
   onDispatch,
 }: {
-  bot: BotView
+  targets: BotHostTarget[]
   onClose: () => void
   onDispatch: (params: {
     targetHostId: string | null
@@ -464,7 +468,6 @@ function QuickDispatchBar({
   }) => Promise<void>
 }) {
   const { t } = useTranslation('bots')
-  const targets = useBotsStore((s) => s.targets)
   const options = useMemo(() => {
     const rows: Array<{
       key: string
@@ -489,11 +492,10 @@ function QuickDispatchBar({
     return rows
   }, [targets])
 
-  const defaultChoice =
-    bot.targets.length > 0
-      ? `${bot.targets[0]!.hostId ?? 'local'}::${bot.targets[0]!.projectPath}`
-      : (options[0]?.key ?? '')
-  const [selectedKey, setSelectedKey] = useState(defaultChoice)
+  const [selectedKey, setSelectedKey] = useState(options[0]?.key ?? '')
+  const effectiveKey = options.some((o) => o.key === selectedKey)
+    ? selectedKey
+    : (options[0]?.key ?? '')
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
   const [worktree, setWorktree] = useState(false)
@@ -501,7 +503,7 @@ function QuickDispatchBar({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    const picked = options.find((o) => o.key === selectedKey)
+    const picked = options.find((o) => o.key === effectiveKey)
     if (!picked || !title.trim() || !prompt.trim()) return
     setBusy(true)
     try {
@@ -530,54 +532,62 @@ function QuickDispatchBar({
           {t('work.cancel')}
         </button>
       </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <select
-          value={selectedKey}
-          onChange={(e) => setSelectedKey(e.target.value)}
-          className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2 text-caption text-primary"
-        >
-          {options.map((opt) => (
-            <option key={opt.key} value={opt.key}>
-              {opt.hostName} / {opt.projectName}
-              {opt.online ? '' : ` (${t('work.offline')})`}
-            </option>
-          ))}
-        </select>
-        <input
-          type="text"
-          required
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder={t('workbench.quickDispatchTask')}
-          className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2.5 text-caption text-primary"
-        />
-      </div>
-      <textarea
-        rows={2}
-        required
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-        placeholder={t('workbench.quickDispatchPrompt')}
-        className="resize-none rounded-lg border border-(--border-default) bg-(--bg-surface) p-2 text-caption text-primary"
-      />
-      <div className="flex items-center justify-between gap-2">
-        <label className="flex cursor-pointer items-center gap-1.5 text-secondary">
-          <input
-            type="checkbox"
-            checked={worktree}
-            onChange={(e) => setWorktree(e.target.checked)}
-            className="size-3.5 accent-(--control-on)"
+      {options.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-(--border-default) bg-(--bg-surface) px-3 py-2 text-caption text-tertiary">
+          {t('workbench.quickDispatchNoTargets')}
+        </p>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <select
+              value={effectiveKey}
+              onChange={(e) => setSelectedKey(e.target.value)}
+              className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2 text-caption text-primary"
+            >
+              {options.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.hostName} / {opt.projectName}
+                  {opt.online ? '' : ` (${t('work.offline')})`}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t('workbench.quickDispatchTask')}
+              className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2.5 text-caption text-primary"
+            />
+          </div>
+          <textarea
+            rows={2}
+            required
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder={t('workbench.quickDispatchPrompt')}
+            className="resize-none rounded-lg border border-(--border-default) bg-(--bg-surface) p-2 text-caption text-primary"
           />
-          <span>{t('workbench.quickDispatchWorktree')}</span>
-        </label>
-        <Button
-          type="submit"
-          size="xs"
-          disabled={busy || !selectedKey || !title.trim() || !prompt.trim()}
-        >
-          {t('workbench.quickDispatchSubmit')}
-        </Button>
-      </div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-1.5 text-secondary">
+              <input
+                type="checkbox"
+                checked={worktree}
+                onChange={(e) => setWorktree(e.target.checked)}
+                className="size-3.5 accent-(--control-on)"
+              />
+              <span>{t('workbench.quickDispatchWorktree')}</span>
+            </label>
+            <Button
+              type="submit"
+              size="xs"
+              disabled={busy || !effectiveKey || !title.trim() || !prompt.trim()}
+            >
+              {t('workbench.quickDispatchSubmit')}
+            </Button>
+          </div>
+        </>
+      )}
     </form>
   )
 }

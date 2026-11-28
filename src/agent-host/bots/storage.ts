@@ -14,6 +14,7 @@ import {
   isBotHandle,
   isBotLimits,
   isBotTargetRef,
+  migrateLegacyBotTargetMode,
   normalizeBotChannels,
   normalizeBotLimits,
   type Bot,
@@ -83,6 +84,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ? o.avatar
     : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
   const targets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
+  const targetMode = migrateLegacyBotTargetMode(o.targetMode, targets)
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
@@ -99,6 +101,7 @@ function parseBotJson(raw: unknown): Bot | null {
     agentId: o.agentId,
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
+    targetMode,
     targets,
     scope,
     limits,

@@ -26,6 +26,7 @@ function makeBot(id: string, handle: string, overrides: Partial<Bot> = {}): Bot 
     agentId: 'fake-agent',
     model: null,
     effort: null,
+    targetMode: 'local',
     targets: [],
     scope: { level: 'commands', web: true },
     limits: { ...DEFAULT_BOT_LIMITS },

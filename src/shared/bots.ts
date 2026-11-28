@@ -126,6 +126,13 @@ export interface BotChannelView {
   pairingCode: BotPairingCode | null
 }
 
+/** Target authorization mode controlling which computers and projects a Bot may dispatch to. */
+export const BOT_TARGET_MODES = ['local', 'selected', 'all'] as const
+export type BotTargetMode = (typeof BOT_TARGET_MODES)[number]
+
+/** Safe default for newly created Bots: local Home Host registered projects only. */
+export const DEFAULT_BOT_TARGET_MODE: BotTargetMode = 'local'
+
 /** Single managed project target; hostId === null refers to the local Home Host. */
 export interface BotTargetRef {
   hostId: string | null
@@ -194,7 +201,9 @@ export interface Bot {
   agentId: AgentId
   model: string | null
   effort: string | null
-  /** Managed local and paired-host projects; empty allows dynamic dispatch on demand. */
+  /** Target scope mode: local projects only (default), explicit selected targets, or all paired computers. */
+  targetMode: BotTargetMode
+  /** Explicit allowlist of (hostId, projectPath) targets used when targetMode === 'selected'. */
   targets: BotTargetRef[]
   /** Maximum permission ceiling for dispatched work sessions. */
   scope: PermissionScope
@@ -234,6 +243,7 @@ export interface BotDraft {
   agentId: AgentId
   model?: string | null
   effort?: string | null
+  targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
   limits?: Partial<BotLimits>
@@ -250,6 +260,7 @@ export interface BotChanges {
   agentId?: AgentId
   model?: string | null
   effort?: string | null
+  targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
   limits?: Partial<BotLimits>
@@ -389,6 +400,7 @@ export interface BotCardFields {
   agentId: AgentId
   model: string | null
   effort: string | null
+  targetMode?: BotTargetMode
   targets: BotTargetRef[]
   scope: PermissionScope
   limits: BotLimits
@@ -533,6 +545,35 @@ export function isBotAvatar(value: unknown): value is BotAvatar {
   return false
 }
 
+export function isBotTargetMode(value: unknown): value is BotTargetMode {
+  return (BOT_TARGET_MODES as readonly unknown[]).includes(value)
+}
+
+/**
+ * Resolves the effective targetMode when creating a Bot or normalizing a draft:
+ * uses explicit targetMode if supplied, otherwise 'selected' when non-empty targets
+ * were explicitly passed, and 'local' otherwise.
+ */
+export function resolveInitialBotTargetMode(
+  targetMode: BotTargetMode | undefined,
+  targets: readonly BotTargetRef[] | undefined,
+): BotTargetMode {
+  if (targetMode !== undefined) return targetMode
+  return targets && targets.length > 0 ? 'selected' : DEFAULT_BOT_TARGET_MODE
+}
+
+/**
+ * Migrates a persisted legacy bot.json record that lacks a targetMode field:
+ * non-empty targets -> 'selected'; empty targets -> 'local' (closes silent cross-host exposure).
+ */
+export function migrateLegacyBotTargetMode(
+  rawTargetMode: unknown,
+  targets: readonly BotTargetRef[],
+): BotTargetMode {
+  if (isBotTargetMode(rawTargetMode)) return rawTargetMode
+  return targets.length > 0 ? 'selected' : DEFAULT_BOT_TARGET_MODE
+}
+
 export function isBotTargetRef(value: unknown): value is BotTargetRef {
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>
@@ -542,6 +583,305 @@ export function isBotTargetRef(value: unknown): value is BotTargetRef {
     o.projectPath.length > 0 &&
     (o.projectName === undefined || typeof o.projectName === 'string')
   )
+}
+
+/** Validates Bot ownership metadata attached to a session (used by remote sessions.create). */
+export function isBotSessionRef(value: unknown): value is BotSessionRef {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  const knownKeys = new Set([
+    'botId',
+    'role',
+    'requestId',
+    'homeHostId',
+    'botName',
+    'botHandle',
+    'sourceKind',
+  ])
+  for (const key of Object.keys(o)) {
+    if (!knownKeys.has(key)) return false
+  }
+  return (
+    typeof o.botId === 'string' &&
+    o.botId.length > 0 &&
+    o.botId.length <= 128 &&
+    (o.role === 'main' || o.role === 'work') &&
+    (o.requestId === undefined ||
+      (typeof o.requestId === 'string' && o.requestId.length > 0 && o.requestId.length <= 128)) &&
+    (o.homeHostId === undefined ||
+      o.homeHostId === null ||
+      (typeof o.homeHostId === 'string' &&
+        o.homeHostId.length > 0 &&
+        o.homeHostId.length <= 128)) &&
+    (o.botName === undefined ||
+      (typeof o.botName === 'string' && o.botName.length <= BOT_NAME_CHARS)) &&
+    (o.botHandle === undefined || isBotHandle(o.botHandle)) &&
+    (o.sourceKind === undefined || isBotRequestSourceKind(o.sourceKind))
+  )
+}
+
+/**
+ * Whether a PermissionScope requires explicit enforcement on a remote host.
+ * Every PermissionScope level ('read', 'edit', 'commands') enforces project boundaries,
+ * `.git` protection, and non-full-access asking mode, so none are unrestricted.
+ */
+export function isRestrictedBotScope(scope: PermissionScope): boolean {
+  return scope.level === 'read' || scope.level === 'edit' || scope.level === 'commands'
+}
+
+/** Strips Windows extended-length prefixes (`\\?\` and `\\?\UNC\`). */
+function stripWindowsExtendedPrefix(value: string): string {
+  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (value.startsWith('\\\\?\\')) return value.slice(4)
+  return value
+}
+
+/** Normalizes dot segments (`.` and `..`) inside path segments after the root. */
+function normalizeSegments(rawSegments: readonly string[], allowLeadingParent: boolean): string[] {
+  const out: string[] = []
+  for (const part of rawSegments) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') {
+        out.pop()
+      } else if (allowLeadingParent) {
+        out.push('..')
+      }
+      continue
+    }
+    out.push(part)
+  }
+  return out
+}
+
+/**
+ * Normalizes a project path for target comparison using the target host's platform rules.
+ * Windows paths use backslashes and case-insensitive matching; POSIX paths are case-sensitive.
+ */
+export function normalizeBotProjectPath(projectPath: string, platform: Platform): string {
+  const trimmed = projectPath.trim()
+  if (!trimmed) return ''
+  if (platform === 'win32') {
+    const cleaned = stripWindowsExtendedPrefix(trimmed).replace(/\//g, '\\')
+    const uncMatch = cleaned.match(/^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/)
+    if (uncMatch) {
+      const server = uncMatch[1]!
+      const share = uncMatch[2]!
+      const tail = uncMatch[3] ? normalizeSegments(uncMatch[3].split('\\'), false) : []
+      const joined =
+        tail.length > 0 ? `\\\\${server}\\${share}\\${tail.join('\\')}` : `\\\\${server}\\${share}`
+      return joined.toLowerCase()
+    }
+    const driveMatch = cleaned.match(/^([A-Za-z]:)(?:\\(.*))?$/)
+    if (driveMatch) {
+      const drive = driveMatch[1]!
+      const rest = driveMatch[2]
+      const segments = rest !== undefined ? normalizeSegments(rest.split('\\'), false) : []
+      const joined = segments.length > 0 ? `${drive}\\${segments.join('\\')}` : `${drive}\\`
+      return joined.toLowerCase()
+    }
+    const isRooted = cleaned.startsWith('\\')
+    const segments = normalizeSegments(cleaned.split('\\'), !isRooted)
+    const joined = isRooted ? `\\${segments.join('\\')}` : segments.join('\\')
+    return joined.toLowerCase()
+  }
+  const isAbsolute = trimmed.startsWith('/')
+  const segments = normalizeSegments(trimmed.split('/'), !isAbsolute)
+  return isAbsolute ? `/${segments.join('/')}` : segments.join('/')
+}
+
+/** Extracts the folder basename of a project path using the target host's platform separators. */
+export function botProjectBasename(projectPath: string, platform: Platform): string {
+  const cleaned =
+    platform === 'win32'
+      ? stripWindowsExtendedPrefix(projectPath.trim()).replace(/\//g, '\\').replace(/\\+$/, '')
+      : projectPath.trim().replace(/\/+$/, '')
+  if (!cleaned) return projectPath
+  const sep = platform === 'win32' ? '\\' : '/'
+  const idx = cleaned.lastIndexOf(sep)
+  return idx >= 0 ? cleaned.slice(idx + 1) || cleaned : cleaned
+}
+
+/** Result of checking whether a Bot is authorized to dispatch to a (hostId, projectPath) target. */
+export type AuthorizedBotTargetResult =
+  | { ok: true; host: BotHostTarget; project: { path: string; name: string } }
+  | { ok: false; reason: string }
+
+/**
+ * Filters a full list of discovered host targets down to only the hosts and registered projects
+ * authorized by the Bot's `targetMode` and `targets` allowlist.
+ */
+export function filterAuthorizedTargets(
+  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  allTargets: readonly BotHostTarget[],
+): BotHostTarget[] {
+  if (bot.targetMode === 'local') {
+    return allTargets.filter((host) => host.hostId === null)
+  }
+  if (bot.targetMode === 'all') {
+    return allTargets.map((host) => ({ ...host, projects: [...host.projects] }))
+  }
+  // targetMode === 'selected': fail-closed when allowlist is empty.
+  if (bot.targets.length === 0) return []
+  const authorized: BotHostTarget[] = []
+  for (const host of allTargets) {
+    const refs = bot.targets.filter((ref) => ref.hostId === host.hostId)
+    if (refs.length === 0) continue
+    const allowedKeys = new Set(
+      refs.map((ref) => normalizeBotProjectPath(ref.projectPath, host.platform)),
+    )
+    if (host.hostId === null || host.online || host.projects.length > 0) {
+      const projects = host.projects.filter((proj) =>
+        allowedKeys.has(normalizeBotProjectPath(proj.path, host.platform)),
+      )
+      if (projects.length === 0) continue
+      authorized.push({ ...host, projects })
+    } else {
+      // Offline remote host whose live project list is unavailable: show explicit allowlist entries
+      // so the user and Bot can still inspect offline status and queue waiting_host requests.
+      const seen = new Set<string>()
+      const projects: { path: string; name: string }[] = []
+      for (const ref of refs) {
+        const key = normalizeBotProjectPath(ref.projectPath, host.platform)
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        projects.push({
+          path: ref.projectPath,
+          name: ref.projectName || botProjectBasename(ref.projectPath, host.platform),
+        })
+      }
+      if (projects.length > 0) {
+        authorized.push({ ...host, projects })
+      }
+    }
+  }
+  return authorized
+}
+
+/**
+ * Authoritatively checks whether a Bot may dispatch to `(targetHostId, projectPath)` against the
+ * discovered registered projects on each host. Never allows unregistered arbitrary directory paths
+ * or unauthorized remote computers.
+ */
+export function resolveAuthorizedTarget(
+  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  targetHostId: string | null,
+  projectPath: string,
+  allTargets: readonly BotHostTarget[],
+): AuthorizedBotTargetResult {
+  const cleanPath = projectPath.trim()
+  if (!cleanPath) {
+    return { ok: false, reason: 'Project path is required.' }
+  }
+
+  if (bot.targetMode === 'local') {
+    if (targetHostId !== null) {
+      return {
+        ok: false,
+        reason:
+          'This Bot is restricted to projects on this computer (targetMode: local) and cannot dispatch to remote computers.',
+      }
+    }
+    const localHost = allTargets.find((host) => host.hostId === null)
+    if (!localHost) {
+      return { ok: false, reason: 'Local Home Host target is unavailable.' }
+    }
+    const wantKey = normalizeBotProjectPath(cleanPath, localHost.platform)
+    const matched = localHost.projects.find(
+      (proj) => normalizeBotProjectPath(proj.path, localHost.platform) === wantKey,
+    )
+    if (!matched) {
+      return {
+        ok: false,
+        reason: `Project "${cleanPath}" is not a registered project on this computer.`,
+      }
+    }
+    return { ok: true, host: localHost, project: matched }
+  }
+
+  if (bot.targetMode === 'selected') {
+    if (bot.targets.length === 0) {
+      return {
+        ok: false,
+        reason:
+          'This Bot has no authorized projects configured (targetMode: selected). Select at least one project before dispatching.',
+      }
+    }
+    const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
+    if (!hostInfo) {
+      return {
+        ok: false,
+        reason:
+          targetHostId === null
+            ? 'Local Home Host target is unavailable.'
+            : `Remote computer "${targetHostId}" is not a paired host.`,
+      }
+    }
+    const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
+    const allowedRef = bot.targets.find(
+      (ref) =>
+        ref.hostId === targetHostId &&
+        normalizeBotProjectPath(ref.projectPath, hostInfo.platform) === wantKey,
+    )
+    if (!allowedRef) {
+      return {
+        ok: false,
+        reason: `Project "${cleanPath}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
+      }
+    }
+    if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+      const matched = hostInfo.projects.find(
+        (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
+      )
+      if (!matched) {
+        return {
+          ok: false,
+          reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        }
+      }
+      return { ok: true, host: hostInfo, project: matched }
+    }
+    // Offline remote host without a cached live project list: allow queuing waiting_host for an
+    // explicitly allowlisted target; retryPending re-verifies against the live project list on reconnect.
+    return {
+      ok: true,
+      host: hostInfo,
+      project: {
+        path: allowedRef.projectPath,
+        name:
+          allowedRef.projectName || botProjectBasename(allowedRef.projectPath, hostInfo.platform),
+      },
+    }
+  }
+
+  // targetMode === 'all'
+  const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
+  if (!hostInfo) {
+    return {
+      ok: false,
+      reason:
+        targetHostId === null
+          ? 'Local Home Host target is unavailable.'
+          : `Remote computer "${targetHostId}" is not a paired host.`,
+    }
+  }
+  const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
+  const matched = hostInfo.projects.find(
+    (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
+  )
+  if (!matched) {
+    if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
+      return {
+        ok: false,
+        reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
+      }
+    }
+    return {
+      ok: false,
+      reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+    }
+  }
+  return { ok: true, host: hostInfo, project: matched }
 }
 
 export function isBotLimits(value: unknown): value is BotLimits {
@@ -713,6 +1053,7 @@ export function isBotCardFields(value: unknown): value is BotCardFields {
     isAgentId(o.agentId) &&
     (o.model === null || typeof o.model === 'string') &&
     (o.effort === null || typeof o.effort === 'string') &&
+    (o.targetMode === undefined || isBotTargetMode(o.targetMode)) &&
     Array.isArray(o.targets) &&
     o.targets.length <= BOT_MAX_TARGETS &&
     o.targets.every(isBotTargetRef) &&

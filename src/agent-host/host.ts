@@ -1159,7 +1159,7 @@ export class AgentHost {
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
       delete: (botId, keepSessions) => this.bots.delete(botId, keepSessions),
-      listTargets: () => this.bots.listTargets(),
+      listTargets: (botId) => this.bots.listTargets(botId),
       dispatch: (params) => this.bots.dispatch(params),
       workOf: (botId) => this.bots.workOf(botId),
       sendToWorkSession: (requestId, text) => this.bots.sendToWorkSession(requestId, text),
@@ -1167,7 +1167,8 @@ export class AgentHost {
       handoff: (params) => this.bots.handoff(params),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
-      botIdOfSession: (sessionId) => this.bots.botIdOfMainSession(sessionId),
+      botIdOfSession: (sessionId) =>
+        this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
       sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
       agents: () => this.agents.statuses(),
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
@@ -5776,7 +5777,9 @@ export class AgentHost {
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.readAvatar': ({ botId }) => this.bots.readAvatar(botId),
-      'bots.listTargets': async () => ({ targets: await this.bots.listTargets() }),
+      'bots.listTargets': async (params) => ({
+        targets: await this.bots.listTargets(params?.botId),
+      }),
       'bots.handoff': (params) => this.bots.handoff(params),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),
