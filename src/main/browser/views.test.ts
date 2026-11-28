@@ -53,9 +53,17 @@ class FakeWebContents extends EventEmitter {
   private url = ''
   private title = ''
   private destroyed = false
+  private crashed = false
+  private loading = false
   private zoomFactor = 1
   readonly loadUrls: string[] = []
+  readonly events: string[] = []
+  throttling: boolean[] = []
   reloadCount = 0
+  frameCallback: ((image: unknown, dirtyRect: unknown) => void) | null = null
+  captureHandler:
+    ((rect?: unknown) => Promise<{ isEmpty(): boolean; toDataURL(): string }>) | null = null
+  executeHandler: ((code: string) => Promise<unknown>) | null = null
 
   getURL(): string {
     return this.url
@@ -74,18 +82,64 @@ class FakeWebContents extends EventEmitter {
   }
 
   isCrashed(): boolean {
-    return false
+    return this.crashed
+  }
+
+  setCrashed(crashed: boolean): void {
+    this.crashed = crashed
+  }
+
+  isLoading(): boolean {
+    return this.loading
+  }
+
+  setLoading(loading: boolean): void {
+    this.loading = loading
   }
 
   getZoomFactor(): number {
     return this.zoomFactor
   }
 
-  setBackgroundThrottling(): void {}
+  setBackgroundThrottling(allowed: boolean): void {
+    this.throttling.push(allowed)
+    this.events.push(`throttle:${allowed}`)
+  }
+
   setWindowOpenHandler(): void {}
   stop(): void {}
   reload(): void {
     this.reloadCount += 1
+  }
+
+  invalidate(): void {
+    this.events.push('invalidate')
+  }
+
+  beginFrameSubscription(
+    onlyDirtyOrCallback: boolean | ((image: unknown, dirtyRect: unknown) => void),
+    maybeCallback?: (image: unknown, dirtyRect: unknown) => void,
+  ): void {
+    this.events.push('beginFrameSubscription')
+    this.frameCallback =
+      typeof onlyDirtyOrCallback === 'function' ? onlyDirtyOrCallback : (maybeCallback ?? null)
+  }
+
+  endFrameSubscription(): void {
+    this.events.push('endFrameSubscription')
+    this.frameCallback = null
+  }
+
+  async capturePage(rect?: unknown): Promise<{ isEmpty(): boolean; toDataURL(): string }> {
+    this.events.push(rect ? 'capturePage:rect' : 'capturePage:full')
+    if (this.captureHandler) return this.captureHandler(rect)
+    return { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,STILL' }
+  }
+
+  async executeJavaScript(code: string): Promise<unknown> {
+    this.events.push('executeJavaScript')
+    if (this.executeHandler) return this.executeHandler(code)
+    return true
   }
 
   async loadURL(url: string): Promise<void> {
@@ -125,6 +179,7 @@ class FakeWebContentsView {
 
   setVisible(visible: boolean): void {
     this.visible = visible
+    this.webContents.events.push(`setVisible:${visible}`)
   }
 }
 
@@ -207,7 +262,7 @@ if (!process.versions.chrome) {
   Object.defineProperty(process.versions, 'chrome', { value: '152.0.0.0', configurable: true })
 }
 
-const { BrowserViews } = await import('./views')
+const { BrowserViews, THAW_FRAME_TIMEOUT_MS, THAW_PAINT_TIMEOUT_MS } = await import('./views')
 const { BrowserTools } = await import('./tools')
 
 const TALL_PANE: BrowserBounds = { x: 400, y: 64, width: 780, height: 920, radius: 10 }
@@ -1140,5 +1195,216 @@ describe('BrowserViews element annotation mode (#1812)', () => {
       true,
     )
     expect(await views.setAnnotate('s1', true)).toBe(false)
+  })
+})
+
+describe('BrowserViews freeze and thaw anti-flash lifecycle (#3106)', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  it('warms a fresh compositor frame before showing the view and unsubscribes only after setVisible(true)', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/video')
+    const view = createdViews.at(-1)!
+
+    // 1. 冻结：截屏后关闭后台节流再隐藏视图，避免短暂覆盖时页面被后台节流。
+    view.webContents.events.length = 0
+    const still = await views.freeze('s1')
+    expect(still).toBe('data:image/png;base64,STILL')
+    expect(view.visible).toBe(false)
+    expect(view.webContents.events).toEqual([
+      'capturePage:full',
+      'throttle:false',
+      'setVisible:false',
+    ])
+
+    // 2. 解冻：先订阅帧并在隐藏状态下触发重绘；在首帧到达前不得提前 setVisible(true)。
+    const microCapture = deferred<{ isEmpty(): boolean; toDataURL(): string }>()
+    const paintConfirm = deferred<boolean>()
+    view.webContents.captureHandler = () => microCapture.promise
+    view.webContents.executeHandler = () => paintConfirm.promise
+    view.webContents.events.length = 0
+
+    let thawed = false
+    const thawPromise = views.thaw('s1').then(() => {
+      thawed = true
+    })
+    await Promise.resolve()
+
+    expect(view.visible).toBe(false)
+    expect(view.webContents.frameCallback).not.toBeNull()
+    expect(view.webContents.events).toEqual([
+      'beginFrameSubscription',
+      'invalidate',
+      'capturePage:rect',
+    ])
+
+    // 模拟合成器提交首帧：必须先 setVisible(true) 恢复显示并恢复后台节流，再结束帧订阅。
+    view.webContents.frameCallback?.({}, { x: 0, y: 0, width: 100, height: 100 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(view.visible).toBe(true)
+    expect(thawed).toBe(false)
+    const showIdx = view.webContents.events.indexOf('setVisible:true')
+    const endSubIdx = view.webContents.events.indexOf('endFrameSubscription')
+    const execIdx = view.webContents.events.indexOf('executeJavaScript')
+    expect(showIdx).toBeGreaterThan(-1)
+    expect(endSubIdx).toBeGreaterThan(showIdx)
+    expect(execIdx).toBeGreaterThan(endSubIdx)
+    expect(view.webContents.throttling.at(-1)).toBe(true)
+
+    // 页面完成一帧 rAF 提交后，thaw Promise 才结束，渲染进程此时安全撤掉 .kp-view__still。
+    paintConfirm.resolve(true)
+    await thawPromise
+    expect(thawed).toBe(true)
+  })
+
+  it('completes thaw promptly on static pages via 1x1 capturePage without waiting for timeout', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/static')
+    const view = createdViews.at(-1)!
+
+    expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+
+    const microCapture = deferred<{ isEmpty(): boolean; toDataURL(): string }>()
+    view.webContents.captureHandler = () => microCapture.promise
+    view.webContents.events.length = 0
+
+    const thawPromise = views.thaw('s1')
+    await Promise.resolve()
+    expect(view.visible).toBe(false)
+
+    // 静止页面未触发 beginFrameSubscription 回调，但 1x1 capturePage 确认表面就绪。
+    microCapture.resolve({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,PX' })
+    await thawPromise
+
+    expect(view.visible).toBe(true)
+    expect(view.webContents.events.indexOf('setVisible:true')).toBeLessThan(
+      view.webContents.events.indexOf('endFrameSubscription'),
+    )
+  })
+
+  it('falls back cleanly after bounded timeouts when a page stalls and never hangs thaw()', async () => {
+    vi.useFakeTimers()
+    try {
+      const { views } = makeHarness()
+      views.show('s1')
+      views.setBounds('s1', WIDE_PANE)
+      views.navigate('s1', 'https://example.com/stalled')
+      const view = createdViews.at(-1)!
+
+      expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+
+      // 模拟卡死页面：帧订阅不回调、capturePage 永不返回、executeJavaScript 永不返回。
+      view.webContents.captureHandler = () => new Promise(() => {})
+      view.webContents.executeHandler = () => new Promise(() => {})
+
+      let done = false
+      const thawPromise = views.thaw('s1').then(() => {
+        done = true
+      })
+
+      await vi.advanceTimersByTimeAsync(THAW_FRAME_TIMEOUT_MS - 1)
+      expect(view.visible).toBe(false)
+      expect(done).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(view.visible).toBe(true)
+      expect(done).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(THAW_PAINT_TIMEOUT_MS)
+      await thawPromise
+      expect(done).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts an in-flight thaw and reuses the cached still if freeze() is called again mid-thaw', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/race')
+    const view = createdViews.at(-1)!
+
+    const firstStill = await views.freeze('s1')
+    expect(firstStill).toBe('data:image/png;base64,STILL')
+    expect(view.visible).toBe(false)
+
+    // 启动解冻并暂停在等待帧阶段。
+    view.webContents.captureHandler = () => new Promise(() => {})
+    view.webContents.events.length = 0
+    const thawPromise = views.thaw('s1')
+    await Promise.resolve()
+    expect(view.webContents.frameCallback).not.toBeNull()
+
+    // 解冻未完成时新浮层再次触发 freeze()：应取消在途解冻、不调用 setVisible(true)，并复用截图。
+    const secondStill = await views.freeze('s1')
+    await thawPromise
+
+    expect(secondStill).toBe(firstStill)
+    expect(view.visible).toBe(false)
+    expect(view.webContents.events).toContain('endFrameSubscription')
+    expect(view.webContents.events).not.toContain('setVisible:true')
+  })
+
+  it('drops a stale freeze() if thaw() or hide() runs while capturePage() is still pending', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/slow-capture')
+    const view = createdViews.at(-1)!
+
+    const pendingCapture = deferred<{ isEmpty(): boolean; toDataURL(): string }>()
+    view.webContents.captureHandler = () => pendingCapture.promise
+
+    const freezePromise = views.freeze('s1')
+    await Promise.resolve()
+
+    // 截屏尚未完成时浮层已关闭并调用 thaw()：待截屏返回后不得再隐藏视图。
+    await views.thaw('s1')
+    pendingCapture.resolve({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,LATE' })
+    expect(await freezePromise).toBeNull()
+    expect(view.visible).toBe(true)
+  })
+
+  it('resolves thaw() safely without throwing when the tab closes or crashes mid-thaw', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/closing')
+    const view = createdViews.at(-1)!
+
+    expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+    view.webContents.captureHandler = () => new Promise(() => {})
+
+    // 解冻等待期间关闭浏览器，Promise 应立即安全结束，不抛错也不访问已销毁视图。
+    const thawPromise = views.thaw('s1')
+    await Promise.resolve()
+    views.close('s1')
+    await expect(thawPromise).resolves.toBeUndefined()
+    expect(view.webContents.isDestroyed()).toBe(true)
+
+    // 页面崩溃后解冻应跳过等待帧，直接同步恢复状态。
+    views.navigate('s1', 'https://example.com/crashed')
+    const crashedView = createdViews.at(-1)!
+    expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+    crashedView.webContents.setCrashed(true)
+    crashedView.webContents.events.length = 0
+    await views.thaw('s1')
+    expect(crashedView.visible).toBe(true)
+    expect(crashedView.webContents.events).not.toContain('beginFrameSubscription')
   })
 })

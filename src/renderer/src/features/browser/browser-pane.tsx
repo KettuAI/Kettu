@@ -87,6 +87,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // geometry updates (typing in a popover, dragging a card) do not spam capturePage IPCs.
   const freezingSession = useRef<string | null>(null)
   const frozenSession = useRef<string | null>(null)
+  // 单调递增的冻结/解冻序号，防止异步 thaw 完成后误清已被后续 freeze 替换的新截图，或跳过在途 freeze 的解冻。
+  const freezeOp = useRef(0)
   const name = agentId ? agentName(agentId, hostId) : t('empty.agent')
 
   // The pane shows the page, so the toggle's dot has done its work.
@@ -149,10 +151,18 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     cancelAnimationFrame(coverCheck.current)
     if (!sessionId) return
     const thaw = () => {
+      const needsThaw =
+        Boolean(useBrowserStore.getState().stills[sessionId]) ||
+        frozenSession.current === sessionId ||
+        freezingSession.current === sessionId
       if (frozenSession.current === sessionId) frozenSession.current = null
-      if (!useBrowserStore.getState().stills[sessionId]) return
+      if (freezingSession.current === sessionId) freezingSession.current = null
+      if (!needsThaw) return
+      const op = ++freezeOp.current
       void window.kettu.browser.thaw(sessionId).finally(() => {
-        useBrowserStore.getState().setStill(sessionId, null)
+        if (freezeOp.current === op) {
+          useBrowserStore.getState().setStill(sessionId, null)
+        }
       })
     }
     if (Object.keys(useOverlayStore.getState().open).length === 0) {
@@ -169,11 +179,12 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         return
       }
       if (freezingSession.current === sessionId) return
+      const op = ++freezeOp.current
       freezingSession.current = sessionId
       void window.kettu.browser
         .freeze(sessionId)
         .then((image) => {
-          if (!image) return
+          if (!image || freezeOp.current !== op) return
           // Overlays may open and close while the page is captured, and a later check finds the
           // page already frozen, so whether to keep the still is decided by what covers it now.
           const now = page.current
@@ -182,14 +193,19 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
             useBrowserStore.getState().setStill(sessionId, image)
           } else {
             if (frozenSession.current === sessionId) frozenSession.current = null
+            const thawOp = ++freezeOp.current
             void window.kettu.browser.thaw(sessionId).finally(() => {
-              useBrowserStore.getState().setStill(sessionId, null)
+              if (freezeOp.current === thawOp) {
+                useBrowserStore.getState().setStill(sessionId, null)
+              }
             })
           }
         })
         .catch(() => {})
         .finally(() => {
-          if (freezingSession.current === sessionId) freezingSession.current = null
+          if (freezingSession.current === sessionId && freezeOp.current === op) {
+            freezingSession.current = null
+          }
         })
     })
   }, [sessionId])
@@ -198,11 +214,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // the pill on the page names the session's agent.
   useEffect(() => {
     if (!sessionId) return
+    freezeOp.current += 1
     frozenSession.current = null
     freezingSession.current = null
     void window.kettu.browser.show(sessionId, agent)
     checkCover()
     return () => {
+      freezeOp.current += 1
       frozenSession.current = null
       freezingSession.current = null
       void window.kettu.browser.hide(sessionId)
@@ -248,9 +266,14 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     live.current = sessionId
     return () => {
       live.current = null
+      freezeOp.current += 1
+      const hadFreeze =
+        Boolean(useBrowserStore.getState().stills[sessionId]) ||
+        frozenSession.current === sessionId ||
+        freezingSession.current === sessionId
       frozenSession.current = null
       freezingSession.current = null
-      if (!useBrowserStore.getState().stills[sessionId]) return
+      if (!hadFreeze) return
       void window.kettu.browser.thaw(sessionId)
       useBrowserStore.getState().setStill(sessionId, null)
     }

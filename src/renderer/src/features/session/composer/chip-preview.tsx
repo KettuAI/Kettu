@@ -45,7 +45,7 @@ export function ChipPreview({
   if (chip.kind === 'command') return null
   if (chip.kind === 'bot' && chip.bot) {
     return (
-      <div className="flex w-72 flex-col gap-1.5 p-2.5">
+      <div className="flex w-72 max-w-full flex-col gap-1.5 p-2.5">
         <div className="flex items-center gap-2 text-small">
           <BotAvatar avatar={chip.bot.avatar} name={chip.bot.name} botId={chip.bot.id} size={24} />
           <div className="min-w-0 flex-1">
@@ -71,7 +71,7 @@ export function ChipPreview({
     const entry = commands?.find((c) => c.name === chip.name)
     const source = commandSourceName(entry?.source, t) ?? agentName
     return (
-      <div className="flex w-75 flex-col gap-1.5 p-2.5">
+      <div className="flex w-75 max-w-full flex-col gap-1.5 p-2.5">
         <div className="flex items-center gap-1.75 text-small">
           <Glyph icon={SparklesIcon} className="size-3.5 shrink-0 text-control-on" />
           <span className="min-w-0 flex-1 truncate font-medium text-primary">
@@ -92,13 +92,13 @@ export function ChipPreview({
     if (reference) {
       const targetHost = hostId ?? (projectPath ? hostOfPath(projectPath) : null)
       return (
-        <div className={REFERENCE_CARD_CLASS}>
+        <div className={cn(REFERENCE_CARD_CLASS, 'max-w-full')}>
           <ReferenceCard reference={reference} hostId={targetHost} />
         </div>
       )
     }
     return (
-      <div className="flex w-75 flex-col gap-2 p-3">
+      <div className="flex w-75 max-w-full flex-col gap-2 p-3">
         <div className="flex min-w-0 items-center gap-1.75 text-small text-tertiary">
           <Glyph icon={GlobalIcon} className="size-3.5 shrink-0" />
           <span className="min-w-0 truncate">
@@ -120,7 +120,7 @@ export function ChipPreview({
   }
   if (chip.kind === 'image') {
     return (
-      <div className="flex w-70 flex-col gap-2 p-2">
+      <div className="flex w-70 max-w-full flex-col gap-2 p-2">
         {item?.thumb ? (
           <img
             src={item.thumb}
@@ -155,7 +155,7 @@ export function ChipPreview({
   if (chip.kind === 'folder' || chip.missing) {
     const icon = chip.kind === 'folder' ? Folder01Icon : File01Icon
     return (
-      <div className="flex w-75 flex-col gap-1.5 p-2.5">
+      <div className="flex w-75 max-w-full flex-col gap-1.5 p-2.5">
         <div className="flex items-center gap-2">
           <Glyph icon={icon} className="size-3.5 shrink-0 text-tertiary" />
           <span className="min-w-0 flex-1 truncate font-mono text-caption text-secondary">
@@ -200,7 +200,7 @@ function FilePreview({
   const text = read?.kind === 'text' ? read.text.split('\n') : null
   const shown = text?.slice(first - 1, first - 1 + (end ? end - first + 1 : PREVIEW_LINES)) ?? []
   return (
-    <div className="flex w-85 flex-col p-2.5">
+    <div className="flex w-85 max-w-full flex-col p-2.5">
       <div className="mb-2 flex items-center gap-2">
         <Glyph icon={File01Icon} className="size-3.5 shrink-0 text-tertiary" />
         <span className="min-w-0 flex-1 truncate font-mono text-caption text-secondary">

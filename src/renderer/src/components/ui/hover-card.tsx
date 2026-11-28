@@ -26,11 +26,21 @@ function HoverCardContent({
   align = 'center',
   alignOffset = 4,
   anchor,
+  collisionBoundary,
+  collisionPadding,
+  collisionAvoidance,
   ...props
 }: PreviewCardPrimitive.Popup.Props &
   Pick<
     PreviewCardPrimitive.Positioner.Props,
-    'align' | 'alignOffset' | 'side' | 'sideOffset' | 'anchor'
+    | 'align'
+    | 'alignOffset'
+    | 'side'
+    | 'sideOffset'
+    | 'anchor'
+    | 'collisionBoundary'
+    | 'collisionPadding'
+    | 'collisionAvoidance'
   >) {
   return (
     <PreviewCardPrimitive.Portal data-slot="hover-card-portal">
@@ -40,6 +50,9 @@ function HoverCardContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
+        collisionBoundary={collisionBoundary}
+        collisionPadding={collisionPadding}
+        collisionAvoidance={collisionAvoidance}
         className="isolate z-(--layer-menu)"
       >
         <PreviewCardPrimitive.Popup

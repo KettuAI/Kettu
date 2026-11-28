@@ -76,6 +76,12 @@ const COVER_TRIES = 6
 /** How long a still of a page may take; a page that draws no frame gets no cover. */
 const STILL_MS = 500
 
+/** 解冻恢复可见前等待合成器产出首个有效帧的最长时限（毫秒），超时后降级直接显示以避免阻塞。 */
+export const THAW_FRAME_TIMEOUT_MS = 120
+
+/** 恢复可见后等待页面提交一帧绘制再通知渲染进程移除静态截图的最长时限（毫秒）。 */
+export const THAW_PAINT_TIMEOUT_MS = 48
+
 /** How long a page may take to confirm its size before what waits on it goes on. */
 const SIZE_MS = 2_000
 
@@ -154,7 +160,20 @@ function delay(ms: number): Promise<void> {
 
 /** What a page's view shows now, or null when it cannot be read in time. */
 function stillOf(contents: WebContents): Promise<Electron.NativeImage | null> {
-  return Promise.race([contents.capturePage().catch(() => null), delay(STILL_MS).then(() => null)])
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (image: Electron.NativeImage | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(image)
+    }
+    const timer = setTimeout(() => finish(null), STILL_MS)
+    void contents
+      .capturePage()
+      .then((image) => finish(image))
+      .catch(() => finish(null))
+  })
 }
 
 interface Browser {
@@ -165,6 +184,14 @@ interface Browser {
   framed: boolean
   shown: boolean
   frozen: boolean
+  /** 当前会话是否处于 Agent 驱动态（用于配合冻结状态统一同步后台节流策略）。 */
+  driving: boolean
+  /** 单调递增的冻结/解冻操作序号，用于取消并发 freeze/thaw 或面板/标签切换时的过期异步流程。 */
+  freezeOp: number
+  /** 最近一次成功冻结捕获的截图 dataURL，供解冻中途被再次冻结时直接复用。 */
+  frozenStill: string | null
+  /** 中断正在等待新帧或绘制确认的解冻流程。 */
+  abortThaw: (() => void) | null
   /** The session's agent, as the pane names it, for the overlay's pill. */
   agent: ControlAgent | null
 }
@@ -412,12 +439,17 @@ export class BrowserViews {
     for (const other of this.browsers.values()) {
       if (other !== browser && other.shown) {
         other.shown = false
+        other.frozen = false
+        this.cancelFreeze(other)
+        this.syncThrottling(other)
         this.disableBrowserAnnotate(other)
         this.present(other)
       }
     }
     browser.shown = true
     browser.frozen = false
+    this.cancelFreeze(browser)
+    this.syncThrottling(browser)
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
@@ -428,6 +460,8 @@ export class BrowserViews {
     if (!browser) return
     browser.shown = false
     browser.frozen = false
+    this.cancelFreeze(browser)
+    this.syncThrottling(browser)
     this.disableBrowserAnnotate(browser)
     this.present(browser)
     this.syncOverlay()
@@ -442,6 +476,8 @@ export class BrowserViews {
     if (browser) {
       browser.shown = false
       browser.frozen = false
+      this.cancelFreeze(browser)
+      this.syncThrottling(browser)
       this.disableBrowserAnnotate(browser)
       this.present(browser)
     }
@@ -457,6 +493,8 @@ export class BrowserViews {
   close(sessionId: string): void {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
+    browser.frozen = false
+    this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser, false)
     for (const tab of this.tabsOf(browser)) this.dropTab(tab)
     browser.strip.clear()
@@ -470,8 +508,10 @@ export class BrowserViews {
   newTab(sessionId: string): string | null {
     const browser = this.browser(sessionId)
     if (browser.strip.size >= MAX_SESSION_TABS) return null
+    this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser)
     const tab = this.addTab(browser, { select: true, agent: false })
+    this.syncThrottling(browser)
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
@@ -482,6 +522,8 @@ export class BrowserViews {
   selectTab(sessionId: string, tabId: string): void {
     const browser = this.browsers.get(sessionId)
     if (!browser?.strip.select(tabId)) return
+    this.cancelFreeze(browser)
+    this.syncThrottling(browser)
     this.disableBrowserAnnotate(browser)
     this.present(browser)
     this.emit(browser)
@@ -493,6 +535,8 @@ export class BrowserViews {
     const browser = this.browsers.get(sessionId)
     if (!browser?.strip.has(tabId)) return
     if (browser.strip.size === 1) return this.close(sessionId)
+    const wasSelected = browser.strip.selected === tabId
+    if (wasSelected) this.cancelFreeze(browser)
     const wasAgent = browser.strip.agent === tabId
     const tab = this.tabs.get(tabId)
     if (tab) {
@@ -500,6 +544,7 @@ export class BrowserViews {
       this.dropTab(tab)
     }
     browser.strip.remove(tabId)
+    this.syncThrottling(browser)
     this.disableBrowserAnnotate(browser)
     if (wasAgent && browser.strip.agent === null) {
       this.deps.agentTabClosed?.(sessionId)
@@ -560,6 +605,8 @@ export class BrowserViews {
         : null
     if (match) {
       if (browser.strip.select(match.id)) {
+        this.cancelFreeze(browser)
+        this.syncThrottling(browser)
         this.disableBrowserAnnotate(browser)
         this.present(browser)
         this.emit(browser)
@@ -578,6 +625,8 @@ export class BrowserViews {
           : (this.tabsOf(browser).findLast((tab) => !this.holdsInput(tab)) ?? selected)
       if (!fallback) return
       if (browser.strip.select(fallback.id)) {
+        this.cancelFreeze(browser)
+        this.syncThrottling(browser)
         this.disableBrowserAnnotate(browser)
         this.present(browser)
       }
@@ -585,8 +634,10 @@ export class BrowserViews {
       this.syncOverlay()
       return
     }
+    this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser)
     const tab = this.addTab(browser, { select: true, agent: false })
+    this.syncThrottling(browser)
     this.present(browser)
     this.open(tab, url)
     this.syncOverlay()
@@ -614,9 +665,8 @@ export class BrowserViews {
   setDriving(sessionId: string, driving: boolean): void {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
-    for (const tab of this.tabsOf(browser)) {
-      this.contentsOf(tab)?.setBackgroundThrottling(!driving)
-    }
+    browser.driving = driving
+    this.syncThrottling(browser)
   }
 
   /**
@@ -776,7 +826,10 @@ export class BrowserViews {
   agentNewTab(sessionId: string): string | null {
     const browser = this.browser(sessionId)
     if (browser.strip.size >= MAX_SESSION_TABS) return null
-    const tab = this.addTab(browser, { select: this.following(browser), agent: true })
+    const select = this.following(browser)
+    if (select) this.cancelFreeze(browser)
+    const tab = this.addTab(browser, { select, agent: true })
+    this.syncThrottling(browser)
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
@@ -791,9 +844,11 @@ export class BrowserViews {
     const follow = this.following(browser)
     browser.strip.setAgent(tabId)
     if (follow) {
+      this.cancelFreeze(browser)
       this.disableBrowserAnnotate(browser)
       browser.strip.select(tabId)
     }
+    this.syncThrottling(browser)
     this.syncDesktopFreeze(browser)
     this.present(browser)
     this.emit(browser)
@@ -952,13 +1007,35 @@ export class BrowserViews {
   async freeze(sessionId: string): Promise<string | null> {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
-    if (!browser || !tab?.view || !browser.shown || browser.frozen) return null
-    const image = await tab.view.webContents.capturePage()
-    if (image.isEmpty()) return null
+    const contents = this.contentsOf(tab)
+    if (!browser || !tab?.view || !contents || !browser.shown) return null
+    // 若正在解冻过程中再次收到冻结请求，立即取消在途解冻并复用尚未释放的静态截图。
+    if (browser.frozen) {
+      browser.freezeOp += 1
+      this.abortPendingThaw(browser)
+      return browser.frozenStill
+    }
+    const op = ++browser.freezeOp
+    this.abortPendingThaw(browser)
+    const image = await stillOf(contents)
+    if (!image || image.isEmpty()) return null
+    // 截屏异步期间若发生了 thaw / hide / close / tab 切换或页面销毁，直接丢弃本次冻结。
+    if (
+      browser.freezeOp !== op ||
+      !browser.shown ||
+      this.selectedTab(browser) !== tab ||
+      this.contentsOf(tab) !== contents
+    ) {
+      return null
+    }
+    const still = image.toDataURL()
     browser.frozen = true
+    browser.frozenStill = still
+    // 短暂覆盖冻结期间关闭当前标签的后台节流，减少恢复可见时的合成器唤醒延迟。
+    this.syncThrottling(browser)
     this.present(browser)
     this.syncOverlay()
-    return image.toDataURL()
+    return still
   }
 
   /**
@@ -991,12 +1068,133 @@ export class BrowserViews {
     }
   }
 
-  thaw(sessionId: string): void {
+  async thaw(sessionId: string): Promise<void> {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
-    browser.frozen = false
-    this.present(browser)
-    this.syncOverlay()
+    const op = ++browser.freezeOp
+    this.abortPendingThaw(browser)
+    if (!browser.frozen) {
+      browser.frozenStill = null
+      this.syncThrottling(browser)
+      return
+    }
+    const tab = this.selectedTab(browser)
+    const contents = this.contentsOf(tab)
+    const shouldWarm =
+      browser.shown &&
+      browser.framed &&
+      tab?.view != null &&
+      contents !== null &&
+      !contents.isCrashed()
+
+    if (!shouldWarm) {
+      browser.frozen = false
+      browser.frozenStill = null
+      this.syncThrottling(browser)
+      this.present(browser)
+      this.syncOverlay()
+      return
+    }
+
+    let subscribed = false
+    const endSubscription = (): void => {
+      if (!subscribed) return
+      subscribed = false
+      if (!contents.isDestroyed()) {
+        try {
+          contents.endFrameSubscription()
+        } catch {
+          // 忽略视图已销毁或订阅已结束时的异常。
+        }
+      }
+    }
+
+    try {
+      // 在视图仍保持隐藏（主窗口 DOM 的 .kp-view__still 继续兜底显示）期间，
+      // 通过帧订阅持有 capturer 引用促使 Chromium 提前合成有效 GPU 帧，避免直接 setVisible(true) 闪现黑屏。
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          if (browser.abortThaw === finish) browser.abortThaw = null
+          resolve()
+        }
+        const timer = setTimeout(finish, THAW_FRAME_TIMEOUT_MS)
+        browser.abortThaw = finish
+
+        let hasSignal = false
+        if (typeof contents.beginFrameSubscription === 'function') {
+          try {
+            contents.beginFrameSubscription(true, () => finish())
+            subscribed = true
+            hasSignal = true
+          } catch {
+            // 降级依赖后续采样或超时。
+          }
+        }
+        if (typeof contents.invalidate === 'function') {
+          try {
+            contents.invalidate()
+          } catch {
+            // 忽略不支持主动重绘时的异常。
+          }
+        }
+        // 对静止页面，帧订阅可能不会立即产生新帧；用 1x1 像素微采样强制触发一次 CopyOutputRequest 确认表面就绪。
+        if (typeof contents.capturePage === 'function') {
+          hasSignal = true
+          void contents
+            .capturePage({ x: 0, y: 0, width: 1, height: 1 })
+            .then((image) => {
+              if (!image.isEmpty()) finish()
+            })
+            .catch(() => {})
+        }
+        if (!hasSignal) finish()
+      })
+
+      // 等待期间若被再次 freeze / hide / close / tab 切换打断，放弃恢复显示。
+      if (browser.freezeOp !== op) return
+
+      // 先在 capturer 仍锁定 GPU Surface 时恢复视图可见，再在 finally 中解除帧订阅，实现无缝交接。
+      browser.frozen = false
+      browser.frozenStill = null
+      this.syncThrottling(browser)
+      this.present(browser)
+      this.syncOverlay()
+    } finally {
+      endSubscription()
+    }
+
+    // 视图可见后再等待页面提交一帧绘制（受短超时保护），确保原生画面已上屏后渲染进程才撤掉 .kp-view__still。
+    if (
+      browser.freezeOp === op &&
+      !contents.isDestroyed() &&
+      !contents.isCrashed() &&
+      !tab.loading &&
+      !(typeof contents.isLoading === 'function' && contents.isLoading()) &&
+      typeof contents.executeJavaScript === 'function'
+    ) {
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          if (browser.abortThaw === finish) browser.abortThaw = null
+          resolve()
+        }
+        const timer = setTimeout(finish, THAW_PAINT_TIMEOUT_MS)
+        browser.abortThaw = finish
+        void contents
+          .executeJavaScript('new Promise((r) => requestAnimationFrame(() => r(true)))', false)
+          .then(
+            () => finish(),
+            () => finish(),
+          )
+      })
+    }
   }
 
   async clearData(): Promise<void> {
@@ -1007,6 +1205,8 @@ export class BrowserViews {
   /** Closes every open browser across all sessions (for example once the last app window closes). */
   closeAll(): void {
     for (const [sessionId, browser] of [...this.browsers]) {
+      browser.frozen = false
+      this.cancelFreeze(browser)
       this.disableBrowserAnnotate(browser, false)
       for (const tab of this.tabsOf(browser)) this.dropTab(tab)
       browser.strip.clear()
@@ -1023,6 +1223,8 @@ export class BrowserViews {
     const live = new Set(sessionIds)
     for (const [sessionId, browser] of this.browsers) {
       if (live.has(sessionId)) continue
+      browser.frozen = false
+      this.cancelFreeze(browser)
       for (const tab of this.tabsOf(browser)) this.dropTab(tab)
       this.origins.close(sessionId)
       this.browsers.delete(sessionId)
@@ -1042,11 +1244,40 @@ export class BrowserViews {
         framed: false,
         shown: false,
         frozen: false,
+        driving: false,
+        freezeOp: 0,
+        frozenStill: null,
+        abortThaw: null,
         agent: null,
       }
       this.browsers.set(sessionId, browser)
     }
     return browser
+  }
+
+  /** 中断当前挂起的解冻等待回调（不改动 freezeOp）。 */
+  private abortPendingThaw(browser: Browser): void {
+    const abort = browser.abortThaw
+    browser.abortThaw = null
+    abort?.()
+  }
+
+  /** 递增操作序号并终止当前会话在途的异步冻结/解冻流程，同时清理缓存的静态截图。 */
+  private cancelFreeze(browser: Browser): void {
+    browser.freezeOp += 1
+    browser.frozenStill = null
+    this.abortPendingThaw(browser)
+  }
+
+  /** 统一同步会话内各标签的后台节流：Agent 驱动态或当前显示标签处于临时覆盖冻结时保持非节流。 */
+  private syncThrottling(browser: Browser): void {
+    const driving =
+      browser.driving || (this.deps.control?.(browser.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
+    const selectedId = browser.strip.selected
+    for (const tab of this.tabsOf(browser)) {
+      const keepWarm = driving || (browser.shown && browser.frozen && tab.id === selectedId)
+      this.contentsOf(tab)?.setBackgroundThrottling(!keepWarm)
+    }
   }
 
   private tabsOf(browser: Browser): Tab[] {
@@ -1333,8 +1564,13 @@ export class BrowserViews {
     this.size(tab)
     this.deps.created?.(tab.id, view.webContents)
     this.syncOverlay()
-    const driving = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
-    view.webContents.setBackgroundThrottling(!driving)
+    const browser = this.browsers.get(tab.sessionId)
+    if (browser) {
+      this.syncThrottling(browser)
+    } else {
+      const driving = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
+      view.webContents.setBackgroundThrottling(!driving)
+    }
     return view
   }
 
@@ -1746,6 +1982,8 @@ export class BrowserViews {
     contents.on('render-process-gone', (_event, details) => {
       // A page closed on purpose is gone before its renderer.
       if (tab.view?.webContents !== contents) return
+      const browser = this.browsers.get(tab.sessionId)
+      if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
       fail('crashed', 'The page crashed.')
     })
@@ -1816,6 +2054,8 @@ export class BrowserViews {
     contents.once('destroyed', () => {
       // The view drops its contents once they are destroyed, so it is compared itself.
       if (tab.view !== view) return
+      const browser = this.browsers.get(tab.sessionId)
+      if (browser && browser.strip.selected === tab.id) this.cancelFreeze(browser)
       const window = this.deps.window()
       if (window && !window.isDestroyed()) window.contentView.removeChildView(view)
       if (this.overlayTab === tab.id) {
@@ -2208,6 +2448,7 @@ export class BrowserViews {
           void this.disableAnnotate(tab)
         }
       }
+      this.syncThrottling(browser)
       this.syncDesktopFreeze(browser)
       this.emit(browser)
     }

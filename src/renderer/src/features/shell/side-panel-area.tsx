@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   useDefaultLayout,
   useGroupRef,
@@ -36,6 +36,7 @@ import {
   type TerminalPlacement,
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
+import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
 import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
@@ -155,6 +156,11 @@ export function SidePanelArea({
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
   const mainColRef = useRef<HTMLDivElement>(null)
+  const [mainCol, setMainCol] = useState<HTMLDivElement | null>(null)
+  const setMainColElement = useCallback((node: HTMLDivElement | null) => {
+    mainColRef.current = node
+    setMainCol(node)
+  }, [])
   const paneRef = usePanelRef()
   // The layout before the drag that folds the content, which Restore brings back.
   const settled = useRef<Layout | null>(null)
@@ -263,11 +269,14 @@ export function SidePanelArea({
         {/* Under the maximized panel, or folded away, the content keeps its state but is not
             rendered, and its sheet's edge gives way to the panel's. */}
         <div
-          ref={mainColRef}
+          ref={setMainColElement}
           inert={maximized || folded}
           className={cn('kp-main-col', (maximized || folded) && '[content-visibility:hidden]')}
         >
-          <div className="kp-main-col__body">{children}</div>
+          {/* 右侧面板展开且主列可见时，向主列内的悬停预览提供边界约束，避免越过中缝覆盖浏览器原生视图。 */}
+          <OverlayBoundaryContext value={held && !maximized && !folded ? mainCol : null}>
+            <div className="kp-main-col__body">{children}</div>
+          </OverlayBoundaryContext>
           {bottomOpen && panel && (
             <TerminalBottomDock panel={panel} projectPath={projectPath} containerRef={mainColRef} />
           )}
