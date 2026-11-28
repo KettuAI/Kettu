@@ -81,7 +81,7 @@ const settings: SettingsFile = {
   remote: {
     ...DEFAULT_SETTINGS.remote,
     name: "Ann's MacBook",
-    direct: { enabled: true, port: 60021, addresses: [{ host: 'home.example.com', port: 60021 }] },
+    direct: { enabled: true, web: false, port: 60021, addresses: [{ host: 'home.example.com', port: 60021 }] },
     ownRelay: { url: 'https://relay.ann-lee.dev', pin: null },
   },
 } as SettingsFile

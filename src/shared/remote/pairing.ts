@@ -2,6 +2,7 @@
 // reports a code's progress to whoever opened Add device. The fragment never reaches a server.
 
 import type { PairedDevice } from './device'
+import { currentPrimitives } from './primitives'
 import type { DirectAddress } from './protocol'
 import { relayIdBytes, relayOrigin, base32, decodeRelayBytes, encodeRelayBytes } from './relay'
 
@@ -298,10 +299,33 @@ export interface PairingDevice {
   known: boolean
 }
 
+/** Domain separation label for out-of-band link/QR pairing verification codes. */
+export const PAIRING_CODE_CONTEXT = new TextEncoder().encode('kettu-link-pair-code/1')
+
+const HANDSHAKE_HASH_BYTES = 32
+
+/**
+ * Derives a deterministic 6-digit out-of-band verification code from a completed Noise IKpsk1
+ * handshake hash (32 bytes), matching the formatting of discovery verification codes:
+ *   digest = SHA-256(UTF8("kettu-link-pair-code/1") || handshakeHash)
+ *   code   = String(uint32_be(digest[0..4]) % 1_000_000).padStart(6, "0")
+ */
+export async function pairingCode(handshakeHash: Uint8Array): Promise<string> {
+  if (handshakeHash.length !== HANDSHAKE_HASH_BYTES) {
+    throw new RangeError('A Noise handshake hash must be 32 bytes')
+  }
+  const input = new Uint8Array(PAIRING_CODE_CONTEXT.length + handshakeHash.length)
+  input.set(PAIRING_CODE_CONTEXT, 0)
+  input.set(handshakeHash, PAIRING_CODE_CONTEXT.length)
+  const digest = await currentPrimitives().sha256(input)
+  const number = new DataView(digest.buffer, digest.byteOffset, 4).getUint32(0)
+  return String(number % 1_000_000).padStart(6, '0')
+}
+
 /** A code's progress, for whoever opened Add device. */
 export type PairingState =
   | { state: 'waiting'; link: string; expiresAt: number }
-  | { state: 'confirm'; device: PairingDevice }
+  | { state: 'confirm'; device: PairingDevice; code?: string }
   | { state: 'added'; device: PairedDevice }
   | { state: 'void'; reason: PairingEnd }
 
@@ -323,7 +347,11 @@ export function isPairingState(value: unknown): value is PairingState {
       return typeof pairing.link === 'string' && typeof pairing.expiresAt === 'number'
     case 'confirm': {
       const device = pairing.device as Record<string, unknown> | null
+      const codeValid =
+        pairing.code === undefined ||
+        (typeof pairing.code === 'string' && /^\d{6}$/.test(pairing.code))
       return (
+        codeValid &&
         typeof device === 'object' &&
         device !== null &&
         ['name', 'model', 'kind', 'platform'].every((key) => typeof device[key] === 'string') &&

@@ -104,13 +104,21 @@ export class PairingCodes {
   }
 
   /** Asks the asker about the device; resolves to its answer, or null once the code is void. */
-  ask(code: PairingCode, device: PairingDevice): Promise<PairingAnswer | null> {
+  ask(
+    code: PairingCode,
+    device: PairingDevice,
+    verificationCode?: string,
+  ): Promise<PairingAnswer | null> {
     const held = this.code
     if (code !== held || held.state !== 'claimed') return Promise.resolve(null)
     held.state = 'asking'
     return new Promise((resolve) => {
       held.answer = resolve
-      this.options.send(held.codeId, { state: 'confirm', device })
+      this.options.send(held.codeId, {
+        state: 'confirm',
+        device,
+        ...(verificationCode !== undefined ? { code: verificationCode } : {}),
+      })
     })
   }
 

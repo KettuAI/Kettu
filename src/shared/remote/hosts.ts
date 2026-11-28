@@ -353,8 +353,8 @@ export type SshStep =
 /** How pairing with a host goes, for the Add host that pasted its link or typed its SSH address. */
 export type HostPairingState =
   | { state: 'connecting' }
-  /** The secret checked out; the host's owner decides. */
-  | { state: 'confirm' }
+  /** The secret checked out; the host's owner decides. `code` is the 6-digit verification code. */
+  | { state: 'confirm'; code?: string }
   /**
    * Pairing with a host of the account: both screens show `code`; `matched` once this computer's
    * user said it is the same, while the host's owner still decides. `transcript`: what the code
@@ -657,7 +657,12 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
   if (typeof value !== 'object' || value === null) return null
   const fields = value as Record<string, unknown>
   const { state, host, reason, detail } = fields
-  if (state === 'connecting' || state === 'confirm') return { state }
+  if (state === 'connecting') return { state }
+  if (state === 'confirm') {
+    const { code } = fields
+    if (code !== undefined && (typeof code !== 'string' || !/^\d{6}$/.test(code))) return null
+    return code === undefined ? { state } : { state, code }
+  }
   if (state === 'compare') {
     const { code, matched } = fields
     if (typeof code !== 'string' || !/^\d{6}$/.test(code) || typeof matched !== 'boolean') {

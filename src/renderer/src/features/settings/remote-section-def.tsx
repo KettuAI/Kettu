@@ -7,7 +7,7 @@ import { openSettingsItem } from '@renderer/stores/view'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { DevicePage } from './remote-device'
 import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
-import { DirectSwitch, DiscoverableSwitch } from './remote-relay'
+import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch } from './remote-relay'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
 import {
@@ -166,6 +166,12 @@ export function useRemoteSection(): SectionDef {
       ),
       group: direct,
       render: () => <DirectSwitch label={t('remote.direct.name')} />,
+    },
+    {
+      id: 'direct-web',
+      setting: 'remote.direct-web',
+      group: direct,
+      render: () => <DirectWebSwitch label={t('remote.direct.web.name')} />,
     },
     {
       id: 'direct-port',

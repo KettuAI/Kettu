@@ -1248,7 +1248,7 @@ function checkRemote(value: unknown, problems: string[]): void {
       for (const [directKey, directValue] of Object.entries(fieldValue)) {
         const path = `remote.direct.${directKey}`
         const problem =
-          directKey === 'enabled'
+          directKey === 'enabled' || directKey === 'web'
             ? isBoolean(directValue, path)
             : directKey === 'port'
               ? isOwnPort(directValue, path)
@@ -1567,6 +1567,7 @@ export function mergeSettings(
     }
     if (discoverable !== undefined) next.remote.discoverable = discoverable
     if (direct?.enabled !== undefined) next.remote.direct.enabled = direct.enabled
+    if (direct?.web !== undefined) next.remote.direct.web = direct.web
     if (direct?.port !== undefined) next.remote.direct.port = direct.port
     if (direct?.addresses) {
       next.remote.direct.addresses = direct.addresses.map(({ host, port }) => ({ host, port }))
@@ -1985,6 +1986,9 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
   }
   read(direct.enabled, 'remote.direct.enabled', isBoolean, () => {
     remote.direct.enabled = direct.enabled as boolean
+  })
+  read(direct.web, 'remote.direct.web', isBoolean, () => {
+    remote.direct.web = direct.web as boolean
   })
   const isStoredPort: Check = (value, path) =>
     value === null || isPort(value) ? null : `"${path}" must be a port from 1 to 65535 or null`

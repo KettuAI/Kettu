@@ -227,4 +227,15 @@ describe('parseHostPairingState', () => {
       reason: 'other_host',
     })
   })
+
+  it('accepts confirm with or without a valid 6-digit verification code and rejects malformed codes', () => {
+    expect(parseHostPairingState({ state: 'confirm' })).toEqual({ state: 'confirm' })
+    expect(parseHostPairingState({ state: 'confirm', code: '098632' })).toEqual({
+      state: 'confirm',
+      code: '098632',
+    })
+    for (const bad of ['12345', '1234567', 'abcdef', 123456, null]) {
+      expect(parseHostPairingState({ state: 'confirm', code: bad })).toBeNull()
+    }
+  })
 })

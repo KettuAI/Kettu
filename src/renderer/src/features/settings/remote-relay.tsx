@@ -298,3 +298,33 @@ export function DirectSwitch({ label }: { label: string }) {
     </>
   )
 }
+
+/**
+ * Opt-in toggle for serving the cleartext HTTP web client on the direct port.
+ * Disabled when direct connections themselves are off.
+ */
+export function DirectWebSwitch({ label }: { label: string }) {
+  const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
+  const readOnly = isWeb || hostId !== null
+  const directEnabled = useSettingsStore((s) => s.settings.remote.direct.enabled)
+  const webEnabled = useSettingsStore((s) => s.settings.remote.direct.web)
+  const cloudOff = useCloudOffHere()
+  const own = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
+  const free = useRemoteStore((s) => relayInUse(s.status)) && (!cloudOff || own)
+  const directActive = !free || directEnabled
+  const [apply, error] = useApply()
+  if (readOnly) return <RemoteBooleanPill value={directActive && webEnabled} />
+  if (!directActive) {
+    return <SettingSwitch label={label} checked={false} disabled onChange={() => {}} />
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={webEnabled}
+        onChange={(v) => apply({ remote: { direct: { web: v } } })}
+      />
+    </>
+  )
+}

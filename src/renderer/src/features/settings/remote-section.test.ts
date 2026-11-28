@@ -46,6 +46,7 @@ function makeSettings(): SettingsFile {
     name: 'Studio Mac',
     direct: {
       enabled: true,
+      web: false,
       port: 43210,
       addresses: [{ host: 'frp.example.com', port: 43210 }],
     },

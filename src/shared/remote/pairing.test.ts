@@ -4,7 +4,9 @@ import {
   decodePairing,
   encodePairing,
   hostedPairingLink,
+  isPairingState,
   MAX_PAIRING_ADDRESSES,
+  pairingCode,
   pairingLink,
   parseBrowserPairingLink,
   parsePairingLink,
@@ -215,5 +217,32 @@ describe('browser pairing links', () => {
     expect(parseBrowserPairingLink('http://localhost:47821/pair#')).toBeNull()
     expect(parseBrowserPairingLink('http://localhost:47821/pair#abc')).toBeNull()
     expect(parseBrowserPairingLink('not a link')).toBeNull()
+  })
+})
+
+describe('out-of-band pairing verification codes', () => {
+  it('derives deterministic zero-padded 6-digit codes from 32-byte handshake hashes', async () => {
+    // Test vectors: SHA-256(UTF8("kettu-link-pair-code/1") || handshakeHash),
+    // first 4 bytes as uint32 big-endian modulo 1,000,000, zero-padded to 6 digits.
+    expect(await pairingCode(new Uint8Array(32).fill(0x01))).toBe('275808')
+    expect(await pairingCode(Uint8Array.from({ length: 32 }, (_, i) => i))).toBe('573037')
+    expect(await pairingCode(new Uint8Array(32).fill(0x00))).toBe('497576')
+    // Preserves leading zeros.
+    expect(await pairingCode(new Uint8Array(32).fill(0x04))).toBe('098632')
+  })
+
+  it('rejects handshake hashes that are not 32 bytes', async () => {
+    await expect(pairingCode(new Uint8Array(31))).rejects.toThrow(RangeError)
+    await expect(pairingCode(new Uint8Array(33))).rejects.toThrow(RangeError)
+  })
+
+  it('validates optional 6-digit code on confirm PairingState', () => {
+    const device = { name: 'iPhone', model: 'iPhone 17', kind: 'ios', platform: 'ios', known: false }
+    expect(isPairingState({ state: 'confirm', device })).toBe(true)
+    expect(isPairingState({ state: 'confirm', device, code: '098632' })).toBe(true)
+    expect(isPairingState({ state: 'confirm', device, code: '12345' })).toBe(false)
+    expect(isPairingState({ state: 'confirm', device, code: '1234567' })).toBe(false)
+    expect(isPairingState({ state: 'confirm', device, code: 'abcdef' })).toBe(false)
+    expect(isPairingState({ state: 'confirm', device, code: 123456 })).toBe(false)
   })
 })

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import {
+  DIRECT_PAIRING_VERSION,
+  HOSTED_WEB_URL,
+  PAIRING_VERSION,
+  type PairingPayload,
+} from '@shared/remote/pairing'
+import { parseCommand } from './args'
 import type { ControlClient, ControlEvent, ControlMethod } from './control'
-import { deviceLine, pairDevice, type PairTerminal } from './pair'
+import { directReport } from './direct'
+import { browserText, deviceLine, pairDevice, type PairTerminal } from './pair'
 import { devicesReport, requestReport } from './report'
 
 describe('kettu pair device line formatting', () => {
@@ -137,6 +145,130 @@ describe('kettu pair device line formatting', () => {
     const output = written.join('')
     expect(output).toContain("Ada's iPhone (iOS app · iPhone 17 Pro · iOS) used the code.")
     expect(output).not.toContain('· ios)')
+  })
+
+  it('prints the 6-digit verification code in the confirmation prompt when provided', async () => {
+    const written: string[] = []
+    let onEvent: ((event: ControlEvent) => void) | null = null
+    const answers = ['y', '']
+    const client: ControlClient = {
+      call: async <M extends ControlMethod>(method: M) => {
+        if (method === 'pair.open') {
+          queueMicrotask(() =>
+            onEvent?.({
+              type: 'pairing',
+              codeId: 1,
+              pairing: {
+                state: 'confirm',
+                code: '098632',
+                device: {
+                  name: "Ada's iPhone",
+                  kind: 'ios',
+                  model: 'iPhone 17 Pro',
+                  platform: 'ios',
+                  known: false,
+                },
+              },
+            }),
+          )
+          return { codeId: 1 } as never
+        }
+        if (method === 'pair.answer') {
+          queueMicrotask(() =>
+            onEvent?.({
+              type: 'pairing',
+              codeId: 1,
+              pairing: {
+                state: 'added',
+                device: {
+                  id: '0123456789abcdef0123456789abcdef',
+                  publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+                  name: "Ada's iPhone",
+                  kind: 'ios',
+                  model: 'iPhone 17 Pro',
+                  platform: 'ios',
+                  addedAt: 1,
+                  lastConnectedAt: null,
+                  account: null,
+                },
+              },
+            }),
+          )
+          return null as never
+        }
+        throw new Error(`Unexpected call: ${method}`)
+      },
+      onEvent: (listener) => {
+        onEvent = listener
+      },
+      onClose: () => {},
+      close: () => {},
+    }
+    const terminal: PairTerminal = {
+      live: false,
+      write: (text) => written.push(text),
+      ask: async () => answers.shift() ?? null,
+    }
+
+    const code = await pairDevice(client, terminal, new AbortController().signal)
+    expect(code).toBe(0)
+    const output = written.join('')
+    expect(output).toContain('Verification code: 098 632')
+  })
+})
+
+describe('kettu direct web CLI and browser links', () => {
+  const payload: PairingPayload = {
+    version: DIRECT_PAIRING_VERSION,
+    hostKey: new Uint8Array(32).fill(1),
+    secret: new Uint8Array(32).fill(2),
+    addresses: [{ host: '192.168.1.8', port: 47821 }],
+  }
+
+  it('parses kettu direct web on/off and rejects invalid values', () => {
+    expect(parseCommand(['direct', 'web', 'on'])).toEqual({ kind: 'direct-web', enabled: true })
+    expect(parseCommand(['direct', 'web', 'off'])).toEqual({ kind: 'direct-web', enabled: false })
+    expect(parseCommand(['direct', 'web'])).toEqual({ kind: 'usage', message: 'Name on or off' })
+    expect(parseCommand(['direct', 'web', 'maybe'])).toMatchObject({ kind: 'usage' })
+  })
+
+  it('reports LAN HTTP web client state in directReport', () => {
+    const offText = directReport({
+      port: 47821,
+      web: false,
+      own: [],
+      status: { state: 'listening', port: 47821, addresses: [] },
+    })
+    expect(offText).toContain('LAN HTTP web client: off')
+
+    const onText = directReport({
+      port: 47821,
+      web: true,
+      own: [],
+      status: { state: 'listening', port: 47821, addresses: [] },
+    })
+    expect(onText).toContain('LAN HTTP web client: on')
+    expect(onText).toContain('cleartext HTTP without HTTPS')
+  })
+
+  it('omits cleartext http:// LAN links in browserText unless directWeb is true', () => {
+    const ssh = { port: 47821, target: 'ada@devbox' }
+    const directOff = browserText(payload, ssh, null, false)
+    expect(directOff).not.toContain('http://')
+    expect(directOff).toContain('kettu direct web on')
+
+    const directOn = browserText(payload, ssh, null, true)
+    expect(directOn).toContain('http://192.168.1.8:47821/pair#')
+    expect(directOn).toContain('http://localhost:47821/pair#')
+
+    const relayedPayload: PairingPayload = {
+      ...payload,
+      version: PAIRING_VERSION,
+      relay: { id: 'aeiscmkbkfqxdamrugy4dupb6e', urls: ['https://relay.kettu.sh'] },
+    }
+    const relayedOff = browserText(relayedPayload, ssh, null, false)
+    expect(relayedOff).toContain(`${HOSTED_WEB_URL}/pair#`)
+    expect(relayedOff).not.toContain('http://')
   })
 })
 

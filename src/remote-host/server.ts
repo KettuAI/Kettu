@@ -58,6 +58,7 @@ import {
   type Pong,
 } from '@shared/remote/keepalive'
 import { Handshake, type KeyPair, type TransportCiphers } from '@shared/remote/noise'
+import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
   BACKGROUND_PACE_MS,
@@ -665,8 +666,9 @@ class DeviceConnection {
   private readonly timer: ReturnType<typeof setTimeout>
   /** Watches a welcomed device that answers pings for a silence, which ends the connection. */
   private keepalive: Keepalive | null = null
-  /** The code this connection's handshake used, and the key it revealed, until it is added. */
-  private pairing: { code: PairingCode; publicKey: Uint8Array } | null = null
+  /** The code this connection's handshake used, its key and handshake hash, until it is added. */
+  private pairing: { code: PairingCode; publicKey: Uint8Array; hash: Uint8Array | null } | null =
+    null
   /** False once the first message named a key, so it was no attempt at the pairing code. */
   private mayPair = true
   private discovery: Discovery | null = null
@@ -733,6 +735,7 @@ class DeviceConnection {
       reply = await responder.writeMessage()
       ciphers = await responder.split()
       if (this.discovery) this.discovery.hash = responder.handshakeHash
+      if (this.pairing) this.pairing.hash = responder.handshakeHash
     } catch {
       // An unknown key, or a first message that is not a handshake's: only counted, never logged
       // with the key or where it came from.
@@ -898,7 +901,7 @@ class DeviceConnection {
       })
       await responder.readMessage(message)
       if (!publicKey || !options.pairing.claim(code)) return null
-      this.pairing = { code, publicKey }
+      this.pairing = { code, publicKey, hash: null }
       return responder
     } catch {
       options.pairing.failed(code)
@@ -1021,22 +1024,28 @@ class DeviceConnection {
    * as added, or null when it was not.
    */
   private async confirm(hello: Hello): Promise<PairedDevice | null> {
-    const { code, publicKey } = this.pairing!
+    const { code, publicKey, hash } = this.pairing!
     const { options } = this.server
     if (!hello.device) {
       this.failPairing('invalid')
       return null
     }
     this.state = 'confirming'
+    const verificationCode = hash ? await pairingCode(hash) : undefined
+    if (this.state !== 'confirming') return null
     const { name, model } = hello.device
     const { kind, platform } = hello.client
-    const answer = await options.pairing.ask(code, {
-      name,
-      model,
-      kind,
-      platform,
-      known: options.devices.withKey(publicKey) !== null,
-    })
+    const answer = await options.pairing.ask(
+      code,
+      {
+        name,
+        model,
+        kind,
+        platform,
+        known: options.devices.withKey(publicKey) !== null,
+      },
+      verificationCode,
+    )
     if (this.state !== 'confirming') return null
     if (!answer?.add) {
       void this.close('rejected')

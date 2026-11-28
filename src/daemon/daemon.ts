@@ -286,6 +286,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changeSettings({ remote: { direct: { addresses: kept } } })
       return directReport()
     },
+    'direct.web': async ({ enabled }) => {
+      starting()
+      changeSettings({ remote: { direct: { web: enabled } } })
+      return directReport()
+    },
     'terminal.get': async () => {
       starting()
       return terminalReport()
@@ -729,8 +734,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
 
   function directReport(): DirectReport {
-    const { port, addresses } = settings.get().remote.direct
-    return { port, own: addresses, status: starting().directStatus() }
+    const { port, web, addresses } = settings.get().remote.direct
+    return { port, web, own: addresses, status: starting().directStatus() }
   }
 
   /** Applies a change to the settings, refused with the store's reason when it is not valid. */
