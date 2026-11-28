@@ -236,6 +236,17 @@ async function main() {
 
   writeFileSync(join(build, 'icon.png'), await render(linuxIcon(1024), 1024, 1024))
 
+  const linuxSizes = [16, 24, 32, 48, 64, 128, 256, 512]
+  const linuxIconsDir = join(build, 'icons')
+  rmSync(linuxIconsDir, { recursive: true, force: true })
+  mkdirSync(linuxIconsDir, { recursive: true })
+  for (const size of linuxSizes) {
+    writeFileSync(
+      join(linuxIconsDir, `${size}x${size}.png`),
+      await render(linuxIcon(size), size, size),
+    )
+  }
+
   const windowsSizes = [16, 24, 32, 48, 64, 128, 256]
   const pngs = []
   for (const size of windowsSizes) {
@@ -260,10 +271,11 @@ async function main() {
   }
 
   // The tray's images, read by src/main/tray.ts: the macOS menu bar's images, shaded for a dark and
-  // a light ground, and the glyph filling a square in black and in white for Windows (.ico) and
-  // Linux (PNG), each with the dot. On macOS the icon idles, fades while the host is down and
-  // breathes a dot while agents run, as template images macOS tints itself; the waiting dot keeps
-  // its fox orange, so that image is drawn in the bar's own ink, the label color at 85%.
+  // a light ground, and the glyph in black and in white for Windows (.ico, filling the square) and
+  // Linux (PNG, padded on a 20 pt canvas), each with the dot. On macOS the icon idles, fades while
+  // the host is down and breathes a dot while agents run, as template images macOS tints itself;
+  // the waiting dot keeps its fox orange, so that image is drawn in the bar's own ink, the label
+  // color at 85%.
   const tray = join(root, 'resources', 'tray')
   rmSync(tray, { recursive: true, force: true })
   mkdirSync(tray, { recursive: true })
@@ -306,8 +318,15 @@ async function main() {
         sizes.push({ size, data: await render(glyphSvg('tray', { size, color, dot }), size, size) })
       }
       writeFileSync(join(tray, `${file}.ico`), ico(sizes))
-      writeFileSync(join(tray, `${file}.png`), sizes.find((s) => s.size === 24).data)
-      writeFileSync(join(tray, `${file}@2x.png`), sizes.find((s) => s.size === 48).data)
+      for (const [size, suffix] of [
+        [24, ''],
+        [48, '@2x'],
+      ]) {
+        writeFileSync(
+          join(tray, `${file}${suffix}.png`),
+          await render(glyphSvg('linux-tray', { size, color, dot }), size, size),
+        )
+      }
     }
   }
 

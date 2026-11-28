@@ -134,6 +134,9 @@ nsis:
 linux:
   target: AppImage
   category: Development
+  # Standard Freedesktop hicolor icon sizes (16..512 px); a lone 1024 px PNG is ignored by desktop
+  # loaders whose hicolor index.theme stops at 512x512.
+  icon: build/icons
   files:
     - out/**/*
     - package.json

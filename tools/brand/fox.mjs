@@ -392,16 +392,20 @@ const GLYPH_SHADE = { slope: 1.25, intercept: -0.05 }
 // the fox keeps its light, instead of the murky negative the dark ground's curve gives in black.
 const GLYPH_INK_SHADE = { slope: -0.95, intercept: 1.38 }
 // The menu bar's canvas in points, with the fox 16 pt wide and centred; a tray's square is cut
-// from it to the fox's width.
+// from it to the fox's width, while Linux's tray PNGs expand the canvas for transparent padding.
 export const GLYPH_CANVAS = 18
 const GLYPH_WIDTH = 16
+const LINUX_TRAY_CANVAS = 20
 // The dot of a waiting permission request, at the bottom right, with a gap around it; the running
 // dot is the smaller one there.
 const DOT = { cx: 14.5, cy: 14, r: 3, gap: 1.5 }
 const RUNNING_DOT_R = 2.5
 
-/** `menubar`, the 18 pt canvas of a macOS template image; `tray`, the fox filling a square. */
-export const GLYPH_FRAMINGS = ['menubar', 'tray']
+/**
+ * `menubar`, the 18 pt canvas of a macOS template image; `tray`, the fox filling a square;
+ * `linux-tray`, a padded 20 pt canvas for Linux tray PNGs.
+ */
+export const GLYPH_FRAMINGS = ['menubar', 'tray', 'linux-tray']
 
 /**
  * The glyph as SVG text, `size` px wide, in `color` at `opacity`, shaded for a `dark` or `light`
@@ -444,8 +448,9 @@ export function glyphSvg(
   const badge =
     dot && !dotColor ? circle(r, '#fff', dotOpacity < 1 ? ` fill-opacity="${dotOpacity}"` : '') : ''
   const colored = dot && dotColor ? circle(r, dotColor) : ''
-  const m = framing === 'tray' ? (GLYPH_CANVAS - GLYPH_WIDTH) / 2 : 0
-  const side = GLYPH_CANVAS - 2 * m
+  const side =
+    framing === 'tray' ? GLYPH_WIDTH : framing === 'linux-tray' ? LINUX_TRAY_CANVAS : GLYPH_CANVAS
+  const m = (GLYPH_CANVAS - side) / 2
   const px = size ?? side
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${px}" height="${px}" viewBox="${m} ${m} ${side} ${side}">` +
