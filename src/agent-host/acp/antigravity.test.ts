@@ -2178,6 +2178,81 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
     expect(answersSent).toEqual([{ outcome: { outcome: 'selected', optionId: 'deny' } }])
     connection.close()
   })
+
+  it('在回合运行期间挂起切换完全访问时立即自动放行工具权限（遵守 PLUG-7），取消挂起后恢复弹窗', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+
+    let denyByPlugin = false
+    const asked: PermissionRequest[] = []
+    const base = threadTarget()
+    const target: SessionTarget = {
+      ...base.target,
+      requestPermission: async (req) => {
+        asked.push(req)
+        base.target.apply(req.output)
+        return { optionId: 'deny' }
+      },
+      hasPermissionPlugins: () => denyByPlugin,
+      checkPermissionPlugin: async () => (denyByPlugin ? { optionId: 'deny' } : null),
+    }
+    const initConfig = await connection.setConfigOption(sessionId, 'mode', 'default')
+    target.apply({
+      patches: [{ op: 'session.update', changes: { config: initConfig } }],
+      effects: [],
+    })
+    connection.register(sessionId, target)
+
+    let client!: AgentContext
+    agy.send(async (agent) => {
+      client = agent
+    })
+    const release = agy.hold()
+    const turn = connection.prompt(sessionId, [{ type: 'text', text: 'do work' }])
+    await vi.waitFor(() => expect(client).toBeDefined())
+
+    // 回合运行中切到完全访问 -> 挂起重启（pending: FULL），但当前回合内不再反复弹窗。
+    const queued = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(queued.find((o) => o.id === 'mode')?.pending).toEqual({ value: FULL, wait: 'turn' })
+
+    const askTool = (toolCallId: string, command: string) =>
+      client.request(methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'run_command',
+          kind: 'execute',
+          status: 'pending',
+          title: command,
+          rawInput: { CommandLine: command },
+        },
+        options: OPTIONS,
+      } as never)
+
+    const autoAllowed = await askTool('tc-full-pending-1', 'rm -rf tmp-out')
+    expect(autoAllowed).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(asked).toHaveLength(0)
+
+    // PLUG-7：插件拒绝时仍需拦下。
+    denyByPlugin = true
+    const pluginDenied = await askTool('tc-full-pending-2', 'rm -rf secret')
+    expect(pluginDenied).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(asked).toHaveLength(0)
+    denyByPlugin = false
+
+    // 用户取消挂起切回 default 后，后续请求恢复弹窗。
+    await connection.setConfigOption(sessionId, 'mode', 'default')
+    const backToAsk = await askTool('tc-after-cancel', 'echo hi')
+    expect(asked.map((r) => r.toolCallId)).toEqual(['tc-after-cancel'])
+    expect(backToAsk).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+
+    release()
+    await turn
+    connection.close()
+  })
 })
 
 describe("agy's waiting-on-background detection", () => {

@@ -2262,6 +2262,43 @@ export class ClaudeConnection implements AgentConnection {
     const targetId = own ? permission.agentID! : session.id
     const target = this.targets.get(targetId)
     if (!target) return permissionResult(null, input, permission)
+    // 会话已切到完全访问时，对运行中回合或已启动原生子代理仍发来的普通工具审批自动放行；
+    // 提问（AskUserQuestion）与退出计划审批（ExitPlanMode）始终保留给用户确认。
+    if (
+      session.choices.mode === 'bypassPermissions' &&
+      toolName !== 'AskUserQuestion' &&
+      toolName !== 'ExitPlanMode'
+    ) {
+      const options = permissionOptions(toolName, permission, session.modes)
+      const output = session.mapper.permissionTool(
+        target.context(),
+        { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
+        targetId,
+      )
+      if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+        const denied = await target.checkPermissionPlugin(
+          {
+            toolCallId: permission.toolUseID,
+            toolEntryId: `t:${permission.toolUseID}`,
+            output,
+            options,
+            ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+          },
+          permission.signal,
+        )
+        if (denied !== null) {
+          const picked = optionAnswer(denied)
+          return permissionResult(
+            picked === 'cancelled' ? null : picked.optionId,
+            input,
+            permission,
+          )
+        }
+      }
+      target.apply(output)
+      target.apply(session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'))
+      return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
+    }
     if (targetId === session.id)
       return this.ask(session, target, targetId, toolName, input, permission)
     // A subagent waits while any of its permissions is open, as its parent's card shows.
