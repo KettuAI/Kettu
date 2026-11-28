@@ -2825,6 +2825,80 @@ describe('permissions', () => {
     expect(await answer).toMatchObject({ behavior: 'deny' })
   })
 
+  it('auto-allows mid-turn and subagent tool callbacks after switching to bypassPermissions, while keeping questions, plans, and PLUG-7 denials', async () => {
+    if (process.getuid?.() === 0) return
+    await s.connection.setConfigOption(sessionId, 'mode', 'plan')
+
+    // 注册一个原生子代理 target，模拟主会话在 plan 模式下派生的子代理。
+    const subTarget = new Target()
+    const childId = 'agent-sub-1'
+    s.connection.register(childId, subTarget)
+    ;(s.connection as unknown as { children: Map<string, string> }).children.set(childId, sessionId)
+
+    await s.connection.setConfigOption(sessionId, 'mode', 'bypassPermissions')
+
+    // 主会话和子代理若仍触发普通工具 canUseTool，均自动放行且不弹出审批卡。
+    const mainAllowed = await s.sdk.last.options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_main' },
+    )
+    expect(mainAllowed).toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'npm test' },
+      toolUseID: 'toolu_bypass_main',
+    })
+
+    const subAllowed = await s.sdk.last.options.canUseTool!(
+      'Bash',
+      { command: 'git status' },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_sub', agentID: childId },
+    )
+    expect(subAllowed).toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'git status' },
+      toolUseID: 'toolu_bypass_sub',
+    })
+    expect(target.asked).toHaveLength(0)
+    expect(subTarget.asked).toHaveLength(0)
+
+    // PLUG-7：插件预检拒绝时必须返回 deny，不放行。
+    const guarded = new Target()
+    const guardedTarget: SessionTarget = Object.assign(guarded, {
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => ({ optionId: 'reject' }),
+    })
+    s.connection.register(sessionId, guardedTarget)
+    const pluginDenied = await s.sdk.last.options.canUseTool!(
+      'Bash',
+      { command: 'rm -rf build' },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_deny' },
+    )
+    expect(pluginDenied).toMatchObject({ behavior: 'deny', toolUseID: 'toolu_bypass_deny' })
+    expect(guarded.asked).toHaveLength(0)
+    s.connection.register(sessionId, target)
+
+    // AskUserQuestion 和 ExitPlanMode 仍保留给用户确认，不自动放行。
+    const questionPending = s.sdk.last.options.canUseTool!(
+      'AskUserQuestion',
+      {
+        questions: [
+          {
+            question: 'Proceed?',
+            header: 'Confirm',
+            options: [{ label: 'Yes', description: '' }],
+            multiSelect: false,
+          },
+        ],
+      },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_q' },
+    )
+    await settle()
+    expect(target.asked).toHaveLength(1)
+    target.asked[0]!.answer({ optionId: 'answer:0' })
+    expect(await questionPending).toMatchObject({ behavior: 'allow' })
+  })
+
   function askQuestions(questions: unknown[]) {
     return s.sdk.last.options.canUseTool!(
       'AskUserQuestion',

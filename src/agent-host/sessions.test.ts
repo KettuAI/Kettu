@@ -8,6 +8,7 @@ import type { AgentManager } from './agents'
 import { CLAUDE_CODE } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
+import { CodexConnection } from './codex/connection'
 import type { OwnTitles, SessionOptions, SessionTarget } from './connection'
 import { Diagnostics } from './diagnostics'
 import type { LastRequest, OutsideReader } from './outside-sessions'
@@ -29,6 +30,7 @@ import {
   type SessionRecord,
   type SessionsFile,
 } from './storage'
+import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
 import { EMPTY_SESSION, type StoredThread } from './threads/model'
@@ -4289,5 +4291,203 @@ describe('SessionManager.usages', () => {
     expect(seenOptions[0]!.options?.enforcePermissions).toBeUndefined()
     expect(seenOptions[1]!.options?.enforcePermissions).toBe(true)
     expect(seenOptions[2]!.options?.enforcePermissions).toBe(true)
+  })
+})
+
+describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
+  it('resolves pending tool approvals and stops prompting for a read-only sub-session upgraded to full access, without escalating sibling sub-sessions', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            name: () => 'Codex',
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            ensureReady: async () => ({ init, connection }),
+          },
+          threads: {
+            write: async () => undefined,
+            putOrigin: async () => undefined,
+          },
+        },
+      )
+      await sessions.load()
+
+      // 1. 主会话以只读模式启动。
+      const parent = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        options: { mode: 'read-only' },
+      })
+      expect((await sessions.toolMode(parent.id))?.id).toBe('read-only')
+
+      // 2. 通过 startFromTool 开启两个子会话：均继承只读权限，并立即开始各自的首个回合。
+      const childAId = await sessions.startFromTool(parent.id, {
+        prompt: 'Implement fix in sub-session A',
+        options: {},
+        report: false,
+      })
+      const childBId = await sessions.startFromTool(parent.id, {
+        prompt: 'Audit code in sub-session B',
+        options: {},
+        report: false,
+      })
+      expect((await sessions.toolMode(childAId))?.id).toBe('read-only')
+      expect((await sessions.toolMode(childBId))?.id).toBe('read-only')
+
+      const childASnap = await sessions.open(childAId)
+      const childBSnap = await sessions.open(childBId)
+      const childAThread = childASnap.session.acpSessionId
+      const childBThread = childBSnap.session.acpSessionId
+      const parentThread = (await sessions.open(parent.id)).session.acpSessionId
+
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      server.notify('turn/started', { threadId: childAThread, turn: codexTurn('turn-a') })
+      server.notify('turn/started', { threadId: childBThread, turn: codexTurn('turn-b') })
+
+      // 3. 子会话 A 在只读回合里同时发出一条待审命令和一条用户提问。
+      const pendingCmd = server.request('item/commandExecution/requestApproval', {
+        threadId: childAThread,
+        turnId: 'turn-a',
+        itemId: 'exec-pending-1',
+        command: "/bin/zsh -lc 'echo hello > out.txt'",
+        cwd: '/repo',
+        commandActions: [{ type: 'unknown', command: 'echo hello > out.txt' }],
+      })
+      const pendingQuestion = server.request('item/tool/requestUserInput', {
+        threadId: childAThread,
+        turnId: 'turn-a',
+        itemId: 'ask-pending-1',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Confirm',
+            question: 'Keep old API?',
+            isOther: false,
+            isSecret: false,
+            options: [
+              { label: 'Yes', description: '' },
+              { label: 'No', description: '' },
+            ],
+          },
+        ],
+      })
+      await vi.waitFor(async () => {
+        const snap = await sessions.open(childAId)
+        expect(snap.session.status).toBe('awaiting_permission')
+        const pendingEntries = snap.entries.filter(
+          (e) => e.kind === 'tool' && e.permission !== null,
+        )
+        expect(pendingEntries).toHaveLength(2)
+      })
+
+      // 4. 手动将子会话 A 切换为完全访问 -> 挂起中的命令审批立即放行，提问卡保持等待。
+      await sessions.setConfigOption(childAId, 'mode', 'agent-full-access')
+      expect(await pendingCmd.answer).toEqual({ decision: 'accept' })
+
+      const afterUpgrade = await sessions.open(childAId)
+      expect(afterUpgrade.session.config.find((o) => o.id === 'mode')?.value).toBe(
+        'agent-full-access',
+      )
+      const remainingCards = afterUpgrade.entries.filter(
+        (e) => e.kind === 'tool' && e.permission !== null,
+      )
+      expect(remainingCards).toHaveLength(1)
+      expect(remainingCards[0]!.id).toBe('t:ask-pending-1')
+
+      // 5. 子会话 A 同一回合中后续的多次工具审批全部自动放行，不再弹窗。
+      const nextCmd = server.request('item/commandExecution/requestApproval', {
+        threadId: childAThread,
+        turnId: 'turn-a',
+        itemId: 'exec-next-2',
+        command: "/bin/zsh -lc 'echo more >> out.txt'",
+        cwd: '/repo',
+        commandActions: [{ type: 'unknown', command: 'echo more >> out.txt' }],
+      })
+      const nextPatch = server.request('item/fileChange/requestApproval', {
+        threadId: childAThread,
+        turnId: 'turn-a',
+        itemId: 'patch-next-3',
+      })
+      expect(await nextCmd.answer).toEqual({ decision: 'accept' })
+      expect(await nextPatch.answer).toEqual({ decision: 'accept' })
+
+      // 6. 此时注册一个父会话旗下的原生 subagent，并让它与独立只读子会话 B 同时发来审批请求。
+      server.notify('thread/started', {
+        thread: { ...threadResponse('native-sub-1').thread, parentThreadId: parentThread },
+      })
+      await vi.waitFor(() =>
+        expect(
+          sessions.list().some((s) => s.origin === 'subagent' && s.parentId === parent.id),
+        ).toBe(true),
+      )
+      const nativeSub = sessions
+        .list()
+        .find((s) => s.origin === 'subagent' && s.parentId === parent.id)!
+      const nativeSubAsk = server.request('item/commandExecution/requestApproval', {
+        threadId: 'native-sub-1',
+        turnId: 'turn-native',
+        itemId: 'exec-native-1',
+        command: 'echo sub',
+        cwd: '/repo',
+        commandActions: [{ type: 'unknown', command: 'echo sub' }],
+      })
+      const childBAsk = server.request('item/commandExecution/requestApproval', {
+        threadId: childBThread,
+        turnId: 'turn-b',
+        itemId: 'exec-b-1',
+        command: 'echo b',
+        cwd: '/repo',
+        commandActions: [{ type: 'unknown', command: 'echo b' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await sessions.open(nativeSub.id)).session.status).toBe('awaiting_permission')
+        expect((await sessions.open(childBId)).session.status).toBe('awaiting_permission')
+      })
+
+      // 7. 将父会话也改为完全访问：
+      //    - 原生子代理（origin: 'subagent'）挂起中的审批卡应随之自动放行；
+      //    - 独立只读子会话 B（origin: 'user'）绝不能被越权放行，仍保持只读等待用户审批。
+      await sessions.setConfigOption(parent.id, 'mode', 'agent-full-access')
+      expect(await nativeSubAsk.answer).toEqual({ decision: 'accept' })
+      expect((await sessions.open(childBId)).session.status).toBe('awaiting_permission')
+      expect((await sessions.toolMode(childBId))?.id).toBe('read-only')
+
+      // 清理剩余挂起的提问与子会话 B 审批并结束回合。
+      const qReqId = (
+        remainingCards[0]! as Extract<(typeof remainingCards)[number], { kind: 'tool' }>
+      ).permission!.requestId
+      sessions.respond(childAId, qReqId, { optionId: 'answer:0' })
+      expect(await pendingQuestion.answer).toEqual({ answers: { q1: { answers: ['Yes'] } } })
+
+      const bSnap = await sessions.open(childBId)
+      const bTool = bSnap.entries.find((e) => e.kind === 'tool' && e.permission !== null)
+      sessions.respond(
+        childBId,
+        (bTool as Extract<typeof bTool, { kind: 'tool' }>).permission!.requestId,
+        { optionId: 'decline' },
+      )
+      expect(await childBAsk.answer).toEqual({ decision: 'decline' })
+
+      server.notify('turn/completed', {
+        threadId: childAThread,
+        turn: codexTurn('turn-a', 'completed'),
+      })
+      server.notify('turn/completed', {
+        threadId: childBThread,
+        turn: codexTurn('turn-b', 'completed'),
+      })
+    } finally {
+      connection.close()
+    }
   })
 })

@@ -14432,6 +14432,15 @@ export class SessionManager {
           this.update(live, { config: next })
           this.deps.options?.chose(live.record.agentId, option, value, next)
         }
+        // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中
+        // 正阻塞等待确认的纯工具权限请求，避免用户切换后仍被当前审批卡卡住。
+        if (option.category === 'mode' && typeof value === 'string' && isFullAccessMode(value)) {
+          const updated = live.thread.session.config.find((o) => o.id === optionId)
+          const activeOrPendingFull =
+            (typeof updated?.value === 'string' && isFullAccessMode(updated.value)) ||
+            (typeof updated?.pending?.value === 'string' && isFullAccessMode(updated.pending.value))
+          if (activeOrPendingFull) this.allowPendingForFullAccess(live)
+        }
         if (live.prepared) {
           // Chosen again, so whatever the notice said of it no longer holds.
           live.prepared.notices = live.prepared.notices.filter((n) => n.optionId !== optionId)
@@ -14441,6 +14450,50 @@ export class SessionManager {
         throw agentError(error)
       }
     })
+  }
+
+  /** 判断原生子代理会话是否沿 `parentId` 链路隶属于指定父会话（不包含独立 `user` 子会话）。 */
+  private subagentBelongsTo(candidate: Live, rootId: string): boolean {
+    if (candidate.record.origin !== 'subagent') return false
+    let current: SessionRecord | undefined = candidate.record
+    const seen = new Set<string>()
+    while (current && current.origin === 'subagent' && current.parentId !== null) {
+      if (seen.has(current.id)) return false
+      seen.add(current.id)
+      if (current.parentId === rootId) return true
+      current = this.live.get(current.parentId)?.record ?? this.records.get(current.parentId)
+    }
+    return false
+  }
+
+  /**
+   * 自动结算会话及其原生子代理中正等待确认的纯工具权限请求（仅选 `allow_once`，保留提问、
+   * 计划、MCP 表单/链接与非阻塞请求由用户亲自处理；进入队列前均已通过 PLUG-7 插件预检）。
+   */
+  private allowPendingForFullAccess(root: Live): void {
+    const targets: Live[] = [root]
+    for (const candidate of this.live.values()) {
+      if (candidate !== root && this.subagentBelongsTo(candidate, root.id)) {
+        targets.push(candidate)
+      }
+    }
+    for (const target of targets) {
+      let changed = false
+      for (const [requestId, pending] of [...target.permissions]) {
+        if (pending.questions || pending.plan || pending.elicitation || pending.nonBlocking) {
+          continue
+        }
+        const entry = target.thread.byId[pending.toolEntryId]
+        if (entry?.kind === 'tool' && entry.question !== undefined) continue
+        const allow = pending.options.find((o) => o.kind === 'allow_once')
+        if (!allow) continue
+        this.settlePermission(target, requestId, { optionId: allow.id, kind: allow.kind })
+        pending.answer({ optionId: allow.id })
+        if (pending.outsideTurn) this.afterAnswer(target)
+        changed = true
+      }
+      if (changed) this.touch(target.id)
+    }
   }
 
   /**

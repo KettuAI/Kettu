@@ -75,6 +75,7 @@ import {
   effortFor,
   fastTier,
   initialServiceTier,
+  MODE_ID,
   modeFromPolicy,
   modeOf,
   resolveServiceTier,
@@ -82,6 +83,7 @@ import {
   serviceTierParam,
   STANDARD_SERVICE_TIER,
   ultrafastTier,
+  type ModeId,
   type Settings,
 } from './config'
 import { estimateMcpServers, estimateSkills } from './context'
@@ -474,6 +476,8 @@ export class CodexConnection implements AgentConnection {
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
+  /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
+  private readonly openApprovals = new Map<string, number>()
   /** Who waits for `thread/closed`, by thread. */
   private readonly closedWaiters = new Map<string, Set<() => void>>()
   /** The models as last listed, which each turn's service tier is read from. */
@@ -1221,7 +1225,7 @@ export class CodexConnection implements AgentConnection {
   private child(id: string, parent: string): ThreadRecord {
     const from = this.threads.get(parent)
     const cwd = from?.cwd ?? null
-    const record = threadRecord(id, from?.settings ?? UNKNOWN_SETTINGS, {
+    const record = threadRecord(id, from ? { ...from.settings } : { ...UNKNOWN_SETTINGS }, {
       cwd,
       hidden: false,
       known: false,
@@ -1230,6 +1234,79 @@ export class CodexConnection implements AgentConnection {
     })
     this.threads.set(id, record)
     return record
+  }
+
+  /** 沿父链查找线程所属的顶层父线程 ID，原生子代理随父线程权限模式变化生效。 */
+  private rootThreadId(threadId: string): string {
+    let current = threadId
+    for (let depth = 0; depth < 16; depth++) {
+      const parent = this.parents.get(current)
+      if (!parent) break
+      current = parent
+    }
+    return current
+  }
+
+  /** 解析线程当前生效的权限模式；原生子代理始终继承其根会话的最新模式。 */
+  private effectiveMode(threadId: string): ModeId {
+    const rootId = this.rootThreadId(threadId)
+    return (this.threads.get(rootId) ?? this.threads.get(threadId))?.settings.mode ?? DEFAULT_MODE
+  }
+
+  /** 返回挂在指定父线程下的所有已发现原生子代理线程 ID。 */
+  private descendantsOf(rootId: string): string[] {
+    const children: string[] = []
+    for (const childId of this.parents.keys()) {
+      let current: string | undefined = childId
+      for (let depth = 0; depth < 16 && current; depth++) {
+        const parent = this.parents.get(current)
+        if (!parent) break
+        if (parent === rootId) {
+          children.push(childId)
+          break
+        }
+        current = parent
+      }
+    }
+    return children
+  }
+
+  /** 判断线程或其任一原生子代理当前是否存在正等待用户回答的审批请求。 */
+  private hasOpenApprovals(rootId: string): boolean {
+    if ((this.openApprovals.get(rootId) ?? 0) > 0) return true
+    return this.descendantsOf(rootId).some((childId) => (this.openApprovals.get(childId) ?? 0) > 0)
+  }
+
+  /** 将变更后的权限模式推送至 Codex app-server（含其原生子代理线程），兼容不支持该 RPC 的旧版。 */
+  private async syncModeSettings(record: ThreadRecord): Promise<void> {
+    try {
+      await this.call('thread/settings/update', this.settingsParams(record))
+    } catch (error) {
+      if (this.isClosed) throw error
+      this.hooks.log(
+        'warn',
+        `Could not update Codex thread settings for ${record.id}: ${(error as Error).message}`,
+      )
+    }
+    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+    for (const childId of this.descendantsOf(record.id)) {
+      const child = this.threads.get(childId)
+      if (child) child.settings = { ...child.settings, mode: record.settings.mode }
+      if (this.isClosed) break
+      await this.call('thread/settings/update', {
+        threadId: childId,
+        approvalPolicy: mode.approvalPolicy,
+        approvalsReviewer: mode.approvalsReviewer,
+        sandboxPolicy: mode.sandbox,
+      }).catch((error: unknown) => {
+        if (!this.isClosed) {
+          this.hooks.log(
+            'warn',
+            `Could not update Codex subagent settings for ${childId}: ${(error as Error).message}`,
+          )
+        }
+      })
+    }
   }
 
   private thread(id: string): ThreadRecord {
@@ -1634,7 +1711,51 @@ export class CodexConnection implements AgentConnection {
       this.hooks.ignored(threadId, `${method} that Kettu cannot ask`)
       return refusal(method)
     }
-    const answer = await target.requestPermission(approval.request, signal)
+    // 运行中回合开始时可能快照了旧的只读/询问策略；当用户已切到完全访问时，对工具审批自动放行，
+    // 提问（requestUserInput）与 MCP 交互请求（elicitation）仍始终交由用户处理。
+    const isToolApproval =
+      method === 'item/commandExecution/requestApproval' ||
+      method === 'item/fileChange/requestApproval' ||
+      method === 'item/permissions/requestApproval'
+    if (isToolApproval && this.effectiveMode(threadId) === 'agent-full-access') {
+      const autoOption =
+        method === 'item/permissions/requestApproval'
+          ? (approval.request.options.find((o) => o.id === 'allow_permissions_session') ??
+            approval.request.options.find(
+              (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+            ))
+          : (approval.request.options.find((o) => o.id === 'allow_once') ??
+            approval.request.options.find(
+              (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+            ))
+      if (autoOption) {
+        // 遵守 PLUG-7：自动放行前必须先经已安装插件的权限预检（插件可拒绝、不能批准）。
+        if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+          const denied = await target.checkPermissionPlugin(approval.request, signal)
+          if (denied !== null) return approval.respond(optionAnswer(denied))
+        }
+        target.apply(approval.request.output)
+        if (method === 'item/permissions/requestApproval') {
+          const settledOut: MapperOutput = { patches: [], effects: [] }
+          record.mapper.tool(target.context(), settledOut, approval.request.toolCallId, {
+            status: 'completed',
+            permission: null,
+            permissionResult: { optionId: autoOption.id, kind: autoOption.kind },
+          })
+          target.apply(settledOut)
+        }
+        return approval.respond({ optionId: autoOption.id })
+      }
+    }
+    this.openApprovals.set(threadId, (this.openApprovals.get(threadId) ?? 0) + 1)
+    let answer: PermissionAnswer
+    try {
+      answer = await target.requestPermission(approval.request, signal)
+    } finally {
+      const left = (this.openApprovals.get(threadId) ?? 1) - 1
+      if (left > 0) this.openApprovals.set(threadId, left)
+      else this.openApprovals.delete(threadId)
+    }
     if (approval.settled) {
       const out: MapperOutput = { patches: [], effects: [] }
       const ctx = target.context()
@@ -1856,6 +1977,23 @@ export class CodexConnection implements AgentConnection {
     if (record.settings.model !== previousModel) {
       if (record.skills !== null) this.emitCommands(record, models)
       else if (record.skillsSeq === 0) void this.publishCommands(sessionId)
+    }
+    if (optionId === MODE_ID) {
+      // 同步新权限模式给 Codex app-server 及已存在的原生子代理线程；若当前正卡在审批回调上，
+      // 异步发送以避免 app-server 等待审批回复而与 setConfigOption 互相阻塞。
+      const syncing = this.syncModeSettings(record)
+      if (this.hasOpenApprovals(record.id)) {
+        void syncing.catch((error: unknown) => {
+          if (!this.isClosed) {
+            this.hooks.log(
+              'warn',
+              `Could not sync Codex mode update for ${record.id}: ${(error as Error).message}`,
+            )
+          }
+        })
+      } else {
+        await syncing
+      }
     }
     return buildConfig(record.settings, models)
   }

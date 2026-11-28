@@ -153,6 +153,8 @@ interface Session {
   cancelling: boolean
   /** Questions waiting for the user, by dsh's request id. */
   questions: Map<string, AbortController>
+  /** 当前进程中正阻塞等待用户确认的审批请求数，用于避免切到完全访问时与 session/query 互锁。 */
+  openApprovals: number
 }
 
 type Deferred = (ctx: MapperContext) => MapperOutput | null
@@ -624,6 +626,7 @@ export class DshConnection implements AgentConnection {
       turn: null,
       cancelling: false,
       questions: new Map(),
+      openApprovals: 0,
     }
     this.sessions.set(sessionId, session)
     return session
@@ -842,7 +845,27 @@ export class DshConnection implements AgentConnection {
           session.preset = value
         }
         if (session.proc && !session.proc.stopping) {
-          for (const command of modeCommands(from, session)) await this.command(session, command)
+          const commands = modeCommands(from, session)
+          const sendCommands = async (): Promise<void> => {
+            for (const command of commands) await this.command(session, command)
+          }
+          // 若当前正卡在审批回调上切到完全访问，先返回让宿主层解锁待审卡，再异步同步模式命令。
+          if (
+            session.openApprovals > 0 &&
+            !session.plan &&
+            session.preset === 'danger-full-access'
+          ) {
+            void sendCommands().catch((error: unknown) => {
+              if (!this.done) {
+                this.hooks.log(
+                  'warn',
+                  `Could not sync dsh mode update for ${session.id}: ${(error as Error).message}`,
+                )
+              }
+            })
+          } else {
+            await sendCommands()
+          }
         }
         break
       }
@@ -1249,7 +1272,7 @@ export class DshConnection implements AgentConnection {
   ): Promise<unknown> {
     switch (method) {
       case 'approval/request':
-        return { outcome: await this.approve(params as ApprovalRequestParams, signal) }
+        return { outcome: await this.approve(session, params as ApprovalRequestParams, signal) }
       case 'user-question/ask':
         return this.ask(session, params as QuestionRequest, signal)
       default:
@@ -1262,27 +1285,40 @@ export class DshConnection implements AgentConnection {
   }
 
   private async approve(
+    session: Session,
     params: ApprovalRequestParams,
     signal: AbortSignal,
   ): Promise<ApprovalOutcome> {
     const target = this.targetFor(params.sessionId)
     if (!target || !params.callId) return 'cancelled'
+    const request = {
+      toolCallId: params.callId,
+      toolEntryId: `t:${params.callId}`,
+      output: { patches: [], effects: [] },
+      options: [
+        { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' as const },
+        { id: OPTION.reject, name: t('dsh.permission.reject'), kind: 'reject_once' as const },
+      ],
+    }
+    // 会话已切到完全访问（含正在运行的回合与已启动原生子代理）时自动放行，但先遵守 PLUG-7 插件预检。
+    if (!session.plan && session.preset === 'danger-full-access') {
+      if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+        const denied = await target.checkPermissionPlugin(request, signal)
+        if (denied !== null) {
+          const picked = optionAnswer(denied)
+          return picked === 'cancelled' ? 'cancelled' : 'rejected'
+        }
+      }
+      return 'allowed-once'
+    }
+    session.openApprovals++
     let answer: PermissionAnswer
     try {
-      answer = await target.requestPermission(
-        {
-          toolCallId: params.callId,
-          toolEntryId: `t:${params.callId}`,
-          output: { patches: [], effects: [] },
-          options: [
-            { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
-            { id: OPTION.reject, name: t('dsh.permission.reject'), kind: 'reject_once' },
-          ],
-        },
-        signal,
-      )
+      answer = await target.requestPermission(request, signal)
     } catch {
       return 'cancelled'
+    } finally {
+      session.openApprovals = Math.max(0, session.openApprovals - 1)
     }
     const picked = optionAnswer(answer)
     if (picked === 'cancelled') return 'cancelled'

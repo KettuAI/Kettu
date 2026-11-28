@@ -592,21 +592,27 @@ export class AcpConnection implements AgentConnection {
 
         if (this.agy) {
           const rootId = this.agyRootOf(ctx.params.sessionId)
+          const access = this.agyAccess.get(rootId)
           const cwd = this.agyOpened.get(rootId)?.cwd ?? null
-          const autoMode = this.agyMode(ctx.params.sessionId) === AUTO_MODE
+          // 用户已切到完全访问（含回合运行中挂起等待重启生效期间）时，自动放行工具权限请求，
+          // 避免本轮或子代理结束前仍反复弹窗（仍遵守下方 PLUG-7 插件预检）。
+          const fullAccess = access?.full === true || access?.pending === FULL_ACCESS
+          const autoMode = !fullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
             : undefined
-          agyDecision = evaluateAgyPermission(asked, {
-            cwd,
-            autoMode,
-            allowed: this.autoAllowed.get(ctx.params.sessionId),
-            sessionGrants: agyGrants,
-            userAskRules,
-            agentHome: this.hooks.home,
-            agyAppDataDir: this.agyAppDataDirs.get(rootId),
-          })
+          agyDecision = fullAccess
+            ? { action: 'allow', source: 'always' }
+            : evaluateAgyPermission(asked, {
+                cwd,
+                autoMode,
+                allowed: this.autoAllowed.get(ctx.params.sessionId),
+                sessionGrants: agyGrants,
+                userAskRules,
+                agentHome: this.hooks.home,
+                agyAppDataDir: this.agyAppDataDirs.get(rootId),
+              })
           if (agyDecision.action === 'allow' && allowOnceId !== null) {
             // 遵守 PLUG-7：即便命中自动放行，也必须先经过已安装插件的权限预检（插件可拒绝、不能批准）。
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
