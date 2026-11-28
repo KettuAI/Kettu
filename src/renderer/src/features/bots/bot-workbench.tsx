@@ -1,24 +1,41 @@
-// Bot main workbench screen:
-// - Header: Bot avatar, name, @handle, Home Host badge, connected external channel pills,
-//   online hosts count, quick dispatch, pause/resume, edit, and right panel toggle.
-// - Center: native SessionView for the isolated main conversation (or clean first-message state).
-// - Right: 4-tab BotWorkPanel (Work / Role / Memory / Channels & Settings).
+// Bot 桌面端主工作台（严格复用 Kettu 原生双独立圆角纸片壳层与设计令牌）：
+// - 架构：与 SidePanelArea 同源的 ResizablePanelGroup + 双独立 SHEET 纸片 + 8px 桌面缝隙，支持拖拽调宽与收起/展开持久化。
+// - 顶栏：单行 52px 原生 TopBar（与右侧 .kp-head 底线无缝连成一线），右侧为全无边框 .kp-tool 图标组与 ··· 更多菜单。
+// - 主对话区：已有主会话时复用原生 SessionView；首次空态复用原生 ChatComposer + SendButton + 轻起手建议。
+// - 右侧纸片：5 标签 BotWorkPanel（Work / Files / Role / Memory / Channels）。
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   Clock01Icon,
+  Delete02Icon,
+  MoreHorizontalIcon,
   PauseIcon,
   PencilEdit02Icon,
   PlayIcon,
+  PlugSocketIcon,
   RefreshIcon,
-  Rocket01Icon,
   SentIcon,
-  SidebarRight01Icon,
+  SidebarRightIcon,
+  SparklesIcon,
+  Task01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
-import { filterAuthorizedTargets, type BotHostTarget } from '@shared/bots'
+import { filterAuthorizedTargets, type BotHostTarget, type BotView } from '@shared/bots'
+import { ChatComposer, type ComposerAddSection } from '@renderer/components/affect/chat-composer'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -28,29 +45,77 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@renderer/components/ui/resizable'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { SendButton } from '@renderer/features/session/composer/send-button'
+import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
+import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { layoutStorage } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { isBotBoundToChannel, useBotsStore } from '@renderer/stores/bots'
+import { agentName } from '@renderer/stores/agents'
+import {
+  countBotHistoricalSessions,
+  isBotBoundToChannel,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { archivedBotMainSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openBotEditor } from '@renderer/stores/view'
+import { openBotEditor, openNewSession } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
+import { BotProjectsChip } from './bot-projects-chip'
 import { BotWorkPanel, type BotPanelTab } from './bot-work-panel'
+
+const PANEL_OPEN_KEY = 'kettu:bot-panel-open'
+const PANEL_DEFAULT_SIZE = '432px'
+const PANEL_MIN_WIDTH = 340
+const MAIN_MIN_WIDTH = 360
+
+/** 读取右侧 Bot 面板的展开偏好，默认展开（符合首次直达在线状态与渠道入口的设计约定）。 */
+function readPanelOpenPreference(): boolean {
+  try {
+    const raw = layoutStorage.getItem(PANEL_OPEN_KEY)
+    if (raw === '0' || raw === 'false') return false
+    return true
+  } catch {
+    return true
+  }
+}
+
+function writePanelOpenPreference(open: boolean): void {
+  try {
+    layoutStorage.setItem(PANEL_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // 忽略受限存储异常
+  }
+}
 
 export default function BotWorkbench({ botId }: { botId: string }) {
   const { t } = useTranslation('bots')
+  const { t: tc } = useTranslation('composer')
   const bot = useBotsStore((s) => s.byId[botId])
   const targets = useBotsStore((s) => s.targets)
   const channels = useBotsStore((s) => s.channels)
+  const requestsById = useBotsStore((s) => s.requestsById)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
+  const refreshChannels = useBotsStore((s) => s.refreshChannels)
   const setPaused = useBotsStore((s) => s.setPaused)
   const resetMain = useBotsStore((s) => s.resetMain)
+  const remove = useBotsStore((s) => s.remove)
   const sendMain = useBotsStore((s) => s.sendMain)
   const dispatch = useBotsStore((s) => s.dispatch)
+  const sessionsById = useSessionsStore((s) => s.byId)
   const archivedMainThreads = useSessionsStore(
     useShallow((s) => archivedBotMainSessions(s.byId, botId)),
   )
@@ -59,7 +124,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   )
   const now = useNow()
 
-  const [panelOpen, setPanelOpen] = useState(true)
+  const phone = usePhoneWindow()
+  const [panelOpen, setPanelOpenState] = useState<boolean>(() =>
+    phone ? false : readPanelOpenPreference(),
+  )
   const [panelTab, setPanelTab] = useState<BotPanelTab>('work')
   const [quickOpen, setQuickOpen] = useState(false)
   const [firstPrompt, setFirstPrompt] = useState('')
@@ -69,25 +137,48 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     botId: string
     sessionId: string
   } | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [keepSessions, setKeepSessions] = useState(true)
+  const [deleting, setDeleting] = useState(false)
+  const firstInputRef = useRef<HTMLTextAreaElement>(null)
 
   const activeHistory = useMemo(() => {
     if (!viewingHistory || viewingHistory.botId !== botId) return null
     return archivedMainThreads.find((s) => s.id === viewingHistory.sessionId) ?? null
   }, [viewingHistory, botId, archivedMainThreads])
 
+  const setPanelOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    setPanelOpenState((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next
+      if (!phone) writePanelOpenPreference(value)
+      return value
+    })
+  }
+
   useEffect(() => {
     void refreshTargets()
-  }, [botId, refreshTargets])
+    void refreshChannels()
+  }, [botId, refreshTargets, refreshChannels])
 
-  const homeName = useMemo(
-    () => targets.find((item) => item.self)?.name ?? t('thisComputer'),
-    [targets, t],
-  )
+  const layout = useDefaultLayout({
+    id: 'bot-work-panel',
+    panelIds: !phone && panelOpen ? ['bot-main', 'bot-panel'] : ['bot-main'],
+    storage: layoutStorage,
+    onlySaveAfterUserInteractions: true,
+  })
+
+  const homeTarget = useMemo(() => targets.find((item) => item.self), [targets])
+  const homeName = homeTarget?.name ?? t('thisComputer')
   const authorizedTargets = useMemo(
     () => (bot ? filterAuthorizedTargets(bot, targets) : []),
     [bot, targets],
   )
   const onlineCount = authorizedTargets.filter((item) => item.online).length
+
+  const sessionCount = useMemo(
+    () => (bot ? countBotHistoricalSessions(bot.id, sessionsById, requestsById) : 0),
+    [bot, sessionsById, requestsById],
+  )
 
   const channelBadges = useMemo(() => {
     if (!bot) return []
@@ -98,7 +189,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         return {
           key: ch.channelKey,
           label: ch.shortLabel,
-          state: needsSetup ? ('off' as const) : ch.state,
+          state: needsSetup ? ('needsSetup' as const) : ch.state,
           tooltip: needsSetup
             ? t('channels.state.needsSetup')
             : ch.detail || t(`channels.state.${ch.state}`),
@@ -108,7 +199,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   if (!bot) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <div className={cn('flex h-full flex-col items-center justify-center gap-3 p-6 text-center', SHEET)}>
         <p className="text-small text-secondary">{t('sidebar.empty')}</p>
         <Button type="button" size="sm" onClick={() => openBotEditor(null)}>
           {t('newBot')}
@@ -117,10 +208,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   }
 
-  const handleFirstSend = async (event: FormEvent) => {
-    event.preventDefault()
+  const submitFirstPrompt = async () => {
     const text = firstPrompt.trim()
-    if (!text || sending) return
+    if (!text || sending || bot.paused) return
     setSending(true)
     try {
       await sendMain(bot.id, text)
@@ -131,6 +221,24 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     } finally {
       setSending(false)
     }
+  }
+
+  const handleFirstKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      void submitFirstPrompt()
+    }
+  }
+
+  const applyStarter = (text: string) => {
+    setFirstPrompt(text)
+    requestAnimationFrame(() => {
+      const el = firstInputRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(text.length, text.length)
+      }
+    })
   }
 
   const handleResetMain = async () => {
@@ -146,44 +254,98 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     }
   }
 
-  return (
-    <div className="flex h-full flex-col overflow-hidden bg-(--bg-app)">
-      <header className="app-region-drag flex shrink-0 items-center justify-between gap-3 border-b border-(--border-subtle) px-4 py-2.5">
-        <div className="app-region-no-drag flex min-w-0 items-center gap-2.5">
+  const handleDelete = async () => {
+    setDeleting(true)
+    try {
+      await remove(bot.id, keepSessions)
+      setDeleteOpen(false)
+      openNewSession(null, null)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+      setDeleting(false)
+    }
+  }
+
+  const addSections: ComposerAddSection[] = [
+    {
+      rows: [
+        {
+          id: 'dispatch',
+          label: t('workbench.quickDispatch'),
+          description: t('workbench.quickDispatchTitle'),
+          icon: <Glyph icon={SentIcon} size={14} />,
+          disabled: bot.paused,
+        },
+        {
+          id: 'channels',
+          label: t('tabs.channels'),
+          description: t('channels.installChannelPlugin'),
+          icon: <Glyph icon={PlugSocketIcon} size={14} />,
+        },
+        {
+          id: 'edit',
+          label: t('editBot'),
+          description: t('channels.configRowTitle'),
+          icon: <Glyph icon={PencilEdit02Icon} size={14} />,
+        },
+      ],
+    },
+  ]
+
+  const onComposerAttach = (id: string) => {
+    if (id === 'dispatch') setQuickOpen(true)
+    else if (id === 'channels') {
+      setPanelOpen(true)
+      setPanelTab('channels')
+    } else if (id === 'edit') {
+      openBotEditor(bot.id)
+    }
+  }
+
+  const mainSheet = (
+    <div className={cn('flex h-full min-h-0 flex-col', SHEET)}>
+      <TopBar className="shadow-[inset_0_-1px_0_var(--border-subtle)]">
+        <NoDrag className="min-w-0 flex-1 gap-2 overflow-x-clip">
           <BotAvatar
             avatar={bot.avatar}
             name={bot.name}
             botId={bot.id}
-            size={32}
+            size={22}
             status={bot.status}
           />
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <h1 className="truncate text-[14.5px] font-semibold text-primary">{bot.name}</h1>
-              <span className="shrink-0 rounded-md bg-(--bg-subtle) px-1.5 py-0.5 font-mono text-[11px] text-secondary">
-                @{bot.handle}
-              </span>
-              <span className="hidden shrink-0 rounded-full border border-(--border-subtle) px-2 py-0.5 text-[11px] text-tertiary sm:inline-flex">
-                {t('homeHost', { name: homeName })}
-              </span>
+          <h1 className="shrink-0 truncate text-[13.5px] font-semibold text-primary">{bot.name}</h1>
+          <span className="shrink-0 font-mono text-[12px] text-tertiary">@{bot.handle}</span>
+          <span aria-hidden className="hidden shrink-0 text-[12px] text-(--text-disabled) sm:inline">
+            ·
+          </span>
+          <span className="hidden min-w-0 truncate text-[12px] text-tertiary sm:inline">
+            {t('homeHost', { name: homeName })}
+            {authorizedTargets.length > 0
+              ? ` · ${t('onlineHosts', { online: onlineCount, total: authorizedTargets.length })}`
+              : ''}
+          </span>
+          {channelBadges.length > 0 && (
+            <div className="hidden shrink-0 items-center gap-1 md:flex">
               {channelBadges.map((item) => (
                 <button
                   key={item.key}
                   type="button"
                   onClick={() => {
                     setPanelOpen(true)
-                    setPanelTab('settings')
+                    setPanelTab('channels')
                   }}
                   title={item.tooltip}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-(--border-subtle) bg-(--bg-surface) px-2 py-0.5 text-[10.5px] font-medium text-secondary transition-colors hover:border-(--border-strong) hover:text-primary"
+                  className="inline-flex h-[22px] items-center gap-1.5 rounded-md bg-(--bg-hover) px-2 text-[11px] font-medium text-secondary transition-colors hover:bg-(--bg-selected) hover:text-primary"
                 >
                   <span
                     className={cn(
                       'size-1.5 rounded-full',
                       item.state === 'connected'
                         ? 'bg-(--success)'
-                        : item.state === 'connecting' || item.state === 'reconnecting'
-                          ? 'animate-pulse bg-(--warning)'
+                        : item.state === 'needsSetup' ||
+                            item.state === 'connecting' ||
+                            item.state === 'reconnecting'
+                          ? 'bg-(--warning)'
                           : item.state === 'error'
                             ? 'bg-(--danger)'
                             : 'bg-(--border-strong)',
@@ -193,35 +355,31 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2 text-caption text-tertiary">
-              {bot.description && <span className="truncate">{bot.description}</span>}
-              {authorizedTargets.length > 0 && (
-                <span className="shrink-0 tabular-nums">
-                  {t('onlineHosts', { online: onlineCount, total: authorizedTargets.length })}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+          )}
+        </NoDrag>
 
-        <div className="app-region-no-drag flex shrink-0 items-center gap-1.5">
+        <NoDrag className="shrink-0 gap-0.5">
           {archivedMainThreads.length > 0 && (
             <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant={activeHistory ? 'secondary' : 'outline'}
-                    size="xs"
-                    aria-label={t('workbench.mainHistory')}
-                    title={t('workbench.mainHistory')}
-                  />
-                }
-              >
-                <Glyph icon={Clock01Icon} size={13} />
-                <span className="tabular-nums">{archivedMainThreads.length}</span>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-72">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <DropdownMenuTrigger
+                      type="button"
+                      aria-label={t('workbench.mainHistory')}
+                      className={cn(
+                        'kp-tool app-region-no-drag gap-1 px-1.5',
+                        activeHistory && 'bg-(--bg-selected) text-primary',
+                      )}
+                    />
+                  }
+                >
+                  <PaneIcon icon={Clock01Icon} size={14} />
+                  <span className="text-[11px] tabular-nums">{archivedMainThreads.length}</span>
+                </TooltipTrigger>
+                <TooltipContent>{t('workbench.mainHistory')}</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end" sideOffset={6} className="w-72">
                 <DropdownMenuLabel>{t('workbench.mainHistory')}</DropdownMenuLabel>
                 <DropdownMenuItem onClick={() => setViewingHistory(null)}>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -262,58 +420,69 @@ export default function BotWorkbench({ botId }: { botId: string }) {
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {bot.mainSessionId && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              disabled={resetting}
-              aria-label={t('resetMain')}
-              title={t('resetMain')}
-              onClick={() => void handleResetMain()}
-            >
-              <Glyph icon={RefreshIcon} size={14} />
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
+
+          <PanelButton
+            label={t('workbench.quickDispatch')}
+            pressed={quickOpen}
             disabled={bot.paused}
             onClick={() => setQuickOpen((v) => !v)}
           >
-            <Glyph icon={Rocket01Icon} size={13} />
-            {t('workbench.quickDispatch')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
+            <PaneIcon icon={SentIcon} size={15} />
+          </PanelButton>
+
+          <PanelButton
+            label={bot.paused ? t('resume') : t('pause')}
+            pressed={bot.paused}
             onClick={() => void setPaused(bot.id, !bot.paused)}
           >
-            <Glyph icon={bot.paused ? PlayIcon : PauseIcon} size={13} />
-            {bot.paused ? t('resume') : t('pause')}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={t('editBot')}
-            onClick={() => openBotEditor(bot.id)}
-          >
-            <Glyph icon={PencilEdit02Icon} size={14} />
-          </Button>
-          <Button
-            type="button"
-            variant={panelOpen ? 'secondary' : 'ghost'}
-            size="icon-xs"
-            aria-label={t('tabs.work')}
-            onClick={() => setPanelOpen((v) => !v)}
-          >
-            <Glyph icon={SidebarRight01Icon} size={14} />
-          </Button>
-        </div>
-      </header>
+            <PaneIcon icon={bot.paused ? PlayIcon : PauseIcon} size={14} />
+          </PanelButton>
+
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <DropdownMenuTrigger
+                    type="button"
+                    aria-label={t('workbench.moreActions')}
+                    className="kp-tool app-region-no-drag"
+                  />
+                }
+              >
+                <PaneIcon icon={MoreHorizontalIcon} size={15} />
+              </TooltipTrigger>
+              <TooltipContent>{t('workbench.moreActions')}</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="end" sideOffset={6} className="w-48">
+              <DropdownMenuItem onClick={() => openBotEditor(bot.id)}>
+                <Glyph icon={PencilEdit02Icon} size={14} />
+                <span>{t('editBot')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void handleResetMain()}>
+                <Glyph icon={RefreshIcon} size={14} />
+                <span>{t('resetMain')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className="text-danger focus:text-danger"
+                onClick={() => setDeleteOpen(true)}
+              >
+                <Glyph icon={Delete02Icon} size={14} />
+                <span>{t('deleteBot')}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {!panelOpen && (
+            <PanelButton
+              label={t('workbench.openPanel')}
+              onClick={() => setPanelOpen(true)}
+            >
+              <PaneIcon icon={SidebarRightIcon} size={15} />
+            </PanelButton>
+          )}
+        </NoDrag>
+      </TopBar>
 
       {bot.paused && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--warning-tint) px-4 py-1.5 text-caption text-(--warning)">
@@ -331,6 +500,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
       {quickOpen && (
         <QuickDispatchBar
+          bot={bot}
           targets={authorizedTargets}
           onClose={() => setQuickOpen(false)}
           onDispatch={async (params) => {
@@ -340,123 +510,271 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         />
       )}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          {activeHistory ? (
-            <>
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-subtle)/70 px-4 py-1.5 text-caption text-secondary">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <Glyph icon={Clock01Icon} size={13} className="shrink-0 text-tertiary" />
-                  <span className="shrink-0 font-medium text-primary">
-                    {t('workbench.viewingArchivedMain')}
-                  </span>
-                  <span aria-hidden className="text-tertiary">
-                    ·
-                  </span>
-                  <span className="truncate text-secondary">{sessionTitle(activeHistory)}</span>
-                  <span
-                    className="hidden shrink-0 text-tertiary tabular-nums sm:inline"
-                    title={fullTime(activeHistory.archivedAt ?? activeHistory.updatedAt)}
-                  >
-                    ({mediumAgo(activeHistory.archivedAt ?? activeHistory.updatedAt, now)})
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="shrink-0"
-                  onClick={() => setViewingHistory(null)}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {activeHistory ? (
+          <>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-subtle)/70 px-4 py-1.5 text-caption text-secondary">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Glyph icon={Clock01Icon} size={13} className="shrink-0 text-tertiary" />
+                <span className="shrink-0 font-medium text-primary">
+                  {t('workbench.viewingArchivedMain')}
+                </span>
+                <span aria-hidden className="text-tertiary">
+                  ·
+                </span>
+                <span className="truncate text-secondary">{sessionTitle(activeHistory)}</span>
+                <span
+                  className="hidden shrink-0 text-tertiary tabular-nums sm:inline"
+                  title={fullTime(activeHistory.archivedAt ?? activeHistory.updatedAt)}
                 >
-                  {t('workbench.backToCurrentMain')}
-                </Button>
+                  ({mediumAgo(activeHistory.archivedAt ?? activeHistory.updatedAt, now)})
+                </span>
               </div>
-              <div className="min-h-0 flex-1 overflow-hidden">
-                <SessionView
-                  key={activeHistory.id}
-                  sessionId={activeHistory.id}
-                  hideHeader
-                  archivedBar={null}
-                />
-              </div>
-            </>
-          ) : bot.mainSessionId ? (
-            <SessionView key={bot.mainSessionId} sessionId={bot.mainSessionId} hideHeader />
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center p-6">
-              <div className="flex w-full max-w-[580px] flex-col items-center gap-4 text-center">
-                <BotAvatar
-                  avatar={bot.avatar}
-                  name={bot.name}
-                  botId={bot.id}
-                  size={64}
-                  status={bot.status}
-                />
-                <div className="space-y-1">
-                  <h2 className="text-base font-semibold text-primary">
-                    {t('workbench.emptyTitle', { name: bot.name })}
-                  </h2>
-                  <p className="text-small text-secondary">
-                    {t('workbench.emptyBody', { name: bot.name })}
-                  </p>
-                </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="shrink-0"
+                onClick={() => setViewingHistory(null)}
+              >
+                {t('workbench.backToCurrentMain')}
+              </Button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <SessionView
+                key={activeHistory.id}
+                sessionId={activeHistory.id}
+                hideHeader
+                archivedBar={null}
+              />
+            </div>
+          </>
+        ) : bot.mainSessionId ? (
+          <SessionView key={bot.mainSessionId} sessionId={bot.mainSessionId} hideHeader />
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 pb-14">
+            <div className="mb-6 flex max-w-[440px] flex-col items-center text-center">
+              <BotAvatar
+                avatar={bot.avatar}
+                name={bot.name}
+                botId={bot.id}
+                size={56}
+                status={bot.status}
+              />
+              <h2 className="mt-3.5 text-[20px] leading-snug font-semibold tracking-tight text-primary">
+                {bot.name}
+              </h2>
+              <p className="mt-1 text-[13px] leading-relaxed text-tertiary">
+                {bot.description || t('workbench.emptyBody', { name: bot.name })}
+              </p>
+            </div>
 
-                <form
-                  onSubmit={(e) => void handleFirstSend(e)}
-                  className="mt-2 flex w-full flex-col gap-2 rounded-2xl border border-(--border-default) bg-(--bg-surface) p-3 shadow-(--elevation-float)"
-                >
+            <div className="kettu-composer w-full max-w-[680px]" data-variant="new">
+              <ChatComposer
+                field={
                   <textarea
-                    rows={3}
+                    ref={firstInputRef}
+                    rows={2}
                     value={firstPrompt}
+                    disabled={bot.paused || sending}
                     onChange={(e) => setFirstPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault()
-                        void handleFirstSend(e)
-                      }
-                    }}
+                    onKeyDown={handleFirstKeyDown}
                     placeholder={t('workbench.placeholder', {
                       name: bot.name,
                       handle: bot.handle,
                     })}
-                    className="w-full resize-none bg-transparent text-small text-primary placeholder:text-(--text-placeholder) focus:outline-none"
+                    aria-label={t('workbench.placeholder', {
+                      name: bot.name,
+                      handle: bot.handle,
+                    })}
+                    className="ui-ccc__message min-h-[46px] w-full resize-none bg-transparent text-[14px] leading-relaxed text-primary placeholder:text-(--text-placeholder) focus:outline-none"
                   />
-                  <div className="flex items-center justify-end">
-                    <Button
-                      type="submit"
-                      size="sm"
-                      disabled={!firstPrompt.trim() || sending}
-                      className="rounded-full"
-                    >
-                      <Glyph icon={SentIcon} size={14} />
-                      {t('workbench.send')}
-                    </Button>
-                  </div>
-                </form>
-              </div>
+                }
+                onFieldFocus={() => firstInputRef.current?.focus()}
+                addSections={addSections}
+                onAttach={onComposerAttach}
+                approvalModes={[]}
+                models={[]}
+                start={<BotProjectsChip bot={bot} />}
+                modelSlot={
+                  <button
+                    type="button"
+                    onClick={() => openBotEditor(bot.id)}
+                    title={t('editor.harness')}
+                    className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium text-secondary transition-colors hover:bg-(--bg-hover) hover:text-primary"
+                  >
+                    <AgentMark agent={bot.agentId} size={14} hostId={null} />
+                    <span className="truncate">
+                      {bot.model || agentName(bot.agentId, null)}
+                    </span>
+                  </button>
+                }
+                voice={false}
+                send={
+                  <SendButton
+                    disabled={!firstPrompt.trim() || sending || bot.paused}
+                    label={t('workbench.send')}
+                    onClick={() => void submitFirstPrompt()}
+                  />
+                }
+                labels={{
+                  composer: t('workbench.placeholder', { name: bot.name, handle: bot.handle }),
+                  add: tc('attachments.add'),
+                  addMenu: tc('attachments.add'),
+                }}
+                foot={
+                  bot.paused ? (
+                    <div className="ui-as-composer__tray kettu-tray">
+                      <TrayStyles />
+                      <span className="ml-auto inline-flex items-center gap-1.5 px-1.5 text-[12px] text-tertiary">
+                        <span className="size-1.5 rounded-full bg-(--warning)" />
+                        <span>{t('paused')}</span>
+                      </span>
+                    </div>
+                  ) : null
+                }
+              />
             </div>
-          )}
-        </div>
 
-        {panelOpen && (
-          <BotWorkPanel
-            bot={bot}
-            targets={authorizedTargets}
-            tab={panelTab}
-            onTabChange={setPanelTab}
-            onMainReset={() => setViewingHistory(null)}
-          />
+            <div className="mt-4 flex max-w-[640px] flex-wrap justify-center gap-1.5">
+              <button
+                type="button"
+                disabled={bot.paused}
+                onClick={() => applyStarter(t('workbench.starter1'))}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary disabled:opacity-45"
+              >
+                <Glyph icon={SparklesIcon} size={12} className="text-tertiary" />
+                <span>{t('workbench.starter1')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={bot.paused}
+                onClick={() => applyStarter(t('workbench.starter2'))}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary disabled:opacity-45"
+              >
+                <Glyph icon={Task01Icon} size={12} className="text-tertiary" />
+                <span>{t('workbench.starter2')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPanelOpen(true)
+                  setPanelTab('channels')
+                }}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary"
+              >
+                <Glyph icon={PlugSocketIcon} size={12} className="text-tertiary" />
+                <span>{t('workbench.starter3')}</span>
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>
   )
+
+  const panelSheet = (
+    <BotWorkPanel
+      bot={bot}
+      targets={authorizedTargets}
+      tab={panelTab}
+      onTabChange={setPanelTab}
+      onClose={() => setPanelOpen(false)}
+      onQuickDispatch={() => {
+        if (phone) setPanelOpen(false)
+        setQuickOpen(true)
+      }}
+      maximized={phone && panelOpen}
+    />
+  )
+
+  return (
+    <>
+      {phone ? (
+        <div className="kettu-pane-area relative h-full min-h-0">
+          {mainSheet}
+          {panelOpen && panelSheet}
+        </div>
+      ) : (
+        <ResizablePanelGroup
+          orientation="horizontal"
+          defaultLayout={layout.defaultLayout}
+          onLayoutChanged={layout.onLayoutChanged}
+          className="kettu-pane-area relative h-full"
+          style={SHEET_PANEL}
+        >
+          <ResizablePanel
+            id="bot-main"
+            minSize={MAIN_MIN_WIDTH}
+            className="min-w-0"
+            style={SHEET_PANEL}
+          >
+            {mainSheet}
+          </ResizablePanel>
+
+          {panelOpen && (
+            <>
+              <ResizableHandle className="kp-resizer app-region-no-drag w-(--sheet-gap)" />
+              <ResizablePanel
+                id="bot-panel"
+                defaultSize={PANEL_DEFAULT_SIZE}
+                minSize={PANEL_MIN_WIDTH}
+                groupResizeBehavior="preserve-pixel-size"
+                className="min-w-0"
+                style={SHEET_PANEL}
+              >
+                {panelSheet}
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
+      )}
+
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('deleteConfirmTitle', { name: bot.name })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('deleteConfirmBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-(--bg-subtle) p-2.5 text-caption text-primary">
+            <input
+              type="checkbox"
+              checked={keepSessions}
+              onChange={(e) => setKeepSessions(e.target.checked)}
+              className="mt-0.5 size-3.5 accent-(--control-on)"
+            />
+            <span>
+              <span className="block font-medium">
+                {t('keepSessionsLabel', { count: sessionCount })}
+              </span>
+              <span className="mt-0.5 block text-[11.5px] text-tertiary">
+                {t('keepSessionsHint')}
+              </span>
+            </span>
+          </label>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>{t('work.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void handleDelete()}
+            >
+              {t('deleteBot')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
 }
 
 function QuickDispatchBar({
+  bot,
   targets,
   onClose,
   onDispatch,
 }: {
+  bot: BotView
   targets: BotHostTarget[]
   onClose: () => void
   onDispatch: (params: {
@@ -492,10 +810,11 @@ function QuickDispatchBar({
     return rows
   }, [targets])
 
-  const [selectedKey, setSelectedKey] = useState(options[0]?.key ?? '')
-  const effectiveKey = options.some((o) => o.key === selectedKey)
-    ? selectedKey
-    : (options[0]?.key ?? '')
+  const defaultChoice =
+    bot.targets.length > 0
+      ? `${bot.targets[0]!.hostId ?? 'local'}::${bot.targets[0]!.projectPath}`
+      : (options[0]?.key ?? '')
+  const [selectedKey, setSelectedKey] = useState(defaultChoice)
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
   const [worktree, setWorktree] = useState(false)
@@ -503,7 +822,7 @@ function QuickDispatchBar({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    const picked = options.find((o) => o.key === effectiveKey)
+    const picked = options.find((o) => o.key === selectedKey)
     if (!picked || !title.trim() || !prompt.trim()) return
     setBusy(true)
     try {
@@ -524,25 +843,32 @@ function QuickDispatchBar({
   return (
     <form
       onSubmit={(e) => void submit(e)}
-      className="flex shrink-0 flex-col gap-2.5 border-b border-(--border-subtle) bg-(--bg-subtle)/60 px-4 py-3 text-caption"
+      className="flex shrink-0 flex-col gap-2.5 border-b border-(--border-subtle) bg-(--bg-hover)/45 px-5 py-3 text-caption"
     >
       <div className="flex items-center justify-between">
         <span className="font-medium text-primary">{t('workbench.quickDispatchTitle')}</span>
-        <button type="button" onClick={onClose} className="text-tertiary hover:text-primary">
+        <button
+          type="button"
+          onClick={onClose}
+          className="text-tertiary transition-colors hover:text-primary"
+        >
           {t('work.cancel')}
         </button>
       </div>
       {options.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-(--border-default) bg-(--bg-surface) px-3 py-2 text-caption text-tertiary">
-          {t('workbench.quickDispatchNoTargets')}
-        </p>
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-(--border-default) bg-(--bg-surface) px-3 py-2 text-tertiary">
+          <span>{t('workbench.quickDispatchNoTargets')}</span>
+          <Button type="button" size="xs" variant="outline" onClick={() => openBotEditor(bot.id)}>
+            {t('work.configureTargets')}
+          </Button>
+        </div>
       ) : (
         <>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <select
-              value={effectiveKey}
+              value={selectedKey}
               onChange={(e) => setSelectedKey(e.target.value)}
-              className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2 text-caption text-primary"
+              className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2 text-caption text-primary focus:border-(--focus) focus:outline-none"
             >
               {options.map((opt) => (
                 <option key={opt.key} value={opt.key}>
@@ -557,7 +883,7 @@ function QuickDispatchBar({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={t('workbench.quickDispatchTask')}
-              className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2.5 text-caption text-primary"
+              className="h-8 rounded-lg border border-(--border-default) bg-(--bg-surface) px-2.5 text-caption text-primary focus:border-(--focus) focus:outline-none"
             />
           </div>
           <textarea
@@ -566,7 +892,7 @@ function QuickDispatchBar({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder={t('workbench.quickDispatchPrompt')}
-            className="resize-none rounded-lg border border-(--border-default) bg-(--bg-surface) p-2 text-caption text-primary"
+            className="resize-none rounded-lg border border-(--border-default) bg-(--bg-surface) p-2 text-caption text-primary focus:border-(--focus) focus:outline-none"
           />
           <div className="flex items-center justify-between gap-2">
             <label className="flex cursor-pointer items-center gap-1.5 text-secondary">
@@ -581,7 +907,7 @@ function QuickDispatchBar({
             <Button
               type="submit"
               size="xs"
-              disabled={busy || !effectiveKey || !title.trim() || !prompt.trim()}
+              disabled={busy || !selectedKey || !title.trim() || !prompt.trim()}
             >
               {t('workbench.quickDispatchSubmit')}
             </Button>

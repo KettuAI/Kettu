@@ -108,11 +108,9 @@ export function MainArea() {
   }
   if (main.kind === 'bot') {
     return (
-      <PageSheet>
-        <Suspense fallback={null}>
-          <BotWorkbench key={main.botId} botId={main.botId} />
-        </Suspense>
-      </PageSheet>
+      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+        <BotWorkbench key={main.botId} botId={main.botId} />
+      </Suspense>
     )
   }
   if (main.kind === 'bot-edit') {

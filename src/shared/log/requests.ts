@@ -78,6 +78,8 @@ const READS = new Set([
   'versions',
   'waiting',
   'watch',
+  'workspaceList',
+  'workspaceRead',
   'resize',
   'attach',
 ])

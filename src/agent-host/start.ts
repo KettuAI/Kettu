@@ -186,6 +186,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => h.trashResult(message.callId, message.error))
         }
         break
+      case 'reveal-path-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.ok === 'boolean') {
+          withHost((h) => h.revealPathResult(message.callId, message.ok))
+        }
+        break
       case 'host:busy-request':
         withHost((h) => h.busy(message.requestId))
         break

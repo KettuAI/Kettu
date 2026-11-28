@@ -390,6 +390,21 @@ function relativeFolder(o: Fields, key: string, platform: Platform): string {
   return o[key] === '' ? '' : relativePath(o, key, platform)
 }
 
+/** 校验 Bot 专属工作域的相对路径：禁止 NUL、绝对路径以及任何 `..` 穿越段。 */
+function botWorkspacePath(o: Fields, key: string, platform: Platform): string {
+  const value = relativePath(o, key, platform)
+  if (value.split(/[\\/]/).includes('..')) {
+    throw invalidParams(`${key} must stay inside Bot workspace`)
+  }
+  return value
+}
+
+/** 可选的 Bot 专属工作域相对路径（省略或空字符串表示工作域根目录）。 */
+function optionalBotWorkspacePath(o: Fields, key: string, platform: Platform): string | undefined {
+  if (o[key] === undefined || o[key] === '') return undefined
+  return botWorkspacePath(o, key, platform)
+}
+
 /** A commit id, full or abbreviated. */
 function objectId(o: Fields, key: string): string {
   const value = string(o, key, 64)
@@ -2994,6 +3009,37 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('channelKey must be a plugin Bot channel key')
       }
       return { channelKey }
+    },
+    'bots.workspaceList': (params) => {
+      const o = fields(params)
+      const rel = optionalBotWorkspacePath(o, 'path', platform)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(rel === undefined ? {} : { path: rel }),
+      }
+    },
+    'bots.workspaceRead': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        path: botWorkspacePath(o, 'path', platform),
+      }
+    },
+    'bots.workspaceClean': (params) => {
+      const o = fields(params)
+      const rel = optionalBotWorkspacePath(o, 'path', platform)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(rel === undefined ? {} : { path: rel }),
+      }
+    },
+    'bots.workspaceReveal': (params) => {
+      const o = fields(params)
+      const rel = optionalBotWorkspacePath(o, 'path', platform)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(rel === undefined ? {} : { path: rel }),
+      }
     },
     'plugins.list': none,
     'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),

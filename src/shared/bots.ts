@@ -422,6 +422,45 @@ export interface BotList {
   channels: BotChannelView[]
 }
 
+/** Bot 专属工作域（workspace/）中单个文件或目录的元数据。 */
+export interface BotWorkspaceEntry {
+  name: string
+  /** 相对 workspace 根目录的正斜杠路径。 */
+  path: string
+  kind: 'file' | 'folder'
+  /** 文件字节数（文件夹恒为 0）。 */
+  size: number
+  /** 仅文件夹：直接子项数量。 */
+  itemCount?: number
+  /** 最近修改时间（毫秒时间戳）。 */
+  updatedAt: number
+}
+
+/** `bots.workspaceList` 返回的目录条目与空间占用概览。 */
+export interface BotWorkspaceList {
+  botId: string
+  /** 展示路径，例如 `bots/<handle>/workspace`。 */
+  displayPath: string
+  /** 当前所在相对路径，根目录为 `""`。 */
+  currentPath: string
+  /** 整个 workspace 递归总字节数。 */
+  totalBytes: number
+  /** 目录条目列表：文件夹优先，再按名称排序。 */
+  entries: BotWorkspaceEntry[]
+}
+
+/** `bots.workspaceRead` 返回的文本文件预览结果。 */
+export interface BotWorkspaceFileContent {
+  path: string
+  content: string
+  truncated: boolean
+  size: number
+  binary: boolean
+}
+
+/** Bot 专属工作域单次文本预览读取上限（512 KB）。 */
+export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | { kind: 'list_targets' }

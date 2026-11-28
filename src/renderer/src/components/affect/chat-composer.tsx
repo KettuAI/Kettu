@@ -655,8 +655,8 @@ export function ChatComposer({
           </div>
         </div>
 
-        {/* The last row on the gray layer: your own, or the folder to work in on the left and the apps on the right */}
-        {foot ? (
+        {/* The last row on the gray layer: your own, null to omit the tray, or the folder to work in on the left and the apps on the right */}
+        {foot === null ? null : foot ? (
           <div className="ui-ccc__foot" data-custom="">
             {foot}
           </div>

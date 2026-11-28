@@ -2442,4 +2442,48 @@ describe('worktree requests', () => {
       }),
     )
   })
+
+  it('校验 bots.workspaceList / workspaceRead / workspaceClean / workspaceReveal 参数并拒绝越界路径', () => {
+    expect(posix['bots.workspaceList']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(posix['bots.workspaceList']({ botId: 'bot-aabbcc112233', path: '' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(posix['bots.workspaceList']({ botId: 'bot-aabbcc112233', path: 'inbox/sub' })).toEqual({
+      botId: 'bot-aabbcc112233',
+      path: 'inbox/sub',
+    })
+    expect(posix['bots.workspaceRead']({ botId: 'bot-aabbcc112233', path: 'notes.md' })).toEqual({
+      botId: 'bot-aabbcc112233',
+      path: 'notes.md',
+    })
+    expect(posix['bots.workspaceClean']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(posix['bots.workspaceClean']({ botId: 'bot-aabbcc112233', path: 'tmp.txt' })).toEqual({
+      botId: 'bot-aabbcc112233',
+      path: 'tmp.txt',
+    })
+    expect(posix['bots.workspaceReveal']({ botId: 'bot-aabbcc112233', path: 'inbox' })).toEqual({
+      botId: 'bot-aabbcc112233',
+      path: 'inbox',
+    })
+
+    for (const method of [
+      'bots.workspaceList',
+      'bots.workspaceRead',
+      'bots.workspaceClean',
+      'bots.workspaceReveal',
+    ] as const) {
+      rejects(() => posix[method]({}))
+      rejects(() => posix[method]({ botId: 'bot-aabbcc112233', path: '../bot.json' }))
+      rejects(() => posix[method]({ botId: 'bot-aabbcc112233', path: 'inbox/../../secret' }))
+      rejects(() => posix[method]({ botId: 'bot-aabbcc112233', path: '/etc/passwd' }))
+      rejects(() => posix[method]({ botId: 'bot-aabbcc112233', path: 'a\0b' }))
+      rejects(() => windows[method]({ botId: 'bot-aabbcc112233', path: 'C:\\secret.txt' }))
+    }
+    rejects(() => posix['bots.workspaceRead']({ botId: 'bot-aabbcc112233' }))
+    rejects(() => posix['bots.workspaceRead']({ botId: 'bot-aabbcc112233', path: '' }))
+  })
 })

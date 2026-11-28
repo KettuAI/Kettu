@@ -15,6 +15,8 @@ import type {
   BotPairingCode,
   BotRequest,
   BotView,
+  BotWorkspaceFileContent,
+  BotWorkspaceList,
 } from '@shared/bots'
 import { errorMessage, host } from '@renderer/lib/host'
 
@@ -76,6 +78,10 @@ interface BotsStore {
     text: string
     contextSummary?: string
   }): Promise<{ botSessionId: string; entryId: string }>
+  listWorkspace(botId: string, path?: string): Promise<BotWorkspaceList>
+  readWorkspaceFile(botId: string, path: string): Promise<BotWorkspaceFileContent>
+  cleanWorkspace(botId: string, path?: string): Promise<{ removed: number }>
+  revealWorkspace(botId: string, path?: string): Promise<{ ok: boolean }>
 
   receiveBot(bot: BotView): void
   receiveRemoved(botId: string): void
@@ -261,6 +267,22 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async handoff(params) {
     return host('bots.handoff', params)
+  },
+
+  async listWorkspace(botId, path) {
+    return host('bots.workspaceList', { botId, ...(path ? { path } : {}) })
+  },
+
+  async readWorkspaceFile(botId, path) {
+    return host('bots.workspaceRead', { botId, path })
+  },
+
+  async cleanWorkspace(botId, path) {
+    return host('bots.workspaceClean', { botId, ...(path ? { path } : {}) })
+  },
+
+  async revealWorkspace(botId, path) {
+    return host('bots.workspaceReveal', { botId, ...(path ? { path } : {}) })
   },
 
   receiveBot(bot) {

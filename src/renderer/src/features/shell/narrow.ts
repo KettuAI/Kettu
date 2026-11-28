@@ -11,7 +11,11 @@ function subscribe(onChange: () => void): () => void {
 
 /** Whether the window is narrow enough that the sidebar is a drawer over the main area. */
 export function useNarrowWindow(): boolean {
-  return useSyncExternalStore(subscribe, () => window.matchMedia(NARROW_WINDOW).matches)
+  return useSyncExternalStore(
+    subscribe,
+    () => window.matchMedia(NARROW_WINDOW).matches,
+    () => false,
+  )
 }
 
 /** A phone's width, as the `phone` variant in globals.css; the desktop window is never this narrow. */
@@ -30,5 +34,5 @@ function subscribePhone(onChange: () => void): () => void {
 
 /** Whether the window is a phone's width, where each surface is laid out for a phone. */
 export function usePhoneWindow(): boolean {
-  return useSyncExternalStore(subscribePhone, isPhoneWindow)
+  return useSyncExternalStore(subscribePhone, isPhoneWindow, () => false)
 }

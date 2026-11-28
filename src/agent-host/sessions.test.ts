@@ -4755,7 +4755,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
         updatedAt: 1,
       },
       workspaceDir: botWorkspace,
-      readOnly: true,
+      workspaceScoped: true,
       title: 'Live Bot',
     })
 

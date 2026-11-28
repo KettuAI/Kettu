@@ -35,6 +35,8 @@ import type {
   BotRequest,
   BotSessionRef,
   BotView,
+  BotWorkspaceFileContent,
+  BotWorkspaceList,
 } from './bots'
 import type {
   BrowserCallAnswer,
@@ -1782,6 +1784,26 @@ export interface HostContract {
     params: { channelKey: string }
     result: BotPairingCode
   }
+  /** 列出 Bot 专属工作域（workspace/）下的目录与文件。 */
+  'bots.workspaceList': {
+    params: { botId: string; path?: string }
+    result: BotWorkspaceList
+  }
+  /** 读取 Bot 专属工作域中的单个文本文件内容（最多 512 KB）。 */
+  'bots.workspaceRead': {
+    params: { botId: string; path: string }
+    result: BotWorkspaceFileContent
+  }
+  /** 删除 Bot 专属工作域指定条目，省略 path 时清空根目录但保留目录本身。 */
+  'bots.workspaceClean': {
+    params: { botId: string; path?: string }
+    result: { removed: number }
+  }
+  /** 在宿主机文件管理器中打开 Bot 专属工作域或高亮指定文件。 */
+  'bots.workspaceReveal': {
+    params: { botId: string; path?: string }
+    result: { ok: boolean }
+  }
   // Kettu's plugins: packages in the Agent Plugins format, installed on the host. See plugins.
   'plugins.list': { params: void; result: { plugins: InstalledKettuPlugin[] } }
   // Reads a package from its source and says what it holds and would run. Nothing is installed
@@ -2982,6 +3004,10 @@ export const HOST_METHODS = [
   'bots.channelBind',
   'bots.channelTest',
   'bots.channelPairStart',
+  'bots.workspaceList',
+  'bots.workspaceRead',
+  'bots.workspaceClean',
+  'bots.workspaceReveal',
   'plugins.list',
   'plugins.inspect',
   'plugins.install',

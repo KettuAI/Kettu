@@ -224,6 +224,8 @@ export type MainToHost =
   | { type: 'market-result'; callId: number; answer: MarketCallAnswer }
   // The answer to a host:trash-call: null once every path is in the trash, else why one is not.
   | { type: 'trash-result'; callId: number; error: string | null }
+  // `host:reveal-path` 的应答：主进程在本地文件管理器定位或打开路径是否成功。
+  | { type: 'reveal-path-result'; callId: number; ok: boolean }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
@@ -532,6 +534,8 @@ export type HostToMain =
   | { type: 'host:market-call'; callId: number; call: MarketCall }
   // Absolute paths for the system's trash, which only main reaches; answered by trash-result.
   | { type: 'host:trash-call'; callId: number; paths: string[] }
+  // 请求主进程在系统文件管理器中打开目录或高亮文件，仅桌面端支持，由 reveal-path-result 应答。
+  | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
