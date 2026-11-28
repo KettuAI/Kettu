@@ -523,6 +523,8 @@ export type HostToMain =
   | { type: 'host:device-call'; callId: number; call: DeviceCall }
   // Cross-computer Bot bridge calls routed through main's HostSessions; answered via bot-remote-result.
   | { type: 'host:bot-remote-call'; callId: number; call: BotRemoteCall }
+  // Whether local Bots currently need remote host/session events forwarded from main.
+  | { type: 'host:bot-remote-events'; needed: boolean }
   // The turn of a session whose agent used a device ended: its devices are nobody's now.
   | { type: 'host:device-turn-ended'; sessionId: string }
   // An agent's terminal tool call for the terminal host; answered by terminal-result.
@@ -698,6 +700,8 @@ export type MainToRemoteHost =
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
        */
       reverseHosts?: boolean
+      /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
+      clientPaceMs?: number
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -857,6 +861,8 @@ export type MainToRemoteHost =
   // The desktop app's user is at the computer: its screen unlocked and input in the last two
   // minutes. The daemon sends none, since it cannot tell.
   | { type: 'remote-host:presence'; present: boolean }
+  // Outbound patch pace (ms) requested from connected remote hosts (0 when visible, throttled when hidden).
+  | { type: 'remote-host:client-pace'; ms: number }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 

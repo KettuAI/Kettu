@@ -62,6 +62,7 @@ import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
 import { HostStore, uniqueAddresses } from './hosts'
 import { LoopbackListener } from './loopback'
+import { installNodeRemoteRuntime } from './node-channel'
 import {
   DeviceNotifications,
   parseAttention,
@@ -164,6 +165,7 @@ export function startRemoteHost(
   control: ControlChannel<MainToRemoteHost, RemoteHostToMain>,
   deps: RemoteHostDeps,
 ): StartedRemoteHost {
+  installNodeRemoteRuntime()
   const send = (message: RemoteHostToMain): void => control.send(message)
   const log: LogFn = (level, message) => writeLog(level, 'host', message)
   let running: Promise<void> | null = null
@@ -210,6 +212,8 @@ export function startRemoteHost(
   let waiting: Record<string, string[]> = {}
   let liveActivity: HostActivitySnapshot | null = null
   let present: boolean | null = null
+  // Outbound patch pace (ms) requested from connected remote hosts when all desktop windows are hidden.
+  let clientPaceMs = 0
   // Whether devices of the account find this host on the relay, while it is signed in to it.
   let discoverable = false
   // The Kettu account this computer is signed in to, as a host and as a device alike.
@@ -677,6 +681,7 @@ export function startRemoteHost(
       },
       log,
     })
+    if (clientPaceMs > 0) started.setPace(clientPaceMs)
     started.start()
     const report = (): void => {
       ready = true
@@ -697,6 +702,9 @@ export function startRemoteHost(
     waiting = parseWaiting(message.waiting) ?? {}
     liveActivity = parseHostActivity(message.liveActivity)
     if (typeof message.present === 'boolean') present = message.present
+    if (typeof message.clientPaceMs === 'number' && Number.isFinite(message.clientPaceMs)) {
+      clientPaceMs = Math.max(0, Math.round(message.clientPaceMs))
+    }
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
     if (message.relay && typeof message.relay.url === 'string') {
@@ -1115,6 +1123,13 @@ export function startRemoteHost(
           const now = message.present
           present = now
           withServing(({ notifications }) => notifications?.setPresent(now))
+        }
+        break
+      case 'remote-host:client-pace':
+        if (typeof message.ms === 'number' && Number.isFinite(message.ms)) {
+          const ms = Math.max(0, Math.round(message.ms))
+          clientPaceMs = ms
+          withRunning(() => client?.setPace(ms))
         }
         break
       case 'remote-host:host-name':

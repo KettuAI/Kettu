@@ -6063,6 +6063,7 @@ export class SessionManager {
       live.connection.unregister(live.record.acpSessionId, live.target)
     }
     live.connection = connection
+    this.syncIdleRelease()
     connection.register(live.record.acpSessionId, live.target)
     // An agent that reports background tasks says so with a list, empty until it has any.
     if (
@@ -6522,6 +6523,7 @@ export class SessionManager {
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
+    this.syncIdleRelease()
     this.updateBusy()
     this.deps.agents.sessionsChanged(live.record.agentId)
   }
@@ -9132,6 +9134,7 @@ export class SessionManager {
       }
       held.push(live.record)
     }
+    this.syncIdleRelease()
     // With no connection, closing waits for nothing, so no request comes in between.
     this.closeAll(held, true).catch((error: unknown) => {
       this.deps.diagnostics.log(
@@ -9654,6 +9657,19 @@ export class SessionManager {
     for (const live of this.live.values()) {
       if (live.record.origin !== 'subagent') this.refreshRelease(live)
     }
+  }
+
+  /** Keeps idle-release memory polling active only while at least one local session has a connection. */
+  private syncIdleRelease(): void {
+    const idle = this.deps.idleRelease
+    if (!idle) return
+    for (const live of this.live.values()) {
+      if (live.connection !== null) {
+        idle.setActive(true)
+        return
+      }
+    }
+    idle.setActive(false)
   }
 
   /**
@@ -10816,6 +10832,7 @@ export class SessionManager {
     if (!connection) return
     connection.unregister(acpSessionId, live.target)
     live.connection = null
+    this.syncIdleRelease()
     this.deps.mcp?.detached(live.id)
     const runtime = this.deps.agents.runtime(agentId)
     if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
@@ -13225,6 +13242,7 @@ export class SessionManager {
       // The user had stopped it before the agent exited, so it ends stopped, as on the exit event,
       // and a prompt Send now chose waits first in the paused queue.
       live.connection = null
+      this.syncIdleRelease()
       live.sendNext = false
       this.endTurn(live, turn, 'cancelled', null)
       return
@@ -13297,6 +13315,7 @@ export class SessionManager {
     } else if (closed) {
       // The agent's exit, which follows, closes the session; a send before it attaches anew.
       live.connection = null
+      this.syncIdleRelease()
       this.update(live, {
         status: 'ready',
         turnStartedAt: null,

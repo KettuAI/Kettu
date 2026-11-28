@@ -11,7 +11,7 @@ export const ACK_EVERY = 32
 export const ACK_BYTES = 256 * 1024
 
 /** How long an acknowledgement waits for more messages to cover. */
-export const ACK_MS = 20
+export const ACK_MS = 150
 
 export class Acknowledger {
   private count = 0

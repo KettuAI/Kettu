@@ -149,6 +149,8 @@ export interface BotManagerDeps {
   sessions: BotSessionBridge
   channelPlugins?: BotChannelPluginTransport
   remote?(call: BotRemoteCall): Promise<BotRemoteAnswer>
+  /** Notifies the host process when local Bots start or stop needing remote host/session events. */
+  onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
   memoryIndex?(botId: string): Promise<string>
   /** 可选：在宿主机文件管理器中打开目录或高亮文件（headless/daemon 环境省略则返回 false）。 */
@@ -286,6 +288,7 @@ export class BotManager {
   private readonly pendingMainReplies = new Map<string, PendingMainReply[]>()
   /** Cached remote host targets from the latest query. */
   private remoteTargetsCache: BotHostTarget[] = []
+  private remoteEventsNeeded = false
   private loaded = false
 
   constructor(private readonly deps: BotManagerDeps) {
@@ -331,6 +334,7 @@ export class BotManager {
       this.requests.set(req.id, req)
     }
     this.loaded = true
+    this.syncRemoteEventsNeeded()
     await this.channels.load()
   }
 
@@ -467,7 +471,24 @@ export class BotManager {
     this.deps.emit({ type: 'bot.request', request })
   }
 
+  /** Whether any remote Bot request is active or unarchived and still needs remote host updates. */
+  private needsRemoteEvents(): boolean {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId === null) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status) || req.archivedAt === null) return true
+    }
+    return false
+  }
+
+  private syncRemoteEventsNeeded(): void {
+    const needed = this.needsRemoteEvents()
+    if (needed === this.remoteEventsNeeded) return
+    this.remoteEventsNeeded = needed
+    this.deps.onRemoteEventsNeeded?.(needed)
+  }
+
   private async persistRequests(): Promise<void> {
+    this.syncRemoteEventsNeeded()
     await this.storage.saveRequests([...this.requests.values()])
   }
 
@@ -1164,6 +1185,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    this.syncRemoteEventsNeeded()
 
     // D2: when the target computer is offline, hold locally on Home Host without cloud storage.
     if (targetHostId !== null && (!hostInfo || !hostInfo.online)) {

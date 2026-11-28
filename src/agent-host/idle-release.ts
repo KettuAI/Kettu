@@ -191,22 +191,35 @@ export class IdleRelease {
   readonly guard = new CacheGuard()
   private memory: MemoryReading = UNKNOWN
   private timer: ReturnType<typeof setInterval> | null = null
-  private reading = false
+  private started = false
+  private active = false
+  private generation = 0
+  private inflight: Promise<void> | null = null
   private failed = false
 
   constructor(private readonly deps: IdleReleaseDeps) {}
 
-  /** Reads the memory now and once a minute, never waiting on it. */
+  /**
+   * Enables memory polling; the 60-second timer only runs while at least one local agent session
+   * is active and idle release mode is `auto`.
+   */
   start(): void {
-    if (this.timer) return
-    void this.readNow()
-    this.timer = setInterval(() => void this.readNow(), MEMORY_READ_MS)
-    this.timer.unref?.()
+    if (this.started) return
+    this.started = true
+    this.syncTimer()
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer)
-    this.timer = null
+    this.started = false
+    this.generation++
+    this.stopTimer()
+  }
+
+  /** Updates whether at least one local agent session currently holds a running process. */
+  setActive(active: boolean): void {
+    if (active === this.active) return
+    this.active = active
+    this.syncTimer()
   }
 
   memoryState(): MemoryState {
@@ -222,39 +235,72 @@ export class IdleRelease {
     return { memory: this.memory.state, rule: this.rule(), fallback: this.guard.versions() }
   }
 
-  /** The fallback or the setting changed: idle sessions are looked at again. */
+  /** Reads memory on demand when polling is stopped (e.g. Settings opened while idle). */
+  async readState(): Promise<IdleReleaseState> {
+    if (this.started && !this.timer && this.deps.settings().release === 'auto') {
+      await this.readNow()
+    }
+    return this.state()
+  }
+
+  /** The fallback or the setting changed: polling state and idle sessions are looked at again. */
   notify(): void {
+    this.syncTimer()
     this.deps.changed()
   }
 
-  private async readNow(): Promise<void> {
-    if (this.reading) return
-    this.reading = true
-    let next: MemoryReading
-    try {
-      next = await (this.deps.read ?? readMemory)(this.deps.platform)
-      this.failed = false
-    } catch (error) {
-      if (!this.failed) {
-        this.deps.log('warn', `Could not read the system's memory: ${(error as Error).message}`)
-      }
-      this.failed = true
-      next = UNKNOWN
-    } finally {
-      this.reading = false
+  private shouldPoll(): boolean {
+    return this.started && this.active && this.deps.settings().release === 'auto'
+  }
+
+  private syncTimer(): void {
+    if (this.shouldPoll()) {
+      if (this.timer) return
+      this.timer = setInterval(() => void this.readNow(), MEMORY_READ_MS)
+      this.timer.unref?.()
+      void this.readNow()
+    } else {
+      this.stopTimer()
     }
-    // Stopped meanwhile.
-    if (!this.timer) return
-    const before = this.memory.state
-    this.memory = next
-    if (next.state === before) return
-    const detail =
-      next.available === null
-        ? ''
-        : ` (${Math.round(next.available)}% available${
-            next.pressure !== undefined ? `, pressure ${next.pressure}` : ''
-          })`
-    this.deps.log('info', `Memory is ${next.state}${detail}, was ${before}`)
-    this.deps.changed()
+  }
+
+  private stopTimer(): void {
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+  }
+
+  private readNow(): Promise<void> {
+    if (this.inflight) return this.inflight
+    const gen = this.generation
+    const run = (async () => {
+      let next: MemoryReading
+      try {
+        next = await (this.deps.read ?? readMemory)(this.deps.platform)
+        this.failed = false
+      } catch (error) {
+        if (!this.failed) {
+          this.deps.log('warn', `Could not read the system's memory: ${(error as Error).message}`)
+        }
+        this.failed = true
+        next = UNKNOWN
+      }
+      // Stopped meanwhile.
+      if (!this.started || gen !== this.generation) return
+      const before = this.memory.state
+      this.memory = next
+      if (next.state === before || !this.timer) return
+      const detail =
+        next.available === null
+          ? ''
+          : ` (${Math.round(next.available)}% available${
+              next.pressure !== undefined ? `, pressure ${next.pressure}` : ''
+            })`
+      this.deps.log('info', `Memory is ${next.state}${detail}, was ${before}`)
+      this.deps.changed()
+    })().finally(() => {
+      if (this.inflight === run) this.inflight = null
+    })
+    this.inflight = run
+    return run
   }
 }

@@ -249,6 +249,7 @@ export class RemoteHost {
   private liveActivity:
     Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'] | null = null
   private present: boolean | null = null
+  private clientPaceMs = 0
 
   constructor(private readonly deps: RemoteHostDeps) {}
 
@@ -623,6 +624,15 @@ export class RemoteHost {
     this.host?.post({ type: 'remote-host:presence', present })
   }
 
+  /** Sets outbound patch pacing (ms) for connected remote hosts (0 when visible, throttled when hidden). */
+  setClientPace(ms: number): void {
+    if (!Number.isFinite(ms)) return
+    const next = Math.max(0, Math.round(ms))
+    if (next === this.clientPaceMs) return
+    this.clientPaceMs = next
+    this.host?.post({ type: 'remote-host:client-pace', ms: next })
+  }
+
   /** The name the next welcomes carry, and the one pairing suggests to a host. */
   setHostName(name: string): void {
     this.host?.post({ type: 'remote-host:host-name', name })
@@ -992,6 +1002,7 @@ export class RemoteHost {
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
       reverseHosts: true,
+      ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
         ? { device: { privateKey: this.device.privateKey, platform: this.platform } }
         : {}),

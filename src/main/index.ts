@@ -175,6 +175,8 @@ import {
 
 // Must match appId in electron-builder.yml so Windows groups taskbar entries correctly.
 const APP_USER_MODEL_ID = 'sh.kettu.app'
+// Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
+const HIDDEN_REMOTE_PACE_MS = 250
 
 const log = createLogger('main')
 const actionLog = createLogger('action')
@@ -951,6 +953,7 @@ async function start(): Promise<void> {
     event: (hostId, event) => {
       island.remoteEvent(hostId, event)
       trayHostAgents?.event(hostId, event)
+      if (!agentHost.wantsBotRemoteEvents) return
       const typed = event as HostEvent
       if (typed?.type === 'session.summary') {
         const s = typed.summary
@@ -1639,6 +1642,17 @@ async function start(): Promise<void> {
   })
   app.on('will-quit', () => windowsSessionEnd?.stop())
 
+  // Pace remote hosts down while every desktop window is hidden or minimized; restore 0ms when visible.
+  const syncRemotePace = (): void => {
+    const appHidden = process.platform === 'darwin' && app.isHidden()
+    const visible = !appHidden && appWindows().some((w) => w.isVisible() && !w.isMinimized())
+    remoteHost.setClientPace(visible ? 0 : HIDDEN_REMOTE_PACE_MS)
+  }
+  if (process.platform === 'darwin') {
+    app.on('did-resign-active', syncRemotePace)
+    app.on('did-become-active', syncRemotePace)
+  }
+
   app.on('browser-window-created', (_, window) => {
     // The thumbnails' offscreen windows load no app page and keep their own guards, and computer
     // use's windows over the desktop are none of the app's windows.
@@ -1661,11 +1675,16 @@ async function start(): Promise<void> {
     })
     artifacts.watchWindow(window.webContents)
     window.once('show', () => applyBadgeTo(window))
+    window.on('show', syncRemotePace)
+    window.on('hide', syncRemotePace)
+    window.on('minimize', syncRemotePace)
+    window.on('restore', syncRemotePace)
     window.on('closed', () => {
       if (appWindows().length === 0) {
         browserViews.closeAll()
         browserTabsReporter.windowDetached()
       }
+      syncRemotePace()
     })
     window.on('session-end', handleSystemShutdown)
   })
@@ -1685,6 +1704,9 @@ async function start(): Promise<void> {
   // A sign-in left from before Kettu cloud was turned off is forgotten here, without the service.
   if (!cloudOn() && account.status().state !== 'signed-out') void account.signOut()
   relayToken.update()
+  if (start === 'hidden' || start === 'minimized') {
+    remoteHost.setClientPace(HIDDEN_REMOTE_PACE_MS)
+  }
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())
   watchPresence((present) => remoteHost.setPresent(present))

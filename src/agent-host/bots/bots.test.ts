@@ -1178,4 +1178,105 @@ describe('BotManager & BotTools', () => {
     expect(afterClean.entries).toEqual([])
     expect(afterClean.totalBytes).toBe(0)
   })
+
+  it('signals onRemoteEventsNeeded only while unarchived or active cross-host Bot requests exist', async () => {
+    const isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-remote-flag-'))
+    const isolatedSessions = makeFakeSessionBridge()
+    const remoteTarget: BotHostTarget = {
+      hostId: 'host-remote',
+      name: 'Remote Mac',
+      platform: 'darwin',
+      online: true,
+      self: false,
+      projects: [{ path: '/remote/repo', name: 'repo' }],
+      agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+      load: null,
+    }
+    const localProjects: Project[] = [
+      { path: '/local/repo', name: 'local-repo', missing: false, lastOpenedAt: 1000 },
+    ]
+    const neededChanges: boolean[] = []
+    const localManager = new BotManager({
+      userDataPath: isolatedDir,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => settings,
+      projects: () => localProjects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: isolatedSessions.bridge,
+      remote: async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') return { ok: true, data: [remoteTarget] }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'remote-sess-1', branch: 'main' } }
+        }
+        return { ok: true, data: null }
+      },
+      onRemoteEventsNeeded: (needed) => neededChanges.push(needed),
+      emit: () => {},
+      log: () => {},
+    })
+    let reloaded: BotManager | null = null
+    try {
+      await localManager.load()
+      // Idle with no Bots: never wakes main's remote event forwarding.
+      expect(neededChanges).toEqual([])
+
+      const bot = await localManager.create({
+        name: 'Ops Bot',
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        targets: [
+          { hostId: null, projectPath: '/local/repo' },
+          { hostId: 'host-remote', projectPath: '/remote/repo' },
+        ],
+      })
+      // Local-only work still does not need remote events.
+      await localManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Local task',
+        prompt: 'Run local tests',
+      })
+      expect(neededChanges).toEqual([])
+
+      // Dispatching to a remote host flips needed -> true synchronously before remote completion.
+      const remoteReq = await localManager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-remote',
+        projectPath: '/remote/repo',
+        title: 'Remote task',
+        prompt: 'Run remote build',
+      })
+      expect(neededChanges).toEqual([true])
+
+      // Reloading persisted state in a fresh manager immediately reports needed = true.
+      await localManager.dispose()
+      const reloadedNeeded: boolean[] = []
+      reloaded = new BotManager({
+        userDataPath: isolatedDir,
+        platform: 'darwin',
+        hostName: () => 'Local Mac',
+        settings: () => settings,
+        projects: () => localProjects,
+        agents: () => [fakeAgent('claude-code', 'Claude Code')],
+        sessions: isolatedSessions.bridge,
+        remote: async () => ({ ok: true, data: null }),
+        onRemoteEventsNeeded: (needed) => reloadedNeeded.push(needed),
+        emit: () => {},
+        log: () => {},
+      })
+      await reloaded.load()
+      expect(reloadedNeeded).toEqual([true])
+
+      // Cancelling and archiving the remote request turns remote forwarding back off.
+      await reloaded.cancelRequest(remoteReq.id)
+      await reloaded.archiveRequest(remoteReq.id)
+      expect(reloadedNeeded).toEqual([true, false])
+    } finally {
+      await localManager.dispose()
+      await reloaded?.dispose()
+      await rm(isolatedDir, { recursive: true, force: true })
+    }
+  })
 })

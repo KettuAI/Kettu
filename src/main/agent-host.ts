@@ -430,6 +430,8 @@ export class AgentHost {
   private nextListId = 1
   private readonly runtimeRequests = new Map<number, (answer: RuntimeAnswer) => void>()
   private nextRuntimeId = 1
+  /** Whether local agent-host Bots currently need remote host/session events forwarded. */
+  private botRemoteEventsNeeded = false
 
   constructor(private readonly deps: AgentHostDeps) {
     this.host = new UtilityHost<MainToHost, HostToMain>({
@@ -923,6 +925,12 @@ export class AgentHost {
         ).then((answer) => this.host.post({ type: 'device-result', callId, answer }))
         break
       }
+      case 'host:bot-remote-events': {
+        if (typeof message.needed === 'boolean') {
+          this.botRemoteEventsNeeded = message.needed
+        }
+        break
+      }
       case 'host:bot-remote-call': {
         const { callId, call } = message
         if (!Number.isSafeInteger(callId) || typeof call !== 'object' || call === null) break
@@ -1260,12 +1268,19 @@ export class AgentHost {
     )
   }
 
+  /** Whether local Bots currently need remote host/session events forwarded to agent-host. */
+  get wantsBotRemoteEvents(): boolean {
+    return this.botRemoteEventsNeeded
+  }
+
   /** Pushes remote host online/offline and session state updates into local agent-host. */
   pushBotRemoteEvent(event: BotRemoteEvent): void {
+    if (!this.botRemoteEventsNeeded) return
     this.host.post({ type: 'host:bot-remote-event', event })
   }
 
   private exited(clean: boolean): void {
+    this.botRemoteEventsNeeded = false
     // The plugins it woke are gone with it; its next process asks again.
     this.deps.pluginHost?.(false)
     for (const resolve of this.busyRequests.values()) resolve([])
