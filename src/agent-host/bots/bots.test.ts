@@ -2,12 +2,17 @@
 // dispatch pipeline, offline pending queue & online notice, merged reports & unattended limits,
 // controlled MCP mandatory confirmation cards, and Layer 3 Bot memory.
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
-import type { BotHostTarget, BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import {
+  BOT_WORKSPACE_READ_MAX_BYTES,
+  type BotHostTarget,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+} from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { MemoryService } from '../memory/service'
 import { BotManager, type BotSessionBridge } from './manager'
@@ -218,11 +223,13 @@ describe('BotManager & BotTools', () => {
   let manager: BotManager
   let sessions: ReturnType<typeof makeFakeSessionBridge>
   let settings: HostSettings
+  let revealed: Array<{ targetPath: string; isDirectory: boolean }>
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-test-'))
     events = []
     remoteCalls = []
+    revealed = []
     remoteTargets = [
       {
         hostId: 'host-linux',
@@ -269,6 +276,10 @@ describe('BotManager & BotTools', () => {
         return { ok: true, data: null }
       },
       emit: (event) => events.push(event),
+      revealPath: async (targetPath, isDirectory) => {
+        revealed.push({ targetPath, isDirectory })
+        return true
+      },
       log: () => {},
       reportDebounceMs: 10,
     })
@@ -319,7 +330,15 @@ describe('BotManager & BotTools', () => {
       limits: { maxConcurrent: 1, maxDaily: 5, timeLimitMinutes: 30, maxUnattendedRounds: 2 },
     })
     await manager.sendMain({ botId: bot.id, text: '帮我看下两个项目' })
+    expect(sessions.bridge.createMainSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceScoped: true,
+        title: '帮我看下两个项目',
+      }),
+    )
     expect(sessions.sent[0]?.text).toContain('<kettu-bot-context>')
+    expect(sessions.sent[0]?.text).toContain('dedicated scratch workspace')
+    expect(sessions.sent[0]?.text).toContain('dispatch_bot_session')
 
     // 1. Local dispatch + idempotent dedupKey.
     const r1 = await manager.dispatch({
@@ -1028,5 +1047,121 @@ describe('BotManager & BotTools', () => {
     } finally {
       await reloaded.dispose()
     }
+  })
+
+  it('支持 Bot 专属 workspace 的列举、文本/二进制/截断读取、清理、定位及防穿越与防软链接逃逸', async () => {
+    const bot = await manager.create({
+      name: '文件管家',
+      handle: 'filer',
+      agentId: 'claude-code',
+    })
+    const workspaceRoot = path.join(tmpDir, 'bots', bot.id, 'workspace')
+    const outsideDir = path.join(tmpDir, 'outside-project')
+    await mkdir(path.join(workspaceRoot, 'inbox', 'sub'), { recursive: true })
+    await mkdir(outsideDir, { recursive: true })
+    await writeFile(path.join(workspaceRoot, 'notes.md'), '# 周报草稿\n\n第一段', 'utf8')
+    await writeFile(path.join(workspaceRoot, 'inbox', 'todo.txt'), 'task-1\ntask-2', 'utf8')
+    await writeFile(path.join(workspaceRoot, 'inbox', 'sub', 'deep.txt'), '12345', 'utf8')
+    await writeFile(path.join(workspaceRoot, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await writeFile(path.join(workspaceRoot, 'nul.dat'), Buffer.from([0x61, 0x00, 0x62]))
+    await writeFile(
+      path.join(workspaceRoot, 'large.log'),
+      'x'.repeat(BOT_WORKSPACE_READ_MAX_BYTES + 256),
+      'utf8',
+    )
+    await writeFile(path.join(outsideDir, 'secret.txt'), 'TOP_SECRET', 'utf8')
+    // 构造指向工作域外部文件和外部目录的软链接
+    await symlink(path.join(outsideDir, 'secret.txt'), path.join(workspaceRoot, 'escape-file.txt'))
+    await symlink(outsideDir, path.join(workspaceRoot, 'escape-dir'))
+
+    // 1. workspaceList：文件夹优先、忽略逃逸软链接、递归总字节数准确
+    const rootList = await manager.listWorkspace(bot.id)
+    expect(rootList.botId).toBe(bot.id)
+    expect(rootList.displayPath).toBe('bots/filer/workspace')
+    expect(rootList.currentPath).toBe('')
+    expect(rootList.entries.map((e) => `${e.kind}:${e.name}`)).toEqual([
+      'folder:inbox',
+      'file:large.log',
+      'file:notes.md',
+      'file:nul.dat',
+      'file:photo.png',
+    ])
+    expect(rootList.entries[0]?.itemCount).toBe(2)
+    expect(rootList.entries[0]?.size).toBe(0)
+    expect(rootList.totalBytes).toBeGreaterThan(BOT_WORKSPACE_READ_MAX_BYTES)
+
+    // 子目录列出
+    const subList = await manager.listWorkspace(bot.id, 'inbox')
+    expect(subList.currentPath).toBe('inbox')
+    expect(subList.entries.map((e) => `${e.kind}:${e.path}`)).toEqual([
+      'folder:inbox/sub',
+      'file:inbox/todo.txt',
+    ])
+
+    // 2. workspaceRead：普通 UTF-8 文本、超 512KB 截断、二进制后缀、NUL 字节
+    const note = await manager.readWorkspaceFile(bot.id, 'notes.md')
+    expect(note).toMatchObject({
+      path: 'notes.md',
+      content: '# 周报草稿\n\n第一段',
+      truncated: false,
+      binary: false,
+    })
+    const large = await manager.readWorkspaceFile(bot.id, 'large.log')
+    expect(large.truncated).toBe(true)
+    expect(large.binary).toBe(false)
+    expect(Buffer.byteLength(large.content, 'utf8')).toBe(BOT_WORKSPACE_READ_MAX_BYTES)
+    expect(large.size).toBe(BOT_WORKSPACE_READ_MAX_BYTES + 256)
+
+    const png = await manager.readWorkspaceFile(bot.id, 'photo.png')
+    expect(png).toMatchObject({ path: 'photo.png', content: '', binary: true, truncated: false })
+
+    const nul = await manager.readWorkspaceFile(bot.id, 'nul.dat')
+    expect(nul).toMatchObject({ path: 'nul.dat', content: '', binary: true, truncated: false })
+
+    // 3. 路径穿越与软链接逃逸全部被严密拒绝
+    await expect(manager.listWorkspace(bot.id, '..')).rejects.toThrow(/workspace|"\.\."/i)
+    await expect(manager.readWorkspaceFile(bot.id, '../bot.json')).rejects.toThrow(
+      /workspace|"\.\."/i,
+    )
+    await expect(manager.readWorkspaceFile(bot.id, '/etc/passwd')).rejects.toThrow(/relative/i)
+    await expect(manager.readWorkspaceFile(bot.id, 'escape-file.txt')).rejects.toThrow(/symlink/i)
+    await expect(manager.listWorkspace(bot.id, 'escape-dir')).rejects.toThrow(/symlink/i)
+    await expect(manager.cleanWorkspace(bot.id, 'escape-dir/secret.txt')).rejects.toThrow(
+      /symlink/i,
+    )
+    expect(await readFile(path.join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET')
+
+    // 4. workspaceReveal：目录与文件分别传参；无回调时安全返回 { ok: false }
+    expect(await manager.revealWorkspace(bot.id)).toEqual({ ok: true })
+    expect(revealed.at(-1)?.isDirectory).toBe(true)
+    expect(await manager.revealWorkspace(bot.id, 'notes.md')).toEqual({ ok: true })
+    expect(revealed.at(-1)?.isDirectory).toBe(false)
+    expect(revealed.at(-1)?.targetPath).toMatch(/notes\.md$/)
+
+    const headlessManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Headless',
+      settings: () => settings,
+      projects: () => [],
+      agents: () => [],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    expect(await headlessManager.revealWorkspace(bot.id)).toEqual({ ok: false })
+    await headlessManager.dispose()
+
+    // 5. workspaceClean：删除单条软链接只删链接本身绝不伤及外部文件；删除单文件与清空根目录保留 workspace/ 本身
+    expect(await manager.cleanWorkspace(bot.id, 'escape-dir')).toEqual({ removed: 1 })
+    expect(await readFile(path.join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET')
+
+    expect(await manager.cleanWorkspace(bot.id, 'notes.md')).toEqual({ removed: 1 })
+    const cleanedAll = await manager.cleanWorkspace(bot.id)
+    expect(cleanedAll.removed).toBeGreaterThanOrEqual(4)
+    expect((await stat(workspaceRoot)).isDirectory()).toBe(true)
+    const afterClean = await manager.listWorkspace(bot.id)
+    expect(afterClean.entries).toEqual([])
+    expect(afterClean.totalBytes).toBe(0)
   })
 })

@@ -513,6 +513,8 @@ export interface HostOptions {
   outside?: OutsideReader
   /** The desktop app's computer use; the daemon has none. */
   computer?: ComputerHostOptions | null
+  /** 可选：测试或宿主注入的本地文件管理器定位回调；默认经 `host:reveal-path` 发往主进程。 */
+  revealPath?: (targetPath: string, isDirectory: boolean) => Promise<boolean>
   /** What the host's requests to Kettu's download service say they are: the app or the daemon. */
   userAgent?: string
   /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
@@ -765,6 +767,9 @@ export class AgentHost {
   /** Trash calls awaiting main's answer: null once done, else why not. */
   private readonly trashCalls = new Map<number, (error: string | null) => void>()
   private nextTrashCall = 1
+  /** 等待主进程在文件管理器中定位路径的结果回调。 */
+  private readonly revealCalls = new Map<number, (ok: boolean) => void>()
+  private nextRevealCall = 1
   /** Settings calls awaiting main's or the daemon's answer. */
   private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
   private nextSettingsCall = 1
@@ -2207,6 +2212,7 @@ export class AgentHost {
           platform,
         ),
       routine: routineHooks,
+      botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
       task: taskHooks,
       cards: {
         waiting: (sessionId) => this.workflowSuggestions.waitingCount(sessionId),
@@ -2418,6 +2424,7 @@ export class AgentHost {
       remote: (call) => this.botRemoteCall(call),
       memoryCount: async (botId) => (await this.memory.list({ layer: 'bot', botId })).length,
       memoryIndex: (botId) => this.memory.botIndex(botId),
+      revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       emit: (event) => this.broadcast(event),
       log,
     })
@@ -3250,6 +3257,34 @@ export class AgentHost {
     if (!resolve) return
     this.trashCalls.delete(callId)
     resolve(error)
+  }
+
+  /** 请求主进程在本地文件管理器中打开目录或高亮文件；无主进程响应时安全超时返回 false。 */
+  private async revealPath(targetPath: string, isDirectory: boolean): Promise<boolean> {
+    if (this.options.revealPath) {
+      return this.options.revealPath(targetPath, isDirectory).catch(() => false)
+    }
+    const callId = this.nextRevealCall++
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.revealCalls.delete(callId)) return
+        resolve(false)
+      }, 5_000)
+      timer.unref?.()
+      this.revealCalls.set(callId, (ok) => {
+        clearTimeout(timer)
+        resolve(ok)
+      })
+      this.options.send({ type: 'host:reveal-path', callId, path: targetPath, isDirectory })
+    })
+  }
+
+  /** `reveal-path-result`: 主进程或 daemon 对文件管理器定位请求的应答。 */
+  revealPathResult(callId: number, ok: boolean): void {
+    const resolve = this.revealCalls.get(callId)
+    if (!resolve) return
+    this.revealCalls.delete(callId)
+    resolve(ok)
   }
 
   /** Reads or changes the settings through main or the daemon, which keep the file. */
@@ -5006,6 +5041,8 @@ export class AgentHost {
     this.mcpInstallCalls.clear()
     for (const resolve of this.trashCalls.values()) resolve('Kettu stopped before it answered.')
     this.trashCalls.clear()
+    for (const resolve of this.revealCalls.values()) resolve(false)
+    this.revealCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.pluginSecretCalls.clear()
@@ -5789,6 +5826,10 @@ export class AgentHost {
         this.bots.bindChannel(botId, channelKey, binding),
       'bots.channelTest': ({ channelKey }) => this.bots.testChannel(channelKey),
       'bots.channelPairStart': ({ channelKey }) => this.bots.startChannelPairing(channelKey),
+      'bots.workspaceList': ({ botId, path }) => this.bots.listWorkspace(botId, path),
+      'bots.workspaceRead': ({ botId, path }) => this.bots.readWorkspaceFile(botId, path),
+      'bots.workspaceClean': ({ botId, path }) => this.bots.cleanWorkspace(botId, path),
+      'bots.workspaceReveal': ({ botId, path }) => this.bots.revealWorkspace(botId, path),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source }) => this.plugins.inspect(source),
       'plugins.install': ({ token }) => this.plugins.install(token),

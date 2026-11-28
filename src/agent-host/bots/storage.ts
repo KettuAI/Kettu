@@ -1,7 +1,7 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
 // empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
 
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   BOT_AVATAR_MAX_BYTES,
@@ -9,6 +9,7 @@ import {
   BOT_DESCRIPTION_CHARS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   isBotAvatar,
   isBotHandle,
@@ -20,9 +21,15 @@ import {
   type Bot,
   type BotAvatarMimeType,
   type BotRequest,
+  type BotWorkspaceEntry,
+  type BotWorkspaceFileContent,
+  type BotWorkspaceList,
 } from '@shared/bots'
 import { isAgentId } from '@shared/agents'
+import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
+import { invalidParams, notFound } from '../errors'
+import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 
 /** Bot ID validation pattern preventing path traversal. */
@@ -54,6 +61,155 @@ interface RequestsEnvelope {
 }
 
 const MAX_STORED_REQUESTS = 500
+/** 工作域递归统计总字节数时的最大目录深度，防止异常深层嵌套或符号链接环。 */
+const MAX_WORKSPACE_WALK_DEPTH = 32
+/** 探测二进制 NUL 字节时检查的最大前缀字节数（与 git 一致）。 */
+const WORKSPACE_BINARY_PROBE_BYTES = 8_000
+/** 常见二进制扩展名集合：直接标记为二进制文件，跳过文本解码。 */
+const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.ico',
+  '.bmp',
+  '.tiff',
+  '.avif',
+  '.heic',
+  '.pdf',
+  '.zip',
+  '.tar',
+  '.gz',
+  '.tgz',
+  '.bz2',
+  '.xz',
+  '.7z',
+  '.rar',
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.bin',
+  '.dmg',
+  '.pkg',
+  '.wasm',
+  '.mp3',
+  '.wav',
+  '.ogg',
+  '.flac',
+  '.m4a',
+  '.mp4',
+  '.mov',
+  '.avi',
+  '.mkv',
+  '.webm',
+  '.ttf',
+  '.otf',
+  '.woff',
+  '.woff2',
+  '.sqlite',
+  '.sqlite3',
+  '.db',
+  '.docx',
+  '.xlsx',
+  '.pptx',
+  '.pyc',
+  '.class',
+  '.o',
+  '.a',
+])
+
+/** 校验并拆分相对 workspace 路径，拒绝绝对路径、NUL 字符与任何 `..` 穿越段。 */
+function splitWorkspaceRelPath(relPath: string | undefined, platform: Platform): string[] {
+  if (relPath === undefined || relPath === '') return []
+  if (relPath.includes('\0')) throw invalidParams('path contains a NUL character')
+  if (isAbsolutePath(relPath, platform) || relPath.startsWith('/') || relPath.startsWith('\\')) {
+    throw invalidParams('path must be relative to Bot workspace')
+  }
+  const rawSegments = relPath.split(/[\\/]+/)
+  const segments: string[] = []
+  for (const seg of rawSegments) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') throw invalidParams('path must not contain ".."')
+    segments.push(seg)
+  }
+  return segments
+}
+
+/** 判定绝对路径是否等于或在工作域真实根目录之内。 */
+function withinWorkspaceRoot(candidate: string, rootReal: string, platform: Platform): boolean {
+  return samePath(candidate, rootReal, platform) || isInside(candidate, rootReal, platform)
+}
+
+/** 将相对路径段格式化为标准正斜杠路径（根目录为 ""）。 */
+function toPosixRelPath(segments: readonly string[]): string {
+  return segments.join('/')
+}
+
+/** 按文件夹优先、同类型按名称不区分大小写排序。 */
+function compareWorkspaceEntries(a: BotWorkspaceEntry, b: BotWorkspaceEntry): number {
+  if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
+  return (
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }) ||
+    (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  )
+}
+
+/** 递归统计工作域普通文件总字节数（不跟随软链接，严守目录边界）。 */
+async function sumWorkspaceBytes(dir: string, depth = 0): Promise<number> {
+  if (depth > MAX_WORKSPACE_WALK_DEPTH) return 0
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let total = 0
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      total += await sumWorkspaceBytes(full, depth + 1)
+    } else if (entry.isFile()) {
+      try {
+        const info = await lstat(full)
+        if (info.isFile()) total += info.size
+      } catch {
+        // 忽略并发删除的文件
+      }
+    }
+  }
+  return total
+}
+
+/** 统计文件夹内未逃逸出工作域的直接子项数量。 */
+async function countDirectWorkspaceItems(
+  dir: string,
+  rootReal: string,
+  platform: Platform,
+): Promise<number> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let count = 0
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) {
+      count++
+      continue
+    }
+    try {
+      const targetReal = await realpath(path.join(dir, entry.name))
+      if (withinWorkspaceRoot(targetReal, rootReal, platform)) count++
+    } catch {
+      // 跳过悬空或越界的软链接
+    }
+  }
+  return count
+}
 
 async function readText(file: string): Promise<string | null> {
   try {
@@ -191,11 +347,239 @@ export class BotStorage {
     return path.join(this.botDir(botId), 'workspace')
   }
 
-  /** Ensures the Bot's isolated empty workspace exists. */
+  /** Ensures the Bot's isolated workspace exists. */
   async ensureWorkspace(botId: string): Promise<string> {
     const dir = this.workspaceDir(botId)
     await mkdir(dir, { recursive: true })
     return dir
+  }
+
+  /**
+   * 校验并将工作域内的相对路径解析为真实绝对路径：
+   * 先通过词法 `path.resolve` 防越界，再通过 `realpath` 杜绝软链接逃逸。
+   */
+  private async resolveExistingWorkspaceTarget(
+    botId: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<{ rootReal: string; targetReal: string; relPosix: string }> {
+    const rootDir = await this.ensureWorkspace(botId)
+    const rootReal = await realpath(rootDir)
+    const segments = splitWorkspaceRelPath(relPath, platform)
+    if (segments.length === 0) {
+      return { rootReal, targetReal: rootReal, relPosix: '' }
+    }
+    const candidate = path.resolve(rootReal, ...segments)
+    if (!withinWorkspaceRoot(candidate, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace')
+    }
+    let targetReal: string
+    try {
+      targetReal = await realpath(candidate)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw notFound(`Workspace path not found: ${toPosixRelPath(segments)}`)
+      }
+      throw error
+    }
+    if (!withinWorkspaceRoot(targetReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    return { rootReal, targetReal, relPosix: toPosixRelPath(segments) }
+  }
+
+  /** 列出 Bot 专属工作域下指定相对目录的条目并统计整个工作域的总大小。 */
+  async listWorkspace(
+    botId: string,
+    handle: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<BotWorkspaceList> {
+    const { rootReal, targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
+      botId,
+      relPath,
+      platform,
+    )
+    const targetStat = await stat(targetReal)
+    if (!targetStat.isDirectory()) {
+      throw invalidParams('Workspace path is not a directory')
+    }
+    const [dirents, totalBytes] = await Promise.all([
+      readdir(targetReal, { withFileTypes: true }),
+      sumWorkspaceBytes(rootReal),
+    ])
+    const entries: BotWorkspaceEntry[] = []
+    for (const dirent of dirents) {
+      const fullPath = path.join(targetReal, dirent.name)
+      const entryRelPath = relPosix ? `${relPosix}/${dirent.name}` : dirent.name
+      let resolvedPath = fullPath
+      if (dirent.isSymbolicLink()) {
+        try {
+          resolvedPath = await realpath(fullPath)
+        } catch {
+          // 忽略悬空软链接
+          continue
+        }
+        if (!withinWorkspaceRoot(resolvedPath, rootReal, platform)) {
+          // 忽略指向工作域外部的软链接，避免暴露外部文件信息
+          continue
+        }
+      }
+      let info
+      try {
+        info = await stat(resolvedPath)
+      } catch {
+        continue
+      }
+      if (info.isDirectory()) {
+        const itemCount = await countDirectWorkspaceItems(resolvedPath, rootReal, platform)
+        entries.push({
+          name: dirent.name,
+          path: entryRelPath,
+          kind: 'folder',
+          size: 0,
+          itemCount,
+          updatedAt: Math.round(info.mtimeMs),
+        })
+      } else if (info.isFile()) {
+        entries.push({
+          name: dirent.name,
+          path: entryRelPath,
+          kind: 'file',
+          size: info.size,
+          updatedAt: Math.round(info.mtimeMs),
+        })
+      }
+    }
+    entries.sort(compareWorkspaceEntries)
+    return {
+      botId,
+      displayPath: `bots/${handle}/workspace`,
+      currentPath: relPosix,
+      totalBytes,
+      entries,
+    }
+  }
+
+  /** 读取 Bot 专属工作域中单个文本文件的内容（上限 512 KB，自动识别二进制文件）。 */
+  async readWorkspaceFile(
+    botId: string,
+    relPath: string,
+    platform: Platform,
+  ): Promise<BotWorkspaceFileContent> {
+    const { targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
+      botId,
+      relPath,
+      platform,
+    )
+    if (!relPosix) throw invalidParams('path must refer to a file')
+    const info = await stat(targetReal)
+    if (!info.isFile()) throw invalidParams('Workspace path is not a file')
+
+    const ext = path.extname(targetReal).toLowerCase()
+    if (BINARY_EXTENSIONS.has(ext)) {
+      return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+    }
+
+    const handle = await open(targetReal, 'r')
+    try {
+      const readLimit = BOT_WORKSPACE_READ_MAX_BYTES + 1
+      const buffer = Buffer.allocUnsafe(Math.min(info.size, readLimit))
+      let totalRead = 0
+      while (totalRead < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, totalRead, buffer.length - totalRead, totalRead)
+        if (bytesRead === 0) break
+        totalRead += bytesRead
+      }
+      const sample = buffer.subarray(0, totalRead)
+      const probeLen = Math.min(sample.length, WORKSPACE_BINARY_PROBE_BYTES)
+      for (let i = 0; i < probeLen; i++) {
+        if (sample[i] === 0) {
+          return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+        }
+      }
+      const truncated = totalRead > BOT_WORKSPACE_READ_MAX_BYTES || info.size > BOT_WORKSPACE_READ_MAX_BYTES
+      const slice = truncated ? sample.subarray(0, BOT_WORKSPACE_READ_MAX_BYTES) : sample
+      const content = new TextDecoder('utf-8', { fatal: false }).decode(slice)
+      return { path: relPosix, content, truncated, size: info.size, binary: false }
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /**
+   * 清理 Bot 专属工作域：
+   * - 指定 `relPath` 时安全删除该文件/目录（软链接仅删链接自身，绝不越界跟随删除）；
+   * - 省略 `relPath` 时清空 `workspace/` 根下所有条目但保留 `workspace/` 目录本身。
+   */
+  async cleanWorkspace(
+    botId: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<{ removed: number }> {
+    const rootDir = await this.ensureWorkspace(botId)
+    const rootReal = await realpath(rootDir)
+    const segments = splitWorkspaceRelPath(relPath, platform)
+
+    if (segments.length === 0) {
+      const items = await readdir(rootReal, { withFileTypes: true })
+      let removed = 0
+      for (const item of items) {
+        const full = path.join(rootReal, item.name)
+        await rm(full, { recursive: !item.isSymbolicLink(), force: true })
+        removed++
+      }
+      return { removed }
+    }
+
+    const candidate = path.resolve(rootReal, ...segments)
+    if (!isInside(candidate, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace')
+    }
+    // 校验父目录的真实路径，防止经由父级软链接逃逸到外部删除文件
+    let parentReal: string
+    try {
+      parentReal = await realpath(path.dirname(candidate))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw notFound(`Workspace path not found: ${toPosixRelPath(segments)}`)
+      }
+      throw error
+    }
+    if (!withinWorkspaceRoot(parentReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    const safeTarget = path.join(parentReal, path.basename(candidate))
+    let linkInfo
+    try {
+      linkInfo = await lstat(safeTarget)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw notFound(`Workspace path not found: ${toPosixRelPath(segments)}`)
+      }
+      throw error
+    }
+    if (linkInfo.isSymbolicLink()) {
+      await rm(safeTarget, { force: true })
+      return { removed: 1 }
+    }
+    const targetReal = await realpath(safeTarget)
+    if (!isInside(targetReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    await rm(targetReal, { recursive: true, force: true })
+    return { removed: 1 }
+  }
+
+  /** 解析并校验 `bots.workspaceReveal` 的宿主机绝对路径及是否为目录。 */
+  async resolveWorkspaceRevealTarget(
+    botId: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<{ absolutePath: string; isDirectory: boolean }> {
+    const { targetReal } = await this.resolveExistingWorkspaceTarget(botId, relPath, platform)
+    const info = await stat(targetReal)
+    return { absolutePath: targetReal, isDirectory: info.isDirectory() }
   }
 
   /** Loads all persisted Bots and their ROLE.md files from disk. */

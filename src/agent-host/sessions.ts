@@ -754,6 +754,8 @@ export interface SessionManagerDeps {
   settings: () => HostSettings
   /** What a routine's run hears of its session; set once the routines manager exists. */
   routine?: RoutineSessionHooksRef
+  /** 返回 Bot 主会话恢复时应绑定的专属工作域权限范围；不提供时仅在新建主会话时设置。 */
+  botMainScope?(botId: string, agentId: AgentId): PermissionScope | null
   /** What a workflow step hears of its session; set once the task engine exists. */
   task?: TaskSessionHooksRef
   /** The workflow suggestions that wait for the user's answer in a session, which it counts. */
@@ -3658,11 +3660,11 @@ export class SessionManager {
     resolve?.(answer)
   }
 
-  /** Creates the Bot's isolated main conversation in an empty workspace (excluded from projects). */
+  /** 在 Bot 专属隔离工作域中创建主会话（不加入普通项目列表）；`workspaceScoped` 为 true 时限定域内可读写。 */
   async createBotMainSession(params: {
     bot: Bot
     workspaceDir: string
-    readOnly: boolean
+    workspaceScoped: boolean
     title: string
   }): Promise<{ sessionId: string }> {
     const { agents } = this.deps
@@ -3697,9 +3699,11 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    if (params.readOnly) {
-      live.routineScope = { level: 'read', web: params.bot.scope.web }
-      live.routineMode = askingModeForScope(params.bot.agentId, 'read')
+    if (params.workspaceScoped) {
+      live.routineScope = { level: 'edit', web: params.bot.scope.web }
+      live.routineMode = askingModeForScope(params.bot.agentId, 'edit')
+    } else {
+      live.routineScope = null
     }
     this.touch(live.id)
     try {
@@ -3708,7 +3712,7 @@ export class SessionManager {
         ...(params.bot.model ? { model: params.bot.model } : {}),
         ...(params.bot.effort ? { thought_level: params.bot.effort } : {}),
       }
-      live.startValues = params.readOnly
+      live.startValues = params.workspaceScoped
         ? this.scopedStartValues(params.bot.agentId, baseStart)
         : {
             ...this.startModeOf(params.bot.agentId),
@@ -5484,7 +5488,10 @@ export class SessionManager {
       autoSteering: false,
       prepared: null,
       routineMode: null,
-      routineScope: null,
+      routineScope:
+        record.origin === 'bot_main' && record.bot?.botId
+          ? (this.deps.botMainScope?.(record.bot.botId, record.agentId) ?? null)
+          : null,
       routineTurnStarted: false,
       routineTurnEnded: false,
       startedMode: null,
@@ -13998,8 +14005,8 @@ export class SessionManager {
     scope: PermissionScope,
     request: PermissionRequest,
   ): string | null {
-    // A plan and an MCP server's request are the user's to answer, whatever the scope.
-    if (request.plan !== undefined || request.elicitation) return null
+    // A plan, user question and an MCP server's request are the user's to answer, whatever the scope.
+    if (request.plan !== undefined || request.elicitation || request.questions) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
     return scopeAnswer(
@@ -14139,8 +14146,8 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
-    // A scoped session (routine on its first turn, or Bot work session) answers inside its scope;
-    // anything outside its scope waits for explicit user approval.
+    // 受控会话（首轮定时任务、Bot 工作会话及 Bot 主会话专属工作域）在各自 scope 内自动放行；
+    // 超出边界的路径或命令一律等待用户显式审批。
     const scopeActive =
       live.routineScope !== null && (live.record.origin !== 'routine' || !live.routineTurnEnded)
     if (scopeActive) {

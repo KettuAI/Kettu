@@ -1,7 +1,6 @@
-// Sidebar Bots section mounted above Projects.
-// Always visible once Bots have loaded so users can create their first Bot directly from the
-// sidebar; expanding a Bot shows its active work sessions and offline pending items with compact
-// external source badges, target computer OS icon, and status dot.
+// 侧边栏 Bots 分组（挂载在 Projects 之上）。
+// 加载完成后常驻显示，方便用户直接创建第一个 Bot；行样式严格复用 Kettu 原生 .ui-as-side__item，
+// 保持与 Overview / Artifacts / Projects 完全一致的选中态与扁平层次。
 
 import { useMemo, useState } from 'react'
 import {
@@ -24,7 +23,7 @@ import { cn } from '@renderer/lib/utils'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { openBot, openBotEditor, openSession, useViewStore } from '@renderer/stores/view'
 
-/** Renders a compact provenance pill for external plugin channel or Routine Bot work sessions. */
+/** 外部渠道插件或定时任务触发的 Bot 工作会话来源微标。 */
 export function SourceKindBadge({ kind, label }: { kind?: BotRequestSourceKind; label?: string }) {
   const { t } = useTranslation('bots')
   if (!kind || kind === 'main' || kind === 'mention' || kind === 'handoff') return null
@@ -37,7 +36,7 @@ export function SourceKindBadge({ kind, label }: { kind?: BotRequestSourceKind; 
   return (
     <span
       className={cn(
-        'shrink-0 rounded px-1 py-[1px] text-[9.5px] font-semibold tracking-tight leading-none',
+        'inline-flex h-[17px] shrink-0 items-center rounded px-1 text-[10px] leading-none font-semibold tracking-tight',
         tone,
       )}
     >
@@ -46,7 +45,7 @@ export function SourceKindBadge({ kind, label }: { kind?: BotRequestSourceKind; 
   )
 }
 
-/** Sidebar Bots section mounted above Projects; always shows a creation entry once loaded. */
+/** 侧边栏 Bots 分组：加载后常驻显示新建入口与所有 Bot 列表。 */
 export function BotsGroup() {
   const { t } = useTranslation('bots')
   const byId = useBotsStore((s) => s.byId)
@@ -106,14 +105,10 @@ export function BotsGroup() {
         <button
           type="button"
           onClick={() => openBotEditor(null)}
-          className={cn(
-            'flex h-[30px] w-full items-center gap-2 rounded-lg px-2 text-left text-[13.5px] transition-colors',
-            main.kind === 'bot-edit' && main.botId === null
-              ? 'bg-(--bg-raised) font-medium text-primary shadow-(--elevation-raised)'
-              : 'text-tertiary hover:bg-(--bg-hover) hover:text-primary',
-          )}
+          aria-current={main.kind === 'bot-edit' && main.botId === null ? 'page' : undefined}
+          className="ui-as-side__item flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors"
         >
-          <Glyph icon={Add01Icon} size={14} className="shrink-0" />
+          <Glyph icon={Add01Icon} size={14} className="shrink-0 text-tertiary" />
           <span className="truncate">{t('sidebar.add')}</span>
         </button>
       ) : (
@@ -164,11 +159,12 @@ function BotSidebarRow({
   return (
     <li className="flex flex-col">
       <div
+        aria-current={active ? 'page' : undefined}
         className={cn(
-          'group flex h-[30px] items-center gap-1 rounded-lg px-2 text-[13.5px] transition-colors',
+          'ui-as-side__item group flex h-8 items-center gap-1 rounded-lg px-2 text-[13px] transition-colors',
           active
-            ? 'bg-(--bg-raised) font-medium text-primary shadow-(--elevation-raised)'
-            : 'text-primary hover:bg-(--bg-hover)',
+            ? 'bg-(--bg-selected) font-medium text-primary'
+            : 'hover:bg-(--bg-hover) hover:text-primary',
         )}
       >
         <button
@@ -185,19 +181,19 @@ function BotSidebarRow({
           />
           <span className="min-w-0 flex-1 truncate">{bot.name}</span>
           {bot.needsYouCount > 0 ? (
-            <span className="shrink-0 rounded-full bg-(--attention-dot)/15 px-1.5 py-0.5 text-[10.5px] font-medium text-(--attention) tabular-nums">
+            <span className="inline-flex h-[17px] shrink-0 items-center rounded bg-(--attention-dot)/15 px-1.5 text-[10.5px] font-semibold text-(--attention) tabular-nums">
               {bot.needsYouCount}
             </span>
           ) : bot.pendingHostCount > 0 ? (
             <span
               title={t('sidebar.pendingHost', { count: bot.pendingHostCount })}
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-(--warning-tint) px-1.5 py-0.5 text-[10.5px] text-(--warning) tabular-nums"
+              className="inline-flex h-[17px] shrink-0 items-center gap-0.5 rounded bg-(--warning-tint) px-1.5 text-[10.5px] font-medium text-(--warning) tabular-nums"
             >
               <Glyph icon={WifiDisconnected01Icon} size={10} />
               {bot.pendingHostCount}
             </span>
           ) : bot.activeCount > 0 ? (
-            <span className="shrink-0 text-caption text-tertiary tabular-nums">
+            <span className="shrink-0 text-[11.5px] text-tertiary tabular-nums">
               {bot.activeCount}
             </span>
           ) : bot.paused ? (

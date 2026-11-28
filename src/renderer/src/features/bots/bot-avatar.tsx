@@ -22,7 +22,7 @@ import shibaWebp from '@renderer/assets/bots/shiba.webp'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 
-export type BotAvatarSize = 14 | 16 | 20 | 24 | 32 | 40 | 44 | 64
+export type BotAvatarSize = 14 | 16 | 20 | 22 | 24 | 32 | 40 | 44 | 56 | 64
 
 /** Maps each preset ID to its flagship origami animal portrait asset. */
 const BOT_PRESET_IMAGE: Record<BotAvatarPreset, string> = {

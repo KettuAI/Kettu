@@ -94,6 +94,23 @@ async function trashAll(paths: unknown): Promise<string | null> {
   return null
 }
 
+/** 在桌面系统文件管理器中打开目录或高亮文件；路径非法或打开失败时安全返回 false。 */
+async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<boolean> {
+  if (typeof target !== 'string' || !target || !isAbsolute(target) || target.includes('\0')) {
+    return false
+  }
+  try {
+    if (isDirectory === true) {
+      const error = await shell.openPath(target)
+      return error === ''
+    }
+    shell.showItemInFolder(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface AgentHostDeps {
   settings(): HostSettings
   /** The Marketplace's key store, values and OAuth sign-ins, which follows init at each start. */
@@ -932,6 +949,14 @@ export class AgentHost {
         if (!Number.isSafeInteger(callId)) break
         void trashAll(paths).then((error) =>
           this.host.post({ type: 'trash-result', callId, error }),
+        )
+        break
+      }
+      case 'host:reveal-path': {
+        const { callId, path: targetPath, isDirectory } = message
+        if (!Number.isSafeInteger(callId)) break
+        void revealLocalPath(targetPath, isDirectory).then((ok) =>
+          this.host.post({ type: 'reveal-path-result', callId, ok }),
         )
         break
       }

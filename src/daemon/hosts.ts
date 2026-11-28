@@ -1303,6 +1303,16 @@ export class Hosts {
           })
         }
         break
+      case 'host:reveal-path':
+        if (Number.isSafeInteger(message.callId)) {
+          // 无头 daemon 环境不具备系统文件管理器，直接安全返回 false。
+          this.agent.post({
+            type: 'reveal-path-result',
+            callId: message.callId,
+            ok: false,
+          })
+        }
+        break
       case 'host:browser-call':
         if (Number.isSafeInteger(message.callId)) {
           this.agent.post({

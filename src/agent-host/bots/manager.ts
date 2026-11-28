@@ -46,6 +46,8 @@ import {
   type BotRequestSource,
   type BotSessionRef,
   type BotView,
+  type BotWorkspaceFileContent,
+  type BotWorkspaceList,
 } from '@shared/bots'
 import type { BotChannelReplyMode } from '@shared/plugin-bot-channels'
 import type { Platform } from '@shared/platform'
@@ -63,19 +65,19 @@ import { BotChannelManager, type BotChannelPluginTransport } from './channels/ma
 import type { ChannelInboundMessage } from './channels/types'
 import { BotStorage } from './storage'
 
-/** Harnesses that support per-tool interception and lock Bot main conversations to read-only. */
-const STRICT_READONLY_HARNESSES = new Set(['claude-code', 'codex'])
+/** 支持按工具调用细粒度拦截，并将 Bot 主会话自动放行权限限定在专属 workspace 内的 Harness。 */
+export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
 
 /** Debounce window (ms) for coalescing concurrent work reports into one main wakeup. */
 const REPORT_DEBOUNCE_MS = 1_500
 
 /** Narrow interface over local SessionManager for clean unit testing. */
 export interface BotSessionBridge {
-  /** Creates the Bot's physically isolated main conversation in its empty workspace. */
+  /** 在 Bot 专属隔离工作域中创建主会话；`workspaceScoped` 为 true 时自动放行域内读写并严守外部边界。 */
   createMainSession(params: {
     bot: Bot
     workspaceDir: string
-    readOnly: boolean
+    workspaceScoped: boolean
     title: string
   }): Promise<{ sessionId: string }>
   /** Creates a local Bot work session (optionally in a git worktree). */
@@ -147,6 +149,8 @@ export interface BotManagerDeps {
   remote?(call: BotRemoteCall): Promise<BotRemoteAnswer>
   memoryCount?(botId: string): Promise<number>
   memoryIndex?(botId: string): Promise<string>
+  /** 可选：在宿主机文件管理器中打开目录或高亮文件（headless/daemon 环境省略则返回 false）。 */
+  revealPath?(targetPath: string, isDirectory: boolean): Promise<boolean>
   emit(event: HostEvent): void
   log: LogFn
   now?(): number
@@ -365,6 +369,58 @@ export class BotManager {
   /** Returns the cached ROLE.md markdown for a Bot. */
   roleOf(botId: string): string {
     return this.roles.get(botId) ?? ''
+  }
+
+  /** 计算指定 Bot 主会话在恢复或新建时应绑定的专属工作域权限范围。 */
+  mainSessionScope(botId: string, agentId?: AgentId): PermissionScope | null {
+    const bot = this.bots.get(botId)
+    if (!bot) return null
+    const resolvedAgent = agentId ?? bot.agentId
+    if (!WORKSPACE_SCOPED_HARNESSES.has(harnessOf(resolvedAgent))) return null
+    return { level: 'edit', web: bot.scope.web }
+  }
+
+  /** 列出 Bot 专属工作域（workspace/）中的目录与文件。 */
+  async listWorkspace(botId: string, relPath?: string): Promise<BotWorkspaceList> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    return this.storage.listWorkspace(bot.id, bot.handle, relPath, this.deps.platform)
+  }
+
+  /** 读取 Bot 专属工作域中的单个文本文件内容（最多 512 KB）。 */
+  async readWorkspaceFile(botId: string, relPath: string): Promise<BotWorkspaceFileContent> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform)
+  }
+
+  /** 删除 Bot 专属工作域指定文件/子目录，或省略 path 时清空根目录但保留目录本身。 */
+  async cleanWorkspace(botId: string, relPath?: string): Promise<{ removed: number }> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    return this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform)
+  }
+
+  /** 在宿主机文件管理器中打开 Bot 专属工作域或高亮指定文件，无 GUI 环境安全返回 `{ ok: false }`。 */
+  async revealWorkspace(botId: string, relPath?: string): Promise<{ ok: boolean }> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const target = await this.storage.resolveWorkspaceRevealTarget(
+      bot.id,
+      relPath,
+      this.deps.platform,
+    )
+    if (!this.deps.revealPath) return { ok: false }
+    try {
+      const ok = await this.deps.revealPath(target.absolutePath, target.isDirectory)
+      return { ok: ok === true }
+    } catch {
+      return { ok: false }
+    }
   }
 
   /** Builds a client-facing BotView with live counts and channel states. */
@@ -872,11 +928,11 @@ export class BotManager {
     if (bot.mainSessionId) return bot.mainSessionId
 
     const workspaceDir = await this.storage.ensureWorkspace(botId)
-    const readOnly = STRICT_READONLY_HARNESSES.has(harnessOf(bot.agentId))
+    const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(bot.agentId))
     const { sessionId } = await this.deps.sessions.createMainSession({
       bot,
       workspaceDir,
-      readOnly,
+      workspaceScoped,
       title: mainTitleFromText(initialTitle, bot.name),
     })
     const updated: Bot = { ...bot, mainSessionId: sessionId, updatedAt: this.now() }
@@ -924,8 +980,8 @@ export class BotManager {
     return [
       '<kettu-bot-context>',
       `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
-      'Your main conversation runs in an isolated empty workspace. Do NOT edit project code directly here.',
-      'Use Kettu MCP tools (list_bot_targets, dispatch_bot_session, read_bot_work, send_to_bot_session, archive_bot_session) to dispatch and coordinate real sessions on authorized computers and registered projects only, then report clearly to the user.',
+      'Your current working directory is this Bot’s dedicated scratch workspace. You may freely read, write, and organize temporary notes, drafts, summary reports, and attachments inside this workspace.',
+      'Do NOT modify business project code directly from this main conversation. Always use Kettu MCP tools (list_bot_targets, dispatch_bot_session, read_bot_work, send_to_bot_session, archive_bot_session) to dispatch and coordinate real sessions on authorized computers and registered projects only, then report clearly to the user.',
       'When a target computer is offline, dispatch_bot_session saves a local pending item on Home Host until the user confirms once it returns online.',
       `Target scope mode: ${bot.targetMode}`,
       bot.description ? `Summary: ${bot.description}` : '',

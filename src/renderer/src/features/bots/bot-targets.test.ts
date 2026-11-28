@@ -53,7 +53,19 @@ vi.mock('@renderer/lib/platform', () => ({
   isMac: true,
   isWindows: false,
   isWeb: false,
+  isHosted: false,
   isRelayPage: false,
+  webMode: null,
+  webVersion: null,
+  windowFrame: 'mac',
+  hasBand: false,
+  menuCollisionPadding: { top: 40, right: 5, bottom: 5, left: 5 },
+  hostPlatform: () => 'darwin',
+  modLabel: '⌘',
+  shortcutKeys: (s: string) => s.split('+'),
+  formatShortcut: (s: string) => s,
+  isMod: () => false,
+  fileManagerName: () => 'Finder',
 }))
 
 vi.mock('react-i18next', () => ({
@@ -74,11 +86,13 @@ vi.mock('@renderer/stores/bots', () => ({
   useBotsStore: (selector: (s: typeof mockBotsState) => unknown) => selector(mockBotsState),
   requestsOfBot: () => [],
   isBotBoundToChannel: () => false,
+  countBotHistoricalSessions: () => 0,
 }))
 
 vi.mock('@renderer/stores/agents', () => ({
   useAgentsStore: (selector: (s: { byId: Record<string, unknown> }) => unknown) =>
     selector({ byId: {} }),
+  agentsOn: () => ({ byId: {} }),
   agentName: (id: string) => id,
 }))
 
@@ -90,6 +104,9 @@ vi.mock('@renderer/stores/sessions', () => ({
 }))
 
 vi.mock('@renderer/stores/view', () => ({
+  useViewStore: (selector: (s: { sidebarCollapsed: boolean }) => unknown) =>
+    selector({ sidebarCollapsed: false }),
+  toggleSidebar: vi.fn(),
   openBot: vi.fn(),
   openBotEditor: vi.fn(),
   openMarketplace: vi.fn(),

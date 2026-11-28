@@ -107,6 +107,7 @@ import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } f
 import { limitsForModel } from '@shared/plan-limits'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { BotProjectsChip } from '@renderer/features/bots/bot-projects-chip'
 import { botByHandle, useBotsStore } from '@renderer/stores/bots'
 
 const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
@@ -148,6 +149,8 @@ export function Composer({
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const botsById = useBotsStore((s) => s.byId)
+  // Bot 主对话时解析所属 Bot，用于在输入区左下工具栏挂载受管项目速选芯片
+  const mainBot = isBotMain && session.bot?.botId ? (botsById[session.bot.botId] ?? null) : null
   // A task this conversation started still runs; what is said here goes to this agent alone.
   const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
   // Workflow suggestion card the user clicked Edit on, while it is still waiting for an answer.
@@ -1136,7 +1139,14 @@ export function Composer({
         addRequest={box.addRequest}
         {...modeControl}
         start={
-          !starting && leftOthers.map((o) => <OptionMenu key={o.id} option={o} onSelect={set} />)
+          !starting && (
+            <>
+              {isBotMain && mainBot && <BotProjectsChip bot={mainBot} />}
+              {leftOthers.map((o) => (
+                <OptionMenu key={o.id} option={o} onSelect={set} />
+              ))}
+            </>
+          )
         }
         extra={
           !starting &&
@@ -1191,16 +1201,24 @@ export function Composer({
         foot={
           <div className="ui-as-composer__tray kettu-tray">
             <TrayStyles />
-            <span className="kettu-tray__group">
-              <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
-              <BranchTrayLink projectPath={folder} sessionId={sessionId} />
-            </span>
+            {!isBotMain && (
+              <span className="kettu-tray__group">
+                <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
+                <BranchTrayLink projectPath={folder} sessionId={sessionId} />
+              </span>
+            )}
             {shownError && (
               <p className="kettu-tray__error" role="alert" title={shownError}>
                 {shownError}
               </p>
             )}
-            <span className="kettu-tray__group kettu-tray__group--end">
+            <span
+              className={
+                isBotMain
+                  ? 'kettu-tray__group kettu-tray__group--end ml-auto'
+                  : 'kettu-tray__group kettu-tray__group--end'
+              }
+            >
               <SpeedButton speed={session.speed} />
               <CacheButton
                 cache={timed}
