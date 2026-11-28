@@ -250,20 +250,24 @@ describe('project update and multi-folder host path qualification', () => {
       name: 'App',
       missing: false,
       lastOpenedAt: 1,
+      ignoreRepositories: ['vendor/pkg'],
       repositories: [
         { path: '/work/app', name: 'app', source: 'root', git: false },
         { path: '/work/app/api', name: 'api', source: 'discovered', git: true },
       ],
+      suggestedFolders: [{ path: '/work/cloud', name: 'Cloud' }],
     })
     expect(rescanned).toEqual({
       path: onHost(HOST_A, '/work/app'),
       name: 'App',
       missing: false,
       lastOpenedAt: 1,
+      ignoreRepositories: ['vendor/pkg'],
       repositories: [
         { path: onHost(HOST_A, '/work/app'), name: 'app', source: 'root', git: false },
         { path: onHost(HOST_A, '/work/app/api'), name: 'api', source: 'discovered', git: true },
       ],
+      suggestedFolders: [{ path: onHost(HOST_A, '/work/cloud'), name: 'Cloud' }],
     })
 
     const event = fromHostEvent(HOST_A, {

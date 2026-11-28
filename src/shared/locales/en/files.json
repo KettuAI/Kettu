@@ -23,6 +23,7 @@
     "searchHint": "Type after ? to search inside the files.",
     "searching": "Searching…",
     "noLine": "No line contains “{{query}}”.",
+    "partialSearchError": "Some folders could not be searched.",
     "truncated_one": "Showing the first line.",
     "truncated_other": "Showing the first {{count}} lines."
   },

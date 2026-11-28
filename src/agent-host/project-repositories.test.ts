@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { createExec } from './git/exec'
 import {
+  discoverCodeWorkspaceSuggestions,
   discoverRepositories,
   MAX_DISCOVERED_REPOSITORIES,
   normalizeRepositoryPath,
@@ -253,6 +254,94 @@ describe('Projects repository index, whitelist and rescan', () => {
     ]) {
       await expect(projects.matchOpen(denied)).rejects.toMatchObject({ code: 'not_found' })
     }
+
+    // Terminal whitelist includes primary folder and discovered repo roots, excluding ignored or outside folders.
+    const terminalAllowed = projects.terminalPaths()
+    expect(terminalAllowed).toContain(projectDir)
+    expect(terminalAllowed).toContain(apiRepo)
+    expect(terminalAllowed).toContain(webRepo)
+    expect(terminalAllowed).not.toContain(userIgnoredRepo)
+    expect(terminalAllowed).not.toContain(outsideRepo)
+    expect(terminalAllowed).not.toContain(plainDir)
+    expect(terminalAllowed).not.toContain(apiSub)
+
+    projects.dispose()
+  })
+})
+
+describe('.code-workspace suggestions', () => {
+  it('parses JSONC workspace files, filters external existing folders, and never auto-authorizes them', async () => {
+    const base = await realpath(await tempFolder('kettu-code-ws-'))
+    const projectDir = path.join(base, 'main-project')
+    const nestedDir = path.join(projectDir, 'nested')
+    const externalApi = path.join(base, 'sibling-api')
+    const externalDocs = path.join(base, 'sibling-docs')
+    const alreadyAdded = path.join(base, 'already-added')
+    const otherProjectDir = path.join(base, 'other-project')
+    const externalFile = path.join(base, 'notes.txt')
+    await mkdir(nestedDir, { recursive: true })
+    await mkdir(externalApi, { recursive: true })
+    await mkdir(externalDocs, { recursive: true })
+    await mkdir(alreadyAdded, { recursive: true })
+    await mkdir(otherProjectDir, { recursive: true })
+    await writeFile(externalFile, 'not a directory\n')
+
+    const workspaceJsonc = `{
+      // Single-line JSONC comment
+      "folders": [
+        { "path": "." },
+        { "path": "nested" },
+        { "path": "../sibling-api", "name": "Cloud API" },
+        { "path": "../sibling-docs" },
+        { "path": "../sibling-api" }, // duplicate should be deduplicated
+        { "path": "../already-added" },
+        { "path": "../other-project" },
+        { "path": "../does-not-exist" },
+        { "path": "../notes.txt" },
+      ],
+      /* Block comment with trailing comma */
+      "settings": {},
+    }`
+    await writeFile(path.join(projectDir, 'team.code-workspace'), workspaceJsonc)
+
+    const direct = await discoverCodeWorkspaceSuggestions(projectDir, {
+      platform: PLATFORM,
+      existingFolders: [alreadyAdded],
+    })
+    expect(direct).toEqual([
+      { path: externalApi, name: 'Cloud API' },
+      { path: externalDocs, name: 'sibling-docs' },
+      { path: otherProjectDir, name: 'other-project' },
+    ])
+
+    // Projects integrates suggestions and ignoreRepositories on Project, filtering out other projects' folders
+    // and never auto-authorizing suggested external folders.
+    const projects = new Projects({
+      file: memoryFile().file,
+      platform: PLATFORM,
+      watchFolder: () => ({ close() {} }),
+    })
+    await projects.load()
+    await projects.add(otherProjectDir)
+    const created = await projects.add(projectDir)
+    expect(created.suggestedFolders).toEqual([
+      { path: externalApi, name: 'Cloud API' },
+      { path: externalDocs, name: 'sibling-docs' },
+      { path: alreadyAdded, name: 'already-added' },
+    ])
+    // Suggested external folders are NOT authorized until explicitly added by the user.
+    await expect(projects.matchOpen(externalApi)).rejects.toMatchObject({ code: 'not_found' })
+    expect(projects.terminalPaths()).not.toContain(externalApi)
+
+    // Once added via update, externalApi leaves suggestedFolders and enters allowed paths.
+    const updated = await projects.update(projects.matchPrimary(projectDir), {
+      folders: [projectDir, externalApi],
+      ignoreRepositories: ['nested'],
+    })
+    expect(updated.ignoreRepositories).toEqual(['nested'])
+    expect(updated.suggestedFolders?.map((item) => item.path)).toEqual([externalDocs, alreadyAdded])
+    expect((await projects.matchOpen(externalApi)).path).toBe(projectDir)
+    expect(projects.terminalPaths()).toContain(externalApi)
     projects.dispose()
   })
 })

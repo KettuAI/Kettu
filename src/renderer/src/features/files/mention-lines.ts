@@ -78,14 +78,15 @@ export function quoteInComposer(sessionId: string, quote: string): MentionMiss |
 export function mentionPaths(
   sessionId: string,
   projectPath: string,
-  entries: readonly { path: string; folder: boolean }[],
+  entries: readonly { path: string; folder: boolean; displayPath?: string }[],
 ): MentionMiss | null {
   const view = composerOf(sessionId)
   if (!view) return 'no-composer'
   const names: string[] = []
-  for (const { path, folder } of entries) {
-    if (attachMention(sessionId, projectPath, path, folder) > 0) break
-    names.push(`@${nameOf(path)}${folder ? '/' : ''}`)
+  for (const { path, folder, displayPath } of entries) {
+    if (attachMention(sessionId, projectPath, path, folder, displayPath) > 0) break
+    const token = displayPath ?? nameOf(path)
+    names.push(`@${token}${folder ? '/' : ''}`)
   }
   if (names.length > 0) typeMention(view, names.join(' '))
   return names.length < entries.length ? 'full' : null

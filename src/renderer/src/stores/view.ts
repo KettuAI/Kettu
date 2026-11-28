@@ -163,8 +163,12 @@ export type SingleTab = Exclude<SidePane, 'terminal' | 'browser' | 'devices' | '
 export type DocTarget =
   | {
       kind: 'file'
-      /** The file's path: relative to the project, or absolute in the session agent's folder. */
+      /** The file's path: relative to the project, encoded `root\0path` for another root, or absolute in the session agent's folder. */
       id: string
+      /** Workspace root when opening a file from an added folder of a multi-folder project. */
+      root?: string
+      /** Path relative to `root` when `root` differs from the panel's primary projectPath. */
+      filePath?: string
       /** For a file of that folder, the session it is read through. */
       agent?: { sessionId: string; agentId: AgentId }
     }

@@ -331,6 +331,7 @@ function qualifyProjects(hostId: string, value: unknown): void {
       folders?: unknown
       missingFolders?: unknown
       repositories?: unknown
+      suggestedFolders?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
       record.path = onHost(hostId, record.path)
@@ -348,6 +349,14 @@ function qualifyProjects(hostId: string, value: unknown): void {
     if (Array.isArray(record?.repositories)) {
       for (const repository of record.repositories) {
         const entry = repository as { path?: unknown } | null
+        if (typeof entry?.path === 'string' && hostOfPath(entry.path) === null) {
+          entry.path = onHost(hostId, entry.path)
+        }
+      }
+    }
+    if (Array.isArray(record?.suggestedFolders)) {
+      for (const suggested of record.suggestedFolders) {
+        const entry = suggested as { path?: unknown } | null
         if (typeof entry?.path === 'string' && hostOfPath(entry.path) === null) {
           entry.path = onHost(hostId, entry.path)
         }

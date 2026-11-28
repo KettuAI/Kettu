@@ -1,6 +1,7 @@
-import type { Project } from '@shared/agent-host'
+import type { Project, ProjectRepository, SuggestedFolder } from '@shared/agent-host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
-import { projectFolders } from '@renderer/stores/projects'
+import { isPathWithinRepo, sameRepoPath } from '@renderer/stores/project-repos'
+import { projectFolders, type ProjectUpdatePatch } from '@renderer/stores/projects'
 
 export type FolderValidationError =
   | { kind: 'empty' }
@@ -27,6 +28,115 @@ function compareKey(value: string): string {
     return normalized.replace(/\//g, '\\').toLowerCase()
   }
   return normalized
+}
+
+/**
+ * Normalizes a relative path stored in `ignoreRepositories`: `/` separators, no leading `./`
+ * or trailing `/`, and null for empty, absolute, or escaping paths.
+ */
+export function normalizeRelativeRepoPath(value: string): string | null {
+  if (value.includes('\0')) return null
+  const slashed = value.replace(/\\/g, '/')
+  if (slashed.startsWith('/') || /^[A-Za-z]:/.test(slashed)) return null
+  const segments = slashed.split('/').filter((segment) => segment !== '' && segment !== '.')
+  if (segments.length === 0 || segments.includes('..')) return null
+  return segments.join('/')
+}
+
+/** Computes the `/`-separated path of a discovered repository relative to `projectPath`. */
+export function relativeRepoPath(projectPath: string, repoPath: string): string | null {
+  if (!isPathWithinRepo(repoPath, projectPath) || sameRepoPath(repoPath, projectPath)) return null
+  const rawProject = hostPath(projectPath).replace(/\\/g, '/').replace(/\/+$/, '')
+  const rawRepo = hostPath(repoPath).replace(/\\/g, '/').replace(/\/+$/, '')
+  const relative = rawRepo.slice(rawProject.length).replace(/^\/+/, '')
+  return normalizeRelativeRepoPath(relative)
+}
+
+function ignoreCompareKey(relativePath: string, projectPath: string): string {
+  const rawProject = hostPath(projectPath)
+  const windows = rawProject.includes('\\') || /^[A-Za-z]:\//.test(rawProject)
+  return windows ? relativePath.toLowerCase() : relativePath
+}
+
+/** Adds `relativePath` to `ignored`, normalizing and deduplicating while keeping existing order. */
+export function ignoreRepositoryPath(
+  ignored: readonly string[],
+  relativePath: string,
+  projectPath: string,
+): string[] {
+  const normalized = normalizeRelativeRepoPath(relativePath)
+  if (!normalized) return [...ignored]
+  const key = ignoreCompareKey(normalized, projectPath)
+  if (ignored.some((entry) => ignoreCompareKey(entry, projectPath) === key)) {
+    return [...ignored]
+  }
+  return [...ignored, normalized]
+}
+
+/** Removes `relativePath` from `ignored` so the repository is rediscovered on save. */
+export function restoreRepositoryPath(
+  ignored: readonly string[],
+  relativePath: string,
+  projectPath: string,
+): string[] {
+  const normalized = normalizeRelativeRepoPath(relativePath)
+  if (!normalized) return [...ignored]
+  const key = ignoreCompareKey(normalized, projectPath)
+  return ignored.filter((entry) => ignoreCompareKey(entry, projectPath) !== key)
+}
+
+export interface DiscoveredRepoItem {
+  repo: ProjectRepository
+  relativePath: string
+}
+
+/**
+ * Discovered child repositories that are not currently queued for exclusion in `ignored`.
+ * Keeps the dialog responsive immediately when the user clicks Ignore or Restore before saving.
+ */
+export function visibleDiscoveredRepositories(
+  project: Pick<Project, 'path' | 'repositories'>,
+  ignored: readonly string[],
+): DiscoveredRepoItem[] {
+  if (!project.repositories) return []
+  const excluded = new Set(ignored.map((entry) => ignoreCompareKey(entry, project.path)))
+  const items: DiscoveredRepoItem[] = []
+  for (const repo of project.repositories) {
+    if (repo.source !== 'discovered') continue
+    const rel = relativeRepoPath(project.path, repo.path)
+    if (!rel) continue
+    if (excluded.has(ignoreCompareKey(rel, project.path))) continue
+    items.push({ repo, relativePath: rel })
+  }
+  return items
+}
+
+/**
+ * Suggested external folders from `.code-workspace` files that are not yet in `currentFolders`
+ * and do not already belong to another registered project.
+ */
+export function availableSuggestedFolders(
+  project: Pick<Project, 'path' | 'suggestedFolders'>,
+  currentFolders: readonly string[],
+  allProjects: readonly Project[],
+): SuggestedFolder[] {
+  if (!project.suggestedFolders?.length) return []
+  const hostId = hostOfPath(project.path)
+  const currentKeys = new Set(currentFolders.map((folder) => compareKey(hostPath(folder))))
+  const otherKeys = new Set<string>()
+  for (const other of allProjects) {
+    if (other.path === project.path || hostOfPath(other.path) !== hostId) continue
+    for (const folder of projectFolders(other)) {
+      otherKeys.add(compareKey(hostPath(folder)))
+    }
+  }
+  const seen = new Set<string>()
+  return project.suggestedFolders.filter((item) => {
+    const key = compareKey(hostPath(item.path))
+    if (currentKeys.has(key) || otherKeys.has(key) || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 /**
@@ -68,4 +178,27 @@ export function removeSecondaryFolder(
 ): string[] {
   if (folders.length <= 1 || target === primaryPath) return [...folders]
   return folders.filter((folder) => folder !== target)
+}
+
+/** Builds the `projects.update` patch from the Edit project dialog draft state. */
+export function buildProjectUpdatePatch(input: {
+  name: string
+  folders: readonly string[]
+  icon: Project['icon'] | null
+  ignoreRepositories: readonly string[]
+  initialIgnored: readonly string[]
+}): ProjectUpdatePatch {
+  const trimmedName = input.name.trim()
+  const changedIgnored =
+    input.ignoreRepositories.length !== input.initialIgnored.length ||
+    input.ignoreRepositories.some((entry, index) => entry !== input.initialIgnored[index])
+  return {
+    name: trimmedName === '' ? null : trimmedName,
+    folders: [...input.folders],
+    icon: input.icon ?? null,
+    // Omit ignoreRepositories when unchanged and empty so older hosts stay compatible.
+    ...(changedIgnored || input.ignoreRepositories.length > 0
+      ? { ignoreRepositories: [...input.ignoreRepositories] }
+      : {}),
+  }
 }

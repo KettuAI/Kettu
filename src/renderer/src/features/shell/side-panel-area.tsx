@@ -15,10 +15,12 @@ import {
 import { useToastArea } from '@renderer/components/ui/toast'
 import { TerminalBottomDock } from '@renderer/features/terminal/terminal-bottom-dock'
 import { TerminalPanel } from '@renderer/features/terminal/terminal-panel'
+import { terminalFolderOptions } from '@renderer/features/terminal/terminal-folders'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useProjectsStore } from '@renderer/stores/projects'
 import {
   createTerminal,
   finishTerminalLoad,
@@ -206,7 +208,20 @@ export function SidePanelArea({
     previous.current = now
     if (!terminalOpen || !panel) return
     let stale = false
-    void loadTerminals(projectPath, panel).then((loaded) => {
+    const sessionId = panelSession(panel)
+    const extraRoots = sessionId
+      ? [
+          ...new Set(
+            terminalFolderOptions(projectPath, useProjectsStore.getState().projects)
+              .map((option) => option.targetProjectPath)
+              .filter((target) => target !== projectPath),
+          ),
+        ]
+      : []
+    void Promise.all([
+      loadTerminals(projectPath, panel),
+      ...extraRoots.map((root) => loadTerminals(root)),
+    ]).then(([loaded]) => {
       finishTerminalLoad(projectPath, panel, { explicitOpen: tracked.explicitOpen, stale, loaded })
     })
     return () => {
@@ -218,7 +233,18 @@ export function SidePanelArea({
   // on the side.
   const listed = placement === 'side' && !!pane && pane !== 'terminal' && terminal
   useEffect(() => {
-    if (listed && panel) void loadTerminals(projectPath)
+    if (!listed || !panel) return
+    void loadTerminals(projectPath)
+    if (panelSession(panel)) {
+      const extraRoots = [
+        ...new Set(
+          terminalFolderOptions(projectPath, useProjectsStore.getState().projects)
+            .map((option) => option.targetProjectPath)
+            .filter((target) => target !== projectPath),
+        ),
+      ]
+      for (const root of extraRoots) void loadTerminals(root)
+    }
   }, [projectPath, panel, listed])
 
   useEffect(
@@ -233,7 +259,13 @@ export function SidePanelArea({
           void createTerminal(projectPath, panel, undefined, { text: event.command, run: false })
         } else if (event.kind === 'open-terminal' && event.panel === panel) {
           toggleTerminal(panel, true)
-          void createTerminal(projectPath, panel, undefined, { folder: event.folder })
+          const targetProject = event.projectPath ?? projectPath
+          void createTerminal(
+            targetProject,
+            panel,
+            undefined,
+            event.folder ? { folder: event.folder } : undefined,
+          )
         } else if (event.kind === 'sign-in-terminal' && event.panel === panel) {
           toggleTerminal(panel, true)
           void createTerminal(projectPath, panel, undefined, {

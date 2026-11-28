@@ -3,15 +3,20 @@
 // gains or loses an entry, so cloning or deleting a repository shows without any setting.
 
 import { watch as fsWatch } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
+import { readdir, readFile, realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { parse as parseJsonc } from 'jsonc-parser'
+import type { SuggestedFolder } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { GIT_TIMEOUT_MS, type Exec } from './git/exec'
 import { mapLimit } from './map-limit'
-import { pathKey } from './paths'
+import { canonicalizePath, folderName, isInside, pathKey } from './paths'
 
 export const MAX_DISCOVERED_REPOSITORIES = 64
 export const MAX_IGNORED_REPOSITORIES = 200
+export const MAX_WORKSPACE_SUGGESTIONS = 32
+const MAX_WORKSPACE_FILES = 8
+const MAX_WORKSPACE_BYTES = 256 * 1024
 const PROBE_CONCURRENCY = 8
 /** Folders looked into at most, so a folder of thousands of folders stays cheap. */
 const MAX_PROBED_FOLDERS = 2_000
@@ -196,11 +201,119 @@ export async function discoverRepositories(
   }
 }
 
+export interface WorkspaceSuggestionsOptions {
+  platform: Platform
+  /** Additional folders already attached to the project, skipped from suggestions. */
+  existingFolders?: readonly string[]
+  realpath?: (value: string) => Promise<string>
+  isDirectory?: (value: string) => Promise<boolean>
+  limit?: number
+}
+
+async function defaultIsDirectory(value: string): Promise<boolean> {
+  try {
+    return (await stat(value)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Reads `*.code-workspace` files in `projectPath` (with tolerant JSONC parsing) and returns
+ * existing directories that lie outside `projectPath` and are not yet in `existingFolders`.
+ * Suggestions are informational only and never auto-authorize any directory.
+ */
+export async function discoverCodeWorkspaceSuggestions(
+  projectPath: string,
+  options: WorkspaceSuggestionsOptions,
+): Promise<SuggestedFolder[]> {
+  const p = api(options.platform)
+  const resolveRealpath = options.realpath ?? ((value) => fsRealpath(value))
+  const checkDirectory = options.isDirectory ?? defaultIsDirectory
+  const limit = options.limit ?? MAX_WORKSPACE_SUGGESTIONS
+
+  let entries
+  try {
+    entries = await readdir(projectPath, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const files = entries
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.code-workspace'))
+    .map((entry) => entry.name)
+    .sort()
+    .slice(0, MAX_WORKSPACE_FILES)
+  if (files.length === 0) return []
+
+  const canonicalProject = await canonicalizePath(
+    projectPath,
+    options.platform,
+    resolveRealpath,
+  ).catch(() => p.resolve(projectPath))
+  const projectPathKey = pathKey(canonicalProject, options.platform)
+  const seen = new Set<string>([projectPathKey])
+  for (const existing of options.existingFolders ?? []) {
+    const canonicalExisting = await canonicalizePath(
+      existing,
+      options.platform,
+      resolveRealpath,
+    ).catch(() => p.resolve(existing))
+    seen.add(pathKey(canonicalExisting, options.platform))
+  }
+
+  const suggestions: SuggestedFolder[] = []
+  for (const file of files) {
+    if (suggestions.length >= limit) break
+    const filePath = p.join(projectPath, file)
+    let raw: string
+    try {
+      const info = await stat(filePath)
+      if (!info.isFile() || info.size > MAX_WORKSPACE_BYTES) continue
+      raw = await readFile(filePath, 'utf8')
+    } catch {
+      continue
+    }
+    const parsed: unknown = parseJsonc(raw, [], { allowTrailingComma: true })
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+    const folders = (parsed as { folders?: unknown }).folders
+    if (!Array.isArray(folders)) continue
+    for (const item of folders) {
+      if (suggestions.length >= limit) break
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+      const candidate = (item as { path?: unknown; name?: unknown }).path
+      if (typeof candidate !== 'string') continue
+      const trimmed = candidate.trim()
+      if (!trimmed || trimmed.includes('\0')) continue
+      const resolved = p.resolve(projectPath, trimmed)
+      let canonical: string
+      try {
+        canonical = await canonicalizePath(resolved, options.platform, resolveRealpath)
+      } catch {
+        continue
+      }
+      if (!(await checkDirectory(canonical))) continue
+      const key = pathKey(canonical, options.platform)
+      if (seen.has(key)) continue
+      if (isInside(canonical, canonicalProject, options.platform)) continue
+      seen.add(key)
+      const rawName = (item as { name?: unknown }).name
+      const customName = typeof rawName === 'string' ? rawName.trim() : ''
+      suggestions.push({
+        path: canonical,
+        name: customName || folderName(canonical, options.platform),
+      })
+    }
+  }
+  return suggestions
+}
+
 /** A project's scan: what was found in its folder, and which added folders are in a repository. */
 export interface ProjectScan {
   discovery: Discovery
   /** By the added folder's path key. */
   addedInRepository: ReadonlyMap<string, boolean>
+  /** External directories suggested by `.code-workspace` files in the project folder. */
+  suggestedFolders: SuggestedFolder[]
 }
 
 export interface ScanRequest {
@@ -225,6 +338,8 @@ export interface RepositoryIndexDeps {
   exec?: Exec
   watch?: WatchFolder
   debounceMs?: number
+  realpath?: (value: string) => Promise<string>
+  isDirectory?: (value: string) => Promise<boolean>
   /** A watched folder changed what a project's scan finds. */
   onChange(projectPath: string): void
 }
@@ -246,11 +361,13 @@ function sameScan(a: ProjectScan | null, b: ProjectScan): boolean {
     inRepository: a.discovery.inRepository,
     repositories: a.discovery.repositories,
     truncated: a.discovery.truncated,
+    suggestedFolders: a.suggestedFolders,
   }
   const right = {
     inRepository: b.discovery.inRepository,
     repositories: b.discovery.repositories,
     truncated: b.discovery.truncated,
+    suggestedFolders: b.suggestedFolders,
   }
   return (
     JSON.stringify(left) === JSON.stringify(right) &&
@@ -343,7 +460,7 @@ export class ProjectRepositoryIndex {
 
   private load(entry: Entry): Promise<ProjectScan> {
     const generation = ++entry.generation
-    const { platform, exec } = this.deps
+    const { platform, exec, realpath, isDirectory } = this.deps
     const request = entry.request
     const loading = Promise.all([
       discoverRepositories(entry.projectPath, { platform, exec, ignore: request.ignore }),
@@ -353,9 +470,15 @@ export class ProjectRepositoryIndex {
             [pathKey(folder, platform), await isInRepository(folder, platform)] as const,
         ),
       ),
+      discoverCodeWorkspaceSuggestions(entry.projectPath, {
+        platform,
+        existingFolders: request.folders,
+        realpath,
+        isDirectory,
+      }),
     ]).then(
-      ([discovery, added]): ProjectScan => {
-        const scan = { discovery, addedInRepository: new Map(added) }
+      ([discovery, added, suggestedFolders]): ProjectScan => {
+        const scan = { discovery, addedInRepository: new Map(added), suggestedFolders }
         if (entry.generation === generation && !this.disposed) {
           entry.value = scan
           entry.loading = null

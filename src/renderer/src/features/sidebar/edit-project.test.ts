@@ -9,7 +9,16 @@ import {
   projectFolders,
 } from '@renderer/stores/projects'
 import { projectGroupSummaries, projectSessionTree, visibleOrder } from '@renderer/stores/sessions'
-import { removeSecondaryFolder, validateAdditionalFolder } from './edit-project-model'
+import {
+  availableSuggestedFolders,
+  buildProjectUpdatePatch,
+  ignoreRepositoryPath,
+  relativeRepoPath,
+  removeSecondaryFolder,
+  restoreRepositoryPath,
+  validateAdditionalFolder,
+  visibleDiscoveredRepositories,
+} from './edit-project-model'
 
 function makeProject(overrides: Partial<Project> & { path: string; name: string }): Project {
   return {
@@ -96,6 +105,81 @@ describe('edit project folder validation', () => {
     expect(
       removeSecondaryFolder(['/work/alpha/app'], '/work/alpha/app', '/work/alpha/app'),
     ).toEqual(['/work/alpha/app'])
+  })
+
+  it('ignores/restores discovered repositories, filters workspace suggestions, and builds save patches', () => {
+    const workspace = makeProject({
+      path: '/work/kettu',
+      name: 'KettuAI',
+      repositories: [
+        { path: '/work/kettu', name: 'kettu', source: 'root', git: false },
+        { path: '/work/kettu/api', name: 'api', source: 'discovered', git: true },
+        { path: '/work/kettu/packages/web', name: 'web', source: 'discovered', git: true },
+      ],
+      ignoreRepositories: ['legacy'],
+      suggestedFolders: [
+        { path: '/work/cloud', name: 'Cloud' },
+        { path: '/work/beta/app', name: 'Beta App' },
+      ],
+    })
+
+    expect(relativeRepoPath('/work/kettu', '/work/kettu/packages/web')).toBe('packages/web')
+    expect(relativeRepoPath('/work/kettu', '/work/kettu')).toBeNull()
+    expect(relativeRepoPath('/work/kettu', '/work/cloud')).toBeNull()
+
+    const afterIgnore = ignoreRepositoryPath(['legacy'], './packages/web/', '/work/kettu')
+    expect(afterIgnore).toEqual(['legacy', 'packages/web'])
+    expect(ignoreRepositoryPath(afterIgnore, 'packages/web', '/work/kettu')).toEqual([
+      'legacy',
+      'packages/web',
+    ])
+
+    const visible = visibleDiscoveredRepositories(workspace, afterIgnore)
+    expect(visible.map((item) => item.relativePath)).toEqual(['api'])
+
+    const afterRestore = restoreRepositoryPath(afterIgnore, 'packages/web', '/work/kettu')
+    expect(afterRestore).toEqual(['legacy'])
+    expect(
+      visibleDiscoveredRepositories(workspace, afterRestore).map((i) => i.relativePath),
+    ).toEqual(['api', 'packages/web'])
+
+    // Suggestions already belonging to another project are hidden; adding one removes it from suggestions.
+    expect(availableSuggestedFolders(workspace, ['/work/kettu'], [workspace, beta])).toEqual([
+      { path: '/work/cloud', name: 'Cloud' },
+    ])
+    expect(
+      availableSuggestedFolders(workspace, ['/work/kettu', '/work/cloud'], [workspace, beta]),
+    ).toEqual([])
+
+    expect(
+      buildProjectUpdatePatch({
+        name: '  KettuAI  ',
+        folders: ['/work/kettu', '/work/cloud'],
+        icon: null,
+        ignoreRepositories: afterIgnore,
+        initialIgnored: ['legacy'],
+      }),
+    ).toEqual({
+      name: 'KettuAI',
+      folders: ['/work/kettu', '/work/cloud'],
+      icon: null,
+      ignoreRepositories: ['legacy', 'packages/web'],
+    })
+
+    // Unchanged empty ignoreRepositories is omitted for older host compatibility.
+    expect(
+      buildProjectUpdatePatch({
+        name: '',
+        folders: ['/work/kettu'],
+        icon: null,
+        ignoreRepositories: [],
+        initialIgnored: [],
+      }),
+    ).toEqual({
+      name: null,
+      folders: ['/work/kettu'],
+      icon: null,
+    })
   })
 })
 

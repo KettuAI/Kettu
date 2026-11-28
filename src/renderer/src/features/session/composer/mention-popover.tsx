@@ -42,6 +42,7 @@ export function MentionItem({
   const { t } = useTranslation('composer')
   const nameStart = row.path.lastIndexOf('/') + 1
   const icon = row.folder ? Folder01Icon : File01Icon
+  const titlePath = row.rootLabel ? `${row.rootLabel}/${row.path}` : row.path
   return (
     <div
       role="option"
@@ -52,7 +53,7 @@ export function MentionItem({
       onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onHighlight}
       onClick={() => onChoose(row)}
-      title={row.folder ? `${row.path}/` : row.path}
+      title={row.folder ? `${titlePath}/` : titlePath}
       className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
     >
       <Glyph icon={icon} className="size-3.75 shrink-0 text-icon" />
@@ -63,8 +64,11 @@ export function MentionItem({
         <Runs text={row.path.slice(nameStart)} offset={nameStart} positions={row.positions} />
         {row.folder && '/'}
       </span>
+      {row.rootLabel && (
+        <span className="shrink-0 pl-3 text-hint text-tertiary">{row.rootLabel}</span>
+      )}
       {row.folder && (
-        <span className="shrink-0 pl-4 text-hint text-tertiary">{t('mentions.folder')}</span>
+        <span className="shrink-0 pl-2 text-hint text-tertiary">{t('mentions.folder')}</span>
       )}
     </div>
   )
@@ -224,7 +228,13 @@ export function MentionFooter({ list, more = 0 }: { list: MentionList; more?: nu
   } else if (files.error && files.paths.length === 0) {
     line = <span className="text-danger">{files.error}</span>
   } else if (list.used) {
-    line = t('mentions.toSearch', { count: files.paths.length })
+    line =
+      list.folderCount && list.folderCount > 1
+        ? t('mentions.toSearchFolders', {
+            count: list.totalFiles ?? files.paths.length,
+            folders: list.folderCount,
+          })
+        : t('mentions.toSearch', { count: files.paths.length })
   } else {
     return null
   }

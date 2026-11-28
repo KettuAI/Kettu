@@ -144,10 +144,16 @@ export function FilePreview({
       next ? { path, picture: next } : current?.path === path ? null : current,
     )
   }, [])
-  const markdown = isMarkdown(file.path) && file.content?.kind === 'text'
-  const local = isLocalProject(projectPath)
+  const fileRoot = file.root ?? projectPath
+  const relPath = file.relativePath ?? file.path
+  const displayPath = file.root
+    ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
+    : relPath
+  const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
+  const local = isLocalProject(fileRoot)
   const sessionId = panelSession(panel)
-  const page = useHtmlPreview(sessionId, projectPath) && !file.agent && isHtmlFile(file.path)
+  const page =
+    useHtmlPreview(sessionId, projectPath) && !file.agent && !file.root && isHtmlFile(relPath)
   const root = useRef<HTMLDivElement>(null)
   const openNoteRef = useRef<(() => void) | null>(null)
   const selected = useSelectedLines(root, projectPath, file, source)
@@ -157,8 +163,10 @@ export function FilePreview({
     if (!sessionId) return
     const passage = passageIn(root.current, projectPath, file, source)
     const missed = passage
-      ? quoteInComposer(sessionId, fileQuote(file.path, passage))
-      : mentionPaths(sessionId, projectPath, [{ path: file.path, folder: false }])
+      ? quoteInComposer(sessionId, fileQuote(displayPath, passage))
+      : mentionPaths(sessionId, fileRoot, [
+          { path: relPath, folder: false, ...(file.root ? { displayPath } : {}) },
+        ])
     if (missed === 'no-composer') toast(t('tree.noComposer'))
     else if (missed === 'full') toast(t('composer:attachments.limit'))
   }
@@ -212,7 +220,7 @@ export function FilePreview({
                 }
               />
             )}
-            {isSvgFile(file.path) && file.content && (
+            {isSvgFile(relPath) && file.content && (
               <PreviewEditToggle
                 value={svgSource ? 'edit' : 'preview'}
                 onChange={(next) => showSvgSource(next === 'edit')}
@@ -221,7 +229,7 @@ export function FilePreview({
             {page && sessionId && (
               <PanelButton
                 label={t('htmlPreview.inKettu')}
-                onClick={() => void previewHtml(sessionId, file.path)}
+                onClick={() => void previewHtml(sessionId, relPath)}
               >
                 <PaneIcon icon={BrowserIcon} />
               </PanelButton>
@@ -244,7 +252,7 @@ export function FilePreview({
             {local && (
               <PanelButton
                 label={t('panel.openInEditor')}
-                onClick={() => openOutside(openInEditor, projectPath, file.path)}
+                onClick={() => openOutside(openInEditor, fileRoot, relPath)}
               >
                 <PaneIcon icon={CodeIcon} />
               </PanelButton>
@@ -269,19 +277,19 @@ export function FilePreview({
                 <TooltipContent>{t('panel.more')}</TooltipContent>
               </Tooltip>
               <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuItem onClick={() => copyPaths(projectPath, [file.path], false)}>
+                <DropdownMenuItem onClick={() => copyPaths(fileRoot, [relPath], false)}>
                   <PaneIcon icon={Link01Icon} size={16} />
                   {t('tree.copyPath')}
                 </DropdownMenuItem>
                 {!file.agent && (
-                  <DropdownMenuItem onClick={() => copyPaths(projectPath, [file.path], true)}>
+                  <DropdownMenuItem onClick={() => copyPaths(fileRoot, [relPath], true)}>
                     <PaneIcon icon={Link01Icon} size={16} />
                     {t('tree.copyRelativePath')}
                   </DropdownMenuItem>
                 )}
                 {local && (
                   <DropdownMenuItem
-                    onClick={() => openOutside(window.kettu.shell.showItem, projectPath, file.path)}
+                    onClick={() => openOutside(window.kettu.shell.showItem, fileRoot, relPath)}
                   >
                     <PaneIcon icon={FolderOpenIcon} size={16} />
                     {t('preview.showIn', { name: fileManagerName() })}
@@ -292,7 +300,7 @@ export function FilePreview({
           </>
         }
       >
-        <PathCopy path={file.path} />
+        <PathCopy path={displayPath} />
         {change && <ChangeBadge status={change} />}
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
@@ -383,7 +391,7 @@ function useSelectedLines(
 
 /** Markdown shows rendered unless the source was chosen or a reference asks for a line. */
 const rendered = (file: OpenFile, source: boolean) =>
-  isMarkdown(file.path) && !source && file.line === null
+  isMarkdown(file.relativePath ?? file.path) && !source && file.line === null
 
 /** The text with its unsaved edits, when it has any. */
 function editedText(projectPath: string, file: OpenFile): string | null {
@@ -517,7 +525,9 @@ function Body({
   const { t } = useTranslation('files')
   const source = useFilesStore((s) => s.markdownSource)
   const { content, error } = file
-  const local = isLocalProject(projectPath)
+  const fileRoot = file.root ?? projectPath
+  const relPath = file.relativePath ?? file.path
+  const local = isLocalProject(fileRoot)
   if (error && !content) {
     return (
       <Notice title={t('preview.openFailed')} description={error}>
@@ -527,7 +537,7 @@ function Body({
   }
   if (!content) return <Lines />
   if (content.kind === 'binary') {
-    return <BinaryFile projectPath={projectPath} file={file} size={content.size} />
+    return <BinaryFile projectPath={fileRoot} file={file} size={content.size} />
   }
   if (content.kind === 'too-large') {
     return (
@@ -542,7 +552,7 @@ function Body({
           <button
             type="button"
             className="kp-btn"
-            onClick={() => openOutside(openInEditor, projectPath, file.path)}
+            onClick={() => openOutside(openInEditor, fileRoot, relPath)}
           >
             {t('panel.openInEditor')}
           </button>
@@ -556,7 +566,7 @@ function Body({
         key={`${content.path}\0${mediaVersion(content.grant.url)}`}
         projectPath={projectPath}
         panel={panel}
-        path={content.path}
+        path={file.path}
         grant={content.grant}
         onPicture={onPicture}
       />
@@ -568,7 +578,7 @@ function Body({
         // A file changed on disk starts over; a fresh grant for the same file does not.
         key={`${content.path}\0${mediaVersion(content.grant.url)}`}
         projectPath={projectPath}
-        path={content.path}
+        path={file.path}
         grant={content.grant}
         onPicture={onPicture}
       />
@@ -581,8 +591,8 @@ function Body({
         viewKey={`${projectPath}\0${panel}\0${file.path}`}
         text={editedText(projectPath, file) ?? content.text}
         // The agent's own folder is read without media, so its images stay text.
-        projectPath={file.agent ? null : projectPath}
-        path={file.path}
+        projectPath={file.agent ? null : fileRoot}
+        path={relPath}
       />
     )
   }
@@ -621,11 +631,12 @@ function BinaryFile({
   size: number
 }) {
   const { t } = useTranslation('files')
+  const relPath = file.relativePath ?? file.path
   const host = useProjectHost(projectPath)
   const old =
     host?.version != null &&
     !file.agent &&
-    MEDIA_DOCUMENT_NAME.test(file.path) &&
+    MEDIA_DOCUMENT_NAME.test(relPath) &&
     compareVersions(host.version, DOCUMENT_PREVIEWS_SINCE) < 0
   if (host && old) {
     const hostId = hostOfPath(projectPath)
@@ -655,7 +666,7 @@ function BinaryFile({
         <button
           type="button"
           className="kp-btn"
-          onClick={() => openOutside(window.kettu.shell.showItem, projectPath, file.path)}
+          onClick={() => openOutside(window.kettu.shell.showItem, projectPath, relPath)}
         >
           {t('preview.showIn', { name: fileManagerName() })}
         </button>

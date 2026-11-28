@@ -1,0 +1,545 @@
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import {
+  ArrowRight01Icon,
+  AtIcon,
+  ComputerTerminal01Icon,
+  Folder01Icon,
+  FolderOpenIcon,
+  Link01Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { ChangeStatus } from '@shared/git'
+import { FolderClosedMark } from '@renderer/components/affect/app-shell'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@renderer/components/ui/context-menu'
+import { toast } from '@renderer/components/ui/toast'
+import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
+import { i18n } from '@renderer/lib/i18n'
+import { fileManagerName } from '@renderer/lib/platform'
+import {
+  loadFiles,
+  openFile,
+  readIgnoredFolder,
+  useFilesStore,
+  type FolderRead,
+  type ProjectFiles,
+} from '@renderer/stores/files'
+import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { sameRepoPath } from '@renderer/stores/project-repos'
+import { panelSession } from '@renderer/stores/view'
+import { ChangeBadge } from './change-badge'
+import { columnOf, NO_PATHS, saveColumn } from './column'
+import { FileTypeIcon } from './file-type-icon'
+import { mentionPaths } from './mention-lines'
+import { parseRootFileTabId, type WorkspaceRoot } from './multi-root'
+import { copyPaths, hostFilePath, openTerminalIn, showFileInManager } from './operations'
+import {
+  folderOf,
+  foldersAbove,
+  ignoredOnly,
+  indexFolders,
+  insideAny,
+  nameOf,
+  treeRows,
+  withReads,
+  type Folder,
+} from './paths'
+import { VirtualRows, type RowKey } from './virtual-rows'
+
+const PREVIEW = { preview: true, fromPanel: true }
+const KEPT = { fromPanel: true }
+const NO_READS: Record<string, FolderRead> = {}
+
+interface RootTreeIndex {
+  folders: Map<string, Folder>
+  ignored: ReadonlySet<string>
+  unread: ReadonlySet<string>
+}
+
+const treeIndexes = new WeakMap<ProjectFiles, { shown?: RootTreeIndex; hidden?: RootTreeIndex }>()
+
+const isUnread = (index: RootTreeIndex, folder: string): boolean =>
+  index.unread.has(folder) || insideAny(folder, index.unread)
+
+function buildRootIndex(files: ProjectFiles, hideIgnored: boolean): RootTreeIndex {
+  let cached = treeIndexes.get(files)
+  if (!cached) {
+    cached = {}
+    treeIndexes.set(files, cached)
+  }
+  const key = hideIgnored ? 'hidden' : 'shown'
+  const known = cached[key]
+  if (known) return known
+  const ignoring = !hideIgnored && files.ignored.length + files.ignoredFolders.length > 0
+  const folders = ignoring
+    ? indexFolders([...files.paths, ...files.ignored], [...files.folders, ...files.ignoredFolders])
+    : indexFolders(files.paths, files.folders)
+  const index: RootTreeIndex = ignoring
+    ? {
+        folders,
+        ignored: new Set([...files.ignored, ...ignoredOnly(folders, files.paths, files.folders)]),
+        unread: new Set(files.ignoredFolders),
+      }
+    : { folders, ignored: NO_PATHS, unread: NO_PATHS }
+  cached[key] = index
+  return index
+}
+
+function applyReads(index: RootTreeIndex, reads: Record<string, FolderRead>): Map<string, Folder> {
+  if (index.unread.size === 0) return index.folders
+  const opened = Object.entries(reads).flatMap(([folder, read]) =>
+    read.status === 'read' ? [[folder, read] as const] : [],
+  )
+  return opened.length === 0
+    ? index.folders
+    : withReads(index.folders, opened, (folder) => isUnread(index, folder))
+}
+
+async function readIgnored(rootPath: string, folder: string): Promise<void> {
+  const read = await readIgnoredFolder(rootPath, folder)
+  const name = nameOf(folder)
+  if (read.status === 'failed') {
+    toast(i18n.t('files:tree.readFailed', { name, message: read.error }))
+  } else if (read.status === 'read' && read.truncated) {
+    const count = read.files.length + read.folders.length
+    toast(i18n.t('files:tree.readTruncated', { name, count }))
+  }
+}
+
+const rootKey = (rootPath: string): string => `${rootPath}\0`
+const entryKey = (rootPath: string, relPath: string): string => `${rootPath}\0${relPath}`
+
+type MultiRow =
+  | {
+      kind: 'root'
+      key: string
+      root: WorkspaceRoot
+      depth: 0
+      loading: boolean
+      error: string | null
+    }
+  | {
+      kind: 'entry'
+      key: string
+      root: WorkspaceRoot
+      path: string
+      depth: number
+      folder: boolean
+      ignored: boolean
+      loading: boolean
+    }
+
+/**
+ * Multi-root Files tree shown when a project has additional external folders (`folders.length > 1`).
+ * Top-level rows are collapsible workspace roots; expanding a root browses its folder tree and
+ * opens files against that root while keeping tabs inside the current side panel.
+ */
+export function MultiRootFileTree({
+  projectPath,
+  roots,
+  panel,
+  columnKey,
+  openPath,
+  changes,
+  local,
+  collapsed,
+}: {
+  projectPath: string
+  roots: readonly WorkspaceRoot[]
+  panel: string
+  columnKey: string
+  openPath: string | undefined
+  changes: ReadonlyMap<string, ChangeStatus>
+  local: boolean
+  collapsed: number
+}) {
+  const { t } = useTranslation(['files', 'common', 'composer'])
+  const hideIgnored = useFilesStore((s) => s.hideIgnored)
+  const byProject = useFilesStore((s) => s.byProject)
+  const folderReads = useFilesStore((s) => s.folderReads)
+  const terminal = useTerminalAllowed(projectPath)
+  const sessionId = panelSession(panel)
+
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
+    const saved = columnOf(columnKey).expanded
+    if (saved.size > 0) return saved
+    // Expand the current cwd root (or primary root) by default on first open.
+    const current = roots.find((r) => sameRepoPath(r.path, projectPath)) ?? roots[0]
+    return current ? new Set([rootKey(current.path)]) : NO_PATHS
+  })
+  const [selected, setSelected] = useState<string | null>(
+    () => [...columnOf(columnKey).selected][0] ?? null,
+  )
+  const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
+  if (openPath !== revealed) {
+    setRevealed(openPath)
+    if (openPath && !/^(?:\/|[a-z]:[\\/])/i.test(openPath)) {
+      const parsed = parseRootFileTabId(projectPath, openPath)
+      const key = entryKey(parsed.root, parsed.path)
+      setExpanded(
+        new Set([
+          ...expanded,
+          rootKey(parsed.root),
+          ...foldersAbove(parsed.path).map((folder) => entryKey(parsed.root, folder)),
+        ]),
+      )
+      setSelected(key)
+    }
+  }
+  const [collapseSeen, setCollapseSeen] = useState(collapsed)
+  if (collapsed !== collapseSeen) {
+    setCollapseSeen(collapsed)
+    setExpanded(NO_PATHS)
+  }
+
+  const [initialScroll] = useState(() => columnOf(columnKey).scroll)
+  useEffect(() => {
+    saveColumn(columnKey, {
+      expanded,
+      revealed,
+      selected: selected ? new Set([selected]) : NO_PATHS,
+      anchor: selected,
+    })
+  }, [columnKey, expanded, revealed, selected])
+
+  // Load files on demand when a root is expanded, and read ignored folders as they open.
+  const pendingReads = useMemo(() => {
+    const list: { rootPath: string; folder: string }[] = []
+    for (const root of roots) {
+      if (!expanded.has(rootKey(root.path))) continue
+      const files = byProject[root.path]
+      if (!files) continue
+      const base = buildRootIndex(files, hideIgnored)
+      const reads = folderReads[root.path] ?? NO_READS
+      const index = applyReads(base, reads)
+      for (const key of expanded) {
+        const prefix = rootKey(root.path)
+        if (!key.startsWith(prefix) || key.length === prefix.length) continue
+        const rel = key.slice(prefix.length)
+        if (
+          reads[rel] === undefined &&
+          index.has(rel) &&
+          isUnread(base, rel) &&
+          foldersAbove(rel).every((above) => expanded.has(entryKey(root.path, above)))
+        ) {
+          list.push({ rootPath: root.path, folder: rel })
+        }
+      }
+    }
+    return list
+  }, [roots, expanded, byProject, hideIgnored, folderReads])
+
+  const pendingKey = pendingReads.map((item) => `${item.rootPath}\0${item.folder}`).join('\n')
+  useEffect(() => {
+    if (!pendingKey) return
+    for (const item of pendingReads) {
+      void readIgnored(item.rootPath, item.folder)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingKey])
+
+  const rows = useMemo<MultiRow[]>(() => {
+    const out: MultiRow[] = []
+    for (const root of roots) {
+      const rKey = rootKey(root.path)
+      const files = byProject[root.path]
+      const open = expanded.has(rKey)
+      out.push({
+        kind: 'root',
+        key: rKey,
+        root,
+        depth: 0,
+        loading: open && !files,
+        error: files?.error ?? null,
+      })
+      if (!open || !files) continue
+      const base = buildRootIndex(files, hideIgnored)
+      const reads = folderReads[root.path] ?? NO_READS
+      const index = applyReads(base, reads)
+      const prefix = rootKey(root.path)
+      const rootExpanded = new Set<string>()
+      for (const key of expanded) {
+        if (key.startsWith(prefix) && key.length > prefix.length) {
+          rootExpanded.add(key.slice(prefix.length))
+        }
+      }
+      for (const row of treeRows(index, rootExpanded)) {
+        out.push({
+          kind: 'entry',
+          key: entryKey(root.path, row.path),
+          root,
+          path: row.path,
+          depth: row.depth + 1,
+          folder: row.folder,
+          ignored: base.ignored.has(row.path) || insideAny(row.path, base.unread),
+          loading: row.folder && reads[row.path]?.status === 'loading',
+        })
+      }
+    }
+    return out
+  }, [roots, byProject, expanded, hideIgnored, folderReads])
+
+  const openKey = useMemo(() => {
+    if (!openPath) return null
+    const parsed = parseRootFileTabId(projectPath, openPath)
+    return entryKey(parsed.root, parsed.path)
+  }, [openPath, projectPath])
+  const openIndex = openKey ? rows.findIndex((row) => row.key === openKey) : -1
+
+  const toggleRoot = (root: WorkspaceRoot, open = !expanded.has(rootKey(root.path))) => {
+    const key = rootKey(root.path)
+    if (open && !byProject[root.path]) void loadFiles(root.path)
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (open) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
+
+  const toggleFolder = (
+    root: WorkspaceRoot,
+    folder: string,
+    open = !expanded.has(entryKey(root.path, folder)),
+  ) => {
+    const key = entryKey(root.path, folder)
+    const reads = folderReads[root.path] ?? NO_READS
+    if (open && reads[folder]?.status === 'failed') void readIgnored(root.path, folder)
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (open) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
+
+  const onRowKey: RowKey = (i, event) => {
+    const row = rows[i]
+    if (!row) return null
+    if (event.key === 'ArrowRight') {
+      if (row.kind === 'root') {
+        if (!expanded.has(row.key)) {
+          toggleRoot(row.root, true)
+          return i
+        }
+        return rows[i + 1]?.depth === 1 ? i + 1 : i
+      }
+      if (!row.folder) return null
+      if (!expanded.has(row.key)) {
+        toggleFolder(row.root, row.path, true)
+        return i
+      }
+      return rows[i + 1]?.depth === row.depth + 1 ? i + 1 : i
+    }
+    if (event.key === 'ArrowLeft') {
+      if (row.kind === 'root') {
+        if (expanded.has(row.key)) {
+          toggleRoot(row.root, false)
+          return i
+        }
+        return i
+      }
+      if (row.folder && expanded.has(row.key)) {
+        toggleFolder(row.root, row.path, false)
+        return i
+      }
+      const parentRel = folderOf(row.path)
+      const parentKey = parentRel ? entryKey(row.root.path, parentRel) : rootKey(row.root.path)
+      const at = rows.findIndex((other) => other.key === parentKey)
+      return at >= 0 ? at : i
+    }
+    return null
+  }
+
+  const [menuRow, setMenuRow] = useState<MultiRow | null>(null)
+  const afterMenu = useRef<(() => void) | null>(null)
+  const onContextMenu = (event: MouseEvent) => {
+    const element = (event.target as HTMLElement).closest<HTMLElement>('[data-multi-key]')
+    const key = element?.dataset.multiKey
+    const found = key ? (rows.find((row) => row.key === key) ?? null) : null
+    setMenuRow(found)
+    if (found) setSelected(found.key)
+  }
+
+  const mentionRow = (row: Extract<MultiRow, { kind: 'entry' }>) => {
+    if (!sessionId) return
+    const isExternal = !sameRepoPath(row.root.path, projectPath)
+    const label = isExternal ? `${row.root.label}/${row.path}` : undefined
+    const missed = mentionPaths(sessionId, row.root.path, [
+      { path: row.path, folder: row.folder, ...(label ? { displayPath: label } : {}) },
+    ])
+    if (missed === 'no-composer') toast(t('tree.noComposer'))
+    else if (missed === 'full') toast(t('composer:attachments.limit'))
+  }
+
+  const menuRoot = menuRow?.root ?? roots[0]!
+  const menuFolder =
+    menuRow?.kind === 'entry' ? (menuRow.folder ? menuRow.path : folderOf(menuRow.path)) : ''
+
+  return (
+    <ContextMenu
+      onOpenChangeComplete={(open) => {
+        const action = afterMenu.current
+        if (open || !action) return
+        afterMenu.current = null
+        action()
+      }}
+    >
+      <ContextMenuTrigger className="kp-tree select-none" onContextMenu={onContextMenu}>
+        <VirtualRows
+          count={rows.length}
+          scrollTo={openIndex < 0 ? null : openIndex}
+          className="kp-tree__rows"
+          initialScroll={initialScroll}
+          onScrollTop={(scroll) => saveColumn(columnKey, { scroll })}
+          roving
+          onRowKey={onRowKey}
+          role="tree"
+          label={t('panel.title')}
+        >
+          {(i, tabIndex) => {
+            const row = rows[i]!
+            if (row.kind === 'root') {
+              const open = expanded.has(row.key)
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  title={row.root.path}
+                  tabIndex={tabIndex}
+                  role="treeitem"
+                  aria-level={1}
+                  aria-selected={selected === row.key}
+                  aria-expanded={open}
+                  aria-busy={row.loading || undefined}
+                  data-multi-key={row.key}
+                  data-root-folder={row.root.path}
+                  data-chosen={selected === row.key || undefined}
+                  onClick={() => {
+                    setSelected(row.key)
+                    toggleRoot(row.root)
+                  }}
+                  style={{ paddingLeft: 8 }}
+                  className="kp-node kp-node--dir font-medium"
+                >
+                  <span className="kp-node__chev">
+                    <PaneIcon icon={ArrowRight01Icon} size={12} />
+                  </span>
+                  <span className="shrink-0 text-secondary">
+                    {row.root.isPrimary ? (
+                      <FolderClosedMark />
+                    ) : (
+                      <PaneIcon icon={Folder01Icon} size={14} />
+                    )}
+                  </span>
+                  <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
+                    <span className="truncate text-primary">{row.root.name}</span>
+                    {row.root.hint && (
+                      <span className="shrink-0 truncate text-caption font-normal text-disabled">
+                        {row.root.hint}
+                      </span>
+                    )}
+                  </span>
+                  {row.loading && <PaneSpinner />}
+                </button>
+              )
+            }
+            const open = row.folder && expanded.has(row.key)
+            const current = row.key === openKey
+            const isPrimaryRoot = sameRepoPath(row.root.path, projectPath)
+            const change = !row.folder && isPrimaryRoot ? changes.get(row.path) : undefined
+            return (
+              <button
+                key={row.key}
+                type="button"
+                title={row.root.isPrimary ? row.path : `${row.root.label}/${row.path}`}
+                tabIndex={tabIndex}
+                role="treeitem"
+                aria-level={row.depth + 1}
+                aria-selected={selected === row.key}
+                aria-expanded={row.folder ? open : undefined}
+                aria-current={current || undefined}
+                aria-busy={row.loading || undefined}
+                data-multi-key={row.key}
+                data-path={row.path}
+                data-chosen={selected === row.key || undefined}
+                data-ignored={row.ignored || undefined}
+                style={{ paddingLeft: 8 + row.depth * 14 }}
+                className={row.folder ? 'kp-node kp-node--dir' : 'kp-node'}
+                onClick={() => {
+                  setSelected(row.key)
+                  if (row.folder) toggleFolder(row.root, row.path)
+                  else openFile(projectPath, row.path, null, { ...PREVIEW, root: row.root.path })
+                }}
+                onDoubleClick={
+                  row.folder
+                    ? undefined
+                    : () => openFile(projectPath, row.path, null, { ...KEPT, root: row.root.path })
+                }
+              >
+                <span className="kp-node__chev">
+                  {row.folder && <PaneIcon icon={ArrowRight01Icon} size={12} />}
+                </span>
+                <FileTypeIcon path={row.path} folder={row.folder} open={open} className="size-4" />
+                <span className="kp-node__name">
+                  <span>{nameOf(row.path)}</span>
+                </span>
+                {row.loading && <PaneSpinner />}
+                {change && <ChangeBadge status={change} />}
+              </button>
+            )
+          }}
+        </VirtualRows>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-56">
+        {local && (
+          <ContextMenuItem
+            onClick={() =>
+              showFileInManager(
+                hostFilePath(menuRoot.path, menuRow?.kind === 'entry' ? menuRow.path : ''),
+              )
+            }
+          >
+            <PaneIcon icon={FolderOpenIcon} size={16} />
+            {t('preview.showIn', { name: fileManagerName() })}
+          </ContextMenuItem>
+        )}
+        {terminal && (
+          <ContextMenuItem onClick={() => openTerminalIn(panel, menuFolder, menuRoot.path)}>
+            <PaneIcon icon={ComputerTerminal01Icon} size={16} />
+            {t('tree.openTerminal')}
+          </ContextMenuItem>
+        )}
+        {sessionId && menuRow?.kind === 'entry' && (
+          <ContextMenuItem
+            onClick={() => {
+              const target = menuRow
+              afterMenu.current = () => mentionRow(target)
+            }}
+          >
+            <PaneIcon icon={AtIcon} size={16} />
+            {t('tree.mention')}
+          </ContextMenuItem>
+        )}
+        {menuRow?.kind === 'entry' && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => copyPaths(menuRoot.path, [menuRow.path], false)}>
+              <PaneIcon icon={Link01Icon} size={16} />
+              {t('tree.copyPath')}
+            </ContextMenuItem>
+            <ContextMenuItem onClick={() => copyPaths(menuRoot.path, [menuRow.path], true)}>
+              <PaneIcon icon={Link01Icon} size={16} />
+              {t('tree.copyRelativePath')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}

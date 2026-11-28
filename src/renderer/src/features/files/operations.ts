@@ -179,9 +179,14 @@ export function copyPaths(projectPath: string, paths: readonly string[], relativ
   copyFilePathText(text, paths.length)
 }
 
-/** Opens a terminal in the side panel `panel`, starting in `folder` of the project. */
-export function openTerminalIn(panel: string, folder: string): void {
-  emitAppEvent({ kind: 'open-terminal', panel, folder })
+/** Opens a terminal in the side panel `panel`, starting in `folder` of the project (or `projectPath`). */
+export function openTerminalIn(panel: string, folder: string, projectPath?: string): void {
+  emitAppEvent({
+    kind: 'open-terminal',
+    panel,
+    folder,
+    ...(projectPath ? { projectPath } : {}),
+  })
 }
 
 /** The folder a new file or a paste goes into for a row: a folder itself, a file's folder. */
