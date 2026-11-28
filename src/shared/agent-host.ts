@@ -13,6 +13,7 @@ import type {
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
 import type { CompactUnit } from './auto-compact'
 import type { DeviceAccessDecision } from './device-agent'
+import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactContent, ArtifactSession, ArtifactSummary, VersionSummary } from './artifacts'
@@ -2644,6 +2645,29 @@ export interface HostContract {
     params: { sessionId: string; entryId: string; outcome: ControlOutcome }
     result: void
   }
+  // Persists local interactive state changes on an inline GenUI card without waking the agent.
+  'genui.saveState': {
+    params: { sessionId: string; entryId: string; state: GenUiState }
+    result: void
+  }
+  // Submits a user action from an inline GenUI card (settles blocking wait or triggers passive turn).
+  'genui.submit': {
+    params: {
+      sessionId: string
+      entryId: string
+      action: string
+      label?: string
+      summary?: string
+      state: GenUiState
+      payload?: GenUiState
+    }
+    result: void
+  }
+  // Dismisses a blocking GenUI card without submitting so the waiting turn can continue cleanly.
+  'genui.dismiss': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -3157,6 +3181,9 @@ export const HOST_METHODS = [
   'browser.tabs',
   'browser.reportTabs',
   'control.answerAsk',
+  'genui.saveState',
+  'genui.submit',
+  'genui.dismiss',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',

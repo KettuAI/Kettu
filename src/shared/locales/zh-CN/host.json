@@ -116,6 +116,10 @@
         "noChange": "找不到这次设置更改",
         "noUndo": "这次更改不能撤销"
       },
+      "genui": {
+        "gone": "这张交互卡片已不在这个会话里",
+        "answered": "这张交互卡片已经提交或关闭了"
+      },
       "routine": {
         "gone": "这张定时任务卡片已不再等待回答",
         "answered": "这张定时任务卡片已经回答过了"
@@ -292,6 +296,7 @@
     "marketPublish": "想把 {{name}} 发布到 Kettu 市场",
     "marketUnlist": "想把 {{name}} 从 Kettu 市场下架",
     "settingsChange_other": "想修改 {{count}} 项设置",
+    "genui": "等待确认「{{title}}」",
     "routineCreate": "想新建定时任务「{{name}}」",
     "routineUpdate": "想修改定时任务「{{name}}」",
     "routineDelete": "想删除定时任务「{{name}}」",

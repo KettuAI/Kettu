@@ -40,6 +40,10 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
       return entry.outcome === null
         ? { kind: 'step', entryId: entry.id, step: entry.step, target: entry.target }
         : null
+    case 'genui':
+      return entry.status === 'waiting'
+        ? { kind: 'other', entryId: entry.id, entry: entry.kind }
+        : null
     default:
       return { kind: 'other', entryId: entry.id, entry: entry.kind }
   }

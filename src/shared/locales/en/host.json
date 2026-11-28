@@ -116,6 +116,10 @@
         "noChange": "This settings change is no longer on record",
         "noUndo": "This change cannot be undone"
       },
+      "genui": {
+        "gone": "This interactive card is no longer in the session",
+        "answered": "This interactive card was already submitted or dismissed"
+      },
       "routine": {
         "gone": "This Routine card is no longer waiting for an answer",
         "answered": "This Routine card was already answered"
@@ -295,6 +299,7 @@
     "marketUnlist": "Wants to unlist {{name}} from the Kettu Marketplace",
     "settingsChange_one": "Wants to change {{count}} setting",
     "settingsChange_other": "Wants to change {{count}} settings",
+    "genui": "Waiting on {{title}}",
     "routineCreate": "Wants to create the Routine {{name}}",
     "routineUpdate": "Wants to change the Routine {{name}}",
     "routineDelete": "Wants to delete the Routine {{name}}",

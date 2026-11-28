@@ -24,6 +24,7 @@ export const GUIDE_TOPICS = [
   'routines',
   'mcp',
   'bots',
+  'genui',
 ] as const
 export type GuideTopic = (typeof GUIDE_TOPICS)[number]
 
@@ -668,5 +669,90 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
       'card in every permission mode (Full access included), one at a time, and nothing changes ' +
       'until the user confirms. Deleting a Bot keeps historical sessions as normal sessions by default.',
+  },
+  {
+    name: 'kettu-genui',
+    topic: 'genui',
+    description: () =>
+      'Render an interactive UI card inline in the conversation (configurator, live calculator, ' +
+      'filterable table, chart, multi-field form) using render_ui.',
+    body: () =>
+      '# Kettu in-session GenUI (`render_ui`)\n\n' +
+      'Use `render_ui` when a live interactive control inside the conversation serves the user ' +
+      'better than a wall of Markdown text or a separate full-page artifact: parameter ' +
+      'configurators with instant recalculation, filterable/selectable tables, interactive charts, ' +
+      'or structured multi-field forms. Use `create_artifact` instead for long reports, design ' +
+      'canvases, documents, slide decks, or multi-file web apps.\n\n' +
+      '## Modes\n\n' +
+      '- `interaction: "passive"` (default): renders immediately and returns `{ ok, id, status: "active" }`. ' +
+      'The user explores controls locally (zero latency) and clicks a submit button to trigger a ' +
+      'follow-up turn with their chosen state.\n' +
+      '- `interaction: "blocking"`: pauses the current turn until the user submits or dismisses the ' +
+      'card (up to 10 minutes) and returns `{ ok, id, status: "submitted", action, state, payload, summary }` ' +
+      'directly to this turn. If a call returns `status: "waiting"` after ~1 minute, call `render_ui` ' +
+      'again with `{ id }` alone to keep waiting on the same card without creating a second one.\n' +
+      '- Updating in place: pass `id` with `spec`, `patchState`, `title`, or `status` to refine an ' +
+      'existing card instead of cluttering the thread with duplicates.\n\n' +
+      '## Declarative Spec (`spec`)\n\n' +
+      'Top-level: `{ subtitle?, body: GenUiNode[], footer?: { summaryTemplate?, actions: GenUiButtonNode[] } }`.\n\n' +
+      'Allowed node `type` values:\n' +
+      '- Layout: `stack` (`direction`: vertical|horizontal, `gap`: sm|md|lg, `children`), ' +
+      '`grid` (`columns`: 2|3|4, `children`), `tabs` (`defaultTab?`, `tabs: [{ id, label, children }]`), ' +
+      '`section` (`title`, `subtitle?`, `collapsible?`, `defaultOpen?`, `children`), `divider`.\n' +
+      '- Display: `text` (`content`, `size`: sm|md|lg, `tone?`, `mono?`), ' +
+      '`metric` (`label`, `value` or `expr`, `prefix?`, `suffix?`, `precision?`, `delta?`, `deltaExpr?`, `deltaTone?`), ' +
+      '`badge` (`text`, `tone`: neutral|accent|ok|warn|danger|fox), ' +
+      '`progress` (`label?`, `value` or `expr`, `max?`, `tone?`), ' +
+      '`kv` (`items: [{ label, value?, expr?, mono? }]`), ' +
+      '`callout` (`title?`, `content`, `tone?`).\n' +
+      '- Interactive data: `table` (`columns: [{ key, label, numeric?, sortable?, mono? }]`, ' +
+      '`rows: [{ id, ...cells }]`, `searchable?`, `filters?: [{ label, key, value }]`, ' +
+      '`selectable?`: none|single|multi, `bindSelection?`, `defaultSort?: { key, desc? }`), ' +
+      '`chart` (`chartType`: bar|line|donut, `unit?`, `data: [{ label, value, tone?, note? }]`, `bindSelected?`, `height?`).\n' +
+      '- Inputs (each binds to a `state` key via `bind`): `slider` (`min`, `max`, `step?`, `unit?`, `marks?`), ' +
+      '`number_input` (`min?`, `max?`, `step?`, `unit?`, `placeholder?`), ' +
+      '`text_input` (`placeholder?`, `multiline?`, `maxLength?`), `switch` (`label`, `description?`), ' +
+      '`segmented` (`options: [{ value, label }]`), `select` (`options`, `label`), ' +
+      '`radio_group` (`options: [{ value, label, description? }]`, `columns?: 1|2|3`), ' +
+      '`checkbox_group` (`options`), `date_picker` (`label`, `min?`, `max?`).\n' +
+      '- Actions: `button` (`actionId`, `label`, `behavior`: submit|reset|copy, `variant`: primary|subtle|ghost|danger, `copyText?`, `copyExpr?`, `summaryTemplate?`, `disabledWhen?`).\n\n' +
+      '## Live Expressions & Conditional Visibility (No `eval`)\n\n' +
+      '- Every `expr`, `deltaExpr`, and `{{expr}}` inside text/hints/summaryTemplate evaluates ' +
+      'instantly on the client against `state`.\n' +
+      '- Supported operators: `+ - * / % ( ) == != < <= > >= && || ! ? :` and helpers ' +
+      '`round(x, d)`, `floor(x)`, `ceil(x)`, `abs(x)`, `min(...)`, `max(...)`, `clamp(x, lo, hi)`, ' +
+      '`len(x)`, `includes(arr, v)`, `if(cond, a, b)`.\n' +
+      '- Any node may include `visibleWhen: { key, eq?, neq?, truthy?, in? }` to show/hide dynamically.\n\n' +
+      '## Example\n\n' +
+      '```json\n' +
+      '{\n' +
+      '  "title": "Relay cluster sizing",\n' +
+      '  "interaction": "blocking",\n' +
+      '  "state": { "region": "sg-1", "replicas": 3, "tier": "4c8g", "failover": false },\n' +
+      '  "spec": {\n' +
+      '    "subtitle": "Adjust sizing to preview monthly cost before generating manifests.",\n' +
+      '    "body": [\n' +
+      '      {\n' +
+      '        "type": "grid",\n' +
+      '        "columns": 3,\n' +
+      '        "children": [\n' +
+      '          { "type": "metric", "label": "Monthly cost", "prefix": "$", "expr": "(tier == \'2c4g\' ? 18 : tier == \'4c8g\' ? 32 : 64) * (replicas + (failover ? 1 : 0))" },\n' +
+      '          { "type": "metric", "label": "Peak concurrency", "expr": "(tier == \'2c4g\' ? 10000 : tier == \'4c8g\' ? 20000 : 45000) * replicas" },\n' +
+      '          { "type": "metric", "label": "Target SLA", "expr": "failover ? \'99.99%\' : \'99.95%\'" }\n' +
+      '        ]\n' +
+      '      },\n' +
+      '      { "type": "segmented", "label": "Region", "bind": "region", "options": [{ "value": "sh-1", "label": "Shanghai" }, { "value": "sg-1", "label": "Singapore" }, { "value": "tyo-1", "label": "Tokyo" }] },\n' +
+      '      { "type": "slider", "label": "Replicas", "bind": "replicas", "min": 1, "max": 8, "step": 1, "unit": "nodes" },\n' +
+      '      { "type": "switch", "label": "Cross-region auto-failover", "bind": "failover", "description": "Adds 1 standby node in another region" }\n' +
+      '    ],\n' +
+      '    "footer": {\n' +
+      '      "summaryTemplate": "{{region}} · {{replicas}}x {{tier}}",\n' +
+      '      "actions": [\n' +
+      '        { "type": "button", "actionId": "apply", "label": "Generate manifests", "behavior": "submit", "variant": "primary", "summaryTemplate": "Region {{region}}, {{replicas}}x {{tier}}, failover={{failover}}" }\n' +
+      '      ]\n' +
+      '    }\n' +
+      '  }\n' +
+      '}\n' +
+      '```',
   },
 ]

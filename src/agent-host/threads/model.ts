@@ -269,6 +269,9 @@ export function settled(entry: ThreadEntry): ThreadEntry {
     case 'bot_change':
       // Unanswered Bot confirmation cards end with the turn without applying changes.
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
+    case 'genui':
+      // Blocking GenUI cards waiting on a turn dismiss on disconnect; passive cards stay active.
+      return entry.status === 'waiting' ? { ...entry, status: 'dismissed' } : entry
     case 'tool': {
       const open = entry.status === 'pending' || entry.status === 'in_progress'
       if (!open && entry.permission === null) return entry

@@ -19,7 +19,8 @@ export function firstWaiting(sessionId: string): string | null {
       (entry?.kind === 'settings_change' && entry.outcome === null) ||
       (entry?.kind === 'routine_change' && entry.outcome === null) ||
       (entry?.kind === 'mcp_change' && entry.outcome === null) ||
-      (entry?.kind === 'bot_change' && entry.outcome === null)
+      (entry?.kind === 'bot_change' && entry.outcome === null) ||
+      (entry?.kind === 'genui' && entry.status === 'waiting')
     if (waiting) return id
   }
   // A suggestion to start a task waits below the work, so the requests above go first.

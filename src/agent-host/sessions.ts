@@ -2,6 +2,13 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
+import type {
+  GenUiAnswer,
+  GenUiCreateRequest,
+  GenUiCreateResult,
+  GenUiUpdateRequest,
+  GenUiUpdateResult,
+} from './genui/tools'
 import type { PublishVisibility } from '@shared/market-publish'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { createHash, randomUUID } from 'node:crypto'
@@ -99,6 +106,13 @@ import {
   type MemorySource,
 } from '@shared/memory'
 import {
+  buildGenUiFallbackMarkdown,
+  formatGenUiActionNotice,
+  GENUI_FORMAT,
+  type GenUiState,
+  type GenUiSubmission,
+} from '@shared/genui'
+import {
   applyPatchInPlace,
   coalescePatches,
   entryMessageId,
@@ -157,6 +171,7 @@ import {
   type BotChangeOutcome,
   type BotDispatchEntry,
   type BotHandoffEntry,
+  type GenUiEntry,
   type ComputerAppEntry,
   type ComputerSetupEntry,
   type ComputerUseView,
@@ -1577,6 +1592,8 @@ export class SessionManager {
   private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
+  /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
+  private readonly genuiWaits = new Map<string, (answer: GenUiAnswer) => void>()
   /** Each first use of an app that waits, by the computer use service's request id. */
   private readonly appRequests = new Map<number, AppRequest>()
   /** Each session's card holding its folder's own servers and settings while it waits. */
@@ -3246,6 +3263,302 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live?.thread.byId[entryId]?.kind !== 'settings_change') return
     this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
+  }
+
+  /** Creates an inline GenUI card in the session thread; arms a wait when `blocking`. */
+  genuiCreated(
+    sessionId: string,
+    req: GenUiCreateRequest,
+    waitMs: number,
+  ): GenUiCreateResult | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: GenUiEntry = {
+      kind: 'genui',
+      id: this.nextId(live),
+      format: GENUI_FORMAT,
+      mode: 'spec',
+      title: req.title,
+      interaction: req.interaction,
+      status: req.interaction === 'blocking' ? 'waiting' : 'active',
+      spec: req.spec,
+      state: { ...req.state },
+      initialState: { ...req.state },
+      fallbackMarkdown: req.fallbackMarkdown,
+      after: agentEntryBefore(live.thread),
+      at: this.now(),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    if (req.interaction === 'blocking') {
+      const answer = this.armGenUiWait(live, entry.id, entry.title, waitMs)
+      return { entryId: entry.id, status: 'waiting', answer }
+    }
+    this.touch(live.id)
+    return { entryId: entry.id, status: 'active' }
+  }
+
+  /** Updates an existing inline GenUI card in place (spec, state patch, title, or status). */
+  genuiUpdated(
+    sessionId: string,
+    entryId: string,
+    req: GenUiUpdateRequest,
+    waitMs: number,
+  ): GenUiUpdateResult | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'genui') return null
+    const nextTitle = req.title ?? entry.title
+    const nextSpec = req.spec ?? entry.spec
+    const nextState: GenUiState = req.patchState
+      ? { ...entry.state, ...req.patchState }
+      : entry.state
+    const nextInteraction = req.interaction ?? entry.interaction
+    const nextStatus =
+      req.status ??
+      (nextInteraction === 'blocking' && entry.status === 'active'
+        ? 'waiting'
+        : nextInteraction === 'passive' && entry.status === 'waiting'
+          ? 'active'
+          : entry.status)
+    const fallbackMarkdown =
+      req.fallbackMarkdown ??
+      buildGenUiFallbackMarkdown(nextTitle, nextSpec, nextState, entry.submission)
+
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: {
+          title: nextTitle,
+          interaction: nextInteraction,
+          status: nextStatus,
+          spec: nextSpec,
+          state: nextState,
+          fallbackMarkdown,
+        },
+      },
+    ])
+
+    let answer: Promise<GenUiAnswer> | undefined
+    if (nextStatus === 'waiting' && !this.genuiWaits.has(entryId)) {
+      answer = this.armGenUiWait(live, entryId, nextTitle, waitMs)
+    } else if (nextStatus !== 'waiting' && this.genuiWaits.has(entryId)) {
+      const resolve = this.genuiWaits.get(entryId)
+      this.genuiWaits.delete(entryId)
+      live.origins.delete(`genui:${entryId}`)
+      this.stopWaiting(live)
+      this.updateBadge()
+      resolve?.({ kind: 'dismissed' })
+    }
+    this.touch(live.id)
+    return {
+      entryId,
+      status: nextStatus,
+      state: nextState,
+      ...(answer ? { answer } : {}),
+    }
+  }
+
+  /** Persists local interactive state changes on an inline GenUI card without waking the agent. */
+  async saveGenUiState(sessionId: string, entryId: string, state: GenUiState): Promise<void> {
+    this.recordOf(sessionId)
+    const live = await this.revive(sessionId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
+    if (entry.status !== 'active' && entry.status !== 'waiting') return
+    const fallbackMarkdown = buildGenUiFallbackMarkdown(
+      entry.title,
+      entry.spec,
+      state,
+      entry.submission,
+    )
+    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { state, fallbackMarkdown } }])
+    this.persist(live)
+  }
+
+  /** Handles a GenUI card submission: resolves blocking waits or starts a passive follow-up turn. */
+  async submitGenUi(
+    params: {
+      sessionId: string
+      entryId: string
+      action: string
+      label?: string
+      summary?: string
+      state: GenUiState
+      payload?: GenUiState
+    },
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<void> {
+    this.recordOf(params.sessionId)
+    const live = await this.revive(params.sessionId)
+    const entry = live.thread.byId[params.entryId]
+    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
+
+    const summary = params.summary?.trim() || params.label?.trim() || undefined
+    const submission: GenUiSubmission = {
+      action: params.action,
+      state: params.state,
+      ...(params.payload !== undefined ? { payload: params.payload } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+      submittedAt: this.now(),
+    }
+
+    if (entry.status === 'waiting') {
+      if (!this.genuiWaits.has(params.entryId)) {
+        throw new HostError('not_found', t('session.waiting.genui.answered'), {
+          reason: ALREADY_ANSWERED,
+          device: entry.device ?? null,
+        })
+      }
+      this.settleGenUi(params.sessionId, params.entryId, { kind: 'submitted', submission }, device)
+      return
+    }
+
+    if (entry.interaction === 'blocking') {
+      throw new HostError('not_found', t('session.waiting.genui.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+
+    const fallbackMarkdown = buildGenUiFallbackMarkdown(
+      entry.title,
+      entry.spec,
+      params.state,
+      submission,
+    )
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: params.entryId,
+        changes: {
+          state: params.state,
+          status: 'submitted',
+          submission,
+          fallbackMarkdown,
+          ...(device ? { device } : {}),
+        },
+      },
+    ])
+    this.persist(live)
+    this.touch(live.id)
+
+    const notice = formatGenUiActionNotice({
+      entryId: entry.id,
+      title: entry.title,
+      action: params.action,
+      summary: summary ?? params.action,
+      state: params.state,
+      ...(params.payload !== undefined ? { payload: params.payload } : {}),
+    })
+    await this.queue(params.sessionId, [{ type: 'text', text: notice }], portId, device)
+  }
+
+  /** Dismisses a waiting or active GenUI card without submitting. */
+  async dismissGenUi(sessionId: string, entryId: string, device?: FromDevice): Promise<void> {
+    this.recordOf(sessionId)
+    const live = await this.revive(sessionId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
+    if (entry.status === 'waiting') {
+      this.settleGenUi(sessionId, entryId, { kind: 'dismissed' }, device)
+      return
+    }
+    if (entry.status === 'active') {
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: entryId,
+          changes: { status: 'dismissed', ...(device ? { device } : {}) },
+        },
+      ])
+      this.persist(live)
+      this.touch(live.id)
+    }
+  }
+
+  private armGenUiWait(
+    live: Live,
+    entryId: string,
+    title: string,
+    waitMs: number,
+  ): Promise<GenUiAnswer> {
+    live.origins.set(`genui:${entryId}`, entryId)
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    this.deps.events.attention(
+      live.id,
+      'permission',
+      this.titleOf(live),
+      t('attention.genui', { title }),
+      { id: entryId },
+    )
+    return new Promise<GenUiAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleGenUi(live.id, entryId, { kind: 'expired' }),
+        waitMs,
+      )
+      this.genuiWaits.set(entryId, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+  }
+
+  private settleGenUi(
+    sessionId: string,
+    entryId: string,
+    answer: GenUiAnswer,
+    device?: FromDevice,
+  ): void {
+    const resolve = this.genuiWaits.get(entryId)
+    this.genuiWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`genui:${entryId}`)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'genui' && entry.status === 'waiting') {
+        if (answer.kind === 'submitted') {
+          const fallbackMarkdown = buildGenUiFallbackMarkdown(
+            entry.title,
+            entry.spec,
+            answer.submission.state,
+            answer.submission,
+          )
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: entryId,
+              changes: {
+                state: answer.submission.state,
+                status: 'submitted',
+                submission: answer.submission,
+                fallbackMarkdown,
+                ...(device ? { device } : {}),
+              },
+            },
+          ])
+        } else {
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: entryId,
+              changes: { status: 'dismissed', ...(device ? { device } : {}) },
+            },
+          ])
+        }
+      }
+      this.stopWaiting(live)
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    resolve?.(answer)
   }
 
   /**
@@ -14372,6 +14685,11 @@ export class SessionManager {
       // End unanswered Bot confirmation cards when the turn finishes.
       if (requestId.startsWith('bot:')) {
         this.settleBot(live.id, entryId, { decision: 'ended' })
+        continue
+      }
+      // End unanswered blocking GenUI cards when the turn finishes.
+      if (requestId.startsWith('genui:')) {
+        this.settleGenUi(live.id, entryId, { kind: 'ended' })
         continue
       }
       live.origins.delete(requestId)

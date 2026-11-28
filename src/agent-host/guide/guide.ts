@@ -120,6 +120,7 @@ export function guidePrompt(flags: GuideFlags, skills: boolean, gateway = false)
   const name = (topic: GuideTopic) => (skills ? skillName(topic) : topic)
   const uses: [string, GuideTopic[]][] = [
     ['show the user a page, report or document', ['artifacts']],
+    ['render an interactive UI card inline in the conversation', ['genui']],
     ['hand work to another session or agent', ['sessions']],
     ...(flags.suggest
       ? [
@@ -180,6 +181,9 @@ export function serviceInstructions(flags: GuideFlags): string {
       'options, a design draft, a prototype, a document or a slide deck, with create_artifact ' +
       "rather than a long reply, without being asked; never for the project's own files. Topic " +
       'artifacts; files, canvas and runtime go into detail.',
+    'In-session GenUI: render_ui renders or updates an interactive configurator, live calculator, ' +
+      'filterable table, chart, or multi-field form directly inside the thread, either passive or ' +
+      'blocking until the user submits. Topic genui.',
     "Sessions: start_session hands work to another Kettu session, on another of the user's agents " +
       'from list_agents when it fits, such as a review in a read-only mode. Start one when the ' +
       'user asks for a review or parallel work; after a substantial change, offer one in your ' +
@@ -250,7 +254,7 @@ export function guideTool(flags: GuideFlags): Tool {
       '(handing work to another session or agent); workflows; browser; devices; terminals' +
       (flags.computer ? '; computer (the user’s desktop apps)' : '') +
       (flags.market ? '; marketplace (publishing)' : '') +
-      "; settings (Kettu's settings); routines (scheduled prompts); mcp (MCP servers); bots (long-lived coordinators).",
+      "; settings (Kettu's settings); routines (scheduled prompts); mcp (MCP servers); bots (long-lived coordinators); genui (inline UI).",
     inputSchema: {
       type: 'object',
       properties: {

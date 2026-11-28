@@ -339,6 +339,14 @@ function assistantLine(
       return null
     case 'artifact':
       return `[artifact "${entry.title}": ${entry.action}]`
+    case 'genui': {
+      const detail = entry.submission?.summary
+        ? ` — ${entry.submission.summary}`
+        : entry.status === 'submitted' && entry.submission
+          ? ` (action: ${entry.submission.action})`
+          : ''
+      return `[interactive UI "${entry.title}": ${entry.status}${detail}]`
+    }
     case 'notice':
       return `[${entry.title}]`
     case 'compaction':
