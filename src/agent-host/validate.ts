@@ -2076,6 +2076,10 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
+    'genui.promote': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
     'market.answerPublish': (params) => {
       const o = fields(params)
       if (o.decision !== 'confirm' && o.decision !== 'later') {

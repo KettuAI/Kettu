@@ -679,10 +679,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     body: () =>
       '# Kettu in-session GenUI (`render_ui`)\n\n' +
       'Use `render_ui` when a live interactive control inside the conversation serves the user ' +
-      'better than a wall of Markdown text or a separate full-page artifact: parameter ' +
-      'configurators with instant recalculation, filterable/selectable tables, interactive charts, ' +
-      'or structured multi-field forms. Use `create_artifact` instead for long reports, design ' +
-      'canvases, documents, slide decks, or multi-file web apps.\n\n' +
+      'better than a wall of Markdown text or a separate full-page artifact:\n' +
+      '- **Tier-1 (`mode: "spec"`, default)**: native parameter configurators, live calculators, ' +
+      'filterable/selectable tables, bar/line/donut charts, and structured forms. Works natively ' +
+      'across Desktop, Web, iOS, and Android with zero HTML boilerplate.\n' +
+      '- **Tier-2 (`mode: "html"`)**: sandboxed offline HTML/CSS/SVG/Canvas micro-apps (<= 256 KiB, ' +
+      'height 160..680 px) for bespoke visualizations, interactive canvas editors, physics/algorithm ' +
+      'demos, or custom layouts beyond Tier-1. Users can also promote any card to a full versioned ' +
+      'Artifact in one click.\n' +
+      'Use `create_artifact` instead for multi-file web apps, design canvases, long documents, or ' +
+      'slide decks.\n\n' +
       '## Modes\n\n' +
       '- `interaction: "passive"` (default): renders immediately and returns `{ ok, id, status: "active" }`. ' +
       'The user explores controls locally (zero latency) and clicks a submit button to trigger a ' +
@@ -753,6 +759,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '    }\n' +
       '  }\n' +
       '}\n' +
-      '```',
+      '```\n\n' +
+      '## Tier-2 Sandboxed Micro-Apps (`mode: "html"`)\n\n' +
+      '- Strictly offline sandbox (`sandbox="allow-scripts"`, CSP blocks external scripts/network/images ' +
+      'except inline CSS/JS/SVG/Canvas and `data:`/`blob:`). Never use `<script src="...">`.\n' +
+      '- Kettu injects theme CSS variables (`--bg-app`, `--bg-surface`, `--bg-subtle`, `--text-primary`, ' +
+      '`--text-secondary`, `--border-default`, `--focus`, `--success`, `--warning`, `--danger`, `--attention-dot`) ' +
+      'and `document.documentElement.dataset.theme` (`"light"` | `"dark"`).\n' +
+      '- Bridge API `window.kettuGenUi`: `state`, `theme`, `readOnly`, `getState()`, `setState(patch)` ' +
+      '(persists state locally), `submit(action, { label?, summary?, state?, payload? })`, `dismiss()`, ' +
+      '`resize(heightPx)`, `onStateChange(fn)`, `onThemeChange(fn)`.\n' +
+      '- Pass `height` (160..680 px, default 360) for initial height; auto-resizes via `ResizeObserver`.',
   },
 ]

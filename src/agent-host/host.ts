@@ -143,6 +143,7 @@ import {
   type SampleAgent,
   type SampleQuestion,
 } from './artifacts/runtime/sample-capability'
+import { buildGenUiStandaloneArtifactHtml } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
@@ -4723,6 +4724,40 @@ export class AgentHost {
     this.options.send({ type: 'host:artifact-import', requestId, result })
   }
 
+  /** Promotes an inline GenUI card into a standalone versioned project Artifact (idempotent). */
+  private async promoteGenUi(
+    sessionId: string,
+    entryId: string,
+  ): Promise<{ artifactId: string; version: number }> {
+    const { projectPath, entry } = await this.sessions.genuiForPromote(sessionId, entryId)
+    if (entry.artifactId) {
+      try {
+        const existing = await this.artifacts.get(entry.artifactId)
+        if (existing) {
+          return { artifactId: existing.artifact.id, version: existing.artifact.head }
+        }
+      } catch {
+        // Re-create below if the previously promoted artifact was deleted.
+      }
+    }
+    const html = buildGenUiStandaloneArtifactHtml(
+      entry.title,
+      entry.html,
+      entry.state,
+      entry.fallbackMarkdown,
+    )
+    const { id, version } = await this.artifacts.create({
+      project: projectPath,
+      sessionId,
+      title: entry.title,
+      files: [{ path: 'index.html', data: new TextEncoder().encode(html) }],
+      pages: 1,
+      note: 'Promoted from in-session GenUI',
+    })
+    await this.sessions.genuiPromoted(sessionId, entryId, id)
+    return { artifactId: id, version }
+  }
+
   /**
    * Sends a browser call to the desktop app that sent the session's turn, or to main, and settles
    * with its answer, or a failure if the host stops. The caller's turn uses the page from now until
@@ -5548,6 +5583,7 @@ export class AgentHost {
         this.sessions.submitGenUi(params, portId, fromDevice(device)),
       'genui.dismiss': ({ sessionId, entryId }, { device }) =>
         this.sessions.dismissGenUi(sessionId, entryId, fromDevice(device)),
+      'genui.promote': ({ sessionId, entryId }) => this.promoteGenUi(sessionId, entryId),
       'market.answerPublish': ({ sessionId, entryId, ...answer }, { device }) =>
         this.sessions.answerMarket(
           sessionId,

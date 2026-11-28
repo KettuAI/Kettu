@@ -95,6 +95,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'genui.saveState',
   'genui.submit',
   'genui.dismiss',
+  'genui.promote',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */

@@ -66,6 +66,7 @@ import {
   validateGenUiSpec,
   validateGenUiState,
   type GenUiInteraction,
+  type GenUiMode,
   type GenUiSpec,
   type GenUiState,
   type GenUiStatus,
@@ -807,11 +808,18 @@ export interface GenUiEntry {
   kind: 'genui'
   id: string
   format: typeof GENUI_FORMAT
-  mode: 'spec'
+  mode: GenUiMode
   title: string
   interaction: GenUiInteraction
   status: GenUiStatus
-  spec: GenUiSpec
+  /** Declarative Tier-1 spec when `mode === 'spec'`. */
+  spec?: GenUiSpec
+  /** Sandboxed Tier-2 inline HTML micro-app when `mode === 'html'`. */
+  html?: string
+  /** Optional initial viewport height in px (160..680) for `mode === 'html'`. */
+  height?: number
+  /** Artifact id once promoted via `genui.promote`. */
+  artifactId?: string
   state: GenUiState
   initialState?: GenUiState
   submission?: GenUiSubmission
@@ -2700,7 +2708,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
     case 'genui':
       return (
         value.format === GENUI_FORMAT &&
-        value.mode === 'spec' &&
+        (value.mode === 'spec' || value.mode === 'html') &&
         typeof value.title === 'string' &&
         (value.interaction === 'passive' || value.interaction === 'blocking') &&
         (value.status === 'active' ||
@@ -2708,7 +2716,14 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.status === 'submitted' ||
           value.status === 'dismissed' ||
           value.status === 'error') &&
-        validateGenUiSpec(value.spec).ok &&
+        (value.mode === 'spec'
+          ? validateGenUiSpec(value.spec).ok
+          : typeof value.html === 'string' && value.html.trim() !== '') &&
+        (value.height === undefined ||
+          (typeof value.height === 'number' &&
+            Number.isFinite(value.height) &&
+            value.height > 0)) &&
+        (value.artifactId === undefined || typeof value.artifactId === 'string') &&
         validateGenUiState(value.state).ok &&
         (value.initialState === undefined || validateGenUiState(value.initialState).ok) &&
         (value.submission === undefined || isGenUiSubmission(value.submission)) &&

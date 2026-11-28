@@ -161,4 +161,35 @@ describe('GenUiTools (render_ui)', () => {
     })
     expect(badSpec.isError).toBe(true)
   })
+
+  it('creates a Tier-2 sandboxed HTML card and rejects external script tags', async () => {
+    const create = vi.fn(() => ({ entryId: 'g-html-1', status: 'active' as const }))
+    const tools = new GenUiTools({ create, update: () => null })
+
+    const ok = await tools.call(CALLER, RENDER_UI_TOOL, {
+      mode: 'html',
+      title: 'Bezier curve playground',
+      html: '<svg width="200" height="120"></svg>',
+      height: 320,
+      state: { tension: 0.5 },
+    })
+    expect(ok.isError).toBeFalsy()
+    expect(ok.structuredContent).toMatchObject({
+      ok: true,
+      id: 'g-html-1',
+      mode: 'html',
+      status: 'active',
+    })
+    expect(create).toHaveBeenCalledWith(
+      'sess-1',
+      expect.objectContaining({ mode: 'html', height: 320 }),
+    )
+
+    const blocked = await tools.call(CALLER, RENDER_UI_TOOL, {
+      mode: 'html',
+      title: 'External script',
+      html: '<script src="https://cdn.example.com/x.js"></script>',
+    })
+    expect(blocked.isError).toBe(true)
+  })
 })

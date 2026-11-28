@@ -3277,11 +3277,13 @@ export class SessionManager {
       kind: 'genui',
       id: this.nextId(live),
       format: GENUI_FORMAT,
-      mode: 'spec',
+      mode: req.mode,
       title: req.title,
       interaction: req.interaction,
       status: req.interaction === 'blocking' ? 'waiting' : 'active',
-      spec: req.spec,
+      ...(req.spec ? { spec: req.spec } : {}),
+      ...(req.html ? { html: req.html } : {}),
+      ...(req.height !== undefined ? { height: req.height } : {}),
       state: { ...req.state },
       initialState: { ...req.state },
       fallbackMarkdown: req.fallbackMarkdown,
@@ -3308,8 +3310,11 @@ export class SessionManager {
     if (!live) return null
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'genui') return null
+    const nextMode = req.mode ?? (req.html && !req.spec ? 'html' : entry.mode)
     const nextTitle = req.title ?? entry.title
     const nextSpec = req.spec ?? entry.spec
+    const nextHtml = req.html ?? entry.html
+    const nextHeight = req.height ?? entry.height
     const nextState: GenUiState = req.patchState
       ? { ...entry.state, ...req.patchState }
       : entry.state
@@ -3330,10 +3335,13 @@ export class SessionManager {
         op: 'entry.update',
         id: entryId,
         changes: {
+          mode: nextMode,
           title: nextTitle,
           interaction: nextInteraction,
           status: nextStatus,
-          spec: nextSpec,
+          ...(nextSpec ? { spec: nextSpec } : {}),
+          ...(nextHtml ? { html: nextHtml } : {}),
+          ...(nextHeight !== undefined ? { height: nextHeight } : {}),
           state: nextState,
           fallbackMarkdown,
         },
@@ -3477,6 +3485,29 @@ export class SessionManager {
       this.persist(live)
       this.touch(live.id)
     }
+  }
+
+  /** Reads a GenUI card and its session's project path for Artifact promotion. */
+  async genuiForPromote(
+    sessionId: string,
+    entryId: string,
+  ): Promise<{ projectPath: string; entry: GenUiEntry }> {
+    const record = this.recordOf(sessionId)
+    const live = await this.revive(sessionId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
+    return { projectPath: record.projectPath, entry }
+  }
+
+  /** Records the Artifact id on a GenUI card after promoting it into the project's Artifacts. */
+  async genuiPromoted(sessionId: string, entryId: string, artifactId: string): Promise<void> {
+    this.recordOf(sessionId)
+    const live = await this.revive(sessionId)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'genui') return
+    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { artifactId } }])
+    this.persist(live)
+    this.touch(live.id)
   }
 
   private armGenUiWait(

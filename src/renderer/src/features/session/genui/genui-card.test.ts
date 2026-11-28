@@ -49,6 +49,10 @@ vi.mock('../use-thread', () => ({
   useEntryAnimation: () => '',
 }))
 
+vi.mock('@renderer/stores/view', () => ({
+  openArtifactTab: vi.fn(),
+}))
+
 const CONFIGURATOR_SPEC: GenUiSpec = {
   format: 1,
   subtitle: 'Preview monthly cost for {{region}}',
@@ -282,5 +286,27 @@ describe('GenUiCardView', () => {
     )
     expect(enHost.attention.genui).toBeTruthy()
     expect(zhHost.attention.genui).toBeTruthy()
+  })
+
+  it('renders Tier-2 sandboxed HTML micro-app iframe with strict sandbox and promote button', () => {
+    const html = renderToStaticMarkup(
+      createElement(GenUiCardView, {
+        entry: makeEntry({
+          mode: 'html',
+          spec: undefined,
+          html: '<div id="viz">Interactive Canvas</div>',
+          height: 300,
+          interaction: 'passive',
+          status: 'active',
+        }),
+        callbacks: { onPromote: vi.fn() },
+      }),
+    )
+    expect(html).toContain('data-genui-mode="html"')
+    expect(html).toContain('sandbox="allow-scripts"')
+    expect(html).not.toContain('allow-same-origin')
+    expect(html).toContain('Content-Security-Policy')
+    expect(html).toContain('window.kettuGenUi')
+    expect(html).toContain('genui.promoteArtifact')
   })
 })
