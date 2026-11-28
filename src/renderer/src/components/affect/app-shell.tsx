@@ -62,7 +62,7 @@ import {
 import { FilterMenu, type FilterGroup, type FilterValue } from "./filter-menu";
 import { SetupGuide, type SetupGroup } from "./setup-guide";
 import { CommandMenu, defaultGroups, type CommandGroup } from "./command-menu";
-import { applyPopoverLayout } from "../../lib/affect-popover";
+import { applyPopoverLayout, applySubmenuLayout } from "../../lib/affect-popover";
 
 /*
  * App Shell – the frame every affectUI screen sits in, in a single file.
@@ -1328,6 +1328,7 @@ export function Popover({
     };
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", onScroll, true);
+    el.addEventListener("animationend", schedule);
     const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(schedule) : null;
     mo?.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-open", "hidden"] });
 
@@ -1335,6 +1336,7 @@ export function Popover({
       if (frame) window.cancelAnimationFrame(frame);
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", onScroll, true);
+      el.removeEventListener("animationend", schedule);
       mo?.disconnect();
     };
   }, [open, side, align]);
@@ -1454,6 +1456,15 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   const items = menuItems(menu);
   const at = items.indexOf(document.activeElement as HTMLElement);
   const sub = (document.activeElement as HTMLElement | null)?.closest(".ui-as-menu__sub");
+  const parentSubpanel = menu.parentElement?.classList.contains("ui-as-menu__subpanel")
+    ? menu.parentElement
+    : null;
+  const parentSide = parentSubpanel?.dataset.subSide === "left" ? "left" : "right";
+  const childSubpanel =
+    at >= 0 && sub?.parentElement === menu
+      ? sub.querySelector<HTMLElement>(":scope > .ui-as-menu__subpanel")
+      : null;
+  const childSide = childSubpanel?.dataset.subSide === "left" ? "left" : "right";
   const go = (i: number) => {
     e.preventDefault();
     e.stopPropagation();
@@ -1463,14 +1474,25 @@ function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>) {
   else if (e.key === "ArrowUp") go(at < 0 ? -1 : at - 1);
   else if (e.key === "Home") go(0);
   else if (e.key === "End") go(-1);
-  else if (at >= 0 && sub?.parentElement === menu && ["ArrowRight", "Enter", " "].includes(e.key)) {
-    e.preventDefault();
-    e.stopPropagation();
-    focusMenu(sub.querySelector<HTMLElement>('[role="menu"]'));
-  } else if (e.key === "ArrowLeft" && menu.parentElement?.classList.contains("ui-as-menu__subpanel")) {
+  else if (
+    parentSubpanel &&
+    ((parentSide === "right" && e.key === "ArrowLeft") ||
+      (parentSide === "left" && e.key === "ArrowRight"))
+  ) {
     e.preventDefault();
     e.stopPropagation();
     menu.closest(".ui-as-menu__sub")?.querySelector<HTMLElement>(':scope > [role^="menuitem"]')?.focus();
+  } else if (
+    childSubpanel &&
+    (e.key === (childSide === "left" ? "ArrowLeft" : "ArrowRight") ||
+      (!parentSubpanel && e.key === "ArrowRight") ||
+      e.key === "Enter" ||
+      e.key === " ")
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (sub instanceof HTMLElement) applySubmenuLayout(sub);
+    focusMenu(sub?.querySelector<HTMLElement>('[role="menu"]') ?? null);
   }
 }
 
@@ -1508,7 +1530,11 @@ export function MenuList({ items, onPick }: { items: MenuItem[]; onPick: () => v
             {item.divider && <span className="ui-as-menu__sep" role="separator" />}
             {item.submenu ? (
               // Opens to the side while the pointer or focus is on it
-              <span className="ui-as-menu__sub">
+              <span
+                className="ui-as-menu__sub"
+                onPointerEnter={(e) => applySubmenuLayout(e.currentTarget)}
+                onFocus={(e) => applySubmenuLayout(e.currentTarget)}
+              >
                 <button
                   type="button"
                   role="menuitem"
@@ -1520,6 +1546,7 @@ export function MenuList({ items, onPick }: { items: MenuItem[]; onPick: () => v
                     const sub = e.currentTarget.parentElement;
                     sub?.parentElement?.querySelectorAll(":scope > .ui-as-menu__sub[data-open]").forEach((other) => other !== sub && other.removeAttribute("data-open"));
                     sub?.toggleAttribute("data-open");
+                    if (sub) applySubmenuLayout(sub);
                   }}
                 >
                   {face}
@@ -3430,12 +3457,20 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
   z-index: 1;
   top: -4px;
   left: calc(100% + 4px);
+  box-sizing: border-box;
+  max-width: var(--as-subpanel-max-w, none);
+  max-height: var(--as-subpanel-max-h, none);
   visibility: hidden;
   opacity: 0;
   transition: opacity 120ms ease, visibility 0s 120ms;
 }
+.ui-as-menu__subpanel[data-sub-side="left"] {
+  right: calc(100% + 4px);
+  left: auto;
+}
 /* A bridge over the gap, so moving the pointer across doesn't close it */
 .ui-as-menu__subpanel::before { content: ""; position: absolute; top: 0; bottom: 0; left: -8px; width: 8px; }
+.ui-as-menu__subpanel[data-sub-side="left"]::before { right: -8px; left: auto; }
 .ui-as-menu__sub:is(:hover, :focus-within, [data-open]) > .ui-as-menu__subpanel { visibility: visible; opacity: 1; transition: opacity 120ms ease; }
 .ui-as-menu__sub:is(:hover, :focus-within, [data-open]) > .ui-as-menu__item { background: var(--hover); color: var(--ink); }
 .ui-as-menu__item[data-danger] > svg { color: #dc2626; }

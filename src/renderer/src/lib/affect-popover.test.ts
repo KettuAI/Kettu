@@ -6,8 +6,11 @@ import { clampSubmenuTop, css as profileMenuCss } from '@renderer/components/aff
 import {
   POPOVER_GAP,
   POPOVER_MARGIN,
+  SUBMENU_GAP,
+  SUBMENU_TOP_OFFSET,
   applyDateRangePanelLayout,
   applyPopoverLayout,
+  applySubmenuLayout,
   intersectClipAxes,
   resolveHorizontalPlacement,
   resolvePopoverAnchor,
@@ -15,6 +18,7 @@ import {
   resolvePopoverClipBox,
   resolvePopoverLayout,
   resolvePopoverMaxWidth,
+  resolveSubmenuLayout,
   type PopoverRect,
 } from './affect-popover'
 
@@ -392,6 +396,8 @@ interface FakeStyle {
   overflow?: string
   overflowX?: string
   overflowY?: string
+  contain?: string
+  position?: string
 }
 
 class FakeElement {
@@ -400,16 +406,22 @@ class FakeElement {
   scrollTop = 0
   offsetWidth: number
   offsetHeight: number
+  clientWidth?: number
+  clientHeight?: number
+  clientLeft?: number
+  clientTop?: number
   private readonly rect: DOMRect
   private readonly classes: Set<string>
   private readonly attrs = new Map<string, string>()
   private readonly props = new Map<string, string>()
   private readonly queryMap = new Map<string, FakeElement>()
+  private readonly queryAllMap = new Map<string, FakeElement[]>()
   readonly computed: FakeStyle
 
   style = {
     left: '',
     right: '',
+    minWidth: '',
     translate: '',
     setProperty: (name: string, value: string) => {
       this.props.set(name, value)
@@ -428,6 +440,10 @@ class FakeElement {
     rect = { top: 0, right: 0, bottom: 0, left: 0 },
     offsetWidth,
     offsetHeight,
+    clientWidth,
+    clientHeight,
+    clientLeft,
+    clientTop,
     classes = [],
     computed = {
       display: 'block',
@@ -439,6 +455,10 @@ class FakeElement {
     rect?: PopoverRect
     offsetWidth?: number
     offsetHeight?: number
+    clientWidth?: number
+    clientHeight?: number
+    clientLeft?: number
+    clientTop?: number
     classes?: string[]
     computed?: FakeStyle
   } = {}) {
@@ -454,6 +474,10 @@ class FakeElement {
     } as DOMRect
     this.offsetWidth = offsetWidth ?? width
     this.offsetHeight = offsetHeight ?? height
+    this.clientWidth = clientWidth
+    this.clientHeight = clientHeight
+    this.clientLeft = clientLeft
+    this.clientTop = clientTop
     this.classes = new Set(classes)
     this.computed = computed
   }
@@ -467,8 +491,26 @@ class FakeElement {
     this.queryMap.set(selector, el)
   }
 
+  registerQueryAll(selector: string, els: FakeElement[]): void {
+    this.queryAllMap.set(selector, els)
+  }
+
   querySelector(selector: string): FakeElement | null {
     return this.queryMap.get(selector) ?? null
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    return this.queryAllMap.get(selector) ?? []
+  }
+
+  closest(selector: string): FakeElement | null {
+    const className = selector.startsWith('.') ? selector.slice(1) : null
+    if (!className) return null
+    if (this.classes.has(className)) return this
+    for (let node = this.parentElement; node; node = node.parentElement) {
+      if (node.classes.has(className)) return node
+    }
+    return null
   }
 
   getBoundingClientRect(): DOMRect {
@@ -514,6 +556,8 @@ function stubDomEnv({
     overflow: node.computed.overflow ?? 'visible',
     overflowX: node.computed.overflowX ?? node.computed.overflow ?? 'visible',
     overflowY: node.computed.overflowY ?? node.computed.overflow ?? 'visible',
+    contain: node.computed.contain ?? '',
+    position: node.computed.position ?? 'absolute',
   }))
   return { docEl, docBody }
 }
@@ -1006,5 +1050,319 @@ describe('DateRangePicker panel placement and clamping', () => {
     expect(source).toContain('resolvePopoverClipAncestors(el)')
     expect(source).toContain('data-side={place.side}')
     expect(source).toContain('data-align={place.align}')
+  })
+})
+
+function renderedSubmenuBounds(
+  layout: ReturnType<typeof resolveSubmenuLayout>,
+  row: PopoverRect,
+  contentWidth: number,
+  contentHeight: number,
+) {
+  const width = layout.maxWidth === null ? contentWidth : Math.min(contentWidth, layout.maxWidth)
+  const height =
+    layout.maxHeight === null ? contentHeight : Math.min(contentHeight, layout.maxHeight)
+  const left =
+    layout.side === 'right'
+      ? row.right + SUBMENU_GAP + layout.dx
+      : row.left - SUBMENU_GAP - width + layout.dx
+  const top = row.top + SUBMENU_TOP_OFFSET + layout.dy
+  return { top, right: left + width, bottom: top + height, left, width, height }
+}
+
+describe('flyout submenu placement (issue #3073)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps submenu on the right when space permits', () => {
+    const clip: PopoverRect = { top: 48, right: 920, bottom: 760, left: 260 }
+    const row: PopoverRect = { top: 200, right: 540, bottom: 232, left: 316 }
+
+    const layout = resolveSubmenuLayout({
+      row,
+      clip,
+      contentWidth: 220,
+      contentHeight: 72,
+    })
+
+    expect(layout.side).toBe('right')
+    expect(layout.dx).toBe(0)
+    expect(layout.dy).toBe(0)
+    expect(layout.overflow).toBe(false)
+    const bounds = renderedSubmenuBounds(layout, row, 220, 72)
+    expect(bounds.left).toBe(544)
+    expect(bounds.right).toBe(764)
+  })
+
+  it('flips submenu to the left when right edge is clipped by an adjacent side panel', () => {
+    // Session column sits between left sidebar (x=240) and open right artifact side panel (x=780).
+    // Artifact card's end-aligned dropdown sits near the right edge of the session scroller.
+    const sessionClip: PopoverRect = { top: 48, right: 768, bottom: 760, left: 240 }
+    const exportRow: PopoverRect = { top: 280, right: 724, bottom: 312, left: 500 }
+
+    const layout = resolveSubmenuLayout({
+      row: exportRow,
+      clip: sessionClip,
+      contentWidth: 232,
+      contentHeight: 72,
+    })
+
+    expect(layout.side).toBe('left')
+    expect(layout.dx).toBe(0)
+    expect(layout.dy).toBe(0)
+    const bounds = renderedSubmenuBounds(layout, exportRow, 232, 72)
+    expect(bounds.left).toBe(264)
+    expect(bounds.right).toBe(496)
+    expect(bounds.left).toBeGreaterThanOrEqual(sessionClip.left + POPOVER_MARGIN)
+    expect(bounds.right).toBeLessThanOrEqual(sessionClip.right - POPOVER_MARGIN)
+  })
+
+  it('keeps nested left-side submenus opening left when room permits and flips right near the left edge', () => {
+    const clip: PopoverRect = { top: 48, right: 1000, bottom: 760, left: 240 }
+    const midRow: PopoverRect = { top: 240, right: 720, bottom: 272, left: 500 }
+    expect(
+      resolveSubmenuLayout({
+        preferredSide: 'left',
+        row: midRow,
+        clip,
+        contentWidth: 200,
+        contentHeight: 72,
+      }),
+    ).toMatchObject({ side: 'left', dx: 0, dy: 0 })
+
+    const nearLeftRow: PopoverRect = { top: 240, right: 480, bottom: 272, left: 260 }
+    expect(
+      resolveSubmenuLayout({
+        preferredSide: 'left',
+        row: nearLeftRow,
+        clip,
+        contentWidth: 200,
+        contentHeight: 72,
+      }),
+    ).toMatchObject({ side: 'right', dx: 0, dy: 0 })
+  })
+
+  it('picks the wider side and clamps dx inside a narrow 360px column so neither edge clips', () => {
+    const narrowClip: PopoverRect = { top: 48, right: 600, bottom: 760, left: 240 }
+    // Menu occupies [340..572], leaving only 20px on the right and 92px on the left for a 232px submenu.
+    const exportRow: PopoverRect = { top: 260, right: 568, bottom: 292, left: 344 }
+
+    const layout = resolveSubmenuLayout({
+      row: exportRow,
+      clip: narrowClip,
+      contentWidth: 232,
+      contentHeight: 72,
+    })
+
+    expect(layout.side).toBe('left')
+    const bounds = renderedSubmenuBounds(layout, exportRow, 232, 72)
+    expect(bounds.left).toBe(narrowClip.left + POPOVER_MARGIN)
+    expect(bounds.right).toBeLessThanOrEqual(narrowClip.right - POPOVER_MARGIN)
+  })
+
+  it('shifts submenu upward when opened near the bottom of the clipping container and clamps height', () => {
+    const clip: PopoverRect = { top: 48, right: 900, bottom: 300, left: 240 }
+    const row: PopoverRect = { top: 248, right: 700, bottom: 280, left: 476 }
+
+    const layout = resolveSubmenuLayout({
+      row,
+      clip,
+      contentWidth: 220,
+      contentHeight: 160,
+    })
+
+    expect(layout.side).toBe('left')
+    expect(layout.dy).toBeLessThan(0)
+    expect(layout.overflow).toBe(false)
+    const bounds = renderedSubmenuBounds(layout, row, 220, 160)
+    expect(bounds.bottom).toBe(clip.bottom - POPOVER_MARGIN)
+    expect(bounds.top).toBeGreaterThanOrEqual(clip.top + POPOVER_MARGIN)
+
+    const tall = resolveSubmenuLayout({
+      row,
+      clip,
+      contentWidth: 220,
+      contentHeight: 400,
+    })
+    expect(tall.overflow).toBe(true)
+    expect(tall.maxHeight).toBe(300 - 48 - POPOVER_MARGIN * 2)
+  })
+
+  it('resolvePopoverClipBox respects contain-content and subtracts vertical scrollbar gutter', () => {
+    const { docBody } = stubDomEnv({ width: 1280, height: 800 })
+    // MessageScrollerViewport has contain: content and a 12px stable scrollbar gutter on the right.
+    const viewport = docBody.append(
+      new FakeElement({
+        rect: { top: 48, right: 760, bottom: 760, left: 240 },
+        offsetWidth: 520,
+        clientWidth: 508,
+        clientLeft: 0,
+        offsetHeight: 712,
+        clientHeight: 712,
+        clientTop: 0,
+        computed: {
+          display: 'block',
+          overflow: 'visible',
+          overflowX: 'visible',
+          overflowY: 'auto',
+          contain: 'content',
+        },
+      }),
+    )
+    const popover = viewport.append(new FakeElement())
+
+    expect(resolvePopoverClipBox(popover as unknown as HTMLElement)).toEqual({
+      top: 48,
+      right: 748,
+      bottom: 760,
+      left: 240,
+    })
+  })
+
+  it('applyPopoverLayout flips artifact card Export submenu to the left inside a split session scroller', () => {
+    const { docBody } = stubDomEnv({ width: 1280, height: 800 })
+    const sheet = docBody.append(
+      new FakeElement({
+        rect: { top: 8, right: 780, bottom: 792, left: 240 },
+        computed: { display: 'block', overflow: 'clip' },
+      }),
+    )
+    const scrollerViewport = sheet.append(
+      new FakeElement({
+        rect: { top: 48, right: 778, bottom: 790, left: 242 },
+        offsetWidth: 536,
+        clientWidth: 524,
+        clientLeft: 0,
+        computed: {
+          display: 'block',
+          overflowX: 'visible',
+          overflowY: 'auto',
+          contain: 'content',
+        },
+      }),
+    )
+    const anchor = scrollerViewport.append(
+      new FakeElement({
+        rect: { top: 180, right: 732, bottom: 206, left: 706 },
+        computed: { display: 'inline-flex' },
+      }),
+    )
+    const popover = anchor.append(
+      new FakeElement({
+        rect: { top: 212, right: 732, bottom: 420, left: 500 },
+        offsetWidth: 232,
+        offsetHeight: 208,
+        classes: ['ui-as-popover', 'ui-as-menu'],
+      }),
+    )
+    const sub = popover.append(
+      new FakeElement({
+        rect: { top: 280, right: 728, bottom: 312, left: 504 },
+        offsetWidth: 224,
+        offsetHeight: 32,
+        classes: ['ui-as-menu__sub'],
+      }),
+    )
+    const subpanel = sub.append(
+      new FakeElement({
+        rect: { top: 276, right: 964, bottom: 348, left: 732 },
+        offsetWidth: 232,
+        offsetHeight: 72,
+        classes: ['ui-as-menu', 'ui-as-menu__subpanel'],
+        computed: { display: 'flex', position: 'absolute' },
+      }),
+    )
+    const subList = new FakeElement()
+    subList.scrollTop = 24
+    sub.registerQuery(':scope > .ui-as-menu__subpanel', subpanel)
+    subpanel.registerQuery(':scope > .ui-as-menu__list', subList)
+    popover.registerQueryAll('.ui-as-menu__sub', [sub])
+
+    const layout = applyPopoverLayout(popover as unknown as HTMLElement, 'bottom', 'end')
+
+    expect(layout?.overflow).toBe(false)
+    expect(subpanel.dataset.subSide).toBe('left')
+    expect(subpanel.style.translate).toBe('')
+    expect(subpanel.style.minWidth).toBe('')
+    expect(subList.scrollTop).toBe(24)
+
+    // Direct hover/focus re-measurement preserves the left flip and constrains minWidth in ultra-narrow clips.
+    const ultraNarrow = applySubmenuLayout(sub as unknown as HTMLElement, {
+      clip: { top: 48, right: 420, bottom: 760, left: 240 },
+    })
+    expect(ultraNarrow?.maxWidth).toBe(164)
+    expect(subpanel.style.minWidth).toBe('0px')
+    expect(subpanel.style.getPropertyValue('--as-subpanel-max-w')).toBe('164px')
+  })
+
+  it('clears flyout side attributes when the parent popover is in inline overflow or static mode', () => {
+    const { docBody } = stubDomEnv({ width: 1280, height: 240 })
+    const anchor = docBody.append(
+      new FakeElement({
+        rect: { top: 40, right: 700, bottom: 66, left: 674 },
+        computed: { display: 'inline-flex' },
+      }),
+    )
+    const popover = anchor.append(
+      new FakeElement({
+        rect: { top: 72, right: 700, bottom: 352, left: 468 },
+        offsetWidth: 232,
+        offsetHeight: 280,
+        classes: ['ui-as-popover', 'ui-as-menu'],
+      }),
+    )
+    const sub = popover.append(
+      new FakeElement({
+        rect: { top: 120, right: 696, bottom: 152, left: 472 },
+        offsetWidth: 224,
+        offsetHeight: 32,
+        classes: ['ui-as-menu__sub'],
+      }),
+    )
+    const subpanel = sub.append(
+      new FakeElement({
+        rect: { top: 116, right: 932, bottom: 188, left: 700 },
+        offsetWidth: 232,
+        offsetHeight: 72,
+        classes: ['ui-as-menu', 'ui-as-menu__subpanel'],
+      }),
+    )
+    subpanel.dataset.subSide = 'left'
+    subpanel.style.translate = '-20px 0px'
+    sub.registerQuery(':scope > .ui-as-menu__subpanel', subpanel)
+    popover.registerQueryAll('.ui-as-menu__sub', [sub])
+
+    const layout = applyPopoverLayout(popover as unknown as HTMLElement, 'bottom', 'end')
+
+    expect(layout?.overflow).toBe(true)
+    expect(subpanel.dataset.subSide).toBeUndefined()
+    expect(subpanel.style.translate).toBe('')
+  })
+
+  it('wires submenu flip CSS, hover bridge, and lifecycle hooks in app-shell and avoids viewer.css side override', () => {
+    expect(appShellCss).toMatch(
+      /\.ui-as-menu__subpanel\[data-sub-side="left"\]\s*\{[^}]*right:\s*calc\(100%\s*\+\s*4px\);[^}]*left:\s*auto;/,
+    )
+    expect(appShellCss).toMatch(
+      /\.ui-as-menu__subpanel\[data-sub-side="left"\]::before\s*\{\s*right:\s*-8px;\s*left:\s*auto;\s*\}/,
+    )
+    expect(appShellCss).toMatch(
+      /\.ui-as-menu__subpanel\s*\{[^}]*max-width:\s*var\(--as-subpanel-max-w,\s*none\);[^}]*max-height:\s*var\(--as-subpanel-max-h,\s*none\);/,
+    )
+
+    const appShellSource = readFileSync(
+      new URL('../components/affect/app-shell.tsx', import.meta.url),
+      'utf8',
+    )
+    expect(appShellSource).toContain('el.addEventListener("animationend", schedule)')
+    expect(appShellSource).toContain('onPointerEnter={(e) => applySubmenuLayout(e.currentTarget)}')
+    expect(appShellSource).toContain('onFocus={(e) => applySubmenuLayout(e.currentTarget)}')
+
+    const viewerCss = readFileSync(
+      new URL('../features/artifacts/viewer.css', import.meta.url),
+      'utf8',
+    )
+    expect(viewerCss).not.toContain(".k-av-more [data-align='end'] .ui-as-menu__subpanel")
   })
 })
