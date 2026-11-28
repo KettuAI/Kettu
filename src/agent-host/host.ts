@@ -2242,6 +2242,7 @@ export class AgentHost {
         ),
       routine: routineHooks,
       botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
+      botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
       task: taskHooks,
       cards: {
         waiting: (sessionId) => this.workflowSuggestions.waitingCount(sessionId),
@@ -2422,6 +2423,7 @@ export class AgentHost {
         sendMessage: async (sessionId, content) => {
           await this.sessions.queue(sessionId, content)
         },
+        markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         deleteSession: (sessionId) => this.sessions.delete(sessionId),

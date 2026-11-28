@@ -383,6 +383,7 @@ function developerInstructions(
     ...(options.memory ? [options.memory.text] : []),
     ...(options.role ? [options.role] : []),
     ...(options.workspace ? [options.workspace] : []),
+    ...(options.botContext ? [options.botContext] : []),
   ]
   return prompts.length > 0 ? { developerInstructions: prompts.join('\n\n') } : {}
 }

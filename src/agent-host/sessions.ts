@@ -777,8 +777,10 @@ export interface SessionManagerDeps {
   settings: () => HostSettings
   /** What a routine's run hears of its session; set once the routines manager exists. */
   routine?: RoutineSessionHooksRef
-  /** 返回 Bot 主会话恢复时应绑定的专属工作域权限范围；不提供时仅在新建主会话时设置。 */
+  /** Returns the workspace-scoped permission boundary restored for a Bot main session. */
   botMainScope?(botId: string, agentId: AgentId): PermissionScope | null
+  /** Returns the hidden `<kettu-bot-context>` system block for a Bot main session. */
+  botMainContext?(botId: string): Promise<string | null>
   /** What a workflow step hears of its session; set once the task engine exists. */
   task?: TaskSessionHooksRef
   /** The workflow suggestions that wait for the user's answer in a session, which it counts. */
@@ -1637,6 +1639,8 @@ export class SessionManager {
   private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
+  /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
+  private readonly dirtyBotContextSessions = new Set<string>()
   /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
   private readonly genuiWaits = new Map<string, (answer: GenUiAnswer) => void>()
   /** Each first use of an app that waits, by the computer use service's request id. */
@@ -6091,6 +6095,7 @@ export class SessionManager {
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
+    const botContext = await this.botMainContextFor(sessionId, record)
     const append = runtime?.connection.systemPromptAppend
       ? kettuAhead(
           reached
@@ -6099,6 +6104,7 @@ export class SessionManager {
           memory?.text ?? null,
           role,
           workspacePrompt,
+          botContext,
         )
       : null
     return {
@@ -6114,6 +6120,7 @@ export class SessionManager {
       ...(record.instructionsAhead ? { promptAhead: true } : {}),
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
+      ...(botContext ? { botContext } : {}),
       ...(workspace.extraRoots.length > 0 ? { additionalDirectories: workspace.extraRoots } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.deps.settings().promptSuggestions ? { suggestions: true } : {}),
@@ -6469,7 +6476,33 @@ export class SessionManager {
     )
   }
 
+  /** Marks a Bot main session so its next turn injects refreshed hidden Bot context on the wire. */
+  markBotContextDirty(sessionId: string): void {
+    this.dirtyBotContextSessions.add(sessionId)
+  }
+
+  /** Reads the hidden `<kettu-bot-context>` block for a Bot main session, if any. */
+  private async botMainContextFor(
+    sessionId: string,
+    record: SessionRecord,
+  ): Promise<string | null> {
+    if (record.origin !== 'bot_main' || !record.bot?.botId || !this.deps.botMainContext) {
+      return null
+    }
+    try {
+      const text = await this.deps.botMainContext(record.bot.botId)
+      return text && text.trim() ? text : null
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read Bot context for ${sessionId}: ${(error as Error).message}`,
+      )
+      return null
+    }
+  }
+
   private dropLive(live: Live): void {
+    this.dirtyBotContextSessions.delete(live.id)
     this.stopSuggesting(live.id)
     // A card still waiting goes unanswered; the session's next start asks again.
     const card = this.projectCards.get(live.id)
@@ -10886,7 +10919,14 @@ export class SessionManager {
     const memory = (await this.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
     const workspacePrompt = this.workspacePromptFor(record, runtime)
-    return kettuAhead(tools && this.deps.mcp && text ? text : null, memory, role, workspacePrompt)
+    const botContext = await this.botMainContextFor(live.id, record)
+    return kettuAhead(
+      tools && this.deps.mcp && text ? text : null,
+      memory,
+      role,
+      workspacePrompt,
+      botContext,
+    )
   }
 
   /** The agent that had the session before any takeover. */
@@ -12119,15 +12159,24 @@ export class SessionManager {
         ? await this.withCarried(live, connection, carry, resolved.wire, turn.entryId)
         : resolved.wire
       // A slash command must open the prompt to be one, so what goes ahead waits for the next.
-      const ahead = opensWithCommand(resolved.wire) ? null : await this.aheadText(live, connection)
+      const slash = opensWithCommand(resolved.wire)
+      const ahead = slash ? null : await this.aheadText(live, connection)
       if (turn.ended) return
       let wire = carried
       if (ahead) {
         live.record.memorySentTo = live.record.acpSessionId
         if (turn.entryId) live.record.memorySentAt = turn.entryId
         else delete live.record.memorySentAt
+        this.dirtyBotContextSessions.delete(live.id)
         this.persist(live)
         wire = [{ type: 'text', text: `${ahead}\n\n` }, ...carried]
+      } else if (!slash && this.dirtyBotContextSessions.has(live.id)) {
+        const botContext = await this.botMainContextFor(live.id, live.record)
+        if (turn.ended) return
+        this.dirtyBotContextSessions.delete(live.id)
+        if (botContext) {
+          wire = [{ type: 'text', text: `${botContext}\n\n` }, ...carried]
+        }
       }
       const attached = await this.pluginAttachments(live, turn, resolved.wire)
       if (turn.ended) return
@@ -18088,18 +18137,20 @@ function sessionRole(role: FoundRole): SessionRole {
   return { name: role.ref, title: role.title, instructions: role.instructions }
 }
 
-/** Kettu's guide, marked as such, then its memory, role, and multi-directory workspace block; null when none. */
+/** Kettu's guide, marked as such, then its memory, role, multi-directory workspace, and Bot context blocks; null when none. */
 function kettuAhead(
   guide: string | null,
   memory: string | null,
   role: string | null = null,
   workspace: string | null = null,
+  botContext: string | null = null,
 ): string | null {
   const parts = [
     guide ? `<kettu-guide>\n${guide}\n</kettu-guide>` : null,
     memory,
     role,
     workspace,
+    botContext,
   ].filter((part): part is string => part !== null)
   return parts.length > 0 ? parts.join('\n\n') : null
 }

@@ -7,6 +7,7 @@ import { githubReferenceFromLink } from '@shared/git'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   isSkillCommand,
+  stripLegacyBotContext,
   type Attachment,
   type ContentRef,
   type ThreadEntry,
@@ -206,7 +207,8 @@ export function UserContentView({
 function textOf(content: readonly UserContent[]): string {
   return content
     .filter((c): c is Extract<UserContent, { type: 'text' }> => c.type === 'text')
-    .map((c) => c.text)
+    .map((c) => stripLegacyBotContext(c.text))
+    .filter(Boolean)
     .join('\n\n')
 }
 

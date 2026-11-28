@@ -3,7 +3,7 @@ import {
   type ReturnedMessage,
   type SessionSummary,
 } from '@shared/agent-host'
-import type { AgentId, UserContent } from '@shared/thread'
+import { stripLegacyBotContext, type AgentId, type UserContent } from '@shared/thread'
 import {
   clearDraft,
   draftedSessions,
@@ -342,7 +342,7 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
     ...attachmentContent(held),
   ]
   const { content } = await host('sessions.rewind', { sessionId, entryId, draft })
-  const rawMessage = promptText(content)
+  const rawMessage = stripLegacyBotContext(promptText(content))
   const parsedArtifacts = splitAttachedArtifactsPrompt(rawMessage)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawMessage
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
@@ -367,7 +367,7 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
 /** Put back: the turns an edit set aside return, and the composer holds what it did before it. */
 export async function putBackRewound(sessionId: string): Promise<void> {
   const { draft } = await host('sessions.putBack', { sessionId })
-  const raw = promptText(draft)
+  const raw = stripLegacyBotContext(promptText(draft))
   const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
@@ -421,7 +421,7 @@ export async function takeReturnedMessages(
   }
   for (const { sessionId, content } of messages) {
     const draft = sessionId ?? NEW_SESSION_DRAFT
-    const raw = promptText(content)
+    const raw = stripLegacyBotContext(promptText(content))
     const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
     const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
     const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)

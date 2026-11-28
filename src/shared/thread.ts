@@ -3040,3 +3040,15 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
 }
 
 const ARTIFACT_ACTIONS = new Set<string>(['create', 'update', 'restore', 'delete'])
+
+const LEGACY_BOT_CONTEXT_RE =
+  /^<kettu-bot-context>\r?\n[\s\S]*?\r?\n<\/kettu-bot-context>(?:\r?\n)*/
+
+/**
+ * Strips the legacy `<kettu-bot-context>...</kettu-bot-context>` system preamble that earlier
+ * builds prepended directly into a Bot main conversation's user message text.
+ */
+export function stripLegacyBotContext(text: string): string {
+  if (!text.startsWith('<kettu-bot-context>')) return text
+  return text.replace(LEGACY_BOT_CONTEXT_RE, '')
+}

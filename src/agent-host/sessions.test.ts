@@ -68,6 +68,7 @@ function manager(
     worktrees?: Partial<WorktreeManager>
     timings?: Partial<SessionTimings>
     settingsTargets?: SessionManagerDeps['settingsTargets']
+    botMainContext?: SessionManagerDeps['botMainContext']
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
   } = {},
@@ -115,6 +116,7 @@ function manager(
     ...(extra.worktrees ? { worktrees: extra.worktrees as WorktreeManager } : {}),
     ...(extra.timings ? { timings: extra.timings } : {}),
     ...(extra.settingsTargets ? { settingsTargets: extra.settingsTargets } : {}),
+    ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
   managers.push(sessions)
@@ -4748,7 +4750,12 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
         targetMode: 'local',
         targets: [],
         scope: { level: 'edit', web: true },
-        limits: { maxConcurrent: 3, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 50,
+          timeLimitMinutes: 60 as const,
+          maxUnattendedRounds: 10,
+        },
         paused: false,
         mainSessionId: null,
         createdAt: 1,
@@ -4928,5 +4935,188 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     } finally {
       connection.close()
     }
+  })
+
+  it('injects bot_main context via system options or wire-only prefix without polluting stored user messages', async () => {
+    const botWorkspace = path.join(dir, 'bots', 'bot-ctx', 'workspace')
+    const baseBot = {
+      id: 'bot-ctx',
+      name: 'Dev Manager',
+      handle: 'dev',
+      description: 'Coordinates sessions.',
+      avatar: { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const },
+      model: null,
+      effort: null,
+      targetMode: 'local' as const,
+      targets: [],
+      scope: { level: 'edit' as const, web: true },
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 50,
+        timeLimitMinutes: 60 as const,
+        maxUnattendedRounds: 10,
+      },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+
+    // 1. ownInstructions agent receives botContext in SessionOptions; dirty refresh goes wire-only.
+    let preambleText = '<kettu-bot-context>\nVersion 1\n</kettu-bot-context>'
+    const ownNewSession = vi.fn(async () => ({ sessionId: 'acp-own', config: [] }))
+    const ownPrompts: Array<readonly unknown[]> = []
+    const ownRuntime = {
+      init: { capabilities: { mcpHttp: true }, agentInfo: null },
+      connection: {
+        ownInstructions: true,
+        newSession: ownNewSession,
+        prompt: vi.fn(async (_sid: string, blocks: readonly unknown[]) => {
+          ownPrompts.push(blocks)
+          return { stopReason: 'end_turn' as const }
+        }),
+        register: () => {},
+        unregister: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.0.0',
+    }
+    const { sessions: ownSessions } = manager(
+      {},
+      {
+        botMainContext: async () => preambleText,
+        agents: {
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          ensureReady: async () => ownRuntime,
+          runtime: () => ownRuntime,
+          status: () => ({ capabilities: ownRuntime.init.capabilities }),
+        },
+      },
+    )
+    await ownSessions.load()
+    const { sessionId: ownId } = await ownSessions.createBotMainSession({
+      bot: { ...baseBot, agentId: 'claude-code' },
+      workspaceDir: botWorkspace,
+      workspaceScoped: true,
+      title: 'Dev Manager',
+    })
+    expect(ownNewSession).toHaveBeenCalledWith(
+      botWorkspace,
+      expect.objectContaining({ botContext: preambleText }),
+    )
+    await ownSessions.queue(ownId, [{ type: 'text', text: '1' }])
+    await vi.waitFor(() => expect(ownPrompts).toHaveLength(1))
+    expect(ownPrompts[0]).toEqual([{ type: 'text', text: '1' }])
+    const ownSnap1 = await ownSessions.open(ownId)
+    expect(ownSnap1.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
+      [{ type: 'text', text: '1' }],
+    ])
+
+    // Config change marks session dirty -> next turn injects refreshed preamble wire-only.
+    preambleText = '<kettu-bot-context>\nVersion 2\n</kettu-bot-context>'
+    ownSessions.markBotContextDirty(ownId)
+    await ownSessions.queue(ownId, [{ type: 'text', text: '2' }])
+    await vi.waitFor(() => expect(ownPrompts).toHaveLength(2))
+    expect(ownPrompts[1]).toEqual([
+      { type: 'text', text: `${preambleText}\n\n` },
+      { type: 'text', text: '2' },
+    ])
+    const ownSnap2 = await ownSessions.open(ownId)
+    expect(ownSnap2.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
+      [{ type: 'text', text: '1' }],
+      [{ type: 'text', text: '2' }],
+    ])
+
+    // 2. systemPromptAppend agent receives botContext inside systemPromptAppend.
+    const appendNewSession = vi.fn(async () => ({ sessionId: 'acp-append', config: [] }))
+    const appendRuntime = {
+      init: { capabilities: { mcpHttp: true }, agentInfo: null },
+      connection: {
+        systemPromptAppend: true,
+        newSession: appendNewSession,
+        prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const })),
+        register: () => {},
+        unregister: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.0.0',
+    }
+    const { sessions: appendSessions } = manager(
+      {},
+      {
+        botMainContext: async () => preambleText,
+        agents: {
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => appendRuntime,
+          runtime: () => appendRuntime,
+          status: () => ({ capabilities: appendRuntime.init.capabilities }),
+        },
+      },
+    )
+    await appendSessions.load()
+    await appendSessions.createBotMainSession({
+      bot: { ...baseBot, agentId: 'antigravity' },
+      workspaceDir: botWorkspace,
+      workspaceScoped: false,
+      title: 'Dev Manager',
+    })
+    expect(appendNewSession).toHaveBeenCalledWith(
+      botWorkspace,
+      expect.objectContaining({ systemPromptAppend: expect.stringContaining('Version 2') }),
+    )
+
+    // 3. Plain agent without ownInstructions/systemPromptAppend gets wire-only ahead prefix once.
+    const plainPrompts: Array<readonly unknown[]> = []
+    const plainRuntime = {
+      init: { capabilities: { mcpHttp: true }, agentInfo: null },
+      connection: {
+        newSession: vi.fn(async () => ({ sessionId: 'acp-plain', config: [] })),
+        prompt: vi.fn(async (_sid: string, blocks: readonly unknown[]) => {
+          plainPrompts.push(blocks)
+          return { stopReason: 'end_turn' as const }
+        }),
+        register: () => {},
+        unregister: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.0.0',
+    }
+    const { sessions: plainSessions } = manager(
+      {},
+      {
+        botMainContext: async () => preambleText,
+        agents: {
+          name: () => 'Pi',
+          signedIn: () => {},
+          ensureReady: async () => plainRuntime,
+          runtime: () => plainRuntime,
+          status: () => ({ capabilities: plainRuntime.init.capabilities }),
+        },
+      },
+    )
+    await plainSessions.load()
+    const { sessionId: plainId } = await plainSessions.createBotMainSession({
+      bot: { ...baseBot, agentId: 'pi' },
+      workspaceDir: botWorkspace,
+      workspaceScoped: false,
+      title: 'Dev Manager',
+    })
+    await plainSessions.queue(plainId, [{ type: 'text', text: 'hello' }])
+    await vi.waitFor(() => expect(plainPrompts).toHaveLength(1))
+    expect(plainPrompts[0]).toEqual([
+      { type: 'text', text: `${preambleText}\n\n` },
+      { type: 'text', text: 'hello' },
+    ])
+    const plainSnap = await plainSessions.open(plainId)
+    expect(plainSnap.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
+      [{ type: 'text', text: 'hello' }],
+    ])
+
+    // Second turn does not resend the bot context prefix.
+    await plainSessions.queue(plainId, [{ type: 'text', text: 'follow up' }])
+    await vi.waitFor(() => expect(plainPrompts).toHaveLength(2))
+    expect(plainPrompts[1]).toEqual([{ type: 'text', text: 'follow up' }])
   })
 })
