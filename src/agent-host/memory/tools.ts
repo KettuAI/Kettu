@@ -84,7 +84,8 @@ export const MEMORY_TOOLS: Tool[] = [
       "Lists the entries of Kettu's memory with their ids and when each was last updated, " +
       `${LIST_PAGE} per layer at a time, newest first: when the index the session started with ` +
       'says some were left out or may be out of date, and to go through a whole layer when ' +
-      'remember says it is full.',
+      'remember says it is full. It has no search or query argument: page with offset and match ' +
+      'the lines yourself.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -103,7 +104,10 @@ export const MEMORY_TOOLS: Tool[] = [
     name: READ_MEMORY_TOOL,
     title: 'Read a memory',
     description:
-      "Reads an entry of Kettu's memory in full, when its line in the index bears on the task.",
+      "Reads an entry of Kettu's memory in full, when its line in the index bears on the task. " +
+      'Give both layer (the heading it is listed under: project, bot or global) and id (the text ' +
+      'in brackets before its line, such as {"layer": "project", "id": "relay"}); there is no ' +
+      'slug or name argument.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID },
