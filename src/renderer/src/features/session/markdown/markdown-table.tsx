@@ -10,7 +10,7 @@ import {
 } from 'streamdown'
 import { BlockAction, BlockCopy } from './block-frame'
 import { downloadText } from './download'
-import { numericColumns, proseColumns, tableSize } from './table-columns'
+import { applyTableColumnMarks, numericColumns, proseColumnKinds, tableSize } from './table-columns'
 
 type Overflow = { left: boolean; right: boolean }
 
@@ -90,27 +90,17 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
   const scroller = useRef<HTMLDivElement>(null)
   const overflow = useOverflow(scroller)
   const numeric = useMemo(() => numericColumns(node), [node])
-  const prose = useMemo(() => proseColumns(node), [node])
+  const prose = useMemo(() => proseColumnKinds(node), [node])
   const size = useMemo(() => tableSize(node), [node])
 
   // Streamdown draws the cells, so the column marks go on them once they are in the page.
   useLayoutEffect(() => {
     const el = table.current
     if (!el) return
-    const numericSet = new Set(numeric)
-    const proseSet = new Set(prose)
-    for (const row of el.rows) {
-      const cells = row.cells
-      for (let i = 0; i < cells.length; i++) {
-        const cell = cells[i]!
-        const isNum = numericSet.has(i)
-        if (cell.hasAttribute('data-numeric') !== isNum) cell.toggleAttribute('data-numeric', isNum)
-        const isProse = proseSet.has(i)
-        if (cell.hasAttribute('data-prose') !== isProse) cell.toggleAttribute('data-prose', isProse)
-      }
-    }
+    applyTableColumnMarks(el, numeric, prose)
   }, [numeric, prose, children])
 
+  const scrollable = overflow.left || overflow.right
   const data = () => (table.current ? extractTableDataFromElement(table.current) : null)
   return (
     <div data-table-frame="">
@@ -119,6 +109,7 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
         data-table-scroll=""
         data-fade-left={overflow.left || undefined}
         data-fade-right={overflow.right || undefined}
+        tabIndex={scrollable ? 0 : undefined}
       >
         <table ref={table} data-streamdown="table" className={className}>
           {children}

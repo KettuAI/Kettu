@@ -1264,6 +1264,8 @@
    classes Streamdown puts on each element. Sizes are in em of the prose size, so Text size
    scales them; the spec's pixel values are those of the default 15 px. */
 .markdown {
+  min-width: 0;
+  max-width: 100%;
   font-family: var(--font-prose);
   font-feature-settings: var(--prose-features);
   font-size: calc(var(--prose-size) * var(--prose-scale));
@@ -1273,6 +1275,10 @@
   color: var(--prose-text);
   overflow-wrap: anywhere;
   user-select: text;
+
+  & > .markdown-chunk {
+    min-width: 0;
+  }
 
   & :where(p) {
     margin: 0 0 0.8em;
@@ -1578,21 +1584,28 @@
     font-family: var(--font-sans);
   }
   & [data-table-scroll] {
+    max-width: 100%;
     overflow-x: auto;
     overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  & [data-table-scroll]:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: -1.5px;
+    border-radius: var(--radius-code) var(--radius-code) 0 0;
   }
   & [data-table-scroll][data-fade-right] {
-    mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
   }
   & [data-table-scroll][data-fade-left] {
-    mask-image: linear-gradient(to left, black calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
   }
   & [data-table-scroll][data-fade-left][data-fade-right] {
     mask-image: linear-gradient(
       to right,
       transparent,
-      black 32px,
-      black calc(100% - 32px),
+      black 24px,
+      black calc(100% - 24px),
       transparent
     );
   }
@@ -1628,13 +1641,24 @@
   & [data-streamdown='table-cell'] {
     color: var(--text-primary);
     font-size: calc(var(--prose-size) - 1.5px);
+    vertical-align: top;
   }
-  /* A column of words wraps instead of stretching the table (markdown-table.tsx); its floor stays
-     under the width that makes it one, so it is never wider than its words. */
+  /* Prose and long code columns wrap cleanly while holding a readable minimum measure so multi-
+     column tables scroll horizontally rather than collapsing into narrow vertical strips. */
   & [data-streamdown='table-cell'][data-prose] {
-    min-width: 10em;
+    min-width: 12em;
     white-space: normal;
+    overflow-wrap: anywhere;
     text-wrap: pretty;
+  }
+  & [data-streamdown='table-cell'][data-prose='wide'] {
+    min-width: 17em;
+  }
+  &
+    [data-streamdown='table-cell'][data-prose]
+    :is([data-streamdown='inline-code'], [data-file-ref]) {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {
     text-align: right;

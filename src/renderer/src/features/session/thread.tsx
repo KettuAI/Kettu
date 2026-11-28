@@ -1019,7 +1019,7 @@ export const Thread = memo(function Thread({
         >
           <MessageScrollerContent
             ref={content}
-            className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-4"
+            className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
             onPointerOver={onContentPointerOver}
             onPointerLeave={onContentPointerLeave}
           >
