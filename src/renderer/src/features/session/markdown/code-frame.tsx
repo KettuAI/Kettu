@@ -15,6 +15,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { CodeBlock, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { TurnDots } from '../turn-dots'
 import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
 import { fenceFileName, fenceLanguage, fenceStartLine, foldLines } from './code-meta'
 import { CommandBar } from './command-bar'
@@ -72,12 +73,23 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
     const Loaded = loadedMermaidBlock
     if (Loaded) return <Loaded {...props} />
     return (
-      <Suspense fallback={<CodeFrame {...props} />}>
+      <Suspense fallback={<DiagramLoadingFallback />}>
         <MermaidBlock {...props} />
       </Suspense>
     )
   }
   return <CodeFrame {...props} />
+}
+
+/** Quiet placeholder shown while the lazy Mermaid renderer chunk loads. */
+function DiagramLoadingFallback() {
+  const { t } = useTranslation('session')
+  return (
+    <div data-block-frame="" className="block-drawing">
+      <TurnDots phase="working" />
+      <span>{t('block.drawingDiagram')}</span>
+    </div>
+  )
 }
 
 /** A shell block of an agent's reply: a command bar when its session's host runs the language. */
@@ -129,44 +141,62 @@ export function CodeFrame({
   // A block still being written shows every line, so it never shrinks under the reader.
   const { shown, hidden } = foldLines(code, folded && !isIncomplete)
   const foldable = !isIncomplete && foldLines(code, true).hidden > 0
+  const lineCount = code.replace(/\n$/, '').split('\n').length
+  const compact = !isIncomplete && !name && !file && !foldable && lineCount <= 3
   return (
     <BlockFrame
       ref={frameRef}
       data-wrap={wrap || undefined}
+      data-compact={compact || undefined}
       // The number column fits the block's last line number.
       style={
         {
-          '--code-digits': String((startLine ?? 1) + code.split('\n').length - 1).length,
+          '--code-digits': String((startLine ?? 1) + lineCount - 1).length,
         } as CSSProperties
       }
       header={
-        <>
-          {name ?? (file && <FileName path={file} />)}
-          {lang && <span className="block-frame-lang">{lang}</span>}
-          <BlockSpacer />
-          <BlockAction label={t('block.wrap')} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
-            <HugeiconsIcon icon={TextWrapIcon} strokeWidth={1.9} aria-hidden />
-          </BlockAction>
-          <BlockCopy text={code} label={t('block.copy')} />
-        </>
+        compact ? undefined : (
+          <>
+            {name ?? (file && <FileName path={file} />)}
+            {lang && <span className="block-frame-lang">{lang}</span>}
+            <BlockSpacer />
+            <div className="block-frame-tools">
+              <BlockAction
+                label={t('block.wrap')}
+                aria-pressed={wrap}
+                onClick={() => setWrap(!wrap)}
+              >
+                <HugeiconsIcon icon={TextWrapIcon} strokeWidth={1.9} aria-hidden />
+              </BlockAction>
+              <BlockCopy text={code} label={t('block.copy')} />
+            </div>
+          </>
+        )
       }
     >
+      {compact && (
+        <div className="block-frame-float">
+          <BlockCopy text={code} label={t('block.copy')} />
+        </div>
+      )}
       <CodeBlock
         code={shown}
         language={lang}
         isIncomplete={isIncomplete}
-        lineNumbers
+        lineNumbers={!compact}
         startLine={startLine}
       />
       {foldable && (
-        <button
-          type="button"
-          className="block-frame-more"
-          aria-expanded={!folded}
-          onClick={() => setFolded(!folded)}
-        >
-          {folded ? t('block.showMore', { count: hidden }) : t('block.showLess')}
-        </button>
+        <div className="block-frame-fold" data-folded={folded || undefined}>
+          <button
+            type="button"
+            className="block-frame-more"
+            aria-expanded={!folded}
+            onClick={() => setFolded(!folded)}
+          >
+            {folded ? t('block.showMore', { count: hidden }) : t('block.showLess')}
+          </button>
+        </div>
       )}
     </BlockFrame>
   )

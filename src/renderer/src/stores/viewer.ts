@@ -12,6 +12,10 @@ export interface ViewerRequest {
   item: ViewerItem
   /** The item's place, which the item grows from; focus returns to what had it before. */
   from: HTMLElement | null
+  /** 'media' uses the dark lightbox scrim; 'canvas' uses a frameless theme-matched vector canvas. */
+  surface?: 'media' | 'canvas'
+  /** Soft paper backdrop behind dark-stroke SVGs when opened in dark-mode canvas surface. */
+  paper?: boolean
 }
 
 interface ViewerStore {

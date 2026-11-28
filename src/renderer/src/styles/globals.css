@@ -87,6 +87,7 @@
   --background-color-code-block: var(--bg-code-block);
   --background-color-scrim: var(--scrim);
   --background-color-viewer-scrim: var(--viewer-scrim);
+  --background-color-viewer-canvas-scrim: var(--viewer-canvas-scrim);
   --text-color-primary: var(--text-primary);
   --text-color-secondary: var(--text-secondary);
   --text-color-tertiary: var(--text-tertiary);
@@ -1572,15 +1573,14 @@
     border-top: 1px solid var(--border-subtle);
   }
 
-  /* A table sits in a thin frame as wide as its columns need, which scrolls sideways when it is
-     wider than the reply, its hidden edge fading (markdown-table.tsx); numbers line up on the
-     right. */
+  /* A borderless magazine-style table: horizontal rules only, wide tables scroll sideways with
+     fading edges, numeric columns align right, and copy/CSV actions reveal quietly below the
+     bottom rule without ever overlapping header or body cells (markdown-table.tsx). */
   & [data-table-frame] {
     position: relative;
     width: fit-content;
     max-width: 100%;
-    overflow: hidden;
-    border-radius: var(--radius-code);
+    margin-block: 0.9em 0.15em;
     font-family: var(--font-sans);
   }
   & [data-table-scroll] {
@@ -1592,7 +1592,7 @@
   & [data-table-scroll]:focus-visible {
     outline: 1.5px solid var(--focus-ring-color);
     outline-offset: -1.5px;
-    border-radius: var(--radius-code) var(--radius-code) 0 0;
+    border-radius: var(--radius-code);
   }
   & [data-table-scroll][data-fade-right] {
     mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
@@ -1610,8 +1610,7 @@
     );
   }
   /* Never stretched to the reply's width: the browser would hand the spare room out by content,
-     so a short first column would take most of it. It fills the frame only where the footer is
-     wider. */
+     so a short first column would take most of it. */
   & [data-streamdown='table'] {
     min-width: 100%;
     margin: 0;
@@ -1623,17 +1622,21 @@
   & [data-streamdown='table-header'] {
     background: transparent;
   }
-  /* Rows of 34 px and a 30 px header, each with its 1 px line under it. Text size moves the
-     type and the rows with it. */
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) {
     border: 0;
-    padding: 8px 12px;
+    padding: 9px 14px 9px 0;
     line-height: calc(var(--prose-size) + 3px);
     white-space: nowrap;
     text-align: left;
+    vertical-align: top;
+  }
+  & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']):last-child {
+    padding-right: 0;
   }
   & [data-streamdown='table-header-cell'] {
-    color: var(--text-secondary);
+    padding-top: 6px;
+    padding-bottom: 8px;
+    color: var(--text-tertiary);
     font-size: calc(var(--prose-size) - 2.5px);
     font-weight: var(--font-weight-medium);
     line-height: calc(var(--prose-size) - 1px);
@@ -1661,16 +1664,27 @@
     overflow-wrap: anywhere;
   }
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])[data-numeric] {
+    padding-left: 14px;
     text-align: right;
   }
-  /* Lines on the rows, not the cells, so they run unbroken across the columns. */
+  &
+    :is(
+      [data-streamdown='table-header-cell'],
+      [data-streamdown='table-cell']
+    )[data-numeric]:first-child {
+    padding-left: 0;
+  }
+  /* Horizontal rules on the rows only; the last body row carries no bottom line. */
   & [data-streamdown='table-row'] {
     border: 0;
-    border-bottom: 1px solid var(--border-subtle);
+    border-bottom: 0.5px solid var(--border-subtle);
     transition: background-color var(--duration-fast);
   }
   & [data-streamdown='table-header'] > [data-streamdown='table-row'] {
-    border-bottom-color: var(--border-default);
+    border-bottom: 1px solid var(--border-default);
+  }
+  & [data-streamdown='table-body'] > [data-streamdown='table-row']:last-child {
+    border-bottom: 0;
   }
   & [data-streamdown='table-body'] > [data-streamdown='table-row']:hover {
     background: var(--bg-hover);
@@ -1678,21 +1692,27 @@
   & [data-streamdown='table-cell'] [data-streamdown='inline-code'] {
     font-size: calc(var(--prose-size) - 3px + var(--code-size-offset));
   }
-  & [data-table-footer] {
+  & [data-table-tools] {
     display: flex;
     align-items: center;
-    gap: 12px;
-    height: 32px;
-    padding: 0 8px 0 12px;
-    color: var(--text-tertiary);
-    font-size: 12px;
-    line-height: 1;
+    justify-content: flex-end;
+    gap: 2px;
+    height: 26px;
+    padding-top: 2px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-fast);
     & .block-frame-action {
       width: 24px;
       height: 24px;
-      /* The button's own padding would hold it at 28 px wide. */
       padding: 0;
     }
+  }
+  & [data-table-frame]:hover > [data-table-tools],
+  & [data-table-frame]:focus-within > [data-table-tools],
+  & [data-table-tools]:has([data-copied]) {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   /* Maths: inline formulas keep the line's height; one on its own line is centered on a subtle
@@ -1802,14 +1822,15 @@
   font-synthesis-style: auto;
 }
 
-/* The frame for code, shell output, SVG and diagrams in a reply: a white card, with a 34 px
-   header that names the block on the left and holds its actions on the right (block-frame.tsx). */
+/* The frame for code, shell output, SVG and diagrams in a reply: a soft tinted sunken well with
+   no harsh outer border or drop shadow, a quiet 32 px header without a divider line, and actions
+   that stay invisible until hovered or focused (block-frame.tsx). */
 .block-frame {
   position: relative;
   overflow: hidden;
   border-radius: var(--radius-code);
-  background: var(--thread-card);
-  box-shadow: var(--thread-card-shadow);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 12.5px;
@@ -1818,24 +1839,48 @@
   overflow-wrap: normal;
   user-select: text;
 }
-/* The frame's edge, drawn over its content so a preview's ground cannot cover it. */
-.markdown [data-table-frame]::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-  pointer-events: none;
-}
 .block-frame-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  padding: 0 6px 0 12px;
-  box-shadow: inset 0 calc(var(--hairline) * -1) 0 var(--border-default);
+  height: 32px;
+  padding: 0 8px 0 14px;
   color: var(--text-secondary);
   white-space: nowrap;
+}
+.block-frame-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+.block-frame:hover .block-frame-tools,
+.block-frame:focus-within .block-frame-tools,
+.block-frame-tools:has([data-copied]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.block-frame-float {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-tile);
+  background: color-mix(in srgb, var(--bg-code-block) 88%, transparent);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+.block-frame:hover > .block-frame-float,
+.block-frame:focus-within > .block-frame-float,
+.block-frame-float:has([data-copied]) {
+  opacity: 1;
+  pointer-events: auto;
 }
 .block-frame-icon {
   width: 14px;
@@ -1845,8 +1890,9 @@
   flex-shrink: 0;
   color: var(--text-tertiary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-variant-ligatures: none;
+  letter-spacing: 0.01em;
 }
 .block-frame-name {
   min-width: 0;
@@ -1870,67 +1916,171 @@
     height: 13px;
   }
 }
-/* Folds a long block, or opens it again: the full width of the frame's foot. */
+/* Folds a long block with a soft gradient fade and a quiet centered pill instead of a hard bar. */
+.block-frame-fold {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 10px;
+}
+.block-frame-fold[data-folded] {
+  margin-top: -28px;
+  padding: 16px 0 10px;
+  background: linear-gradient(to bottom, transparent, var(--bg-code-block) 68%);
+  pointer-events: none;
+}
 .block-frame-more {
-  display: block;
-  width: 100%;
-  height: 30px;
-  box-shadow: inset 0 1px 0 var(--border-subtle);
-  color: var(--text-tertiary);
-  font-size: 12px;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: var(--font-weight-medium);
   outline: none;
   transition:
     color var(--duration-fast),
     background-color var(--duration-fast);
   &:hover {
-    background: var(--bg-hover);
-    color: var(--text-secondary);
+    background: var(--bg-surface);
+    color: var(--text-primary);
   }
   &:focus-visible {
     outline: 1.5px solid var(--focus-ring-color);
-    outline-offset: -2px;
+    outline-offset: 1px;
   }
 }
 .block-frame-error {
   margin: 0;
   padding: 8px 14px 10px;
-  box-shadow: inset 0 1px 0 var(--border-subtle);
+  box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
   color: var(--danger);
   font-size: 12px;
 }
-/* An SVG or a diagram, bare in the prose at its own size, centered in the column when narrower;
-   its actions show at its corner. */
+/* Quiet streaming placeholder for Mermaid & SVG blocks while tokens are still arriving. */
+.block-drawing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 14px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.block-drawing [data-turn-dots],
+.block-frame-header [data-turn-dots] {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: currentColor;
+  color: var(--thread-fox);
+}
+.block-drawing-toggle {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-tile);
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  outline: none;
+  transition:
+    background-color var(--duration-fast),
+    color var(--duration-fast);
+  &:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: -1px;
+  }
+}
+/* Restrained single-line diagram error bar with collapsible source underneath. */
+.block-diagram-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px 9px 14px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+  & > svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: var(--warning);
+  }
+}
+.block-diagram-error-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* An SVG or a diagram, transparent and borderless directly in the prose; bare hover icons sit at
+   the top right. Dark-stroke SVGs opt into a soft paper sheet in dark mode via data-paper. */
 .block-picture {
   position: relative;
-  width: fit-content;
-  max-width: 100%;
-  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 16px 8px 12px;
+  border-radius: var(--radius-code);
+  background: transparent;
+  transition: background-color var(--duration-fast);
   & > img {
     display: block;
     max-width: 100%;
     height: auto;
   }
 }
+.block-picture[data-paper] {
+  padding: 18px;
+  background: var(--svg-paper);
+}
 .block-picture-actions {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 4px;
+  right: 4px;
   display: flex;
+  align-items: center;
   gap: 2px;
-  padding: 2px;
-  border-radius: calc(var(--radius-tile) + 2px);
-  background: var(--thread-card);
-  box-shadow: var(--thread-card-shadow);
+  padding: 0;
+  background: transparent;
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-fast);
 }
 .block-picture:hover > .block-picture-actions,
-.block-picture:focus-within > .block-picture-actions {
+.block-picture:focus-within > .block-picture-actions,
+.block-picture-actions:has([data-copied]) {
   opacity: 1;
+  pointer-events: auto;
 }
-@media (hover: none), (pointer: coarse), (max-width: 719px) {
-  .block-picture-actions {
-    opacity: 1;
+.block-picture[data-paper] .block-picture-actions .block-frame-action {
+  color: var(--svg-paper-muted);
+  &:hover {
+    background: var(--svg-paper-hover);
+    color: var(--svg-paper-ink);
   }
 }
 /* Isolate Mermaid's temporary measurement container from the document flow and layout tree. */
@@ -1965,11 +2115,15 @@ body > div[id^='dkettu-mermaid-'] {
   border: 0;
   border-radius: 0;
   background: transparent;
-  padding: 10px 0;
+  padding: 2px 0 11px;
   font-family: var(--font-mono);
   font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
   font-variant-ligatures: none;
   line-height: 1.7;
+  scrollbar-width: thin;
+}
+.block-frame[data-compact] [data-streamdown='code-block-body'] {
+  padding: 10px 0;
 }
 .block-frame [data-streamdown='code-block-body'] pre {
   margin: 0;
@@ -1983,6 +2137,9 @@ body > div[id^='dkettu-mermaid-'] {
   display: block;
   padding: 0 14px 0 calc(28px + max(18px, var(--code-digits, 2) * 1ch));
 }
+.block-frame[data-compact] [data-streamdown='code-block-body'] code > span {
+  padding: 0 14px;
+}
 /* The column grows with the block's last line number, set by the frame as --code-digits. */
 .block-frame [data-streamdown='code-block-body'] code > span::before {
   position: absolute;
@@ -1991,22 +2148,25 @@ body > div[id^='dkettu-mermaid-'] {
   margin: 0;
   color: var(--syntax-comment);
   font-size: inherit;
-  opacity: 1;
+  opacity: 0.72;
+}
+.block-frame[data-compact] [data-streamdown='code-block-body'] code > span::before {
+  display: none;
 }
 .block-frame[data-wrap] [data-streamdown='code-block-body'] pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* A shell block of an agent's reply, on the same white card: no header, the code beside Copy and
-   Run, each line after a faint `$` and wrapped, so all of it shows before it runs. Once run, the
-   run's state and its terminal's last lines grow underneath (command-bar.tsx). */
+/* A shell block of an agent's reply, on the same soft tinted well: no header, each line after a
+   faint `$` spanning the full width at rest, with Copy and Run floating in from the right on
+   hover, focus or while the menu is open (command-bar.tsx). */
 .command-bar {
   position: relative;
   overflow: hidden;
   border-radius: var(--radius-code);
-  background: var(--thread-card);
-  box-shadow: var(--thread-card-shadow);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 12.5px;
@@ -2016,20 +2176,55 @@ body > div[id^='dkettu-mermaid-'] {
   user-select: text;
 }
 .command-bar-main {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 7px 7px 7px 0;
+  padding: 8px 14px 8px 0;
 }
 .command-bar-code {
   flex: 1;
   min-width: 0;
 }
 .command-bar-actions {
+  position: absolute;
+  top: 7px;
+  right: 8px;
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
+  padding-left: 28px;
+  background: linear-gradient(to right, transparent, var(--bg-code-block) 24px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+.command-bar:hover .command-bar-actions,
+.command-bar:focus-within .command-bar-actions,
+.command-bar[data-menu-open] .command-bar-actions,
+.command-bar-actions:has([data-copied]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .block-frame-tools,
+  .block-frame-float,
+  .block-picture-actions,
+  .markdown [data-table-tools] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .command-bar-main {
+    padding-right: 8px;
+  }
+  .command-bar-actions {
+    position: static;
+    padding-left: 0;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .command-bar [data-streamdown='code-block'] {
   margin: 0;
@@ -2089,16 +2284,14 @@ body > div[id^='dkettu-mermaid-'] {
   font-size: 12px;
 }
 
-/* Run: a white button with a green play mark, its options behind the chevron. */
+/* Run: a quiet surface button with a green play mark, its options behind the chevron. */
 .command-run-button {
   display: inline-flex;
   flex: none;
   height: 26px;
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--bg-raised);
-  box-shadow:
-    inset 0 0 0 var(--hairline) var(--border-strong),
-    var(--elevation-card);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
   transition: opacity var(--duration-fast) ease;
   & > button {
     display: inline-flex;
@@ -2142,19 +2335,19 @@ body > div[id^='dkettu-mermaid-'] {
   color: var(--text-tertiary);
 }
 
-/* What a run is doing, on a light ground under the bar; fox while it waits for a password. */
+/* What a run is doing, on the same tinted ground under the bar; fox while it waits for a password. */
 .command-run {
   padding-bottom: 8px;
-  background: var(--bg-code-block);
-  box-shadow: inset 0 var(--hairline) 0 var(--border-default);
+  background: transparent;
+  box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
   animation: command-run-in var(--duration-fast) ease-out;
 }
 .command-run:is([data-state='ended'], [data-state='gone']) {
   padding-bottom: 0;
 }
 .command-run[data-state='password'] {
-  background: color-mix(in srgb, var(--thread-fox) 7%, var(--thread-card));
-  box-shadow: inset 0 var(--hairline) 0 color-mix(in srgb, var(--thread-fox) 26%, transparent);
+  background: color-mix(in srgb, var(--thread-fox) 8%, transparent);
+  box-shadow: inset 0 var(--hairline) 0 color-mix(in srgb, var(--thread-fox) 24%, transparent);
 }
 @keyframes command-run-in {
   from {

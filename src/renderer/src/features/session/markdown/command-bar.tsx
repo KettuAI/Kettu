@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   CheckmarkCircle02Icon,
@@ -74,6 +74,7 @@ export function CommandBar({
   const run = useReplyRunsStore((s) => s.byKey[key] ?? null)
   const starting = useReplyRunsStore((s) => key in s.starting)
   const problem = useReplyRunsStore((s) => s.problems[key] ?? null)
+  const [menuOpen, setMenuOpen] = useState(false)
   const runnable =
     !isIncomplete && session !== undefined && allowed && replyCommandProblem(command) === null
   const agent = session ? agentName(session.agentId, hostId) : ''
@@ -102,6 +103,7 @@ export function CommandBar({
       className="command-bar"
       data-transcript={transcript || undefined}
       data-run={run ? '' : undefined}
+      data-menu-open={menuOpen || undefined}
     >
       <div className="command-bar-main">
         <div className="command-bar-code">
@@ -118,6 +120,8 @@ export function CommandBar({
             <RunButton
               agent={agent}
               starting={starting}
+              menuOpen={menuOpen}
+              onMenuOpenChange={setMenuOpen}
               onRun={(notify) => void start(notify)}
               onPut={() => emitAppEvent({ kind: 'run-in-terminal', panel: sessionId, command })}
             />
@@ -144,11 +148,15 @@ export function CommandBar({
 function RunButton({
   agent,
   starting,
+  menuOpen,
+  onMenuOpenChange,
   onRun,
   onPut,
 }: {
   agent: string
   starting: boolean
+  menuOpen: boolean
+  onMenuOpenChange: (open: boolean) => void
   onRun: (notify: boolean) => void
   onPut: () => void
 }) {
@@ -164,7 +172,7 @@ function RunButton({
         <HugeiconsIcon icon={PlayIcon} strokeWidth={1.9} aria-hidden />
         {t('command.run')}
       </button>
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
         <DropdownMenuTrigger
           render={
             <button

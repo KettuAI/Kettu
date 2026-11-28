@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Download01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Download01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { CodeBlock } from 'streamdown'
@@ -7,6 +7,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { useNearView } from '@renderer/features/session/media/near-view'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
+import { TurnDots } from '../turn-dots'
 import {
   BlockAction,
   BlockCopy,
@@ -15,7 +16,7 @@ import {
   BlockSpacer,
   PreviewSourceSwitch,
 } from './block-frame'
-import { CodeFrame, type BlockProps } from './code-frame'
+import type { BlockProps } from './code-frame'
 import { downloadText } from './download'
 import {
   getCachedMermaidPicture,
@@ -28,10 +29,11 @@ import {
 import { openPicture } from './open-picture'
 
 /**
- * A Mermaid diagram, drawn in the theme's colors and drawn again when the theme changes, with
+ * A Mermaid diagram, drawn in the theme's soft palette and redrawn when the theme changes, with
  * its source a click away. Mermaid's strict security level sanitizes the labels, and the picture
  * is an image. Rendered SVGs live in a bounded module-level LRU cache so switching back to a
- * session paints immediately without re-running Mermaid. While the block streams it shows as code.
+ * session paints immediately without re-running Mermaid. While streaming or rendering, a quiet
+ * compact placeholder prevents layout jumps, with source available on demand.
  */
 export default function MermaidBlock(props: BlockProps) {
   const { code, isIncomplete } = props
@@ -42,6 +44,7 @@ export default function MermaidBlock(props: BlockProps) {
   const uid = useId()
   const frameRef = useRef<HTMLDivElement>(null)
   const [source, setSource] = useState(false)
+  const [peekSource, setPeekSource] = useState(false)
   const [settled, setSettled] = useState<{ key: string; result: MermaidRenderResult } | null>(null)
 
   const snapshot = getMermaidThemeSnapshot(dark, theme, fonts)
@@ -77,8 +80,48 @@ export default function MermaidBlock(props: BlockProps) {
     }
   }, [shouldRender, code, snapshot.themeKey, dark, theme, fonts])
 
-  if (isIncomplete) return <CodeFrame {...props} />
-  if (!drawn) return <CodeFrame {...props} frameRef={frameRef} />
+  if (isIncomplete || !drawn) {
+    if (!peekSource) {
+      return (
+        <div ref={frameRef} data-block-frame="" className="block-drawing">
+          <TurnDots phase="working" />
+          <span>{t('block.drawingDiagram')}</span>
+          <button
+            type="button"
+            className="block-drawing-toggle"
+            onClick={() => setPeekSource(true)}
+          >
+            {t('block.showSource')}
+          </button>
+        </div>
+      )
+    }
+    return (
+      <BlockFrame
+        ref={frameRef}
+        header={
+          <>
+            <TurnDots phase="working" />
+            <span className="block-frame-lang">mermaid</span>
+            <BlockSpacer />
+            <button
+              type="button"
+              className="block-drawing-toggle"
+              onClick={() => setPeekSource(false)}
+            >
+              {t('block.hideSource')}
+            </button>
+            <div className="block-frame-tools">
+              <BlockCopy text={code} label={t('block.copy')} />
+            </div>
+          </>
+        }
+      >
+        <CodeBlock code={code} language="mermaid" isIncomplete={isIncomplete} lineNumbers />
+      </BlockFrame>
+    )
+  }
+
   const failed = 'error' in drawn
   const download = !failed && (
     <BlockAction
@@ -101,7 +144,7 @@ export default function MermaidBlock(props: BlockProps) {
           onOpen: (from) =>
             openPicture({
               key,
-              xml: drawn.xml,
+              xml: drawn.viewXml ?? drawn.xml,
               name: t('block.diagram'),
               alt: t('block.diagram'),
               from,
@@ -112,11 +155,25 @@ export default function MermaidBlock(props: BlockProps) {
             <BlockAction label={t('block.source')} onClick={() => setSource(true)}>
               <HugeiconsIcon icon={SourceCodeIcon} strokeWidth={1.9} aria-hidden />
             </BlockAction>
-            {download}
             <BlockCopy text={code} label={t('block.copy')} />
+            {download}
           </>
         }
       />
+    )
+  }
+  if (failed && !peekSource) {
+    return (
+      <div data-block-frame="" className="block-diagram-error">
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.9} aria-hidden />
+        <span className="block-diagram-error-text" title={drawn.error || undefined}>
+          {t('block.diagramFailed')}
+        </span>
+        <button type="button" className="block-drawing-toggle" onClick={() => setPeekSource(true)}>
+          {t('block.showSource')}
+        </button>
+        <BlockCopy text={code} label={t('block.copy')} />
+      </div>
     )
   }
   return (
@@ -126,7 +183,7 @@ export default function MermaidBlock(props: BlockProps) {
           <span className="block-frame-lang">mermaid</span>
           <span className="block-frame-name">{t('block.diagram')}</span>
           <BlockSpacer />
-          {!failed && (
+          {!failed ? (
             <PreviewSourceSwitch
               source={source}
               onChange={setSource}
@@ -136,9 +193,19 @@ export default function MermaidBlock(props: BlockProps) {
                 source: t('block.source'),
               }}
             />
+          ) : (
+            <button
+              type="button"
+              className="block-drawing-toggle"
+              onClick={() => setPeekSource(false)}
+            >
+              {t('block.hideSource')}
+            </button>
           )}
-          {download}
-          <BlockCopy text={code} label={t('block.copy')} />
+          <div className="block-frame-tools">
+            {download}
+            <BlockCopy text={code} label={t('block.copy')} />
+          </div>
         </>
       }
     >

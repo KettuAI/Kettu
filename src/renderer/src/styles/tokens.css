@@ -20,7 +20,8 @@
   /* Inline code: the fox, muted, on a faint fox ground. */
   --bg-code-inline: rgb(242 88 27 / 10%);
   --code-inline: #a8431c;
-  --bg-code-block: #f7f7f8;
+  --bg-code-block: #f5f5f7;
+  --code-block-ring: none;
   --bg-hover: rgb(0 0 0 / 4%);
   /* Pressed, and a highlighted menu item. */
   --bg-selected: rgb(0 0 0 / 6%);
@@ -159,6 +160,22 @@
   /* Behind the media viewer, dark in both themes, since pictures read best on dark; the dark
      blocks leave it to this one. */
   --viewer-scrim: oklch(0.14 0 0 / 92%);
+  /* Frameless vector canvas viewer (diagrams & SVGs): follows the active theme. */
+  --viewer-canvas-scrim: rgb(255 255 255 / 96%);
+  /* Soft paper ground behind dark-stroke SVGs in dark mode (transparent in light mode). */
+  --svg-paper: transparent;
+  --svg-paper-ink: var(--text-primary);
+  --svg-paper-muted: var(--text-tertiary);
+  --svg-paper-hover: var(--bg-hover);
+  /* Diagram semantic palette for Mermaid flowcharts: soft blue primary nodes on clean surfaces. */
+  --diagram-node-bg: #ffffff;
+  --diagram-node-border: #d5dae3;
+  --diagram-primary-bg: #eef4fe;
+  --diagram-primary-border: #adc9f7;
+  --diagram-primary-ink: #164999;
+  --diagram-cluster-bg: #f7f8fa;
+  --diagram-edge: #9ca5b4;
+  --diagram-label-bg: #ffffff;
   /* A search match marked in its text. */
   --mark: oklch(0.88 0.14 92 / 55%);
   /* The squares behind a transparent picture, so a dark or light one shows on either theme. */
@@ -770,7 +787,8 @@
     --bg-tray: #222222;
     --bg-code-inline: rgb(255 106 43 / 14%);
     --code-inline: #f2a27c;
-    --bg-code-block: #161618;
+    --bg-code-block: #1b1b1f;
+    --code-block-ring: inset 0 0 0 0.5px rgb(255 255 255 / 5%);
     --bg-hover: rgb(255 255 255 / 6%);
     --bg-selected: rgb(255 255 255 / 8%);
     --bg-raised: #2a2a2d;
@@ -873,6 +891,19 @@
     --canvas: #ffffff;
     --scrollbar-thumb: rgb(230 236 245 / 20%);
     --scrim: rgb(0 0 0 / 50%);
+    --viewer-canvas-scrim: rgb(20 20 22 / 96%);
+    --svg-paper: #ececef;
+    --svg-paper-ink: #1d1d1f;
+    --svg-paper-muted: #5c5c63;
+    --svg-paper-hover: rgb(0 0 0 / 7%);
+    --diagram-node-bg: #202026;
+    --diagram-node-border: #34363f;
+    --diagram-primary-bg: #1b2538;
+    --diagram-primary-border: #324d78;
+    --diagram-primary-ink: #9bc0fb;
+    --diagram-cluster-bg: #1a1b20;
+    --diagram-edge: #626977;
+    --diagram-label-bg: #141416;
     --mark: oklch(0.8 0.13 88 / 32%);
     --checker: rgb(230 236 245 / 7%);
     --media-control: rgb(255 255 255 / 92%);
@@ -1226,7 +1257,8 @@
   --bg-tray: #222222;
   --bg-code-inline: rgb(255 106 43 / 14%);
   --code-inline: #f2a27c;
-  --bg-code-block: #161618;
+  --bg-code-block: #1b1b1f;
+  --code-block-ring: inset 0 0 0 0.5px rgb(255 255 255 / 5%);
   --bg-hover: rgb(255 255 255 / 6%);
   --bg-selected: rgb(255 255 255 / 8%);
   --bg-raised: #2a2a2d;
@@ -1328,6 +1360,19 @@
   --canvas: #ffffff;
   --scrollbar-thumb: rgb(230 236 245 / 20%);
   --scrim: rgb(0 0 0 / 50%);
+  --viewer-canvas-scrim: rgb(20 20 22 / 96%);
+  --svg-paper: #ececef;
+  --svg-paper-ink: #1d1d1f;
+  --svg-paper-muted: #5c5c63;
+  --svg-paper-hover: rgb(0 0 0 / 7%);
+  --diagram-node-bg: #202026;
+  --diagram-node-border: #34363f;
+  --diagram-primary-bg: #1b2538;
+  --diagram-primary-border: #324d78;
+  --diagram-primary-ink: #9bc0fb;
+  --diagram-cluster-bg: #1a1b20;
+  --diagram-edge: #626977;
+  --diagram-label-bg: #141416;
   --mark: oklch(0.8 0.13 88 / 32%);
   --checker: rgb(230 236 245 / 7%);
   --media-control: rgb(255 255 255 / 92%);
@@ -1691,6 +1736,15 @@
   --thread-float-shadow:
     0 0 0 0.5px var(--border-default),
     0 6px 16px -6px light-dark(rgb(0 0 0 / 20%), rgb(0 0 0 / 60%));
+  --viewer-canvas-scrim: color-mix(in srgb, var(--bg-app) 96%, transparent);
+  --diagram-node-bg: var(--bg-surface);
+  --diagram-node-border: var(--border-default);
+  --diagram-primary-bg: color-mix(in srgb, var(--control-on) 12%, var(--bg-surface));
+  --diagram-primary-border: color-mix(in srgb, var(--control-on) 38%, var(--bg-surface));
+  --diagram-primary-ink: var(--text-primary);
+  --diagram-cluster-bg: var(--bg-subtle);
+  --diagram-edge: var(--border-strong);
+  --diagram-label-bg: var(--bg-app);
 
   --terminal-selection-tint: var(--selection);
   --pane-muted: var(--icon-default);
