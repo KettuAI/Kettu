@@ -569,14 +569,49 @@ export interface WorktreeFailure {
   message: string
 }
 
+/** One linked repository worktree inside a multi-repository session task folder. */
+export interface WorktreeRepositoryRecord {
+  /** Source repository root on disk. */
+  repo: string
+  /** Linked worktree path inside the task folder. */
+  path: string
+  base: string
+  baseOid: string
+}
+
+/** A repository kept on disk during task-folder removal, with why it was not removed. */
+export interface WorktreeKeptRepository {
+  repo: string
+  path: string
+  reason: string
+}
+
 /** The worktree a session works in, as its summary carries it. */
 export interface SessionWorktree {
   path: string
+  /** Working directory inside the task folder matching projectPath; omitted when equal to `path`. */
+  cwd?: string
   branch: string
   base: string // the ref it was cut from, as named when it was created
   baseOid: string
+  /** Linked repository worktrees inside a task folder; absent for single-repository worktrees. */
+  repositories?: WorktreeRepositoryRecord[]
+  /** Repositories left behind after a partial removal (e.g. uncommitted changes). */
+  kept?: WorktreeKeptRepository[]
   state: WorktreeState
   failure?: WorktreeFailure // with state 'setup-failed'
+}
+
+/** Per-repository inspection details for a task-folder worktree. */
+export interface WorktreeRepositoryInspection {
+  repo: string
+  path: string
+  exists: boolean
+  branchExists: boolean
+  head: string | null
+  uncommitted: number
+  unpushed: number
+  merged: boolean
 }
 
 /** A worktree's state when the user is asked what to remove. */
@@ -593,7 +628,12 @@ export interface WorktreeInspection {
   unpushed: number
   /** Every change of the branch is already in its base, by ancestry or as a squash merge. */
   merged: boolean
+  /** Per-repository inspection entries for a task-folder worktree. */
+  repositories?: WorktreeRepositoryInspection[]
 }
+
+/** Default threshold at or below which multi-repo worktrees select all valid repositories. */
+export const WORKTREE_DEFAULT_REPO_LIMIT = 8
 
 /** How a project prepares and names the worktrees of its sessions. */
 export interface ProjectWorktreeSettings {
@@ -601,6 +641,8 @@ export interface ProjectWorktreeSettings {
   copy: string[] // literal paths relative to the project, besides its .worktreeinclude
   setup: string | null // the command run in a new worktree
   waitForSetup: boolean // the first message waits for the command
+  /** Default repositories selected for multi-repo worktrees; omitted uses the <= 8 rule. */
+  repositories?: 'all' | string[]
 }
 
 export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'
@@ -647,6 +689,8 @@ export interface RepositorySummary {
   /** Changed, untracked and conflicted entries, each counted once. */
   changed: number
   github: { owner: string; repo: string } | null
+  /** Set when the repository has no commits yet (unborn HEAD). */
+  unborn?: true
   /** Set when git could not read it, such as when it stopped being a repository. */
   failed?: true
 }

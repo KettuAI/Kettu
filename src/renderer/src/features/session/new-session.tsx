@@ -53,7 +53,8 @@ import {
   useAgentsStore,
   usePlanReadings,
 } from '@renderer/stores/agents'
-import { useGitStore } from '@renderer/stores/git'
+import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
+import { needsRepositorySummaries } from '@renderer/stores/project-repos'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
   activeProjects,
@@ -144,7 +145,15 @@ import { chooseWorkflow, taskStarted, useWorkflowChoice } from './new-session/wo
 import { WorkflowMenu, TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { runsSteps } from './new-session/workflow-picks'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
-import { currentBase, useWorktreeStatus } from './new-session/worktree-base'
+import {
+  currentBase,
+  useWorktreeRepoCandidates,
+  useWorktreeStatus,
+} from './new-session/worktree-base'
+import {
+  resolveSelectedWorktreeRepos,
+  shouldUseMultiRepoWorktree,
+} from './new-session/worktree-repos'
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
@@ -387,11 +396,44 @@ function DraftComposer({
   const held = heldBy === null ? null : attachmentsBlock(attachments, box.source.text)
   const holdsMessage = useBoxText(box, (text) => hasMessage(text, attachments, artifacts))
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
-  // with a commit chooses one.
+  // with a commit (or a multi-repo project with at least one valid repository) chooses one.
   const workingPath = !parent && !inScratch && project ? (projectPath ?? project.path) : null
   const gitStatus = useWorktreeStatus(workingPath ?? '')
+  const multiRepoWorktree = !parent && !inScratch && shouldUseMultiRepoWorktree(project)
+  const repoCandidates = useWorktreeRepoCandidates(multiRepoWorktree ? project : null, workingPath)
+  const ownerProjectPath = project?.path ?? workingPath ?? ''
+  const userPickedRepos = useWorktreeChoice((s) =>
+    ownerProjectPath ? s.repositories[ownerProjectPath] : undefined,
+  )
+  const defaultRepoSetting = useWorktreeChoice((s) =>
+    ownerProjectPath ? s.defaultRepositories[ownerProjectPath] : undefined,
+  )
+  const selectedWorktreeRepos = useMemo(
+    () =>
+      multiRepoWorktree
+        ? resolveSelectedWorktreeRepos(repoCandidates, userPickedRepos, defaultRepoSetting)
+        : [],
+    [multiRepoWorktree, repoCandidates, userPickedRepos, defaultRepoSetting],
+  )
+  const canUseWorktree = !!gitStatus || (multiRepoWorktree && repoCandidates.length > 0)
+  const plainProjectRoot =
+    multiRepoWorktree &&
+    !!project?.repositories?.some((repo) => repo.source === 'root' && !repo.git)
+  const shouldLoadProjectRepos =
+    !parent && !inScratch && !!project && needsRepositorySummaries(project)
+  useEffect(() => {
+    if (shouldLoadProjectRepos && project) {
+      void loadProjectRepositories(project.path).catch(() => {})
+    }
+  }, [shouldLoadProjectRepos, project])
+
+  const whereWorktree = useWorktreeChoice((s) =>
+    workingPath ? s.where[workingPath] === 'worktree' : false,
+  )
+  const noWorktreeRepos =
+    canUseWorktree && multiRepoWorktree && whereWorktree && selectedWorktreeRepos.length === 0
   const branchHeld = useWorktreeChoice((s) =>
-    gitStatus && workingPath && s.where[workingPath] === 'worktree'
+    canUseWorktree && workingPath && s.where[workingPath] === 'worktree'
       ? branchHold(s, workingPath)
       : null,
   )
@@ -415,7 +457,7 @@ function DraftComposer({
     !!workflow && workflow.workflow.steps[0]?.by === 'agent' && !!status && !runsSteps(status)
   const canSend = workflow
     ? !!agentId && !!taskProject && holdsMessage && !held && attachments.length === 0 && !firstOff
-    : !!agentId && ready && holdsMessage && !held && !branchHeld
+    : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos
   const config = useStartConfig(agentId, undefined, hostId)
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useKettuRoles(hostId)
@@ -568,7 +610,11 @@ function DraftComposer({
       // A worktree chosen before the project's status is read is still a worktree.
       const worktree =
         workingPath && !inScratch
-          ? worktreeRequest(workingPath, gitStatus ? currentBase(gitStatus) : null)
+          ? worktreeRequest(
+              workingPath,
+              gitStatus ? currentBase(gitStatus) : null,
+              multiRepoWorktree ? selectedWorktreeRepos : undefined,
+            )
           : null
       void startNewSession(
         agentId,
@@ -594,13 +640,15 @@ function DraftComposer({
           ? t('newSession.workflow.stepAgents')
           : workflow && attachments.length > 0
             ? t('newSession.workflow.textOnly')
-            : !workflow && branchHeld === 'invalid'
-              ? t('worktree.branchInvalid')
-              : !workflow && branchHeld === 'failed'
-                ? t('worktree.templateFailed', { message: templateError })
-                : !workflow && branchHeld === 'reading'
-                  ? t('worktree.templateReading')
-                  : (held?.message ?? null)
+            : !workflow && noWorktreeRepos
+              ? t('worktree.selectAtLeastOneRepo')
+              : !workflow && branchHeld === 'invalid'
+                ? t('worktree.branchInvalid')
+                : !workflow && branchHeld === 'failed'
+                  ? t('worktree.templateFailed', { message: templateError })
+                  : !workflow && branchHeld === 'reading'
+                    ? t('worktree.templateReading')
+                    : (held?.message ?? null)
   const blockedEnter = useBlockedEnter({
     // A missing folder is said under the box already.
     reason: folderMissing ? null : blocked,
@@ -800,8 +848,15 @@ function DraftComposer({
                 )}
                 {workflow && gitStatus ? (
                   <TaskWorktreeTag base={currentBase(gitStatus)} />
-                ) : gitStatus && workingPath ? (
-                  <WorktreeMenu projectPath={workingPath} status={gitStatus} />
+                ) : canUseWorktree && workingPath ? (
+                  <WorktreeMenu
+                    projectPath={workingPath}
+                    status={gitStatus}
+                    ownerProjectPath={project?.path}
+                    multiRepo={multiRepoWorktree}
+                    plainRoot={plainProjectRoot}
+                    repoCandidates={repoCandidates}
+                  />
                 ) : parent?.worktree ? (
                   <WorktreeTrayTag worktree={parent.worktree} />
                 ) : (
@@ -826,7 +881,15 @@ function DraftComposer({
         {workflow && gitStatus ? (
           <TaskWorktreeNote base={currentBase(gitStatus)} />
         ) : (
-          gitStatus && workingPath && <WorktreeNote projectPath={workingPath} status={gitStatus} />
+          canUseWorktree &&
+          workingPath && (
+            <WorktreeNote
+              projectPath={workingPath}
+              status={gitStatus}
+              multiRepo={multiRepoWorktree}
+              selectedRepoCount={selectedWorktreeRepos.length}
+            />
+          )
         )}
         {agentId && role && (
           <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />

@@ -87,6 +87,7 @@ import {
   isRepositoryName,
   type ProjectWorktreeSettings,
   type WorktreeInspection,
+  type WorktreeRepositoryInspection,
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/report'
@@ -168,7 +169,7 @@ import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { MAX_IGNORED_REPOSITORIES, normalizeRepositoryPath } from './project-repositories'
 import { MAX_PROJECT_FOLDERS, PROJECT_NAME_MAX } from './projects'
 import { TITLE_CHARS } from './session-tools'
-import { MAX_WORKTREE_COPY_PATHS } from './storage'
+import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from './storage'
 import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 
@@ -479,11 +480,43 @@ function baseRef(o: Fields, key: string): string {
   return value
 }
 
-/** `sessions.create`'s new worktree: where it is cut from, and the user's branch name. */
-function worktreeRequest(value: unknown): { base: string; branch?: string } {
+function repositoryPaths(
+  o: Fields,
+  key: string,
+  platform: Platform,
+  allowEmpty: boolean,
+): string[] {
+  const value = o[key]
+  if (
+    !Array.isArray(value) ||
+    (!allowEmpty && value.length === 0) ||
+    value.length > MAX_WORKTREE_REPOSITORIES
+  ) {
+    throw invalidParams(
+      `${key} must be a list of ${allowEmpty ? 0 : 1} to ${MAX_WORKTREE_REPOSITORIES} repository paths`,
+    )
+  }
+  const paths = value.map((item: unknown, index) => {
+    const at = `${key}[${index}]`
+    return absolutePath({ [at]: item }, at, platform)
+  })
+  return [...new Set(paths)]
+}
+
+/** `sessions.create`'s new worktree: where it is cut from, branch name, and selected repositories. */
+function worktreeRequest(
+  value: unknown,
+  platform: Platform,
+): { base: string; branch?: string; repositories?: string[] } {
   const o = fields(value)
   const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
-  return { base: baseRef(o, 'base'), ...(branch === undefined ? {} : { branch }) }
+  const repositories =
+    o.repositories === undefined ? undefined : repositoryPaths(o, 'repositories', platform, false)
+  return {
+    base: baseRef(o, 'base'),
+    ...(branch === undefined ? {} : { branch }),
+    ...(repositories === undefined ? {} : { repositories }),
+  }
 }
 
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -551,7 +584,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     agentId: agentId(o),
     options: configValues(o.options ?? {}),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
-    ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree) }),
+    ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
   }
 }
@@ -626,9 +659,30 @@ function count(o: Fields, key: string): number {
 }
 
 /** The state the user was shown before removing a worktree. */
-function inspection(value: unknown): WorktreeInspection {
+function inspection(value: unknown, platform: Platform): WorktreeInspection {
   const o = fields(value)
   const head = o.head === null ? null : objectId(o, 'head')
+  let repositories: WorktreeRepositoryInspection[] | undefined
+  if (o.repositories !== undefined) {
+    if (!Array.isArray(o.repositories) || o.repositories.length > MAX_WORKTREE_REPOSITORIES) {
+      throw invalidParams(
+        `expected.repositories must be a list of at most ${MAX_WORKTREE_REPOSITORIES} items`,
+      )
+    }
+    repositories = o.repositories.map((item: unknown): WorktreeRepositoryInspection => {
+      const r = fields(item)
+      return {
+        repo: absolutePath(r, 'repo', platform),
+        path: absolutePath(r, 'path', platform),
+        exists: flag(r, 'exists'),
+        branchExists: flag(r, 'branchExists'),
+        head: r.head === null ? null : objectId(r, 'head'),
+        uncommitted: count(r, 'uncommitted'),
+        unpushed: count(r, 'unpushed'),
+        merged: flag(r, 'merged'),
+      }
+    })
+  }
   return {
     exists: flag(o, 'exists'),
     branchExists: flag(o, 'branchExists'),
@@ -636,6 +690,7 @@ function inspection(value: unknown): WorktreeInspection {
     uncommitted: count(o, 'uncommitted'),
     unpushed: count(o, 'unpushed'),
     merged: flag(o, 'merged'),
+    ...(repositories === undefined ? {} : { repositories }),
   }
 }
 
@@ -678,11 +733,20 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
   ) {
     throw invalidParams(t('validate.setupCommand', { max: MAX_SETUP_COMMAND }), { field: 'setup' })
   }
+  let repositories: ProjectWorktreeSettings['repositories']
+  if (o.repositories !== undefined) {
+    if (o.repositories === 'all') {
+      repositories = 'all'
+    } else {
+      repositories = repositoryPaths(o, 'repositories', platform, true)
+    }
+  }
   return {
     branchTemplate: template,
     copy: [...new Set(copy)],
     setup,
     waitForSetup: flag(o, 'waitForSetup'),
+    ...(repositories === undefined ? {} : { repositories }),
   }
 }
 
@@ -2429,7 +2493,7 @@ export function createValidators(platform: Platform): Validators {
         ...(title !== undefined ? { title } : {}),
         ...(scope !== undefined ? { scope } : {}),
         ...(bot !== undefined ? { bot } : {}),
-        ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree) } : {}),
+        ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
       }
     },
     'sessions.prepare': (params) => {
@@ -2689,7 +2753,11 @@ export function createValidators(platform: Platform): Validators {
       if (o.branch !== 'keep' && o.branch !== 'delete') {
         throw invalidParams('branch must be "keep" or "delete"')
       }
-      return { sessionId: sessionId(o), branch: o.branch, expected: inspection(o.expected) }
+      return {
+        sessionId: sessionId(o),
+        branch: o.branch,
+        expected: inspection(o.expected, platform),
+      }
     },
     'worktrees.retrySetup': session,
     'worktrees.skipSetup': session,
@@ -2698,6 +2766,15 @@ export function createValidators(platform: Platform): Validators {
       return {
         sessionId: sessionId(o),
         ...(o.from === undefined ? {} : { from: count(o, 'from') }),
+      }
+    },
+    'worktrees.addRepository': (params) => {
+      const o = fields(params)
+      const base = o.base === undefined ? undefined : baseRef(o, 'base')
+      return {
+        sessionId: sessionId(o),
+        repositoryPath: absolutePath(o, 'repositoryPath', platform),
+        ...(base === undefined ? {} : { base }),
       }
     },
     'sessions.switchAgent': (params) => {

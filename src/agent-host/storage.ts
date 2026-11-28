@@ -9,7 +9,11 @@ import type {
   PlanLimit,
   VersionMoveReason,
 } from '@shared/agent-host'
-import { GITHUB_PULL_REQUEST_URL, type ProjectWorktreeSettings } from '@shared/git'
+import {
+  GITHUB_PULL_REQUEST_URL,
+  type ProjectWorktreeSettings,
+  type WorktreeRepositoryRecord,
+} from '@shared/git'
 import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import type { SessionTaskRef } from '@shared/workflow'
@@ -369,9 +373,13 @@ export interface ProjectRecord {
  */
 export interface WorktreeRecord {
   path: string
+  /** Working directory inside a task folder matching projectPath; omitted when equal to `path`. */
+  cwd?: string
   branch: string
   base: string
   baseOid: string
+  /** Linked repository worktrees inside a task folder; omitted for single-repository records. */
+  repositories?: WorktreeRepositoryRecord[]
   removed?: 'worktree' | 'branch'
   pending?: true // its preparation has not finished, so a restart shows it as failed
 }
@@ -1146,15 +1154,17 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
 }
 
 export const MAX_WORKTREE_COPY_PATHS = 100
+export const MAX_WORKTREE_REPOSITORIES = 128
 const MAX_BRANCH_TEMPLATE = 200
 const MAX_SETUP_COMMAND = 8192
+const MAX_WORKTREE_REPO_PATH_CHARS = 32_767
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
 /** A project's worktree settings, key by key; one that does not read is dropped alone. */
 function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktreeSettings> } {
   if (!isRecord(value)) return {}
   const worktree: Partial<ProjectWorktreeSettings> = {}
-  const { branchTemplate, copy, setup, waitForSetup } = value
+  const { branchTemplate, copy, setup, waitForSetup, repositories } = value
   if (isString(branchTemplate) && branchTemplate.length <= MAX_BRANCH_TEMPLATE) {
     worktree.branchTemplate = branchTemplate
   }
@@ -1167,6 +1177,18 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
     worktree.setup = setup
   }
   if (typeof waitForSetup === 'boolean') worktree.waitForSetup = waitForSetup
+  if (repositories === 'all') {
+    worktree.repositories = 'all'
+  } else if (Array.isArray(repositories)) {
+    worktree.repositories = [
+      ...new Set(
+        repositories.filter(
+          (item): item is string =>
+            isString(item) && item !== '' && item.length <= MAX_WORKTREE_REPO_PATH_CHARS,
+        ),
+      ),
+    ].slice(0, MAX_WORKTREE_REPOSITORIES)
+  }
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
 
@@ -1177,6 +1199,27 @@ const UNREADABLE_WORKTREE: WorktreeRecord = {
   base: '',
   baseOid: '',
   removed: 'branch',
+}
+
+function worktreeRepositoriesOf(value: unknown): WorktreeRepositoryRecord[] | null {
+  if (!Array.isArray(value)) return null
+  const out: WorktreeRepositoryRecord[] = []
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      !isString(item.repo) ||
+      item.repo === '' ||
+      !isString(item.path) ||
+      item.path === '' ||
+      !isString(item.base) ||
+      !isString(item.baseOid) ||
+      !OBJECT_ID.test(item.baseOid)
+    ) {
+      return null
+    }
+    out.push({ repo: item.repo, path: item.path, base: item.base, baseOid: item.baseOid })
+  }
+  return out
 }
 
 function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
@@ -1190,16 +1233,27 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
     !isString(value.base) ||
     !isString(value.baseOid) ||
     !OBJECT_ID.test(value.baseOid) ||
+    (value.cwd !== undefined && (!isString(value.cwd) || value.cwd === '')) ||
     (value.removed !== undefined && value.removed !== 'worktree' && value.removed !== 'branch')
   ) {
     return { worktree: { ...UNREADABLE_WORKTREE } }
   }
+  let repositories: WorktreeRepositoryRecord[] | undefined
+  if (value.repositories !== undefined) {
+    const parsed = worktreeRepositoriesOf(value.repositories)
+    if (parsed === null || (parsed.length === 0 && value.removed === undefined)) {
+      return { worktree: { ...UNREADABLE_WORKTREE } }
+    }
+    if (parsed.length > 0) repositories = parsed
+  }
   return {
     worktree: {
       path: value.path,
+      ...(isString(value.cwd) && value.cwd !== '' ? { cwd: value.cwd } : {}),
       branch: value.branch,
       base: value.base,
       baseOid: value.baseOid,
+      ...(repositories ? { repositories } : {}),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
       ...(value.pending === true ? { pending: true as const } : {}),
     },

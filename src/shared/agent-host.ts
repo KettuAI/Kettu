@@ -1704,8 +1704,9 @@ export interface HostContract {
       options?: Record<string, string | boolean>
       prompt?: UserContent[]
       preparedId?: string
-      // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch.
-      worktree?: { base: string; branch?: string }
+      // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
+      // and `repositories` lists selected source repository roots for multi-repository projects.
+      worktree?: { base: string; branch?: string; repositories?: string[] }
       // A role to start as, by its `ref`: its instructions go to the agent with the session.
       role?: string
       // Optional explicit session title (used by remote Bot work dispatches).
@@ -2222,6 +2223,11 @@ export interface HostContract {
   'worktrees.setupLog': {
     params: { sessionId: string; from?: number }
     result: { log: string; start?: number; end?: number }
+  }
+  // Adds another project repository into a running task-folder worktree on the same branch.
+  'worktrees.addRepository': {
+    params: { sessionId: string; repositoryPath: string; base?: string }
+    result: SessionWorktree
   }
   // Hands the session to another agent between turns and sends `content` as its first turn;
   // `options` are the values chosen for that agent, `summarize` asks it to summarize first.
@@ -3024,6 +3030,7 @@ export const HOST_METHODS = [
   'worktrees.retrySetup',
   'worktrees.skipSetup',
   'worktrees.setupLog',
+  'worktrees.addRepository',
   'sessions.switchAgent',
   'sessions.delegateAgents',
   'sessions.delegate',

@@ -1,17 +1,30 @@
 // The worktree service's interface, as sessions and the host use it.
 
-import type { ProjectWorktreeSettings, WorktreeInspection } from '@shared/git'
+import type {
+  ProjectWorktreeSettings,
+  WorktreeInspection,
+  WorktreeKeptRepository,
+  WorktreeRepositoryRecord,
+} from '@shared/git'
 import type { WorktreeRecord } from '../storage'
 
 /** What a new worktree is made from; every path canonical, every name unchecked. */
 export interface WorktreeRequest {
   projectPath: string
+  /** Primary folder of the owning project when `projectPath` is a secondary folder or sub-repo. */
+  projectRoot?: string
   /** The host's chosen folder for worktrees, or null for the folder beside the project. */
   root: string | null
   /** The ref to cut from, as the user or the caller named it. */
   base: string
   /** A branch name the user wrote, used as it is once it passes the checks. */
   branch?: string
+  /** Explicit source repository roots selected for a multi-repository worktree. */
+  repositories?: string[]
+  /** All Git repository roots belonging to the project (root, discovered, and added). */
+  projectRepositories?: string[]
+  /** Project default repository selection setting (`'all'` or explicit repository paths). */
+  defaultRepositories?: 'all' | string[]
   template: string
   /** The first message's text, for `{slug}`. */
   text: string
@@ -19,6 +32,22 @@ export interface WorktreeRequest {
   issue?: string
   /** Whether a pull request already uses the branch name, from what the git service knows. */
   takenByPullRequest?: (branch: string) => boolean
+}
+
+/** Parameters to add another project repository into an existing task-folder worktree. */
+export interface AddRepositoryRequest {
+  projectRoot: string
+  sessionCwd: string
+  record: WorktreeRecord
+  repositoryPath: string
+  base?: string
+}
+
+/** Outcome of removing a worktree or task folder. */
+export interface RemoveWorktreeResult {
+  branchDeleted: boolean
+  /** Repositories left behind in a task folder (for example, due to uncommitted changes). */
+  kept?: WorktreeKeptRepository[]
 }
 
 /** A new worktree's branch to name again, from a slug a model wrote. */
@@ -45,6 +74,10 @@ export interface SetupOptions {
   projectPath: string
   env: NodeJS.ProcessEnv
   timeoutMs: number
+  /** Branch name checked out across the worktree or task folder. */
+  branch?: string
+  /** Worktree repository paths inside the container, injected via KETTU_WORKTREE_REPOSITORIES. */
+  repositories?: string[]
   signal?: AbortSignal
   onOutput?: (chunk: string) => void
 }
@@ -78,11 +111,18 @@ export interface WorktreeGit {
     projectPath: string,
     record: WorktreeRecord,
     options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
-  ): Promise<{ branchDeleted: boolean }>
+  ): Promise<RemoveWorktreeResult>
+  /** Adds another source repository to an existing task-folder worktree on the same branch. */
+  addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord>
   /** Puts the worktree back at its path from its branch, after pruning git's stale entry. */
   recreate(projectPath: string, record: WorktreeRecord): Promise<void>
   /** Drops git's entries for worktrees whose folders are gone. */
-  prune(projectPath: string): Promise<void>
+  prune(projectPath: string, record?: WorktreeRecord): Promise<void>
 }
 
-export type { ProjectWorktreeSettings, WorktreeInspection }
+export type {
+  ProjectWorktreeSettings,
+  WorktreeInspection,
+  WorktreeKeptRepository,
+  WorktreeRepositoryRecord,
+}

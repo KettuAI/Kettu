@@ -8,6 +8,7 @@ import { cn } from '@renderer/lib/utils'
 import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
 import {
   findProjectForRepoPath,
+  isPathWithinRepo,
   isSingleRootRepoProject,
   needsRepositorySummaries,
   resolveActiveRepository,
@@ -49,20 +50,31 @@ export function MainArea() {
   const layout = useViewStore((s) => s.layout)
   const paths = useViewStore((s) => shownProjects(s, projects))
   const shownSessions = useViewStore((s) => shownLayoutSessions(s).join('\n'))
+  const selectedRepos = useGitStore((s) => s.selectedRepo)
   // The worktrees the sessions in view work in, which their panels follow.
   const worktrees = useSessionsStore((s) =>
     shownSessions
       .split('\n')
       .flatMap((id) => {
-        const path = s.byId[id]?.worktree?.path
-        return path ? [path] : []
+        const wt = s.byId[id]?.worktree
+        if (!wt?.path) return []
+        if (wt.repositories && wt.repositories.length > 0) {
+          const picked = selectedRepos[wt.path]
+          const matched = picked
+            ? wt.repositories.find((entry) => sameRepoPath(entry.path, picked))
+            : undefined
+          if (matched) return [matched.path]
+          const cwd = wt.cwd ?? wt.path
+          const cwdRepo = wt.repositories.find((entry) => isPathWithinRepo(cwd, entry.path))
+          return [cwdRepo?.path ?? wt.repositories[0]!.path]
+        }
+        return [wt.path]
       })
       .join('\n'),
   )
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
-  const selectedRepos = useGitStore((s) => s.selectedRepo)
   const taskFolder = useTasksStore((s) => {
     if (main.kind !== 'task') return null
     const task = s.summaries[main.taskId]

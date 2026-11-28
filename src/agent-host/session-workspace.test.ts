@@ -93,6 +93,130 @@ describe('resolveSessionWorkspace', () => {
     )
     expect(unreadable).toEqual({ cwd: '', folders: [], extraRoots: [] })
   })
+
+  it('exposes nested sub-repo worktrees inside a task folder without leaking shared project folders', () => {
+    const ws = sessionWorkspace(
+      {
+        projectPath: '/work/KettuAI',
+        folders: ['/work/KettuAI', '/work/KettuAI/kettu', '/work/KettuAI/ios', '/code/shared-leak'],
+        worktree: {
+          path: '/tmp/worktrees/kettuai-feat',
+          cwd: '/tmp/worktrees/kettuai-feat',
+          branch: 'kettu/feat',
+          base: 'main',
+          baseOid: 'aaa111',
+          repositories: [
+            {
+              repo: '/work/KettuAI/kettu',
+              path: '/tmp/worktrees/kettuai-feat/kettu',
+              base: 'main',
+              baseOid: 'aaa111',
+            },
+            {
+              repo: '/work/KettuAI/ios',
+              path: '/tmp/worktrees/kettuai-feat/ios',
+              base: 'main',
+              baseOid: 'bbb222',
+            },
+            {
+              repo: '/work/KettuAI/ios',
+              path: '/tmp/worktrees/kettuai-feat/ios/',
+              base: 'main',
+              baseOid: 'bbb222',
+            },
+          ],
+        },
+      },
+      'darwin',
+    )
+
+    expect(ws).toEqual({
+      cwd: '/tmp/worktrees/kettuai-feat',
+      folders: [
+        '/tmp/worktrees/kettuai-feat',
+        '/tmp/worktrees/kettuai-feat/kettu',
+        '/tmp/worktrees/kettuai-feat/ios',
+      ],
+      extraRoots: [],
+    })
+    expect(ws.folders).not.toContain('/work/KettuAI')
+    expect(ws.folders).not.toContain('/code/shared-leak')
+
+    const prompt = workspacePromptBlock({
+      ...ws,
+      supportsAdditionalDirectories: true,
+      platform: 'darwin',
+    })
+    expect(prompt).toContain('kettuai-feat (primary cwd): /tmp/worktrees/kettuai-feat')
+    expect(prompt).toContain('kettu (project subdirectory): /tmp/worktrees/kettuai-feat/kettu')
+    expect(prompt).toContain('ios (project subdirectory): /tmp/worktrees/kettuai-feat/ios')
+  })
+
+  it('adds sibling task-folder worktrees outside cwd to extraRoots while isolating single-repo worktrees', () => {
+    const taskFolderWs = sessionWorkspace(
+      {
+        projectPath: '/work/KettuAI/kettu',
+        folders: ['/work/KettuAI/kettu', '/work/KettuAI/ios', '/code/kettu-cloud'],
+        worktree: {
+          path: '/tmp/worktrees/kettu-multi',
+          cwd: '/tmp/worktrees/kettu-multi/kettu',
+          branch: 'kettu/multi',
+          base: 'main',
+          baseOid: 'aaa111',
+          repositories: [
+            {
+              repo: '/work/KettuAI/kettu',
+              path: '/tmp/worktrees/kettu-multi/kettu',
+              base: 'main',
+              baseOid: 'aaa111',
+            },
+            {
+              repo: '/work/KettuAI/kettu/packages/sub',
+              path: '/tmp/worktrees/kettu-multi/kettu/packages/sub',
+              base: 'main',
+              baseOid: 'ccc333',
+            },
+            {
+              repo: '/work/KettuAI/ios',
+              path: '/tmp/worktrees/kettu-multi/ios',
+              base: 'main',
+              baseOid: 'bbb222',
+            },
+          ],
+        },
+      },
+      'linux',
+    )
+
+    expect(taskFolderWs).toEqual({
+      cwd: '/tmp/worktrees/kettu-multi/kettu',
+      folders: [
+        '/tmp/worktrees/kettu-multi/kettu',
+        '/tmp/worktrees/kettu-multi/kettu/packages/sub',
+        '/tmp/worktrees/kettu-multi/ios',
+      ],
+      extraRoots: ['/tmp/worktrees/kettu-multi/ios'],
+    })
+
+    const singleRepoWs = sessionWorkspace(
+      {
+        projectPath: '/work/KettuAI/kettu',
+        folders: ['/work/KettuAI/kettu', '/work/KettuAI/ios'],
+        worktree: {
+          path: '/tmp/worktrees/kettu-single',
+          branch: 'kettu/single',
+          base: 'main',
+          baseOid: 'aaa111',
+        },
+      },
+      'linux',
+    )
+    expect(singleRepoWs).toEqual({
+      cwd: '/tmp/worktrees/kettu-single',
+      folders: ['/tmp/worktrees/kettu-single'],
+      extraRoots: [],
+    })
+  })
 })
 
 describe('workspacePromptBlock', () => {

@@ -1,5 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowDown01Icon, Book02Icon, RefreshIcon, Search01Icon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  ArrowDown01Icon,
+  Book02Icon,
+  RefreshIcon,
+  Search01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -22,6 +28,13 @@ import { RepoRow } from './repo-row'
 /** Minimum repository count at which the switcher popover reveals its live filter input. */
 export const REPO_SEARCH_THRESHOLD = 8
 
+/** A project repository not yet added to the focused session's task-folder worktree. */
+export interface AddableWorktreeRepo {
+  path: string
+  name: string
+  locationText: string
+}
+
 /**
  * Leading repository segment of the Git pane's breadcrumb capsule:
  * - Interactive popover switcher when the project has multiple repositories;
@@ -32,17 +45,25 @@ export function RepoSwitcher({
   activeRepoRoot,
   items,
   interactive,
+  addableRepos,
+  onAddRepo,
+  onRescan,
 }: {
   projectPath: string
   activeRepoRoot: string
   items: readonly MergedRepositoryItem[]
   /** False for a single sub-repository inside a plain folder root (static label, no dropdown). */
   interactive: boolean
+  /** Project repositories that can be added into a running task-folder worktree. */
+  addableRepos?: readonly AddableWorktreeRepo[]
+  onAddRepo?: (repositoryPath: string) => Promise<void>
+  onRescan?: () => Promise<void>
 }) {
   const { t } = useTranslation('git')
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [rescanning, setRescanning] = useState(false)
+  const [addingPath, setAddingPath] = useState<string | null>(null)
   const [highlightState, setHighlightState] = useState<{ key: string; index: number }>({
     key: '',
     index: 0,
@@ -57,11 +78,19 @@ export function RepoSwitcher({
     () => summarizeProjectRepositories(items, activeRepoRoot),
     [items, activeRepoRoot],
   )
-  const showSearch = items.length >= REPO_SEARCH_THRESHOLD
+  const showSearch = items.length + (addableRepos?.length ?? 0) >= REPO_SEARCH_THRESHOLD
   const grouped = useMemo(
     () => filterAndGroupRepositories(items, showSearch ? query : ''),
     [items, showSearch, query],
   )
+  const filteredAddable = useMemo(() => {
+    const list = addableRepos ?? []
+    const q = showSearch ? query.trim().toLowerCase() : ''
+    if (!q) return list
+    return list.filter(
+      (item) => item.name.toLowerCase().includes(q) || item.locationText.toLowerCase().includes(q),
+    )
+  }, [addableRepos, showSearch, query])
 
   const highlightKey = `${open ? '1' : '0'}:${query}:${grouped.selectable.length}`
   const defaultIndex = useMemo(() => {
@@ -121,11 +150,24 @@ export function RepoSwitcher({
     if (rescanning) return
     setRescanning(true)
     try {
-      await rescanProjectRepositories(projectPath)
+      if (onRescan) await onRescan()
+      else await rescanProjectRepositories(projectPath)
     } catch {
       // Errors are stored on `repositoriesError` and handled silently here.
     } finally {
       setRescanning(false)
+    }
+  }
+
+  const handleAddRepo = async (repoPath: string): Promise<void> => {
+    if (!onAddRepo || addingPath !== null) return
+    setAddingPath(repoPath)
+    try {
+      await onAddRepo(repoPath)
+      setOpen(false)
+      setQuery('')
+    } finally {
+      setAddingPath(null)
     }
   }
 
@@ -285,7 +327,7 @@ export function RepoSwitcher({
           aria-activedescendant={activeIndex >= 0 ? `${listId}-opt-${activeIndex}` : undefined}
           className="max-h-74 overflow-y-auto overscroll-contain outline-none"
         >
-          {grouped.matchedCount === 0 ? (
+          {grouped.matchedCount === 0 && filteredAddable.length === 0 ? (
             <div className="px-3 py-5 text-center text-small text-tertiary">
               {t('repos.noMatch')}
             </div>
@@ -316,6 +358,47 @@ export function RepoSwitcher({
             </>
           ) : (
             grouped.inProject.map(renderRow)
+          )}
+          {filteredAddable.length > 0 && onAddRepo && (
+            <div data-worktree-add-repos="">
+              <div
+                className={cn(
+                  'flex h-5.5 items-center px-2 text-caption font-semibold text-tertiary',
+                  grouped.matchedCount > 0 && 'mx-1 mt-1 h-6.5 border-t border-subtle px-1 pt-1.5',
+                )}
+              >
+                {t('repos.otherRepositories')}
+              </div>
+              {filteredAddable.map((repo) => {
+                const busy = addingPath !== null && sameRepoPath(addingPath, repo.path)
+                return (
+                  <button
+                    key={repo.path}
+                    type="button"
+                    data-add-worktree-repo={repo.path}
+                    disabled={addingPath !== null}
+                    aria-label={t('repos.addToWorktree', { name: repo.name })}
+                    onClick={() => void handleAddRepo(repo.path)}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-control text-secondary transition-colors duration-(--duration-fast) outline-none select-none hover:bg-selected hover:text-primary focus-visible:bg-selected disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <span className="grid size-3.5 shrink-0 place-items-center text-tertiary">
+                      {busy ? <Spinner className="size-3" /> : <Glyph icon={Add01Icon} size={13} />}
+                    </span>
+                    <span className="min-w-0 truncate font-medium text-primary">{repo.name}</span>
+                    {repo.locationText && (
+                      <span className="min-w-0 truncate text-hint text-tertiary">
+                        {repo.locationText}
+                      </span>
+                    )}
+                    {busy && (
+                      <span className="ml-auto shrink-0 text-hint text-tertiary">
+                        {t('repos.addingToWorktree')}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
           )}
         </div>
         <div className="mx-1 mt-1 flex items-center justify-between border-t border-subtle px-1 pt-1.5 pb-0.5 text-hint text-tertiary">

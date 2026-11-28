@@ -249,7 +249,7 @@ import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, listDrives } from './path-completion'
-import { folderName, pathKey } from './paths'
+import { folderName, pathKey, samePath } from './paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { PluginHostClient } from './plugin-runtime/client'
@@ -1807,10 +1807,23 @@ export class AgentHost {
         exec: this.execRunner.exec,
         platform,
         homeDir: options.homeDir ?? os.homedir(),
+        log,
       }),
       platform,
       settings: (projectPath) => this.projects.worktreeSettings(projectPath),
       root: () => this.settings.git.worktreeRoot,
+      projectRepositories: async (projectPath) => {
+        const record =
+          this.projects.find(projectPath) ?? (await this.projects.matchRepository(projectPath))
+        if (!record) return null
+        const repositories = await this.projects.repositoriesOf(record)
+        return {
+          projectRoot: record.path,
+          repositories: repositories
+            .filter((repository) => repository.git && repository.missing !== true)
+            .map((repository) => repository.path),
+        }
+      },
       env: async () => {
         await this.env.ready()
         return this.env.agentEnv() as NodeJS.ProcessEnv
@@ -2005,7 +2018,7 @@ export class AgentHost {
           this.sessionMcp.set(sessionId, handed)
           const folder =
             record.worktree && record.worktree.removed !== 'branch'
-              ? record.worktree.path
+              ? (record.worktree.cwd ?? record.worktree.path)
               : record.projectPath
           const library = [
             ...this.settings.marketplace.mcp,
@@ -5784,6 +5797,12 @@ export class AgentHost {
       'worktrees.retrySetup': ({ sessionId }) => sessions.retryWorktreeSetup(sessionId),
       'worktrees.skipSetup': ({ sessionId }) => sessions.skipWorktreeSetup(sessionId),
       'worktrees.setupLog': ({ sessionId, from }) => sessions.worktreeSetupLog(sessionId, from),
+      'worktrees.addRepository': ({ sessionId, repositoryPath, base }) =>
+        this.gitCall(async () => {
+          const worktree = await sessions.addWorktreeRepository(sessionId, repositoryPath, base)
+          this.sendFolders()
+          return worktree
+        }),
       'sessions.switchAgent': (params, { portId, device }) => {
         this.shareSurfaces(params.sessionId, params.content)
         return sessions.switchAgent(params, portId, fromDevice(device))
@@ -6025,6 +6044,24 @@ export class AgentHost {
       'git.repositories': ({ projectPath }) =>
         this.gitProjectCall(projectPath, async (g, canonical) => {
           await this.env.ready()
+          const taskFolder = sessions.worktreeByFolder(canonical)
+          if (taskFolder?.worktree.repositories) {
+            const owner =
+              projects.find(taskFolder.record.projectOwner ?? taskFolder.record.projectPath) ?? null
+            const projectRepos = owner ? await projects.repositoriesOf(owner) : []
+            return g.repositories(
+              taskFolder.worktree.repositories.map((entry) => {
+                const matched = projectRepos.find((r) =>
+                  samePath(r.path, entry.repo, this.options.platform),
+                )
+                return {
+                  root: entry.path,
+                  name: matched?.name ?? folderName(entry.repo, this.options.platform),
+                  source: matched?.source ?? 'discovered',
+                }
+              }),
+            )
+          }
           const record = projects.find(canonical) ?? (await projects.matchRepository(canonical))
           if (record) {
             const repositories = await projects.repositoriesOf(record)

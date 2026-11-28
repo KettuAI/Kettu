@@ -6,10 +6,12 @@ import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
+import { toast } from '@renderer/components/ui/toast'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneContext, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -17,20 +19,27 @@ import {
   loadProjectRepositories,
   refreshGitProject,
   rescanProjectRepositories,
+  selectProjectRepository,
   setGitPaneTab,
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
 import {
   findProjectForRepoPath,
+  formatRepoLocation,
+  isPathWithinRepo,
   isSingleRootRepoProject,
   mergeRepositoryItems,
   needsRepositorySummaries,
+  normalizeRepoPathKey,
   repoPathBasename,
   resolveActiveRepository,
   sameRepoPath,
+  statusChangedCount,
+  type MergedRepositoryItem,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { panelSession } from '@renderer/stores/view'
 import { PILL } from '../pr-part'
 import { BADGE } from '../pr-text'
@@ -50,18 +59,104 @@ import { PullRequestPage } from './pr-page'
 export default function GitPane({ panel, projectPath }: { panel: string; projectPath: string }) {
   const { t } = useTranslation('git')
   const projects = useProjectsStore((s) => s.projects)
+  const sessionId = panelSession(panel)
+  const session = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
+  const taskWorktree =
+    session?.worktree &&
+    session.worktree.repositories &&
+    session.worktree.repositories.length > 0 &&
+    session.worktree.state !== 'removed' &&
+    session.worktree.state !== 'gone'
+      ? session.worktree
+      : null
+  const worktreeRoot = taskWorktree?.path ?? null
+
   const ownerProject = useMemo(
-    () => findProjectForRepoPath(projects, projectPath),
-    [projects, projectPath],
+    () =>
+      findProjectForRepoPath(
+        projects,
+        taskWorktree ? (session?.projectOwner ?? session?.projectPath ?? projectPath) : projectPath,
+      ),
+    [projects, taskWorktree, session?.projectOwner, session?.projectPath, projectPath],
   )
   const ownerPath = ownerProject?.path ?? null
-  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
-  const reposLoading = useGitStore((s) => (ownerPath ? !!s.repositoriesLoading[ownerPath] : false))
-  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const summaryKey = worktreeRoot ?? ownerPath
+  const summaries = useGitStore((s) => (summaryKey ? s.repositories[summaryKey] : undefined))
+  const reposLoading = useGitStore((s) =>
+    summaryKey ? !!s.repositoriesLoading[summaryKey] : false,
+  )
+  const selectedRepo = useGitStore((s) => (summaryKey ? s.selectedRepo[summaryKey] : undefined))
   const statusMap = useGitStore((s) => s.status)
 
-  const multiOrNonRoot = !!ownerProject && !isSingleRootRepoProject(ownerProject)
+  const worktreeItems = useMemo<MergedRepositoryItem[]>(() => {
+    if (!taskWorktree?.repositories) return []
+    const summaryByKey = new Map(
+      (summaries ?? []).map((item) => [normalizeRepoPathKey(item.root), item]),
+    )
+    const statusByKey = new Map(
+      Object.entries(statusMap).map(([key, value]) => [normalizeRepoPathKey(key), value]),
+    )
+    const cwd = taskWorktree.cwd ?? taskWorktree.path
+    return taskWorktree.repositories.map((entry) => {
+      const key = normalizeRepoPathKey(entry.path)
+      const summary = summaryByKey.get(key)
+      const live = statusByKey.get(key)
+      const liveReady = !!live?.repo
+      const projectMeta = ownerProject?.repositories?.find((item) =>
+        sameRepoPath(item.path, entry.repo),
+      )
+      const source = projectMeta?.source ?? summary?.source ?? 'discovered'
+      return {
+        root: entry.path,
+        name: projectMeta?.name ?? summary?.name ?? repoPathBasename(entry.repo),
+        source,
+        location: ownerProject
+          ? formatRepoLocation(entry.repo, source, ownerProject.path)
+          : { kind: 'relative', text: '' },
+        branch: liveReady
+          ? (live.head.branch ?? (live.head.detached ? (live.head.oid?.slice(0, 7) ?? null) : null))
+          : (summary?.branch ?? taskWorktree.branch),
+        upstream: liveReady ? (live.upstream?.name ?? null) : (summary?.upstream ?? null),
+        ahead: liveReady ? (live.upstream?.ahead ?? 0) : (summary?.ahead ?? 0),
+        behind: liveReady ? (live.upstream?.behind ?? 0) : (summary?.behind ?? 0),
+        changed: liveReady ? statusChangedCount(live) : (summary?.changed ?? 0),
+        github: liveReady ? (live.remote?.github ?? null) : (summary?.github ?? null),
+        missing: false,
+        failed: !liveReady && !!summary?.failed,
+        isSessionRepo: isPathWithinRepo(cwd, entry.path),
+      }
+    })
+  }, [taskWorktree, summaries, statusMap, ownerProject])
+
+  const addableWorktreeRepos = useMemo(() => {
+    if (!taskWorktree?.repositories || !ownerProject?.repositories) return []
+    return ownerProject.repositories
+      .filter(
+        (repo) =>
+          repo.git &&
+          !repo.missing &&
+          !taskWorktree.repositories!.some((existing) => sameRepoPath(existing.repo, repo.path)),
+      )
+      .map((repo) => {
+        const loc = formatRepoLocation(repo.path, repo.source, ownerProject.path)
+        return {
+          path: repo.path,
+          name: repo.name || repoPathBasename(repo.path),
+          locationText: loc.kind === 'root' ? t('repos.projectRoot') : loc.text,
+        }
+      })
+  }, [taskWorktree, ownerProject, t])
+
+  const multiOrNonRoot = !taskWorktree && !!ownerProject && !isSingleRootRepoProject(ownerProject)
   const activeRepoRoot = useMemo(() => {
+    if (taskWorktree && worktreeItems.length > 0) {
+      if (selectedRepo) {
+        const picked = worktreeItems.find((item) => sameRepoPath(item.root, selectedRepo))
+        if (picked) return picked.root
+      }
+      const cwdMatch = worktreeItems.find((item) => item.isSessionRepo)
+      return cwdMatch?.root ?? worktreeItems[0]!.root
+    }
     if (!multiOrNonRoot || !ownerProject) return projectPath
     return resolveActiveRepository({
       project: ownerProject,
@@ -69,20 +164,65 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
       sessionFolder: projectPath,
       selectedRepo,
     })
-  }, [multiOrNonRoot, ownerProject, projectPath, summaries, selectedRepo])
+  }, [
+    taskWorktree,
+    worktreeItems,
+    multiOrNonRoot,
+    ownerProject,
+    projectPath,
+    summaries,
+    selectedRepo,
+  ])
 
   const repoItems = useMemo(() => {
+    if (taskWorktree) return worktreeItems
     if (!multiOrNonRoot || !ownerProject) return []
     return mergeRepositoryItems(ownerProject, summaries, statusMap, projectPath)
-  }, [multiOrNonRoot, ownerProject, summaries, statusMap, projectPath])
+  }, [taskWorktree, worktreeItems, multiOrNonRoot, ownerProject, summaries, statusMap, projectPath])
 
-  const isWorktreeSession =
+  const isSingleWorktreeSession =
+    !taskWorktree &&
     multiOrNonRoot &&
     activeRepoRoot !== null &&
     !repoItems.some((item) => sameRepoPath(item.root, activeRepoRoot))
 
   const repoContext = useMemo<PaneTopRepoContext | null>(() => {
-    if (!multiOrNonRoot || !ownerProject || !activeRepoRoot || isWorktreeSession) return null
+    if (taskWorktree && worktreeRoot && session && activeRepoRoot && worktreeItems.length > 0) {
+      return {
+        projectPath: worktreeRoot,
+        activeRepoRoot,
+        items: worktreeItems,
+        interactive: worktreeItems.length > 1 || addableWorktreeRepos.length > 0,
+        addableRepos: addableWorktreeRepos,
+        onAddRepo: async (repositoryPath: string) => {
+          try {
+            const updated = await host('worktrees.addRepository', {
+              sessionId: session.id,
+              repositoryPath,
+            })
+            useSessionsStore.getState().upsert({ ...session, worktree: updated })
+            const added = updated.repositories?.find((entry) =>
+              sameRepoPath(entry.repo, repositoryPath),
+            )
+            if (added) {
+              selectProjectRepository(worktreeRoot, added.path)
+              refreshGitProject(added.path)
+            }
+            void loadProjectRepositories(worktreeRoot, { force: true }).catch(() => {})
+            const repoName =
+              addableWorktreeRepos.find((r) => sameRepoPath(r.path, repositoryPath))?.name ??
+              repoPathBasename(repositoryPath)
+            toast(t('repos.addedToWorktree', { name: repoName }), undefined, { tone: 'success' })
+          } catch (error) {
+            toast(errorMessage(error), undefined, { tone: 'warning' })
+          }
+        },
+        onRescan: async () => {
+          await loadProjectRepositories(worktreeRoot, { force: true })
+        },
+      }
+    }
+    if (!multiOrNonRoot || !ownerProject || !activeRepoRoot || isSingleWorktreeSession) return null
     if (repoItems.length === 0) return null
     return {
       projectPath: ownerProject.path,
@@ -90,26 +230,38 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
       items: repoItems,
       interactive: repoItems.length > 1,
     }
-  }, [multiOrNonRoot, ownerProject, activeRepoRoot, isWorktreeSession, repoItems])
+  }, [
+    taskWorktree,
+    worktreeRoot,
+    session,
+    activeRepoRoot,
+    worktreeItems,
+    addableWorktreeRepos,
+    multiOrNonRoot,
+    ownerProject,
+    isSingleWorktreeSession,
+    repoItems,
+    t,
+  ])
 
   const status = activeRepoRoot ? statusMap[activeRepoRoot] : undefined
   const pr = useGitStore((s) => (activeRepoRoot ? (s.currentPr[activeRepoRoot] ?? null) : null))
   const gh = useGitStore((s) => ghStateOf(s, hostOfPath(activeRepoRoot ?? projectPath)))
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
-  const sessionId = panelSession(panel)
   const running = useSessionView(sessionId ?? '')?.status === 'running'
   const textarea = useRef<HTMLTextAreaElement>(null)
   const [rescanning, setRescanning] = useState(false)
   const repo = !!status?.repo
   const changes = useChanges(activeRepoRoot ?? projectPath, repo)
 
-  // Load multi-repo summaries on demand when opening a multi-repo or non-repo-root project.
-  const shouldLoadSummaries = !!ownerProject && needsRepositorySummaries(ownerProject)
+  // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
+  const shouldLoadSummaries =
+    !!worktreeRoot || (!!ownerProject && needsRepositorySummaries(ownerProject))
   useEffect(() => {
-    if (ownerPath && shouldLoadSummaries) {
-      void loadProjectRepositories(ownerPath).catch(() => {})
+    if (summaryKey && shouldLoadSummaries) {
+      void loadProjectRepositories(summaryKey).catch(() => {})
     }
-  }, [ownerPath, shouldLoadSummaries])
+  }, [summaryKey, shouldLoadSummaries])
 
   // Opening the pane shows the active repository as it is now, not as the last watch event left it.
   useEffect(() => {

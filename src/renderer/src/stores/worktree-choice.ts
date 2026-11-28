@@ -19,6 +19,10 @@ interface WorktreeChoiceStore {
   template: Record<string, string>
   /** Why a project's template couldn't be read, until it is. */
   templateError: Record<string, string>
+  /** User-selected source repository paths per project for multi-repo worktrees. */
+  repositories: Record<string, string[]>
+  /** Project worktree default repository selection (`'all'` or paths), as last read from host. */
+  defaultRepositories: Record<string, 'all' | string[] | undefined>
 }
 
 function load(): Record<string, Where> {
@@ -41,6 +45,8 @@ export const useWorktreeChoice = create<WorktreeChoiceStore>(() => ({
   slug: null,
   template: {},
   templateError: {},
+  repositories: {},
+  defaultRepositories: {},
 }))
 
 export function chooseWhere(projectPath: string, where: Where): void {
@@ -76,6 +82,24 @@ export function keepTemplate(projectPath: string, template: string): void {
 export function templateFailed(projectPath: string, message: string): void {
   useWorktreeChoice.setState((s) => ({
     templateError: { ...s.templateError, [projectPath]: message },
+  }))
+}
+
+export function chooseWorktreeRepositories(projectPath: string, repositories: string[]): void {
+  useWorktreeChoice.setState((s) => ({
+    repositories: { ...s.repositories, [projectPath]: [...repositories] },
+  }))
+}
+
+export function keepDefaultRepositories(
+  projectPath: string,
+  repositories: 'all' | string[] | undefined,
+): void {
+  useWorktreeChoice.setState((s) => ({
+    defaultRepositories: {
+      ...s.defaultRepositories,
+      [projectPath]: Array.isArray(repositories) ? [...repositories] : repositories,
+    },
   }))
 }
 
@@ -119,12 +143,17 @@ export function branchHold(
 export function worktreeRequest(
   projectPath: string,
   currentBranch: string | null,
-): { base: string; branch?: string } | null {
+  repositories?: readonly string[],
+): { base: string; branch?: string; repositories?: string[] } | null {
   const state = useWorktreeChoice.getState()
   if (state.where[projectPath] !== 'worktree') return null
   // Before the project's status is read, its checked-out commit: a chosen worktree never quietly
   // becomes the project's folder.
   const from = state.base[projectPath] ?? currentBranch ?? 'HEAD'
   const branch = namedBranch(state, projectPath)
-  return { base: from, ...(branch ? { branch } : {}) }
+  return {
+    base: from,
+    ...(branch ? { branch } : {}),
+    ...(repositories !== undefined ? { repositories: [...repositories] } : {}),
+  }
 }

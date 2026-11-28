@@ -240,6 +240,7 @@ vi.mock('@renderer/features/session/new-session/use-start-config', () => ({
 
 vi.mock('@renderer/features/session/new-session/worktree-base', () => ({
   currentBase: () => null,
+  useWorktreeRepoCandidates: () => [],
   useWorktreeStatus: () => null,
 }))
 

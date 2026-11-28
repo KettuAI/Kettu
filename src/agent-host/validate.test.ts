@@ -1543,9 +1543,7 @@ describe('comment and direct edit requests', () => {
       commentN: 5,
     })
     rejects(() => posix['artifacts.deleteCommentMessage']({ id: 'art_bad', threadId, commentN: 0 }))
-    rejects(() =>
-      posix['artifacts.deleteCommentMessage']({ id, threadId: 'thr_bad', commentN: 0 }),
-    )
+    rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId: 'thr_bad', commentN: 0 }))
     rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: -1 }))
     rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: 1.5 }))
     rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: '0' }))
@@ -1998,6 +1996,20 @@ describe('worktree requests', () => {
     expect(create({ base: 'refs/heads/feat/x' })).toMatchObject({
       worktree: { base: 'refs/heads/feat/x' },
     })
+    expect(create({ base: 'main', repositories: ['/repo/a', '/repo/b', '/repo/a'] })).toMatchObject(
+      {
+        worktree: { base: 'main', repositories: ['/repo/a', '/repo/b'] },
+      },
+    )
+    rejects(() => create({ base: 'main', repositories: [] }))
+    rejects(() => create({ base: 'main', repositories: ['relative/repo'] }))
+    rejects(() => create({ base: 'main', repositories: ['/repo\0bad'] }))
+    rejects(() =>
+      create({
+        base: 'main',
+        repositories: Array.from({ length: 129 }, (_, i) => `/repo/${i}`),
+      }),
+    )
     for (const base of ['-x', '--all', 'main~1', 'a b', 'main\0', 'HEAD:path', '']) {
       rejects(() => create({ base }))
     }
@@ -2073,6 +2085,33 @@ describe('worktree requests', () => {
     rejects(() => posix['worktrees.setupLog']({ sessionId: 's', from: '10' }))
   })
 
+  it('validates worktrees.addRepository parameters', () => {
+    expect(
+      posix['worktrees.addRepository']({
+        sessionId: 's',
+        repositoryPath: '/work/ws/repo-c',
+      }),
+    ).toEqual({ sessionId: 's', repositoryPath: '/work/ws/repo-c' })
+    expect(
+      posix['worktrees.addRepository']({
+        sessionId: 's',
+        repositoryPath: '/work/ws/repo-c',
+        base: 'develop',
+      }),
+    ).toEqual({ sessionId: 's', repositoryPath: '/work/ws/repo-c', base: 'develop' })
+    rejects(() => posix['worktrees.addRepository']({ sessionId: 's', repositoryPath: 'rel/repo' }))
+    rejects(() =>
+      posix['worktrees.addRepository']({
+        sessionId: 's',
+        repositoryPath: '/work/ws/repo-c',
+        base: '--all',
+      }),
+    )
+    rejects(() =>
+      posix['worktrees.addRepository']({ sessionId: '', repositoryPath: '/work/ws/repo-c' }),
+    )
+  })
+
   it("checks a project's worktree settings as the host will use them", () => {
     const set = (value: unknown, validators = posix) =>
       validators['projects.setWorktreeSettings']({ path: '/repo', settings: value })
@@ -2101,6 +2140,20 @@ describe('worktree requests', () => {
     for (const setup of ['', '   ', 'x'.repeat(8193), 'a\0b', 3]) {
       rejects(() => set({ ...settings, setup }))
     }
+    expect(set({ ...settings, repositories: 'all' })).toEqual({
+      path: '/repo',
+      settings: { ...settings, repositories: 'all' },
+    })
+    expect(set({ ...settings, repositories: ['/repo/a', '/repo/a', '/repo/b'] })).toEqual({
+      path: '/repo',
+      settings: { ...settings, repositories: ['/repo/a', '/repo/b'] },
+    })
+    expect(set({ ...settings, repositories: [] })).toEqual({
+      path: '/repo',
+      settings: { ...settings, repositories: [] },
+    })
+    rejects(() => set({ ...settings, repositories: 'some' }))
+    rejects(() => set({ ...settings, repositories: ['relative/path'] }))
     rejects(() => set({ ...settings, waitForSetup: 'yes' }))
     rejects(() => posix['projects.setWorktreeSettings']({ path: 'repo', settings }))
   })

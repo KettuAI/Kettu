@@ -382,4 +382,160 @@ describe('project update and multi-folder host path qualification', () => {
       },
     ])
   })
+
+  it('qualifies multi-repo SessionWorktree paths and strips host prefixes for worktree requests', () => {
+    const oid = 'a'.repeat(40)
+    const createParams = {
+      agentId: 'codex' as const,
+      projectPath: onHost(HOST_A, '/work/ws'),
+      worktree: {
+        base: 'main',
+        repositories: [onHost(HOST_A, '/work/ws/a'), onHost(HOST_A, '/work/ws/b')],
+      },
+    }
+    expect(routeOf('sessions.create', createParams)).toBe(HOST_A)
+    expect(toHost('sessions.create', createParams, 0)).toEqual({
+      agentId: 'codex',
+      projectPath: '/work/ws',
+      worktree: {
+        base: 'main',
+        repositories: ['/work/ws/a', '/work/ws/b'],
+      },
+    })
+
+    const created = fromHost(HOST_A, 'sessions.create', {
+      id: 's-wt-1',
+      agentId: 'codex',
+      projectPath: '/work/ws',
+      worktree: {
+        path: '/work/ws-worktrees/ws-feat',
+        cwd: '/work/ws-worktrees/ws-feat/app',
+        branch: 'kettu/feat',
+        base: 'main',
+        baseOid: oid,
+        state: 'ready',
+        repositories: [
+          {
+            repo: '/work/ws/a',
+            path: '/work/ws-worktrees/ws-feat/a',
+            base: 'main',
+            baseOid: oid,
+          },
+        ],
+        kept: [
+          {
+            repo: '/work/ws/b',
+            path: '/work/ws-worktrees/ws-feat/b',
+            reason: 'Kept b (1 uncommitted change)',
+          },
+        ],
+      },
+    })
+    expect(created).toEqual({
+      id: 's-wt-1',
+      agentId: 'codex',
+      projectPath: onHost(HOST_A, '/work/ws'),
+      worktree: {
+        path: onHost(HOST_A, '/work/ws-worktrees/ws-feat'),
+        cwd: onHost(HOST_A, '/work/ws-worktrees/ws-feat/app'),
+        branch: 'kettu/feat',
+        base: 'main',
+        baseOid: oid,
+        state: 'ready',
+        repositories: [
+          {
+            repo: onHost(HOST_A, '/work/ws/a'),
+            path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/a'),
+            base: 'main',
+            baseOid: oid,
+          },
+        ],
+        kept: [
+          {
+            repo: onHost(HOST_A, '/work/ws/b'),
+            path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/b'),
+            reason: 'Kept b (1 uncommitted change)',
+          },
+        ],
+      },
+    })
+
+    const addParams = {
+      sessionId: 's-wt-1',
+      repositoryPath: onHost(HOST_A, '/work/ws/c'),
+    }
+    expect(routeOf('worktrees.addRepository', addParams)).toBe(HOST_A)
+    expect(toHost('worktrees.addRepository', addParams, 0)).toEqual({
+      sessionId: 's-wt-1',
+      repositoryPath: '/work/ws/c',
+    })
+    const addedResult = fromHost(HOST_A, 'worktrees.addRepository', {
+      path: '/work/ws-worktrees/ws-feat',
+      branch: 'kettu/feat',
+      base: 'main',
+      baseOid: oid,
+      state: 'ready',
+      repositories: [
+        { repo: '/work/ws/a', path: '/work/ws-worktrees/ws-feat/a', base: 'main', baseOid: oid },
+        { repo: '/work/ws/c', path: '/work/ws-worktrees/ws-feat/c', base: 'main', baseOid: oid },
+      ],
+    })
+    expect(addedResult).toEqual({
+      path: onHost(HOST_A, '/work/ws-worktrees/ws-feat'),
+      branch: 'kettu/feat',
+      base: 'main',
+      baseOid: oid,
+      state: 'ready',
+      repositories: [
+        {
+          repo: onHost(HOST_A, '/work/ws/a'),
+          path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/a'),
+          base: 'main',
+          baseOid: oid,
+        },
+        {
+          repo: onHost(HOST_A, '/work/ws/c'),
+          path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/c'),
+          base: 'main',
+          baseOid: oid,
+        },
+      ],
+    })
+
+    const settingsParams = {
+      path: onHost(HOST_A, '/work/ws'),
+      settings: {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: [onHost(HOST_A, '/work/ws/a')],
+      },
+    }
+    expect(toHost('projects.setWorktreeSettings', settingsParams, 0)).toEqual({
+      path: '/work/ws',
+      settings: {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: ['/work/ws/a'],
+      },
+    })
+    expect(
+      fromHost(HOST_A, 'projects.worktreeSettings', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: ['/work/ws/a'],
+      }),
+    ).toEqual({
+      branchTemplate: 'kettu/{slug}',
+      copy: [],
+      setup: null,
+      waitForSetup: true,
+      repositories: [onHost(HOST_A, '/work/ws/a')],
+    })
+  })
 })

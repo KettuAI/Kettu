@@ -654,6 +654,13 @@
     "notOfProject": "这个文件夹不是该项目的工作树",
     "branchGone": "分支 {{branch}} 已不存在",
     "setupStopped": "已停止",
+    "keptUncommitted_other": "已保留 {{repo}}（{{count}} 处未提交更改）",
+    "noValidRepos": "没有包含提交的 Git 仓库可用于创建工作树",
+    "tooManyRepos": "请先选择要加入此工作树的仓库",
+    "repoNotInProject": "{{path}} 不是当前项目中可用的 Git 仓库",
+    "repoUnborn": "{{path}} 尚无提交，无法加入工作树",
+    "notTaskFolder": "只有多仓库任务文件夹工作树支持追加仓库",
+    "targetExists": "任务文件夹中已存在 {{path}}",
     "includeProblem": {
       "nul": "含有 NUL 字符",
       "glob": "不支持通配符",
