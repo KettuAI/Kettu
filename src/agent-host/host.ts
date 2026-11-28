@@ -6285,6 +6285,8 @@ export class AgentHost {
       'artifacts.resolve': ({ id, threadId, resolved }) =>
         artifacts.resolve(id, threadId, resolved),
       'artifacts.deleteComment': ({ id, threadId }) => artifacts.deleteThread(id, threadId),
+      'artifacts.deleteCommentMessage': ({ id, threadId, commentN }) =>
+        artifacts.deleteComment(id, threadId, commentN),
       'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
       'artifacts.markSent': ({ id, threadIds, sessionId }) =>
         artifacts.markSent(id, threadIds, sessionId),

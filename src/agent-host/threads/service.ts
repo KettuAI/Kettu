@@ -189,6 +189,8 @@ function artifact(db: ThreadDb, call: ArtifactCall): unknown {
       return db.resolveThread(call.params)
     case 'deleteThread':
       return db.deleteThread(call.params)
+    case 'deleteComment':
+      return db.deleteComment(call.params)
     case 'see':
       return db.seeArtifact(call.params)
     case 'markSent':

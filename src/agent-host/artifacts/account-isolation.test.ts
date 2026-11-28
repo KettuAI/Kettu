@@ -253,6 +253,9 @@ describe('artifact account isolation (A -> B -> A, signed-out, restart, legacy)'
     await expect(store.deleteThread(ownedA.id, threadA.id)).rejects.toMatchObject({
       reason: 'not_found',
     })
+    await expect(store.deleteComment(ownedA.id, threadA.id, 0)).rejects.toMatchObject({
+      reason: 'not_found',
+    })
     await expect(store.repin(ownedA.id, threadA.id, threadA.anchor)).rejects.toMatchObject({
       reason: 'not_found',
     })

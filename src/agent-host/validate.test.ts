@@ -1530,6 +1530,28 @@ describe('comment and direct edit requests', () => {
     rejects(() => posix['artifacts.deleteComment']({ id }))
   })
 
+  it('validates artifact id, thread id, and comment index when deleting a single unsent comment', () => {
+    const threadId = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: 0 })).toEqual({
+      id,
+      threadId,
+      commentN: 0,
+    })
+    expect(posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: 5 })).toEqual({
+      id,
+      threadId,
+      commentN: 5,
+    })
+    rejects(() => posix['artifacts.deleteCommentMessage']({ id: 'art_bad', threadId, commentN: 0 }))
+    rejects(() =>
+      posix['artifacts.deleteCommentMessage']({ id, threadId: 'thr_bad', commentN: 0 }),
+    )
+    rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: -1 }))
+    rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: 1.5 }))
+    rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId, commentN: '0' }))
+    rejects(() => posix['artifacts.deleteCommentMessage']({ id, threadId }))
+  })
+
   it('takes an edit of the editable properties only, to values that stay in the attribute', () => {
     const edit = { id, baseVersion: 3, path: 'index.html', offset: 0, text: null }
     expect(posix['artifacts.editElement']({ ...edit, style: { color: '#ffffff' } })).toEqual({

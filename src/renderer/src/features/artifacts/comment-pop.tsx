@@ -16,7 +16,7 @@ import { motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
   COMMENT_CHARS,
-  isPending,
+  isCommentUnsent,
   type CommentAnchor,
   type CommentThread,
 } from '@shared/artifact-comments'
@@ -239,6 +239,7 @@ export function ThreadPop({
   onRepin,
   onReopened,
   onDelete = null,
+  onDeleteMessage = null,
   onNewThread = null,
 }: {
   artifactId: string
@@ -257,14 +258,17 @@ export function ThreadPop({
   onRepin: (() => void) | null
   /** Called after a resolved thread is reopened from inside the popover. */
   onReopened?: () => void
-  /** Requests deleting this thread with confirmation; null when unavailable. */
+  /** Requests deleting this whole thread; null when unavailable. */
   onDelete?: (() => void) | null
+  /** Deletes one unsent user comment in this thread; null when unavailable. */
+  onDeleteMessage?: ((commentN: number) => Promise<void> | void) | null
   /** Starts a separate new comment thread on the same element; null when unavailable. */
   onNewThread?: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
   const [reply, setReply] = useState('')
   const [busy, setBusy] = useState(false)
+  const [deletingN, setDeletingN] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const state = threadState(thread, versions)
   const resolved = thread.resolvedAt !== null
@@ -315,8 +319,8 @@ export function ThreadPop({
             {onDelete && (
               <button
                 type="button"
-                aria-label={t('comments.delete')}
-                title={t('comments.delete')}
+                aria-label={t('comments.deleteThread')}
+                title={t('comments.deleteThread')}
                 onClick={onDelete}
                 className="k-vt-icon k-vt-icon--danger"
               >
@@ -334,17 +338,37 @@ export function ThreadPop({
             </button>
           </span>
           <div className="k-vt-thread__list">
-            {thread.comments.map((comment, i) => (
-              <Message
-                key={i}
-                comment={comment}
-                unsent={
-                  isPending(thread) &&
-                  i === thread.comments.length - 1 &&
-                  comment.author.session === null
-                }
-              />
-            ))}
+            {thread.comments.map((comment, i) => {
+              const unsent = isCommentUnsent(thread, comment, i)
+              const canDeleteMessage =
+                unsent && canResolve && onDeleteMessage !== null && comment.n !== undefined
+              return (
+                <Message
+                  key={comment.n ?? i}
+                  comment={comment}
+                  unsent={unsent}
+                  deleting={deletingN === comment.n}
+                  onDelete={
+                    canDeleteMessage
+                      ? () => {
+                          if (deletingN !== null) return
+                          setDeletingN(comment.n)
+                          setError(null)
+                          Promise.resolve(onDeleteMessage(comment.n))
+                            .catch((reason: unknown) =>
+                              setError(
+                                t('comments.deleteMessageFailed', { error: errorMessage(reason) }),
+                              ),
+                            )
+                            .finally(() =>
+                              setDeletingN((current) => (current === comment.n ? null : current)),
+                            )
+                        }
+                      : null
+                  }
+                />
+              )
+            })}
           </div>
           {state.kind === 'gone' && (
             <div className="k-vt-lost">
@@ -476,9 +500,13 @@ export function DeleteCommentDialog({
 function Message({
   comment,
   unsent,
+  deleting,
+  onDelete,
 }: {
   comment: CommentThread['comments'][number]
   unsent: boolean
+  deleting: boolean
+  onDelete: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
   const now = useNow()
@@ -491,6 +519,21 @@ function Message({
           <span className="k-vt-tag" data-tone="warning">
             {t('comments.state.notSent')}
           </span>
+        )}
+        {onDelete && (
+          <button
+            type="button"
+            aria-label={t('comments.deleteMessage')}
+            title={t('comments.deleteMessage')}
+            disabled={deleting}
+            onClick={(event) => {
+              event.stopPropagation()
+              onDelete()
+            }}
+            className="k-vt-icon k-vt-icon--danger k-vt-msg__del"
+          >
+            <Icon icon={Delete02Icon} size={13} />
+          </button>
         )}
       </span>
       <p className="k-vt-msg__text">{comment.body}</p>

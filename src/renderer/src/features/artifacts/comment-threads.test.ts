@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { isPending, type CommentAnchor, type CommentThread } from '@shared/artifact-comments'
+import {
+  hasThreadHistory,
+  isCommentUnsent,
+  isPending,
+  type ArtifactComment,
+  type CommentAnchor,
+  type CommentThread,
+} from '@shared/artifact-comments'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import enArtifacts from '@shared/locales/en/artifacts.json'
@@ -31,7 +38,9 @@ function thread(patch: Partial<CommentThread> = {}): CommentThread {
   return {
     id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
     anchor: anchor(),
-    comments: [{ author: { person: 'owner', session: null }, createdAt: 1, body: 'Fix this' }],
+    comments: [
+      { n: 0, author: { person: 'owner', session: null }, createdAt: 1, sentAt: null, body: 'Fix this' },
+    ],
     resolvedAt: null,
     sentAt: null,
     sentTo: null,
@@ -268,12 +277,105 @@ describe('threadRowMenuKinds and pin renumbering', () => {
   })
 })
 
+describe('per-message unsent state and thread history helpers', () => {
+  it('marks every unsent user comment in an open thread and excludes sent comments, agent replies, and resolved threads', () => {
+    const mixed = thread({
+      comments: [
+        { n: 0, author: { person: 'owner', session: null }, createdAt: 1, sentAt: 5, body: 'Sent' },
+        { n: 1, author: { person: 'owner', session: 's1' }, createdAt: 6, sentAt: null, body: 'AI' },
+        {
+          n: 2,
+          author: { person: 'owner', session: null },
+          createdAt: 7,
+          sentAt: null,
+          body: 'Draft 1',
+        },
+        {
+          n: 3,
+          author: { person: 'owner', session: null },
+          createdAt: 8,
+          sentAt: null,
+          body: 'Draft 2',
+        },
+      ],
+      sentAt: null,
+      sentTo: null,
+    })
+
+    expect(mixed.comments.map((c, i) => isCommentUnsent(mixed, c, i))).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ])
+    expect(hasThreadHistory(mixed)).toBe(true)
+
+    const resolved = { ...mixed, resolvedAt: 20 }
+    expect(resolved.comments.map((c, i) => isCommentUnsent(resolved, c, i))).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ])
+  })
+
+  it('distinguishes purely unsent threads from sent/reopened threads and supports legacy hosts without sentAt', () => {
+    const purelyUnsent = thread({
+      comments: [
+        { n: 0, author: { person: 'owner', session: null }, createdAt: 1, sentAt: null, body: 'A' },
+        { n: 1, author: { person: 'owner', session: null }, createdAt: 2, sentAt: null, body: 'B' },
+      ],
+    })
+    expect(hasThreadHistory(purelyUnsent)).toBe(false)
+    expect(purelyUnsent.comments.map((c, i) => isCommentUnsent(purelyUnsent, c, i))).toEqual([
+      true,
+      true,
+    ])
+
+    const reopenedSent = thread({
+      comments: [
+        {
+          n: 0,
+          author: { person: 'owner', session: null },
+          createdAt: 1,
+          sentAt: 5,
+          body: 'Sent earlier',
+        },
+      ],
+      sentAt: null,
+      sentTo: null,
+      resolvedAt: null,
+    })
+    expect(hasThreadHistory(reopenedSent)).toBe(true)
+    expect(isCommentUnsent(reopenedSent, reopenedSent.comments[0]!, 0)).toBe(false)
+
+    // Legacy host payload without `sentAt` falls back to marking only the last pending user message.
+    const legacyComment = (body: string, session: string | null = null): ArtifactComment =>
+      ({
+        author: { person: 'owner', session },
+        createdAt: 1,
+        body,
+      }) as ArtifactComment
+    const legacy = thread({
+      comments: [legacyComment('Old'), legacyComment('Reply', 's1'), legacyComment('Latest')],
+    })
+    expect(legacy.comments.map((c, i) => isCommentUnsent(legacy, c, i))).toEqual([
+      false,
+      false,
+      true,
+    ])
+  })
+})
+
 describe('artifact comments bilingual locales', () => {
   const keys = [
     'newThread',
     'locate',
     'viewThread',
     'delete',
+    'deleteThread',
+    'deleteMessage',
+    'deleteMessageFailed',
     'deleteTitle',
     'deleteTitleReplies',
     'deleteDescription',
@@ -296,5 +398,9 @@ describe('artifact comments bilingual locales', () => {
       expect(zh.trim().length).toBeGreaterThan(0)
       expect(placeholders(zh)).toEqual(placeholders(en))
     }
+    expect(enArtifacts.comments.deleteDescription).toContain('main session conversation')
+    expect(enArtifacts.comments.deleteDescriptionReplies).toContain('main session conversation')
+    expect(zhArtifacts.comments.deleteDescription).toContain('主会话')
+    expect(zhArtifacts.comments.deleteDescriptionReplies).toContain('主会话')
   })
 })

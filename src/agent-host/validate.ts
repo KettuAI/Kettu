@@ -1125,6 +1125,14 @@ function threadId(o: Fields): string {
   return value
 }
 
+function commentIndex(o: Fields): number {
+  const value = o.commentN
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw invalidParams('commentN must be a non-negative integer')
+  }
+  return value
+}
+
 function commentBody(o: Fields): string {
   const value = o.body
   if (typeof value !== 'string' || value.trim() === '' || longer(value, COMMENT_CHARS)) {
@@ -3715,6 +3723,10 @@ export function createValidators(platform: Platform): Validators {
     'artifacts.deleteComment': (params) => {
       const o = fields(params)
       return { id: artifactId(o), threadId: threadId(o) }
+    },
+    'artifacts.deleteCommentMessage': (params) => {
+      const o = fields(params)
+      return { id: artifactId(o), threadId: threadId(o), commentN: commentIndex(o) }
     },
     'artifacts.repin': (params) => {
       const o = fields(params)

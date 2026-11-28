@@ -2,7 +2,7 @@
 // the user's words as they are, and what the page reported inside a block whose random boundary
 // says it is data, so a page's text cannot pass for the user's.
 
-import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
+import { isCommentUnsent, type CommentAnchor, type CommentThread } from '@shared/artifact-comments'
 import { snippet } from '@shared/artifact-runtime/page-messages'
 import { i18n } from '@renderer/lib/i18n'
 import type { Picked, PickedGroup } from './editor'
@@ -84,18 +84,52 @@ export function block(mark: string, lines: string[]): string {
   return [mark, ...lines, mark].join('\n')
 }
 
+function indentContinuation(text: string, prefix: string): string {
+  return text.replace(/\n/g, `\n${prefix}`)
+}
+
+/**
+ * Formats a thread's comments for the prompt sent to a session so prior conversation context and
+ * newly added unsent follow-up messages are clearly separated.
+ */
+function formatThreadBody(thread: CommentThread): string {
+  if (thread.comments.length <= 1) return thread.comments[0]?.body ?? ''
+  const hasHistory = thread.comments.some((comment, index) => !isCommentUnsent(thread, comment, index))
+  if (!hasHistory) {
+    return thread.comments.map((comment) => comment.body).join('\n')
+  }
+  const prior: string[] = []
+  const followUps: string[] = []
+  thread.comments.forEach((comment, index) => {
+    if (isCommentUnsent(thread, comment, index)) {
+      followUps.push(`  - ${indentContinuation(comment.body, '    ')}`)
+    } else {
+      const speaker = comment.author.session === null ? 'User' : 'Agent'
+      prior.push(`  - ${speaker}: ${indentContinuation(comment.body, '    ')}`)
+    }
+  })
+  if (followUps.length === 0) {
+    return `\n${prior.join('\n')}`
+  }
+  return `\n  Previous:\n${prior.join('\n')}\n  New follow-up:\n${followUps.join('\n')}`
+}
+
 /** The message that sends comment threads to a session. */
 export function commentsPrompt(
   artifact: { id: string; title: string; version: number },
   threads: readonly CommentThread[],
 ): string {
-  const bodies = threads.map((thread) => thread.comments.map((c) => c.body).join('\n'))
+  const bodies = threads.map(formatThreadBody)
   const data = [
     `artifact: "${snippet(artifact.title)}"`,
     ...threads.map((thread, i) => `${i + 1}. ${dataLine(thread.anchor)}`),
   ]
   const mark = boundary([...bodies, ...data])
-  const comments = threads.map((thread, i) => `${i + 1}. (${thread.id}) ${bodies[i]}`)
+  const comments = threads.map((thread, i) => {
+    const body = bodies[i]!
+    const sep = body.startsWith('\n') ? '' : ' '
+    return `${i + 1}. (${thread.id})${sep}${body}`
+  })
   return [
     i18n.t('artifacts:prompt.comments', { id: artifact.id, version: artifact.version }),
     comments.join('\n'),

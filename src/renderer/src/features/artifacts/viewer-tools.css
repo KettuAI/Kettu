@@ -637,6 +637,19 @@
   font-size: 12px;
   color: var(--muted);
 }
+.k-vt-msg__del {
+  width: 22px;
+  height: 22px;
+  margin: -2px -4px -2px 0;
+  opacity: 0.72;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-vt-msg:is(:hover, :focus-within) .k-vt-msg__del {
+  opacity: 1;
+}
 .k-vt-msg__text {
   margin: 0 0 0 20px;
   font-size: 13px;

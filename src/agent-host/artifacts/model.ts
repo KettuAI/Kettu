@@ -200,6 +200,17 @@ export interface ArtifactCalls {
     params: { id: string; project: string | null; accountId?: string | null; threadId: string }
     result: null
   }
+  /** Permanently deletes one unsent user comment; deletes the thread if it becomes empty. */
+  deleteComment: {
+    params: {
+      id: string
+      project: string | null
+      accountId?: string | null
+      threadId: string
+      commentN: number
+    }
+    result: CommentThread | null
+  }
   /** The owner had `version` open in a viewer; the newer of it and the record, up to the latest. */
   see: {
     params: { id: string; version: number; accountId?: string | null }

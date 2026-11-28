@@ -1349,6 +1349,8 @@
     "noVersion": "{{id}} has no version {{version}}",
     "notDeleted": "{{id}} is not in Recently deleted",
     "noThread": "{{id}} has no thread {{thread}}",
+    "noComment": "Thread {{thread}} has no comment {{comment}}",
+    "commentCannotDelete": "Only unsent comments can be deleted individually",
     "threadsFull": "{{id}} holds {{count}} threads",
     "commentsFull": "{{thread}} holds {{count}} comments",
     "changedSince": "{{id}} is at version {{head}}, and {{changed}} changed since version {{base}}",

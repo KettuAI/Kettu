@@ -773,6 +773,27 @@ export class ArtifactStore {
     this.commented(id)
   }
 
+  /**
+   * Permanently deletes one unsent user comment and notifies every watcher of the artifact.
+   * Returns the updated thread, or null when removing the last comment also deleted the thread.
+   */
+  async deleteComment(
+    id: string,
+    threadId: string,
+    commentN: number,
+    { project }: Reach = {},
+  ): Promise<CommentThread | null> {
+    const updated = await this.call('deleteComment', {
+      id,
+      project: project ?? null,
+      accountId: this.currentAccountId,
+      threadId,
+      commentN,
+    })
+    this.commented(id)
+    return updated
+  }
+
   /** Pins a thread to another place, where it is found again from now on. */
   async repin(id: string, threadId: string, anchor: CommentAnchor): Promise<CommentThread> {
     const threads = await this.call('threads', {
