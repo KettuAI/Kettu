@@ -247,7 +247,8 @@ import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, listDrives } from './path-completion'
-import { pathKey } from './paths'
+import { folderName, pathKey } from './paths'
+import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { PluginHostClient } from './plugin-runtime/client'
 import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
@@ -1175,7 +1176,11 @@ export class AgentHost {
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
     })
-    this.projects = new Projects({ file: projectsFile(options.userDataPath, log), platform })
+    this.projects = new Projects({
+      file: projectsFile(options.userDataPath, log),
+      platform,
+      exec: this.execRunner.exec,
+    })
     this.scratch = new ScratchFolders(path.join(options.userDataPath, 'scratch'), platform)
     this.remembered = agentsFile(options.userDataPath, log)
     this.updates = agentUpdatesFile(options.userDataPath, log)
@@ -5199,6 +5204,7 @@ export class AgentHost {
         this.htmlPreviews.stop(),
         this.computer?.shutdown(),
         this.projects.flush(),
+        this.projects.dispose(),
         this.sessions.flush(),
         this.remembered.flush(),
         this.updates.flush(),
@@ -5282,10 +5288,11 @@ export class AgentHost {
   }
 
   /**
-   * Refuses a canonical folder that is not a registered project, a scratch folder or a worktree a
-   * session works in: files, git and media are read nowhere else.
+   * Refuses a canonical folder that is not a registered project folder, a repository found inside
+   * one, a scratch folder or a worktree a session works in: files, git and media are read nowhere
+   * else.
    */
-  private assertOpenFolder(canonical: string): void {
+  private async assertOpenFolder(canonical: string): Promise<void> {
     if (
       this.scratch.contains(canonical) ||
       this.sessions.isSessionWorktree(canonical) ||
@@ -5293,14 +5300,14 @@ export class AgentHost {
     ) {
       return
     }
-    this.projects.match(canonical)
+    await this.projects.matchOpen(canonical)
   }
 
   /** A registered project, a scratch folder or a session's worktree, canonical; git runs nowhere else. */
   private async gitProject(projectPath: string): Promise<string> {
     this.requireGit()
     const canonical = await this.projects.resolveDirectory(projectPath)
-    this.assertOpenFolder(canonical)
+    await this.assertOpenFolder(canonical)
     return canonical
   }
 
@@ -5310,7 +5317,7 @@ export class AgentHost {
    */
   private async filesCall<T>(projectPath: string, run: (root: string) => Promise<T>): Promise<T> {
     const canonical = await this.projects.resolveDirectory(projectPath)
-    this.assertOpenFolder(canonical)
+    await this.assertOpenFolder(canonical)
     await this.env.ready()
     return run(canonical)
   }
@@ -5551,15 +5558,17 @@ export class AgentHost {
         sessions.listImportable(agentId, projectPath, cursor ?? null, allFolders === true),
       'projects.list': () => {
         void projects.refreshMissing()
-        return projects.list()
+        return projects.listScanned()
       },
       'projects.add': ({ path }) => projects.add(path),
-      'projects.update': ({ path, name, folders, icon }) =>
+      'projects.update': ({ path, name, folders, icon, ignoreRepositories }) =>
         projects.update(projects.matchPrimary(path), {
           ...(name !== undefined ? { name } : {}),
           ...(folders !== undefined ? { folders } : {}),
           ...(icon !== undefined ? { icon } : {}),
+          ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
         }),
+      'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
@@ -5920,6 +5929,27 @@ export class AgentHost {
         }
         return this.gitCall((g) => g.status(canonical))
       },
+      'git.repositories': ({ projectPath }) =>
+        this.gitProjectCall(projectPath, async (g, canonical) => {
+          await this.env.ready()
+          const record = projects.find(canonical) ?? (await projects.matchRepository(canonical))
+          if (record) {
+            const repositories = await projects.repositoriesOf(record)
+            return g.repositories(
+              repositories
+                .filter((repository) => repository.git && repository.missing !== true)
+                .map(({ path, name, source }) => ({ root: path, name, source })),
+            )
+          }
+          if (!(await isInRepository(canonical, this.options.platform))) return []
+          return g.repositories([
+            {
+              root: canonical,
+              name: folderName(canonical, this.options.platform),
+              source: 'root',
+            },
+          ])
+        }),
       'git.unwatch': async ({ projectPath, watcher }, { portId }) => {
         const git = this.requireGit()
         // The folder may be gone by now; the retained entry still knows its canonical path.
@@ -6002,7 +6032,7 @@ export class AgentHost {
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)
-        this.assertOpenFolder(root)
+        await this.assertOpenFolder(root)
         if (this.hub.has(portId)) this.fileWatches.add(root, portId, projectPath)
       },
       'files.unwatch': async ({ projectPath }, { portId }) => {
@@ -6055,7 +6085,7 @@ export class AgentHost {
       },
       'media.open': async ({ projectPath, path, sessionId }) => {
         const root = await projects.resolveDirectory(projectPath)
-        this.assertOpenFolder(root)
+        await this.assertOpenFolder(root)
         return this.media.open(root, path, sessionId)
       },
       'media.authorize': async ({ projectPath, path, sessionId }, { device }) => {
@@ -6064,7 +6094,7 @@ export class AgentHost {
           throw new HostError('forbidden', 'Only a paired device may call "media.authorize"')
         }
         const root = await projects.resolveDirectory(projectPath)
-        this.assertOpenFolder(root)
+        await this.assertOpenFolder(root)
         return this.media.authorize(root, path, sessionId ?? null)
       },
       'usage.summary': ({ dayStarts, from, to, scope, clock }) =>

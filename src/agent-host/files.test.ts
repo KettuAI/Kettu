@@ -437,3 +437,93 @@ describe('FilesService ignored entries', () => {
     await rejectsWith(files.listFolder(root, ''), 'invalid_params')
   })
 })
+
+describe('FilesService nested repositories', () => {
+  async function initRepo(
+    exec: Exec,
+    dir: string,
+  ): Promise<(...args: string[]) => Promise<Awaited<ReturnType<Exec>>>> {
+    await mkdir(dir, { recursive: true })
+    const git = (...args: string[]) => exec('git', args, { cwd: dir, timeoutMs: 10_000 })
+    expect((await git('init', '-q')).code).toBe(0)
+    return git
+  }
+
+  it('expands nested git repositories with subdirectory prefixes while keeping gitignored ones ignored', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, outside, files } = await setup(exec)
+    await initRepo(exec, root)
+    await writeFile(path.join(root, '.gitignore'), 'vendor/\n')
+    await writeFile(path.join(root, 'root.ts'), 'root\n')
+
+    const apiDir = path.join(root, 'packages', 'api')
+    const apiGit = await initRepo(exec, apiDir)
+    await writeFile(path.join(apiDir, '.gitignore'), 'dist/\n')
+    await mkdir(path.join(apiDir, 'src'), { recursive: true })
+    await mkdir(path.join(apiDir, 'empty-dir'), { recursive: true })
+    await mkdir(path.join(apiDir, 'dist'), { recursive: true })
+    await writeFile(path.join(apiDir, 'src', 'index.ts'), 'export {}\n')
+    await writeFile(path.join(apiDir, 'dist', 'bundle.js'), '// built\n')
+    await apiGit('add', 'src/index.ts')
+
+    // Gitignored nested repository stays in ignoredFolders instead of being expanded.
+    const vendorDir = path.join(root, 'vendor', 'lib')
+    await initRepo(exec, vendorDir)
+    await writeFile(path.join(vendorDir, 'secret.ts'), '')
+
+    // Symlinked external repository is listed by git as a link itself and never expanded into.
+    await initRepo(exec, outside)
+    await writeFile(path.join(outside, 'outside.ts'), '')
+    await symlink(outside, path.join(root, 'linked'))
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual([
+      '.gitignore',
+      'linked',
+      'packages/api/.gitignore',
+      'packages/api/src/index.ts',
+      'root.ts',
+    ])
+    expect(listed.paths.some((entry) => entry.startsWith('linked/'))).toBe(false)
+    expect(listed.folders).toEqual(['packages/api/empty-dir'])
+    expect(listed.ignoredFolders).toEqual(['packages/api/dist', 'vendor'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('enforces the list limit across root and nested repositories', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 3 },
+    })
+    await initRepo(exec, base.root)
+    await writeFile(path.join(base.root, 'a.ts'), '')
+    const sub = path.join(base.root, 'sub')
+    await initRepo(exec, sub)
+    await writeFile(path.join(sub, 'b.ts'), '')
+    await writeFile(path.join(sub, 'c.ts'), '')
+    await writeFile(path.join(sub, 'd.ts'), '')
+
+    const listed = await files.list(base.root)
+    expect(listed.paths).toEqual(['a.ts', 'sub/b.ts', 'sub/c.ts'])
+    expect(listed.truncated).toBe(true)
+  })
+
+  it('keeps non-git walk fallback working for a plain parent containing git repositories', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const sub = path.join(root, 'api')
+    await initRepo(exec, sub)
+    await writeFile(path.join(sub, 'server.ts'), '')
+    await writeFile(path.join(root, 'README.md'), '')
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual(['README.md', 'api/server.ts'])
+    expect(listed.truncated).toBe(false)
+  })
+})

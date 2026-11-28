@@ -133,3 +133,88 @@ async function fallbackTargets(dir: string): Promise<string[]> {
   }
   return targets
 }
+
+export type StartGitDirWatch = (options: GitDirWatchOptions) => Promise<GitDirWatch>
+
+/**
+ * Shares one watch of a git dir among its owners, such as two folders of one repository, so a
+ * repository is watched once however many of its folders are live. A watch that failed is replaced
+ * for the next owner, while the owners of the failed one let go of it as they notice.
+ */
+export function createGitDirWatchPool(
+  start: StartGitDirWatch = watchGitDir,
+  keyOf: (path: string) => string = (path) => path,
+): { acquire(options: GitDirWatchOptions): Promise<GitDirWatch>; size(): number } {
+  interface Owner {
+    onChange(): void
+    onError(error: Error): void
+  }
+  interface Shared {
+    watch: GitDirWatch | null
+    starting: Promise<GitDirWatch>
+    owners: Set<Owner>
+  }
+  const shared = new Map<string, Shared>()
+
+  return {
+    async acquire(options) {
+      const key = `${keyOf(options.gitDir)}\0${keyOf(options.commonDir)}`
+      let entry = shared.get(key)
+      if (entry?.watch && !entry.watch.alive) entry = undefined
+      if (!entry) {
+        const created: Shared = {
+          watch: null,
+          starting: Promise.resolve(null as unknown as GitDirWatch),
+          owners: new Set(),
+        }
+        created.starting = start({
+          ...options,
+          onChange: () => {
+            for (const owner of [...created.owners]) owner.onChange()
+          },
+          onError: (error) => {
+            for (const owner of [...created.owners]) owner.onError(error)
+          },
+        }).then(
+          (watch) => {
+            created.watch = watch
+            if (created.owners.size === 0) watch.close()
+            return watch
+          },
+          (error: unknown) => {
+            if (shared.get(key) === created) shared.delete(key)
+            throw error
+          },
+        )
+        shared.set(key, created)
+        entry = created
+      }
+      const current = entry
+      const owner: Owner = { onChange: options.onChange, onError: options.onError }
+      current.owners.add(owner)
+      let watch: GitDirWatch
+      try {
+        watch = await current.starting
+      } catch (error) {
+        current.owners.delete(owner)
+        throw error
+      }
+      let closed = false
+      return {
+        mode: watch.mode,
+        get alive() {
+          return !closed && watch.alive
+        },
+        close() {
+          if (closed) return
+          closed = true
+          current.owners.delete(owner)
+          if (current.owners.size > 0) return
+          watch.close()
+          if (shared.get(key) === current) shared.delete(key)
+        },
+      }
+    },
+    size: () => shared.size,
+  }
+}

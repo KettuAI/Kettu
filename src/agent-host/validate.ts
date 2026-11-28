@@ -164,6 +164,7 @@ import {
   ViewDataError,
 } from './plugin-runtime/view-data'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
+import { MAX_IGNORED_REPOSITORIES, normalizeRepositoryPath } from './project-repositories'
 import { MAX_PROJECT_FOLDERS, PROJECT_NAME_MAX } from './projects'
 import { TITLE_CHARS } from './session-tools'
 import { MAX_WORKTREE_COPY_PATHS } from './storage'
@@ -2233,13 +2234,41 @@ export function createValidators(platform: Platform): Validators {
           icon = checked.icon
         }
       }
+      let ignoreRepositories: string[] | undefined
+      if (o.ignoreRepositories !== undefined) {
+        if (!Array.isArray(o.ignoreRepositories)) {
+          throw invalidParams('ignoreRepositories must be a list')
+        }
+        if (o.ignoreRepositories.length > MAX_IGNORED_REPOSITORIES) {
+          throw invalidParams(`ignoreRepositories holds more than ${MAX_IGNORED_REPOSITORIES}`)
+        }
+        ignoreRepositories = o.ignoreRepositories.map((item, index) => {
+          if (typeof item !== 'string' || item.length === 0) {
+            throw invalidParams(`ignoreRepositories[${index}] must be a non-empty string`)
+          }
+          if (item.length > PATH_CHARS) {
+            throw invalidParams(
+              t('validate.tooLong', { key: `ignoreRepositories[${index}]`, max: PATH_CHARS }),
+            )
+          }
+          const normalized = normalizeRepositoryPath(item)
+          if (normalized === null) {
+            throw invalidParams(
+              `ignoreRepositories[${index}] must be a relative path inside the project`,
+            )
+          }
+          return normalized
+        })
+      }
       return {
         path,
         ...(name !== undefined ? { name } : {}),
         ...(folders !== undefined ? { folders } : {}),
         ...(icon !== undefined ? { icon } : {}),
+        ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
       }
     },
+    'projects.rescan': folder,
     'projects.remove': folder,
     'projects.archive': folder,
     'projects.unarchive': folder,
@@ -3161,6 +3190,7 @@ export function createValidators(platform: Platform): Validators {
         : { ...base, values: formValues(o.values) }
     },
     'git.status': watching,
+    'git.repositories': project,
     'git.unwatch': watching,
     'git.fetch': project,
     'git.pull': project,

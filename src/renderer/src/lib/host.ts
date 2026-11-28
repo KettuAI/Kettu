@@ -279,11 +279,13 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
     method === 'projects.list' ||
     method === 'projects.add' ||
     method === 'projects.update' ||
+    method === 'projects.rescan' ||
     method === 'projects.archive' ||
     method === 'projects.unarchive'
   ) {
     qualifyProjects(hostId, result)
   }
+  if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
   if (method === 'artifacts.hidden' && Array.isArray(result)) {
     for (const id of result) {
@@ -328,6 +330,7 @@ function qualifyProjects(hostId: string, value: unknown): void {
       path?: unknown
       folders?: unknown
       missingFolders?: unknown
+      repositories?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
       record.path = onHost(hostId, record.path)
@@ -341,6 +344,24 @@ function qualifyProjects(hostId: string, value: unknown): void {
       record.missingFolders = record.missingFolders.map((folder) =>
         typeof folder === 'string' && hostOfPath(folder) === null ? onHost(hostId, folder) : folder,
       )
+    }
+    if (Array.isArray(record?.repositories)) {
+      for (const repository of record.repositories) {
+        const entry = repository as { path?: unknown } | null
+        if (typeof entry?.path === 'string' && hostOfPath(entry.path) === null) {
+          entry.path = onHost(hostId, entry.path)
+        }
+      }
+    }
+  }
+}
+
+function qualifyRepositorySummaries(hostId: string, value: unknown): void {
+  if (!Array.isArray(value)) return
+  for (const summary of value) {
+    const entry = summary as { root?: unknown } | null
+    if (typeof entry?.root === 'string' && hostOfPath(entry.root) === null) {
+      entry.root = onHost(hostId, entry.root)
     }
   }
 }

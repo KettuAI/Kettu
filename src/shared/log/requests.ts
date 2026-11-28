@@ -61,6 +61,7 @@ const READS = new Set([
   'readFirstOptions',
   'readOptions',
   'replay',
+  'repositories',
   'requests',
   'runs',
   'search',

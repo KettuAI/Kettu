@@ -63,8 +63,9 @@ import {
 } from './operations'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
 import { checkStarred, starRepository } from './star'
+import { createRepositorySummaries } from './repositories'
 import { createRepoCache, emptyStatus, readStatus, type RepoCache } from './status'
-import { watchGitDir, type GitDirWatch, type WatchFn } from './watch'
+import { createGitDirWatchPool, type GitDirWatch, type WatchFn } from './watch'
 
 export interface GitServiceOptions {
   /** Replaces the process runner. */
@@ -115,6 +116,12 @@ interface ToolCall {
 
 interface ProjectState {
   projectPath: string
+  /** Every caller path mapped to this state, by `projectKey`, so events keep each caller's path. */
+  aliases: Map<string, string>
+  /** Key of the repository top-level (`--show-toplevel`) once resolved, or null. */
+  repoRootKey: string | null
+  /** Set when this state was folded into the canonical state of the same repository root. */
+  mergedInto: ProjectState | null
   cache: RepoCache
   status: GitStatus | null
   /** Tells apart edits that leave `status` the same; see `readStatus`. */
@@ -192,6 +199,13 @@ export function createGitService(
     log('error', `A git service listener threw: ${messageOf(error)}`)
 
   const projects = new Map<string, ProjectState>()
+  /** Canonical state by normalized repository root (`--show-toplevel`), shared across subfolders. */
+  const repoStates = new Map<string, ProjectState>()
+  // Folders of one repository share its git dir's watch.
+  const gitDirWatches = createGitDirWatchPool(undefined, (path) =>
+    process.platform === 'win32' ? path.toLowerCase() : path,
+  )
+  const summaries = createRepositorySummaries(exec, now, (root) => projectKey(root))
   const pending = new Set<Promise<unknown>>()
   const pullRequestCache = new Map<string, { at: number; value: PullRequest }>()
   const pullRequestLoads = new Map<string, Promise<PullRequest>>()
@@ -288,9 +302,41 @@ export function createGitService(
     log(level, `${state.projectPath}: ${message}`)
   }
 
+  function resolveState(state: ProjectState): ProjectState {
+    let current = state
+    while (current.mergedInto) current = current.mergedInto
+    return current
+  }
+
+  function uniqueStates(): ProjectState[] {
+    return [...new Set(projects.values())]
+  }
+
+  function statusFor(status: GitStatus, projectPath: string): GitStatus {
+    return status.projectPath === projectPath ? status : { ...status, projectPath }
+  }
+
+  function retainerKey(subscriberId: string, projectPath: string): string {
+    return `${subscriberId}\0${projectKey(projectPath)}`
+  }
+
+  function emitStatus(state: ProjectState, status: GitStatus, only?: Iterable<string>): void {
+    const targets = only ?? state.aliases.values()
+    for (const alias of targets) changed.emit(statusFor(status, alias))
+  }
+
+  function emitPullRequest(state: ProjectState, value: PullRequest | null): void {
+    for (const alias of state.aliases.values()) pullRequestChanged.emit(alias, value)
+  }
+
+  function emitBranchPullRequests(state: ProjectState): void {
+    for (const alias of state.aliases.values()) branchPullRequestsChanged.emit(alias)
+  }
+
   function lookup(projectPath: string): ProjectState | undefined {
     try {
-      return projects.get(projectKey(projectPath))
+      const found = projects.get(projectKey(projectPath))
+      return found ? resolveState(found) : undefined
     } catch {
       return undefined
     }
@@ -299,39 +345,103 @@ export function createGitService(
   function projectFor(projectPath: string): ProjectState {
     if (disposed) throw new Error('The git service is disposed')
     const key = projectKey(projectPath)
-    let state = projects.get(key)
-    if (!state) {
-      const created: ProjectState = {
-        projectPath,
-        cache: createRepoCache(),
-        status: null,
-        fingerprint: '',
-        seq: 0,
-        refresher: createCoalescer(() => track(runRefresh(created))),
-        retainers: new Set(),
-        watcher: null,
-        watcherGitDir: null,
-        watcherStarting: false,
-        fetching: null,
-        operation: null,
-        calls: new Map(),
-        baseline: null,
-        reportedPullRequests: new Set(),
-        pullRequest: null,
-        announcedPullRequest: null,
-        branchPullRequests: EMPTY_BRANCH_PULL_REQUESTS,
-        poller: createCoalescer(() => track(runPoll(created))),
-        lastPollAt: 0,
-        pollTimer: null,
-        logged: new Map(),
-      }
-      projects.set(key, created)
-      state = created
+    const found = projects.get(key)
+    if (found) {
+      const state = resolveState(found)
+      if (state !== found) projects.set(key, state)
+      state.aliases.set(key, projectPath)
+      return state
     }
-    return state
+    const created: ProjectState = {
+      projectPath,
+      aliases: new Map([[key, projectPath]]),
+      repoRootKey: null,
+      mergedInto: null,
+      cache: createRepoCache(),
+      status: null,
+      fingerprint: '',
+      seq: 0,
+      refresher: createCoalescer(() => track(runRefresh(created))),
+      retainers: new Set(),
+      watcher: null,
+      watcherGitDir: null,
+      watcherStarting: false,
+      fetching: null,
+      operation: null,
+      calls: new Map(),
+      baseline: null,
+      reportedPullRequests: new Set(),
+      pullRequest: null,
+      announcedPullRequest: null,
+      branchPullRequests: EMPTY_BRANCH_PULL_REQUESTS,
+      poller: createCoalescer(() => track(runPoll(created))),
+      lastPollAt: 0,
+      pollTimer: null,
+      logged: new Map(),
+    }
+    projects.set(key, created)
+    return created
   }
 
-  const isLive = (state: ProjectState): boolean => !disposed && state.retainers.size > 0
+  /**
+   * Keys `state` by its resolved repository root (`--show-toplevel`). When another folder of the
+   * same repository already owns a state, `state` folds into it so both share status, watcher,
+   * write locks and pull request polling.
+   */
+  function adoptRepositoryRoot(
+    state: ProjectState,
+    root: string,
+  ): { target: ProjectState; addedAliases: string[] } {
+    const active = resolveState(state)
+    const rootKey = projectKey(root)
+    if (active.repoRootKey === rootKey) return { target: active, addedAliases: [] }
+    const existing = repoStates.get(rootKey)
+    if (!existing || resolveState(existing) === active) {
+      if (active.repoRootKey !== null && repoStates.get(active.repoRootKey) === active) {
+        repoStates.delete(active.repoRootKey)
+      }
+      active.repoRootKey = rootKey
+      active.projectPath = root
+      repoStates.set(rootKey, active)
+      if (!projects.has(rootKey)) projects.set(rootKey, active)
+      return { target: active, addedAliases: [] }
+    }
+    const canonical = resolveState(existing)
+    if (active.repoRootKey !== null && repoStates.get(active.repoRootKey) === active) {
+      repoStates.delete(active.repoRootKey)
+    }
+    stopLive(active)
+    active.mergedInto = canonical
+    const addedAliases: string[] = []
+    for (const [k, alias] of active.aliases) {
+      if (!canonical.aliases.has(k)) addedAliases.push(alias)
+      canonical.aliases.set(k, alias)
+    }
+    for (const [k, s] of projects) {
+      if (s === active) projects.set(k, canonical)
+    }
+    for (const retainer of active.retainers) canonical.retainers.add(retainer)
+    active.retainers.clear()
+    if (active.calls.size > 0) {
+      for (const incoming of active.calls.values()) {
+        for (const prior of canonical.calls.values()) {
+          if (prior.sessionId !== incoming.sessionId) {
+            prior.contested = true
+            incoming.contested = true
+          }
+        }
+      }
+      for (const [k, call] of active.calls) {
+        if (!canonical.calls.has(k)) canonical.calls.set(k, call)
+      }
+      active.calls.clear()
+    }
+    for (const url of active.reportedPullRequests) canonical.reportedPullRequests.add(url)
+    return { target: canonical, addedAliases }
+  }
+
+  const isLive = (state: ProjectState): boolean =>
+    !disposed && state.mergedInto === null && state.retainers.size > 0
 
   // Tools
 
@@ -395,22 +505,37 @@ export function createGitService(
   }
 
   function commitStatus(state: ProjectState, next: GitStatus, fingerprint: string): Snapshot {
-    const previous = state.status
-    const edited = fingerprint !== state.fingerprint
-    state.status = next
-    state.fingerprint = fingerprint
-    state.seq += 1
-    const snapshot = { status: next, seq: state.seq }
-    if (previous === null || edited || !sameStatus(previous, next)) changed.emit(next)
-    if (isLive(state)) {
-      ensureWatcher(state, next)
-      triggerPullRequests(state, previous, next)
+    let target = resolveState(state)
+    let addedAliases: string[] = []
+    if (next.repo) {
+      const adopted = adoptRepositoryRoot(target, next.repo.root)
+      target = adopted.target
+      addedAliases = adopted.addedAliases
+    } else if (target.repoRootKey !== null && repoStates.get(target.repoRootKey) === target) {
+      repoStates.delete(target.repoRootKey)
+      target.repoRootKey = null
+    }
+    const normalized = statusFor(next, target.projectPath)
+    const previous = target.status
+    const edited = fingerprint !== target.fingerprint
+    target.status = normalized
+    target.fingerprint = fingerprint
+    target.seq += 1
+    const snapshot = { status: normalized, seq: target.seq }
+    if (previous === null || edited || !sameStatus(previous, normalized)) {
+      emitStatus(target, normalized)
+    } else if (addedAliases.length > 0) {
+      emitStatus(target, normalized, addedAliases)
+    }
+    if (isLive(target)) {
+      ensureWatcher(target, normalized)
+      triggerPullRequests(target, previous, normalized)
     }
     return snapshot
   }
 
   function requestRefresh(state: ProjectState): Promise<Snapshot> {
-    return state.refresher.request()
+    return resolveState(state).refresher.request()
   }
 
   function refreshInBackground(state: ProjectState): void {
@@ -430,15 +555,16 @@ export function createGitService(
     closeWatcher(state)
     state.watcherStarting = true
     const commonDir = state.cache.repo?.commonDir ?? gitDir
-    void watchGitDir({
-      gitDir,
-      commonDir,
-      debounceMs: options.debounceMs,
-      watch: options.watch,
-      onChange: () => refreshInBackground(state),
-      onError: (error) =>
-        logChange(state, 'watch', 'warn', `Watching the git dir failed: ${error.message}`),
-    })
+    void gitDirWatches
+      .acquire({
+        gitDir,
+        commonDir,
+        debounceMs: options.debounceMs,
+        watch: options.watch,
+        onChange: () => refreshInBackground(state),
+        onError: (error) =>
+          logChange(state, 'watch', 'warn', `Watching the git dir failed: ${error.message}`),
+      })
       .then((watcher) => {
         if (isLive(state)) {
           state.watcher = watcher
@@ -462,8 +588,9 @@ export function createGitService(
   }
 
   function goLive(state: ProjectState): void {
-    if (state.status?.repo) ensureWatcher(state, state.status)
-    background(requestRefresh(state).then(() => requestPoll(state, false)))
+    const active = resolveState(state)
+    if (active.status?.repo) ensureWatcher(active, active.status)
+    background(requestRefresh(active).then(() => requestPoll(resolveState(active), false)))
   }
 
   function stopLive(state: ProjectState): void {
@@ -493,9 +620,10 @@ export function createGitService(
   }
 
   function requestPoll(state: ProjectState, force: boolean): Promise<void> {
-    if (disposed) return Promise.resolve()
-    if (!force && now() - state.lastPollAt < PULL_REQUEST_MIN_INTERVAL_MS) return Promise.resolve()
-    return state.poller.request()
+    const active = resolveState(state)
+    if (disposed || active.mergedInto !== null) return Promise.resolve()
+    if (!force && now() - active.lastPollAt < PULL_REQUEST_MIN_INTERVAL_MS) return Promise.resolve()
+    return active.poller.request()
   }
 
   async function runPoll(state: ProjectState): Promise<void> {
@@ -565,7 +693,7 @@ export function createGitService(
   function announcePullRequest(state: ProjectState, value: PullRequest | null): void {
     if (sameJson(state.announcedPullRequest, value)) return
     state.announcedPullRequest = value
-    pullRequestChanged.emit(state.projectPath, value)
+    emitPullRequest(state, value)
   }
 
   // The previous branch's pull request must not show on the new branch while gh answers.
@@ -577,14 +705,14 @@ export function createGitService(
   function setBranchPullRequests(state: ProjectState, map: Map<string, BranchPullRequest>): void {
     if (sameJson([...state.branchPullRequests], [...map])) return
     state.branchPullRequests = map
-    branchPullRequestsChanged.emit(state.projectPath)
+    emitBranchPullRequests(state)
   }
 
   function clearPullRequests(state: ProjectState): void {
     resetPullRequest(state)
     if (state.branchPullRequests.size > 0) {
       state.branchPullRequests = EMPTY_BRANCH_PULL_REQUESTS
-      branchPullRequestsChanged.emit(state.projectPath)
+      emitBranchPullRequests(state)
     }
   }
 
@@ -679,13 +807,14 @@ export function createGitService(
     })
     // The newest answer wins; on a tie, the branch's own, then the cache, then the list.
     const answers: { at: number; known: KnownPullRequest }[] = []
-    for (const state of projects.values()) {
+    const states = uniqueStates()
+    for (const state of states) {
       const current = state.pullRequest?.value
       if (current?.url === url) answers.push({ at: state.lastPollAt, known: of(current) })
     }
     const cached = pullRequestCache.get(url)
     if (cached) answers.push({ at: cached.at, known: of(cached.value) })
-    for (const state of projects.values()) {
+    for (const state of states) {
       for (const pr of state.branchPullRequests.values()) {
         if (pr.url === url) {
           answers.push({ at: state.lastPollAt, known: { state: pr.state, failing: pr.failing } })
@@ -732,17 +861,25 @@ export function createGitService(
 
   // Fetch
 
-  function fetchProject(state: ProjectState): Promise<GitOperation> {
-    if (state.operation) return Promise.reject(busy())
-    state.fetching ??= track(runFetch(state)).finally(() => {
-      state.fetching = null
+  function fetchProject(
+    state: ProjectState,
+    projectPath = state.projectPath,
+  ): Promise<GitOperation> {
+    const active = resolveState(state)
+    if (active.operation) return Promise.reject(busy())
+    active.fetching ??= track(runFetch(active)).finally(() => {
+      active.fetching = null
     })
-    return state.fetching
+    return active.fetching.then((operation) => ({
+      ...operation,
+      status: statusFor(operation.status, projectPath),
+    }))
   }
 
   async function runFetch(state: ProjectState): Promise<GitOperation> {
+    const active = resolveState(state)
     const result = await exec('git', ['fetch', '--prune'], {
-      cwd: state.projectPath,
+      cwd: active.projectPath,
       timeoutMs: FETCH_TIMEOUT_MS,
     })
     if (result.failure !== null || result.code !== 0) {
@@ -752,7 +889,7 @@ export function createGitService(
           : result.stderr.trim() || failureText(result),
       )
     }
-    return { status: (await requestRefresh(state)).status, log: logOf(result) }
+    return { status: (await requestRefresh(active)).status, log: logOf(result) }
   }
 
   // Writes
@@ -761,30 +898,35 @@ export function createGitService(
     return new HostError('busy', t('git.busy'))
   }
 
-  /** Runs one write at a time per project, then refreshes and returns the status with its value. */
+  /** Runs one write at a time per repository, then refreshes and returns the status with its value. */
   function locked<T>(
     state: ProjectState,
+    projectPath: string,
     run: (status: GitStatus) => Promise<T>,
   ): Promise<{ status: GitStatus; value: T }> {
-    if (state.operation || state.fetching) return Promise.reject(busy())
+    const active = resolveState(state)
+    if (active.operation || active.fetching) return Promise.reject(busy())
     const work = (async (): Promise<{ status: GitStatus; value: T }> => {
-      const before = (await requestRefresh(state)).status
+      const before = (await requestRefresh(active)).status
+      const current = resolveState(active)
       try {
         const value = await run(before)
-        const after = await requestRefresh(state)
-        if (isLive(state)) background(requestPoll(state, true))
-        return { status: after.status, value }
+        const after = await requestRefresh(current)
+        const settled = resolveState(current)
+        if (isLive(settled)) background(requestPoll(settled, true))
+        return { status: statusFor(after.status, projectPath), value }
       } catch (error) {
         // What the failure left behind, such as a half-made remote, shows at once.
-        refreshInBackground(state)
+        refreshInBackground(current)
         throw error
       } finally {
         // Released before the caller hears back, so its next request is not refused.
-        state.operation = null
+        active.operation = null
+        resolveState(active).operation = null
       }
     })()
     // The caller handles the rejection; the lock only needs to know that one is running.
-    state.operation = track(work).then(
+    active.operation = track(work).then(
       () => undefined,
       () => undefined,
     )
@@ -793,9 +935,10 @@ export function createGitService(
 
   function exclusive(
     state: ProjectState,
+    projectPath: string,
     run: (status: GitStatus) => Promise<string>,
   ): Promise<GitOperation> {
-    return locked(state, run).then(({ status, value }) => ({ status, log: value }))
+    return locked(state, projectPath, run).then(({ status, value }) => ({ status, log: value }))
   }
 
   /** Refuses what the interface never offers: a detached or unborn head, a merge in progress. */
@@ -877,7 +1020,7 @@ export function createGitService(
     if (backgroundFetching) return
     backgroundFetching = true
     try {
-      for (const state of [...projects.values()]) {
+      for (const state of uniqueStates()) {
         if (disposed || !isLive(state) || !state.status?.remote || state.operation) continue
         try {
           await fetchProject(state)
@@ -908,15 +1051,17 @@ export function createGitService(
     sessionId: string,
     outcome: ToolCallOutcome,
   ): Promise<void> {
+    const initial = resolveState(state)
     const knownNoPullRequest =
-      state.pullRequest?.value === null ? state.pullRequest.branch : undefined
-    const after = await requestRefresh(state)
+      initial.pullRequest?.value === null ? initial.pullRequest.branch : undefined
+    const after = await requestRefresh(initial)
+    const active = resolveState(initial)
     if (disposed || !call?.before || call.contested) return
 
     // Parallel calls of one session share the baseline so a change is reported once.
-    const prior = state.baseline
+    const prior = active.baseline
     const before = prior && prior.seq > call.before.seq ? prior : call.before
-    if (!prior || after.seq > prior.seq) state.baseline = after
+    if (!prior || after.seq > prior.seq) active.baseline = after
     if (after.seq <= before.seq) return
 
     let newCommits: Awaited<ReturnType<typeof listNewCommits>> = []
@@ -925,13 +1070,13 @@ export function createGitService(
       try {
         newCommits = await listNewCommits(
           exec,
-          state.projectPath,
+          active.projectPath,
           before.status.head.oid,
           to,
           Math.floor(call.startedAt / 1000),
         )
       } catch (error) {
-        logChange(state, 'commits', 'warn', `Could not list new commits: ${messageOf(error)}`)
+        logChange(active, 'commits', 'warn', `Could not list new commits: ${messageOf(error)}`)
       }
     }
 
@@ -949,8 +1094,8 @@ export function createGitService(
     })
     const fresh = events.filter((event) => {
       if (event.event !== 'pull_request') return true
-      if (state.reportedPullRequests.has(event.url)) return false
-      state.reportedPullRequests.add(event.url)
+      if (active.reportedPullRequests.has(event.url)) return false
+      active.reportedPullRequests.add(event.url)
       return true
     })
     if (fresh.length > 0 && !disposed) sessionEvents.emit(sessionId, fresh)
@@ -958,15 +1103,16 @@ export function createGitService(
     // A pull request opened some other way shows up only once gh has been asked.
     const branch = after.status.head.branch
     if (branch !== null && knownNoPullRequest === branch && fresh.some((e) => e.event === 'push')) {
-      await requestPoll(state, true)
-      const opened = state.pullRequest
+      await requestPoll(active, true)
+      const settled = resolveState(active)
+      const opened = settled.pullRequest
       if (
         !disposed &&
         opened?.branch === branch &&
         opened.value &&
-        !state.reportedPullRequests.has(opened.value.url)
+        !settled.reportedPullRequests.has(opened.value.url)
       ) {
-        state.reportedPullRequests.add(opened.value.url)
+        settled.reportedPullRequests.add(opened.value.url)
         sessionEvents.emit(sessionId, [
           { kind: 'git', event: 'pull_request', url: opened.value.url },
         ])
@@ -978,15 +1124,16 @@ export function createGitService(
     async status(projectPath) {
       const state = projectFor(projectPath)
       const snapshot = await requestRefresh(state)
-      if (isLive(state)) background(requestPoll(state, false))
-      return snapshot.status
+      const active = resolveState(state)
+      if (isLive(active)) background(requestPoll(active, false))
+      return statusFor(snapshot.status, projectPath)
     },
 
     retain(projectPath, subscriberId) {
       try {
         const state = projectFor(projectPath)
         const wasLive = isLive(state)
-        state.retainers.add(subscriberId)
+        state.retainers.add(retainerKey(subscriberId, projectPath))
         if (!wasLive) goLive(state)
       } catch (error) {
         log('warn', `Could not retain ${projectPath}: ${messageOf(error)}`)
@@ -995,7 +1142,14 @@ export function createGitService(
 
     release(projectPath, subscriberId) {
       const state = lookup(projectPath)
-      if (!state?.retainers.delete(subscriberId)) return
+      if (!state) return
+      let key: string
+      try {
+        key = retainerKey(subscriberId, projectPath)
+      } catch {
+        return
+      }
+      if (!state.retainers.delete(key)) return
       if (state.retainers.size === 0) stopLive(state)
     },
 
@@ -1016,21 +1170,29 @@ export function createGitService(
 
     releaseAll(subscriberId) {
       references.release(subscriberId)
-      for (const state of projects.values()) {
-        if (state.retainers.delete(subscriberId) && state.retainers.size === 0) stopLive(state)
+      const prefix = `${subscriberId}\0`
+      for (const state of uniqueStates()) {
+        let removed = false
+        for (const retainer of [...state.retainers]) {
+          if (retainer.startsWith(prefix)) {
+            state.retainers.delete(retainer)
+            removed = true
+          }
+        }
+        if (removed && state.retainers.size === 0) stopLive(state)
       }
     },
 
     fetch(projectPath) {
       try {
-        return fetchProject(projectFor(projectPath))
+        return fetchProject(projectFor(projectPath), projectPath)
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)))
       }
     },
 
     pull(projectPath) {
-      return exclusive(projectFor(projectPath), (status) => {
+      return exclusive(projectFor(projectPath), projectPath, (status) => {
         checkBranch(status)
         if (!status.upstream) throw new Error(t('git.noUpstream'))
         if (status.upstream.ahead > 0 && status.upstream.behind > 0) {
@@ -1041,7 +1203,7 @@ export function createGitService(
     },
 
     push(projectPath, expected) {
-      return exclusive(projectFor(projectPath), (status) => {
+      return exclusive(projectFor(projectPath), projectPath, (status) => {
         const branch = checkBranch(status)
         const to = pushTarget(status)
         if (to.remote !== expected.remote || to.branch !== expected.branch) {
@@ -1059,7 +1221,7 @@ export function createGitService(
     },
 
     publish(projectPath, name, visibility) {
-      return exclusive(projectFor(projectPath), async (status) => {
+      return exclusive(projectFor(projectPath), projectPath, async (status) => {
         checkBranch(status)
         if (status.push?.kind !== 'noRemote') throw new Error(t('git.remoteExists'))
         await requireGh()
@@ -1068,14 +1230,14 @@ export function createGitService(
     },
 
     switchBranch(projectPath, branch, create) {
-      return exclusive(projectFor(projectPath), (status) => {
+      return exclusive(projectFor(projectPath), projectPath, (status) => {
         checkWorkingTree(status)
         return switchBranch(exec, status.projectPath, branch, create)
       })
     },
 
     publishBranch(projectPath, remote) {
-      return exclusive(projectFor(projectPath), async (status) => {
+      return exclusive(projectFor(projectPath), projectPath, async (status) => {
         const branch = checkBranch(status)
         if (status.upstream) {
           throw new Error(t('git.alreadyPublished', { upstream: status.upstream.name }))
@@ -1089,14 +1251,14 @@ export function createGitService(
     },
 
     commitChanges(projectPath, message, paths) {
-      return exclusive(projectFor(projectPath), async (status) => {
+      return exclusive(projectFor(projectPath), projectPath, async (status) => {
         const root = checkWorkingTree(status)
         return commitFiles(exec, root, message, await selectChanges(status, paths))
       })
     },
 
     discardChanges(projectPath, paths) {
-      return exclusive(projectFor(projectPath), async (status) => {
+      return exclusive(projectFor(projectPath), projectPath, async (status) => {
         const root = checkWorkingTree(status)
         return discardFiles(exec, root, await selectChanges(status, paths))
       })
@@ -1104,7 +1266,7 @@ export function createGitService(
 
     async createPullRequest(projectPath, draft) {
       const state = projectFor(projectPath)
-      const { value } = await locked(state, async (status) => {
+      const { value } = await locked(state, projectPath, async (status) => {
         await requireGh()
         checkBranch(status)
         const base = status.remote?.github
@@ -1114,7 +1276,7 @@ export function createGitService(
         }
         const sameRepo = to.github.owner === base.owner && to.github.repo === base.repo
         if (sameRepo && to.branch === draft.base) throw new Error(t('git.sameBranch'))
-        const created = await createPullRequest(exec, state.projectPath, {
+        const created = await createPullRequest(exec, resolveState(state).projectPath, {
           ...draft,
           repo: `${base.owner}/${base.repo}`,
           head: sameRepo ? to.branch : `${to.github.owner}:${to.branch}`,
@@ -1125,7 +1287,12 @@ export function createGitService(
         return await api.pullRequest(value.url)
       } catch (error) {
         // The pull request exists; only its details are missing until the next poll.
-        logChange(state, 'gh pr view', 'warn', `gh pr view failed: ${messageOf(error)}`)
+        logChange(
+          resolveState(state),
+          'gh pr view',
+          'warn',
+          `gh pr view failed: ${messageOf(error)}`,
+        )
         return createdPullRequest(value.url, value.head, draft, now())
       }
     },
@@ -1289,8 +1456,9 @@ export function createGitService(
     },
 
     async currentPullRequest(projectPath) {
-      const state = projectFor(projectPath)
+      let state = projectFor(projectPath)
       if (!state.status) await requestRefresh(state)
+      state = resolveState(state)
       // Undefined while gh has not answered for the branch that is checked out.
       const known = (): PullRequest | null | undefined => {
         const known = state.pullRequest
@@ -1308,6 +1476,11 @@ export function createGitService(
 
     currentBranch(projectPath) {
       return lookup(projectPath)?.status?.head.branch ?? null
+    },
+
+    repositories(targets) {
+      if (disposed) return Promise.reject(new Error('The git service is disposed'))
+      return track(summaries(targets))
     },
 
     tools: getTools,
@@ -1336,7 +1509,7 @@ export function createGitService(
             referenceSearchCache.delete(key)
           }
         }
-        for (const state of projects.values()) {
+        for (const state of uniqueStates()) {
           if (isLive(state)) background(requestPoll(state, true))
         }
       }
@@ -1436,7 +1609,7 @@ export function createGitService(
       references.stop()
       if (backgroundFetch !== null) clearInterval(backgroundFetch)
       backgroundFetch = null
-      for (const state of projects.values()) {
+      for (const state of uniqueStates()) {
         state.retainers.clear()
         stopLive(state)
       }

@@ -16,11 +16,13 @@ import type {
   PullRequestState,
   ReferenceLookup,
   RepositoryReferenceSearchResult,
+  RepositorySummary,
   RepositoryVisibility,
 } from '@shared/git'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
 import type { CommitContext } from './commit-context'
 import type { PullRequestContext } from './pull-request-context'
+import type { RepositoryTarget } from './repositories'
 import type { StarCheck } from './star'
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
@@ -142,6 +144,8 @@ export interface GitServiceApi {
   branchPullRequests(projectPath: string): ReadonlyMap<string, BranchPullRequest>
   /** The branch checked out in the last status, or null. */
   currentBranch(projectPath: string): string | null
+  /** A light summary of each repository, cached briefly; none of them is kept live. */
+  repositories(targets: readonly RepositoryTarget[]): Promise<RepositorySummary[]>
   tools(): Promise<GitTools>
   reloadTools(): Promise<GitTools>
   /** Whether the user starred Kettu's own repository, through their gh. */
