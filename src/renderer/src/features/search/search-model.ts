@@ -19,6 +19,7 @@ export type SearchKind =
 
 export type SearchAction =
   | 'newSession'
+  | 'newBot'
   | 'openProject'
   | 'openOverview'
   | 'openUsage'
@@ -32,6 +33,7 @@ export type SearchAction =
 
 export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'newSession',
+  'newBot',
   'openProject',
   'openOverview',
   'openUsage',

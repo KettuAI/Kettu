@@ -1,6 +1,7 @@
-// Sidebar Bots section (D7 zero intrusion: completely hidden when 0 Bots exist).
-// Expanding a Bot shows its active work sessions and offline pending items with compact
-// external source badges (TG / Feishu / GH / Routine), target computer OS icon, and status dot.
+// Sidebar Bots section mounted above Projects.
+// Always visible once Bots have loaded so users can create their first Bot directly from the
+// sidebar; expanding a Bot shows its active work sessions and offline pending items with compact
+// external source badges, target computer OS icon, and status dot.
 
 import { useMemo, useState } from 'react'
 import {
@@ -45,7 +46,7 @@ export function SourceKindBadge({ kind, label }: { kind?: BotRequestSourceKind; 
   )
 }
 
-/** Sidebar Bots section mounted above Projects; returns null when no Bots exist (D7). */
+/** Sidebar Bots section mounted above Projects; always shows a creation entry once loaded. */
 export function BotsGroup() {
   const { t } = useTranslation('bots')
   const byId = useBotsStore((s) => s.byId)
@@ -70,8 +71,7 @@ export function BotsGroup() {
     return map
   }, [requestsById])
 
-  // D7: Zero intrusion when the user has not created any Bot yet.
-  if (!loaded || bots.length === 0) return null
+  if (!loaded) return null
 
   const toggle = (botId: string) =>
     setExpanded((prev) => ({ ...prev, [botId]: !(prev[botId] ?? true) }))
@@ -81,7 +81,7 @@ export function BotsGroup() {
       <div className="ui-as-side__label kettu-projects-label">
         <span className="inline-flex items-center gap-1.5">
           <span>{t('sidebar.section')}</span>
-          <span className="tabular-nums text-tertiary">{bots.length}</span>
+          {bots.length > 0 && <span className="tabular-nums text-tertiary">{bots.length}</span>}
         </span>
         <Tooltip>
           <TooltipTrigger
@@ -102,25 +102,42 @@ export function BotsGroup() {
         </Tooltip>
       </div>
 
-      <ul className="flex flex-col gap-0.5">
-        {bots.map((bot) => {
-          const active =
-            (main.kind === 'bot' && main.botId === bot.id) ||
-            (main.kind === 'bot-edit' && main.botId === bot.id)
-          const items = workByBot.get(bot.id) ?? []
-          const isOpen = expanded[bot.id] ?? items.some((r) => !BOT_TERMINAL_STATUSES.has(r.status))
-          return (
-            <BotSidebarRow
-              key={bot.id}
-              bot={bot}
-              active={active}
-              items={items}
-              open={isOpen}
-              onToggle={() => toggle(bot.id)}
-            />
-          )
-        })}
-      </ul>
+      {bots.length === 0 ? (
+        <button
+          type="button"
+          onClick={() => openBotEditor(null)}
+          className={cn(
+            'flex h-[30px] w-full items-center gap-2 rounded-lg px-2 text-left text-[13.5px] transition-colors',
+            main.kind === 'bot-edit' && main.botId === null
+              ? 'bg-(--bg-raised) font-medium text-primary shadow-(--elevation-raised)'
+              : 'text-tertiary hover:bg-(--bg-hover) hover:text-primary',
+          )}
+        >
+          <Glyph icon={Add01Icon} size={14} className="shrink-0" />
+          <span className="truncate">{t('sidebar.add')}</span>
+        </button>
+      ) : (
+        <ul className="flex flex-col gap-0.5">
+          {bots.map((bot) => {
+            const active =
+              (main.kind === 'bot' && main.botId === bot.id) ||
+              (main.kind === 'bot-edit' && main.botId === bot.id)
+            const items = workByBot.get(bot.id) ?? []
+            const isOpen =
+              expanded[bot.id] ?? items.some((r) => !BOT_TERMINAL_STATUSES.has(r.status))
+            return (
+              <BotSidebarRow
+                key={bot.id}
+                bot={bot}
+                active={active}
+                items={items}
+                open={isOpen}
+                onToggle={() => toggle(bot.id)}
+              />
+            )
+          })}
+        </ul>
+      )}
     </section>
   )
 }

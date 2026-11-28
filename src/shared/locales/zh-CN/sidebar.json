@@ -45,6 +45,7 @@
     },
     "action": {
       "newSession": "新建会话",
+      "newBot": "新建 Bot",
       "openProject": "打开项目…",
       "openOverview": "打开总览",
       "openUsage": "打开用量",
