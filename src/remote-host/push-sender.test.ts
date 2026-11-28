@@ -19,7 +19,7 @@ import {
   verifyRelaySignature,
 } from '@shared/remote/relay'
 import type { PushJob } from './notifier'
-import { PushSender } from './push-sender'
+import { IMPORTANT_ALERT_TTL_S, PushSender, TURN_ALERT_TTL_S } from './push-sender'
 
 const URL = 'https://push.example.test'
 const DEVICE_TOKEN = 'a1'.repeat(32)
@@ -942,5 +942,72 @@ describe('sending a push', () => {
       { event: 'end', token: tokenA, count: 0 },
       { event: 'end', token: tokenB, count: 0 },
     ])
+  })
+
+  it('sets per-event alert TTL and seals original occurredAt while keeping gateway request time current', async () => {
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    const requests: string[] = []
+    let allDone: () => void = () => {}
+    const finished = new Promise<void>((resolve) => (allDone = resolve))
+    const sendNow = 1_762_560_180_000
+    const occurredAt = sendNow - 3 * 60_000
+
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => ACCESS_TOKEN,
+      device: () => ({
+        publicKey: Buffer.from(device.publicKey).toString('base64'),
+        push: {
+          target: { apns: { token: DEVICE_TOKEN, environment: 'sandbox' } },
+          choices: DEFAULT_CHOICES,
+        },
+      }),
+      unregistered: () => {},
+      log: () => {},
+      now: () => sendNow,
+      fetch: async (_input, init) => {
+        requests.push(init!.body as string)
+        if (requests.length === 2) allDone()
+        return Response.json({ ok: true }, { status: 200 })
+      },
+    })
+
+    sender.send({
+      deviceId: 'phone',
+      subject: 's-turn',
+      type: 'alert',
+      event: { kind: 'turn-ended', sessionId: 's-turn' },
+      title: 'Refactor',
+      body: 'Done',
+      occurredAt,
+    })
+    sender.send({
+      deviceId: 'phone',
+      subject: 's-perm',
+      type: 'alert',
+      event: { kind: 'permission', sessionId: 's-perm', requestId: 'r-1' },
+      title: 'Approve',
+      body: 'Wants to run test',
+      occurredAt,
+    })
+
+    await finished
+    sender.stop()
+
+    const turnReq = parsePushRequest(requests[0]!)!
+    const permReq = parsePushRequest(requests[1]!)!
+    expect(turnReq.time).toBe(sendNow)
+    expect(turnReq.push).toMatchObject({ type: 'alert', ttl: TURN_ALERT_TTL_S })
+    expect(permReq.time).toBe(sendNow)
+    expect(permReq.push).toMatchObject({ type: 'alert', ttl: IMPORTANT_ALERT_TTL_S })
+
+    const openedTurn = await openPush(decodeSealed(turnReq.push.sealed)!, device)
+    const contentTurn = JSON.parse(new TextDecoder().decode(openedTurn!.body)) as PushContent
+    expect(contentTurn.at).toBe(occurredAt)
   })
 })
