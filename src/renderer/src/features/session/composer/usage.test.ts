@@ -12,7 +12,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
-import type { ContextReport } from '@shared/context'
+import type { ContextEstimates, ContextReport } from '@shared/context'
 import type { McpToolChanges, SessionMcpServer } from '@shared/mcp-insight'
 import enCommon from '@shared/locales/en/common.json'
 import enComposer from '@shared/locales/en/composer.json'
@@ -21,6 +21,7 @@ import type { SessionUsage } from '@shared/thread'
 let mockMcpChanged: string[] | undefined = undefined
 let mockMcpServers: SessionMcpServer[] = []
 let mockContextReports: Record<string, ContextReport | undefined> = {}
+let mockContextEstimates: ContextEstimates | null = null
 let capturedPopoverContentProps: Record<string, unknown> | null = null
 let capturedReviewDialogProps: {
   server: { id: string; title: string }
@@ -34,6 +35,7 @@ const { mockCollisionPadding, mockHost, mockLoadContext, mockOpenMarketplace, mo
     mockCollisionPadding: { top: 40, right: 5, bottom: 5, left: 5 },
     mockHost: vi.fn<(...args: unknown[]) => Promise<unknown>>(async (method: unknown) => {
       if (method === 'sessions.mcpServers') return mockMcpServers
+      if (method === 'sessions.contextEstimates') return mockContextEstimates
       return undefined
     }),
     mockRefreshLimits: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
@@ -51,8 +53,12 @@ function lookup(catalog: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value : key
 }
 
-function translate(key: string, values?: Record<string, unknown>): string {
-  const [ns, keyPath] = key.includes(':') ? key.split(':', 2) : ['composer', key]
+function translate(
+  key: string,
+  values?: Record<string, unknown>,
+  defaultNs: string = 'composer',
+): string {
+  const [ns, keyPath] = key.includes(':') ? key.split(':', 2) : [defaultNs, key]
   const catalog = (ns === 'common' ? enCommon : enComposer) as Record<string, unknown>
   let resolved = keyPath!
   if (values && typeof values.count === 'number') {
@@ -71,7 +77,12 @@ function translate(key: string, values?: Record<string, unknown>): string {
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
-  useTranslation: () => ({ t: translate }),
+  useTranslation: (ns?: string | string[]) => {
+    const defaultNs = Array.isArray(ns) ? (ns[0] ?? 'composer') : (ns ?? 'composer')
+    return {
+      t: (key: string, values?: Record<string, unknown>) => translate(key, values, defaultNs),
+    }
+  },
   Trans: ({ i18nKey, values }: { i18nKey: string; values?: Record<string, unknown> }) =>
     createElement('span', null, translate(i18nKey, values)),
 }))
@@ -406,6 +417,14 @@ class FakeDomNode extends FakeElementBase {
     if (this.disabled) return
     this.dispatchEvent({ type: 'click', bubbles: true })
   }
+  contains(other: FakeDomNode | null): boolean {
+    let cur = other
+    while (cur) {
+      if (cur === this) return true
+      cur = cur.parentNode
+    }
+    return false
+  }
   hasClass(name: string): boolean {
     return this.className.split(/\s+/).includes(name)
   }
@@ -599,6 +618,7 @@ describe('ContextButton popover', () => {
     mockMcpChanged = undefined
     mockMcpServers = []
     mockContextReports = {}
+    mockContextEstimates = null
     capturedPopoverContentProps = null
     capturedReviewDialogProps = null
     mockHost.mockClear()
@@ -985,5 +1005,326 @@ describe('ContextButton popover', () => {
 
     const mcpRowBlock = /\.kettu-ctx__mcp-row\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
     expect(mcpRowBlock).toContain('flex: none;')
+  })
+
+  it('collapses context breakdown by default, reveals rows and nested lists on Details, and hides again on Hide', async () => {
+    const breakdownReport: ContextReport = {
+      key: '198800/512000',
+      loading: false,
+      error: null,
+      breakdown: {
+        model: 'Gemini 4 Neon',
+        used: 198_800,
+        size: 512_000,
+        observedAt: 1_700_000_000_000,
+        categories: [
+          { name: 'Messages', tokens: 169_300, share: 33.1 },
+          { name: 'Memory files', tokens: 14_200, share: 2.8 },
+          { name: 'System tools', tokens: 10_100, share: 2.0 },
+          { name: 'MCP tools', tokens: 5_200, share: 1.0 },
+          { name: 'Free space', tokens: 313_200, share: 61.1 },
+        ],
+        lists: [
+          {
+            name: 'Memory files',
+            items: [{ name: '/Users/dev/project/CLAUDE.md', detail: null, tokens: '14.2k' }],
+          },
+        ],
+      },
+    }
+    const root = await mountContextButton({
+      usage: { ...BASE_USAGE, used: 198_800, size: 512_000 },
+      context: breakdownReport,
+    })
+
+    // Segmented progress bar and summary metrics stay visible while breakdown rows are collapsed.
+    const segments = root.findAll((el) => el.hasClass('kettu-ctx__seg'))
+    expect(segments).toHaveLength(4)
+    expect(root.find((el) => el.hasClass('kettu-ctx__details'))).toBeNull()
+    expect(root.find((el) => el.hasClass('kettu-ctx__parts'))).toBeNull()
+
+    const stat = root.find((el) => el.hasClass('kettu-ctx__stat'))
+    expect(stat).not.toBeNull()
+    expect(stat!.textContent).toContain('39%')
+    expect(stat!.textContent).toContain('198.8K / 512K')
+    expect(stat!.getAttribute('title')).toContain('198,800 / 512,000 tokens')
+    expect(stat!.getAttribute('title')).toContain('313.2K free')
+
+    const toggle = root.find((el) => el.hasClass('kettu-ctx__details-toggle'))
+    expect(toggle).not.toBeNull()
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle!.getAttribute('aria-controls')).toBeTruthy()
+    expect(toggle!.textContent).toBe('Details')
+    expect(root.find((el) => el.hasClass('kettu-ctx__free'))).toBeNull()
+
+    // Expanding reveals the breakdown panel linked via aria-controls and switches label to Hide.
+    await act(async () => {
+      toggle!.click()
+    })
+    expect(toggle!.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle!.textContent).toBe('Hide')
+
+    const details = root.find((el) => el.hasClass('kettu-ctx__details'))
+    expect(details).not.toBeNull()
+    expect(details!.getAttribute('id')).toBe(toggle!.getAttribute('aria-controls'))
+
+    const rows = details!.findAll((el) => el.hasClass('kettu-ctx__part'))
+    expect(rows).toHaveLength(4)
+    expect(rows[0]!.textContent).toContain('Messages')
+    expect(rows[1]!.textContent).toContain('Memory files')
+
+    // Nested expandable sub-lists (e.g. Memory files) still toggle inside the expanded panel.
+    const memoryRowBtn = rows[1]!.find((el) => el.tagName === 'BUTTON')
+    expect(memoryRowBtn).not.toBeNull()
+    expect(memoryRowBtn!.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => {
+      memoryRowBtn!.click()
+    })
+    expect(memoryRowBtn!.getAttribute('aria-expanded')).toBe('true')
+    const subList = rows[1]!.find((el) => el.hasClass('kettu-ctx__part-items'))
+    expect(subList).not.toBeNull()
+    expect(subList!.textContent).toContain('CLAUDE.md')
+
+    // Clicking Hide collapses the details panel back.
+    await act(async () => {
+      toggle!.click()
+    })
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle!.textContent).toBe('Details')
+    expect(root.find((el) => el.hasClass('kettu-ctx__details'))).toBeNull()
+  })
+
+  it('swaps the left metric in-place when hovering a bar segment while collapsed', async () => {
+    const breakdownReport: ContextReport = {
+      key: '198800/512000',
+      loading: false,
+      error: null,
+      breakdown: {
+        model: 'Gemini 4 Neon',
+        used: 198_800,
+        size: 512_000,
+        observedAt: 1_700_000_000_000,
+        categories: [
+          { name: 'Messages', tokens: 169_300, share: 33.1 },
+          { name: 'Memory files', tokens: 29_500, share: 5.8 },
+          { name: 'Free space', tokens: 313_200, share: 61.1 },
+        ],
+        lists: [],
+      },
+    }
+    const root = await mountContextButton({
+      usage: { ...BASE_USAGE, used: 198_800, size: 512_000 },
+      context: breakdownReport,
+    })
+
+    const bar = root.find((el) => el.hasClass('kettu-ctx__bar'))!
+    const firstSegment = bar.findAll((el) => el.hasClass('kettu-ctx__seg'))[0]!
+
+    // Hovering a bar segment previews its swatch, name, tokens, and share without expanding details.
+    await act(async () => {
+      firstSegment.dispatchEvent({
+        type: 'pointerover',
+        pointerType: 'mouse',
+        relatedTarget: null,
+        bubbles: true,
+      })
+    })
+    expect(root.find((el) => el.hasClass('kettu-ctx__details'))).toBeNull()
+    expect(root.find((el) => el.hasClass('kettu-ctx__stat'))).toBeNull()
+    const hoverPreview = root.find((el) => el.hasClass('kettu-ctx__hover'))
+    expect(hoverPreview).not.toBeNull()
+    expect(hoverPreview!.find((el) => el.hasClass('kettu-ctx__swatch'))).not.toBeNull()
+    expect(hoverPreview!.textContent).toContain('Messages')
+    expect(hoverPreview!.textContent).toContain('169.3K (33%)')
+    expect(bar.getAttribute('data-hot')).toBe('')
+    expect(firstSegment.getAttribute('data-on')).toBe('')
+
+    // Leaving the bar restores the summary metrics.
+    await act(async () => {
+      firstSegment.dispatchEvent({
+        type: 'pointerout',
+        pointerType: 'mouse',
+        relatedTarget: root,
+        bubbles: true,
+      })
+    })
+    expect(root.find((el) => el.hasClass('kettu-ctx__hover'))).toBeNull()
+    expect(root.find((el) => el.hasClass('kettu-ctx__stat'))!.textContent).toContain('39%')
+  })
+
+  it('collapses estimate-only agents behind Details by default and reveals estimates on expand', async () => {
+    mockContextEstimates = {
+      skills: [{ name: 'frontend-design', tokens: 2_600 }],
+      mcpServers: [{ name: 'github', tokens: 5_100 }],
+    }
+    const root = await mountContextButton({
+      agentId: 'codex',
+      agentName: 'Codex',
+      reports: false,
+      direct: false,
+      live: false,
+      estimates: true,
+    })
+
+    // Collapsed by default: estimates section stays hidden behind Details.
+    expect(root.find((el) => el.hasClass('kettu-ctx__defs'))).toBeNull()
+    expect(mockHost).not.toHaveBeenCalledWith('sessions.contextEstimates', { sessionId: 's1' })
+    const toggle = root.find((el) => el.hasClass('kettu-ctx__details-toggle'))
+    expect(toggle).not.toBeNull()
+    expect(toggle!.textContent).toBe('Details')
+
+    // Expanding fetches and displays the estimates inside the details container.
+    await act(async () => {
+      toggle!.click()
+      await Promise.resolve()
+    })
+    expect(mockHost).toHaveBeenCalledWith('sessions.contextEstimates', { sessionId: 's1' })
+    expect(toggle!.textContent).toBe('Hide')
+    const defs = root.find((el) => el.hasClass('kettu-ctx__defs'))
+    expect(defs).not.toBeNull()
+    expect(defs!.textContent).toContain('Available definitions')
+    expect(defs!.textContent).toContain('Skill catalog')
+    expect(defs!.textContent).toContain('2.6K')
+    expect(defs!.textContent).toContain('MCP tool definitions')
+    expect(defs!.textContent).toContain('5.1K')
+  })
+
+  it('keeps loading and error breakdown states collapsed by default and reveals them when expanded', async () => {
+    // Loading state stays collapsed with no skeleton jitter on open.
+    const loadingRoot = await mountContextButton({
+      reports: true,
+      direct: false,
+      live: false,
+      idle: true,
+      context: undefined,
+    })
+    expect(loadingRoot.find((el) => el.hasClass('kettu-ctx__details'))).toBeNull()
+    expect(
+      loadingRoot.find((el) => el.getAttribute('aria-label') === 'Reading what fills the context'),
+    ).toBeNull()
+    const loadingToggle = loadingRoot.find((el) => el.hasClass('kettu-ctx__details-toggle'))
+    expect(loadingToggle).not.toBeNull()
+
+    await act(async () => {
+      loadingToggle!.click()
+    })
+    expect(
+      loadingRoot.find((el) => el.getAttribute('aria-label') === 'Reading what fills the context'),
+    ).not.toBeNull()
+
+    await act(async () => {
+      mountedRoot?.unmount()
+      mountedRoot = null
+    })
+
+    // Error state stays collapsed by default and reveals the message + Retry button on expand.
+    const errorReport: ContextReport = {
+      key: '120000/512000',
+      breakdown: null,
+      loading: false,
+      error: 'Timed out',
+    }
+    const errorRoot = await mountContextButton({
+      reports: true,
+      direct: true,
+      live: true,
+      context: errorReport,
+    })
+    expect(errorRoot.find((el) => el.hasClass('kettu-ctx__details'))).toBeNull()
+    expect(errorRoot.textContent).not.toContain('Timed out')
+
+    const errorToggle = errorRoot.find((el) => el.hasClass('kettu-ctx__details-toggle'))
+    expect(errorToggle).not.toBeNull()
+    await act(async () => {
+      errorToggle!.click()
+    })
+    expect(errorRoot.textContent).toContain("Couldn't break the context down: Timed out")
+    const retryBtn = errorRoot.find((el) => el.tagName === 'BUTTON' && el.textContent === 'Retry')
+    expect(retryBtn).not.toBeNull()
+    await act(async () => {
+      retryBtn!.click()
+    })
+    expect(mockLoadContext).toHaveBeenCalledWith('s1', '120000/512000', true)
+
+    await act(async () => {
+      mountedRoot?.unmount()
+      mountedRoot = null
+    })
+
+    // Between-turns and subagent notices stay collapsed by default and reveal on expand.
+    const betweenRoot = await mountContextButton({
+      reports: true,
+      direct: false,
+      live: false,
+      idle: false,
+      context: undefined,
+    })
+    expect(betweenRoot.find((el) => el.hasClass('kettu-ctx__details'))).toBeNull()
+    const betweenToggle = betweenRoot.find((el) => el.hasClass('kettu-ctx__details-toggle'))
+    expect(betweenToggle).not.toBeNull()
+    await act(async () => {
+      betweenToggle!.click()
+    })
+    expect(betweenRoot.textContent).toContain('What fills the context shows between turns')
+
+    await act(async () => {
+      mountedRoot?.unmount()
+      mountedRoot = null
+    })
+
+    const subagentRoot = await mountContextButton({
+      reports: false,
+      direct: false,
+      live: false,
+      estimates: false,
+      subagent: true,
+    })
+    expect(subagentRoot.find((el) => el.hasClass('kettu-ctx__details'))).toBeNull()
+    const subagentToggle = subagentRoot.find((el) => el.hasClass('kettu-ctx__details-toggle'))
+    expect(subagentToggle).not.toBeNull()
+    await act(async () => {
+      subagentToggle!.click()
+    })
+    expect(subagentRoot.textContent).toContain(
+      "Breakdown unavailable: only a sub-agent's total is reported",
+    )
+  })
+
+  it('omits the Details toggle and shows free/remaining status when neither breakdown nor estimates exist', async () => {
+    const okRoot = await mountContextButton({
+      reports: false,
+      direct: false,
+      live: false,
+      estimates: false,
+      usage: { ...BASE_USAGE, used: 120_000, size: 512_000 },
+    })
+    expect(okRoot.find((el) => el.hasClass('kettu-ctx__details-toggle'))).toBeNull()
+    const free = okRoot.find((el) => el.hasClass('kettu-ctx__free'))
+    expect(free).not.toBeNull()
+    expect(free!.textContent).toBe('392K free')
+    expect(free!.getAttribute('data-tone')).toBeNull()
+
+    // High/full levels still set data-level on the main header and communicate urgency.
+    const warnHtml = renderContextButton({
+      reports: false,
+      direct: false,
+      live: false,
+      estimates: false,
+      usage: { ...BASE_USAGE, used: 450_000, size: 512_000 },
+    })
+    expect(warnHtml).toContain('data-level="high"')
+    expect(warnHtml).toContain('data-tone="warn"')
+    expect(warnHtml).toContain('62K left')
+
+    const overHtml = renderContextButton({
+      reports: false,
+      direct: false,
+      live: false,
+      estimates: false,
+      usage: { ...BASE_USAGE, used: 520_000, size: 512_000 },
+    })
+    expect(overHtml).toContain('data-level="full"')
+    expect(overHtml).toContain('data-tone="full"')
+    expect(overHtml).toContain('8K over the limit')
   })
 })

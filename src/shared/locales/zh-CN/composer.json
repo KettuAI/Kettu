@@ -134,7 +134,9 @@
       "cacheWrite": "缓存写入",
       "ofUsed": "上下文已用",
       "tokens": "{{tokens}} tokens",
-      "cacheHit": "缓存命中"
+      "cacheHit": "缓存命中",
+      "details": "详情",
+      "hideDetails": "收起"
     },
     "breakdown": {
       "loading": "正在读取上下文明细",

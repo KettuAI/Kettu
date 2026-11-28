@@ -134,7 +134,9 @@
       "cacheWrite": "Cache write",
       "ofUsed": "of context used",
       "tokens": "{{tokens}} tokens",
-      "cacheHit": "Cache hit"
+      "cacheHit": "Cache hit",
+      "details": "Details",
+      "hideDetails": "Hide"
     },
     "breakdown": {
       "loading": "Reading what fills the context",
