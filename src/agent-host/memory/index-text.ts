@@ -30,8 +30,17 @@ const MAINTAIN =
   `its own fact, never to reuse it for another. When ${REMEMBER_TOOL} says the memory is full, ` +
   'go through all of it and make room before going on, even if the fact fits an existing entry.'
 
+// Spell out the arguments: an agent that calls these tools without their schema guesses names
+// such as `slug` or `query`, and the strict schema refuses them.
+const READ_HOW =
+  `${READ_MEMORY_TOOL} takes exactly two arguments: layer ("project" for an entry under Project ` +
+  'memory, "global" for one under Global memory) and id (the text in brackets before its line), ' +
+  `such as ${READ_MEMORY_TOOL} {"layer": "project", "id": "<id>"}. ${LIST_MEMORIES_TOOL} takes ` +
+  'only layer and offset, both optional, and has no search: page through it and match lines ' +
+  'yourself.'
+
 const WITH_PROJECT =
-  `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task. Save what will help ` +
+  `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ${READ_HOW} Save what will help ` +
   `a later session with ${REMEMBER_TOOL}: the user's preferences and corrections, and decisions ` +
   'and non-obvious facts about the project that its files do not show; not a log of finished ' +
   'work, which the repository, its issues and pull requests record. Keep one fact per entry, and ' +
@@ -42,7 +51,7 @@ const WITH_PROJECT =
 
 const WITHOUT_PROJECT =
   'This session has no project, so it has only global memory. Read an entry in full with ' +
-  `${READ_MEMORY_TOOL}. Save with ${REMEMBER_TOOL} only things about the user that hold in every ` +
+  `${READ_MEMORY_TOOL}; ${READ_HOW} Save with ${REMEMBER_TOOL} only things about the user that hold in every ` +
   'project, such as their preferences and corrections; the user must approve each global write. ' +
   `Keep one fact per entry, and change an existing entry with ${UPDATE_MEMORY_TOOL} rather than ` +
   `adding a near copy. ${MAINTAIN} Never save secrets.`

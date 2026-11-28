@@ -316,6 +316,9 @@ describe('MemoryService index', () => {
     expect(text.indexOf('- [newer] Newer')).toBeLessThan(text.indexOf('- [older] Older'))
     expect(text.slice(globalAt)).toContain('(none yet)')
     expect(text).toContain('remember')
+    // The arguments are spelled out, so an agent without the schema does not guess them.
+    expect(text).toContain('read_memory {"layer": "project", "id": "<id>"}')
+    expect(text).toContain('list_memories takes only layer and offset')
   })
 
   it('has no project section without a project, and no tools without them', async () => {
