@@ -237,6 +237,17 @@
       "folderStaysOn": "The folder and its files stay on {{host}}.",
       "separator": " ",
       "confirm": "Remove"
+    },
+    "repos": {
+      "summaryAria_one": "{{count}} repository",
+      "summaryAria_other": "{{count}} repositories",
+      "summaryAriaWithChanges": "{{repos}} repositories, {{changes}} changes",
+      "headerCount_one": "{{count}} repository",
+      "headerCount_other": "{{count}} repositories",
+      "headerWithChanges": "{{repos}} repositories · {{changes}} changes",
+      "moreClean_one": "+{{count}} clean repository",
+      "moreClean_other": "+{{count}} clean repositories",
+      "clickToOpenGit": "Click a repo to open in Git"
     }
   },
   "prs": {

@@ -25,6 +25,13 @@ import { host } from '@renderer/lib/host'
 import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
+import { useGitStore } from '@renderer/stores/git'
+import {
+  collectProjectGitHubRepos,
+  findProjectForRepoPath,
+  resolveActiveRepository,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useDevicesStore } from '@renderer/stores/devices'
@@ -373,12 +380,44 @@ function ChipText({
 }) {
   const projectPath = useContext(ProjectPathContext)
   const repo = useProjectRepository()
+  const projects = useProjectsStore((s) => s.projects)
+  const ownerProject = useMemo(
+    () => (projectPath ? findProjectForRepoPath(projects, projectPath) : undefined),
+    [projectPath, projects],
+  )
+  const ownerPath = ownerProject?.path ?? null
+  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
+  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const statusMap = useGitStore((s) => s.status)
+  const activeRepoRoot = useMemo(
+    () =>
+      projectPath
+        ? resolveActiveRepository({
+            project: ownerProject,
+            summaries,
+            sessionFolder: projectPath,
+            selectedRepo,
+          })
+        : null,
+    [projectPath, ownerProject, summaries, selectedRepo],
+  )
   const repoOwner = repo?.owner ?? null
   const repoName = repo?.repo ?? null
   const githubRepo = useMemo(
     () => (repoOwner && repoName ? { owner: repoOwner, repo: repoName } : null),
     [repoOwner, repoName],
   )
+  const githubRepos = useMemo(() => {
+    if (!projectPath || githubRepo) return undefined
+    const { repos } = collectProjectGitHubRepos({
+      project: ownerProject,
+      sessionFolder: projectPath,
+      activeRepoRoot,
+      statusMap,
+      summaries,
+    })
+    return repos.length > 0 ? repos : undefined
+  }, [projectPath, githubRepo, ownerProject, activeRepoRoot, statusMap, summaries])
   const entry = useSentEntry(sessionId, entryId)
   const attachments = useMemo(() => attachmentsOf(entry), [entry])
   const surfaces = useMemo(() => surfacesOf(entry), [entry])
@@ -396,8 +435,9 @@ function ChipText({
       skills: commands?.filter(isSkillCommand).map((c) => c.name) ?? [],
       resolve,
       githubRepo,
+      githubRepos,
     }),
-    [commands, command, resolve, githubRepo],
+    [commands, command, resolve, githubRepo, githubRepos],
   )
   const links = useLinkOpener(sessionId)
   const opener = (chip: Chip): ((from: HTMLElement) => void) | null => {

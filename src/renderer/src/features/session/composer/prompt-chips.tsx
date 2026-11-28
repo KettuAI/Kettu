@@ -17,6 +17,12 @@ import type { DraftAttachment } from '@renderer/stores/attachments'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
+import {
+  collectProjectGitHubRepos,
+  findProjectForRepoPath,
+  resolveActiveRepository,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
   HOVER_COLLISION_AVOIDANCE,
@@ -102,16 +108,41 @@ export function usePromptChips({
 }) {
   const { t } = useTranslation('composer')
   const files = useFilesStore((s) => (projectPath ? s.byProject[projectPath] : undefined))
-  const githubOwner = useGitStore((s) =>
-    projectPath ? (s.status[projectPath]?.remote?.github?.owner ?? null) : null,
+  const projects = useProjectsStore((s) => s.projects)
+  const ownerProject = useMemo(
+    () => (projectPath ? findProjectForRepoPath(projects, projectPath) : undefined),
+    [projectPath, projects],
   )
-  const githubRepoName = useGitStore((s) =>
-    projectPath ? (s.status[projectPath]?.remote?.github?.repo ?? null) : null,
+  const ownerPath = ownerProject?.path ?? null
+  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
+  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const statusMap = useGitStore((s) => s.status)
+  const activeRepoRoot = useMemo(
+    () =>
+      projectPath
+        ? resolveActiveRepository({
+            project: ownerProject,
+            summaries,
+            sessionFolder: projectPath,
+            selectedRepo,
+          })
+        : null,
+    [projectPath, ownerProject, summaries, selectedRepo],
   )
-  const githubRepo = useMemo(
-    () => (githubOwner && githubRepoName ? { owner: githubOwner, repo: githubRepoName } : null),
-    [githubOwner, githubRepoName],
-  )
+  const { githubRepo, githubRepos } = useMemo(() => {
+    if (!projectPath) return { githubRepo: null, githubRepos: undefined }
+    const { repos, currentRepo } = collectProjectGitHubRepos({
+      project: ownerProject,
+      sessionFolder: projectPath,
+      activeRepoRoot,
+      statusMap,
+      summaries,
+    })
+    return {
+      githubRepo: currentRepo,
+      githubRepos: repos.length > 0 ? repos : undefined,
+    }
+  }, [projectPath, ownerProject, activeRepoRoot, statusMap, summaries])
   const mentions = useBoxText({ source }, (text) => /[@＠]/.test(text))
   useEffect(() => {
     if (projectPath && mentions) ensureFiles(projectPath)
@@ -257,6 +288,7 @@ export function usePromptChips({
       skills: skillNames,
       resolve,
       githubRepo,
+      githubRepos,
       onHover: (chip, element) => handlers.current.onHover(chip, element),
       onOpen: (chip) => handlers.current.open(chip),
       onLinkPasted: (from, to) => handlers.current.onLinkPasted(from, to),
@@ -266,7 +298,7 @@ export function usePromptChips({
       projectPath,
       hostId,
     }),
-    [exclusiveNames, skillNames, resolve, githubRepo, pasted, projectPath, hostId],
+    [exclusiveNames, skillNames, resolve, githubRepo, githubRepos, pasted, projectPath, hostId],
   )
 
   const keyDown = (event: KeyboardEvent): boolean => {

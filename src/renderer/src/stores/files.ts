@@ -86,6 +86,8 @@ export interface DiffTarget {
   ref: string | null
   /** The same file as the Files pane names it, or null when it lies outside the project. */
   projectFile: string | null
+  /** Repository root when viewing a diff from a sub-repository or added repository folder. */
+  repoPath?: string
 }
 
 /** What a diff tab has read of its change. */
@@ -506,9 +508,11 @@ function setFiles(projectPath: string, files: OpenFile[]): void {
 
 export const diffKey = (projectPath: string, id: string): string => `${projectPath}\0${id}`
 
-/** A diff tab's id within its panel: the commit, then the file. */
-export const diffId = (target: Pick<DiffTarget, 'path' | 'ref'>): string =>
-  `${target.ref ?? ''}:${target.path}`
+/** A diff tab's id within its panel: optional repo root, the commit, then the file. */
+export const diffId = (target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath'>): string =>
+  target.repoPath
+    ? `${target.repoPath}\0${target.ref ?? ''}:${target.path}`
+    : `${target.ref ?? ''}:${target.path}`
 
 /** Forgets what a closed tab read, unless another panel of the project still has the tab. */
 function release(panel: string, projectPath: string, tab: DocTab): void {
@@ -878,8 +882,16 @@ async function readDiff(projectPath: string, target: DiffTarget): Promise<void> 
       s.diffs[key] ? { diffs: { ...s.diffs, [key]: { ...s.diffs[key], ...change } } } : {},
     )
   try {
-    const { path, oldPath, ref } = target
-    settle({ result: await host('git.fileDiff', { projectPath, path, oldPath, ref }), error: null })
+    const { path, oldPath, ref, repoPath } = target
+    settle({
+      result: await host('git.fileDiff', {
+        projectPath: repoPath ?? projectPath,
+        path,
+        oldPath,
+        ref,
+      }),
+      error: null,
+    })
   } catch (error) {
     settle({ error: errorMessage(error) })
   }
@@ -902,10 +914,18 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
   const panel = panelIn(projectPath)
   if (!panel) return
   notePanel(panel, projectPath)
-  const { path, oldPath, ref, projectFile } = target
+  const { path, oldPath, ref, projectFile, repoPath } = target
   const replaced = openDoc(
     panel,
-    { kind: 'diff', id: diffId(target), path, oldPath, ref, projectFile },
+    {
+      kind: 'diff',
+      id: diffId(target),
+      path,
+      oldPath,
+      ref,
+      projectFile,
+      ...(repoPath && { repoPath }),
+    },
     options,
   )
   if (replaced) release(panel, projectPath, replaced)

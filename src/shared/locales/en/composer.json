@@ -387,6 +387,8 @@
   },
   "githubRefs": {
     "heading": "Issues & PRs",
+    "repoCount_one": "{{count}} repository",
+    "repoCount_other": "{{count}} repositories",
     "loading": "Loading issues and pull requests…",
     "searching": "Searching issues and pull requests…",
     "empty": "No issues or pull requests in this repository",
@@ -394,6 +396,8 @@
     "ghMissing": "Install the GitHub CLI (gh) to search issues and pull requests",
     "ghSignedOut": "Sign in to the GitHub CLI with gh auth login to search issues and pull requests",
     "failed": "Couldn’t search GitHub issues and pull requests",
+    "partialFailure": "Some repositories couldn’t be searched",
+    "crossRepoHint": "Other repos: owner/repo#N",
     "keysClose": "Esc to close"
   },
   "chips": {

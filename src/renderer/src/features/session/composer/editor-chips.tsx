@@ -174,14 +174,16 @@ const within = (chip: { from: number; to: number }, range: { from: number; to: n
 /** The chips on one line; only the first line can start with an exclusive command. */
 function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] {
   const githubRepo = inCodeFence ? null : (hooks.githubRepo ?? null)
+  const githubRepos = inCodeFence ? undefined : hooks.githubRepos
   const context: ChipContext =
     line.number === 1
-      ? { ...hooks, githubRepo }
+      ? { ...hooks, githubRepo, githubRepos }
       : {
           commands: [],
           ...(hooks.skills ? { skills: hooks.skills } : {}),
           resolve: hooks.resolve,
           githubRepo,
+          githubRepos,
         }
   const chips = findChips(line.text, context)
   if (line.from === 0) return chips
@@ -192,7 +194,8 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
 function findAll(state: EditorState): Chip[] {
   const hooks = state.facet(chipHooks)
   if (!hooks) return []
-  const fenced = hooks.githubRepo ? fencedCodeLines(state.doc.toString()) : null
+  const hasGitHub = !!(hooks.githubRepo || hooks.githubRepos?.length)
+  const fenced = hasGitHub ? fencedCodeLines(state.doc.toString()) : null
   const chips: Chip[] = []
   for (let n = 1; n <= state.doc.lines; n++) {
     chips.push(...chipsOfLine(state.doc.line(n), hooks, fenced?.has(n) ?? false))
@@ -205,7 +208,7 @@ function refind(found: readonly Chip[], update: ViewUpdate): Chip[] {
   const hooks = update.state.facet(chipHooks)
   if (!hooks) return []
   const { doc } = update.state
-  if (hooks.githubRepo) {
+  if (hooks.githubRepo || hooks.githubRepos?.length) {
     const text = doc.toString()
     const beforeText = update.startState.doc.toString()
     if (
@@ -336,14 +339,14 @@ function slashTypingAt(view: EditorView, head: number): { from: number; to: numb
 function typingAt(view: EditorView, head: number): { from: number; to: number } | null {
   const hooks = view.state.facet(chipHooks)
   const line = view.state.doc.lineAt(head)
-  for (const link of findLinks(line.text, hooks?.githubRepo ?? null)) {
+  for (const link of findLinks(line.text, hooks?.githubRepo ?? null, hooks?.githubRepos)) {
     const from = line.from + link.from
     const to = line.from + link.to
     if (head >= from && head <= to) return { from, to }
   }
   const mention = mentionAt(view, head)
   if (mention) return mention
-  if (hooks?.githubRepo) {
+  if (hooks?.githubRepo || hooks?.githubRepos?.length) {
     const hash = hashRefAt(line.text, head - line.from)
     if (hash) return { from: line.from + hash.start, to: head }
   }

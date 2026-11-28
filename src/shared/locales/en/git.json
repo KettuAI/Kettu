@@ -335,6 +335,7 @@
     "commit": {
       "message": "Message",
       "placeholder": "What changed, in one line\n\nWhy it changed",
+      "placeholderForRepo": "Commit message for {{name}}",
       "write": "Write the message with AI",
       "writing": "Writing the message…",
       "filesChosen_one": "{{chosen}} of {{count}} file",
@@ -616,5 +617,27 @@
     "jumpToParent": "Select parent commit {{oid}}",
     "closeDetails": "Close commit details",
     "moreRefs": "+{{count}}"
+  },
+  "repos": {
+    "heading": "Repositories",
+    "switchRepository": "Switch repository",
+    "listLabel": "Project repositories",
+    "searchPlaceholder": "Filter repositories…",
+    "searchLabel": "Filter repositories",
+    "filteredCount": "{{shown}} of {{total}}",
+    "inThisProject": "In this project",
+    "addedFolders": "Added folders",
+    "projectRoot": "project root",
+    "sessionTag": "Session",
+    "missingTag": "Missing",
+    "otherChanges": "Other repositories have uncommitted changes",
+    "changesCount_one": "{{count}} changed file",
+    "changesCount_other": "{{count}} changed files",
+    "noMatch": "No matching repositories",
+    "keysMove": "↑↓ Move",
+    "keysSwitch": "↵ Switch",
+    "rescan": "Rescan",
+    "emptyTitle": "No Git repositories found",
+    "emptyText": "Neither {{name}} nor its nested folders contain a Git repository."
   }
 }

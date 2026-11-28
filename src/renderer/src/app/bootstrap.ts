@@ -1,4 +1,4 @@
-import type { HostEvent } from '@shared/agent-host'
+import { isActivelyRunning, type HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import {
   closeUnlistedPanes,
@@ -69,8 +69,10 @@ import {
   receiveReference,
   refreshShownProject,
   rewatchGit,
+  scheduleProjectRepositoriesRefresh,
   syncReferences,
 } from '@renderer/stores/git'
+import { needsRepositorySummaries } from '@renderer/stores/project-repos'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
@@ -84,7 +86,7 @@ import { pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { toast } from '@renderer/components/ui/toast'
@@ -158,11 +160,23 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'session.patches':
       receiveBatch(event.batch)
       return
-    case 'session.summary':
+    case 'session.summary': {
       // A prepared session is New session's alone until its first message.
-      if (event.summary.prepared) receivePrepared(event.summary, hostId)
-      else useSessionsStore.getState().upsert(event.summary)
+      if (event.summary.prepared) {
+        receivePrepared(event.summary, hostId)
+        return
+      }
+      const previous = useSessionsStore.getState().byId[event.summary.id]
+      useSessionsStore.getState().upsert(event.summary)
+      // Refresh non-live repository summaries when an agent turn finishes in a multi-repo project.
+      if (previous && isActivelyRunning(previous) && !isActivelyRunning(event.summary)) {
+        const owner = findProjectForSession(useProjectsStore.getState().projects, event.summary)
+        if (owner && needsRepositorySummaries(owner)) {
+          scheduleProjectRepositoriesRefresh(owner.path)
+        }
+      }
       return
+    }
     case 'session.removed':
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)

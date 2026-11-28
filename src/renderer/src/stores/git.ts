@@ -10,12 +10,15 @@ import {
   type PullRequestStack,
   type ReferenceLookup,
   type RepositoryReferenceItem,
+  type RepositorySummary,
   type RepositoryVisibility,
   type StackUnavailableReason,
 } from '@shared/git'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { useProjectsStore } from './projects'
+import { isSingleRootRepoProject, needsRepositorySummaries } from './project-repos'
 
 export type GitOperationKind =
   'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo' | 'switch' | 'commit' | 'discard'
@@ -181,6 +184,16 @@ export interface GitStore {
   commitAsk: Record<string, CommitAsk>
   /** By project, the new pull request's form. */
   pullRequestForm: Record<string, PullRequestForm>
+  /** By project primary path, lightweight summaries of each discovered/added Git repository. */
+  repositories: Record<string, RepositorySummary[]>
+  /** By project primary path, whether `git.repositories` is loading. */
+  repositoriesLoading: Record<string, boolean>
+  /** By project primary path, why the last `git.repositories` request failed. */
+  repositoriesError: Record<string, string | null>
+  /** By project primary path, the repository root explicitly selected in the Git pane. */
+  selectedRepo: Record<string, string>
+  /** By panel, the repository root targeted by the Branch Graph tab. */
+  paneGraphRepo: Record<string, string>
 }
 
 export const useGitStore = create<GitStore>()(() => ({
@@ -195,6 +208,11 @@ export const useGitStore = create<GitStore>()(() => ({
   box: {},
   commitAsk: {},
   pullRequestForm: {},
+  repositories: {},
+  repositoriesLoading: {},
+  repositoriesError: {},
+  selectedRepo: {},
+  paneGraphRepo: {},
 }))
 
 /** The GitHub reference cache and tool status of `hostId` (null for this computer). */
@@ -338,6 +356,11 @@ export function refreshShownProject(): void {
       .then(receiveGitStatus)
       .catch(() => {})
   }
+  for (const project of useProjectsStore.getState().projects) {
+    if (needsRepositorySummaries(project) && project.path in useGitStore.getState().repositories) {
+      void loadProjectRepositories(project.path, { force: true }).catch(() => {})
+    }
+  }
   syncReferences(true)
 }
 
@@ -372,11 +395,170 @@ export function forgetHostGit(hostId: string): void {
   sentReferencesByHost.delete(hostId)
   toolsInFlight.delete(hostId)
   toolsSeq.delete(hostId)
+  for (const path of repoLoads.keys()) {
+    if (hostOfPath(path) === hostId) repoLoads.delete(path)
+  }
+  for (const path of repoLoadedAt.keys()) {
+    if (hostOfPath(path) === hostId) repoLoadedAt.delete(path)
+  }
+  for (const [path, timer] of repoRefreshTimers) {
+    if (hostOfPath(path) === hostId) {
+      clearTimeout(timer)
+      repoRefreshTimers.delete(path)
+    }
+  }
   useGitStore.setState((s) => {
     const key = gitHostKey(hostId)
-    if (!(key in s.byHost)) return s
-    return { byHost: without(s.byHost, key) }
+    const dropHost = <T>(record: Record<string, T>): Record<string, T> => {
+      let changed = false
+      const next: Record<string, T> = {}
+      for (const [path, value] of Object.entries(record)) {
+        if (hostOfPath(path) === hostId) changed = true
+        else next[path] = value
+      }
+      return changed ? next : record
+    }
+    const repositories = dropHost(s.repositories)
+    const repositoriesLoading = dropHost(s.repositoriesLoading)
+    const repositoriesError = dropHost(s.repositoriesError)
+    const selectedRepo = dropHost(s.selectedRepo)
+    const byHost = key in s.byHost ? without(s.byHost, key) : s.byHost
+    if (
+      byHost === s.byHost &&
+      repositories === s.repositories &&
+      repositoriesLoading === s.repositoriesLoading &&
+      repositoriesError === s.repositoriesError &&
+      selectedRepo === s.selectedRepo
+    ) {
+      return s
+    }
+    return { byHost, repositories, repositoriesLoading, repositoriesError, selectedRepo }
   })
+}
+
+const REPO_CACHE_MS = 4_000
+const REPO_TURN_DEBOUNCE_MS = 1_500
+const repoLoads = new Map<string, Promise<RepositorySummary[]>>()
+const repoLoadedAt = new Map<string, number>()
+const repoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+/**
+ * Loads lightweight summaries of every Git repository in `projectPath`, deduplicating concurrent
+ * requests and skipping classic single-root projects so they incur no extra RPC overhead.
+ */
+export function loadProjectRepositories(
+  projectPath: string,
+  opts?: { force?: boolean },
+): Promise<RepositorySummary[]> {
+  const force = opts?.force === true
+  const project = useProjectsStore.getState().projects.find((p) => p.path === projectPath)
+  if (!force && project) {
+    if (isSingleRootRepoProject(project)) return Promise.resolve([])
+    if (project.repositories && !needsRepositorySummaries(project)) {
+      if (!(projectPath in useGitStore.getState().repositories)) {
+        useGitStore.setState((s) => ({
+          repositories: { ...s.repositories, [projectPath]: [] },
+          repositoriesLoading: { ...s.repositoriesLoading, [projectPath]: false },
+          repositoriesError: { ...s.repositoriesError, [projectPath]: null },
+        }))
+      }
+      return Promise.resolve([])
+    }
+  }
+
+  const pending = repoLoads.get(projectPath)
+  if (pending && !force) return pending
+
+  const cached = useGitStore.getState().repositories[projectPath]
+  const at = repoLoadedAt.get(projectPath)
+  if (!force && cached !== undefined && at !== undefined && Date.now() - at < REPO_CACHE_MS) {
+    return Promise.resolve(cached)
+  }
+
+  useGitStore.setState((s) => ({
+    repositoriesLoading: { ...s.repositoriesLoading, [projectPath]: true },
+    repositoriesError: { ...s.repositoriesError, [projectPath]: null },
+  }))
+
+  const run = host('git.repositories', { projectPath })
+    .then(
+      (summaries) => {
+        repoLoadedAt.set(projectPath, Date.now())
+        useGitStore.setState((s) => ({
+          repositories: { ...s.repositories, [projectPath]: summaries },
+          repositoriesLoading: { ...s.repositoriesLoading, [projectPath]: false },
+          repositoriesError: { ...s.repositoriesError, [projectPath]: null },
+        }))
+        return summaries
+      },
+      (error: unknown) => {
+        const message = errorMessage(error)
+        useGitStore.setState((s) => ({
+          repositoriesLoading: { ...s.repositoriesLoading, [projectPath]: false },
+          repositoriesError: { ...s.repositoriesError, [projectPath]: message },
+        }))
+        return useGitStore.getState().repositories[projectPath] ?? []
+      },
+    )
+    .finally(() => {
+      if (repoLoads.get(projectPath) === run) repoLoads.delete(projectPath)
+    })
+
+  repoLoads.set(projectPath, run)
+  return run
+}
+
+/** Schedules a debounced summary refresh for a multi-repo project (e.g. after a session turn ends). */
+export function scheduleProjectRepositoriesRefresh(projectPath: string): void {
+  const existing = repoRefreshTimers.get(projectPath)
+  if (existing) clearTimeout(existing)
+  repoRefreshTimers.set(
+    projectPath,
+    setTimeout(() => {
+      repoRefreshTimers.delete(projectPath)
+      void loadProjectRepositories(projectPath, { force: true }).catch(() => {})
+    }, REPO_TURN_DEBOUNCE_MS),
+  )
+}
+
+/** Selects `repoRoot` as the active Git pane repository for `projectPath` and refreshes its state. */
+export function selectProjectRepository(projectPath: string, repoRoot: string): void {
+  useGitStore.setState((s) => ({
+    selectedRepo: { ...s.selectedRepo, [projectPath]: repoRoot },
+  }))
+  refreshGitProject(repoRoot)
+}
+
+/** Re-discovers repositories on disk for `projectPath` and refreshes all repository summaries. */
+export async function rescanProjectRepositories(projectPath: string): Promise<RepositorySummary[]> {
+  useGitStore.setState((s) => ({
+    repositoriesLoading: { ...s.repositoriesLoading, [projectPath]: true },
+    repositoriesError: { ...s.repositoriesError, [projectPath]: null },
+  }))
+  try {
+    await useProjectsStore.getState().rescan(projectPath)
+  } catch (error) {
+    useGitStore.setState((s) => ({
+      repositoriesLoading: { ...s.repositoriesLoading, [projectPath]: false },
+      repositoriesError: { ...s.repositoriesError, [projectPath]: errorMessage(error) },
+    }))
+    throw error
+  }
+  const summaries = await loadProjectRepositories(projectPath, { force: true })
+  const selected = useGitStore.getState().selectedRepo[projectPath]
+  if (selected && summaries.some((summary) => summary.root === selected && !summary.failed)) {
+    refreshGitProject(selected)
+  }
+  return summaries
+}
+
+/** Records which repository root a panel's Branch Graph tab should display. */
+export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
+  useGitStore.setState((s) => ({
+    paneGraphRepo: repoRoot
+      ? { ...s.paneGraphRepo, [panel]: repoRoot }
+      : without(s.paneGraphRepo, panel),
+  }))
 }
 
 const RETRY_MS = 60_000

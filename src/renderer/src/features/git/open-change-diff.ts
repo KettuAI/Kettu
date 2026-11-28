@@ -1,32 +1,60 @@
 import type { ChangedFile, GitStatus } from '@shared/git'
+import { hostPath } from '@renderer/lib/host-paths'
 import { diffId, diffKey, openDiff, useFilesStore } from '@renderer/stores/files'
+import { isPathWithinRepo, sameRepoPath } from '@renderer/stores/project-repos'
 import type { OpenDocOptions } from '@renderer/stores/view'
 import { projectRelative } from './sync'
 import { peekFileDiff } from './use-git-data'
+
+export interface OpenChangeDiffOptions extends OpenDocOptions {
+  /** Owning panel project folder when `status.projectPath` is a nested or added repository. */
+  panelProjectPath?: string
+}
+
+/** Computes a file's path relative to `panelProjectPath` when `repoRoot` is nested inside it. */
+export function repoFileInProject(
+  repoRoot: string,
+  panelProjectPath: string,
+  repoRelativePath: string,
+): string | null {
+  const direct = projectRelative(repoRoot, panelProjectPath, repoRelativePath)
+  if (direct !== null) return direct
+  if (!isPathWithinRepo(repoRoot, panelProjectPath)) return null
+  const base = hostPath(panelProjectPath).replace(/\\/g, '/').replace(/\/+$/, '')
+  const sub = hostPath(repoRoot).replace(/\\/g, '/').replace(/\/+$/, '')
+  const relDir = sub.slice(base.length).replace(/^\/+/, '')
+  return relDir ? `${relDir}/${repoRelativePath}` : repoRelativePath
+}
 
 /** Shows a file's change, in the working tree or in a commit, in a diff tab. */
 export function openChangeDiff(
   status: GitStatus,
   file: ChangedFile,
   commit: string | null,
-  options: OpenDocOptions = { preview: true },
+  options: OpenChangeDiffOptions = { preview: true },
 ): void {
+  const { panelProjectPath, ...docOptions } = options
   const root = status.repo?.root ?? status.projectPath
-  openDiff(
-    status.projectPath,
-    {
-      path: file.path,
-      oldPath: file.oldPath,
-      ref: commit,
-      projectFile:
-        file.status === 'deleted' ? null : projectRelative(root, status.projectPath, file.path),
-    },
-    options,
-  )
+  const isSubRepo = !!panelProjectPath && !sameRepoPath(status.projectPath, panelProjectPath)
+  const targetProject = isSubRepo ? panelProjectPath : status.projectPath
+  const repoPath = isSubRepo ? status.projectPath : undefined
+  const target = {
+    path: file.path,
+    oldPath: file.oldPath,
+    ref: commit,
+    projectFile:
+      file.status === 'deleted'
+        ? null
+        : isSubRepo
+          ? repoFileInProject(root, targetProject, file.path)
+          : projectRelative(root, targetProject, file.path),
+    ...(repoPath && { repoPath }),
+  }
+  openDiff(targetProject, target, docOptions)
   // Prime a freshly created working-tree diff tab from an already-loaded inline preview so
   // switching to the full diff tab avoids a loading flash while the background refresh runs.
   if (commit === null) {
-    const key = diffKey(status.projectPath, diffId({ path: file.path, ref: null }))
+    const key = diffKey(targetProject, diffId({ path: file.path, ref: null, repoPath }))
     const cached = peekFileDiff(status.projectPath, file)
     if (cached && useFilesStore.getState().diffs[key]?.result === null) {
       useFilesStore.setState((s) =>

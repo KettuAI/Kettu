@@ -138,6 +138,36 @@ describe('findChips with exclusive commands and stackable skills', () => {
         local: false,
       },
     ])
+
+    // When cwd is a plain root folder with child GitHub repos, qualified owner/repo#N still resolves while bare #N stays text.
+    expect(
+      findChips(
+        text,
+        ctx({
+          githubRepo: null,
+          githubRepos: [{ owner: 'other', repo: 'repo' }],
+        }),
+      ),
+    ).toEqual([
+      {
+        kind: 'link',
+        from: 11,
+        to: 24,
+        url: 'https://github.com/other/repo/issues/42',
+        host: 'github.com',
+        path: '/other/repo/issues/42',
+        local: false,
+      },
+      {
+        kind: 'link',
+        from: 62,
+        to: 87,
+        url: 'https://example.com/p#123',
+        host: 'example.com',
+        path: '/p#123',
+        local: false,
+      },
+    ])
   })
 
   it('resolves @bot mentions case-insensitively with Bot metadata and trailing punctuation stripped', () => {

@@ -4,7 +4,9 @@
 
 import type { BotAvatar } from '@shared/bots'
 import {
+  githubIssueUrl,
   githubShortReferenceLinks,
+  githubTextReferences,
   schemelessGitHubLinks,
   type GitHubRepository,
 } from '@shared/git'
@@ -68,8 +70,10 @@ export interface ChipContext {
   skills?: readonly string[]
   /** What `@token` names, or null when nothing does and it stays text. */
   resolve: (token: string) => MentionTarget | null
-  /** Current project's GitHub repository for resolving `#123` references; null keeps plain text. */
+  /** Current session `cwd` GitHub repository for resolving bare `#123` references; null keeps plain text. */
   githubRepo?: GitHubRepository | null
+  /** All GitHub repositories in a multi-repo project so qualified `owner/repo#123` refs resolve even when `cwd` is a plain root folder. */
+  githubRepos?: readonly GitHubRepository[]
 }
 
 // A full-width at sign is what some input methods type for `@`. A mention starts at a space, the
@@ -167,6 +171,7 @@ export function trimLink(url: string): string {
 export function findLinks(
   text: string,
   githubRepo: GitHubRepository | null = null,
+  githubRepos?: readonly GitHubRepository[],
 ): Extract<Chip, { kind: 'link' }>[] {
   const links: Extract<Chip, { kind: 'link' }>[] = []
   for (const match of text.matchAll(URL_TEXT)) {
@@ -187,6 +192,14 @@ export function findLinks(
       const parts = linkParts(url)
       if (!parts || links.some((link) => from < link.to && to > link.from)) continue
       links.push({ kind: 'link', from, to, url, ...parts })
+    }
+  } else if (githubRepos && githubRepos.length > 0) {
+    for (const ref of githubTextReferences(text, { skipInlineCode: true })) {
+      if (!ref.owner || !ref.repo) continue
+      const url = githubIssueUrl(ref.owner, ref.repo, ref.number)
+      const parts = linkParts(url)
+      if (!parts || links.some((link) => ref.from < link.to && ref.to > link.from)) continue
+      links.push({ kind: 'link', from: ref.from, to: ref.to, url, ...parts })
     }
   }
   return links.sort((a, b) => a.from - b.from)
@@ -216,7 +229,7 @@ export function findChips(text: string, context: ChipContext): Chip[] {
     chips.push({ ...target, from, to: from + 1 + token.length, label, lines })
   }
   const taken = (from: number, to: number) => chips.some((c) => from < c.to && to > c.from)
-  for (const link of findLinks(text, context.githubRepo ?? null)) {
+  for (const link of findLinks(text, context.githubRepo ?? null, context.githubRepos)) {
     if (!taken(link.from, link.to)) chips.push(link)
   }
   if (context.skills && context.skills.length > 0) {

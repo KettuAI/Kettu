@@ -89,6 +89,7 @@ export function ChangeRow({
   commit,
   nested = false,
   fromPanel = false,
+  panelProjectPath,
   onOpened,
 }: {
   status: GitStatus
@@ -98,6 +99,8 @@ export function ChangeRow({
   nested?: boolean
   /** A row of the Git pane, whose diff opens right after the pane's tab. */
   fromPanel?: boolean
+  /** Owning panel project folder when `status.projectPath` is a nested or added repository. */
+  panelProjectPath?: string
   onOpened: () => void
 }) {
   const { t } = useTranslation('git')
@@ -106,6 +109,7 @@ export function ChangeRow({
   // The two folders nearest the file say enough; the tooltip has the whole path.
   const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
   const conflicted = file.status === 'conflicted'
+  const diffOptions = panelProjectPath ? { fromPanel, panelProjectPath } : { fromPanel }
   return (
     <button
       type="button"
@@ -116,10 +120,10 @@ export function ChangeRow({
       aria-label={t('timeline.openDiff', { name })}
       onKeyDown={nested ? kidKeys : undefined}
       onClick={() => {
-        openChangeDiff(status, file, commit, { preview: true, fromPanel })
+        openChangeDiff(status, file, commit, { preview: true, ...diffOptions })
         onOpened()
       }}
-      onDoubleClick={() => openChangeDiff(status, file, commit, { fromPanel })}
+      onDoubleClick={() => openChangeDiff(status, file, commit, diffOptions)}
     >
       <ChangeBadge status={file.status} />
       <span className="min-w-0 shrink truncate text-ui text-primary">{name}</span>

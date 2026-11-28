@@ -178,6 +178,8 @@ export type DocTarget =
       ref: string | null
       /** The same file as the project names it, or null when it lies outside the project. */
       projectFile: string | null
+      /** Repository root when viewing a diff from a sub-repository or added repository folder. */
+      repoPath?: string
     }
   | { kind: 'artifact'; id: string }
   | {

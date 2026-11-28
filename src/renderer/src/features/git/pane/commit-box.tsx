@@ -46,6 +46,7 @@ export function CommitBox({
   panel,
   textarea,
   agentRunning,
+  repoName,
 }: {
   status: GitStatus
   /** Every changed file, null while they load. */
@@ -54,6 +55,8 @@ export function CommitBox({
   textarea: RefObject<HTMLTextAreaElement | null>
   /** The session's turn is running, so its files are still changing. */
   agentRunning: boolean
+  /** Active repository name shown in placeholder for multi-repository projects. */
+  repoName?: string | null
 }) {
   const { t } = useTranslation('git')
   const { projectPath } = status
@@ -163,7 +166,13 @@ export function CommitBox({
           rows={3}
           readOnly={writing}
           aria-label={t('dialog.commit.message')}
-          placeholder={writing ? t('dialog.commit.writing') : t('dialog.commit.placeholder')}
+          placeholder={
+            writing
+              ? t('dialog.commit.writing')
+              : repoName
+                ? t('dialog.commit.placeholderForRepo', { name: repoName })
+                : t('dialog.commit.placeholder')
+          }
           onChange={(event) =>
             updateCommitBox(projectPath, { message: event.target.value, edited: true })
           }

@@ -28,6 +28,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import type { MergedRepositoryItem } from '@renderer/stores/project-repos'
 import { BranchSwitcher } from '../branch-switcher'
 import { WorktreeMark } from '../branch-popover'
 import { FetchButton } from '../fetch-button'
@@ -38,37 +39,80 @@ import { pushNow, runStep } from '../steps'
 import { planSync, PUSHING, stepOf } from '../sync'
 import { openBranchGraph } from './open-pane'
 import { ActionBtn, Note } from './pane-ui'
+import { RepoSwitcher } from './repo-switcher'
+
+export interface PaneTopRepoContext {
+  projectPath: string
+  activeRepoRoot: string
+  items: readonly MergedRepositoryItem[]
+  /** True for multi-repo dropdown; false for a single sub-repo static label. */
+  interactive: boolean
+}
 
 /** The branch, its worktree, an operation stopped midway, and the Branch graph entry. */
-export function PaneTop({ status, panel }: { status: GitStatus; panel: string }) {
+export function PaneTop({
+  status,
+  panel,
+  repo,
+}: {
+  status: GitStatus
+  panel: string
+  /** Present for multi-repository projects or non-repo roots with a discovered sub-repository. */
+  repo?: PaneTopRepoContext | null
+}) {
   const { t } = useTranslation('git')
   const [switching, setSwitching] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
   const { head, operation } = status
   const linked = isLinkedWorktree(status)
   const name = branchName(status)
+
+  const branchTrigger = (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            ref={anchor}
+            type="button"
+            onClick={() => setSwitching(true)}
+            className={
+              repo
+                ? 'inline-flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-r-lg px-2 text-control font-medium text-primary outline-none transition-colors duration-(--duration-fast) hover:bg-selected focus-ring'
+                : 'inline-flex h-7 max-w-68 min-w-0 items-center gap-1.75 rounded-lg bg-subtle px-2.25 text-control font-medium text-primary outline-none hover:bg-hover focus-ring'
+            }
+          />
+        }
+      >
+        <Glyph
+          icon={head.detached ? GitCommitIcon : GitBranchIcon}
+          className="size-3.5 shrink-0 text-tertiary"
+        />
+        <span className="min-w-0 truncate">{name}</span>
+        <Glyph icon={ArrowDown01Icon} className="size-3 shrink-0 text-placeholder" />
+      </TooltipTrigger>
+      <TooltipContent>{t('popover.switchBranch')}</TooltipContent>
+    </Tooltip>
+  )
+
   return (
     <div className="flex items-center gap-1.5 pb-2">
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              ref={anchor}
-              type="button"
-              onClick={() => setSwitching(true)}
-              className="inline-flex h-7 max-w-68 min-w-0 items-center gap-1.75 rounded-lg bg-subtle px-2.25 text-control font-medium text-primary outline-none hover:bg-hover focus-ring"
-            />
-          }
+      {repo ? (
+        <div
+          data-repo-crumb=""
+          className="inline-flex h-7 max-w-68 min-w-0 items-stretch rounded-lg bg-subtle"
         >
-          <Glyph
-            icon={head.detached ? GitCommitIcon : GitBranchIcon}
-            className="size-3.5 shrink-0 text-tertiary"
+          <RepoSwitcher
+            projectPath={repo.projectPath}
+            activeRepoRoot={repo.activeRepoRoot}
+            items={repo.items}
+            interactive={repo.interactive}
           />
-          <span className="min-w-0 truncate">{name}</span>
-          <Glyph icon={ArrowDown01Icon} className="size-3 shrink-0 text-placeholder" />
-        </TooltipTrigger>
-        <TooltipContent>{t('popover.switchBranch')}</TooltipContent>
-      </Tooltip>
+          <span aria-hidden className="my-1.5 w-px shrink-0 bg-border-strong" />
+          {branchTrigger}
+        </div>
+      ) : (
+        branchTrigger
+      )}
       {linked && <WorktreeMark root={status.repo ? hostPath(status.repo.root) : ''} />}
       {operation && (
         <span className="inline-flex h-4.5 shrink-0 items-center rounded-full bg-danger/11 px-1.75 text-caption font-medium whitespace-nowrap text-danger">
@@ -82,7 +126,7 @@ export function PaneTop({ status, panel }: { status: GitStatus; panel: string })
         variant="outline"
         size="xs"
         data-git-branch-graph=""
-        onClick={() => openBranchGraph(panel)}
+        onClick={() => openBranchGraph(panel, status.projectPath)}
         className="ml-auto h-7 shrink-0 gap-1.5 rounded-lg px-2 text-control font-medium text-secondary hover:text-primary"
       >
         <Glyph icon={GitForkIcon} size={13} className="text-tertiary" />
