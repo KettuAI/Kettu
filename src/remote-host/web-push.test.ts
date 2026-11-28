@@ -87,9 +87,13 @@ async function browserKeys() {
 function vapidPair(): { publicKey: string; privateKey: string } {
   const ecdh = createECDH('prime256v1')
   ecdh.generateKeys()
+  const rawPrivateKey = ecdh.getPrivateKey()
+  // OpenSSL 在大端高位为 0 时会返回不足 32 字节的私钥，需左补零至 P-256 标准 32 字节。
+  const privateKey = Buffer.alloc(32)
+  rawPrivateKey.copy(privateKey, 32 - rawPrivateKey.length)
   return {
     publicKey: encodeRelayBytes(ecdh.getPublicKey()),
-    privateKey: encodeRelayBytes(ecdh.getPrivateKey()),
+    privateKey: encodeRelayBytes(privateKey),
   }
 }
 
@@ -226,17 +230,18 @@ describe("a subscription's secrets on the host", () => {
 })
 
 describe("a browser's notifications", () => {
-  let dir: string | null = null
+  const cleanups: (() => Promise<void> | void)[] = []
   afterEach(async () => {
-    if (dir) await rm(dir, { recursive: true, force: true })
-    dir = null
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   })
 
   async function setup(answers: number[] = []) {
-    dir = await mkdtemp(path.join(tmpdir(), 'kettu-web-push-'))
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-web-push-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
     const logs: string[] = []
     const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
     const devices = await DeviceStore.load(dir, log)
+    cleanups.push(() => devices.flush())
     const browserKey = await generateKeyPair()
     const browser = (await devices.add({
       publicKey: Buffer.from(browserKey.publicKey).toString('base64'),
@@ -276,6 +281,7 @@ describe("a browser's notifications", () => {
         return new Response(null, { status: answers.shift() ?? 201 })
       },
     })
+    cleanups.push(() => notifications.stop())
     const request = () => new Promise<void>((resolve) => (heard = resolve))
     return {
       dir,
@@ -365,10 +371,9 @@ describe("a browser's notifications", () => {
     t.notifications.attention(attention('s1'))
     await sent
     t.notifications.seen('s1')
-    await new Promise((resolve) => setTimeout(resolve, 10))
     const tag = await pushTag(t.browserKey.publicKey, t.hostId, 's1')
+    await expect.poll(() => t.told).toEqual([{ type: 'notifications.withdrawn', tags: [tag] }])
     expect(t.requests).toHaveLength(1)
-    expect(t.told).toEqual([{ type: 'notifications.withdrawn', tags: [tag] }])
     expect(t.notifications.state(t.browser.id).web?.withdrawn).toEqual([tag])
     const again = t.request()
     t.notifications.attention(attention('s1'))
@@ -384,8 +389,7 @@ describe("a browser's notifications", () => {
     const sent = t.request()
     t.notifications.attention(attention('s1'))
     await sent
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(t.devices.push(t.browser.id)?.web).toBeUndefined()
+    await expect.poll(() => t.devices.push(t.browser.id)?.web).toBeUndefined()
     expect(t.notifications.state(t.browser.id).web).toBeNull()
     t.notifications.stop()
   })

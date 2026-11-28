@@ -54,6 +54,8 @@ export class FakeSocket {
   /** What the client sent, in order: text as strings, binary as bytes. */
   readonly sent: (string | Uint8Array)[] = []
   private readonly listeners = new Map<string, Set<Listener>>()
+  /** 标记服务端/远端已触发关闭，避免关闭后的新帧入队，同时保留关闭前已在途的帧。 */
+  private closing = false
   /** The relay's side of this socket. */
   onSend: ((data: string | Uint8Array) => void) | null = null
   onClosed: ((code: number) => void) | null = null
@@ -85,20 +87,23 @@ export class FakeSocket {
   close(code = 1000): void {
     if (this.readyState >= this.CLOSING) return
     this.readyState = this.CLOSING
-    this.onClosed?.(code)
-    this.closed(code)
+    // 延后到微任务通知关闭，保证先于 close() 发出的 send() 帧按 FIFO 顺序先到达对端。
+    void Promise.resolve().then(() => {
+      this.onClosed?.(code)
+      this.closed(code)
+    })
   }
 
   /** The relay opens the socket. */
   opened(): void {
-    if (this.readyState !== this.CONNECTING) return
+    if (this.readyState !== this.CONNECTING || this.closing) return
     this.readyState = this.OPEN
     this.emit('open', {})
   }
 
   /** The relay sends text or bytes. */
   receive(data: string | Uint8Array): void {
-    if (this.readyState !== this.OPEN) return
+    if (this.readyState !== this.OPEN || this.closing) return
     const value =
       typeof data === 'string' || this.binaryType !== 'arraybuffer'
         ? data
@@ -110,11 +115,13 @@ export class FakeSocket {
 
   /** The socket ends with `code`, as when the relay closes it. */
   closed(code: number): void {
-    if (this.readyState === this.CLOSED) return
+    if (this.readyState === this.CLOSED || this.closing) return
     const opened = this.readyState !== this.CONNECTING
-    this.readyState = this.CLOSED
+    this.closing = true
     this.closeCode = code
     void Promise.resolve().then(() => {
+      if (this.readyState === this.CLOSED) return
+      this.readyState = this.CLOSED
       if (!opened) this.emit('error', {})
       this.emit('close', { code, reason: '', wasClean: code !== 1006 })
     })

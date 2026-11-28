@@ -66,6 +66,7 @@ export async function startDeviceChannel(
   let listener: ((value: unknown) => void) | null = null
   let bytesListener: ((stream: number, data: Uint8Array) => void) | null = null
   const waiting: unknown[] = []
+  let closedDone = false
   let reading: Promise<void> = Promise.resolve()
   let resolveClosed!: () => void
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve))
@@ -91,8 +92,9 @@ export async function startDeviceChannel(
       return handshakeMs
     },
     onMessage: (next) => {
-      listener = next
+      // 即使连接在注册监听前已关闭，也先交付关闭前已解码缓冲的控制消息（如 closing 原因）。
       for (const value of waiting.splice(0)) next(value)
+      if (!closedDone) listener = next
     },
     onBytes: (next) => {
       bytesListener = next
@@ -114,7 +116,7 @@ export async function startDeviceChannel(
   // After the messages that arrived before the close are read.
   transport.onClose(() => {
     void reading.then(() => {
-      waiting.length = 0
+      closedDone = true
       listener = null
       bytesListener = null
       resolveClosed()

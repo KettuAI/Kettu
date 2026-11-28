@@ -123,6 +123,10 @@ export class BotChannelManager {
   private readonly ownerDmChats = new Map<string, { channelKey: string; chatId: string }>()
   private readonly now: () => number
   private disposed = false
+  /** 正在执行的串行落盘循环，避免并发写入同一临时文件并在销毁时等待写盘完成。 */
+  private persistLoop: Promise<void> | null = null
+  /** 是否存在待落盘的最新状态，用于合并连续触发的持久化请求。 */
+  private persistPending = false
 
   constructor(private readonly deps: BotChannelManagerDeps) {
     this.now = deps.now ?? (() => Date.now())
@@ -181,6 +185,7 @@ export class BotChannelManager {
         )
         .catch(() => {})
     }
+    if (this.persistLoop) await this.persistLoop
   }
 
   /** Lists all installed Bot channel plugins together with shared config and live status. */
@@ -816,7 +821,25 @@ export class BotChannelManager {
     this.deps.onChannelsChanged(this.listChannels())
   }
 
-  private async persist(): Promise<void> {
+  private persist(): Promise<void> {
+    if (this.disposed) return this.persistLoop ?? Promise.resolve()
+    this.persistPending = true
+    if (!this.persistLoop) {
+      this.persistLoop = (async () => {
+        try {
+          while (this.persistPending) {
+            this.persistPending = false
+            await this.writeStateFile()
+          }
+        } finally {
+          this.persistLoop = null
+        }
+      })()
+    }
+    return this.persistLoop
+  }
+
+  private async writeStateFile(): Promise<void> {
     try {
       await mkdir(path.dirname(this.metaFile), { recursive: true })
       const payload: PersistedChannelStore = {
