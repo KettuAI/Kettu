@@ -23,6 +23,7 @@
     "searchHint": "在 ? 后输入内容，即可在文件内搜索。",
     "searching": "正在搜索…",
     "noLine": "没有包含“{{query}}”的行。",
+    "partialSearchError": "部分目录无法搜索。",
     "truncated_other": "仅显示前 {{count}} 行。"
   },
   "change": {

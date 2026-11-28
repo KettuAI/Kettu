@@ -2784,11 +2784,11 @@ export class AgentHost {
   }
 
   /**
-   * The folders terminals may open in, sent when they change: the projects, scratch folders and
-   * sessions' worktrees.
+   * The folders terminals may open in, sent when they change: the projects, discovered repository
+   * roots, scratch folders and sessions' worktrees.
    */
   private sendFolders(): void {
-    const paths = [...this.projects.paths(), ...this.sessions.sessionFolders()]
+    const paths = [...this.projects.terminalPaths(), ...this.sessions.sessionFolders()]
     const key = paths.join('\n')
     if (key === this.sentFolders) return
     this.sentFolders = key

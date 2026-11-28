@@ -85,6 +85,8 @@ import {
 } from '@renderer/stores/terminals'
 import { closeBottomTerminal, panelSession } from '@renderer/stores/view'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
+import { TerminalFolderPicker } from './terminal-folder-menu'
+import { openTerminalForFolder, type TerminalFolderOption } from './terminal-folders'
 import { TerminalPanel } from './terminal-panel'
 
 const MIN_TAB_PX = 72
@@ -417,6 +419,14 @@ function TerminalBottomHeader({
     })
   }
 
+  const newTerminalInFolder = (option: TerminalFolderOption) => {
+    const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
+    void openTerminalForFolder(option, projectPath, panel).finally(() => {
+      window.clearTimeout(slow)
+      setStarting(false)
+    })
+  }
+
   const dragEnded = (event: DragEndEvent) => {
     if (event.canceled) return
     const source = event.operation.source ?? null
@@ -487,6 +497,7 @@ function TerminalBottomHeader({
         >
           <PaneIcon icon={PlusSignIcon} size={14} />
         </PanelButton>
+        <TerminalFolderPicker projectPath={projectPath} onPick={newTerminalInFolder} />
       </div>
       <div className="kp-head__tools app-region-no-drag">
         {tight && <DockCountMenu items={items} onSelect={(item) => showTerminal(panel, item.id)} />}

@@ -1,9 +1,13 @@
-import { useId, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   Cancel01Icon,
   Folder01Icon,
   FolderAddIcon,
   FolderMinusIcon,
+  GitBranchIcon,
+  PlusSignIcon,
+  RefreshIcon,
+  Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project, ProjectIcon } from '@shared/agent-host'
@@ -25,18 +29,29 @@ import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
+import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
+import {
+  compactDisplayPath,
+  needsRepositorySummaries,
+  normalizeRepoPathKey,
+} from '@renderer/stores/project-repos'
 import { isFolderMissing, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { chooseNewSessionProject, useViewStore } from '@renderer/stores/view'
 import {
+  availableSuggestedFolders,
+  buildProjectUpdatePatch,
+  ignoreRepositoryPath,
   removeSecondaryFolder,
+  restoreRepositoryPath,
   validateAdditionalFolder,
+  visibleDiscoveredRepositories,
   type FolderValidationError,
 } from './edit-project-model'
 import { ProjectIconPicker } from './project-icon-picker'
 
 /**
- * Edits a sidebar project's display name and its associated local source folders in one dialog.
- * Mounted lazily by the sidebar so only one instance exists for the window.
+ * Edits a sidebar project's display name, icon, discovered repositories, added source folders,
+ * and `.code-workspace` external folder suggestions in one dialog.
  */
 export function EditProjectDialog({
   project,
@@ -79,18 +94,68 @@ function EditProjectForm({
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
   const id = useId()
+  const allProjects = useProjectsStore((s) => s.projects)
+  // Follow live project updates (e.g. after Rescan) without resetting local form drafts.
+  const liveProject = useMemo(
+    () => allProjects.find((p) => p.path === project.path) ?? project,
+    [allProjects, project],
+  )
+  const summaries = useGitStore((s) => s.repositories[project.path])
+  const statusMap = useGitStore((s) => s.status)
   const hostId = hostOfPath(project.path)
   const local = hostId === null
   const defaultName = basename(hostPath(project.path))
   const [name, setName] = useState(project.name)
   const [icon, setIcon] = useState<ProjectIcon | null>(() => project.icon ?? null)
   const [folders, setFolders] = useState<string[]>(() => projectFolders(project))
+  const [initialIgnored] = useState<string[]>(() => [...(project.ignoreRepositories ?? [])])
+  const [ignored, setIgnored] = useState<string[]>(() => [...(project.ignoreRepositories ?? [])])
   const [typingPath, setTypingPath] = useState(false)
   const [pathDraft, setPathDraft] = useState('')
   const [browsing, setBrowsing] = useState(false)
+  const [rescanning, setRescanning] = useState(false)
   const [folderError, setFolderError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+
+  const branchByPath = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const [keyPath, status] of Object.entries(statusMap)) {
+      const branch = status.repo
+        ? (status.head.branch ??
+          (status.head.detached ? (status.head.oid?.slice(0, 7) ?? null) : null))
+        : null
+      if (branch) map.set(normalizeRepoPathKey(keyPath), branch)
+    }
+    if (summaries) {
+      for (const summary of summaries) {
+        const key = normalizeRepoPathKey(summary.root)
+        if (!map.has(key) && summary.branch) map.set(key, summary.branch)
+      }
+    }
+    return map
+  }, [statusMap, summaries])
+
+  const repoMetaByPath = useMemo(() => {
+    const map = new Map<string, { git: boolean; missing?: true }>()
+    for (const repo of liveProject.repositories ?? []) {
+      map.set(normalizeRepoPathKey(repo.path), { git: repo.git, missing: repo.missing })
+    }
+    return map
+  }, [liveProject.repositories])
+
+  const discovered = useMemo(
+    () => visibleDiscoveredRepositories(liveProject, ignored),
+    [liveProject, ignored],
+  )
+  const addedFolders = useMemo(
+    () => folders.filter((folder) => folder !== project.path),
+    [folders, project.path],
+  )
+  const suggestions = useMemo(
+    () => availableSuggestedFolders(liveProject, folders, allProjects),
+    [liveProject, folders, allProjects],
+  )
 
   const formatValidationError = (error: FolderValidationError): string => {
     switch (error.kind) {
@@ -108,7 +173,7 @@ function EditProjectForm({
   const appendFolder = (raw: string): boolean => {
     const check = validateAdditionalFolder(
       raw,
-      project,
+      liveProject,
       folders,
       useProjectsStore.getState().projects,
     )
@@ -153,17 +218,48 @@ function EditProjectForm({
     setSubmitError(null)
   }
 
+  const ignoreRepo = (relativePath: string) => {
+    setIgnored((list) => ignoreRepositoryPath(list, relativePath, project.path))
+    setSubmitError(null)
+  }
+
+  const restoreRepo = (relativePath: string) => {
+    setIgnored((list) => restoreRepositoryPath(list, relativePath, project.path))
+    setSubmitError(null)
+  }
+
+  const rescan = async () => {
+    if (rescanning || saving) return
+    setRescanning(true)
+    setSubmitError(null)
+    try {
+      const rescanned = await useProjectsStore.getState().rescan(project.path)
+      if (needsRepositorySummaries(rescanned)) {
+        void loadProjectRepositories(project.path, { force: true }).catch(() => {})
+      }
+    } catch (error) {
+      setSubmitError(errorMessage(error))
+    } finally {
+      setRescanning(false)
+    }
+  }
+
   const save = async () => {
     if (saving) return
     setSaving(true)
     setSubmitError(null)
-    const trimmedName = name.trim()
     try {
-      const updated = await useProjectsStore.getState().update(project.path, {
-        name: trimmedName === '' ? null : trimmedName,
+      const patch = buildProjectUpdatePatch({
+        name,
         folders,
         icon,
+        ignoreRepositories: ignored,
+        initialIgnored,
       })
+      const updated = await useProjectsStore.getState().update(project.path, patch)
+      if (needsRepositorySummaries(updated)) {
+        void loadProjectRepositories(updated.path, { force: true }).catch(() => {})
+      }
       // If New session currently targets a secondary folder that was just removed, fall back
       // to the project's primary folder so the composer stays pointing at this project.
       const kept = new Set(projectFolders(updated))
@@ -195,6 +291,18 @@ function EditProjectForm({
       setFolderError(null)
     }
   }
+
+  const primaryDisplayPath = hostPath(project.path)
+  const primaryLabel = basename(primaryDisplayPath)
+  const primaryMissing = isFolderMissing(liveProject, project.path)
+  const primaryBranch = branchByPath.get(normalizeRepoPathKey(project.path)) ?? null
+  const primaryMeta = repoMetaByPath.get(normalizeRepoPathKey(project.path))
+  const primaryPlain = primaryMeta !== undefined && !primaryMeta.git
+  const primarySubtitle = primaryBranch
+    ? `${primaryDisplayPath} · ${primaryBranch}`
+    : primaryPlain
+      ? `${primaryDisplayPath} · ${t('project.edit.plainFolder')}`
+      : primaryDisplayPath
 
   return (
     <>
@@ -243,18 +351,124 @@ function EditProjectForm({
             {t('project.edit.nameHint', { name: defaultName })}
           </p>
 
-          <div className="mt-4.5 mb-1.5 flex items-baseline justify-between gap-2">
+          <div className="mt-4.5 mb-1.5 flex items-center justify-between gap-2">
             <span className="text-control font-medium text-primary">
               {t('project.edit.foldersLabel')}
             </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={saving || rescanning}
+                onClick={() => void rescan()}
+                className="h-6 gap-1 px-2 text-small text-secondary hover:text-primary"
+              >
+                {rescanning ? (
+                  <Spinner className="size-3" />
+                ) : (
+                  <Glyph icon={RefreshIcon} size={12} />
+                )}
+                {rescanning ? t('project.edit.rescanning') : t('project.edit.rescan')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={saving}
+                onClick={() => void pickFolder()}
+                className="h-6 gap-1 px-2 text-small"
+              >
+                <Glyph icon={PlusSignIcon} size={12} />
+                {t('project.edit.addFolder')}
+              </Button>
+            </div>
           </div>
+
           <div className="overflow-hidden rounded-[10px] border border-border bg-card">
-            <ul className="divide-y divide-border/70">
-              {folders.map((folder) => {
-                const isPrimary = folder === project.path
+            <ul className="max-h-60 divide-y divide-border/70 overflow-y-auto">
+              <li
+                key={project.path}
+                className="flex items-center gap-2.5 px-3 py-2.5"
+                data-source-folder={project.path}
+              >
+                <span className="shrink-0 text-secondary">
+                  <FolderClosedMark />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-control font-medium text-primary">
+                      {primaryLabel}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary">
+                      {t('project.edit.primary')}
+                    </span>
+                    {primaryMissing && (
+                      <span className="shrink-0 text-[11px] font-medium text-danger">
+                        {t('project.missing')}
+                      </span>
+                    )}
+                  </div>
+                  <p
+                    className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                    title={primaryDisplayPath}
+                  >
+                    {primarySubtitle}
+                  </p>
+                </div>
+              </li>
+
+              {discovered.map(({ repo, relativePath }) => {
+                const branch = branchByPath.get(normalizeRepoPathKey(repo.path)) ?? null
+                const subtitle = branch ? `${relativePath} · ${branch}` : relativePath
+                return (
+                  <li
+                    key={repo.path}
+                    className="flex items-center gap-2.5 px-3 py-2.5"
+                    data-discovered-repo={relativePath}
+                  >
+                    <span className="shrink-0 text-secondary">
+                      <Glyph icon={GitBranchIcon} size={15} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-control font-medium text-primary">
+                          {repo.name}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-control-on-tint px-1.5 py-0.5 text-[10.5px] font-medium text-control-on">
+                          {t('project.edit.discovered')}
+                        </span>
+                      </div>
+                      <p
+                        className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
+                        title={hostPath(repo.path)}
+                      >
+                        {subtitle}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={saving}
+                      aria-label={t('project.edit.ignoreRepository', { name: repo.name })}
+                      onClick={() => ignoreRepo(relativePath)}
+                      className="h-6 shrink-0 px-2 text-small text-secondary hover:text-primary"
+                    >
+                      {t('project.edit.ignore')}
+                    </Button>
+                  </li>
+                )
+              })}
+
+              {addedFolders.map((folder) => {
                 const displayPath = hostPath(folder)
                 const label = basename(displayPath)
-                const missing = isFolderMissing(project, folder)
+                const missing = isFolderMissing(liveProject, folder)
+                const meta = repoMetaByPath.get(normalizeRepoPathKey(folder))
+                const branch = branchByPath.get(normalizeRepoPathKey(folder)) ?? null
+                const compact = compactDisplayPath(folder)
+                const subtitle = branch ? `${compact} · ${branch}` : compact
                 return (
                   <li
                     key={folder}
@@ -262,18 +476,16 @@ function EditProjectForm({
                     data-source-folder={folder}
                   >
                     <span className="shrink-0 text-secondary">
-                      {isPrimary ? <FolderClosedMark /> : <Glyph icon={Folder01Icon} size={15} />}
+                      <Glyph icon={meta?.git ? GitBranchIcon : Folder01Icon} size={15} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-control font-medium text-primary">
                           {label}
                         </span>
-                        {isPrimary && (
-                          <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-tertiary">
-                            {t('project.edit.primary')}
-                          </span>
-                        )}
+                        <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+                          {t('project.edit.addedFolder')}
+                        </span>
                         {missing && (
                           <span className="shrink-0 text-[11px] font-medium text-danger">
                             {t('project.missing')}
@@ -284,22 +496,63 @@ function EditProjectForm({
                         className="truncate font-mono text-[11.5px] leading-snug text-tertiary"
                         title={displayPath}
                       >
-                        {displayPath}
+                        {subtitle}
                       </p>
                     </div>
-                    {!isPrimary && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        disabled={saving}
-                        aria-label={t('project.edit.removeFolder', { name: label })}
-                        onClick={() => removeFolder(folder)}
-                        className="shrink-0 text-tertiary hover:text-primary"
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={saving}
+                      aria-label={t('project.edit.removeFolder', { name: label })}
+                      onClick={() => removeFolder(folder)}
+                      className="shrink-0 text-tertiary hover:text-primary"
+                    >
+                      <Glyph icon={Cancel01Icon} size={14} />
+                    </Button>
+                  </li>
+                )
+              })}
+
+              {ignored.map((relativePath) => {
+                const label = basename(relativePath)
+                return (
+                  <li
+                    key={`ignored:${relativePath}`}
+                    className="flex items-center gap-2.5 bg-subtle/40 px-3 py-2"
+                    data-ignored-repo={relativePath}
+                  >
+                    <span className="shrink-0 text-disabled">
+                      <Glyph icon={GitBranchIcon} size={15} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-control font-medium text-tertiary line-through">
+                          {label}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary">
+                          {t('project.edit.ignored')}
+                        </span>
+                      </div>
+                      <p
+                        className="truncate font-mono text-[11.5px] leading-snug text-disabled"
+                        title={relativePath}
                       >
-                        <Glyph icon={Cancel01Icon} size={14} />
-                      </Button>
-                    )}
+                        {relativePath}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={saving}
+                      aria-label={t('project.edit.restoreRepository', { name: label })}
+                      onClick={() => restoreRepo(relativePath)}
+                      className="h-6 shrink-0 gap-1 px-2 text-small text-secondary hover:text-primary"
+                    >
+                      <Glyph icon={Undo02Icon} size={12} />
+                      {t('project.edit.restore')}
+                    </Button>
                   </li>
                 )
               })}
@@ -378,6 +631,59 @@ function EditProjectForm({
           <p className="mt-1.5 text-small leading-normal text-tertiary">
             {t('project.edit.foldersHint')}
           </p>
+
+          {suggestions.length > 0 && (
+            <div className="mt-3.5" data-slot="workspace-suggestions">
+              <div className="mb-1 flex items-baseline justify-between gap-2">
+                <span className="text-small font-medium text-secondary">
+                  {t('project.edit.workspaceSuggestions')}
+                </span>
+              </div>
+              <div className="overflow-hidden rounded-[10px] border border-border bg-subtle/40">
+                <ul className="max-h-36 divide-y divide-border/70 overflow-y-auto">
+                  {suggestions.map((item) => {
+                    const displayPath = hostPath(item.path)
+                    return (
+                      <li
+                        key={item.path}
+                        className="flex items-center gap-2.5 px-3 py-2"
+                        data-suggested-folder={item.path}
+                      >
+                        <span className="shrink-0 text-tertiary">
+                          <Glyph icon={FolderAddIcon} size={14} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate text-control font-medium text-primary">
+                            {item.name}
+                          </span>
+                          <p
+                            className="truncate font-mono text-[11px] leading-snug text-tertiary"
+                            title={displayPath}
+                          >
+                            {compactDisplayPath(item.path)}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={saving}
+                          aria-label={t('project.edit.addSuggested', { name: item.name })}
+                          onClick={() => appendFolder(item.path)}
+                          className="h-6 shrink-0 px-2 text-small"
+                        >
+                          {t('project.edit.add')}
+                        </Button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+              <p className="mt-1 text-small leading-normal text-tertiary">
+                {t('project.edit.workspaceSuggestionsHint')}
+              </p>
+            </div>
+          )}
 
           {(folderError || submitError) && (
             <p role="alert" className="mt-2 text-small leading-normal wrap-anywhere text-danger">

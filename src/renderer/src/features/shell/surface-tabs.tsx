@@ -80,6 +80,11 @@ import { DeviceRow } from '@renderer/features/devices/device-row'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { requestCloseAllTerminals } from '@renderer/features/terminal/close-all-terminals-model'
+import { TerminalFolderSubmenu } from '@renderer/features/terminal/terminal-folder-menu'
+import {
+  openTerminalForFolder,
+  type TerminalFolderOption,
+} from '@renderer/features/terminal/terminal-folders'
 import { toast } from '@renderer/components/ui/toast'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -276,7 +281,13 @@ function useDocItems(panel: string, projectPath: string, hostId: string | null):
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
     // Two tabs of one kind and one name tell themselves apart by their folder.
-    const fileOf = (tab: DocTab) => (tab.kind === 'diff' ? tab.path : tab.id)
+    const fileOf = (tab: DocTab) =>
+      tab.kind === 'diff'
+        ? tab.path
+        : tab.kind === 'file'
+          ? (tab.filePath ??
+            (tab.id.includes('\0') ? tab.id.slice(tab.id.indexOf('\0') + 1) : tab.id))
+          : tab.id
     const names = new Map<string, number>()
     for (const tab of docs) {
       if (tab.kind === 'artifact' || tab.kind === 'plugin') continue
@@ -352,11 +363,14 @@ function useDocItems(panel: string, projectPath: string, hostId: string | null):
       // A file of the agent's own folder carries the agent's mark, and says whose it is.
       const owner = tab.agent ? agentName(tab.agent.agentId, hostId) : null
       const dirty = !!files?.some((file) => file.path === tab.id && file.dirty)
+      const rootName = tab.root ? nameOf(tab.root.replace(/\\/g, '/').replace(/\/+$/, '')) : ''
+      const fileNote = note || (rootName && names.get(`${tab.kind}:${name}`)! > 1 ? rootName : '')
+      const fullTitle = rootName ? `${rootName}/${path}` : path
       return {
         ...item,
         name,
-        note,
-        title: owner ? `${path}\n${t('files:tabs.agentFile', { agent: owner })}` : path,
+        note: fileNote,
+        title: owner ? `${fullTitle}\n${t('files:tabs.agentFile', { agent: owner })}` : fullTitle,
         icon: tab.agent ? (
           <AgentMark agent={tab.agent.agentId} hostId={hostId} size={14} dot={null} />
         ) : (
@@ -889,6 +903,18 @@ export function SurfaceTabs({
     })
   }
 
+  const newTerminalInFolder = (option: TerminalFolderOption) => {
+    if (terminalInBottom) {
+      void openTerminalForFolder(option, projectPath, panel)
+      return
+    }
+    const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
+    void openTerminalForFolder(option, projectPath, panel).finally(() => {
+      window.clearTimeout(slow)
+      setStarting(false)
+    })
+  }
+
   const dragEnded = (event: DragEndEvent) => {
     if (event.canceled) return
     const source = event.operation.source ?? null
@@ -974,6 +1000,7 @@ export function SurfaceTabs({
           projectPath={projectPath}
           listShown={shown === 'surfaces'}
           onTerminal={newTerminal}
+          onTerminalFolder={newTerminalInFolder}
         />
       </div>
       <div className="kp-head__tools app-region-no-drag">
@@ -1311,11 +1338,13 @@ function SurfaceMenu({
   panel,
   projectPath,
   onTerminal,
+  onTerminalFolder,
 }: {
   panel: string
   projectPath: string
   /** Starts a terminal in the list's place, where the row shows one that takes a while. */
   onTerminal?: () => void
+  onTerminalFolder?: (option: TerminalFolderOption) => void
 }) {
   const sessionId = panelSession(panel)
   const rows = useSurfaceRows(panel, projectPath)
@@ -1338,6 +1367,16 @@ function SurfaceMenu({
       }
       onArtifact={(id) => startArtifact(panel, id)}
       onPane={(pane) => startPluginPane(panel, pane)}
+      afterTerminal={
+        <TerminalFolderSubmenu
+          projectPath={projectPath}
+          onPick={(option) =>
+            onTerminalFolder
+              ? onTerminalFolder(option)
+              : void openTerminalForFolder(option, projectPath, panel)
+          }
+        />
+      }
       devices={(row) =>
         sessionId && (
           <DropdownMenuSub key={row.id}>
@@ -1361,12 +1400,14 @@ function AddMenu({
   projectPath,
   listShown,
   onTerminal,
+  onTerminalFolder,
 }: {
   panel: string
   projectPath: string
   /** The panel shows the list itself, with the same rows. */
   listShown: boolean
   onTerminal: () => void
+  onTerminalFolder: (option: TerminalFolderOption) => void
 }) {
   const { t } = useTranslation('shell')
   const trigger = (
@@ -1390,7 +1431,12 @@ function AddMenu({
         className="w-68"
         onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
       >
-        <SurfaceMenu panel={panel} projectPath={projectPath} onTerminal={onTerminal} />
+        <SurfaceMenu
+          panel={panel}
+          projectPath={projectPath}
+          onTerminal={onTerminal}
+          onTerminalFolder={onTerminalFolder}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   )

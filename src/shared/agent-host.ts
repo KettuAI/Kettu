@@ -958,6 +958,19 @@ export interface Project {
    * looked, which a client treats as a project of one repository.
    */
   repositories?: ProjectRepository[]
+  /** Relative paths of discovered repositories excluded by the user (absent when none). */
+  ignoreRepositories?: string[]
+  /**
+   * External folders listed by `.code-workspace` files in the project folder that exist on disk
+   * and are not yet added to the project. Suggested only; never auto-authorized.
+   */
+  suggestedFolders?: SuggestedFolder[]
+}
+
+/** One external folder suggested by a `.code-workspace` file in the project folder. */
+export interface SuggestedFolder {
+  path: string // absolute
+  name: string // workspace entry label or folder basename
 }
 
 /** One folder of a project's repository list. */

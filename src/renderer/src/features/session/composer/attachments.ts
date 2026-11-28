@@ -387,9 +387,10 @@ export function attachMention(
   projectPath: string,
   path: string,
   folder: boolean,
+  displayName?: string,
 ): number {
   if (attachmentRoom(draft) === 0) return 1
-  const item = addingTile(path.slice(path.lastIndexOf('/') + 1), null, folder)
+  const item = addingTile(displayName ?? path.slice(path.lastIndexOf('/') + 1), null, folder)
   setDraftAttachments(draft, [...draftAttachments(draft), item])
   void addFromHost(draft, item, { projectPath, path }, null)
   return 0

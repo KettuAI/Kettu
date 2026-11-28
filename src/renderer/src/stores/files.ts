@@ -8,6 +8,7 @@ import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
+import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
 import { useGitStore } from './git'
 import { useProjectsStore } from './projects'
 import {
@@ -51,9 +52,13 @@ export interface FileClipboard {
 }
 
 export interface OpenFile {
-  /** Relative to the project, or absolute for a file of the session agent's own folder. */
+  /** Tab key / path relative to the project, encoded `root\0path` for another workspace root, or absolute for an agent file. */
   path: string
-  /** For a file of that folder, the session it belongs to, read through it and never written. */
+  /** Workspace root folder when the file lives in an added folder different from the panel's `projectPath`. */
+  root?: string
+  /** Path relative to `root` when `root` is set. */
+  relativePath?: string
+  /** For a file of that folder, the session it is read through and never written. */
   agent?: { sessionId: string; agentId: AgentId }
   /** The line to show and mark, from a reference such as `src/x.ts:12`. */
   line: number | null
@@ -541,38 +546,62 @@ export function closeFileDoc(panel: string, projectPath: string, tab: DocTab): v
 
 /**
  * Shows a file in a tab of the side panel in view, scrolled to `line` if given: the tab it has, or
- * for a `preview` open the preview tab's place, else a new tab.
+ * for a `preview` open the preview tab's place, else a new tab. When `options.root` names another
+ * folder of a multi-folder project, the tab stays in this panel while reads/writes target `root`.
  */
 export function openFile(
   projectPath: string,
   path: string,
   line: number | null = null,
-  options: OpenDocOptions & { agent?: OpenFile['agent'] } = {},
+  options: OpenDocOptions & { agent?: OpenFile['agent']; root?: string } = {},
 ): void {
   const panel = panelIn(projectPath)
   if (!panel) return
   notePanel(panel, projectPath)
-  const { agent, ...place } = options
-  const replaced = openDoc(panel, { kind: 'file', id: path, ...(agent && { agent }) }, place)
+  const { agent, root, ...place } = options
+  const externalRoot = root && root !== projectPath ? root : undefined
+  const id = externalRoot ? rootFileTabId(projectPath, externalRoot, path) : path
+  const replaced = openDoc(
+    panel,
+    {
+      kind: 'file',
+      id,
+      ...(externalRoot && { root: externalRoot, filePath: path }),
+      ...(agent && { agent }),
+    },
+    place,
+  )
   if (replaced) release(panel, projectPath, replaced)
-  if (findFile(projectPath, path)) {
-    update(projectPath, path, (file) => ({ line, jump: line === null ? file.jump : file.jump + 1 }))
+  if (findFile(projectPath, id)) {
+    update(projectPath, id, (file) => ({ line, jump: line === null ? file.jump : file.jump + 1 }))
   } else {
     setFiles(projectPath, [
       ...filesOf(projectPath),
-      { ...fresh(path, line, null), ...(agent && { agent }) },
+      {
+        ...fresh(id, line, null),
+        ...(externalRoot && { root: externalRoot, relativePath: path }),
+        ...(agent && { agent }),
+      },
     ])
   }
-  void readOpenFile(projectPath, path)
+  void readOpenFile(projectPath, id)
 }
 
 /** Reads the file a tab shows, as when the tab is selected or comes back after a restart. */
 export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: 'file' }>): void {
   const file = findFile(projectPath, tab.id)
   if (!file) {
+    const parsed = !tab.agent && !tab.root ? parseRootFileTabId(projectPath, tab.id) : null
+    const externalRoot =
+      tab.root && tab.root !== projectPath ? tab.root : parsed?.isExternal ? parsed.root : undefined
+    const relPath = tab.filePath ?? (externalRoot ? parsed?.path : undefined)
     setFiles(projectPath, [
       ...filesOf(projectPath),
-      { ...fresh(tab.id, null, null), ...(tab.agent && { agent: tab.agent }) },
+      {
+        ...fresh(tab.id, null, null),
+        ...(externalRoot && relPath && { root: externalRoot, relativePath: relPath }),
+        ...(tab.agent && { agent: tab.agent }),
+      },
     ])
   } else if (!file.content && !file.error) {
     // Its first read is on its way.
@@ -726,14 +755,20 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
   const file = findFile(projectPath, path)
   if (!file) return
   const { agent } = file
-  const asText = !agent && readsSource(path)
+  const targetProject = file.root ?? projectPath
+  const targetPath = file.relativePath ?? path
+  const asText = !agent && readsSource(targetPath)
   try {
     const content = agent
-      ? await host('files.readAgentFile', { sessionId: agent.sessionId, path })
-      : await host('files.read', { projectPath, path, ...(asText && { asText }) })
+      ? await host('files.readAgentFile', { sessionId: agent.sessionId, path: targetPath })
+      : await host('files.read', {
+          projectPath: targetProject,
+          path: targetPath,
+          ...(asText && { asText }),
+        })
     update(projectPath, path, (now) => {
       // The choice of an SVG's picture or source changed meanwhile, and its own read follows.
-      if (!now.agent && readsSource(path) !== asText) return {}
+      if (!now.agent && readsSource(targetPath) !== asText) return {}
       const buffer = getBuffer(projectPath, path)
       if (!renew && sameMedia(now.content, content)) return { error: null }
       // An SVG's picture has no text to set the edits against; they wait for its source.
@@ -763,7 +798,9 @@ export function readAgain(projectPath: string, path: string): void {
 export function showSvgSource(source: boolean): void {
   useFilesStore.setState({ svgSource: source })
   for (const [projectPath, files] of Object.entries(useFilesStore.getState().open)) {
-    for (const file of files) if (isSvgFile(file.path)) void readOpenFile(projectPath, file.path)
+    for (const file of files) {
+      if (isSvgFile(file.relativePath ?? file.path)) void readOpenFile(projectPath, file.path)
+    }
   }
 }
 
@@ -778,13 +815,15 @@ export async function saveFile(projectPath: string, path: string): Promise<boole
   const buffer = getBuffer(projectPath, path)
   if (!file?.dirty || !buffer || file.agent) return true
   if (file.saving) return false
+  const targetProject = file.root ?? projectPath
+  const targetPath = file.relativePath ?? path
   const doc = buffer.state.doc
   const text = buffer.state.sliceDoc()
   update(projectPath, path, { saving: true, saveError: null })
   try {
     const written = await host('files.write', {
-      projectPath,
-      path,
+      projectPath: targetProject,
+      path: targetPath,
       text,
       version: file.kept ?? buffer.version,
     })
@@ -802,7 +841,7 @@ export async function saveFile(projectPath: string, path: string): Promise<boole
       ...(!picture && {
         content: {
           kind: 'text',
-          path,
+          path: targetPath,
           size: written.size,
           text,
           version: written.version,
@@ -862,15 +901,23 @@ export async function saveAll(): Promise<boolean> {
 /** Lists the files and reads what the shown tab has again, after a change on disk or on focus. */
 export function refreshFiles(projectPath: string): void {
   const view = useViewStore.getState()
-  const shown = new Map<string, DocTab>()
+  const shown = new Map<string, { owner: string; tab: DocTab }>()
   for (const panel of panelsOf(projectPath)) {
     const tab = shownDoc(view, panel)
-    if (tab) shown.set(docKey(tab), tab)
+    if (tab) shown.set(`${projectPath}\0${docKey(tab)}`, { owner: projectPath, tab })
   }
-  for (const tab of shown.values()) {
+  // Also refresh file tabs opened from this root inside another panel of a multi-folder project.
+  for (const [panel, owner] of panelProjects) {
+    if (owner === projectPath) continue
+    const tab = shownDoc(view, panel)
+    if (tab?.kind === 'file' && tab.root === projectPath) {
+      shown.set(`${owner}\0${docKey(tab)}`, { owner, tab })
+    }
+  }
+  for (const { owner, tab } of shown.values()) {
     // The working tree's side of a diff changes with the files.
-    if (tab.kind === 'diff' && tab.ref === null) void readDiff(projectPath, tab)
-    else if (tab.kind === 'file') void readOpenFile(projectPath, tab.id)
+    if (tab.kind === 'diff' && tab.ref === null) void readDiff(owner, tab)
+    else if (tab.kind === 'file') void readOpenFile(owner, tab.id)
   }
   if (useFilesStore.getState().byProject[projectPath]) void loadFiles(projectPath)
 }

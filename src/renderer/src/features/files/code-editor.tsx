@@ -247,6 +247,7 @@ function createBuffer(
   path: string,
   content: TextContent,
   colors: Extension,
+  filenamePath = path,
 ): Buffer {
   const buffer: Buffer = {
     path,
@@ -267,7 +268,7 @@ function createBuffer(
     EditorState.lineSeparator.of(lineBreakOf(content.text)),
     theme.of(colors),
     language.of([]),
-    loadLanguage(LanguageDescription.matchFilename(LANGUAGES, nameOf(path))),
+    loadLanguage(LanguageDescription.matchFilename(LANGUAGES, nameOf(filenamePath))),
     readOnly.of(EditorState.readOnly.of(!content.editable)),
     marked,
     noteRange,
@@ -291,8 +292,9 @@ function startBuffer(
   path: string,
   content: TextContent,
   colors: Extension,
+  filenamePath = path,
 ): void {
-  const buffer = createBuffer(projectPath, path, content, colors)
+  const buffer = createBuffer(projectPath, path, content, colors, filenamePath)
   putBuffer(projectPath, buffer)
   editor.setState(buffer.state)
 }
@@ -304,10 +306,11 @@ function reload(
   buffer: Buffer,
   content: TextContent,
   colors: Extension,
+  filenamePath = buffer.path,
 ): void {
   const { state } = view
   if (lineBreakOf(content.text) !== state.lineBreak) {
-    startBuffer(view, projectPath, buffer.path, content, colors)
+    startBuffer(view, projectPath, buffer.path, content, colors, filenamePath)
     return
   }
   const change = lineChange(state.doc.toJSON(), content.text.split(state.lineBreak))
@@ -348,7 +351,14 @@ export default function CodeEditor({
   const show = useEffectEvent((editor: EditorView) => {
     const buffer = getBuffer(projectPath, file.path)
     if (!buffer) {
-      startBuffer(editor, projectPath, file.path, content, colors.current)
+      startBuffer(
+        editor,
+        projectPath,
+        file.path,
+        content,
+        colors.current,
+        file.relativePath ?? file.path,
+      )
       return
     }
     editor.setState(buffer.state)
@@ -397,9 +407,9 @@ export default function CodeEditor({
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.dirty) return
     if (content.version !== buffer.version) {
-      reload(editor, projectPath, buffer, content, colors.current)
+      reload(editor, projectPath, buffer, content, colors.current, file.relativePath ?? file.path)
     }
-  }, [projectPath, file.path, file.dirty, content])
+  }, [projectPath, file.path, file.relativePath, file.dirty, content])
 
   // Once per request: coming back to a tab leaves the scroll position it had.
   useEffect(() => {

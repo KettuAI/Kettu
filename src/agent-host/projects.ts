@@ -2,7 +2,7 @@
 
 import { realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { NoProject, Project, ProjectRepository } from '@shared/agent-host'
+import type { NoProject, Project, ProjectRepository, SuggestedFolder } from '@shared/agent-host'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
 import type { Platform } from '@shared/platform'
@@ -73,6 +73,8 @@ export class Projects {
       exec: deps.exec,
       watch: deps.watchFolder,
       debounceMs: deps.rescanDebounceMs,
+      realpath: this.realpath,
+      isDirectory: this.isDirectory,
       onChange: () => this.notify(),
     })
   }
@@ -122,6 +124,7 @@ export class Projects {
     const all = [record.path, ...extra]
     const missingFolders =
       extra.length > 0 ? all.filter((folder) => this.missing.get(this.key(folder)) ?? false) : []
+    const ignored = record.ignoreRepositories ?? []
     return {
       path: record.path,
       name: record.name,
@@ -134,6 +137,7 @@ export class Projects {
       pinnedAt: record.pinnedAt ?? null,
       archivedAt: record.archivedAt ?? null,
       order: record.order ?? null,
+      ...(ignored.length > 0 ? { ignoreRepositories: [...ignored] } : {}),
       ...this.repositoryField(record),
     }
   }
@@ -142,9 +146,17 @@ export class Projects {
     return { ignore: record.ignoreRepositories ?? [], folders: record.folders ?? [] }
   }
 
-  private repositoryField(record: ProjectRecord): { repositories?: ProjectRepository[] } {
+  private repositoryField(record: ProjectRecord): {
+    repositories?: ProjectRepository[]
+    suggestedFolders?: SuggestedFolder[]
+  } {
     const scan = this.repositories.peek(record.path, this.scanRequest(record))
-    return scan ? { repositories: this.repositoryList(record, scan) } : {}
+    if (!scan) return {}
+    const suggested = scan.suggestedFolders.filter((item) => this.find(item.path) === undefined)
+    return {
+      repositories: this.repositoryList(record, scan),
+      ...(suggested.length > 0 ? { suggestedFolders: suggested } : {}),
+    }
   }
 
   /** The project folder, the repositories found in it and the added folders, each once. */
@@ -300,6 +312,28 @@ export class Projects {
       for (const folder of this.foldersOf(record)) {
         const key = this.key(folder)
         if (!out.has(key)) out.set(key, folder)
+      }
+    }
+    return [...out.values()]
+  }
+
+  /**
+   * All folders a terminal may open in directly: every registered project folder (primary and
+   * added) plus every currently discovered nested repository root, deduplicated.
+   */
+  terminalPaths(): string[] {
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const out = new Map<string, string>()
+    const add = (folder: string): void => {
+      const key = this.key(folder)
+      if (!out.has(key)) out.set(key, folder)
+    }
+    for (const record of this.records) {
+      for (const folder of this.foldersOf(record)) add(folder)
+      const scan = this.repositories.peek(record.path, this.scanRequest(record))
+      if (!scan) continue
+      for (const relative of scan.discovery.repositories) {
+        add(api.join(record.path, ...relative.split('/')))
       }
     }
     return [...out.values()]

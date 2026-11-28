@@ -56,6 +56,7 @@ import {
   useFilesStore,
   watchFiles,
 } from '@renderer/stores/files'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useViewStore } from '@renderer/stores/view'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
@@ -64,6 +65,15 @@ import { useFileChanges, type FileChanges, type ProjectChange } from './changes'
 import { columnOf, saveColumn } from './column'
 import { isLocalProject } from './operations'
 import { FileTree, type TreeEdit } from './file-tree'
+import {
+  mergeFileSearchResults,
+  rankMultiRootPaths,
+  resolveWorkspaceRoots,
+  type MergedFileSearch,
+  type MultiRootPathMatch,
+  type WorkspaceRoot,
+} from './multi-root'
+import { MultiRootFileTree } from './multi-root-tree'
 import { openInEditor } from './open-in-editor'
 import { FileTypeIcon } from './file-type-icon'
 import { folderOf, nameOf, rankPaths, type PathMatch } from './paths'
@@ -98,6 +108,10 @@ export default function FilesPanel(props: FilesPanelProps) {
 function FilesPane({ projectPath, panel }: FilesPanelProps) {
   const { t } = useTranslation(['files', 'common'])
   const columnKey = `${panel}\0${projectPath}`
+  const projects = useProjectsStore((s) => s.projects)
+  const roots = useMemo(() => resolveWorkspaceRoots(projectPath, projects), [projectPath, projects])
+  const multiRoot = roots.length > 1
+  const rootPathsKey = roots.map((r) => r.path).join('\0')
   // The file the panel showed last, which the lists mark.
   const openPath = useViewStore((s) => fileOfKey(s.sideDoc[panel]))
   const isRepo = useGitStore((s) => !!s.status[projectPath]?.repo)
@@ -121,13 +135,13 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
   const hideIgnored = useFilesStore((s) => s.hideIgnored)
   // A folder with no files yet, as a new scratch session's, has nothing to list or open, so the
   // pane says so once, in its middle, instead of in each half, until a file is being made.
-  const bare =
-    useFilesStore((s) => {
-      const files = s.byProject[projectPath]
-      if (!files || files.error) return false
-      const { paths, folders, ignored, ignoredFolders } = files
-      return paths.length + folders.length + ignored.length + ignoredFolders.length === 0
-    }) && edit === null
+  const primaryBare = useFilesStore((s) => {
+    const files = s.byProject[projectPath]
+    if (!files || files.error) return false
+    const { paths, folders, ignored, ignoredFolders } = files
+    return paths.length + folders.length + ignored.length + ignoredFolders.length === 0
+  })
+  const bare = !multiRoot && primaryBare && edit === null
   const listed = useFilesStore((s) => !!s.byProject[projectPath] && !s.byProject[projectPath].error)
   // New file and New folder go into the project's folder, in the tree, shown for them.
   const startNew = (type: 'file' | 'folder') => {
@@ -151,9 +165,14 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
     (folder, incoming) => void uploadInto(projectPath, panel, folder, incoming),
   )
 
-  // The list follows the files while the pane shows; window focus refreshes it through the git
-  // status it brings.
-  useEffect(() => watchFiles(projectPath), [projectPath])
+  // The list follows the files while the pane shows; multi-folder projects watch every root.
+  useEffect(() => {
+    const paths = rootPathsKey ? rootPathsKey.split('\0') : [projectPath]
+    const stops = paths.map((path) => watchFiles(path))
+    return () => {
+      for (const stop of stops) stop()
+    }
+  }, [projectPath, rootPathsKey])
 
   useEffect(() => {
     saveColumn(columnKey, { mode: chosenMode, query, searching })
@@ -170,6 +189,7 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
     ) : (
       <Browser
         projectPath={projectPath}
+        roots={roots}
         panel={panel}
         columnKey={columnKey}
         query={query}
@@ -199,12 +219,16 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
           <>
             {listed && (mode === 'all' || bare) && (
               <>
-                <PanelButton label={t('tree.newFile')} onClick={() => startNew('file')}>
-                  <PaneIcon icon={FileAddIcon} />
-                </PanelButton>
-                <PanelButton label={t('tree.newFolder')} onClick={() => startNew('folder')}>
-                  <PaneIcon icon={FolderAddIcon} />
-                </PanelButton>
+                {!multiRoot && (
+                  <>
+                    <PanelButton label={t('tree.newFile')} onClick={() => startNew('file')}>
+                      <PaneIcon icon={FileAddIcon} />
+                    </PanelButton>
+                    <PanelButton label={t('tree.newFolder')} onClick={() => startNew('folder')}>
+                      <PaneIcon icon={FolderAddIcon} />
+                    </PanelButton>
+                  </>
+                )}
                 {!bare && !searching && (
                   <PanelButton
                     label={t('tree.collapseAll')}
@@ -519,6 +543,7 @@ function ChangesFoot({
 /** The tree, the filter's matches or the search's lines, by what is typed. */
 function Browser({
   projectPath,
+  roots,
   panel,
   columnKey,
   query,
@@ -531,6 +556,7 @@ function Browser({
   uploadRef,
 }: {
   projectPath: string
+  roots: readonly WorkspaceRoot[]
   panel: string
   columnKey: string
   query: string
@@ -542,22 +568,50 @@ function Browser({
   collapsed: number
   uploadRef: RefObject<((incoming: Incoming[]) => void) | null>
 }) {
+  const multiRoot = roots.length > 1
   const files = useFilesStore((s) => s.byProject[projectPath])
-  if (!files) return <LoadingRows />
-  if (files.error && files.paths.length === 0) {
-    return <Message tone="error">{files.error}</Message>
+  if (!multiRoot) {
+    if (!files) return <LoadingRows />
+    if (files.error && files.paths.length === 0) {
+      return <Message tone="error">{files.error}</Message>
+    }
   }
   if (query.startsWith('?')) {
-    return <SearchResults projectPath={projectPath} query={query.slice(1).trim()} />
+    return <SearchResults projectPath={projectPath} roots={roots} query={query.slice(1).trim()} />
   }
   if (query.trim()) {
+    if (multiRoot) {
+      return (
+        <MultiRootFilteredList
+          projectPath={projectPath}
+          roots={roots}
+          query={query}
+          openPath={openPath}
+          changes={changes}
+        />
+      )
+    }
     return (
       <FilteredList
         projectPath={projectPath}
-        paths={files.paths}
+        paths={files!.paths}
         query={query}
         openPath={openPath}
         changes={changes}
+      />
+    )
+  }
+  if (multiRoot) {
+    return (
+      <MultiRootFileTree
+        projectPath={projectPath}
+        roots={roots}
+        panel={panel}
+        columnKey={columnKey}
+        openPath={openPath}
+        changes={changes}
+        local={local}
+        collapsed={collapsed}
       />
     )
   }
@@ -566,7 +620,7 @@ function Browser({
       projectPath={projectPath}
       panel={panel}
       columnKey={columnKey}
-      files={files}
+      files={files!}
       openPath={openPath}
       changes={changes}
       local={local}
@@ -575,6 +629,60 @@ function Browser({
       collapsed={collapsed}
       uploadRef={uploadRef}
     />
+  )
+}
+
+function MultiRootFilteredList({
+  projectPath,
+  roots,
+  query,
+  openPath,
+  changes,
+}: {
+  projectPath: string
+  roots: readonly WorkspaceRoot[]
+  query: string
+  openPath: string | undefined
+  changes: ReadonlyMap<string, ChangeStatus>
+}) {
+  const { t } = useTranslation('files')
+  const byProject = useFilesStore((s) => s.byProject)
+  const typed = useDeferredValue(query)
+  const { matches, total } = useMemo(
+    () =>
+      rankMultiRootPaths(
+        typed,
+        roots.map((root) => ({ root, paths: byProject[root.path]?.paths ?? [] })),
+        MENTION_LIMIT,
+      ),
+    [typed, roots, byProject],
+  )
+  const anyLoaded = roots.some((root) => byProject[root.path] !== undefined)
+  if (!anyLoaded) return <LoadingRows />
+  if (total === 0) return <Message>{t('browser.noMatch', { query: typed.trim() })}</Message>
+  const more = total - matches.length
+  return (
+    <div className="kp-tree">
+      <VirtualRows count={matches.length} className="flex-1" roving>
+        {(i, tabIndex) => {
+          const match = matches[i]!
+          const isCurrentRoot = match.root.path === projectPath
+          const tabId = isCurrentRoot ? match.path : `${match.root.path}\0${match.path}`
+          return (
+            <FileRow
+              key={`${match.root.path}\0${match.path}`}
+              projectPath={projectPath}
+              root={match.root}
+              match={match}
+              selected={tabId === openPath}
+              change={isCurrentRoot ? changes.get(match.path) : undefined}
+              tabIndex={tabIndex}
+            />
+          )
+        }}
+      </VirtualRows>
+      {more > 0 && <p className="kp-tree__more">{t('browser.moreMatches', { count: more })}</p>}
+    </div>
   )
 }
 
@@ -620,13 +728,16 @@ function FilteredList({
 /** A file in a list: its name with the matched characters marked, then its folder. */
 function FileRow({
   projectPath,
+  root,
   match,
   selected,
   change,
   tabIndex,
 }: {
   projectPath: string
-  match: PathMatch
+  /** Set in multi-folder projects to tag the row's owning folder and open against that root. */
+  root?: WorkspaceRoot
+  match: PathMatch | MultiRootPathMatch
   selected: boolean
   change: ChangeStatus | undefined
   tabIndex: number | undefined
@@ -635,13 +746,19 @@ function FileRow({
   const nameStart = path.lastIndexOf('/') + 1
   const marked = new Set(positions)
   const folder = folderOf(path)
+  const targetRoot = root?.path
+  const title = root ? `${root.label}/${path}` : path
   return (
     <Row
       selected={selected}
-      title={path}
+      title={title}
       tabIndex={tabIndex}
-      onClick={() => openFile(projectPath, path, null, PREVIEW)}
-      onDoubleClick={() => openFile(projectPath, path, null, KEPT)}
+      onClick={() =>
+        openFile(projectPath, path, null, { ...PREVIEW, ...(targetRoot && { root: targetRoot }) })
+      }
+      onDoubleClick={() =>
+        openFile(projectPath, path, null, { ...KEPT, ...(targetRoot && { root: targetRoot }) })
+      }
     >
       <FileTypeIcon path={path} className="size-4" />
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
@@ -653,6 +770,7 @@ function FileRow({
         {/* The folder gives way first, so a narrow tree still shows the name. */}
         {folder && <span className="min-w-0 truncate text-caption text-disabled">{folder}</span>}
       </span>
+      {root && <span className="shrink-0 pl-2 text-caption text-disabled">{root.label}</span>}
       {change && <ChangeBadge status={change} />}
     </Row>
   )
@@ -661,39 +779,87 @@ function FileRow({
 type SearchState =
   | { status: 'idle' }
   | { status: 'searching'; query: string }
-  | { status: 'done'; query: string; result: FileSearch }
+  | { status: 'done'; query: string; result: MergedFileSearch; partialError?: boolean }
   | { status: 'failed'; query: string; error: string }
 
-function SearchResults({ projectPath, query }: { projectPath: string; query: string }) {
+function SearchResults({
+  projectPath,
+  roots,
+  query,
+}: {
+  projectPath: string
+  roots: readonly WorkspaceRoot[]
+  query: string
+}) {
   const { t } = useTranslation('files')
   const [state, setState] = useState<SearchState>({ status: 'idle' })
+  const multiRoot = roots.length > 1
+  const rootsKey = roots.map((r) => r.path).join('\0')
 
   useEffect(() => {
     if (!query) return
     let current = true
     const timer = setTimeout(() => {
       setState({ status: 'searching', query })
-      host('files.search', { projectPath, query })
-        .then((result) => current && setState({ status: 'done', query, result }))
-        .catch((error: unknown) => {
-          if (current) setState({ status: 'failed', query, error: errorMessage(error) })
+      if (!multiRoot) {
+        const primary = roots[0]!
+        host('files.search', { projectPath, query })
+          .then((result) => {
+            if (!current) return
+            setState({
+              status: 'done',
+              query,
+              result: mergeFileSearchResults([{ root: primary, result }]),
+            })
+          })
+          .catch((error: unknown) => {
+            if (current) setState({ status: 'failed', query, error: errorMessage(error) })
+          })
+        return
+      }
+      Promise.allSettled(
+        roots.map(async (root) => ({
+          root,
+          result: await host('files.search', { projectPath: root.path, query }),
+        })),
+      ).then((settled) => {
+        if (!current) return
+        const succeeded: { root: WorkspaceRoot; result: FileSearch }[] = []
+        let firstError: unknown = null
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled') succeeded.push(outcome.value)
+          else firstError ??= outcome.reason
+        }
+        if (succeeded.length === 0) {
+          setState({ status: 'failed', query, error: errorMessage(firstError) })
+          return
+        }
+        setState({
+          status: 'done',
+          query,
+          result: mergeFileSearchResults(succeeded),
+          partialError: firstError !== null,
         })
+      })
     }, SEARCH_DELAY_MS)
     return () => {
       current = false
       clearTimeout(timer)
     }
-  }, [projectPath, query])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectPath, rootsKey, query])
 
   const rows = useMemo(() => {
     if (state.status !== 'done') return []
     const out: (
-      { kind: 'file'; path: string } | { kind: 'line'; path: string; line: number; text: string }
+      | { kind: 'file'; root: WorkspaceRoot; path: string }
+      | { kind: 'line'; root: WorkspaceRoot; path: string; line: number; text: string }
     )[] = []
     let last = ''
     for (const match of state.result.matches) {
-      if (match.path !== last) out.push({ kind: 'file', path: match.path })
-      last = match.path
+      const fileKey = `${match.root.path}\0${match.path}`
+      if (fileKey !== last) out.push({ kind: 'file', root: match.root, path: match.path })
+      last = fileKey
       out.push({ kind: 'line', ...match })
     }
     return out
@@ -716,19 +882,29 @@ function SearchResults({ projectPath, query }: { projectPath: string; query: str
         {(i) => {
           const row = rows[i]!
           if (row.kind === 'file') {
+            const title = multiRoot ? `${row.root.label}/${row.path}` : row.path
             return (
-              <div key={`f:${row.path}`} title={row.path} className="kp-node__group">
+              <div key={`f:${row.root.path}\0${row.path}`} title={title} className="kp-node__group">
                 <FileTypeIcon path={row.path} className="size-4" />
-                <span className="truncate">{row.path}</span>
+                <span className="min-w-0 flex-1 truncate">{row.path}</span>
+                {multiRoot && (
+                  <span className="shrink-0 pl-2 text-caption font-normal text-disabled">
+                    {row.root.label}
+                  </span>
+                )}
               </div>
             )
           }
           return (
             <Row
-              key={`l:${row.path}:${row.line}`}
+              key={`l:${row.root.path}\0${row.path}:${row.line}`}
               title={row.text}
-              onClick={() => openFile(projectPath, row.path, row.line, PREVIEW)}
-              onDoubleClick={() => openFile(projectPath, row.path, row.line, KEPT)}
+              onClick={() =>
+                openFile(projectPath, row.path, row.line, { ...PREVIEW, root: row.root.path })
+              }
+              onDoubleClick={() =>
+                openFile(projectPath, row.path, row.line, { ...KEPT, root: row.root.path })
+              }
             >
               <span className="kp-node__line">{row.line}</span>
               <span className="kp-mono truncate text-caption text-secondary">
@@ -743,6 +919,7 @@ function SearchResults({ projectPath, query }: { projectPath: string; query: str
           {t('browser.truncated', { count: state.result.matches.length })}
         </p>
       )}
+      {state.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
     </div>
   )
 }

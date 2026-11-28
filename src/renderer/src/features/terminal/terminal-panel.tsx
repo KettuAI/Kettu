@@ -19,6 +19,8 @@ import {
   type TerminalSide,
   type TerminalState,
 } from '@renderer/stores/terminals'
+import { TerminalFolderPicker } from './terminal-folder-menu'
+import { openTerminalForFolder } from './terminal-folders'
 import { OwnerBar, PasswordStrip, TerminalControl } from './terminal-owner'
 import { TerminalView } from './terminal-view'
 
@@ -99,10 +101,19 @@ export function TerminalPanel({ projectPath, panel }: { projectPath: string; pan
               icon={<PaneIcon icon={ComputerTerminal01Icon} size={20} />}
               title={t('panel.empty')}
             >
-              <button type="button" className="kp-btn" onClick={newTerminal}>
-                <PaneIcon icon={PlusSignIcon} size={13} />
-                {t('panel.newTerminal')}
-              </button>
+              <div className="inline-flex items-center gap-1">
+                <button type="button" className="kp-btn" onClick={newTerminal}>
+                  <PaneIcon icon={PlusSignIcon} size={13} />
+                  {t('panel.newTerminal')}
+                </button>
+                <TerminalFolderPicker
+                  projectPath={projectPath}
+                  variant="button"
+                  onPick={(option) =>
+                    void starting(() => openTerminalForFolder(option, projectPath, panel))
+                  }
+                />
+              </div>
             </PaneEmpty>
           )
         )}

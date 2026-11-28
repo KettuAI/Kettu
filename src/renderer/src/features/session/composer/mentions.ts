@@ -6,6 +6,7 @@ import type { ThreadState } from '@shared/thread'
 import { toolStep } from '@renderer/features/session/entries/helpers'
 import { bestPaths } from '@renderer/features/files/paths'
 import { relativePath } from '@renderer/lib/format'
+import { sameRepoPath } from '@renderer/stores/project-repos'
 import { startsWord } from './trigger'
 
 /** Rows the popover shows at most. */
@@ -23,6 +24,18 @@ export interface MentionRow {
   folder: boolean
   /** Indexes into `path` of the matched characters; a folder's path is read with a `/` after it. */
   positions: number[]
+  /** Workspace root path when the row comes from a multi-folder project. */
+  rootPath?: string
+  /** Subtle folder label shown at the end of a multi-folder mention row. */
+  rootLabel?: string
+}
+
+export interface MultiRootMentionSource {
+  rootPath: string
+  rootLabel: string
+  isCurrent: boolean
+  files: readonly string[]
+  folders: readonly string[]
 }
 
 // A full-width at sign is what some input methods type for `@`.
@@ -84,6 +97,115 @@ export function matchMentions(
 }
 
 /**
+ * Matches `@` file and folder mentions across every folder of a multi-folder project.
+ * Also understands queries prefixed with `<rootLabel>/` (e.g. from Tab-opening a folder in
+ * an external root) and prefers current-`cwd` hits on score ties.
+ */
+export function matchMultiRootMentions(
+  query: string,
+  sources: readonly MultiRootMentionSource[],
+  limit = MENTION_LIMIT,
+): MentionRow[] {
+  const normalizedQuery = query.replace(/\\/g, '/')
+  const scored: {
+    path: string
+    folder: boolean
+    positions: number[]
+    score: number
+    rootPath: string
+    rootLabel: string
+    isCurrent: boolean
+  }[] = []
+  for (const source of sources) {
+    const prefix = `${source.rootLabel}/`
+    const hasRootPrefix = normalizedQuery.toLowerCase().startsWith(prefix.toLowerCase())
+    const effectiveQuery = hasRootPrefix ? normalizedQuery.slice(prefix.length) : normalizedQuery
+    // A query naming another root prefix (e.g. `cloud/src/`) only filters that root when matched.
+    if (
+      !hasRootPrefix &&
+      sources.some(
+        (other) =>
+          other !== source &&
+          normalizedQuery.toLowerCase().startsWith(`${other.rootLabel.toLowerCase()}/`),
+      )
+    ) {
+      continue
+    }
+    const found = bestPaths(effectiveQuery, source.files, limit).map((match) => ({
+      ...match,
+      folder: false,
+    }))
+    const inFolders = bestPaths(effectiveQuery, source.folders, limit).map((match) => ({
+      ...match,
+      folder: true,
+    }))
+    for (const item of [...found, ...inFolders]) {
+      scored.push({
+        path: item.folder ? item.path.slice(0, -1) : item.path,
+        folder: item.folder,
+        positions: item.positions,
+        score: item.score + (hasRootPrefix ? 2 : 0),
+        rootPath: source.rootPath,
+        rootLabel: source.rootLabel,
+        isCurrent: source.isCurrent,
+      })
+    }
+  }
+  return scored
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        (a.isCurrent === b.isCurrent ? 0 : a.isCurrent ? -1 : 1) ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : a.rootLabel.localeCompare(b.rootLabel)),
+    )
+    .slice(0, limit)
+    .map(({ path, folder, positions, rootPath, rootLabel }) => ({
+      path,
+      folder,
+      positions,
+      rootPath,
+      rootLabel,
+    }))
+}
+
+/**
+ * Recently read or edited files across all folders of a multi-folder project, newest first.
+ */
+export function usedMultiRootFiles(
+  thread: ThreadState | null | undefined,
+  sources: readonly { rootPath: string; rootLabel: string; known: ReadonlySet<string> }[],
+  limit = MENTION_LIMIT,
+): MentionRow[] {
+  if (!thread || sources.length === 0) return []
+  const rows: MentionRow[] = []
+  const seen = new Set<string>()
+  for (let i = thread.order.length - 1; i >= 0 && rows.length < limit; i--) {
+    const entry = thread.byId[thread.order[i]!]
+    if (entry?.kind !== 'tool' || (entry.toolKind !== 'read' && entry.toolKind !== 'edit')) continue
+    const step = toolStep(entry)
+    if (step.kind !== 'tool') continue
+    for (const rawPath of step.paths) {
+      for (const source of sources) {
+        const inside = relativePath(rawPath, source.rootPath).replace(/\\/g, '/')
+        const key = `${source.rootPath}\0${inside}`
+        if (seen.has(key) || !source.known.has(inside)) continue
+        seen.add(key)
+        rows.push({
+          path: inside,
+          folder: false,
+          positions: [],
+          rootPath: source.rootPath,
+          rootLabel: source.rootLabel,
+        })
+        break
+      }
+      if (rows.length >= limit) break
+    }
+  }
+  return rows
+}
+
+/**
  * The project's files this session's tool calls read or edited, most recent first, as far as the
  * thread is loaded.
  */
@@ -116,6 +238,34 @@ export function usedFiles(
 export function mentionName(row: Pick<MentionRow, 'path' | 'folder'>): string {
   const name = row.path.slice(row.path.lastIndexOf('/') + 1)
   return row.folder ? `${name}/` : name
+}
+
+/**
+ * The text inserted after `@` when choosing `row`:
+ * - Single-folder projects keep the basename (`mentionName`) for unchanged behavior.
+ * - Multi-folder projects insert the path relative to `currentCwd` for files inside `currentCwd`,
+ *   and `<rootLabel>/<path>` for files inside an external folder so the agent can identify it.
+ */
+export function mentionInsertName(
+  row: Pick<MentionRow, 'path' | 'folder' | 'rootPath' | 'rootLabel'>,
+  currentCwd: string | null,
+): string {
+  if (!row.rootPath) return mentionName(row)
+  const suffix = row.folder ? '/' : ''
+  if (currentCwd && sameRepoPath(row.rootPath, currentCwd)) {
+    return `${row.path}${suffix}`
+  }
+  return row.rootLabel ? `${row.rootLabel}/${row.path}${suffix}` : `${row.path}${suffix}`
+}
+
+/** Display name attached to the draft tile so inline chip resolution matches `mentionInsertName`. */
+export function mentionAttachName(
+  row: Pick<MentionRow, 'path' | 'folder' | 'rootPath' | 'rootLabel'>,
+  currentCwd: string | null,
+): string | undefined {
+  if (!row.rootPath) return undefined
+  const inserted = mentionInsertName(row, currentCwd)
+  return row.folder && inserted.endsWith('/') ? inserted.slice(0, -1) : inserted
 }
 
 /**

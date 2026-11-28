@@ -56,8 +56,9 @@ import {
 } from './mention-popover'
 import { useMentionBrowserTabs, type BrowserTabMentionRow } from './mention-surfaces'
 import {
+  mentionAttachName,
   mentionAt,
-  mentionName,
+  mentionInsertName,
   mentionShown,
   moveHighlight,
   popoverKey,
@@ -456,9 +457,18 @@ export function PromptBox({
   }, [open, active, listId])
   const choose = (row: MentionRow) => {
     if (!mention || !projectPath) return
-    const next = replaceMention(source.text, mention, mentionName(row))
+    const inserted = mentionInsertName(row, projectPath)
+    const next = replaceMention(source.text, mention, inserted)
     update(next.text, next.caret)
-    box.limitError(attachMention(draft, projectPath, row.path, row.folder))
+    box.limitError(
+      attachMention(
+        draft,
+        row.rootPath ?? projectPath,
+        row.path,
+        row.folder,
+        mentionAttachName(row, projectPath),
+      ),
+    )
   }
   const chooseBrowserTab = (row: BrowserTabMentionRow) => {
     if (!mention) return
@@ -540,11 +550,15 @@ export function PromptBox({
     popoverOpen: open,
   })
 
-  // Tab on a folder lists what is in it, as the query `folder/`.
+  // Tab on a folder lists what is in it, as the query `folder/` (or `<root>/folder/` for external roots).
   const openFolder = (row: MentionRow) => {
     if (!mention) return
     const text = source.text
-    const before = `${text.slice(0, mention.start)}@${row.path}/`
+    const target =
+      row.rootPath && row.rootLabel && row.rootPath !== projectPath
+        ? `${row.rootLabel}/${row.path}/`
+        : `${row.path}/`
+    const before = `${text.slice(0, mention.start)}@${target}`
     update(`${before}${text.slice(mention.start + 1 + mention.query.length)}`, before.length)
   }
 
@@ -796,7 +810,7 @@ export function PromptBox({
                     />
                   ) : isMentionRow(item) ? (
                     <MentionItem
-                      key={`${item.folder ? 'd' : 'f'}:${item.path}`}
+                      key={`${item.folder ? 'd' : 'f'}:${item.rootPath ?? ''}\0${item.path}`}
                       id={optionId(index)}
                       row={item}
                       highlighted={index === active}

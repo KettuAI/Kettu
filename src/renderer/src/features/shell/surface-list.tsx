@@ -187,6 +187,7 @@ export function SurfaceMenuItems({
   onArtifact,
   onPane,
   devices,
+  afterTerminal,
 }: {
   rows: SurfaceRow[]
   artifacts: ArtifactChoice[]
@@ -195,6 +196,7 @@ export function SurfaceMenuItems({
   onArtifact: (id: string) => void
   onPane: (pane: PluginPaneChoice) => void
   devices?: (row: SurfaceRow, item: ReactNode) => ReactNode
+  afterTerminal?: ReactNode
 }) {
   const { t } = useTranslation('shell')
   return (
@@ -223,14 +225,16 @@ export function SurfaceMenuItems({
               )
               if (row.id === 'devices' && !row.off && devices) return devices(row, item)
               return (
-                <DropdownMenuItem
-                  key={row.id}
-                  disabled={!!row.off}
-                  data-accelerator={row.key ?? undefined}
-                  onClick={() => onPick(row.id)}
-                >
-                  {item}
-                </DropdownMenuItem>
+                <Fragment key={row.id}>
+                  <DropdownMenuItem
+                    disabled={!!row.off}
+                    data-accelerator={row.key ?? undefined}
+                    onClick={() => onPick(row.id)}
+                  >
+                    {item}
+                  </DropdownMenuItem>
+                  {row.id === 'terminal' && !row.off && afterTerminal}
+                </Fragment>
               )
             })}
           </DropdownMenuGroup>
