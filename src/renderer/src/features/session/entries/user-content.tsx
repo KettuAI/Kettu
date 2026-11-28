@@ -119,9 +119,9 @@ export function UserContentView({
       : [],
   )
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {text && (
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1">
           <Clamp maxHeight={COLLAPSED_HEIGHT} buttonClassName="-mx-1.5 -mb-0.5">
             <ChipText
               text={text}
@@ -537,7 +537,7 @@ function ChipText({
     )
   }
   return (
-    <div data-selectable="">
+    <div className="min-w-0" data-selectable="">
       <SessionIdContext value={sessionId ?? null}>
         {markdown ? (
           <Suspense fallback={<div className="whitespace-pre-wrap">{text}</div>}>

@@ -1,5 +1,7 @@
 // Which of a Markdown table's columns hold numbers, so they line up on the right, and which hold
-// more words than a short label, so they wrap.
+// wrapping text or long code/paths, with a compact or wide readable floor.
+
+export type ProseColumnKind = 'compact' | 'wide'
 
 interface HastNode {
   type: string
@@ -15,6 +17,7 @@ const NUMBER = /^[+\-−±~≈]?\s?[$€£¥]?\d[\d,_\u2009 ]*(?:\.\d+)?\s?(?:%|
 
 function textOf(node: HastNode): string {
   if (node.type === 'text') return node.value ?? ''
+  if (node.tagName === 'br') return '\n'
   return (node.children ?? []).map(textOf).join('')
 }
 
@@ -57,28 +60,106 @@ export function numericColumns(table: HastNode | undefined): number[] {
   return numeric
 }
 
-// Past this many character widths a cell is more than a label and may wrap; a Han character
-// counts as two. A column of shorter cells stays on one line, so it never wraps a name.
+// Past PROSE_WIDTH character widths a breakable cell is more than a short label and wraps; a
+// double-width CJK character or fullwidth mark counts as two. Very long unbroken tokens (such as
+// file paths or URLs past UNBROKEN_WRAP_WIDTH) also wrap when the table runs out of room, instead
+// of stealing width and squeezing neighboring columns into vertical strips. Columns past
+// WIDE_PROSE_WIDTH get a wider minimum measure so multi-column prose stays readable.
 const PROSE_WIDTH = 24
-const HAN_CHARS = /\p{Script=Han}/gu
+const UNBROKEN_WRAP_WIDTH = 36
+const WIDE_PROSE_WIDTH = 52
+const WIDE_CHARS =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/gu
+
+function visualWidth(text: string): { width: number; wide: number } {
+  const wide = text.match(WIDE_CHARS)?.length ?? 0
+  return { width: text.length + wide, wide }
+}
+
+function classifyCell(cell: HastNode | undefined): ProseColumnKind | null {
+  if (!cell) return null
+  const lines = textOf(cell)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+  if (lines.length === 0) return null
+
+  let totalWidth = 0
+  let maxLineWidth = 0
+  let hasBreak = lines.length > 1
+  for (const line of lines) {
+    const { width, wide } = visualWidth(line)
+    totalWidth += width
+    if (width > maxLineWidth) maxLineWidth = width
+    if (wide > 0 || /\s/.test(line)) hasBreak = true
+  }
+
+  const wraps = (totalWidth > PROSE_WIDTH && hasBreak) || maxLineWidth > UNBROKEN_WRAP_WIDTH
+  if (!wraps) return null
+  return totalWidth > WIDE_PROSE_WIDTH || maxLineWidth > WIDE_PROSE_WIDTH ? 'wide' : 'compact'
+}
 
 /**
- * The indexes of the columns with a cell longer than a label, which wrap so the table fits the
- * reply; a cell with nowhere to break, such as a path or an address, stays on one line and
- * scrolls.
+ * Classifies columns that should wrap by their widest body cell: `compact` for short phrases and
+ * medium paths, `wide` for long paragraphs, multi-line notes or long inline-code lists.
  */
-export function proseColumns(table: HastNode | undefined): number[] {
+export function proseColumnKinds(table: HastNode | undefined): Map<number, ProseColumnKind> {
   const rows = elements(table, 'tbody').flatMap((body) => elements(body, 'tr'))
   const width = tableSize(table).columns
-  const prose: number[] = []
+  const kinds = new Map<number, ProseColumnKind>()
   for (let column = 0; column < width; column++) {
-    const long = rows.some((row) => {
-      const cell = elements(row, 'td')[column]
-      const text = cell ? textOf(cell).trim() : ''
-      const han = text.match(HAN_CHARS)?.length ?? 0
-      return text.length + han > PROSE_WIDTH && (han > 0 || /\s/.test(text))
-    })
-    if (long) prose.push(column)
+    let kind: ProseColumnKind | null = null
+    for (const row of rows) {
+      const cellKind = classifyCell(elements(row, 'td')[column])
+      if (cellKind === 'wide') {
+        kind = 'wide'
+        break
+      }
+      if (cellKind === 'compact') kind = 'compact'
+    }
+    if (kind !== null) kinds.set(column, kind)
   }
-  return prose
+  return kinds
+}
+
+/** The indexes of the columns that wrap instead of staying on one line. */
+export function proseColumns(table: HastNode | undefined): number[] {
+  return [...proseColumnKinds(table).keys()]
+}
+
+interface TableCellLike {
+  hasAttribute(name: string): boolean
+  getAttribute(name: string): string | null
+  setAttribute(name: string, value: string): void
+  removeAttribute(name: string): void
+  toggleAttribute(name: string, force?: boolean): boolean
+}
+
+interface TableLike {
+  rows: ArrayLike<{ cells: ArrayLike<TableCellLike> }>
+}
+
+/** Applies numeric and prose sizing attributes to every header and body cell in place. */
+export function applyTableColumnMarks(
+  table: TableLike,
+  numeric: readonly number[],
+  prose: ReadonlyMap<number, ProseColumnKind>,
+): void {
+  const numericSet = new Set(numeric)
+  for (let r = 0; r < table.rows.length; r++) {
+    const cells = table.rows[r]!.cells
+    for (let i = 0; i < cells.length; i++) {
+      const cell = cells[i]!
+      const isNum = numericSet.has(i)
+      if (cell.hasAttribute('data-numeric') !== isNum) cell.toggleAttribute('data-numeric', isNum)
+      const proseKind = prose.get(i) ?? null
+      if (proseKind !== null) {
+        if (cell.getAttribute('data-prose') !== proseKind) {
+          cell.setAttribute('data-prose', proseKind)
+        }
+      } else if (cell.hasAttribute('data-prose')) {
+        cell.removeAttribute('data-prose')
+      }
+    }
+  }
 }

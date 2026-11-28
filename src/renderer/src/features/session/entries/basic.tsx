@@ -264,7 +264,7 @@ export const SessionMessageEntry = memo(function SessionMessageEntry({
   return (
     <figure
       className={cn(
-        'flex flex-col gap-1 rounded-xl bg-subtle px-3.5 py-2.5 text-ui text-secondary',
+        'flex min-w-0 flex-col gap-1 rounded-xl bg-subtle px-3.5 py-2.5 text-ui text-secondary',
         animation,
       )}
     >

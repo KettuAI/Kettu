@@ -432,6 +432,9 @@
   font-size: inherit;
   line-height: inherit;
 }
+.ks-answer :is(.ui-ansc__card, .ui-ansc__body, .ui-ansc__inner, .ui-ansc__answer) {
+  min-width: 0;
+}
 .ks-answer :is(.ui-ansc__foot, .ui-ansc__reasons) {
   display: none;
 }
