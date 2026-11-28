@@ -94,12 +94,14 @@ import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   BROWSER_FEATURE,
   IMAGE_REFS_FEATURE,
+  MAX_PACE_MS,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
   STANDBY_FEATURE,
+  TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   parseAddresses,
   parseClosing,
@@ -109,6 +111,7 @@ import {
   type ClosingReason,
   type DirectAddress,
   type Hello,
+  type Pace,
   type Welcome,
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
@@ -568,6 +571,8 @@ class HostLink {
   /** What the last welcome's host offers: resuming the session, and keeping a standby for it. */
   private resumable = false
   private standbys = false
+  /** The last patch pace (ms) sent to the host on the current resumable session. */
+  private sentPaceMs = 0
   private comparing: Promise<boolean> | null = null
   private joining = false
   private readonly compares = new CompareTimer(() => void this.compare())
@@ -708,6 +713,15 @@ class HostLink {
     if (!this.session?.open) return false
     this.session.send({ type: 'rename', name })
     return true
+  }
+
+  /** Sends the client's current outbound patch pace to this host when connected and supported. */
+  syncPace(session: HostSession | null = this.session): void {
+    if (!session?.open || !this.resumable) return
+    const paceMs = this.client.pace()
+    if (paceMs === this.sentPaceMs) return
+    this.sentPaceMs = paceMs
+    session.send({ type: 'pace', ms: paceMs } satisfies Pace)
   }
 
   /** A request of this computer's own on the host's session: its result, or why it failed. */
@@ -1313,6 +1327,8 @@ class HostLink {
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
     this.standbys = welcome.features.includes(STANDBY_FEATURE)
+    if (!resumed) this.sentPaceMs = 0
+    this.syncPace(session)
     const moved = this.taking === session
     if (moved) this.taking = null
     if (moved) {
@@ -2393,6 +2409,8 @@ export class HostClient {
     { url: string; pin?: string; hostRtt: number | null }
   >()
   private relayPreference: RelayPreference
+  /** Desired patch pace (ms) requested from connected remote hosts; 0 for foreground streaming. */
+  private paceMs = 0
   private stopped = false
   private networkTimer: ReturnType<typeof setInterval> | null = null
   private network = ''
@@ -2924,15 +2942,31 @@ export class HostClient {
     for (const link of this.links.values()) link.accountChanged()
   }
 
+  /** Current outbound patch pace (ms) requested from connected remote hosts. */
+  pace(): number {
+    return this.paceMs
+  }
+
+  /** Sets how often connected remote hosts may batch patches (0 for immediate streaming). */
+  setPace(ms: number): void {
+    if (!Number.isFinite(ms)) return
+    const next = Math.min(MAX_PACE_MS, Math.max(0, Math.round(ms)))
+    if (next === this.paceMs) return
+    this.paceMs = next
+    if (this.stopped) return
+    for (const link of this.links.values()) link.syncPace()
+  }
+
   hello(model?: string): Hello {
     const hello: Hello = {
       type: 'hello',
       protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
       client: this.options.client,
-      // Main runs the browser calls of the turns this computer sends.
+      // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
         BROWSER_FEATURE,
         IMAGE_REFS_FEATURE,
+        TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         RESPONSE_STREAM_FEATURE,
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),

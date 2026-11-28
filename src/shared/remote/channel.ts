@@ -299,8 +299,8 @@ export class Channel {
     }
     const end = HEADER + ((frame[1] << 8) | frame[2])
     if (end > frame.length) throw new Error('Channel frame length is past the frame')
-    if (frame.subarray(end).some((byte) => byte !== 0)) {
-      throw new Error('Channel frame padding is not zero')
+    for (let i = end; i < frame.length; i++) {
+      if (frame[i] !== 0) throw new Error('Channel frame padding is not zero')
     }
     if (flags & REKEY) await this.ciphers.receive.rekey()
 

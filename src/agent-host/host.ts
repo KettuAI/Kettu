@@ -2453,6 +2453,8 @@ export class AgentHost {
         },
       },
       remote: (call) => this.botRemoteCall(call),
+      onRemoteEventsNeeded: (needed) =>
+        this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) => (await this.memory.list({ layer: 'bot', botId })).length,
       memoryIndex: (botId) => this.memory.botIndex(botId),
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
@@ -5758,7 +5760,7 @@ export class AgentHost {
       'sessions.runningWork': ({ sessionIds }) => ({ sessions: sessions.runningWork(sessionIds) }),
       'sessions.usages': ({ sessionIds }) =>
         sessions.usages(sessionIds).then((list) => ({ sessions: list })),
-      'sessions.idleRelease': () => this.idleRelease.state(),
+      'sessions.idleRelease': () => this.idleRelease.readState(),
       'host.load.watch': (_, { portId }) => this.load.watch(portId),
       'host.load.unwatch': (_, { portId }) => this.load.unwatch(portId),
       'sessions.stopTask': ({ sessionId, taskId }) => sessions.stopTask(sessionId, taskId),
