@@ -441,7 +441,7 @@
   user-select: none;
 }
 /* Written, the hidden dots stop instead of looping on; their loop is set inline. */
-.ks-answer .ui-ansc:is([data-phase='done'], [data-phase='stopped']) [data-turn-dots] circle {
+.ks-answer .ui-ansc:is([data-phase='done'], [data-phase='stopped']) [data-turn-dots] > span {
   animation: none !important;
 }
 .ks-answer .ui-ansc__answer {

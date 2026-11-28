@@ -4,7 +4,8 @@ import { BY_PHASE, CELLS, turnDotStyles, type RunningPhase } from './turn-dot-pa
 /**
  * The running turn's mark: nine dots in the fox's orange acting out the phase. Each dot only
  * changes its opacity, on its own delay into the phase's loop; reduced motion holds the frame the
- * loop starts on.
+ * loop starts on. Rendered as a 3x3 CSS Grid of HTML spans with `contain: strict` so opacity
+ * keyframes stay on the compositor thread instead of triggering main-thread SVG repaints.
  */
 export function TurnDots({
   phase,
@@ -17,20 +18,19 @@ export function TurnDots({
 }) {
   const styles = turnDotStyles(phase, slower)
   return (
-    <svg
+    <span
       key={BY_PHASE[phase]}
       data-turn-dots
-      viewBox="0 0 12 12"
       aria-hidden
       className={cn(
-        'size-3 shrink-0 animate-in fill-current text-(--thread-fox) animation-duration-(--duration-base) fade-in',
+        'inline-grid size-3 shrink-0 grid-cols-3 grid-rows-3 place-items-center align-middle animate-in text-(--thread-fox) animation-duration-(--duration-base) fade-in',
         className,
       )}
     >
       {CELLS.map(([x, y], i) => (
-        <circle key={`${x}${y}`} cx={2 + x * 4} cy={2 + y * 4} r={1.4} style={styles[i]} />
+        <span key={`${x}${y}`} style={styles[i]} />
       ))}
-    </svg>
+    </span>
   )
 }
 
@@ -41,18 +41,17 @@ export function TurnDots({
 export function BackgroundDots({ className }: { className?: string }) {
   const styles = turnDotStyles('working', 2)
   return (
-    <svg
+    <span
       data-turn-dots
-      viewBox="0 0 12 12"
       aria-hidden
       className={cn(
-        'size-3 shrink-0 animate-in fill-current text-secondary animation-duration-(--duration-base) fade-in',
+        'inline-grid size-3 shrink-0 grid-cols-3 grid-rows-3 place-items-center align-middle animate-in text-secondary animation-duration-(--duration-base) fade-in',
         className,
       )}
     >
       {CELLS.map(([x, y], i) => (
-        <circle key={`${x}${y}`} cx={2 + x * 4} cy={2 + y * 4} r={1.4} style={styles[i]} />
+        <span key={`${x}${y}`} style={styles[i]} />
       ))}
-    </svg>
+    </span>
   )
 }

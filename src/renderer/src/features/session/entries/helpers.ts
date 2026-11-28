@@ -399,9 +399,11 @@ export function runLabels(steps: RunStep[]): string[] {
 
 /** A thought's heading: its leading bold text, else its first sentence, as plain text. */
 export function thoughtTitle(markdown: string): string | null {
-  const text = markdown.trim()
-  const bold = /^(?:\*\*|__)(.+?)(?:\*\*|__)/.exec(text)
-  const first = bold?.[1] ?? text.split('\n', 1)[0]!.split(/(?<=[.!?\u3002\uff01\uff1f])\s*/, 1)[0]!
+  const start = markdown.trimStart()
+  const nl = start.indexOf('\n')
+  const line = nl === -1 ? start : start.slice(0, nl)
+  const bold = /^(?:\*\*|__)(.+?)(?:\*\*|__)/.exec(line)
+  const first = bold?.[1] ?? line.split(/(?<=[.!?\u3002\uff01\uff1f])\s*/, 1)[0]!
   const title = first.replace(/[*_`#>]/g, '').trim()
   return title === '' ? null : title
 }

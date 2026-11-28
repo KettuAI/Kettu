@@ -76,30 +76,36 @@ export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
   )
 }
 
-/** Shallow equality for session summaries so identical `session.summary` pushes keep `byId` stable. */
-function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
-  if (a === b) return true
-  const keysA = Object.keys(a) as (keyof SessionSummary)[]
-  const keysB = Object.keys(b) as (keyof SessionSummary)[]
-  if (keysA.length !== keysB.length) return false
-  for (const key of keysA) {
-    const va = a[key]
-    const vb = b[key]
-    if (va === vb) continue
-    if (key === 'routine' && va && vb && typeof va === 'object' && typeof vb === 'object') {
-      const ra = va as NonNullable<SessionSummary['routine']>
-      const rb = vb as NonNullable<SessionSummary['routine']>
-      if (
-        ra.routineId === rb.routineId &&
-        ra.trigger === rb.trigger &&
-        ra.scheduledFor === rb.scheduledFor
-      ) {
-        continue
-      }
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!sameJsonValue(a[i], b[i])) return false
     }
-    return false
+    return true
   }
-  return true
+  if (Array.isArray(b)) return false
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  let countA = 0
+  for (const key in recA) {
+    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
+    countA++
+    if (!sameJsonValue(recA[key], recB[key])) return false
+  }
+  let countB = 0
+  for (const key in recB) {
+    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
+    countB++
+  }
+  return countA === countB
+}
+
+/** Structural equality for session summaries so identical `session.summary` pushes keep `byId` stable. */
+export function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
+  return sameJsonValue(a, b)
 }
 
 export interface HarnessSessionCount {

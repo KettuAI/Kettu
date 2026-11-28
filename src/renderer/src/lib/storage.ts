@@ -10,10 +10,19 @@ export function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+export function writeRaw(key: string, raw: string): boolean {
+  try {
+    localStorage.setItem(key, raw)
+    return true
+  } catch (error) {
+    console.warn(`Could not save "${key}"`, error)
+    return false
+  }
+}
+
 export function writeJson(key: string, value: unknown): boolean {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
-    return true
+    return writeRaw(key, JSON.stringify(value))
   } catch (error) {
     console.warn(`Could not save "${key}"`, error)
     return false

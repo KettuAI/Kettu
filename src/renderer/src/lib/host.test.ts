@@ -538,4 +538,70 @@ describe('project update and multi-folder host path qualification', () => {
       repositories: [onHost(HOST_A, '/work/ws/a')],
     })
   })
+
+  it('fast-paths append patches in fromHostEvent while still qualifying path-bearing patches', () => {
+    const appendPatch = { op: 'entry.appendText' as const, id: 'a1', text: 'hello' }
+    const outputPatch = { op: 'entry.appendOutput' as const, id: 't1', text: 'out\n' }
+    let unexpectedPropertyRead = false
+    const guardedAppend = new Proxy(appendPatch, {
+      get(target, prop, receiver) {
+        if (prop === 'projectPath' || prop === 'worktree') unexpectedPropertyRead = true
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const guardedOutput = new Proxy(outputPatch, {
+      get(target, prop, receiver) {
+        if (prop === 'projectPath' || prop === 'worktree') unexpectedPropertyRead = true
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+
+    const patchEvent = fromHostEvent(HOST_A, {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-patch-1',
+        seq: 5,
+        patches: [
+          guardedAppend,
+          guardedOutput,
+          { op: 'session.update', changes: { projectPath: '/work/app' } },
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_dispatch',
+              id: 'b1',
+              requestId: 'r1',
+              botId: 'bot1',
+              title: 'Task',
+              projectPath: '/work/other',
+              projectName: 'other',
+              targetHostId: null,
+              targetHostName: 'Mac',
+              targetPlatform: 'darwin',
+              agentId: 'claude-code',
+              sessionId: 's-child',
+              status: 'running',
+              summary: null,
+              error: null,
+              after: null,
+            } as never,
+          },
+        ],
+      },
+    })
+
+    expect(unexpectedPropertyRead).toBe(false)
+    expect(routeOf('sessions.open', { sessionId: 's-patch-1' })).toBe(HOST_A)
+    expect(patchEvent.type).toBe('session.patches')
+    if (patchEvent.type === 'session.patches') {
+      const sessionUpdate = patchEvent.batch.patches[2]
+      expect(sessionUpdate?.op === 'session.update' && sessionUpdate.changes.projectPath).toBe(
+        onHost(HOST_A, '/work/app'),
+      )
+      const added = patchEvent.batch.patches[3]
+      expect(
+        added?.op === 'entry.add' && (added.entry as { projectPath?: string }).projectPath,
+      ).toBe(onHost(HOST_A, '/work/other'))
+    }
+  })
 })

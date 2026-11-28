@@ -3,8 +3,27 @@ import { isArtifactWrite } from './entries/artifact-writes'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
-const stateSignatures = new WeakMap<ThreadState, string>()
+interface SignatureSlot {
+  value?: string
+}
+
+const stateSlots = new WeakMap<ThreadState, SignatureSlot>()
 const entryChars = new WeakMap<ThreadEntry, string>()
+
+/**
+ * Shares the cached signature slot from `previous` to `next` when a transition (such as
+ * `entry.appendText`, `entry.appendOutput`, or `session.update`) is known not to alter entry order
+ * or structural classification, keeping `signatureOf` O(1) across streaming deltas.
+ */
+export function shareSignatureSlot(previous: ThreadState, next: ThreadState): void {
+  if (previous === next) return
+  let slot = stateSlots.get(previous)
+  if (!slot) {
+    slot = {}
+    stateSlots.set(previous, slot)
+  }
+  stateSlots.set(next, slot)
+}
 
 // One character per entry, so the thread re-renders only when its shape changes, not on every
 // streamed token: u user, s user message steered into a running turn, a agent, h thought, g
@@ -17,8 +36,8 @@ const entryChars = new WeakMap<ThreadEntry, string>()
 // proposed write to global memory are: of their own, never folded into a run.
 export function signatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
-  const cached = stateSignatures.get(state)
-  if (cached !== undefined) return cached
+  const slot = stateSlots.get(state)
+  if (slot?.value !== undefined) return slot.value
   let signature = ''
   for (const id of state.order) {
     const entry = state.byId[id]
@@ -33,7 +52,8 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     }
     signature += ch
   }
-  stateSignatures.set(state, signature)
+  if (slot) slot.value = signature
+  else stateSlots.set(state, { value: signature })
   return signature
 }
 

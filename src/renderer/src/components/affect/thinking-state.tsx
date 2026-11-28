@@ -125,6 +125,7 @@ export function ThinkingState({
             <>
               <span className="ui-thinkc__shimmer" data-text="Thinking">
                 Thinking
+                <span className="ui-thinkc__glint" aria-hidden="true" data-text="Thinking" />
               </span>
               <span className="ui-thinkc__time">
                 {/* Only the clock ticks – the steps below don't render again every quarter second */}
@@ -168,6 +169,7 @@ export function ThinkingState({
                       dir="auto"
                     >
                       {label}
+                      {isActive && <span className="ui-thinkc__glint" aria-hidden="true" data-text={label} />}
                     </span>
                     {step.kind === "search" && (
                       <div className="ui-thinkc__sources">
@@ -699,25 +701,27 @@ a.ui-thinkc__source:hover {
   height: 100%;
 }
 
-/* Shimmer over the working label – a darker band runs through the gray text */
+/* Shimmer over the working label – transform-only masked sweep so it runs on the compositor */
 .ui-thinkc__shimmer {
   position: relative;
 }
-.ui-thinkc__shimmer::after {
-  content: attr(data-text);
-  content: attr(data-text) / "";
+.ui-thinkc__glint {
   position: absolute;
   inset: 0;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat;
+  animation: ui-thinkc-glint 1.6s linear infinite;
+}
+.ui-thinkc__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  display: block;
   /* wraps exactly like the text below it, so a long label keeps its sweep inside the card */
   white-space: inherit;
   overflow-wrap: inherit;
-  color: transparent;
-  background: linear-gradient(90deg, transparent 38%, var(--ui-tkc-shine) 50%, transparent 62%) 100% 0 / 300% 100%
-    no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: ui-thinkc-sweep 1.6s linear infinite;
-  pointer-events: none;
+  color: var(--ui-tkc-shine);
+  animation: ui-thinkc-glint-back 1.6s linear infinite;
 }
 
 @keyframes ui-thinkc-in {
@@ -751,9 +755,13 @@ a.ui-thinkc__source:hover {
 @keyframes ui-thinkc-draw {
   to { stroke-dashoffset: 0; }
 }
-@keyframes ui-thinkc-sweep {
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
+@keyframes ui-thinkc-glint {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes ui-thinkc-glint-back {
+  from { transform: translateX(100%); }
+  to { transform: translateX(-100%); }
 }
 
 /* Narrow (phones) */
@@ -775,7 +783,7 @@ a.ui-thinkc__source:hover {
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
   }
-  .ui-thinkc__shimmer::after {
+  .ui-thinkc__glint {
     display: none;
   }
   .ui-thinkc__check path {

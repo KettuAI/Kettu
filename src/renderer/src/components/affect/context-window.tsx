@@ -456,6 +456,7 @@ export function ContextWindow({
     caption = (
       <span className="ui-cwc__shimmer" data-text="Compacting…">
         Compacting…
+        <span className="ui-cwc__glint" aria-hidden="true" data-text="Compacting…" />
       </span>
     );
     captionKey = "busy";
@@ -835,20 +836,23 @@ const css = /* css */ `
 .ui-cwc__action svg { color: var(--ui-cwc-icon); transition: transform 220ms var(--ui-cwc-ease), color 160ms ease; }
 .ui-cwc__action:hover svg { color: var(--ui-cwc-ink); transform: translateX(2px); }
 
-/* Shimmer over the working caption – a lighter band runs through the gray text */
+/* Shimmer over the working caption – transform-only masked sweep so it runs on the compositor */
 .ui-cwc__shimmer { position: relative; display: inline-block; }
-.ui-cwc__shimmer::after {
-  content: attr(data-text);
-  content: attr(data-text) / "";
+.ui-cwc__glint {
   position: absolute;
   inset: 0;
-  white-space: nowrap;
-  color: transparent;
-  background: linear-gradient(90deg, transparent 38%, var(--ui-cwc-shine) 50%, transparent 62%) 100% 0 / 300% 100% no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: ui-cwc-sweep 1.6s linear infinite;
   pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat;
+  animation: ui-cwc-glint 1.6s linear infinite;
+}
+.ui-cwc__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  display: block;
+  white-space: nowrap;
+  color: var(--ui-cwc-shine);
+  animation: ui-cwc-glint-back 1.6s linear infinite;
 }
 
 @keyframes ui-cwc-leave { to { opacity: 0; filter: blur(3px); transform: scale(0.92); } }
@@ -857,7 +861,8 @@ const css = /* css */ `
 @keyframes ui-cwc-wave { 0%, 100% { transform: none; } 50% { transform: scale(0.82); } }
 @keyframes ui-cwc-shine { 0%, 100% { opacity: 0; } 50% { opacity: 0.75; } }
 @keyframes ui-cwc-spin { to { transform: rotate(360deg); } }
-@keyframes ui-cwc-sweep { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+@keyframes ui-cwc-glint { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes ui-cwc-glint-back { from { transform: translateX(100%); } to { transform: translateX(-100%); } }
 
 /* Narrow cards: fewer cells per row so they stay readable, the model tag gives way and Compact keeps only its icon */
 @container (max-width: 310px) {
@@ -881,6 +886,7 @@ const css = /* css */ `
 
 @media (prefers-reduced-motion: reduce) {
   .ui-cwc *, .ui-cwc *::before, .ui-cwc *::after { animation: none !important; transition: none !important; }
+  .ui-cwc__glint { display: none; }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

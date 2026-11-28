@@ -6,11 +6,43 @@ import type { ToolEntry } from '@shared/thread'
 /** A shell block shows this many of the output's last lines until opened. */
 export const SHELL_TAIL = 12
 
+function findTailSplit(trimmed: string): { cut: number; earlier: number } {
+  let cut = trimmed.length
+  for (let i = 0; i < SHELL_TAIL; i++) {
+    if (cut <= 0) return { cut: -1, earlier: 0 }
+    cut = trimmed.lastIndexOf('\n', cut - 1)
+    if (cut === -1) return { cut: -1, earlier: 0 }
+  }
+  let earlier = 1
+  let pos = cut
+  while (pos > 0) {
+    pos = trimmed.lastIndexOf('\n', pos - 1)
+    if (pos === -1) break
+    earlier++
+  }
+  return { cut, earlier }
+}
+
+/**
+ * The output's last `SHELL_TAIL` lines, how many lines precede them, and the index of the newline
+ * separating earlier lines from `shown` (-1 when `earlier === 0`), computed by backward scanning
+ * without allocating a full array of lines.
+ */
+export function splitShellTail(output: string): {
+  shown: string
+  earlier: number
+  splitAt: number
+} {
+  const trimmed = output.endsWith('\n') ? output.slice(0, -1) : output
+  const { cut, earlier } = findTailSplit(trimmed)
+  if (cut === -1) return { shown: trimmed, earlier: 0, splitAt: -1 }
+  return { shown: trimmed.slice(cut + 1), earlier, splitAt: cut }
+}
+
 /** The output's last lines, and how many come before them. */
 export function shellTail(output: string): { shown: string; earlier: number } {
-  const lines = output.replace(/\n$/, '').split('\n')
-  if (lines.length <= SHELL_TAIL) return { shown: lines.join('\n'), earlier: 0 }
-  return { shown: lines.slice(-SHELL_TAIL).join('\n'), earlier: lines.length - SHELL_TAIL }
+  const { shown, earlier } = splitShellTail(output)
+  return { shown, earlier }
 }
 
 // Claude Code's Bash puts a failed command's code on the result's first line.
@@ -48,6 +80,8 @@ const ESCAPE = /\x1b(?:\[([0-9;?]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-
  * meaning in test and build output; every other escape sequence is dropped.
  */
 export function ansiRuns(text: string): AnsiRun[] {
+  if (!text) return []
+  if (!text.includes('\x1b')) return [{ text, tone: null }]
   const runs: AnsiRun[] = []
   let tone: AnsiRun['tone'] = null
   let at = 0

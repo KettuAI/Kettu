@@ -1,37 +1,34 @@
-import { memo, startTransition, useCallback, useEffect, useMemo, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { useShallow } from 'zustand/react/shallow'
-import type { IconSvgElement } from '@hugeicons/react'
 import {
-  isDiffContentItem,
-  toolContentItems,
-  type AnyToolContent,
-  type ThreadEntry,
-} from '@shared/thread'
+  memo,
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
+import { useTranslation } from 'react-i18next'
+import type { IconSvgElement } from '@hugeicons/react'
+import type { ThreadEntry } from '@shared/thread'
 import type { ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { toolTime } from '../tool-times'
 import { useEntryAnimation } from '../use-thread'
-import {
-  runLabels,
-  runSummary,
-  thoughtTitle,
-  toolStep,
-  type RunStep,
-  type SummaryPart,
-} from './helpers'
+import { runLabels, runSummary, type RunStep, type SummaryPart } from './helpers'
 import { RowThumbs } from './row-thumbs'
-import { StepCard, StepStub } from './tool-call'
 import {
-  runPictures,
-  stackedGlyphs,
-  stepFacts,
-  useToolCallLabels,
-  type StepFacts,
-} from './tool-call-model'
+  buildRunSnapshot,
+  sameDiffs,
+  samePictures,
+  sameRunSnapshot,
+  type RunItemSnapshot,
+  type RunSnapshot,
+} from './run-group-model'
+import { StepCard, StepStub } from './tool-call'
+import { useToolCallLabels, type StepFacts } from './tool-call-model'
 import { cachedStats, useDiffStats } from './use-diff-stats'
 import { useOpenedOnce } from './use-opened'
 
@@ -51,6 +48,64 @@ const LABELLED = new Set(['read', 'search', 'fetch'])
 
 // A step's row is 30 px tall, so a window this tall shows at most its height over this many.
 const STEP_PX = 30
+
+interface CachedRunSelection {
+  sessionId: string
+  latest: boolean
+  entryIds: readonly string[]
+  rawEntries: (ThreadEntry | undefined)[]
+  snapshot: RunSnapshot
+}
+
+function useRunSnapshot(
+  sessionId: string,
+  entryIds: readonly string[],
+  latest: boolean,
+): RunSnapshot {
+  const cache = useRef<CachedRunSelection | undefined>(undefined)
+  return useThreadsStore((s) => {
+    const byId = s.replicas[sessionId]?.state?.byId
+    const prev = cache.current
+    if (
+      prev &&
+      prev.sessionId === sessionId &&
+      prev.latest === latest &&
+      prev.entryIds.length === entryIds.length
+    ) {
+      let unchanged = true
+      for (let i = 0; i < entryIds.length; i++) {
+        const id = entryIds[i]!
+        if (prev.entryIds[i] !== id || prev.rawEntries[i] !== byId?.[id]) {
+          unchanged = false
+          break
+        }
+      }
+      if (unchanged) return prev.snapshot
+    }
+
+    const rawEntries = entryIds.map((id) => byId?.[id])
+    const candidate = buildRunSnapshot(sessionId, rawEntries, latest)
+    if (prev && sameRunSnapshot(prev.snapshot, candidate)) {
+      cache.current = { sessionId, latest, entryIds, rawEntries, snapshot: prev.snapshot }
+      return prev.snapshot
+    }
+
+    const next: RunSnapshot = prev
+      ? {
+          items: candidate.items,
+          diffs: sameDiffs(prev.snapshot.diffs, candidate.diffs)
+            ? prev.snapshot.diffs
+            : candidate.diffs,
+          pictures: samePictures(prev.snapshot.pictures, candidate.pictures)
+            ? prev.snapshot.pictures
+            : candidate.pictures,
+          lastThoughtTitle: candidate.lastThoughtTitle,
+        }
+      : candidate
+    cache.current = { sessionId, latest, entryIds, rawEntries, snapshot: next }
+    return next
+  })
+}
 
 /**
  * A step of an opened run, which reads its own entry: a change to one step re-renders that step's
@@ -101,23 +156,9 @@ export const RunGroup = memo(function RunGroup({
   const { t } = useTranslation('session')
   const labels = useToolCallLabels()
   const animation = useEntryAnimation(sessionId, entryIds[0]!)
-  const entries = useThreadsStore(
-    useShallow((s) => {
-      const byId = s.replicas[sessionId]?.state?.byId
-      return entryIds.map((id) => byId?.[id])
-    }),
-  )
-  const shown = entries.filter((entry): entry is ThreadEntry => entry !== undefined)
+  const snapshot = useRunSnapshot(sessionId, entryIds, latest)
   // Loads the counts of every edit's diffs, which the line then reads from the cache.
-  const diffs = useMemo(
-    () =>
-      shown.flatMap((entry): AnyToolContent[] =>
-        entry.kind === 'tool' ? toolContentItems(entry).filter(isDiffContentItem) : [],
-      ),
-    [shown],
-  )
-  useDiffStats(diffs)
-  const pictures = useMemo(() => runPictures(entries), [entries])
+  useDiffStats(snapshot.diffs)
   const [opened, onOpenChange, opening] = useOpenedOnce()
   // A first open mounts the steps a window can show, with their entrance; the rest follow in a
   // transition, without one.
@@ -139,77 +180,99 @@ export const RunGroup = memo(function RunGroup({
       startTransition(() => setShownSteps(Number.POSITIVE_INFINITY))
     }
   }, [shownSteps])
-  const card = (entry: ThreadEntry, index: number, folded: boolean) => {
-    const facts = stepFacts(sessionId, entry)
+
+  const computed = useMemo(() => {
+    if (snapshot.items.length <= 1) return null
+    const steps: RunStep[] = []
+    for (const item of snapshot.items) {
+      if (item.step) steps.push(item.step)
+    }
+    const summary = runSummary(steps)
+    const own = runLabels(steps)
+    const parts: SummaryPart[] =
+      own.length > 0
+        ? [
+            ...own.map((text) => ({ text })),
+            ...summary.parts.filter((part) => !part.kind || !LABELLED.has(part.kind)),
+          ]
+        : summary.parts
+
+    // The time the run took, when this window saw each of its steps start and end.
+    let total = 0
+    let known = true
+    for (const item of snapshot.items) {
+      if (
+        item.kind === 'thought' &&
+        item.step?.kind === 'thought' &&
+        item.step.durationMs !== undefined
+      ) {
+        total += item.step.durationMs
+      } else if (item.kind === 'tool') {
+        const duration = item.facts?.duration
+        const startedAt = item.facts?.startedAt
+        if (duration !== undefined) total += duration
+        else if (!summary.running || startedAt === undefined) known = false
+      } else if (item.kind !== 'memory') {
+        known = false
+      }
+    }
+
+    const icons: { key: string; icon: ReactNode }[] = []
+    const seenGlyphs: IconSvgElement[] = []
+    for (let i = snapshot.items.length - 1; i >= 0 && icons.length < 3; i--) {
+      const item = snapshot.items[i]!
+      const glyph = item.facts?.glyph
+      if (glyph && !seenGlyphs.includes(glyph)) {
+        seenGlyphs.push(glyph)
+        icons.unshift({ key: item.id, icon: <Icon icon={glyph} size={14} /> })
+      }
+    }
+
+    return { summary, parts, total, known, icons }
+  }, [snapshot])
+
+  const trail = useMemo(
+    () =>
+      snapshot.pictures.length > 0 ? (
+        <RowThumbs sessionId={sessionId} pictures={[...snapshot.pictures]} />
+      ) : undefined,
+    [sessionId, snapshot.pictures],
+  )
+
+  const card = (item: RunItemSnapshot, index: number, folded: boolean) => {
+    const { facts } = item
     if (!facts) return null
     const { glyph, ...rest } = facts
-    if (folded) return <StepStub key={entry.id} {...rest} icon={<Icon icon={glyph} size={14} />} />
+    if (folded) return <StepStub key={item.id} {...rest} icon={<Icon icon={glyph} size={14} />} />
     return (
       <OpenedStep
-        key={entry.id}
+        key={item.id}
         {...rest}
         glyph={glyph}
         sessionId={sessionId}
-        entryId={entry.id}
+        entryId={item.id}
         projectPath={projectPath}
         labels={labels}
-        rail={shown.length > 1}
+        rail={snapshot.items.length > 1}
         late={index >= lateFrom}
       />
     )
   }
 
-  if (shown.length === 1) {
-    return <div className={cn('min-w-0', animation)}>{card(shown[0]!, 0, false)}</div>
+  if (snapshot.items.length === 1) {
+    return <div className={cn('min-w-0', animation)}>{card(snapshot.items[0]!, 0, false)}</div>
   }
 
-  const steps: RunStep[] = []
-  for (const entry of shown) {
-    if (entry.kind === 'thought') {
-      steps.push({ kind: 'thought', durationMs: entry.durationMs, streaming: entry.streaming })
-    } else if (entry.kind === 'tool') {
-      steps.push(toolStep(entry))
-    } else if (entry.kind === 'memory') {
-      steps.push({ kind: 'memory' })
-    }
-  }
-  const summary = runSummary(steps)
-  const own = runLabels(steps)
-  const parts: SummaryPart[] =
-    own.length > 0
-      ? [
-          ...own.map((text) => ({ text })),
-          ...summary.parts.filter((part) => !part.kind || !LABELLED.has(part.kind)),
-        ]
-      : summary.parts
-  const texts = parts.map((part) => {
+  if (!computed) return null
+
+  const texts = computed.parts.map((part) => {
     const stats = part.diffs ? cachedStats(part.diffs) : null
     return stats && (stats.insertions > 0 || stats.deletions > 0)
       ? `${part.text} +${stats.insertions} −${stats.deletions}`
       : part.text
   })
-  if (summary.running || latest) {
-    for (let i = shown.length - 1; i >= 0; i--) {
-      const entry = shown[i]!
-      if (entry.kind !== 'thought') continue
-      const title = thoughtTitle(entry.markdown)
-      if (title) texts.push(title)
-      break
-    }
-  }
+  if (snapshot.lastThoughtTitle) texts.push(snapshot.lastThoughtTitle)
   const label = texts.join(t('summary.separator'))
-
-  // The time the run took, when this window saw each of its steps start and end.
-  let total = 0
-  let known = true
-  for (const entry of shown) {
-    if (entry.kind === 'thought' && entry.durationMs !== undefined) total += entry.durationMs
-    else if (entry.kind === 'tool') {
-      const time = toolTime(sessionId, entry.id)
-      if (time.durationMs !== undefined) total += time.durationMs
-      else if (!summary.running || time.startedAt === undefined) known = false
-    } else if (entry.kind !== 'memory') known = false
-  }
 
   return (
     <ToolCallGroup
@@ -218,18 +281,13 @@ export const RunGroup = memo(function RunGroup({
       runningLabel={label}
       chevron="before"
       labels={labels}
-      time={known}
-      duration={summary.running ? undefined : total}
-      icons={stackedGlyphs(sessionId, shown).map(({ id, glyph }) => ({
-        key: id,
-        icon: <Icon icon={glyph} size={14} />,
-      }))}
-      trail={
-        pictures.length > 0 ? <RowThumbs sessionId={sessionId} pictures={pictures} /> : undefined
-      }
+      time={computed.known}
+      duration={computed.summary.running ? undefined : computed.total}
+      icons={computed.icons}
+      trail={trail}
       onOpenChange={open}
     >
-      {shown.map((entry, index) => card(entry, index, !opened || index >= shownSteps))}
+      {snapshot.items.map((item, index) => card(item, index, !opened || index >= shownSteps))}
     </ToolCallGroup>
   )
 }, sameRun)

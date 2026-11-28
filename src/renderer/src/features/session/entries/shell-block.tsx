@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { ArrowUp01Icon, ComputerTerminal01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -9,7 +9,7 @@ import { ToolCallAction, ToolCallSection } from '@renderer/components/affect/too
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { Clamp } from '../clamp'
-import { ansiRuns, exitOf, shellTail } from './shell'
+import { ansiRuns, exitOf, splitShellTail } from './shell'
 import { useToolCallLabels } from './tool-call-model'
 
 const TONE = {
@@ -24,8 +24,9 @@ const LONG_COMMAND = 60
 // Ten lines of the command; a longer one folds behind "Show all".
 const COMMAND_MAX_HEIGHT = 200
 
-export function Printed({ text }: { text: string }) {
-  return ansiRuns(text).map((run, i) =>
+export const Printed = memo(function Printed({ text }: { text: string }) {
+  const runs = useMemo(() => ansiRuns(text), [text])
+  return runs.map((run, i) =>
     run.tone ? (
       <span key={i} className={TONE[run.tone]}>
         {run.text}
@@ -34,7 +35,7 @@ export function Printed({ text }: { text: string }) {
       run.text
     ),
   )
-}
+})
 
 /**
  * A command and what it printed, as sections of its step's card: the command only when the row
@@ -59,9 +60,16 @@ export function ShellBlock({
   const [all, setAll] = useState(false)
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const harness = agentId && isAgentId(agentId) ? harnessOf(agentId) : null
-  const exit = exitOf(output, status, harness)
-  const printed = exit.output?.replace(/\n$/, '') ?? ''
-  const { shown, earlier } = shellTail(printed)
+  const exit = useMemo(() => exitOf(output, status, harness), [output, status, harness])
+  const printed = useMemo(
+    () => (exit.output?.endsWith('\n') ? exit.output.slice(0, -1) : (exit.output ?? '')),
+    [exit.output],
+  )
+  const { shown, earlier, splitAt } = useMemo(() => splitShellTail(printed), [printed])
+  const earlierText = useMemo(
+    () => (all && splitAt >= 0 ? printed.slice(0, splitAt) : ''),
+    [all, printed, splitAt],
+  )
   const terminal = useTerminalAllowed(projectPath)
   const whole = command.includes('\n') || command.length > LONG_COMMAND
   const failed = (exit.code !== null && exit.code !== 0) || status === 'failed'
@@ -114,7 +122,7 @@ export function ShellBlock({
                 <div className="ks-fold-in">
                   <div>
                     <pre>
-                      <Printed text={printed.split('\n').slice(0, earlier).join('\n')} />
+                      <Printed text={earlierText} />
                     </pre>
                   </div>
                 </div>
