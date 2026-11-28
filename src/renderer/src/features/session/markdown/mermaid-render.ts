@@ -5,7 +5,10 @@ import type { Theme } from '@shared/themes'
 export interface MermaidPicture {
   url: string
   width: number
+  /** Standalone SVG with solid theme background for downloaded files. */
   xml: string
+  /** Transparent SVG without a baked background rect for the frameless canvas viewer. */
+  viewXml?: string
 }
 
 export type MermaidRenderResult = MermaidPicture | { error: string }
@@ -14,7 +17,7 @@ export type MermaidRenderResult = MermaidPicture | { error: string }
 export const MERMAID_RENDER_ID_PREFIX = 'kettu-mermaid-'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
-const RENDER_CONFIG_VERSION = 'v1|strict|base|htmlLabels:false|padding:8|rx6'
+const RENDER_CONFIG_VERSION = 'v2|strict|base|htmlLabels:false|padding:14|rx8'
 const IDLE_TIMEOUT_MS = 120
 
 const DESKTOP_CACHE_LIMITS = {
@@ -42,7 +45,7 @@ export interface MermaidCacheLimits {
 
 /** Rough UTF-16 byte footprint of a cached Mermaid picture entry. */
 export function estimatePictureBytes(picture: MermaidPicture): number {
-  return (picture.url.length + picture.xml.length) * 2
+  return (picture.url.length + picture.xml.length + (picture.viewXml?.length ?? 0)) * 2
 }
 
 /**
@@ -63,7 +66,8 @@ export function mermaidCacheKey(code: string, themeKey: string): string {
 
 /**
  * The diagram's colors from the theme's tokens, read as values: Mermaid derives shades from them,
- * which a `var()` would defeat.
+ * which a `var()` would defeat. Uses soft blue primary nodes and crisp neutral secondary/cluster
+ * surfaces so diagrams read cleanly without heavy monochrome boxes.
  */
 export function readMermaidThemeVariables(): Record<string, string> {
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
@@ -72,27 +76,37 @@ export function readMermaidThemeVariables(): Record<string, string> {
   const style = getComputedStyle(document.documentElement)
   const token = (name: string) => style.getPropertyValue(name).trim()
   const surface = token('--bg-surface')
+  const subtle = token('--bg-subtle')
   const text = token('--text-primary')
   const line = token('--border-default')
+  const strongLine = token('--border-strong')
+  const nodeBg = token('--diagram-node-bg') || surface
+  const nodeBorder = token('--diagram-node-border') || line
+  const primaryBg = token('--diagram-primary-bg') || surface
+  const primaryBorder = token('--diagram-primary-border') || nodeBorder
+  const primaryInk = token('--diagram-primary-ink') || text
+  const clusterBg = token('--diagram-cluster-bg') || subtle
+  const edge = token('--diagram-edge') || strongLine
+  const labelBg = token('--diagram-label-bg') || token('--bg-app') || surface
   return {
-    background: surface,
-    mainBkg: surface,
-    primaryColor: surface,
-    secondaryColor: token('--bg-subtle'),
-    tertiaryColor: token('--bg-subtle'),
-    primaryBorderColor: line,
-    secondaryBorderColor: line,
-    tertiaryBorderColor: line,
-    nodeBorder: line,
-    clusterBkg: token('--bg-subtle'),
-    clusterBorder: line,
-    primaryTextColor: text,
+    background: labelBg,
+    mainBkg: primaryBg,
+    primaryColor: primaryBg,
+    secondaryColor: nodeBg,
+    tertiaryColor: clusterBg,
+    primaryBorderColor: primaryBorder,
+    secondaryBorderColor: nodeBorder,
+    tertiaryBorderColor: nodeBorder,
+    nodeBorder: primaryBorder,
+    clusterBkg: clusterBg,
+    clusterBorder: nodeBorder,
+    primaryTextColor: primaryInk,
     secondaryTextColor: text,
     tertiaryTextColor: text,
     textColor: text,
     titleColor: text,
-    edgeLabelBackground: surface,
-    lineColor: token('--border-strong'),
+    edgeLabelBackground: labelBg,
+    lineColor: edge,
     fontFamily: (document.body && getComputedStyle(document.body).fontFamily) || 'sans-serif',
     fontSize: '12px',
   }
@@ -166,7 +180,8 @@ export function pictureOf(svg: string, background: string): MermaidRenderResult 
   root.setAttribute('width', String(width))
   root.setAttribute('height', String(height))
   root.removeAttribute('style')
-  const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(root))}`
+  const viewXml = new XMLSerializer().serializeToString(root)
+  const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(viewXml)}`
   const page = root.ownerDocument.createElementNS(SVG_NS, 'rect')
   page.setAttribute('x', String(x))
   page.setAttribute('y', String(y))
@@ -176,7 +191,7 @@ export function pictureOf(svg: string, background: string): MermaidRenderResult 
   // The diagram's own styles may name `rect`.
   page.setAttribute('style', `fill: ${background}`)
   root.prepend(page)
-  return { url, width, xml: new XMLSerializer().serializeToString(root) }
+  return { url, width, xml: new XMLSerializer().serializeToString(root), viewXml }
 }
 
 interface CacheEntry {
@@ -338,9 +353,9 @@ export function buildMermaidConfig(variables: Record<string, string>): MermaidCo
     securityLevel: 'strict',
     theme: 'base',
     themeVariables: variables,
-    // Nodes take the cards' 6 px corners and a 30 px height.
-    themeCSS: '.node rect { rx: 6px; ry: 6px; }',
-    flowchart: { htmlLabels: false, padding: 8 },
+    themeCSS:
+      '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
+    flowchart: { htmlLabels: false, padding: 14 },
   }
 }
 

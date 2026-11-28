@@ -10,7 +10,7 @@ import {
 } from 'streamdown'
 import { BlockAction, BlockCopy } from './block-frame'
 import { downloadText } from './download'
-import { applyTableColumnMarks, numericColumns, proseColumnKinds, tableSize } from './table-columns'
+import { applyTableColumnMarks, numericColumns, proseColumnKinds } from './table-columns'
 
 type Overflow = { left: boolean; right: boolean }
 
@@ -80,9 +80,9 @@ function useOverflow(ref: React.RefObject<HTMLElement | null>): Overflow {
 }
 
 /**
- * A table in a thin frame: numeric columns line up on the right, a hovered row tints, a table
- * wider than the reply scrolls sideways with its hidden edge fading, and the footer counts rows
- * and columns and copies it as Markdown or saves it as CSV.
+ * A borderless magazine-style table: numeric columns align right, hovered rows tint subtly, wide
+ * tables scroll sideways with fading edges, and copy/CSV actions sit quietly below the bottom rule
+ * on the right, revealing on hover without ever overlapping table cells.
  */
 export function MarkdownTable({ node, children, className }: ComponentProps<'table'> & ExtraProps) {
   const { t } = useTranslation('session')
@@ -91,7 +91,6 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
   const overflow = useOverflow(scroller)
   const numeric = useMemo(() => numericColumns(node), [node])
   const prose = useMemo(() => proseColumnKinds(node), [node])
-  const size = useMemo(() => tableSize(node), [node])
 
   // Streamdown draws the cells, so the column marks go on them once they are in the page.
   useLayoutEffect(() => {
@@ -115,13 +114,7 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
           {children}
         </table>
       </div>
-      <div data-table-footer="">
-        <span className="flex-1 tabular">
-          {t('block.tableSize', {
-            rows: t('block.rows', { count: size.rows }),
-            columns: t('block.columns', { count: size.columns }),
-          })}
-        </span>
+      <div data-table-tools="">
         <BlockCopy
           label={t('block.copyMarkdown')}
           text={() => {

@@ -511,18 +511,36 @@ describe('default renderer plugin config reuse & MermaidBlock synchronous cache 
   it('renders the cached picture synchronously on first mount and isolates light/dark themes', () => {
     const tokensByMode: Record<'light' | 'dark', Record<string, string>> = {
       light: {
+        '--bg-app': '#ffffff',
         '--bg-surface': '#ffffff',
         '--bg-subtle': '#f5f5f5',
         '--text-primary': '#111111',
         '--border-default': '#dddddd',
         '--border-strong': '#aaaaaa',
+        '--diagram-node-bg': '#ffffff',
+        '--diagram-node-border': '#d5dae3',
+        '--diagram-primary-bg': '#eef4fe',
+        '--diagram-primary-border': '#adc9f7',
+        '--diagram-primary-ink': '#164999',
+        '--diagram-cluster-bg': '#f7f8fa',
+        '--diagram-edge': '#9ca5b4',
+        '--diagram-label-bg': '#ffffff',
       },
       dark: {
+        '--bg-app': '#141416',
         '--bg-surface': '#121212',
         '--bg-subtle': '#1f1f1f',
         '--text-primary': '#f2f2f2',
         '--border-default': '#333333',
         '--border-strong': '#555555',
+        '--diagram-node-bg': '#202026',
+        '--diagram-node-border': '#34363f',
+        '--diagram-primary-bg': '#1b2538',
+        '--diagram-primary-border': '#324d78',
+        '--diagram-primary-ink': '#9bc0fb',
+        '--diagram-cluster-bg': '#1a1b20',
+        '--diagram-edge': '#626977',
+        '--diagram-label-bg': '#141416',
       },
     }
 
@@ -541,24 +559,24 @@ describe('default renderer plugin config reuse & MermaidBlock synchronous cache 
     const buildVars = (mode: 'light' | 'dark') => {
       const p = tokensByMode[mode]
       return {
-        background: p['--bg-surface']!,
-        mainBkg: p['--bg-surface']!,
-        primaryColor: p['--bg-surface']!,
-        secondaryColor: p['--bg-subtle']!,
-        tertiaryColor: p['--bg-subtle']!,
-        primaryBorderColor: p['--border-default']!,
-        secondaryBorderColor: p['--border-default']!,
-        tertiaryBorderColor: p['--border-default']!,
-        nodeBorder: p['--border-default']!,
-        clusterBkg: p['--bg-subtle']!,
-        clusterBorder: p['--border-default']!,
-        primaryTextColor: p['--text-primary']!,
+        background: p['--diagram-label-bg']!,
+        mainBkg: p['--diagram-primary-bg']!,
+        primaryColor: p['--diagram-primary-bg']!,
+        secondaryColor: p['--diagram-node-bg']!,
+        tertiaryColor: p['--diagram-cluster-bg']!,
+        primaryBorderColor: p['--diagram-primary-border']!,
+        secondaryBorderColor: p['--diagram-node-border']!,
+        tertiaryBorderColor: p['--diagram-node-border']!,
+        nodeBorder: p['--diagram-primary-border']!,
+        clusterBkg: p['--diagram-cluster-bg']!,
+        clusterBorder: p['--diagram-node-border']!,
+        primaryTextColor: p['--diagram-primary-ink']!,
         secondaryTextColor: p['--text-primary']!,
         tertiaryTextColor: p['--text-primary']!,
         textColor: p['--text-primary']!,
         titleColor: p['--text-primary']!,
-        edgeLabelBackground: p['--bg-surface']!,
-        lineColor: p['--border-strong']!,
+        edgeLabelBackground: p['--diagram-label-bg']!,
+        lineColor: p['--diagram-edge']!,
         fontFamily: 'Inter, sans-serif',
         fontSize: '12px',
       }
@@ -571,7 +589,7 @@ describe('default renderer plugin config reuse & MermaidBlock synchronous cache 
 
     _mermaidRenderForTests.seed(code, lightThemeKey, lightPicture)
 
-    // Light mode cache hit renders the <img> immediately without falling back to CodeFrame.
+    // Light mode cache hit renders the <img> immediately without falling back to the placeholder.
     mockState.dark = false
     const lightHtml = renderToStaticMarkup(
       createElement(MermaidBlock, { code, language: 'mermaid', isIncomplete: false }),
@@ -580,12 +598,12 @@ describe('default renderer plugin config reuse & MermaidBlock synchronous cache 
     expect(lightHtml).toContain(`src="${lightPicture.url}"`)
     expect(lightHtml).toContain('width="420"')
 
-    // Streaming block always stays as CodeFrame even when cached.
+    // Streaming block shows the quiet drawing placeholder even when cached.
     const streamingHtml = renderToStaticMarkup(
       createElement(MermaidBlock, { code, language: 'mermaid', isIncomplete: true }),
     )
     expect(streamingHtml).not.toContain('class="block-picture"')
-    expect(streamingHtml).toContain('<pre>')
+    expect(streamingHtml).toContain('class="block-drawing"')
 
     // Switching to dark mode before dark cache exists must NOT show the light SVG.
     mockState.dark = true
@@ -593,7 +611,7 @@ describe('default renderer plugin config reuse & MermaidBlock synchronous cache 
       createElement(MermaidBlock, { code, language: 'mermaid', isIncomplete: false }),
     )
     expect(uncachedDarkHtml).not.toContain(lightPicture.url)
-    expect(uncachedDarkHtml).toContain('<pre>')
+    expect(uncachedDarkHtml).toContain('class="block-drawing"')
 
     // Once dark cache is populated, dark mode renders its own dark SVG synchronously.
     _mermaidRenderForTests.seed(code, darkThemeKey, darkPicture)

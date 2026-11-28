@@ -7,49 +7,49 @@ import { SegmentedControl } from '@renderer/components/segmented-control'
 import { cn } from '@renderer/lib/utils'
 
 /**
- * The frame for code, shell output, SVG and diagrams in a reply. A 34 px
- * header holds the block's name on the left and its actions on the right.
+ * The frame for code, shell output, SVG and diagrams in a reply. A quiet 32 px
+ * header holds the block's name on the left and its actions on the right; compact
+ * blocks omit the header entirely.
  */
 export function BlockFrame({
   header,
   children,
   className,
   ...props
-}: ComponentProps<'div'> & { header: ReactNode }) {
+}: ComponentProps<'div'> & { header?: ReactNode }) {
   return (
     <div data-block-frame="" className={cn('block-frame', className)} {...props}>
-      <div className="block-frame-header">{header}</div>
+      {header !== undefined && <div className="block-frame-header">{header}</div>}
       {children}
     </div>
   )
 }
 
 /**
- * A picture drawn from a block, an SVG or a diagram: bare in the prose at its own size, with the
- * block's actions in a small toolbar at its corner that shows on hover and keyboard focus. With
- * `open`, a click on the picture and the toolbar's first action open it larger.
+ * A picture drawn from a block, an SVG or a diagram: transparent and borderless in the prose, with
+ * quiet bare icon actions at the top right that reveal on hover and focus. With `open`, double
+ * clicking the picture or clicking the expand icon opens the frameless canvas viewer.
  */
 export function BlockPicture({
   actions,
   open,
+  paper,
   ...props
 }: ComponentProps<'img'> & {
   actions: ReactNode
   open?: { label: string; onOpen: (picture: HTMLImageElement) => void }
+  paper?: boolean
 }) {
   const picture = useRef<HTMLImageElement>(null)
   const opened = () => picture.current && open?.onOpen(picture.current)
   return (
-    <div data-block-frame="" className="block-picture">
-      <img decoding="async" {...props} ref={picture} />
-      {open && (
-        <button
-          type="button"
-          aria-label={open.label}
-          onClick={opened}
-          className="absolute inset-0 cursor-zoom-in rounded-[inherit] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--focus-ring-color)]"
-        />
-      )}
+    <div data-block-frame="" data-paper={paper || undefined} className="block-picture">
+      <img
+        decoding="async"
+        {...props}
+        ref={picture}
+        onDoubleClick={open ? opened : props.onDoubleClick}
+      />
       <div className="block-picture-actions">
         {open && (
           <BlockAction label={open.label} onClick={opened}>
@@ -94,11 +94,21 @@ export function BlockAction({
 }
 
 /** Copies `text` (or what the function returns, at the click) and shows a check for a moment. */
-export function BlockCopy({ text, label }: { text: string | (() => string); label: string }) {
+export function BlockCopy({
+  text,
+  label,
+  className,
+}: {
+  text: string | (() => string)
+  label: string
+  className?: string
+}) {
   const [copied, setCopied] = useState(false)
   return (
     <BlockAction
       label={label}
+      className={className}
+      data-copied={copied || undefined}
       onClick={() => {
         void navigator.clipboard.writeText(typeof text === 'function' ? text() : text).then(() => {
           setCopied(true)

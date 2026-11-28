@@ -58,6 +58,8 @@ export function StageItem({
   stage,
   direction,
   from,
+  surface = 'media',
+  paper = false,
   leaving,
   onLeft,
   onView,
@@ -74,6 +76,8 @@ export function StageItem({
   /** Where a step came from: 1 for the next item, -1 for the previous one. */
   direction: number
   from: HTMLElement | null
+  surface?: 'media' | 'canvas'
+  paper?: boolean
   leaving: boolean
   onLeft: () => void
   onView: (key: string, view: ItemView) => void
@@ -291,9 +295,13 @@ export function StageItem({
               }
               className={cn(
                 'absolute top-1/2 left-1/2 max-w-none select-none',
-                imageSurface({ mimeType: shown.mimeType }) === 'canvas'
-                  ? 'bg-canvas'
-                  : 'bg-card checkerboard',
+                surface === 'canvas'
+                  ? paper
+                    ? 'rounded-xl bg-(--svg-paper)'
+                    : 'bg-transparent'
+                  : imageSurface({ mimeType: shown.mimeType }) === 'canvas'
+                    ? 'bg-canvas'
+                    : 'bg-card checkerboard',
                 zoomed && (dragging ? 'cursor-grabbing' : 'cursor-grab'),
               )}
             />

@@ -84,7 +84,7 @@ describe('markdown table column sizing and horizontal scroll layout', () => {
     expect(html).toContain('data-table-frame=""')
     expect(html).toContain('data-table-scroll=""')
     expect(html).toContain('data-streamdown="table"')
-    expect(html).toContain('data-table-footer=""')
+    expect(html).toContain('data-table-tools=""')
   })
 
   it('wraps long unbroken file paths while keeping short labels and branch names on one line', () => {

@@ -519,6 +519,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     .join(' · ')
   const [stem, extension] = nameParts(name)
   const several = shown.length > 1 && index >= 0
+  const canvas = request.surface === 'canvas'
   const fade = { duration: 0.2 }
 
   return (
@@ -531,13 +532,18 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
             transition={fade}
           />
         }
-        className="fixed inset-0 z-50 bg-viewer-scrim"
+        className={
+          canvas
+            ? 'fixed inset-0 z-50 bg-viewer-canvas-scrim backdrop-blur-md'
+            : 'fixed inset-0 z-50 bg-viewer-scrim'
+        }
       />
       <DialogPrimitive.Popup
-        // The bar and its buttons read on the dark scrim in either theme.
-        data-theme="dark"
+        // Media lightbox stays dark in either theme; canvas follows the active theme cleanly.
+        data-theme={canvas ? undefined : 'dark'}
         data-overlay-layer=""
         data-media-viewer=""
+        data-viewer-surface={canvas ? 'canvas' : 'media'}
         initialFocus={stage}
         onKeyDown={onKeyDown}
         className="fixed inset-0 z-50 flex flex-col text-foreground outline-none app-region-no-drag"
@@ -638,6 +644,8 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
               stage={stageSize}
               direction={direction}
               from={stepped ? null : request.from}
+              surface={request.surface}
+              paper={request.paper}
               leaving={closing}
               onLeft={closedViewer}
               onView={onView}

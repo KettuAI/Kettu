@@ -10,8 +10,8 @@ function base64Of(text: string): string {
 }
 
 /**
- * Opens a block's SVG in the media viewer, which draws it as a vector at any zoom and saves it as
- * the SVG. It belongs to no thread, so the viewer holds only this picture.
+ * Opens a block's SVG in the frameless theme-matched vector canvas viewer, which draws it cleanly
+ * at any zoom without a dark overlay card and saves it as SVG.
  */
 export function openPicture({
   key,
@@ -19,6 +19,7 @@ export function openPicture({
   name,
   alt,
   from,
+  paper,
 }: {
   /** The picture's `data-viewer-key`, the place it grows from and returns to. */
   key: string
@@ -26,11 +27,14 @@ export function openPicture({
   name: string | null
   alt: string
   from: HTMLElement
+  paper?: boolean
 }): void {
   openViewer({
     sessionId: null,
     projectPath: null,
     draft: null,
+    surface: 'canvas',
+    paper,
     item: {
       key,
       source: { kind: 'bytes', media: 'image', mimeType: 'image/svg+xml', data: base64Of(xml) },
