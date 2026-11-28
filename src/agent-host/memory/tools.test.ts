@@ -184,6 +184,38 @@ describe('MemoryTools', () => {
     expect(bad.isError).toBe(true)
   })
 
+  it('keeps the entries holding every word of a query, ignoring case and accents', async () => {
+    await tools.call(inA, REMEMBER_TOOL, FACT)
+    await tools.call(inA, REMEMBER_TOOL, {
+      title: 'Relay naming',
+      description: 'Région plus line',
+      body: 'Name relay nodes by city.',
+    })
+    const one = text(await tools.call(inA, LIST_MEMORIES_TOOL, { query: 'PNPM' }))
+    expect(one).toContain('[run-tests]')
+    expect(one).not.toContain('[relay-naming]')
+    expect(one).toContain('entries 1 to 1 of 1 matching "pnpm"')
+    // Words may sit in different fields, and accents and case do not matter.
+    const both = text(
+      await tools.call(inA, LIST_MEMORIES_TOOL, { layer: 'project', query: 'region  CITY' }),
+    )
+    expect(both).toContain('[relay-naming]')
+    expect(both).not.toContain('[run-tests]')
+    const none = text(await tools.call(inA, LIST_MEMORIES_TOOL, { layer: 'project', query: 'zzz' }))
+    expect(none).toContain('(none of its 2 entries matches "zzz")')
+    const blank = text(await tools.call(inA, LIST_MEMORIES_TOOL, { query: '  ' }))
+    expect(blank).toContain('[run-tests]')
+    expect(blank).toContain('[relay-naming]')
+    const long = await tools.call(inA, LIST_MEMORIES_TOOL, { query: 'x'.repeat(201) })
+    expect(long.isError).toBe(true)
+  })
+
+  it('pages through the entries a query keeps', async () => {
+    await fill(LIST_PAGE + 5)
+    const first = text(await tools.call(inA, LIST_MEMORIES_TOOL, { layer: 'project', query: 'e' }))
+    expect(first).toContain(`query "e" and offset ${LIST_PAGE} shows the next page`)
+  })
+
   it('tells an agent to go through a full layer before saving', async () => {
     await fill(MEMORY_ENTRIES_PER_LAYER)
     const result = await tools.call(inA, REMEMBER_TOOL, { ...FACT, title: 'One more' })

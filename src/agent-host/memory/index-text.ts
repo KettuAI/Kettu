@@ -36,8 +36,8 @@ const READ_HOW =
   `${READ_MEMORY_TOOL} takes exactly two arguments: layer ("project" for an entry under Project ` +
   'memory, "global" for one under Global memory) and id (the text in brackets before its line), ' +
   `such as ${READ_MEMORY_TOOL} {"layer": "project", "id": "<id>"}. ${LIST_MEMORIES_TOOL} takes ` +
-  'only layer and offset, both optional, and has no search: page through it and match lines ' +
-  'yourself.'
+  'only layer, query and offset, all optional; query keeps the entries that hold every word of ' +
+  'it, such as {"query": "relay node"}.'
 
 const WITH_PROJECT =
   `Read an entry in full with ${READ_MEMORY_TOOL} when it bears on the task; ${READ_HOW} Save what will help ` +
