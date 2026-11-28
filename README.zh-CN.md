@@ -30,6 +30,8 @@
   <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> ·
   <a href="https://github.com/KettuAI/relay">自建中继</a> ·
   <a href="./ROADMAP.zh-CN.md">路线图</a> ·
+  <a href="https://www.kettu.sh/zh-CN/contributors/">贡献墙</a> ·
+  <a href="https://t.me/KettuAI">Telegram 群</a> ·
   <a href="https://www.kettu.sh/zh-CN/community/">交流群</a> ·
   <a href="./README.md">English</a>
 </p>
@@ -227,7 +229,7 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
 ## 社区与参与贡献
 
 - **问题反馈**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，或在应用内通过「帮助 › 报告问题…」直接发送诊断报告。
-- **用户交流群**：访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
+- **用户交流群**：加入 [Telegram 群（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
 - **源码构建与安全报告**：从源码构建请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)，安全漏洞请按 [SECURITY.md](./SECURITY.md) 私密上报。
 
 ## 许可证
