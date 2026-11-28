@@ -17,6 +17,7 @@ import type { LaunchSpec } from '../catalog'
 import {
   AgentRequestError,
   optionAnswer,
+  RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
   type AuthMethodInfo,
@@ -1048,7 +1049,7 @@ export class CodexConnection implements AgentConnection {
       : []
     const found = same[point.occurrence - 1]
     if (found) return found.turnId
-    throw new AgentRequestError('agent_error', t('rewind.noPoint'))
+    throw new RewindPointMissingError(t('rewind.noPoint'))
   }
 
   private async turnIds(threadId: string): Promise<Set<string>> {

@@ -18,6 +18,7 @@ import { CLAUDE_CODE } from '../catalog'
 import type { MarketServer } from '@shared/marketplace'
 import {
   AgentRequestError,
+  RewindPointMissingError,
   SideQuestionUnsupported,
   type PermissionAnswer,
   type PermissionRequest,
@@ -3580,8 +3581,11 @@ describe('sessions', () => {
     expect(s.sdk.calls.filter((call) => call.method === 'forkSession')).toHaveLength(1)
     const missing = { ref: null, text: 'Three', occurrence: 1 }
     await expect(s.connection.rewindSession!('s1', '/repo', missing, null)).rejects.toBeInstanceOf(
-      AgentRequestError,
+      RewindPointMissingError,
     )
+    await expect(
+      s.connection.rewindSession!('no-transcript-yet', '/repo', missing, null),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
   })
 
   it('copies a session under a new id without opening it', async () => {

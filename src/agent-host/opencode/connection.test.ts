@@ -4,7 +4,12 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
-import { AgentRequestError, type McpServer, type PermissionAnswer } from '../connection'
+import {
+  AgentRequestError,
+  RewindPointMissingError,
+  type McpServer,
+  type PermissionAnswer,
+} from '../connection'
 import type { HostedContext } from '../driver'
 import {
   OpenCodeConnection,
@@ -1346,9 +1351,14 @@ describe('edit from a message', () => {
       { messageID: 'msg_u3', files: true },
       { messageID: 'msg_u2', files: true },
     ])
-    await expect(
-      setup.connection.stageRewind(SES, CWD, point(null, 'never sent')),
-    ).rejects.toMatchObject({ kind: 'agent_error', message: expect.stringMatching(/no longer/) })
+    const missingErr = await setup.connection
+      .stageRewind(SES, CWD, point(null, 'never sent'))
+      .catch((error: unknown) => error)
+    expect(missingErr).toBeInstanceOf(RewindPointMissingError)
+    expect(missingErr).toMatchObject({
+      kind: 'agent_error',
+      message: expect.stringMatching(/no longer/),
+    })
   })
 
   it('stages a revert cleared elsewhere again without the files before it commits', async () => {

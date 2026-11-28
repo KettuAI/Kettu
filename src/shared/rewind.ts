@@ -79,6 +79,16 @@ export function usedAtEnd(thread: Thread): number | null {
   return 0
 }
 
+/**
+ * Whether `entries` include any agent-recorded output or turn completion.
+ * Only user prompts and notices can exist in a failed turn that never entered the agent's history;
+ * any other entry (reply, thought, tool call, plan, turn_end, subagent, compaction, etc.) proves
+ * the agent recorded work for those turns, so a missing rewind point must still fail.
+ */
+export function hasAgentOutput(entries: readonly ThreadEntry[]): boolean {
+  return entries.some((entry) => entry.kind !== 'user' && entry.kind !== 'notice')
+}
+
 function userContent(entry: ThreadEntry | undefined): readonly UserContent[] {
   return entry?.kind === 'user' ? entry.content : []
 }

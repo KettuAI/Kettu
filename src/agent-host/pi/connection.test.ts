@@ -19,6 +19,7 @@ import {
 import { PI } from '../agents/pi'
 import {
   AgentRequestError,
+  RewindPointMissingError,
   type McpServer,
   type PermissionAnswer,
   type PermissionRequest,
@@ -971,7 +972,7 @@ describe('sessions pi keeps', () => {
         { ref: null, text: 'anything', occurrence: 1 },
         null,
       ),
-    ).rejects.toBeInstanceOf(AgentRequestError)
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
 
     await sessionFile(setup, 'pi-session-1')
     await expect(
@@ -981,20 +982,22 @@ describe('sessions pi keeps', () => {
         { ref: 'not-in-branch', text: 'does not exist', occurrence: 1 },
         null,
       ),
-    ).rejects.toBeInstanceOf(AgentRequestError)
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
     expect(spawned[0]!.exitCode).toBe(0)
 
     const second = stored.entries.find((entry) =>
       JSON.stringify(entry).includes('Read notes.txt with the read tool'),
     )!
-    await expect(
-      connection.rewindSession(
+    const cancelErr = await connection
+      .rewindSession(
         'pi-session-1',
         cwd,
         { ref: second.id, text: 'Read notes.txt', occurrence: 1 },
         null,
-      ),
-    ).rejects.toBeInstanceOf(AgentRequestError)
+      )
+      .catch((error: unknown) => error)
+    expect(cancelErr).toBeInstanceOf(AgentRequestError)
+    expect(cancelErr).not.toBeInstanceOf(RewindPointMissingError)
     expect(spawned[1]!.exitCode).toBe(0)
   })
 })

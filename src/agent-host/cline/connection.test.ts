@@ -19,7 +19,7 @@ import type {
   PermissionRequest,
   SessionTarget,
 } from '../connection'
-import { AgentRequestError } from '../connection'
+import { AgentRequestError, RewindPointMissingError } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { newTurnScope } from '../session-updates'
 import {
@@ -479,14 +479,16 @@ describe('Cline connection', () => {
         text: 'gone',
         occurrence: 1,
       }),
-    ).rejects.toMatchObject({ kind: 'agent_error' })
-    await expect(
-      connection.rewindSession('s1', '/work/app', {
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
+    const compactedErr = await connection
+      .rewindSession('s1', '/work/app', {
         ref: 'compacted',
         text: 'folded',
         occurrence: 1,
-      }),
-    ).rejects.toMatchObject({ kind: 'agent_error' })
+      })
+      .catch((error: unknown) => error)
+    expect(compactedErr).toBeInstanceOf(AgentRequestError)
+    expect(compactedErr).not.toBeInstanceOf(RewindPointMissingError)
   })
 
   it('closes when its process ends, failing the turn that ran', async () => {

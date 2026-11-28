@@ -229,6 +229,17 @@ export class AgentRequestError extends Error {
   }
 }
 
+/**
+ * The agent's own history does not hold the prompt a rewind names — either it never reached the
+ * agent (for example, a turn that failed before being recorded) or history changed outside Kettu.
+ */
+export class RewindPointMissingError extends AgentRequestError {
+  constructor(message: string, code: number | null = null, data?: unknown) {
+    super('agent_error', message, code, data)
+    this.name = 'RewindPointMissingError'
+  }
+}
+
 /** A side question as a connection answers it. */
 export interface SideQuestion {
   /** The question, with the passage it is about quoted before it. */
