@@ -310,7 +310,12 @@ describe('file-hover-cache deduplication and TTL behavior', () => {
 })
 
 describe('FileHoverPreview and FileHoverPreviewCard rendering', () => {
-  async function loadPreviewComponents(options: { noHover?: boolean } = {}) {
+  async function loadPreviewComponents(
+    options: {
+      noHover?: boolean
+      capturedHoverContent?: Array<Record<string, unknown>>
+    } = {},
+  ) {
     vi.resetModules()
     vi.doMock(
       '@hugeicons/core-free-icons',
@@ -373,10 +378,37 @@ describe('FileHoverPreview and FileHoverPreviewCard rendering', () => {
         createElement('div', { 'data-mock-hover-card': open ? 'open' : 'closed' }, children),
       HoverCardTrigger: ({ render, children }: { render?: ReactNode; children?: ReactNode }) =>
         createElement('span', { 'data-mock-hover-trigger': '' }, render, children),
-      HoverCardContent: ({ className, children }: { className?: string; children?: ReactNode }) =>
-        createElement('div', { 'data-mock-hover-content': '', className }, children),
+      HoverCardContent: ({
+        className,
+        children,
+        collisionBoundary,
+        collisionPadding,
+        collisionAvoidance,
+        side,
+        align,
+      }: {
+        className?: string
+        children?: ReactNode
+        collisionBoundary?: unknown
+        collisionPadding?: unknown
+        collisionAvoidance?: unknown
+        side?: unknown
+        align?: unknown
+      }) => {
+        options.capturedHoverContent?.push({
+          className,
+          collisionBoundary,
+          collisionPadding,
+          collisionAvoidance,
+          side,
+          align,
+        })
+        return createElement('div', { 'data-mock-hover-content': '', className }, children)
+      },
     }))
-    return import('./file-hover-preview')
+    const previewMod = await import('./file-hover-preview')
+    const boundaryMod = await import('@renderer/features/shell/overlay-boundary')
+    return { ...previewMod, ...boundaryMod }
   }
 
   afterEach(() => {
@@ -695,6 +727,76 @@ describe('FileHoverPreview and FileHoverPreviewCard rendering', () => {
     expect(touchHtml).not.toContain('data-sent-hover-card')
     expect(touchHtml).toContain('data-chip="file"')
     vi.unstubAllGlobals()
+  })
+
+  it('confines FileHoverPreview to the session column collisionBoundary and clamps width to --available-width when a side panel is open (#3106)', async () => {
+    const captured: Array<Record<string, unknown>> = []
+    const {
+      FileHoverPreview,
+      OverlayBoundaryContext,
+      HOVER_COLLISION_AVOIDANCE,
+      resolveHoverCollisionBoundary,
+    } = await loadPreviewComponents({ noHover: false, capturedHoverContent: captured })
+
+    const sessionColumn = { tagName: 'DIV', className: 'kp-main-col' } as unknown as HTMLElement
+
+    // 侧边栏打开时，通过 OverlayBoundaryContext 传入左侧会话列边界，并设置宽度夹紧与 shift 避让策略。
+    renderToStaticMarkup(
+      createElement(
+        OverlayBoundaryContext.Provider,
+        { value: sessionColumn },
+        createElement(FileHoverPreview, {
+          open: true,
+          source: null,
+          path: 'src/app.ts',
+          initialContent: {
+            kind: 'text',
+            path: 'src/app.ts',
+            size: 10,
+            text: 'const x = 1',
+            version: 'v1',
+            editable: true,
+          },
+          trigger: createElement('button', { type: 'button' }),
+          children: 'app.ts',
+        }),
+      ),
+    )
+
+    const withPanel = captured.at(-1)!
+    expect(withPanel.collisionBoundary).toBe(sessionColumn)
+    expect(withPanel.collisionAvoidance).toEqual(HOVER_COLLISION_AVOIDANCE)
+    expect(String(withPanel.className)).toContain(
+      'w-[min(540px,var(--available-width,100vw),calc(100vw-24px))]',
+    )
+    expect(String(withPanel.className)).toContain('min-w-[min(260px,calc(100vw-24px))]')
+
+    // 未打开侧边栏（context 为 null）时，不强制限定会话列边界。
+    renderToStaticMarkup(
+      createElement(FileHoverPreview, {
+        open: true,
+        source: null,
+        path: 'src/app.ts',
+        trigger: createElement('button', { type: 'button' }),
+        children: 'app.ts',
+      }),
+    )
+    expect(captured.at(-1)?.collisionBoundary).toBeUndefined()
+
+    // DOM 兜底查找：存在 [data-side-panel] 时可从虚拟锚点的 contextElement 找到 .kp-main-col，无侧边栏时返回 undefined。
+    const domCol = { tagName: 'DIV' } as unknown as Element
+    const makeAnchor = (hasSidePanel: boolean) => ({
+      contextElement: {
+        ownerDocument: {
+          querySelector: (selector: string) =>
+            hasSidePanel && selector === '[data-side-panel]' ? ({} as Element) : null,
+        },
+        closest: (selector: string) => (selector === '.kp-main-col' ? domCol : null),
+      } as unknown as Element,
+    })
+    expect(resolveHoverCollisionBoundary(null, null, makeAnchor(true))).toBe(domCol)
+    expect(resolveHoverCollisionBoundary(null, null, makeAnchor(false))).toBeUndefined()
+    expect(resolveHoverCollisionBoundary(domCol, sessionColumn, makeAnchor(true))).toBe(domCol)
   })
 
   it('provides matching English and Simplified Chinese hover preview locale entries', () => {

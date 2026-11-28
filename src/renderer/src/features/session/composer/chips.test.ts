@@ -174,6 +174,7 @@ describe('composer skill feedback and popover dismissal wiring', () => {
   const promptBox = readFileSync(join(import.meta.dirname, 'prompt-box.tsx'), 'utf8')
   const usePromptBoxSource = readFileSync(join(import.meta.dirname, 'use-prompt-box.ts'), 'utf8')
   const promptChips = readFileSync(join(import.meta.dirname, 'prompt-chips.tsx'), 'utf8')
+  const chipPreview = readFileSync(join(import.meta.dirname, 'chip-preview.tsx'), 'utf8')
   const chipView = readFileSync(join(import.meta.dirname, 'chip-view.tsx'), 'utf8')
   const editorChips = readFileSync(join(import.meta.dirname, 'editor-chips.tsx'), 'utf8')
 
@@ -195,5 +196,19 @@ describe('composer skill feedback and popover dismissal wiring', () => {
     expect(chipView).toContain("chip.kind === 'skill'")
     expect(chipView).toContain('SparklesIcon')
     expect(editorChips).toContain('findSkillTokens(line.text, hooks.skills)')
+  })
+
+  it('confines composer chip hover previews to the session column boundary and clamps width to --available-width (#3106)', () => {
+    expect(promptChips).toContain('collisionBoundary={hoverBoundary}')
+    expect(promptChips).toContain('collisionAvoidance={HOVER_COLLISION_AVOIDANCE}')
+    expect(promptChips).toContain(
+      'max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+    )
+    // ChipPreview 内部所有固定宽度卡片容器均带 max-w-full，跟随外层 Popup 在窄会话列内收缩。
+    expect(chipPreview).toContain('w-85 max-w-full')
+    expect(chipPreview).toContain('w-75 max-w-full')
+    expect(chipPreview).toContain('w-72 max-w-full')
+    expect(chipPreview).toContain('w-70 max-w-full')
+    expect(chipPreview).toContain("cn(REFERENCE_CARD_CLASS, 'max-w-full')")
   })
 })

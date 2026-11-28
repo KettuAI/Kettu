@@ -11,6 +11,7 @@ class FakeElement {
   parentElement: FakeElement | null = null
   children: FakeElement[] = []
   attrs = new Map<string, string>()
+  style: { opacity?: string } = {}
   rect: RectLike
   isConnected = true
   ownerDocument: { body: FakeElement | null; documentElement: FakeElement | null }
@@ -205,6 +206,34 @@ describe('covers', () => {
     popup.removeAttribute('data-closed')
     positioner.setAttribute('data-closed', '')
     expect(covers(browserArea as unknown as Element, body as unknown as ParentNode)).toBe(false)
+  })
+
+  it('skips unpositioned overlays (positioner style.opacity === "0") and detects real overlap once positioned (#3106)', () => {
+    const { body } = createFakeDom()
+    // 浏览器区域在右侧 x: 468..1200，会话列在左侧 x: 0..460。
+    const browserArea = new FakeElement(makeRect(468, 80, 732, 700))
+    body.append(browserArea)
+
+    // Base UI 首次测量阶段将 Positioner 暂放于 (0, 0) 并设内联 opacity: 0，宽度暂为 540px（会跨越 468px）。
+    const positioner = new FakeElement(makeRect(0, 0, 540, 320))
+    positioner.style.opacity = '0'
+    const popup = new FakeElement(makeRect(0, 0, 540, 320))
+    popup.setAttribute(OVERLAY_LAYER, '')
+    positioner.append(popup)
+    body.append(positioner)
+
+    // 未完成定位前不可见，不应误触发浏览器冻结。
+    expect(covers(browserArea as unknown as Element, body as unknown as ParentNode)).toBe(false)
+
+    // 定位完成后：宽度被约束在会话列内（x: 8..452），移除 opacity: 0 后仍不重叠浏览器区域。
+    positioner.style.opacity = ''
+    positioner.rect = makeRect(8, 220, 444, 320)
+    popup.rect = makeRect(8, 220, 444, 320)
+    expect(covers(browserArea as unknown as Element, body as unknown as ParentNode)).toBe(false)
+
+    // 若会话列极窄或浮层确实向右越界进入 .kp-view（x: 240..520），仍能准确检出重叠，防止被原生视图遮挡。
+    popup.rect = makeRect(240, 220, 280, 320)
+    expect(covers(browserArea as unknown as Element, body as unknown as ParentNode)).toBe(true)
   })
 })
 

@@ -18,6 +18,12 @@ import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import {
+  HOVER_COLLISION_AVOIDANCE,
+  hoverCollisionPadding,
+  resolveHoverCollisionBoundary,
+  useOverlayBoundary,
+} from '@renderer/features/shell/overlay-boundary'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
 import { newSessionPanel, openBot } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
@@ -304,6 +310,12 @@ export function usePromptChips({
   useOverlayPresence(!!pasted)
   useOverlayPresence(strip)
 
+  // 右侧面板打开时将悬停预览和粘贴气泡约束在左侧会话列内，避免越界覆盖浏览器原生视图触发冻结。
+  const contextBoundary = useOverlayBoundary()
+  const hoverBoundary = resolveHoverCollisionBoundary(null, contextBoundary, hover?.element)
+  const pastedBoundary = resolveHoverCollisionBoundary(null, contextBoundary, anchor.current)
+  const collisionPadding = hoverCollisionPadding()
+
   const overlays: ReactNode = (
     <>
       {links.dialog}
@@ -314,13 +326,19 @@ export function usePromptChips({
             side="top"
             align="start"
             sideOffset={8}
+            collisionBoundary={hoverBoundary}
+            collisionPadding={collisionPadding}
+            collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
             className="pointer-events-none isolate z-(--layer-menu) outline-none"
           >
             <Popover.Popup
               data-overlay-layer=""
               initialFocus={false}
               finalFocus={false}
-              className={cn(POPUP, 'pointer-events-none')}
+              className={cn(
+                POPUP,
+                'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+              )}
             >
               {hover && (
                 <ChipPreview
@@ -348,6 +366,9 @@ export function usePromptChips({
             side="top"
             align="start"
             sideOffset={4}
+            collisionBoundary={pastedBoundary}
+            collisionPadding={collisionPadding}
+            collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
             className="isolate z-(--layer-menu) outline-none app-region-no-drag"
           >
             <Popover.Popup

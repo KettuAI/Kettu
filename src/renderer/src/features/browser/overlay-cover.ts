@@ -22,12 +22,29 @@ export function rectOverlaps(a: RectLike, b: RectLike): boolean {
   return !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)
 }
 
+/**
+ * 判断浮层或其 Positioner 包装节点是否处于 Base UI 首次定位前的隐藏态（内联 `opacity: 0`）。
+ * Base UI 在测量尺寸阶段会将 Positioner 暂放于 (0, 0) 并设内联 `opacity: 0`，定位完成后移除该内联样式，
+ * 由 observeOverlayGeometry 监听 `style` 变更后重新基于真实位置判定是否覆盖浏览器区域。
+ */
+function isUnpositionedOverlay(overlay: Element, root: ParentNode): boolean {
+  let current: Element | null = overlay
+  for (let depth = 0; depth <= MAX_ANCESTOR_DEPTH && current; depth++) {
+    if (depth > 0 && isDocumentContainer(current, root)) break
+    const style = (current as Partial<HTMLElement>).style
+    if (style?.opacity === '0') return true
+    current = current.parentElement
+  }
+  return false
+}
+
 /** Whether any open overlay layer currently overlaps the browser page area. */
 export function covers(area: Element, root: ParentNode = document): boolean {
   const bounds = area.getBoundingClientRect()
   if (bounds.width <= 0 || bounds.height <= 0) return false
   for (const overlay of root.querySelectorAll(OVERLAY_SELECTOR)) {
     if (overlay.closest('[data-closed]')) continue
+    if (isUnpositionedOverlay(overlay, root)) continue
     if (rectOverlaps(overlay.getBoundingClientRect(), bounds)) return true
   }
   return false

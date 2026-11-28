@@ -4,6 +4,8 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
+const capturedPositionerProps: Array<Record<string, unknown>> = []
+
 vi.mock('@base-ui/react/preview-card', () => ({
   PreviewCard: {
     Root: ({ children, ...props }: { children?: ReactNode; [key: string]: unknown }) =>
@@ -17,17 +19,31 @@ vi.mock('@base-ui/react/preview-card', () => ({
       className,
       side,
       align,
+      collisionBoundary,
+      collisionPadding,
+      collisionAvoidance,
     }: {
       children?: ReactNode
       className?: string
       side?: string
       align?: string
-    }) =>
-      createElement(
+      collisionBoundary?: unknown
+      collisionPadding?: unknown
+      collisionAvoidance?: unknown
+    }) => {
+      capturedPositionerProps.push({
+        side,
+        align,
+        collisionBoundary,
+        collisionPadding,
+        collisionAvoidance,
+      })
+      return createElement(
         'div',
         { 'data-mock-positioner': '', className, 'data-side': side, 'data-align': align },
         children,
-      ),
+      )
+    },
     Popup: ({
       children,
       className,
@@ -89,6 +105,35 @@ describe('HoverCardContent motion and reduced-motion attributes', () => {
     expect(html).not.toContain('slide-in-from-')
     expect(html).not.toContain('zoom-in-95')
     expect(html).not.toContain('zoom-out-95')
+  })
+
+  it('forwards collisionBoundary, collisionPadding, and collisionAvoidance to Positioner (#3106)', () => {
+    capturedPositionerProps.length = 0
+    const boundary = { nodeType: 1 } as unknown as Element
+    const avoidance = { side: 'flip', align: 'shift', fallbackAxisSide: 'none' } as const
+    const padding = { top: 40, right: 8, bottom: 8, left: 8 }
+
+    renderToStaticMarkup(
+      createElement(
+        HoverCardContent,
+        {
+          side: 'bottom',
+          align: 'start',
+          collisionBoundary: boundary,
+          collisionPadding: padding,
+          collisionAvoidance: avoidance,
+        },
+        'Preview',
+      ),
+    )
+
+    expect(capturedPositionerProps.at(-1)).toEqual({
+      side: 'bottom',
+      align: 'start',
+      collisionBoundary: boundary,
+      collisionPadding: padding,
+      collisionAvoidance: avoidance,
+    })
   })
 })
 

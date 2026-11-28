@@ -25,6 +25,12 @@ import type { FileContent } from '@shared/files'
 import type { MediaGrant } from '@shared/media'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import {
+  HOVER_COLLISION_AVOIDANCE,
+  hoverCollisionPadding,
+  resolveHoverCollisionBoundary,
+  useOverlayBoundary,
+} from '@renderer/features/shell/overlay-boundary'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { bytes } from '@renderer/lib/format'
@@ -86,6 +92,8 @@ export interface FileHoverPreviewProps extends FileHoverPreviewCardProps {
   suppressed?: boolean
   /** Optional virtual anchor (such as the first line rect of a wrapped inline link). */
   anchor?: HoverAnchor
+  /** 可选显式碰撞边界，未提供时在侧边栏打开状态下默认约束在当前会话列内。 */
+  collisionBoundary?: Element | null
   /** Trigger element passed to HoverCardTrigger `render`. */
   trigger: ReactElement<Record<string, unknown>>
   /** Trigger children rendered inside `trigger`. */
@@ -102,12 +110,14 @@ export function FileHoverPreview({
   onOpenChange,
   suppressed = false,
   anchor,
+  collisionBoundary: explicitCollisionBoundary,
   trigger,
   children,
   onOpen,
   ...cardProps
 }: FileHoverPreviewProps) {
   const noHover = useNoHover()
+  const contextBoundary = useOverlayBoundary()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const open = controlledOpen ?? uncontrolledOpen
   const setOpen = (next: boolean) => {
@@ -122,6 +132,11 @@ export function FileHoverPreview({
   }
 
   const isOpen = open && !suppressed
+  const collisionBoundary = resolveHoverCollisionBoundary(
+    explicitCollisionBoundary,
+    contextBoundary,
+    anchor,
+  )
   const handleOpen = onOpen
     ? () => {
         setOpen(false)
@@ -143,7 +158,10 @@ export function FileHoverPreview({
         align="start"
         side="bottom"
         sideOffset={6}
-        className="flex max-h-[min(400px,calc(100vh-32px))] w-[min(540px,calc(100vw-24px))] flex-col overflow-hidden p-0"
+        collisionBoundary={collisionBoundary}
+        collisionPadding={hoverCollisionPadding()}
+        collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
+        className="flex max-h-[min(400px,var(--available-height,100vh),calc(100vh-32px))] w-[min(540px,var(--available-width,100vw),calc(100vw-24px))] min-w-[min(260px,calc(100vw-24px))] flex-col overflow-hidden p-0"
       >
         {isOpen && <FileHoverPreviewCard {...cardProps} onOpen={handleOpen} />}
       </HoverCardContent>
