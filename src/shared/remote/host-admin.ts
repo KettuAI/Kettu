@@ -446,7 +446,8 @@ export interface HostInfo extends AppInfo {
  * script the host serves its pages with reports their uncaught errors. `documentSheet`: comment
  * threads anchor on a document's blocks in its Markdown, and the page script passes on what the
  * document viewer reports of its layout. `repin`: `artifacts.repin`. `deleteComment`:
- * `artifacts.deleteComment`.
+ * `artifacts.deleteComment`. `deleteCommentMessage`: `artifacts.deleteCommentMessage` and
+ * per-message `n` / `sentAt` fields on `ArtifactComment`.
  */
 export const ARTIFACT_RECORDS = [
   'seen',
@@ -457,6 +458,7 @@ export const ARTIFACT_RECORDS = [
   'documentSheet',
   'repin',
   'deleteComment',
+  'deleteCommentMessage',
 ] as const
 export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 

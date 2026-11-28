@@ -1344,6 +1344,8 @@
     "noVersion": "{{id}} 没有版本 {{version}}",
     "notDeleted": "{{id}} 不在最近删除中",
     "noThread": "{{id}} 里没有评论 {{thread}}",
+    "noComment": "评论 {{thread}} 里没有第 {{comment}} 条消息",
+    "commentCannotDelete": "只有尚未发出的消息可以单条删除",
     "threadsFull": "{{id}} 已有 {{count}} 条评论，不能再添加",
     "commentsFull": "评论 {{thread}} 已满 {{count}} 条，不能再回复",
     "changedSince": "{{id}} 已是版本 {{head}}，自版本 {{base}} 起 {{changed}} 有改动",

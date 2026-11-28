@@ -5,7 +5,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isPending, type CommentAnchor, type CommentThread } from '@shared/artifact-comments'
+import {
+  hasThreadHistory,
+  isPending,
+  type CommentAnchor,
+  type CommentThread,
+} from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import type { CanvasDoc } from '@shared/canvas-doc'
@@ -156,10 +161,11 @@ export function useViewerTools(input: ToolsInput) {
       ? picked
       : (targets.sessions[0]?.id ?? NEW_SESSION)
   const targetName = useTargetName()
-  // An older host cannot move a thread's anchor or delete comment threads, so hide unsupported acts.
+  // An older host cannot move a thread's anchor or delete comment threads/messages, so hide unsupported acts.
   const canEditComments = input.editable !== 'deleted'
   const canRepin = useArtifactRecord(id, 'repin') && input.editable === 'yes'
   const canDeleteComment = useArtifactRecord(id, 'deleteComment') && canEditComments
+  const canDeleteMessage = useArtifactRecord(id, 'deleteCommentMessage') && canEditComments
 
   const [tab, setTab] = useState<'open' | 'resolved'>('open')
   const [selected, setSelected] = useState<string | null>(null)
@@ -413,8 +419,38 @@ export function useViewerTools(input: ToolsInput) {
     }
   }
 
+  const afterThreadRemoved = (threadId: string, onDeleted?: () => void) => {
+    if (selected === threadId) setSelected(null)
+    if (repinning === threadId) setRepinning(null)
+    if (cardThread?.id === threadId) closeCardThread()
+    if (openThread?.id === threadId) {
+      editor?.clearPin()
+      editor?.clearPick()
+      closeCardThread()
+    } else if (openThread && editing.pin) {
+      // Deleting an earlier thread shifts pin numbers, so anchor the open popover by id.
+      setCardThread({ id: openThread.id, at: openThreadAt })
+      editor?.clearPin()
+    }
+    onDeleted?.()
+  }
+
   const requestDelete = (thread: CommentThread, onDeleted?: () => void) => {
     if (!canDeleteComment) return
+    if (!hasThreadHistory(thread)) {
+      if (deleting) return
+      setDeleting(true)
+      host('artifacts.deleteComment', { id, threadId: thread.id })
+        .then(
+          () => afterThreadRemoved(thread.id, onDeleted),
+          (reason: unknown) =>
+            toast(t('comments.deleteFailed', { error: errorMessage(reason) }), undefined, {
+              tone: 'warning',
+            }),
+        )
+        .finally(() => setDeleting(false))
+      return
+    }
     setDeleteError(null)
     setDeleteTarget({ artifactId: id, thread, onDeleted })
   }
@@ -428,23 +464,25 @@ export function useViewerTools(input: ToolsInput) {
       .then(
         () => {
           setDeleteTarget(null)
-          if (selected === thread.id) setSelected(null)
-          if (repinning === thread.id) setRepinning(null)
-          if (cardThread?.id === thread.id) closeCardThread()
-          if (openThread?.id === thread.id) {
-            editor?.clearPin()
-            editor?.clearPick()
-            closeCardThread()
-          } else if (openThread && editing.pin) {
-            // Deleting an earlier thread shifts pin numbers, so anchor the open popover by id.
-            setCardThread({ id: openThread.id, at: openThreadAt })
-            editor?.clearPin()
-          }
-          onDeleted?.()
+          afterThreadRemoved(thread.id, onDeleted)
         },
         (reason: unknown) => setDeleteError(errorMessage(reason)),
       )
       .finally(() => setDeleting(false))
+  }
+
+  const deleteMessage = async (
+    thread: CommentThread,
+    commentN: number,
+    onThreadRemoved?: () => void,
+  ): Promise<void> => {
+    if (!canDeleteMessage) return
+    const updated = await host('artifacts.deleteCommentMessage', {
+      id,
+      threadId: thread.id,
+      commentN,
+    })
+    if (updated === null) afterThreadRemoved(thread.id, onThreadRemoved)
   }
 
   const resolveFromCard = (thread: CommentThread, nextResolved: boolean) => {
@@ -583,6 +621,9 @@ export function useViewerTools(input: ToolsInput) {
       onRepin={null}
       onReopened={() => setTab('open')}
       onDelete={canDeleteComment ? () => requestDelete(thread, close) : null}
+      onDeleteMessage={
+        canDeleteMessage ? (commentN) => deleteMessage(thread, commentN, close) : null
+      }
       onNewThread={
         latest && input.editable === 'yes' && thread.resolvedAt === null && !thread.anchor.missing
           ? (onNewThread ?? null)
@@ -906,6 +947,9 @@ export function useViewerTools(input: ToolsInput) {
         }}
         onReopened={() => setTab('open')}
         onDelete={canDeleteComment ? () => requestDelete(openThread) : null}
+        onDeleteMessage={
+          canDeleteMessage ? (commentN) => deleteMessage(openThread, commentN) : null
+        }
         onNewThread={
           canStartNewHere && shown
             ? () => {

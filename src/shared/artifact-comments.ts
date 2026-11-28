@@ -39,8 +39,12 @@ export interface CommentAnchor {
 }
 
 export interface ArtifactComment {
+  /** Stable per-thread sequence index from storage (`artifact_comments.n`). */
+  n: number
   author: CommentAuthor
   createdAt: number
+  /** When this user comment was sent to a session; null while unsent or for agent replies. */
+  sentAt: number | null
   body: string
 }
 
@@ -58,6 +62,35 @@ export interface CommentThread {
 /** Whether the thread waits for the user to send it: open and not sent since their last word. */
 export function isPending(thread: CommentThread): boolean {
   return thread.resolvedAt === null && thread.sentAt === null
+}
+
+/**
+ * Whether an individual comment is an unsent / pre-send user draft in an open thread.
+ * Uses per-message `sentAt` when present, and falls back to the legacy last-message heuristic for
+ * older hosts that do not send per-message `sentAt`.
+ */
+export function isCommentUnsent(
+  thread: CommentThread,
+  comment: ArtifactComment,
+  index?: number,
+): boolean {
+  if (thread.resolvedAt !== null) return false
+  if (comment.author.session !== null) return false
+  if (comment.sentAt !== undefined) return comment.sentAt === null
+  const at = index ?? thread.comments.indexOf(comment)
+  return isPending(thread) && at === thread.comments.length - 1
+}
+
+/**
+ * Whether the thread already has history shared with an agent (sent to a session, any sent user
+ * comment, or any agent reply).
+ */
+export function hasThreadHistory(thread: CommentThread): boolean {
+  if (thread.sentAt !== null || thread.sentTo !== null) return true
+  return thread.comments.some(
+    (comment) =>
+      comment.author.session !== null || (comment.sentAt !== undefined && comment.sentAt !== null),
+  )
 }
 
 /** Whether someone other than the person who opened it answered: an agent, today. */

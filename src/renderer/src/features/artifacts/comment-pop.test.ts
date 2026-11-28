@@ -1,8 +1,8 @@
 import { createElement, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CommentAnchor } from '@shared/artifact-comments'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import enArtifacts from '@shared/locales/en/artifacts.json'
 import zhArtifacts from '@shared/locales/zh-CN/artifacts.json'
 import type { LiveAnchor, Rect } from './pop-place'
@@ -46,8 +46,15 @@ function lookupKey(dict: Record<string, unknown>, path: string): string | undefi
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
-    t: (key: string) =>
-      lookupKey(DICTIONARIES[localeRef.current] as Record<string, unknown>, key) ?? key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      let text = lookupKey(DICTIONARIES[localeRef.current] as Record<string, unknown>, key) ?? key
+      if (params) {
+        for (const [k, v] of Object.entries(params)) {
+          text = text.replaceAll(`{{${k}}}`, String(v))
+        }
+      }
+      return text
+    },
   }),
 }))
 
@@ -451,8 +458,16 @@ function makeEvent(type: string, target: FakeDomNode, bubbles = true): FakeEvent
 }
 
 describe('CommentDraft scroll docking, draft preservation, and back-to-anchor interaction', () => {
+  let CommentDraft!: (typeof import('./comment-pop'))['CommentDraft']
+  let ThreadPop!: (typeof import('./comment-pop'))['ThreadPop']
   let root: Root | null = null
   let stage: FakeDomNode
+
+  beforeAll(async () => {
+    const mod = await import('./comment-pop')
+    CommentDraft = mod.CommentDraft
+    ThreadPop = mod.ThreadPop
+  }, 15_000)
 
   beforeEach(() => {
     localeRef.current = 'en'
@@ -509,8 +524,7 @@ describe('CommentDraft scroll docking, draft preservation, and back-to-anchor in
     vi.unstubAllGlobals()
   })
 
-  it('repositions beside the visible highlight box, preserves typed draft when scrolled offscreen, and triggers return-to-anchor', async () => {
-    const { CommentDraft } = await import('./comment-pop')
+  it('repositions beside the visible highlight box, preserves typed draft when scrolled offscreen, and triggers return-to-anchor', () => {
     const anchor: CommentAnchor = {
       version: 1,
       path: 'index.html',
@@ -619,5 +633,199 @@ describe('CommentDraft scroll docking, draft preservation, and back-to-anchor in
     // Locale parity check for zh-CN copy.
     expect(zhArtifacts.comments.anchorOffscreen).toBeTruthy()
     expect(zhArtifacts.comments.backToAnchor).toBeTruthy()
+  })
+
+  it('shows Not sent tag and inline delete button on every unsent user comment only, and invokes onDeleteMessage with stable comment.n', () => {
+    const anchor: CommentAnchor = {
+      version: 1,
+      path: 'index.html',
+      page: null,
+      offset: 42,
+      tag: 'button',
+      text: 'Submit',
+      missing: false,
+    }
+    const thread: CommentThread = {
+      id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      anchor,
+      comments: [
+        {
+          n: 0,
+          author: { person: 'owner', session: null },
+          createdAt: Date.now() - 60_000,
+          sentAt: Date.now() - 50_000,
+          body: 'Already sent comment',
+        },
+        {
+          n: 1,
+          author: { person: 'owner', session: 'session-1' },
+          createdAt: Date.now() - 40_000,
+          sentAt: null,
+          body: 'Agent reply',
+        },
+        {
+          n: 2,
+          author: { person: 'owner', session: null },
+          createdAt: Date.now() - 20_000,
+          sentAt: null,
+          body: 'Unsent draft A',
+        },
+        {
+          n: 4,
+          author: { person: 'owner', session: null },
+          createdAt: Date.now() - 10_000,
+          sentAt: null,
+          body: 'Unsent draft B',
+        },
+      ],
+      resolvedAt: null,
+      sentAt: null,
+      sentTo: null,
+    }
+
+    const onDelete = vi.fn()
+    const onDeleteMessage = vi.fn().mockResolvedValue(undefined)
+
+    root = createRoot(stage as unknown as HTMLElement)
+    flushSync(() => {
+      root!.render(
+        createElement(ThreadPop, {
+          artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          thread,
+          n: 1,
+          versions: null,
+          at: null,
+          inline: true,
+          canResolve: true,
+          onClose: () => {},
+          onRepin: null,
+          onDelete,
+          onDeleteMessage,
+        }),
+      )
+    })
+
+    const messages = stage.findAll((n) => n.className === 'k-vt-msg')
+    expect(messages).toHaveLength(4)
+
+    // Sent user comment (n=0) and agent reply (n=1) have neither unsent tag nor inline delete button.
+    for (const historyMsg of messages.slice(0, 2)) {
+      expect(historyMsg.findAll((n) => n.className.includes('k-vt-tag'))).toHaveLength(0)
+      expect(historyMsg.findAll((n) => n.className.includes('k-vt-msg__del'))).toHaveLength(0)
+    }
+
+    // Both unsent drafts (n=2 and n=4) show the "Not sent" tag and their own delete button.
+    const deleteButtons: FakeDomNode[] = []
+    for (const draftMsg of messages.slice(2)) {
+      const tags = draftMsg.findAll((n) => n.className.includes('k-vt-tag'))
+      expect(tags).toHaveLength(1)
+      expect(tags[0]!.textContent).toBe(enArtifacts.comments.state.notSent)
+      const btns = draftMsg.findAll((n) => n.className.includes('k-vt-msg__del'))
+      expect(btns).toHaveLength(1)
+      expect(btns[0]!.getAttribute('aria-label')).toBe(enArtifacts.comments.deleteMessage)
+      deleteButtons.push(btns[0]!)
+    }
+
+    // Clicking the second draft's button passes its stable storage index `n=4`, not array index `3`.
+    flushSync(() => {
+      deleteButtons[1]!.dispatchEvent(makeEvent('click', deleteButtons[1]!))
+    })
+    expect(onDeleteMessage).toHaveBeenCalledTimes(1)
+    expect(onDeleteMessage).toHaveBeenCalledWith(4)
+
+    // Top-bar whole-thread delete button stays distinct and invokes `onDelete`.
+    const threadDeleteBtn = stage.findAll(
+      (n) =>
+        n.tagName === 'BUTTON' && n.getAttribute('aria-label') === enArtifacts.comments.deleteThread,
+    )
+    expect(threadDeleteBtn).toHaveLength(1)
+    flushSync(() => {
+      threadDeleteBtn[0]!.dispatchEvent(makeEvent('click', threadDeleteBtn[0]!))
+    })
+    expect(onDelete).toHaveBeenCalledTimes(1)
+  })
+
+  it('surfaces localized error when deleting a single unsent message fails, and hides inline delete on resolved threads', async () => {
+    localeRef.current = 'zh-CN'
+    const anchor: CommentAnchor = {
+      version: 1,
+      path: 'index.html',
+      page: null,
+      offset: 42,
+      tag: 'p',
+      text: 'Copy',
+      missing: false,
+    }
+    const openThread: CommentThread = {
+      id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      anchor,
+      comments: [
+        {
+          n: 0,
+          author: { person: 'owner', session: null },
+          createdAt: Date.now() - 5_000,
+          sentAt: null,
+          body: '未发送草稿',
+        },
+      ],
+      resolvedAt: null,
+      sentAt: null,
+      sentTo: null,
+    }
+
+    const onDeleteMessage = vi.fn().mockRejectedValue(new Error('network down'))
+
+    root = createRoot(stage as unknown as HTMLElement)
+    flushSync(() => {
+      root!.render(
+        createElement(ThreadPop, {
+          artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          thread: openThread,
+          n: 1,
+          versions: null,
+          at: null,
+          inline: true,
+          canResolve: true,
+          onClose: () => {},
+          onRepin: null,
+          onDeleteMessage,
+        }),
+      )
+    })
+
+    const tag = stage.findAll((n) => n.className.includes('k-vt-tag'))[0]!
+    expect(tag.textContent).toBe(zhArtifacts.comments.state.notSent)
+
+    const delBtn = stage.findAll((n) => n.className.includes('k-vt-msg__del'))[0]!
+    expect(delBtn.getAttribute('aria-label')).toBe(zhArtifacts.comments.deleteMessage)
+
+    flushSync(() => {
+      delBtn.dispatchEvent(makeEvent('click', delBtn))
+    })
+    await vi.waitFor(() => {
+      const alert = stage.findAll((n) => n.getAttribute('role') === 'alert')[0]
+      expect(alert?.textContent).toBe(
+        zhArtifacts.comments.deleteMessageFailed.replace('{{error}}', 'network down'),
+      )
+    })
+
+    // Resolved threads show neither unsent tags nor inline message delete buttons.
+    flushSync(() => {
+      root!.render(
+        createElement(ThreadPop, {
+          artifactId: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          thread: { ...openThread, resolvedAt: Date.now() },
+          n: 1,
+          versions: null,
+          at: null,
+          inline: true,
+          canResolve: true,
+          onClose: () => {},
+          onRepin: null,
+          onDeleteMessage,
+        }),
+      )
+    })
+    expect(stage.findAll((n) => n.className.includes('k-vt-msg__del'))).toHaveLength(0)
   })
 })

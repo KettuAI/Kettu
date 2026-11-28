@@ -2583,6 +2583,11 @@ export interface HostContract {
     params: { id: string; threadId: string }
     result: void
   }
+  // Permanently deletes one unsent user comment in a thread; deletes the thread if it becomes empty.
+  'artifacts.deleteCommentMessage': {
+    params: { id: string; threadId: string; commentN: number }
+    result: CommentThread | null
+  }
   // Pins the user's thread, whose element is gone, to another place of the latest version.
   'artifacts.repin': {
     params: { id: string; threadId: string; anchor: CommentAnchor }
@@ -3196,6 +3201,7 @@ export const HOST_METHODS = [
   'artifacts.reply',
   'artifacts.resolve',
   'artifacts.deleteComment',
+  'artifacts.deleteCommentMessage',
   'artifacts.markSent',
   'artifacts.repin',
   'artifacts.editElement',

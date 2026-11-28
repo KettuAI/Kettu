@@ -1699,8 +1699,8 @@ describe("the thread database's comments", () => {
       id: T1,
       anchor,
       comments: [
-        { author: owner, createdAt: 5, body: 'Make it orange' },
-        { author: agent, createdAt: 6, body: 'Done in v2' },
+        { n: 0, author: owner, createdAt: 5, sentAt: null, body: 'Make it orange' },
+        { n: 1, author: agent, createdAt: 6, sentAt: null, body: 'Done in v2' },
       ],
       resolvedAt: null,
       sentAt: null,
@@ -1911,6 +1911,201 @@ describe("the thread database's comments", () => {
     expect(db.artifactThreads({ id: ID, project: null })).toEqual([])
     add(db)
     expect(db.artifactThreads({ id: ID, project: null })).toHaveLength(1)
+    db.close()
+  })
+
+  it('tracks per-message sentAt, deletes individual unsent replies, and restores sent state when none remain', () => {
+    const db = withArtifact()
+    add(db, T1)
+    db.markThreadsSent({ id: ID, threadIds: [T1], sessionId: 's2', at: 8 })
+    db.replyThread({ id: ID, project: '/p', threadId: T1, author: agent, body: 'Done', at: 9 })
+    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Follow-up 1', at: 10 })
+    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Follow-up 2', at: 11 })
+
+    const beforeDelete = db.artifactThreads({ id: ID, project: null })[0]!
+    expect(isPending(beforeDelete)).toBe(true)
+    expect(beforeDelete.comments).toEqual([
+      { n: 0, author: owner, createdAt: 5, sentAt: 8, body: 'Make it orange' },
+      { n: 1, author: agent, createdAt: 9, sentAt: null, body: 'Done' },
+      { n: 2, author: owner, createdAt: 10, sentAt: null, body: 'Follow-up 1' },
+      { n: 3, author: owner, createdAt: 11, sentAt: null, body: 'Follow-up 2' },
+    ])
+
+    // Deleting the first unsent follow-up keeps the second unsent follow-up and pending thread state.
+    const afterFirst = db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 2 })
+    expect(afterFirst).not.toBeNull()
+    expect(isPending(afterFirst!)).toBe(true)
+    expect(afterFirst!.comments.map((c) => [c.n, c.body, c.sentAt])).toEqual([
+      [0, 'Make it orange', 8],
+      [1, 'Done', null],
+      [3, 'Follow-up 2', null],
+    ])
+
+    // Adding another follow-up after deleting a middle row uses a strictly greater `n` without colliding.
+    const withThird = db.replyThread({
+      id: ID,
+      project: null,
+      threadId: T1,
+      author: owner,
+      body: 'Follow-up 3',
+      at: 12,
+    })
+    expect(withThird.comments.map((c) => c.n)).toEqual([0, 1, 3, 4])
+
+    // Deleting all remaining unsent follow-ups restores thread sentAt/sentTo so it is no longer pending.
+    db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 3 })
+    const restored = db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 4 })
+    expect(restored).toMatchObject({
+      id: T1,
+      resolvedAt: null,
+      sentAt: 8,
+      sentTo: 's2',
+    })
+    expect(isPending(restored!)).toBe(false)
+    expect(restored!.comments.map((c) => c.n)).toEqual([0, 1])
+
+    // Rejects deleting already-sent user comments, agent replies, and missing comment indices.
+    expect(() => db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 0 })).toThrow(
+      ThreadDbError,
+    )
+    expect(() => db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 1 })).toThrow(
+      ThreadDbError,
+    )
+    expect(() => db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 99 })).toThrow(
+      ThreadDbError,
+    )
+    db.close()
+  })
+
+  it('restores sentAt/sentTo after deleting an unsent follow-up even before any agent reply', () => {
+    const db = withArtifact()
+    add(db, T1)
+    db.markThreadsSent({ id: ID, threadIds: [T1], sessionId: 's9', at: 20 })
+    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Draft', at: 21 })
+
+    const restored = db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 1 })
+    expect(restored).toMatchObject({ sentAt: 20, sentTo: 's9', resolvedAt: null })
+    expect(isPending(restored!)).toBe(false)
+    db.close()
+  })
+
+  it('automatically deletes an unsent thread when its last remaining comment is deleted', () => {
+    const db = withArtifact()
+    add(db, T1)
+    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Second draft', at: 6 })
+
+    const oneLeft = db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 0 })
+    expect(oneLeft).not.toBeNull()
+    expect(oneLeft!.comments.map((c) => c.n)).toEqual([1])
+    expect(isPending(oneLeft!)).toBe(true)
+
+    const removed = db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 1 })
+    expect(removed).toBeNull()
+    expect(db.artifactThreads({ id: ID, project: null })).toEqual([])
+
+    const raw = (db as unknown as { db: DatabaseSync }).db
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM artifact_threads').get()!.n).toBe(0)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM artifact_comments').get()!.n).toBe(0)
+    db.close()
+  })
+
+  it('migrates v14 artifact_comments to v15 and backfills per-message sent_at accurately', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const raw = new DatabaseSync(file)
+    raw.exec(`BEGIN; ${schemaAt(14)} PRAGMA user_version = 14; COMMIT;`)
+    raw
+      .prepare(
+        'INSERT INTO artifacts (id, project, title, head, session_id, created_at, updated_at) VALUES (?, ?, ?, 1, ?, 1, 1)',
+      )
+      .run(ID, '/p', 'Legacy', 's1')
+    raw
+      .prepare(
+        'INSERT INTO artifact_versions (artifact_id, n, size, pages, author, note, created_at) VALUES (?, 1, 1, 0, NULL, NULL, 1)',
+      )
+      .run(ID)
+
+    const T3 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D5'
+    const T4 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D6'
+    const insertThread = raw.prepare(
+      'INSERT INTO artifact_threads (artifact_id, id, anchor, created_at, resolved_at, sent_at, sent_to) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    const insertComment = raw.prepare(
+      'INSERT INTO artifact_comments (artifact_id, thread_id, n, person, session_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    const anchorJson = JSON.stringify(anchor)
+
+    // T1: Already-sent thread with user comment and agent reply.
+    insertThread.run(ID, T1, anchorJson, 1, null, 10, 's1')
+    insertComment.run(ID, T1, 0, 'owner', null, 'Initial sent', 1)
+    insertComment.run(ID, T1, 1, 'owner', 's1', 'Agent answer', 12)
+
+    // T2: Pending thread with multi-turn history followed by two unsent user follow-ups.
+    insertThread.run(ID, T2, anchorJson, 2, null, null, null)
+    insertComment.run(ID, T2, 0, 'owner', null, 'Round 1 user', 2)
+    insertComment.run(ID, T2, 1, 'owner', 's1', 'Round 1 agent', 5)
+    insertComment.run(ID, T2, 2, 'owner', null, 'Round 2 user', 6)
+    insertComment.run(ID, T2, 3, 'owner', 's2', 'Round 2 agent', 9)
+    insertComment.run(ID, T2, 4, 'owner', null, 'Unsent follow-up A', 10)
+    insertComment.run(ID, T2, 5, 'owner', null, 'Unsent follow-up B', 11)
+
+    // T3: Never-sent pending thread with two user drafts.
+    insertThread.run(ID, T3, anchorJson, 3, null, null, null)
+    insertComment.run(ID, T3, 0, 'owner', null, 'Brand new draft 1', 3)
+    insertComment.run(ID, T3, 1, 'owner', null, 'Brand new draft 2', 4)
+
+    // T4: Reopened thread (sent_at cleared) whose prior user comment preceded an agent reply.
+    insertThread.run(ID, T4, anchorJson, 4, null, null, null)
+    insertComment.run(ID, T4, 0, 'owner', null, 'Earlier sent before reopen', 4)
+    insertComment.run(ID, T4, 1, 'owner', 's1', 'Handled', 7)
+
+    raw.close()
+
+    const db = ThreadDb.open(
+      file,
+      () => {},
+      () => 0,
+      path.join(path.dirname(file), 'content'),
+    )
+    const threads = new Map(db.artifactThreads({ id: ID, project: null }).map((t) => [t.id, t]))
+
+    expect(threads.get(T1)!.comments.map((c) => [c.n, c.sentAt])).toEqual([
+      [0, 10],
+      [1, null],
+    ])
+    expect(threads.get(T2)!.comments.map((c) => [c.n, c.sentAt])).toEqual([
+      [0, 5],
+      [1, null],
+      [2, 9],
+      [3, null],
+      [4, null],
+      [5, null],
+    ])
+    expect(threads.get(T3)!.comments.map((c) => [c.n, c.sentAt])).toEqual([
+      [0, null],
+      [1, null],
+    ])
+    expect(threads.get(T4)!.comments.map((c) => [c.n, c.sentAt])).toEqual([
+      [0, 7],
+      [1, null],
+    ])
+
+    // On migrated T2, prior messages and agent replies cannot be deleted, while both trailing drafts can.
+    expect(() => db.deleteComment({ id: ID, project: null, threadId: T2, commentN: 0 })).toThrow(
+      ThreadDbError,
+    )
+    expect(() => db.deleteComment({ id: ID, project: null, threadId: T2, commentN: 3 })).toThrow(
+      ThreadDbError,
+    )
+    db.deleteComment({ id: ID, project: null, threadId: T2, commentN: 4 })
+    const restoredT2 = db.deleteComment({ id: ID, project: null, threadId: T2, commentN: 5 })
+    expect(restoredT2).toMatchObject({ sentAt: 9, sentTo: 's2' })
+    expect(isPending(restoredT2!)).toBe(false)
+
+    // On migrated T4, the prior user message before the agent reply is non-deletable history.
+    expect(() => db.deleteComment({ id: ID, project: null, threadId: T4, commentN: 0 })).toThrow(
+      ThreadDbError,
+    )
     db.close()
   })
 })
