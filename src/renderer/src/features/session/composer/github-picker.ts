@@ -1,7 +1,13 @@
 // Pure helpers for the composer's `#` GitHub issue and pull request picker: trigger detection
 // with Markdown heading / code guards, local filtering and ranking, and standard reference insertion.
 
-import { inlineCodeSpans, type RepositoryReferenceItem } from '@shared/git'
+import {
+  inlineCodeSpans,
+  type GitHubRepository,
+  type RepositoryReferenceItem,
+  type RepositoryReferenceSearchResult,
+  type RepositoryReferenceUnavailableReason,
+} from '@shared/git'
 import { startsWord } from './trigger'
 
 /** Maximum rows shown in the `#` issue/PR picker popover. */
@@ -161,15 +167,51 @@ export function hashPickerShown(
 }
 
 /**
- * Replaces `#query` up to the caret with a canonical GitHub reference URL followed by a trailing
- * space (reusing an existing space after the caret), preserving all surrounding text.
+ * Formats the text inserted into the composer when picking a GitHub issue or pull request:
+ * `#N` when it belongs to the current session's working-directory repository, or `owner/repo#N`
+ * when referencing another repository in a multi-repository project.
+ */
+export function formatGitHubRefInsertion(
+  item: Pick<RepositoryReferenceItem, 'owner' | 'repo' | 'number'>,
+  currentRepo: GitHubRepository | null,
+): string {
+  if (
+    currentRepo &&
+    item.owner.toLowerCase() === currentRepo.owner.toLowerCase() &&
+    item.repo.toLowerCase() === currentRepo.repo.toLowerCase()
+  ) {
+    return `#${item.number}`
+  }
+  return `${item.owner}/${item.repo}#${item.number}`
+}
+
+/**
+ * Compact repository label for a picker row: `repo`, or `owner/repo` when multiple repositories
+ * in the project share the same repository name under different owners.
+ */
+export function disambiguatedRepoLabel(
+  item: Pick<RepositoryReferenceItem, 'owner' | 'repo'>,
+  repos: readonly GitHubRepository[],
+): string {
+  const lower = item.repo.toLowerCase()
+  const owners = new Set<string>()
+  for (const repo of repos) {
+    if (repo.repo.toLowerCase() === lower) owners.add(repo.owner.toLowerCase())
+  }
+  return owners.size > 1 ? `${item.owner}/${item.repo}` : item.repo
+}
+
+/**
+ * Replaces `#query` up to the caret with `replacement` (such as `#123`, `owner/repo#123`, or a
+ * canonical GitHub URL) followed by a trailing space (reusing an existing space after the caret),
+ * preserving all surrounding text.
  */
 export function replaceHashRef(
   text: string,
   trigger: HashTrigger,
-  url: string,
+  replacement: string,
 ): { text: string; caret: number } {
-  const before = `${text.slice(0, trigger.start)}${url}`
+  const before = `${text.slice(0, trigger.start)}${replacement}`
   const after = text.slice(trigger.start + 1 + trigger.query.length)
   const next = after.startsWith(' ') ? `${before}${after}` : `${before} ${after}`
   return { text: next, caret: before.length + 1 }
@@ -203,11 +245,12 @@ export function filterAndRankReferences(
   query: string,
   limit = GITHUB_REF_LIMIT,
 ): GitHubRefRow[] {
-  const byNumber = new Map<number, RepositoryReferenceItem>()
+  const byKey = new Map<string, RepositoryReferenceItem>()
   for (const item of items) {
-    if (!byNumber.has(item.number)) byNumber.set(item.number, item)
+    const key = `${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`
+    if (!byKey.has(key)) byKey.set(key, item)
   }
-  const unique = [...byNumber.values()]
+  const unique = [...byKey.values()]
   const trimmed = query.trim()
   if (!trimmed) {
     return unique
@@ -258,4 +301,53 @@ export function filterAndRankReferences(
       b.row.item.number - a.row.item.number,
   )
   return ranked.slice(0, limit).map((entry) => entry.row)
+}
+
+export interface MergedReferenceSearchResults {
+  rows: GitHubRefRow[]
+  unavailable: RepositoryReferenceUnavailableReason | null
+  partialFailure: boolean
+  okCount: number
+  failedCount: number
+}
+
+/**
+ * Merges search results from one or more GitHub repositories into a single ranked list.
+ * When some repositories fail while others succeed, valid rows are returned with
+ * `partialFailure: true` instead of blocking the picker.
+ */
+export function mergeMultiRepoReferenceResults(
+  results: readonly RepositoryReferenceSearchResult[],
+  query: string,
+  limit = GITHUB_REF_LIMIT,
+): MergedReferenceSearchResults {
+  const items: RepositoryReferenceItem[] = []
+  let okCount = 0
+  let failedCount = 0
+  let unavailableReason: RepositoryReferenceUnavailableReason | null = null
+
+  for (const result of results) {
+    if (result.kind === 'ok') {
+      okCount += 1
+      items.push(...result.items)
+    } else {
+      failedCount += 1
+      if (
+        unavailableReason === null ||
+        result.reason === 'gh-missing' ||
+        result.reason === 'gh-signed-out'
+      ) {
+        unavailableReason = result.reason
+      }
+    }
+  }
+
+  const rows = filterAndRankReferences(items, query, limit)
+  return {
+    rows,
+    unavailable: okCount === 0 && failedCount > 0 ? unavailableReason : null,
+    partialFailure: okCount > 0 && failedCount > 0,
+    okCount,
+    failedCount,
+  }
 }

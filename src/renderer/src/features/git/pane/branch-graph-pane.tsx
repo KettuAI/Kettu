@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import {
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
+  Book02Icon,
   Cancel01Icon,
   GitBranchIcon,
   GitCommitIcon,
@@ -47,6 +48,14 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { refreshGitProject, useGitStore } from '@renderer/stores/git'
+import {
+  findProjectForRepoPath,
+  isSingleRootRepoProject,
+  repoPathBasename,
+  resolveActiveRepository,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { panelSession } from '@renderer/stores/view'
 import {
   computeBranchGraphLayout,
@@ -134,13 +143,40 @@ function edgePath(fromCol: number, toCol: number, y1: number, y2: number): strin
  */
 export default function BranchGraphPane({
   panel,
-  projectPath,
+  projectPath: panelProjectPath,
 }: {
   panel: string
   projectPath: string
 }) {
   const { t } = useTranslation('git')
   const sessionId = panelSession(panel)
+  const projects = useProjectsStore((s) => s.projects)
+  const ownerProject = useMemo(
+    () => findProjectForRepoPath(projects, panelProjectPath),
+    [projects, panelProjectPath],
+  )
+  const ownerPath = ownerProject?.path ?? null
+  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
+  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const paneGraphRepo = useGitStore((s) => s.paneGraphRepo[panel])
+  const multiOrNonRoot = !!ownerProject && !isSingleRootRepoProject(ownerProject)
+  const projectPath = useMemo(() => {
+    if (!multiOrNonRoot || !ownerProject) return panelProjectPath
+    return (
+      resolveActiveRepository({
+        project: ownerProject,
+        summaries,
+        sessionFolder: panelProjectPath,
+        selectedRepo: paneGraphRepo ?? selectedRepo,
+      }) ?? panelProjectPath
+    )
+  }, [multiOrNonRoot, ownerProject, panelProjectPath, summaries, paneGraphRepo, selectedRepo])
+  const showRepoBadge = multiOrNonRoot && !sameRepoPath(projectPath, panelProjectPath)
+  const repoBadgeName = useMemo(() => {
+    if (!showRepoBadge) return null
+    const entry = ownerProject?.repositories?.find((r) => sameRepoPath(r.path, projectPath))
+    return entry?.name || repoPathBasename(projectPath)
+  }, [showRepoBadge, ownerProject, projectPath])
   const status = useGitStore((s) => s.status[projectPath])
   const now = useNow()
   const [graph, setGraph] = useState<GraphState>(() => emptyGraphState(projectPath))
@@ -483,6 +519,12 @@ export default function BranchGraphPane({
                 </PanelButton>
               }
             >
+              {repoBadgeName && (
+                <span className="inline-flex h-5.5 max-w-36 min-w-0 items-center gap-1 rounded-full bg-subtle px-2 text-caption font-medium text-secondary">
+                  <Glyph icon={Book02Icon} size={11} className="shrink-0 text-tertiary" />
+                  <span className="min-w-0 truncate">{repoBadgeName}</span>
+                </span>
+              )}
               {headerBranchLabel ? (
                 <span className="inline-flex h-5.5 max-w-52 min-w-0 items-center gap-1 rounded-full bg-(--primary-from) px-2 text-caption font-medium text-(--primary-foreground)">
                   <Glyph
@@ -538,6 +580,9 @@ export default function BranchGraphPane({
                   <CommitInspector
                     key={selectedCommit.oid}
                     projectPath={projectPath}
+                    panelProjectPath={
+                      sameRepoPath(projectPath, panelProjectPath) ? undefined : panelProjectPath
+                    }
                     status={repo ? status : undefined}
                     commit={selectedCommit}
                     laneColor={
@@ -755,6 +800,7 @@ function ContinuationRails({ lanes, width }: { lanes: readonly GraphLaneLine[]; 
 
 function CommitInspector({
   projectPath,
+  panelProjectPath,
   status,
   commit,
   laneColor,
@@ -763,6 +809,7 @@ function CommitInspector({
   onClose,
 }: {
   projectPath: string
+  panelProjectPath?: string
   status: GitStatus | undefined
   commit: BranchGraphCommit
   laneColor: string
@@ -950,6 +997,7 @@ function CommitInspector({
                   <CommitFileEntry
                     key={`${file.oldPath ?? ''}\0${file.path}`}
                     projectPath={projectPath}
+                    panelProjectPath={panelProjectPath}
                     status={status}
                     commitOid={commit.oid}
                     file={file}
@@ -968,6 +1016,7 @@ function CommitInspector({
 
 function CommitFileEntry({
   projectPath,
+  panelProjectPath,
   status,
   commitOid,
   file,
@@ -975,6 +1024,7 @@ function CommitFileEntry({
   onToggle,
 }: {
   projectPath: string
+  panelProjectPath?: string
   status: GitStatus | undefined
   commitOid: string
   file: ChangedFile
@@ -986,7 +1036,15 @@ function CommitFileEntry({
   const slash = file.path.lastIndexOf('/')
   const name = file.path.slice(slash + 1)
   const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
-  const openFullDiff = status ? () => openChangeDiff(status, file, commitOid, KEPT) : undefined
+  const openFullDiff = status
+    ? () =>
+        openChangeDiff(
+          status,
+          file,
+          commitOid,
+          panelProjectPath ? { ...KEPT, panelProjectPath } : KEPT,
+        )
+    : undefined
 
   return (
     <div

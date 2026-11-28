@@ -13,11 +13,14 @@ vi.mock('@renderer/lib/platform', () => ({
 }))
 
 import {
+  disambiguatedRepoLabel,
   fencedCodeLines,
   filterAndRankReferences,
+  formatGitHubRefInsertion,
   hashPickerShown,
   hashRefAt,
   isInsideCodeFence,
+  mergeMultiRepoReferenceResults,
   replaceHashRef,
 } from './github-picker'
 import { popoverKey } from './mentions'
@@ -190,5 +193,75 @@ describe('hashPickerShown, replaceHashRef, filterAndRankReferences, and keyboard
       side: 'top',
       anchor: { x: 280, y: 620, width: 480, height: 60 },
     })
+  })
+})
+
+describe('cross-repository # reference picker helpers (#3135)', () => {
+  const CLOUD_ITEM: RepositoryReferenceItem = {
+    kind: 'issue',
+    owner: 'KettuAI',
+    repo: 'kettu-cloud',
+    number: 26,
+    title: 'Relay node drops idle websocket',
+    url: 'https://github.com/KettuAI/kettu-cloud/issues/26',
+    state: 'open',
+    updatedAt: 4000,
+  }
+
+  it('keeps identical issue numbers from different repositories instead of collapsing them', () => {
+    const rows = filterAndRankReferences([ITEMS[2]!, CLOUD_ITEM], '26')
+    expect(rows.map((r) => `${r.item.owner}/${r.item.repo}#${r.item.number}`)).toEqual([
+      'KettuAI/kettu-cloud#26',
+      'KettuAI/Kettu#26',
+    ])
+  })
+
+  it('merges partial failures gracefully without blocking results from healthy repositories', () => {
+    const partial = mergeMultiRepoReferenceResults(
+      [
+        { kind: 'ok', items: [ITEMS[0]!] },
+        { kind: 'unavailable', reason: 'timeout' },
+        { kind: 'ok', items: [CLOUD_ITEM] },
+      ],
+      '',
+    )
+    expect(partial.partialFailure).toBe(true)
+    expect(partial.unavailable).toBeNull()
+    expect(partial.rows.map((r) => `${r.item.repo}#${r.item.number}`)).toEqual([
+      'kettu-cloud#26',
+      'Kettu#2600',
+    ])
+
+    const allFailed = mergeMultiRepoReferenceResults(
+      [
+        { kind: 'unavailable', reason: 'failed' },
+        { kind: 'unavailable', reason: 'gh-signed-out' },
+      ],
+      '',
+    )
+    expect(allFailed.partialFailure).toBe(false)
+    expect(allFailed.unavailable).toBe('gh-signed-out')
+    expect(allFailed.rows).toEqual([])
+  })
+
+  it('formats insertions as #N for current repo and owner/repo#N for other repos', () => {
+    const current = { owner: 'KettuAI', repo: 'Kettu' }
+    expect(formatGitHubRefInsertion(ITEMS[0]!, current)).toBe('#2600')
+    expect(formatGitHubRefInsertion(CLOUD_ITEM, current)).toBe('KettuAI/kettu-cloud#26')
+    expect(formatGitHubRefInsertion(ITEMS[0]!, null)).toBe('KettuAI/Kettu#2600')
+  })
+
+  it('disambiguates repository labels only when different owners share the same repo name', () => {
+    const distinct = [
+      { owner: 'KettuAI', repo: 'Kettu' },
+      { owner: 'KettuAI', repo: 'ios' },
+    ]
+    expect(disambiguatedRepoLabel({ owner: 'KettuAI', repo: 'ios' }, distinct)).toBe('ios')
+
+    const colliding = [
+      { owner: 'KettuAI', repo: 'web' },
+      { owner: 'Acme', repo: 'web' },
+    ]
+    expect(disambiguatedRepoLabel({ owner: 'Acme', repo: 'web' }, colliding)).toBe('Acme/web')
   })
 })

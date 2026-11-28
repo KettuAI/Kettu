@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   GitHubRepository,
-  RepositoryReferenceItem,
   RepositoryReferenceSearchResult,
   RepositoryReferenceUnavailableReason,
 } from '@shared/git'
 import { hostAt } from '@renderer/lib/host'
-import { filterAndRankReferences, type GitHubRefRow } from './github-picker'
+import { mergeMultiRepoReferenceResults, type GitHubRefRow } from './github-picker'
 
 // Debounce remote `gh` searches while typing so cached recent items filter instantaneously.
 const SEARCH_DEBOUNCE_MS = 200
-// Short client-side cache for the repository's recent issues/PRs so reopening `#` is instant.
+// Short client-side cache for each repository's recent issues/PRs so reopening `#` is instant.
 const CLIENT_CACHE_MS = 60_000
-const MAX_CLIENT_CACHE = 20
+const MAX_CLIENT_CACHE = 40
 
 interface CachedList {
   at: number
@@ -21,7 +20,7 @@ interface CachedList {
 
 const recentCache = new Map<string, CachedList>()
 
-function cacheKey(hostId: string | null, repo: GitHubRepository): string {
+function repoCacheKey(hostId: string | null, repo: GitHubRepository): string {
   return `${hostId ?? ''}\0${repo.owner.toLowerCase()}/${repo.repo.toLowerCase()}`
 }
 
@@ -52,133 +51,212 @@ export function clearGitHubRefPickerCache(): void {
 }
 
 export interface GitHubRefPickerState {
+  /** Primary repository when a single repository is active (kept for backward compatibility). */
   repo: GitHubRepository | null
+  /** All deduplicated GitHub repositories searched by this picker. */
+  repos: readonly GitHubRepository[]
+  /** The GitHub repository for the current session's `cwd`, or null when outside a GitHub repo. */
+  currentRepo: GitHubRepository | null
   rows: GitHubRefRow[]
   /** True while the initial repository list is still loading and no items are available yet. */
   loading: boolean
   /** True while a remote search for the current non-empty query is in flight. */
   searching: boolean
-  /** Set when `gh` is missing, signed out, timed out, or failed. */
+  /** Set when every repository failed (e.g. `gh` missing, signed out, timed out, or failed). */
   unavailable: RepositoryReferenceUnavailableReason | null
+  /** True when at least one repository succeeded and at least one other repository failed. */
+  partialFailure: boolean
   /** True when the user has typed a non-empty filter query after `#`. */
   hasQuery: boolean
 }
 
 const IDLE: GitHubRefPickerState = {
   repo: null,
+  repos: [],
+  currentRepo: null,
   rows: [],
   loading: false,
   searching: false,
   unavailable: null,
+  partialFailure: false,
   hasQuery: false,
 }
 
+function isSingleRepo(
+  input: GitHubRepository | readonly GitHubRepository[] | null,
+): input is GitHubRepository {
+  return input !== null && !Array.isArray(input) && 'owner' in input && 'repo' in input
+}
+
+function normalizeRepos(
+  input: GitHubRepository | readonly GitHubRepository[] | null,
+): GitHubRepository[] {
+  if (!input) return []
+  const list: readonly GitHubRepository[] = isSingleRepo(input) ? [input] : input
+  const out: GitHubRepository[] = []
+  const seen = new Set<string>()
+  for (const repo of list) {
+    const key = `${repo.owner.toLowerCase()}/${repo.repo.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(repo)
+  }
+  return out
+}
+
 /**
- * Loads recent issues/PRs and runs debounced remote searches for the active `#` picker when the
- * project is linked to a GitHub repository. Drops stale responses when the query or repo changes.
+ * Loads recent issues/PRs and runs debounced remote searches across one or more GitHub
+ * repositories for the active `#` picker. Drops stale responses when the query or repo set changes.
  */
 export function useGitHubRefPicker(
   hostId: string | null,
-  repo: GitHubRepository | null,
+  repoOrRepos: GitHubRepository | readonly GitHubRepository[] | null,
   query: string | null,
+  explicitCurrentRepo?: GitHubRepository | null,
 ): GitHubRefPickerState {
-  const active = repo !== null && query !== null
-  const repoOwner = repo?.owner ?? ''
-  const repoName = repo?.repo ?? ''
-  const key = active ? cacheKey(hostId, repo) : ''
-  const cachedRecent = active ? readFreshRecent(key) : null
+  const repos = useMemo(() => normalizeRepos(repoOrRepos), [repoOrRepos])
+  const currentRepo: GitHubRepository | null =
+    explicitCurrentRepo !== undefined
+      ? explicitCurrentRepo
+      : isSingleRepo(repoOrRepos)
+        ? repoOrRepos
+        : (repos[0] ?? null)
+  const active = repos.length > 0 && query !== null
+  const groupKey = useMemo(
+    () => (active ? repos.map((r) => repoCacheKey(hostId, r)).join('\n') : ''),
+    [active, hostId, repos],
+  )
 
   const [recentState, setRecentState] = useState<{
-    key: string
-    result: RepositoryReferenceSearchResult | null
-  }>({ key: '', result: null })
+    groupKey: string
+    results: RepositoryReferenceSearchResult[] | null
+  }>({ groupKey: '', results: null })
   const [searchState, setSearchState] = useState<{
-    key: string
+    groupKey: string
     query: string
-    result: RepositoryReferenceSearchResult | null
-  }>({ key: '', query: '', result: null })
+    results: RepositoryReferenceSearchResult[] | null
+  }>({ groupKey: '', query: '', results: null })
   const requestSeq = useRef(0)
 
-  // Fetch recent issues & PRs when `#` opens and no fresh client cache entry exists.
+  const cachedRecents = useMemo(() => {
+    if (!active) return null
+    const list: RepositoryReferenceSearchResult[] = []
+    for (const repo of repos) {
+      const hit = readFreshRecent(repoCacheKey(hostId, repo))
+      if (!hit) return null
+      list.push(hit)
+    }
+    return list
+  }, [active, hostId, repos])
+
+  // Fetch recent issues & PRs in parallel for every repository not yet in the client cache.
   useEffect(() => {
-    if (!active || cachedRecent !== null) return
+    if (!active || cachedRecents !== null) return
     let cancelled = false
-    void hostAt(hostId, 'git.searchReferences', {
-      owner: repoOwner,
-      repo: repoName,
-      query: '',
+    void Promise.all(
+      repos.map((repo) => {
+        const key = repoCacheKey(hostId, repo)
+        const cached = readFreshRecent(key)
+        if (cached) return Promise.resolve(cached)
+        return hostAt(hostId, 'git.searchReferences', {
+          owner: repo.owner,
+          repo: repo.repo,
+          query: '',
+        })
+          .then(
+            (result): RepositoryReferenceSearchResult => result,
+            (): RepositoryReferenceSearchResult => ({ kind: 'unavailable', reason: 'failed' }),
+          )
+          .then((result) => {
+            writeRecent(key, result)
+            return result
+          })
+      }),
+    ).then((results) => {
+      if (cancelled) return
+      setRecentState({ groupKey, results })
     })
-      .then(
-        (result): RepositoryReferenceSearchResult => result,
-        (): RepositoryReferenceSearchResult => ({ kind: 'unavailable', reason: 'failed' }),
-      )
-      .then((result) => {
-        if (cancelled) return
-        writeRecent(key, result)
-        setRecentState({ key, result })
-      })
     return () => {
       cancelled = true
     }
-  }, [active, cachedRecent, hostId, key, repoName, repoOwner])
+  }, [active, cachedRecents, groupKey, hostId, repos])
 
   const trimmed = query?.trim() ?? ''
-  const recentResult = cachedRecent ?? (recentState.key === key ? recentState.result : null)
+  const recentResults =
+    cachedRecents ?? (recentState.groupKey === groupKey ? recentState.results : null)
   const ghBlocked =
-    recentResult?.kind === 'unavailable' &&
-    (recentResult.reason === 'gh-missing' || recentResult.reason === 'gh-signed-out')
+    recentResults !== null &&
+    recentResults.length > 0 &&
+    recentResults.every(
+      (result) =>
+        result.kind === 'unavailable' &&
+        (result.reason === 'gh-missing' || result.reason === 'gh-signed-out'),
+    )
 
-  // Debounced remote search whenever the user types a non-empty number or title filter.
+  // Debounced parallel remote search whenever the user types a non-empty number or title filter.
   useEffect(() => {
     if (!active || !trimmed || ghBlocked) return
     let cancelled = false
     const seq = ++requestSeq.current
     const timer = window.setTimeout(() => {
-      void hostAt(hostId, 'git.searchReferences', {
-        owner: repoOwner,
-        repo: repoName,
-        query: trimmed,
+      void Promise.all(
+        repos.map((repo) =>
+          hostAt(hostId, 'git.searchReferences', {
+            owner: repo.owner,
+            repo: repo.repo,
+            query: trimmed,
+          }).then(
+            (result): RepositoryReferenceSearchResult => result,
+            (): RepositoryReferenceSearchResult => ({ kind: 'unavailable', reason: 'failed' }),
+          ),
+        ),
+      ).then((results) => {
+        if (cancelled || requestSeq.current !== seq) return
+        setSearchState({ groupKey, query: trimmed, results })
       })
-        .then(
-          (result): RepositoryReferenceSearchResult => result,
-          (): RepositoryReferenceSearchResult => ({ kind: 'unavailable', reason: 'failed' }),
-        )
-        .then((result) => {
-          if (cancelled || requestSeq.current !== seq) return
-          setSearchState({ key, query: trimmed, result })
-        })
     }, SEARCH_DEBOUNCE_MS)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [active, ghBlocked, hostId, key, repoName, repoOwner, trimmed])
+  }, [active, ghBlocked, groupKey, hostId, repos, trimmed])
 
   return useMemo<GitHubRefPickerState>(() => {
-    if (!active || !repo) return IDLE
-    const remote =
-      trimmed !== '' && searchState.key === key && searchState.query === trimmed
-        ? searchState.result
+    if (!active || repos.length === 0) return IDLE
+    const remoteResults =
+      trimmed !== '' && searchState.groupKey === groupKey && searchState.query === trimmed
+        ? searchState.results
         : null
-    const items: RepositoryReferenceItem[] = []
-    if (remote?.kind === 'ok') items.push(...remote.items)
-    if (recentResult?.kind === 'ok') items.push(...recentResult.items)
-    const rows = filterAndRankReferences(items, trimmed)
+    const combined: RepositoryReferenceSearchResult[] = []
+    if (remoteResults) combined.push(...remoteResults)
+    if (recentResults) combined.push(...recentResults)
+
+    const merged = mergeMultiRepoReferenceResults(combined, trimmed)
+    const recentMerged = recentResults
+      ? mergeMultiRepoReferenceResults(recentResults, trimmed)
+      : null
+    const remoteMerged = remoteResults
+      ? mergeMultiRepoReferenceResults(remoteResults, trimmed)
+      : null
+
     const unavailable =
-      recentResult?.kind === 'unavailable'
-        ? recentResult.reason
-        : remote?.kind === 'unavailable' && rows.length === 0
-          ? remote.reason
-          : null
-    const loading = recentResult === null && rows.length === 0
-    const searching = !ghBlocked && trimmed !== '' && remote === null
+      recentMerged?.unavailable ??
+      (remoteMerged?.unavailable && merged.rows.length === 0 ? remoteMerged.unavailable : null)
+    const partialFailure =
+      (remoteMerged?.partialFailure ?? false) || (recentMerged?.partialFailure ?? false)
+    const loading = recentResults === null && merged.rows.length === 0
+    const searching = !ghBlocked && trimmed !== '' && remoteResults === null
+
     return {
-      repo,
-      rows,
+      repo: repos[0] ?? null,
+      repos,
+      currentRepo,
+      rows: merged.rows,
       loading,
       searching,
       unavailable,
+      partialFailure,
       hasQuery: trimmed !== '',
     }
-  }, [active, ghBlocked, key, recentResult, repo, searchState, trimmed])
+  }, [active, currentRepo, ghBlocked, groupKey, recentResults, repos, searchState, trimmed])
 }

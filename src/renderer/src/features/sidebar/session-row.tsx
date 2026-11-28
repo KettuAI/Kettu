@@ -25,7 +25,8 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { sessionDirectoryTag } from '@renderer/stores/project-repos'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import {
   clearSelection,
   selectionFor,
@@ -162,6 +163,13 @@ export const SessionRow = memo(function SessionRow({
   // Collapsed, a parent speaks for its sub-sessions: their count and the loudest status.
   const status = rowStatus(node, hasChildren && !expanded)
   const title = sessionTitle(summary)
+  const ownerProject = useProjectsStore((s) =>
+    summary.scratch ? undefined : findProjectForSession(s.projects, summary),
+  )
+  const dirTag = useMemo(
+    () => (context ? null : sessionDirectoryTag(summary, ownerProject)),
+    [context, summary, ownerProject],
+  )
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
@@ -243,6 +251,18 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
       <RowEnd>
+        {dirTag && (
+          <span
+            data-session-dir-tag=""
+            title={dirTag.fullPath}
+            className={cn(
+              'inline-flex h-4.25 max-w-18 shrink-0 items-center truncate rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            <span className="truncate">{dirTag.label}</span>
+          </span>
+        )}
         {showHost && hostName && (
           <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
             {hostName}

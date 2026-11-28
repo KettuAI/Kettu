@@ -145,7 +145,9 @@ import type {
   PullRequestState,
   ProjectWorktreeSettings,
   ReferenceLookup,
+  ProjectRepositorySource,
   RepositoryReferenceSearchResult,
+  RepositorySummary,
   RepositoryVisibility,
   SessionWorktree,
   WorktreeInspection,
@@ -949,6 +951,21 @@ export interface Project {
   // Its place in the host's order: null until the user moves a project there, absent on hosts
   // that cannot reorder projects. `projects.list` already gives them in this order.
   order?: number | null
+  /**
+   * The project folder, the repositories found inside it and the added folders, each once; the
+   * project's repositories are the ones with `git`. Absent on older hosts and until the host has
+   * looked, which a client treats as a project of one repository.
+   */
+  repositories?: ProjectRepository[]
+}
+
+/** One folder of a project's repository list. */
+export interface ProjectRepository {
+  path: string // absolute
+  name: string // the folder's name
+  source: ProjectRepositorySource
+  git: boolean // false for a project folder or an added folder that is no repository
+  missing?: true
 }
 
 /** The sidebar's No project group, which holds the sessions started without a project. */
@@ -1619,9 +1636,18 @@ export interface HostContract {
   'projects.list': { params: void; result: Project[] }
   'projects.add': { params: { path: string }; result: Project }
   'projects.update': {
-    params: { path: string; name?: string | null; folders?: string[]; icon?: ProjectIcon | null }
+    params: {
+      path: string
+      name?: string | null
+      folders?: string[]
+      icon?: ProjectIcon | null
+      // Paths relative to the project folder of found repositories to leave out.
+      ignoreRepositories?: string[]
+    }
     result: Project
   }
+  // Looks for the project's repositories again now, instead of waiting for a folder to change.
+  'projects.rescan': { params: { path: string }; result: Project }
   'projects.remove': { params: { path: string }; result: void }
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
@@ -2294,6 +2320,9 @@ export interface HostContract {
   // client that watches a project from several screens gives each a `watcher` of its own, which
   // `git.unwatch` names, so one screen leaving leaves the others watching.
   'git.status': { params: { projectPath: string; watcher?: string }; result: GitStatus }
+  // One summary per git repository of the project, read once and cached briefly; it keeps none
+  // of them live, which `git.status` on its `root` does.
+  'git.repositories': { params: { projectPath: string }; result: RepositorySummary[] }
   'git.unwatch': { params: { projectPath: string; watcher?: string }; result: void }
   'git.fetch': { params: { projectPath: string }; result: GitOperation }
   'git.pull': { params: { projectPath: string }; result: GitOperation }
@@ -2907,6 +2936,7 @@ export const HOST_METHODS = [
   'projects.list',
   'projects.add',
   'projects.update',
+  'projects.rescan',
   'projects.remove',
   'projects.archive',
   'projects.unarchive',
@@ -3084,6 +3114,7 @@ export const HOST_METHODS = [
   'tasks.publishWorkflow',
   'permissions.respond',
   'git.status',
+  'git.repositories',
   'git.unwatch',
   'git.fetch',
   'git.pull',

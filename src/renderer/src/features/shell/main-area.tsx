@@ -1,11 +1,18 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { SplitView } from '@renderer/features/split/split-view'
 import { focusedPane } from '@renderer/features/split/layout'
 import { cn } from '@renderer/lib/utils'
-import { showProjects } from '@renderer/stores/git'
+import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
+import {
+  findProjectForRepoPath,
+  isSingleRootRepoProject,
+  needsRepositorySummaries,
+  resolveActiveRepository,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import {
   paneProjectPath,
@@ -54,17 +61,60 @@ export function MainArea() {
   )
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
+  const repositories = useGitStore((s) => s.repositories)
+  const selectedRepos = useGitStore((s) => s.selectedRepo)
   const taskFolder = useTasksStore((s) => {
     if (main.kind !== 'task') return null
     const task = s.summaries[main.taskId]
     return task ? (task.worktreePath ?? task.projectPath) : null
   })
 
-  // Every project or worktree a pane in view works in keeps its git status live.
+  // Stable key of sidebar-visible multi-repo projects so summaries load once on discovery/change.
+  const multiRepoSignature = useMemo(
+    () =>
+      activeProjects(projects)
+        .filter((project) => needsRepositorySummaries(project))
+        .map((project) => {
+          const repos = (project.repositories ?? [])
+            .filter((r) => r.git && !r.missing)
+            .map((r) => r.path)
+            .join(',')
+          return `${project.path}\0${repos}`
+        })
+        .join('\n'),
+    [projects],
+  )
+
   useEffect(() => {
-    const folders = [paths, worktrees].filter(Boolean).join('\n')
-    showProjects(folders ? [...new Set(folders.split('\n'))] : [])
-  }, [paths, worktrees])
+    if (!multiRepoSignature) return
+    for (const line of multiRepoSignature.split('\n')) {
+      const projectPath = line.slice(0, line.indexOf('\0'))
+      if (projectPath) void loadProjectRepositories(projectPath).catch(() => {})
+    }
+  }, [multiRepoSignature])
+
+  // Every shown project's active repository (and any worktree) keeps its git status live.
+  // Non-selected sub-repositories are not watched to keep resource usage bounded.
+  useEffect(() => {
+    const rawPaths = [paths, worktrees].filter(Boolean).join('\n')
+    const rawList = rawPaths ? [...new Set(rawPaths.split('\n'))] : []
+    const resolved: string[] = []
+    for (const folder of rawList) {
+      const project = findProjectForRepoPath(projects, folder)
+      if (!project || isSingleRootRepoProject(project)) {
+        resolved.push(folder)
+        continue
+      }
+      const active = resolveActiveRepository({
+        project,
+        summaries: repositories[project.path],
+        sessionFolder: sameRepoPath(folder, project.path) ? focusedFolder : folder,
+        selectedRepo: selectedRepos[project.path],
+      })
+      if (active) resolved.push(active)
+    }
+    showProjects([...new Set(resolved)])
+  }, [paths, worktrees, projects, repositories, selectedRepos, focusedFolder])
 
   if (main.kind === 'overview') {
     return (

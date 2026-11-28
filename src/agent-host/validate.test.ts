@@ -716,6 +716,31 @@ describe('createValidators', () => {
     rejects(() => update({ path: '/a', folders: ['/a', ''] }))
     rejects(() => update({ path: '/a', folders: Array.from({ length: 51 }, (_, i) => `/f/${i}`) }))
     rejects(() => windows['projects.update']({ path: 'C:\\a', folders: ['/posix'] }))
+
+    expect(update({ path: '/a', ignoreRepositories: ['packages/web', './api/', 'a\\b'] })).toEqual({
+      path: '/a',
+      ignoreRepositories: ['packages/web', 'api', 'a/b'],
+    })
+    expect(update({ path: '/a', ignoreRepositories: [] })).toEqual({
+      path: '/a',
+      ignoreRepositories: [],
+    })
+    rejects(() => update({ path: '/a', ignoreRepositories: 'api' }))
+    rejects(() => update({ path: '/a', ignoreRepositories: [''] }))
+    rejects(() => update({ path: '/a', ignoreRepositories: ['/abs'] }))
+    rejects(() => update({ path: '/a', ignoreRepositories: ['../outside'] }))
+    rejects(() => update({ path: '/a', ignoreRepositories: ['a/../../b'] }))
+    rejects(() => update({ path: '/a', ignoreRepositories: ['a\0b'] }))
+    rejects(() =>
+      update({
+        path: '/a',
+        ignoreRepositories: Array.from({ length: 201 }, (_, i) => `repo-${i}`),
+      }),
+    )
+
+    expect(posix['projects.rescan']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
+    rejects(() => posix['projects.rescan']({ path: 'relative' }))
+    rejects(() => windows['projects.rescan']({ path: '/posix' }))
   })
 
   it('keeps optional fields out when absent', () => {
@@ -1695,6 +1720,12 @@ describe('computer use requests', () => {
       rejects(() => posix[method]({ projectPath: '/p', watcher: 7 }))
       rejects(() => posix[method]({ projectPath: '/p', watcher: 'x'.repeat(257) }))
     }
+    expect(posix['git.repositories']({ projectPath: '/p', extra: 1 })).toEqual({
+      projectPath: '/p',
+    })
+    rejects(() => posix['git.repositories']({ projectPath: 'relative' }))
+    rejects(() => posix['git.repositories']({}))
+    rejects(() => windows['git.repositories']({ projectPath: '/posix' }))
   })
 
   it('takes only a branch name as the base of a drafted pull request', () => {

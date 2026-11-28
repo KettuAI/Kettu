@@ -11,7 +11,13 @@ import { ghStateOf, useGitStore } from '@renderer/stores/git'
 import { ActionBtn } from './pane-ui'
 
 /** The branch's commits as a tree: those only this computer has, the push line, the pushed ones. */
-export function CommitsPage({ status }: { status: GitStatus }) {
+export function CommitsPage({
+  status,
+  panelProjectPath,
+}: {
+  status: GitStatus
+  panelProjectPath?: string
+}) {
   const { t } = useTranslation('git')
   const { projectPath, upstream, defaultBranch, head, commits } = status
   const gh = useGitStore((s) => ghStateOf(s, hostOfPath(projectPath)))
@@ -107,6 +113,7 @@ export function CommitsPage({ status }: { status: GitStatus }) {
             cards={cards}
             onOpened={nothing}
             pane
+            panelProjectPath={panelProjectPath}
           />
         ))}
         {!status.operation && (
@@ -137,6 +144,7 @@ export function CommitsPage({ status }: { status: GitStatus }) {
             cards={cards}
             onOpened={nothing}
             pane
+            panelProjectPath={panelProjectPath}
           />
         ))}
         {defaultBranch && !onDefault && (

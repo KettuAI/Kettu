@@ -38,6 +38,7 @@ import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
 import { t } from './i18n'
+import { mapLimit } from './map-limit'
 import { isAbsolutePath, pathKey } from './paths'
 
 export interface FilesLimits {
@@ -76,6 +77,8 @@ const EMPTY_SEARCH: FileSearch = { matches: [], truncated: false }
 const COPY_NAMES = 1_000
 // Folders one `git check-ignore` is asked about, short of any command line's limit.
 const IGNORE_BATCH = 100
+const NESTED_REPO_CONCURRENCY = 4
+const MAX_NESTED_REPO_DEPTH = 4
 
 export interface FilesServiceDeps {
   /** Runs git; it must give git the agent environment. */
@@ -227,6 +230,15 @@ export class FilesService {
 
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
   async list(root: string): Promise<FileList> {
+    return (await this.listGit(root, this.limits.list, 0)) ?? this.walk(root, this.limits.list)
+  }
+
+  /**
+   * Lists a git repository's files, entering nested repositories that git reports with a trailing
+   * slash instead of dropping them. Returns null when `root` is not in a git repository or git is
+   * unavailable.
+   */
+  private async listGit(root: string, limit: number, depth: number): Promise<FileList | null> {
     const [listed, deleted, untracked, excluded] = await Promise.all([
       this.git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']),
       this.git(root, ['ls-files', '-z', '--deleted']),
@@ -247,20 +259,31 @@ export class FilesService {
     const folders = gitOutput('git ls-files --directory', untracked)
     const ignored = gitOutput('git ls-files --ignored', excluded)
     if (files === null || gone === null || folders === null || ignored === null) {
-      return this.walk(root, this.limits.list)
+      return null
     }
     const missing = new Set(gone.split('\0'))
-    // A nested repository is listed as a folder, with a trailing slash.
-    const paths = sortedUnique(
-      files.split('\0').filter((p) => p !== '' && !p.endsWith('/') && !missing.has(p)),
-    )
+    const rawFiles: string[] = []
+    const nestedRaw: string[] = []
+    for (const entry of files.split('\0')) {
+      if (entry === '') continue
+      if (entry.endsWith('/')) {
+        const prefix = entry.slice(0, -1)
+        if (prefix !== '' && prefix !== '.' && !prefix.split('/').includes('..')) {
+          nestedRaw.push(prefix)
+        }
+        continue
+      }
+      if (!missing.has(entry)) rawFiles.push(entry)
+    }
+    const ownPaths = sortedUnique(rawFiles)
+    const nested = sortedUnique(nestedRaw)
     // A folder whose tracked files are all gone from disk is no untracked folder to git.
-    const emptied = this.foldersWithout(gone.split('\0'), paths)
+    const emptied = this.foldersWithout(gone.split('\0'), ownPaths)
     const empty = await this.emptyFolders(root, [...folders.split('\0'), ...emptied])
-    const truncated = paths.length > this.limits.list
-    const kept = truncated ? paths.slice(0, this.limits.list) : paths
     // Git names the project's own folder when it ignores all of it, so nothing else is listed.
-    if (ignored.split('\0').includes('./')) {
+    if (depth === 0 && ignored.split('\0').includes('./')) {
+      const truncated = ownPaths.length > limit
+      const kept = truncated ? ownPaths.slice(0, limit) : ownPaths
       const top = await this.realRoot(root)
       const own = await this.children(top, top, '')
       return {
@@ -271,14 +294,98 @@ export class FilesService {
         truncated: truncated || own.truncated,
       }
     }
-    const left = this.ignoredEntries(ignored, this.limits.list - kept.length)
+
+    const nestedPaths: string[] = []
+    const nestedFolders: string[] = []
+    const nestedIgnoredFiles: string[] = []
+    const nestedIgnoredFolders: string[] = []
+    let nestedTruncated = false
+
+    if (nested.length > 0 && ownPaths.length <= limit && depth < MAX_NESTED_REPO_DEPTH) {
+      // Allow up to one extra entry beyond the remaining budget so truncation stays exact.
+      const subLimit = Math.max(1, limit - ownPaths.length + 1)
+      const results = await mapLimit(nested, NESTED_REPO_CONCURRENCY, async (prefix) => {
+        const subRoot = this.paths.join(root, ...prefix.split('/'))
+        try {
+          const info = await lstat(subRoot)
+          if (!info.isDirectory()) return null
+          const sub = await this.listGit(subRoot, subLimit, depth + 1)
+          return sub ? { prefix, sub } : null
+        } catch {
+          return null
+        }
+      })
+      for (const item of results) {
+        if (!item) continue
+        const { prefix, sub } = item
+        const withPrefix = (entry: string): string => `${prefix}/${entry}`
+        for (const p of sub.paths) nestedPaths.push(withPrefix(p))
+        for (const f of sub.folders) nestedFolders.push(withPrefix(f))
+        for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
+        for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+        if (sub.truncated) nestedTruncated = true
+      }
+    } else if (nested.length > 0 && ownPaths.length > limit) {
+      nestedTruncated = true
+    }
+
+    const allPaths = nestedPaths.length > 0 ? sortedUnique([...ownPaths, ...nestedPaths]) : ownPaths
+    const truncatedPaths = allPaths.length > limit || nestedTruncated
+    const kept = allPaths.length > limit ? allPaths.slice(0, limit) : allPaths
+    const allFolders =
+      nestedFolders.length > 0
+        ? sortedUnique([...empty, ...nestedFolders]).slice(0, this.limits.folders)
+        : empty
+
+    const ignoredBudget = Math.max(0, limit - kept.length)
+    const ownIgnored = this.ignoredEntries(ignored, ignoredBudget)
+    if (nestedIgnoredFiles.length === 0 && nestedIgnoredFolders.length === 0) {
+      return {
+        paths: kept,
+        folders: allFolders,
+        ignored: ownIgnored.files,
+        ignoredFolders: ownIgnored.folders,
+        truncated: truncatedPaths || ownIgnored.truncated,
+      }
+    }
+    const mergedIgnored = this.mergeIgnored(
+      ownIgnored.files,
+      ownIgnored.folders,
+      nestedIgnoredFiles,
+      nestedIgnoredFolders,
+      ignoredBudget,
+    )
     return {
       paths: kept,
-      folders: empty,
-      ignored: left.files,
-      ignoredFolders: left.folders,
-      truncated: truncated || left.truncated,
+      folders: allFolders,
+      ignored: mergedIgnored.files,
+      ignoredFolders: mergedIgnored.folders,
+      truncated: truncatedPaths || ownIgnored.truncated || mergedIgnored.truncated,
     }
+  }
+
+  /** Merges ignored files and folders from the root and nested repositories under one `limit`. */
+  private mergeIgnored(
+    ownFiles: readonly string[],
+    ownFolders: readonly string[],
+    nestedFiles: readonly string[],
+    nestedFolders: readonly string[],
+    limit: number,
+  ): { files: string[]; folders: string[]; truncated: boolean } {
+    const tagged = sortedUnique([
+      ...ownFiles,
+      ...nestedFiles,
+      ...ownFolders.map((folder) => `${folder}/`),
+      ...nestedFolders.map((folder) => `${folder}/`),
+    ])
+    const files: string[] = []
+    const folders: string[] = []
+    for (const entry of tagged) {
+      if (files.length + folders.length >= limit) return { files, folders, truncated: true }
+      if (entry.endsWith('/')) folders.push(entry.slice(0, -1))
+      else files.push(entry)
+    }
+    return { files, folders, truncated: false }
   }
 
   /**

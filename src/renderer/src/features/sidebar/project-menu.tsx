@@ -80,8 +80,13 @@ export function ProjectMenuItems({
   const gone = project.missing
   // Only this computer's folders open in its file manager.
   const revealable = !isWeb && local
-  // Left out once the project is known not to be a Git repository.
-  const git = useGitStore((s) => s.status[project.path]?.repo !== null)
+  // Left out once the project is known not to contain any Git repository.
+  const git = useGitStore((s) => {
+    if (project.repositories) {
+      return project.repositories.some((repo) => repo.git && !repo.missing)
+    }
+    return s.status[project.path]?.repo !== null
+  })
   const hostVersion = useProjectHostVersion(hostId)
   const worktreeSettings = hostSupportsWorktreeSettings(hostVersion)
   const pinned = project.pinnedAt != null

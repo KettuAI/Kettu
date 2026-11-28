@@ -7,6 +7,7 @@ export interface ProjectUpdatePatch {
   name?: string | null
   folders?: string[]
   icon?: ProjectIcon | null
+  ignoreRepositories?: string[]
 }
 
 /** All source folders associated with a project, primary folder first. */
@@ -106,6 +107,7 @@ interface ProjectsStore {
   refresh(): Promise<void>
   add(path: string): Promise<Project>
   update(path: string, patch: ProjectUpdatePatch): Promise<Project>
+  rescan(path: string): Promise<Project>
   archive(path: string): Promise<Project>
   unarchive(path: string): Promise<Project>
   remove(path: string): Promise<void>
@@ -237,6 +239,13 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
       projects: state.projects.map((p) => (p.path === updated.path ? updated : p)),
     }))
     return updated
+  },
+  async rescan(path) {
+    const rescanned = await host('projects.rescan', { path })
+    set((state) => ({
+      projects: state.projects.map((p) => (p.path === rescanned.path ? rescanned : p)),
+    }))
+    return rescanned
   },
   async archive(path) {
     const archived = await host('projects.archive', { path })

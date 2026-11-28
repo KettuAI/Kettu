@@ -353,6 +353,8 @@ export interface ProjectRecord {
   icon?: ProjectIcon
   /** Additional local source folders associated with this project (excluding `path`). */
   folders?: string[]
+  /** Found repositories to leave out, relative to `path` with `/` separators. */
+  ignoreRepositories?: string[]
   addedAt: number
   lastOpenedAt: number
   pinnedAt?: number

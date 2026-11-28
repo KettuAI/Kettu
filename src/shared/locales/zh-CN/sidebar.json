@@ -228,6 +228,17 @@
       "folderStaysOn": "文件夹和里面的文件会留在 {{host}} 上。",
       "separator": "",
       "confirm": "移除"
+    },
+    "repos": {
+      "summaryAria_one": "{{count}} 个仓库",
+      "summaryAria_other": "{{count}} 个仓库",
+      "summaryAriaWithChanges": "{{repos}} 个仓库，{{changes}} 处更改",
+      "headerCount_one": "{{count}} 个仓库",
+      "headerCount_other": "{{count}} 个仓库",
+      "headerWithChanges": "{{repos}} 个仓库 · {{changes}} 处更改",
+      "moreClean_one": "+{{count}} 个无改动仓库",
+      "moreClean_other": "+{{count}} 个无改动仓库",
+      "clickToOpenGit": "点击仓库在 Git 面板打开"
     }
   },
   "prs": {

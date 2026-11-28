@@ -333,6 +333,7 @@
     "commit": {
       "message": "提交信息",
       "placeholder": "用一行说明改了什么\n\n为什么改",
+      "placeholderForRepo": "为 {{name}} 写提交信息",
       "write": "用 AI 写提交信息",
       "writing": "正在写提交信息…",
       "filesChosen_one": "已选 {{chosen}} / {{count}} 个文件",
@@ -601,5 +602,27 @@
     "jumpToParent": "跳转到父提交 {{oid}}",
     "closeDetails": "关闭提交详情",
     "moreRefs": "+{{count}}"
+  },
+  "repos": {
+    "heading": "仓库",
+    "switchRepository": "切换仓库",
+    "listLabel": "项目仓库列表",
+    "searchPlaceholder": "筛选仓库…",
+    "searchLabel": "筛选仓库",
+    "filteredCount": "{{shown}} / {{total}}",
+    "inThisProject": "当前项目内",
+    "addedFolders": "已添加目录",
+    "projectRoot": "项目根目录",
+    "sessionTag": "当前会话",
+    "missingTag": "缺失",
+    "otherChanges": "其他仓库有未提交的更改",
+    "changesCount_one": "{{count}} 处更改",
+    "changesCount_other": "{{count}} 处更改",
+    "noMatch": "没有匹配的仓库",
+    "keysMove": "↑↓ 移动",
+    "keysSwitch": "↵ 切换",
+    "rescan": "重新扫描",
+    "emptyTitle": "未找到 Git 仓库",
+    "emptyText": "{{name}} 及其子目录中都没有包含 Git 仓库。"
   }
 }

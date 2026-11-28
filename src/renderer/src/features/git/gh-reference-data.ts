@@ -77,10 +77,43 @@ export function useReferenceData(
   return { data: null, error, stackUnavailable }
 }
 
+import {
+  findProjectForRepoPath,
+  isPathWithinRepo,
+  isSingleRootRepoProject,
+  normalizeRepoPathKey,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
+
 /** The repository of the project a reply belongs to, which a bare `#12` and the short form name. */
 export function useProjectRepository(): { owner: string; repo: string } | null {
   const projectPath = useContext(ProjectPathContext)
-  return useGitStore((s) => (projectPath ? (s.status[projectPath]?.remote?.github ?? null) : null))
+  const projects = useProjectsStore((s) => s.projects)
+  return useGitStore((s) => {
+    if (!projectPath) return null
+    const direct = s.status[projectPath]?.remote?.github ?? null
+    if (direct) return direct
+    const owner = findProjectForRepoPath(projects, projectPath)
+    if (!owner || isSingleRootRepoProject(owner)) return null
+    const summaries = s.repositories[owner.path]
+    if (!summaries || summaries.length === 0) return null
+    let best: { owner: string; repo: string } | null = null
+    let bestLen = -1
+    for (const summary of summaries) {
+      if (summary.failed || !summary.github) continue
+      if (isPathWithinRepo(projectPath, summary.root)) {
+        const len = normalizeRepoPathKey(summary.root).length
+        if (len > bestLen) {
+          best = summary.github
+          bestLen = len
+        }
+      }
+    }
+    if (best) return best
+    // Single discovered sub-repository under a plain project root acts as the project's repository.
+    const valid = summaries.filter((summary) => !summary.failed)
+    return valid.length === 1 ? (valid[0]!.github ?? null) : null
+  })
 }
 
 function sameRepository(ref: GitHubReference, repo: { owner: string; repo: string } | null) {

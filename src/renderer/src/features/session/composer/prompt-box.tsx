@@ -22,6 +22,12 @@ import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { rememberReferenceSummary, useGitStore } from '@renderer/stores/git'
+import {
+  collectProjectGitHubRepos,
+  findProjectForRepoPath,
+  resolveActiveRepository,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
@@ -32,7 +38,13 @@ import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import type { DelegateTarget } from './delegation'
 import { ComposerEditor } from './editor'
-import { hashPickerShown, hashRefAt, replaceHashRef, type GitHubRefRow } from './github-picker'
+import {
+  formatGitHubRefInsertion,
+  hashPickerShown,
+  hashRefAt,
+  replaceHashRef,
+  type GitHubRefRow,
+} from './github-picker'
 import { GitHubRefFooter, GitHubRefHeading, GitHubRefItem } from './github-ref-popover'
 import {
   BrowserTabMentionItem,
@@ -88,12 +100,7 @@ import { useBoxText, type PromptBoxState } from './use-prompt-box'
 
 type BotMentionRow = { kind: 'bot'; bot: BotView }
 type PopoverItem =
-  | SlashCommand
-  | BotMentionRow
-  | MentionRow
-  | BrowserTabMentionRow
-  | PluginRow
-  | GitHubRefRow
+  SlashCommand | BotMentionRow | MentionRow | BrowserTabMentionRow | PluginRow | GitHubRefRow
 
 /** What the mention list shows: matching Bots, the project's files, session browser tabs, and plugin offers. */
 interface MentionView extends MentionList {
@@ -187,16 +194,60 @@ export function PromptBox({
   const group = useRef<HTMLDivElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const listId = useId()
-  const githubOwner = useGitStore((s) =>
-    !box.noProject && projectPath ? (s.status[projectPath]?.remote?.github?.owner ?? null) : null,
+  const projects = useProjectsStore((s) => s.projects)
+  const ownerProject = useMemo(
+    () =>
+      !box.noProject && projectPath ? findProjectForRepoPath(projects, projectPath) : undefined,
+    [box.noProject, projectPath, projects],
   )
-  const githubRepoName = useGitStore((s) =>
-    !box.noProject && projectPath ? (s.status[projectPath]?.remote?.github?.repo ?? null) : null,
+  const ownerPath = ownerProject?.path ?? null
+  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
+  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const statusMap = useGitStore((s) => s.status)
+  const activeRepoRoot = useMemo(
+    () =>
+      !box.noProject && projectPath
+        ? resolveActiveRepository({
+            project: ownerProject,
+            summaries,
+            sessionFolder: projectPath,
+            selectedRepo,
+          })
+        : null,
+    [box.noProject, projectPath, ownerProject, summaries, selectedRepo],
   )
-  const githubRepo = useMemo(
-    () => (githubOwner && githubRepoName ? { owner: githubOwner, repo: githubRepoName } : null),
-    [githubOwner, githubRepoName],
-  )
+  const githubReposKey = useMemo(() => {
+    if (box.noProject || !projectPath) return ''
+    const { repos, currentRepo } = collectProjectGitHubRepos({
+      project: ownerProject,
+      sessionFolder: projectPath,
+      activeRepoRoot,
+      statusMap,
+      summaries,
+    })
+    const cur = currentRepo ? `${currentRepo.owner}/${currentRepo.repo}` : ''
+    return `${cur}\0${repos.map((r) => `${r.owner}/${r.repo}`).join(',')}`
+  }, [box.noProject, projectPath, ownerProject, activeRepoRoot, statusMap, summaries])
+  const { githubRepos, currentGitHubRepo } = useMemo(() => {
+    if (!githubReposKey) return { githubRepos: [], currentGitHubRepo: null }
+    const sep = githubReposKey.indexOf('\0')
+    const curStr = githubReposKey.slice(0, sep)
+    const listStr = githubReposKey.slice(sep + 1)
+    const parse = (raw: string) => {
+      const slash = raw.indexOf('/')
+      return slash > 0 ? { owner: raw.slice(0, slash), repo: raw.slice(slash + 1) } : null
+    }
+    return {
+      currentGitHubRepo: curStr ? parse(curStr) : null,
+      githubRepos: listStr
+        ? listStr
+            .split(',')
+            .map(parse)
+            .filter((item): item is { owner: string; repo: string } => item !== null)
+        : [],
+    }
+  }, [githubReposKey])
+  const hasGitHubRepos = githubRepos.length > 0
 
   // Read from the text as values, so a key or a caret move renders the box only when one changes.
   const completedAlive = useBoxText(box, (text, caret) =>
@@ -271,7 +322,7 @@ export function PromptBox({
       (mention!.query !== '' && !filesReady))
 
   const hashKey = useBoxText(box, (text, caret) => {
-    if (!githubRepo) return null
+    if (!hasGitHubRepos) return null
     const found = hashRefAt(text, caret)
     return found ? `${found.start}:${found.query}` : null
   })
@@ -281,8 +332,13 @@ export function PromptBox({
     return { start: Number(hashKey.slice(0, colon)), query: hashKey.slice(colon + 1) }
   }, [hashKey])
   if (hashDismissed !== null && hash?.start !== hashDismissed) setHashDismissed(null)
-  const hashShown = githubRepo !== null && hashPickerShown(hash, hashDismissed, composition)
-  const githubRefs = useGitHubRefPicker(hostId, githubRepo, hashShown ? hash!.query : null)
+  const hashShown = hasGitHubRepos && hashPickerShown(hash, hashDismissed, composition)
+  const githubRefs = useGitHubRefPicker(
+    hostId,
+    githubRepos,
+    hashShown ? hash!.query : null,
+    currentGitHubRepo,
+  )
   const hashOpen = hashShown
 
   const mentionPopover = useMemo<PopoverView>(
@@ -435,7 +491,8 @@ export function PromptBox({
     if (!hash) return
     rememberReferenceSummary(row.item, hostId)
     const current = editor.current?.text() ?? source.text
-    const next = replaceHashRef(current, hash, row.item.url)
+    const insertion = formatGitHubRefInsertion(row.item, currentGitHubRepo)
+    const next = replaceHashRef(current, hash, insertion)
     update(next.text, next.caret)
   }
   const chooseBot = (row: BotMentionRow) => {
@@ -640,7 +697,9 @@ export function PromptBox({
                 showing === 'slash'
                   ? 'w-[min(var(--anchor-width),540px)]'
                   : hashListing
-                    ? 'w-96 max-w-(--available-width)'
+                    ? (hashListing.repos?.length ?? 0) > 1
+                      ? 'w-[440px] max-w-(--available-width)'
+                      : 'w-96 max-w-(--available-width)'
                     : 'w-85 max-w-(--available-width)',
               )}
             >
@@ -722,14 +781,16 @@ export function PromptBox({
                   </div>
                 )}
                 {rows.map((item, index) =>
-                  isBotRow(item) || isPluginRow(item) || isBrowserTabRow(item) ? null : isGitHubRefRow(
-                      item,
-                    ) ? (
+                  isBotRow(item) ||
+                  isPluginRow(item) ||
+                  isBrowserTabRow(item) ? null : isGitHubRefRow(item) ? (
                     <GitHubRefItem
-                      key={`${item.item.kind}:${item.item.number}`}
+                      key={`${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`}
                       id={optionId(index)}
                       row={item}
                       highlighted={index === active}
+                      repos={hashListing?.repos}
+                      currentRepo={hashListing?.currentRepo}
                       onHighlight={() => highlightRow(index)}
                       onChoose={chooseGitHubRef}
                     />
@@ -823,7 +884,9 @@ export function PromptBox({
               {listing && (
                 <MentionFooter
                   list={listing}
-                  more={listing.bots.length + listing.browserTabs.length + listing.plugins.rows.length}
+                  more={
+                    listing.bots.length + listing.browserTabs.length + listing.plugins.rows.length
+                  }
                 />
               )}
               {hashListing && <GitHubRefFooter picker={hashListing} />}

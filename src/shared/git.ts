@@ -630,3 +630,23 @@ export function withLongPaths<E extends Record<string, string | undefined>>(
     [`GIT_CONFIG_VALUE_${index}`]: 'true',
   }
 }
+
+/** Where a project's repository comes from: the project folder, found inside it, or added. */
+export type ProjectRepositorySource = 'root' | 'discovered' | 'added'
+
+/** A light summary of one repository of a project, for choosing which one to look at. */
+export interface RepositorySummary {
+  /** The folder as the project lists it; every `git.*` request takes it as `projectPath`. */
+  root: string
+  name: string
+  source: ProjectRepositorySource
+  branch: string | null // null when detached, unborn or unreadable
+  upstream: string | null // null: not published
+  ahead: number
+  behind: number
+  /** Changed, untracked and conflicted entries, each counted once. */
+  changed: number
+  github: { owner: string; repo: string } | null
+  /** Set when git could not read it, such as when it stopped being a repository. */
+  failed?: true
+}

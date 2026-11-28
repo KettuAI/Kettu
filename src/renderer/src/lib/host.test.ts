@@ -4,6 +4,7 @@ import {
   artifactRefOf,
   forgetHostSessions,
   fromHost,
+  fromHostEvent,
   learnArtifactHost,
   learnRoutineHost,
   routeOf,
@@ -237,5 +238,91 @@ describe('project update and multi-folder host path qualification', () => {
         settings: { branchTemplate: 'kettu/{slug}', copy: [], setup: null, waitForSetup: true },
       }),
     ).toBe(HOST_A)
+  })
+
+  it('qualifies Project.repositories, projects.rescan and git.repositories across hosts', () => {
+    const rescanParams = { path: onHost(HOST_A, '/work/app') }
+    expect(routeOf('projects.rescan', rescanParams)).toBe(HOST_A)
+    expect(toHost('projects.rescan', rescanParams, 0)).toEqual({ path: '/work/app' })
+
+    const rescanned = fromHost(HOST_A, 'projects.rescan', {
+      path: '/work/app',
+      name: 'App',
+      missing: false,
+      lastOpenedAt: 1,
+      repositories: [
+        { path: '/work/app', name: 'app', source: 'root', git: false },
+        { path: '/work/app/api', name: 'api', source: 'discovered', git: true },
+      ],
+    })
+    expect(rescanned).toEqual({
+      path: onHost(HOST_A, '/work/app'),
+      name: 'App',
+      missing: false,
+      lastOpenedAt: 1,
+      repositories: [
+        { path: onHost(HOST_A, '/work/app'), name: 'app', source: 'root', git: false },
+        { path: onHost(HOST_A, '/work/app/api'), name: 'api', source: 'discovered', git: true },
+      ],
+    })
+
+    const event = fromHostEvent(HOST_A, {
+      type: 'projects.changed',
+      projects: [
+        {
+          path: '/work/app',
+          name: 'App',
+          missing: false,
+          lastOpenedAt: 1,
+          repositories: [{ path: '/work/app/web', name: 'web', source: 'discovered', git: true }],
+        },
+      ],
+      noProject: { pinnedAt: null },
+    })
+    expect(event).toEqual({
+      type: 'projects.changed',
+      projects: [
+        {
+          path: onHost(HOST_A, '/work/app'),
+          name: 'App',
+          missing: false,
+          lastOpenedAt: 1,
+          repositories: [
+            { path: onHost(HOST_A, '/work/app/web'), name: 'web', source: 'discovered', git: true },
+          ],
+        },
+      ],
+      noProject: { pinnedAt: null },
+    })
+
+    const repoParams = { projectPath: onHost(HOST_A, '/work/app') }
+    expect(routeOf('git.repositories', repoParams)).toBe(HOST_A)
+    expect(toHost('git.repositories', repoParams, 0)).toEqual({ projectPath: '/work/app' })
+    const summaries = fromHost(HOST_A, 'git.repositories', [
+      {
+        root: '/work/app/api',
+        name: 'api',
+        source: 'discovered',
+        branch: 'main',
+        upstream: 'origin/main',
+        ahead: 1,
+        behind: 0,
+        changed: 2,
+        github: { owner: 'acme', repo: 'api' },
+      },
+    ])
+    expect(summaries).toEqual([
+      {
+        root: onHost(HOST_A, '/work/app/api'),
+        name: 'api',
+        source: 'discovered',
+        branch: 'main',
+        upstream: 'origin/main',
+        ahead: 1,
+        behind: 0,
+        changed: 2,
+        github: { owner: 'acme', repo: 'api' },
+      },
+    ])
   })
 })

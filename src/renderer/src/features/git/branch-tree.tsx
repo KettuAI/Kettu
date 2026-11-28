@@ -323,6 +323,7 @@ export function CommitRow({
   cards,
   onOpened,
   pane = false,
+  panelProjectPath,
 }: {
   status: GitStatus
   commit: CommitSummary
@@ -330,6 +331,8 @@ export function CommitRow({
   onOpened: () => void
   /** The Git pane's row: a second line with the commit's author, id and files, and its lines. */
   pane?: boolean
+  /** Owning panel project folder when `status.projectPath` is a nested or added repository. */
+  panelProjectPath?: string
 }) {
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
@@ -480,6 +483,7 @@ export function CommitRow({
                 commit={commit.oid}
                 nested
                 fromPanel={pane}
+                panelProjectPath={panelProjectPath}
                 onOpened={onOpened}
               />
             ))

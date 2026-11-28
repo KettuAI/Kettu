@@ -32,9 +32,10 @@ import {
 } from '@renderer/stores/git'
 import { diffId, openFile } from '@renderer/stores/files'
 import { useViewStore } from '@renderer/stores/view'
-import { openChangeDiff } from '../open-change-diff'
+import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
 import { projectRelative } from '../sync'
+import { sameRepoPath } from '@renderer/stores/project-repos'
 import { type Loaded, useFileDiff } from '../use-git-data'
 import { committable, leftOutExcept, tickState, toggled } from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
@@ -48,12 +49,15 @@ const KEPT = { fromPanel: true }
 /** The working tree's changed files, ticked for the next commit; each row expands its diff inline. */
 export function ChangesPage({
   panel,
+  panelProjectPath,
   status,
   changes,
   textarea,
 }: {
   /** The side panel the pane shows in, whose row the diffs open in. */
   panel: string
+  /** Owning panel project folder when `status.projectPath` is a nested or added repository. */
+  panelProjectPath?: string
   status: GitStatus
   changes: Loaded<ChangedFile[]>
   /** The commit box's field, which an opener's wish for the box focuses. */
@@ -61,6 +65,8 @@ export function ChangesPage({
 }) {
   const { t } = useTranslation('git')
   const { projectPath } = status
+  const ownerFolder = panelProjectPath ?? projectPath
+  const isSubRepo = !sameRepoPath(projectPath, ownerFolder)
   const { data, error } = changes
   const leftOut = useGitStore((s) => s.leftOut[projectPath] ?? NO_PATHS)
   const ask = useGitStore((s) => s.commitAsk[projectPath])
@@ -139,10 +145,14 @@ export function ChangesPage({
             <FileEntry
               key={file.path}
               status={status}
+              panelProjectPath={isSubRepo ? ownerFolder : undefined}
               file={file}
               ticked={false}
               expanded={expandedPaths.has(file.path)}
-              shown={shown === `diff:${diffId({ path: file.path, ref: null })}`}
+              shown={
+                shown ===
+                `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
+              }
               onTick={() => {}}
               onToggle={() => toggleOpen(file.path)}
               blocked={blocked}
@@ -192,10 +202,14 @@ export function ChangesPage({
             <FileEntry
               key={file.path}
               status={status}
+              panelProjectPath={isSubRepo ? ownerFolder : undefined}
               file={file}
               ticked={!leftOut.includes(file.path)}
               expanded={expandedPaths.has(file.path)}
-              shown={shown === `diff:${diffId({ path: file.path, ref: null })}`}
+              shown={
+                shown ===
+                `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
+              }
               onTick={(on) => setLeftOut(projectPath, toggled(leftOut, file.path, on))}
               onToggle={() => toggleOpen(file.path)}
               blocked={blocked}
@@ -223,6 +237,7 @@ function Loading() {
 /** One changed file: its tick, name and line counts, with an inline diff below while expanded. */
 function FileEntry({
   status,
+  panelProjectPath,
   file,
   ticked,
   expanded,
@@ -232,6 +247,7 @@ function FileEntry({
   blocked,
 }: {
   status: GitStatus
+  panelProjectPath?: string
   file: ChangedFile
   ticked: boolean
   expanded: boolean
@@ -248,13 +264,18 @@ function FileEntry({
   // The two folders nearest the file say enough; the tooltip has the whole path.
   const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
   const conflicted = file.status === 'conflicted'
+  const root = status.repo?.root ?? status.projectPath
+  const targetFolder = panelProjectPath ?? status.projectPath
   const inProject =
     file.status === 'deleted'
       ? null
-      : projectRelative(status.repo?.root ?? status.projectPath, status.projectPath, file.path)
-  const openDiffTab = (): void => openChangeDiff(status, file, null, KEPT)
+      : panelProjectPath
+        ? repoFileInProject(root, panelProjectPath, file.path)
+        : projectRelative(root, status.projectPath, file.path)
+  const openDiffTab = (): void =>
+    openChangeDiff(status, file, null, panelProjectPath ? { ...KEPT, panelProjectPath } : KEPT)
   const openProjectFile = (): void => {
-    if (inProject !== null) openFile(status.projectPath, inProject, null, KEPT)
+    if (inProject !== null) openFile(targetFolder, inProject, null, KEPT)
   }
   const discardFile = (): void => {
     openGitDialog(status.projectPath, { kind: 'discard', paths: [file.path] })
