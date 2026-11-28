@@ -14,6 +14,7 @@ import type { Platform } from '@shared/platform'
 import type { ConfigOption, StopReason, TokenTotals, ToolEntry } from '@shared/thread'
 import {
   AgentRequestError,
+  RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
   type ConnectionHooks,
@@ -856,7 +857,7 @@ export class PiConnection implements AgentConnection {
     if (existing) await this.closeSession(sessionId)
     const source = await this.fileOf(sessionId, sourceCwd)
     if (!source) {
-      throw new AgentRequestError('agent_error', t('rewind.noPoint'))
+      throw new RewindPointMissingError(t('rewind.noPoint'))
     }
     const temp = this.blank(cwd, {})
     temp.id = sessionId
@@ -871,7 +872,7 @@ export class PiConnection implements AgentConnection {
       const effectiveLeaf = resolveEffectiveLeaf(entries, history.leafId ?? null, preferredLeaf)
       const target = rewindEntry(activeBranch(entries, effectiveLeaf), point)
       if (!target) {
-        throw new AgentRequestError('agent_error', t('rewind.noPoint'))
+        throw new RewindPointMissingError(t('rewind.noPoint'))
       }
       if (!target.hasPriorHistory) return { sessionId: '' }
       const forked = await proc.rpc.request<{ cancelled?: boolean }>({

@@ -47,7 +47,14 @@ import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
 import { carriedLevel } from '@shared/effort'
-import { canEditAt, promptLine, promptOccurrence, turnsFrom, usedAtEnd } from '@shared/rewind'
+import {
+  canEditAt,
+  hasAgentOutput,
+  promptLine,
+  promptOccurrence,
+  turnsFrom,
+  usedAtEnd,
+} from '@shared/rewind'
 import { firstLine, outlineText } from '@shared/outline'
 import { limitLevel, limitsForModel } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
@@ -225,6 +232,7 @@ import { carryMode, lostValues, lostValuesNotice, type LostValue } from './confi
 import {
   AgentRequestError,
   promptBlocks,
+  RewindPointMissingError,
   skillNotice,
   SideQuestionUnsupported,
   type AgentConnection,
@@ -11039,19 +11047,26 @@ export class SessionManager {
       throw new HostError('restricted', t('session.subagent.noFork'))
     }
     const source = await this.revive(sessionId)
-    // The fork copies the agent's session, which an edit not yet sent has not cut.
-    if (source.record.rewound) {
+    // Whole-session forks copy the agent's session, so a pending rewind must cut it first.
+    // Forks from an explicit reply pass a fork point and leave any pending rewind on source intact.
+    if (entryId === undefined && source.record.rewound) {
       await this.applyRewind(source).catch((error: unknown) => {
         throw agentError(error)
       })
     }
     const status = source.thread.session.status
     const turnRuns = status === 'running' || status === 'awaiting_permission'
-    if (status !== 'closed' && !turnRuns && (status !== 'ready' || !source.connection)) {
+    if (
+      status !== 'closed' &&
+      !turnRuns &&
+      (status !== 'ready' || (!source.connection && !source.record.rewound))
+    ) {
       throw busyError(status)
     }
     const at = entryId ?? (turnRuns ? replyBeforeTurn(source.thread) : undefined)
-    const cut = at === undefined ? null : forkCut(source.thread, at)
+    // While source has an unapplied rewind, the agent still holds set-aside turns past the end of
+    // source.thread, so an explicit reply fork must always carry a ForkPoint.
+    const cut = at === undefined ? null : forkCut(source.thread, at, Boolean(source.record.rewound))
     // Nothing before the running turn, or a reply of it, has no end to cut at yet.
     if (turnRuns && cut === null) throw busyError(status)
     // A reply of an agent that had the session before goes to that agent, as a takeover would.
@@ -11245,6 +11260,8 @@ export class SessionManager {
     }
     for (const key of [
       'queue',
+      'rewound',
+      'carried',
       'pinnedAt',
       'archivedAt',
       'leftSubSessions',
@@ -12616,14 +12633,38 @@ export class SessionManager {
       text: promptLine(entry.content),
       occurrence: promptOccurrence(live.thread, at),
     }
-    await this.stageRewind(live, point)
+    const suffixAt = (): PositionedEntry[] =>
+      live.thread.order.slice(at).flatMap((id) => {
+        const item = live.thread.byId[id]
+        const pos = live.positions.get(id)
+        return item && pos !== undefined ? [{ pos, entry: item }] : []
+      })
+    const previewAside = suffixAt()
+    const priorBefore = live.record.rewound
+    const priorCutBefore = live.setAside?.[0]?.pos
+    const afterPriorBefore =
+      priorBefore !== undefined &&
+      priorCutBefore !== undefined &&
+      previewAside[0] !== undefined &&
+      previewAside[0].pos >= priorCutBefore
+    // When rewinding an entry added after an already-pending cut (e.g. a failed send while
+    // rewound), keep the earlier staged cut instead of trying to stage an unsent prompt.
+    if (!afterPriorBefore) {
+      await this.stageRewind(
+        live,
+        point,
+        previewAside.map(({ entry: item }) => item),
+      )
+    }
     const content = await this.composerCopy(live, entry.content)
-    const aside = live.thread.order.slice(at).flatMap((id) => {
-      const item = live.thread.byId[id]
-      const pos = live.positions.get(id)
-      return item && pos !== undefined ? [{ pos, entry: item }] : []
-    })
+    const aside = suffixAt()
     const prior = live.record.rewound
+    const priorCutPos = live.setAside?.[0]?.pos
+    const afterPrior =
+      prior !== undefined &&
+      priorCutPos !== undefined &&
+      aside[0] !== undefined &&
+      aside[0].pos >= priorCutPos
     const carried = live.record.carried
     const carry =
       carried && aside.some((item) => item.entry.id === carried.entryId)
@@ -12634,11 +12675,11 @@ export class SessionManager {
     const stowed = lastTurn ? { ...lastTurn } : undefined
     if (stowed) delete stowed.continuesAt
     live.record.rewound = {
-      entryId,
+      entryId: afterPrior ? prior.entryId : entryId,
       turns: turnsFrom(live.thread, at) + (prior?.turns ?? 0),
       draft: prior?.draft ?? draft,
       used: prior ? prior.used : (live.thread.session.usage?.used ?? null),
-      point,
+      point: afterPrior ? prior.point : point,
       ...(carry ? { carry } : {}),
       ...(stowed ? { lastTurn: stowed } : {}),
     }
@@ -12654,6 +12695,7 @@ export class SessionManager {
     const usage = live.thread.session.usage
     this.stopSuggesting(live.id)
     this.update(live, {
+      ...(live.thread.session.status === 'failed' ? { status: 'closed' } : {}),
       rewound: { turns: live.record.rewound.turns },
       ...(usage && used !== null ? { usage: { ...usage, used } } : {}),
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
@@ -12804,12 +12846,25 @@ export class SessionManager {
    * An agent whose cut takes back the files stages it as the edit goes back, so the files go back
    * with the turns; when that fails nothing has changed.
    */
-  private async stageRewind(live: Live, point: RewindPoint): Promise<void> {
+  private async stageRewind(
+    live: Live,
+    point: RewindPoint,
+    suffix: readonly ThreadEntry[],
+  ): Promise<void> {
     const connection = await this.fileRewinder(live)
     if (!connection) return
     try {
       await connection.stageRewind!(live.record.acpSessionId, await this.cwdOf(live), point)
     } catch (error) {
+      // A trailing turn that failed before reaching the agent has no agent history or file edits.
+      if (
+        error instanceof RewindPointMissingError &&
+        suffix.length > 0 &&
+        !hasAgentOutput(suffix) &&
+        !live.record.rewound
+      ) {
+        return
+      }
       throw agentError(error)
     }
   }
@@ -12863,7 +12918,7 @@ export class SessionManager {
     const rewound = record.rewound
     if (!rewound) return
     const agent = this.deps.agents.name(record.agentId)
-    const from = record.acpSessionId
+    let from = record.acpSessionId
     let cut: RewoundSession = { sessionId: from }
     if (from !== '') {
       const runtime = await this.deps.agents.ensureReady(record.agentId)
@@ -12871,21 +12926,38 @@ export class SessionManager {
       if (!runtime.init.capabilities.rewind || !connection.rewindSession) {
         throw new HostError('restricted', t('rewind.unsupported', { agent }))
       }
-      if (connection.rewindsOpen) await this.connect(live)
-      try {
-        cut = await connection.rewindSession(
-          from,
-          await this.cwdOf(live),
-          rewound.point,
-          record.customTitle ?? live.thread.session.title,
-        )
-      } catch (error) {
-        const mapped = agentError(error)
-        throw new HostError(
-          mapped.code,
-          t('rewind.failed', { reason: mapped.message }),
-          mapped.data,
-        )
+      if (connection.rewindsOpen) {
+        await this.connect(live)
+        from = record.acpSessionId
+        cut = { sessionId: from }
+      }
+      if (from !== '') {
+        try {
+          cut = await connection.rewindSession(
+            from,
+            await this.cwdOf(live),
+            rewound.point,
+            record.customTitle ?? live.thread.session.title,
+          )
+        } catch (error) {
+          const asideEntries = (live.setAside ?? []).map(({ entry }) => entry)
+          // Only treat a missing rewind point as "agent is already before this cut" when the
+          // set-aside suffix has no agent-recorded output (e.g. a trailing turn that failed before
+          // entering the agent's own history).
+          if (!(
+            error instanceof RewindPointMissingError &&
+            asideEntries.length > 0 &&
+            !hasAgentOutput(asideEntries)
+          )) {
+            const mapped = agentError(error)
+            throw new HostError(
+              mapped.code,
+              t('rewind.failed', { reason: mapped.message }),
+              mapped.data,
+            )
+          }
+          cut = { sessionId: from }
+        }
       }
     }
     if (live.record !== record || record.rewound !== rewound) return
@@ -17251,6 +17323,7 @@ export function replyBeforeTurn(thread: Pick<ThreadState, 'order' | 'byId'>): st
 export function forkCut(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   entryId: string,
+  forcePoint = false,
 ): { entries: ThreadEntry[]; point: ForkPoint } | null {
   const entry = thread.byId[entryId]
   if (entry?.kind !== 'agent') throw new HostError('invalid_params', t('session.noForkPoint'))
@@ -17265,7 +17338,7 @@ export function forkCut(
   if (thread.order.slice(at + 1, end).some((id) => thread.byId[id]?.kind === 'agent')) {
     throw new HostError('invalid_params', t('session.noForkPoint'))
   }
-  if (end === thread.order.length) return null
+  if (end === thread.order.length && !forcePoint) return null
   const messageId = entryMessageId(entryId)
   if (messageId === null) throw new HostError('invalid_params', t('session.noForkPoint'))
   const entries = thread.order.slice(0, end).map((id) => thread.byId[id]!)

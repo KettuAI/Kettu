@@ -18,6 +18,7 @@ import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@
 import {
   AgentRequestError,
   optionAnswer,
+  RewindPointMissingError,
   SideQuestionUnsupported,
   type AgentConnection,
   type AgentInit,
@@ -631,10 +632,11 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /** A session's transcript as records, read whole; a cut needs the turns a compaction folded. */
-  private async transcript(sessionId: string, cwd: string) {
+  private async transcript(sessionId: string, cwd: string, missingPoint = false) {
     const root = path.join(this.configFolder(), 'projects')
     const file = await findClaudeTranscript(root, cwd, sessionId)
     if (!file) {
+      if (missingPoint) throw new RewindPointMissingError(t('rewind.noPoint'))
       throw new AgentRequestError('agent_error', t('agentRun.noSession', { id: sessionId }))
     }
     return transcriptRecords(await readFile(file, 'utf8'))
@@ -963,10 +965,10 @@ export class ClaudeConnection implements AgentConnection {
     const sdk = this.requireSdk()
     let upTo: string | null
     try {
-      upTo = rewindCut(await this.transcript(sessionId, cwd), point)
+      upTo = rewindCut(await this.transcript(sessionId, cwd, true), point)
     } catch (error) {
       if (!(error instanceof RewindPointMissing)) throw error
-      throw new AgentRequestError('agent_error', t('rewind.noPoint'))
+      throw new RewindPointMissingError(t('rewind.noPoint'))
     }
     if (upTo === null) return { sessionId: '' }
     const forked = await this.withConfigDir(() =>

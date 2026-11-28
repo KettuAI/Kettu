@@ -830,3 +830,344 @@ it('keeps rewind hidden and restricted for drivers without native rewind support
     window.request('sessions.rewind', { sessionId: id, entryId: hello.id, draft: [] }),
   ).rejects.toMatchObject({ code: 'restricted' })
 })
+
+/** A Codex session helper whose completed turns also emit an agent message with a forkable id. */
+async function sessionWithReplies(texts: string[]) {
+  const { server, started } = appServer()
+  let nextReply = 0
+  const host = await start(server)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'codex',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await vi.waitFor(() => expect(started.has(text)).toBe(true))
+    const { threadId, turnId } = started.get(text)!
+    const replyId = `msg-${++nextReply}`
+    const replyText = `reply:${text}`
+    const items = server.history.get(threadId) ?? []
+    items.push(
+      {
+        turnId,
+        item: {
+          type: 'userMessage',
+          id: `u-${nextReply}`,
+          content: [{ type: 'text', text, text_elements: [] }],
+        },
+      },
+      { turnId, item: { type: 'agentMessage', id: replyId, text: replyText, phase: null } },
+    )
+    server.history.set(threadId, items)
+    server.notify('item/completed', {
+      threadId,
+      turnId,
+      item: { type: 'agentMessage', id: replyId, text: replyText },
+    })
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+    await window.until(
+      () =>
+        window
+          .entries(id)
+          .some((entry) => entry.kind === 'agent' && entry.markdown === replyText) &&
+        window.summary(id)?.status === 'ready',
+    )
+    return {
+      threadId,
+      turnId,
+      reply: window
+        .entries(id)
+        .find((entry) => entry.kind === 'agent' && entry.markdown === replyText)!,
+    }
+  }
+  const replies: Record<string, { threadId: string; turnId: string; reply: ThreadEntry }> = {}
+  for (const text of texts) replies[text] = await send(text)
+  return { server, started, host, window, id, send, replies }
+}
+
+it('does not deadlock when rewinding a trailing failed turn that never entered agent history', async () => {
+  const { server, started, window, id, send } = await sessionWithReplies(['one'])
+  server.on('turn/start', (params, self) => {
+    const text = (params.input as { text?: string }[])[0]?.text
+    if (text === 'bad image') throw new FakeRpcError(-32603, 'Invalid image')
+    const turnId = self.nextTurnId()
+    if (text) started.set(text, { threadId: params.threadId as string, turnId })
+    return { turn: turn(turnId) }
+  })
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'bad image' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  expect(started.has('bad image')).toBe(false)
+
+  const bad = entryOf(window, id, 'bad image')
+  await window.request('sessions.rewind', { sessionId: id, entryId: bad.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+  expect(said(window.entries(id))).toEqual(['one'])
+
+  // Next send must recover cleanly instead of deadlocking on rewind.noPoint.
+  await send('two fixed')
+  expect(server.sent('thread/revert')).toEqual([])
+  expect(said(window.entries(id))).toEqual(['one', 'two fixed'])
+  expect(window.thread(id).session.rewound).toBeNull()
+})
+
+it('recovers status and sends cleanly after rewinding a connect-failed trailing turn', async () => {
+  const { server, started, window, id, send } = await sessionWithReplies(['one'])
+  // Release the connection cleanly (closed status) so the next send must reconnect via thread/resume.
+  const one = entryOf(window, id, 'one')
+  await window.request('sessions.rewind', { sessionId: id, entryId: one.id, draft: [] })
+  await window.request('sessions.putBack', { sessionId: id })
+  await window.untilStatus(id, 'closed')
+
+  let failResume = true
+  server.on('thread/resume', (params) => {
+    if (failResume) throw new FakeRpcError(-32603, 'upstream unavailable')
+    return threadResponse(params.threadId as string)
+  })
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'lost on connect' }],
+  })
+  await window.untilStatus(id, 'failed')
+  expect(started.has('lost on connect')).toBe(false)
+
+  const failed = entryOf(window, id, 'lost on connect')
+  await window.request('sessions.rewind', { sessionId: id, entryId: failed.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+  expect(window.summary(id)?.status).toBe('closed')
+
+  failResume = false
+  await send('recovered')
+  expect(server.sent('thread/revert')).toEqual([])
+  expect(said(window.entries(id))).toEqual(['one', 'recovered'])
+  expect(window.thread(id).session.rewound).toBeNull()
+})
+
+it('allows whole-session fork after rewinding a trailing failed turn', async () => {
+  const { server, started, window, id } = await sessionWithReplies(['one'])
+  server.on('turn/start', (params, self) => {
+    const text = (params.input as { text?: string }[])[0]?.text
+    if (text === 'rejected') throw new FakeRpcError(-32603, 'Request rejected')
+    const turnId = self.nextTurnId()
+    if (text) started.set(text, { threadId: params.threadId as string, turnId })
+    return { turn: turn(turnId) }
+  })
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'rejected' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  const rejected = entryOf(window, id, 'rejected')
+  await window.request('sessions.rewind', { sessionId: id, entryId: rejected.id, draft: [] })
+
+  const forked = await window.request('sessions.fork', { sessionId: id })
+  expect(forked.id).not.toBe(id)
+  expect(server.sent('thread/revert')).toEqual([])
+  expect(server.sent('thread/fork')).toHaveLength(1)
+  expect(window.thread(id).session.rewound).toBeNull()
+  const openedFork = await window.open(forked.id)
+  expect(said(openedFork.entries)).toEqual(['one'])
+})
+
+it('forks from an earlier reply without committing or being blocked by a pending rewind', async () => {
+  const { server, window, id, replies } = await sessionWithReplies(['one', 'two', 'three'])
+  // Make revert fail so any attempt to applyRewind on source during an explicit-reply fork fails.
+  server.on('thread/revert', () => {
+    throw new FakeRpcError(-32603, 'revert should not run')
+  })
+
+  const three = entryOf(window, id, 'three')
+  await window.request('sessions.rewind', { sessionId: id, entryId: three.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+
+  // 1) Fork from an earlier reply in the middle of source.thread (reply to 'one').
+  const forkOne = await window.request('sessions.fork', {
+    sessionId: id,
+    entryId: replies.one!.reply.id,
+  })
+  expect(server.sent('thread/revert')).toEqual([])
+  expect(server.sent('thread/fork').at(-1)).toMatchObject({ lastTurnId: replies.one!.turnId })
+  expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+  expect(said((await window.open(forkOne.id)).entries)).toEqual(['one'])
+
+  // 2) Fork from the latest visible reply before the pending rewind (reply to 'two'):
+  // must still pass lastTurnId so the unapplied set-aside turn ('three') is not leaked into the fork.
+  const forkTwo = await window.request('sessions.fork', {
+    sessionId: id,
+    entryId: replies.two!.reply.id,
+  })
+  expect(server.sent('thread/revert')).toEqual([])
+  expect(server.sent('thread/fork').at(-1)).toMatchObject({ lastTurnId: replies.two!.turnId })
+  expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+  expect(said((await window.open(forkTwo.id)).entries)).toEqual(['one', 'two'])
+
+  // 3) Even after a failed send (applyRewind failure leaves status='ready' and connection=null),
+  // forking from an earlier reply still succeeds and leaves source's pending rewind intact.
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'three retry' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  const revertsBefore = server.sent('thread/revert').length
+  const forkAfterFail = await window.request('sessions.fork', {
+    sessionId: id,
+    entryId: replies.one!.reply.id,
+  })
+  expect(server.sent('thread/revert')).toHaveLength(revertsBefore)
+  expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+  expect(said((await window.open(forkAfterFail.id)).entries)).toEqual(['one'])
+
+  // Source's pending rewind can still be put back untouched.
+  await window.request('sessions.putBack', { sessionId: id })
+  await window.until(() => said(window.entries(id)).includes('three'))
+})
+
+it('still fails with rewind.noPoint when set-aside turns contain completed agent output', async () => {
+  const { server, started, window, id } = await sessionWithReplies(['one', 'two'])
+  const two = entryOf(window, id, 'two')
+  // Simulate the agent losing 'two' from its history even though Kettu recorded a full turn for it.
+  const { threadId, turnId } = started.get('two')!
+  started.delete('two')
+  server.history.set(
+    threadId,
+    (server.history.get(threadId) ?? []).filter((entry) => entry.turnId !== turnId),
+  )
+
+  await window.request('sessions.rewind', { sessionId: id, entryId: two.id, draft: [] })
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'two replacement' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  const notice = window.entries(id).find((entry) => entry.kind === 'notice')
+  expect(notice).toMatchObject({
+    description: expect.stringMatching(/no longer has this message/i),
+  })
+  expect(started.has('two replacement')).toBe(false)
+  expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+
+  // Set-aside turns remain intact for putBack.
+  await window.request('sessions.putBack', { sessionId: id })
+  await window.until(() => said(window.entries(id)).includes('two'))
+})
+
+it('preserves the original earlier rewind point when rewinding a newly failed send while rewound', async () => {
+  const { server, started, window, id, send } = await sessionWithReplies(['one', 'two'])
+  const two = entryOf(window, id, 'two')
+  const turnOfTwo = started.get('two')!.turnId
+
+  let failRevert = true
+  server.on('thread/revert', (params) => {
+    if (failRevert) throw new FakeRpcError(-32603, 'temporary revert failure')
+    const order = [...started]
+    const at = order.findIndex(([, sent]) => sent.turnId === params.beforeTurnId)
+    if (at >= 0) {
+      for (const [text] of order.slice(at)) started.delete(text)
+    }
+    return { thread: threadResponse(params.threadId as string).thread }
+  })
+
+  // 1) Rewind completed turn 'two'.
+  await window.request('sessions.rewind', { sessionId: id, entryId: two.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+
+  // 2) Send 'two failed', which fails inside applyRewind and stays in thread after the cut.
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'two failed' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+
+  // 3) Click Edit from here on 'two failed': must preserve 'two' as the agent rewind point.
+  const twoFailed = entryOf(window, id, 'two failed')
+  const { content } = await window.request('sessions.rewind', {
+    sessionId: id,
+    entryId: twoFailed.id,
+    draft: [],
+  })
+  expect(content).toEqual([{ type: 'text', text: 'two failed' }])
+  await window.until(() => !said(window.entries(id)).includes('two failed'))
+  expect(said(window.entries(id))).toEqual(['one'])
+
+  // 4) Once revert succeeds, the next send cuts at the original turnOfTwo and succeeds cleanly.
+  failRevert = false
+  await send('two finally works')
+  expect(server.sent('thread/revert').at(-1)).toEqual({
+    threadId: started.get('one')!.threadId,
+    beforeTurnId: turnOfTwo,
+  })
+  expect(said(window.entries(id))).toEqual(['one', 'two finally works'])
+  expect(window.thread(id).session.rewound).toBeNull()
+})
+
+it('skips staging and committing an unsent trailing failed turn in OpenCode', async () => {
+  const { server, prompts, driver } = openCode()
+  server.on('GET', /\/message\?/, () => ({
+    data: prompts.map((prompt) => ({
+      id: prompt.id,
+      type: 'user',
+      text: prompt.text,
+      content: [{ type: 'text', text: prompt.text }],
+    })),
+    cursor: {},
+  }))
+  server.on('POST', /\/prompt$/, ({ path, body }) => {
+    const text = (body as { text: string }).text
+    if (text.includes('broken upload')) {
+      throw new ServerError(400, 'BadRequestError', 'Image rejected')
+    }
+    const sessionId = path.split('/')[3]!
+    const message = { id: `msg_u${prompts.length + 1}`, text }
+    prompts.push(message)
+    const events = recorded('turn')
+    const turnEvents = JSON.parse(
+      JSON.stringify(events).replaceAll(rootOf(events), sessionId),
+    ) as ServerEvent[]
+    queueMicrotask(() => server.push(...turnEvents))
+    return { data: { id: message.id, sessionID: sessionId, type: 'user' } }
+  })
+
+  const host = await startTestHost({
+    fakeAs: ['opencode'],
+    programVersions: { opencode: '2.3.2' },
+    drivers: { 'opencode-server': driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'opencode',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+  await send('one')
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'broken upload' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  const broken = entryOf(window, id, 'broken upload')
+  await window.request('sessions.rewind', { sessionId: id, entryId: broken.id, draft: [] })
+  await window.until(() => !said(window.entries(id)).includes('broken upload'))
+  expect(said(window.entries(id))).toEqual(['one'])
+
+  await send('fixed upload')
+  expect(said(window.entries(id))).toEqual(['one', 'fixed upload'])
+  expect(window.thread(id).session.rewound).toBeNull()
+})
