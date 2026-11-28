@@ -943,6 +943,7 @@ export class AgentManager {
   private updateCheckAll = false
   private updateAbort: AbortController | null = null
   private updateTimer: ReturnType<typeof setTimeout> | null = null
+  private updateChecksScheduled = false
   private registryTimer: ReturnType<typeof setTimeout> | null = null
   /** The Registry's listing as last read, live or from disk; null until one is. */
   private listing: RegistryAgents | null = null
@@ -1298,6 +1299,13 @@ export class AgentManager {
   async redetect(): Promise<AgentStatus[]> {
     this.npmConfigs.clear()
     await this.refreshHarnesses([...this.harnesses.values()], true)
+    // A recovered login shell or reloaded environment may reveal checkable harnesses that were
+    // absent at startup, so re-evaluate the update check timer when background checks are active.
+    if (this.updateChecksScheduled && !this.stopped) {
+      if (this.updateTimer) clearTimeout(this.updateTimer)
+      this.updateTimer = null
+      this.scheduleUpdateChecks()
+    }
     return this.statuses()
   }
 
@@ -2622,7 +2630,9 @@ export class AgentManager {
    * each check.
    */
   scheduleUpdateChecks(): void {
-    if (this.updateTimer || this.stopped) return
+    if (this.stopped) return
+    this.updateChecksScheduled = true
+    if (this.updateTimer) return
     const harnesses = this.checkable()
     if (harnesses.length === 0) return
     const next = Math.min(...harnesses.map((h) => this.checkDue(h)))
@@ -4065,6 +4075,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.stopped = true
+    this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
     this.updateTimer = null
     if (this.registryTimer) clearTimeout(this.registryTimer)

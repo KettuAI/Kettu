@@ -564,16 +564,17 @@ export interface RememberedInit {
 }
 
 /**
- * What the last update check found for each package agent: the newest adapter and the CLI it
- * carries. Whether that is an update follows from what is installed, so it is not stored. Beside
- * it, which version of Kettu's own install runs, and what moved it.
+ * What the last update check found for each harness: the newest package adapter (and the CLI it
+ * carries) and/or the newest version of the user's own program. Whether that is an update follows
+ * from what is installed, so it is not stored. Beside it, which version of Kettu's own install
+ * runs, and what moved it.
  */
 export interface AgentUpdatesFile {
   version: 1
   /**
-   * `attemptedAt`: when a check last ran, found or failed, null before any; `checkedAt` and
-   * `latest`: the last one that found something, or null. Files written before `attemptedAt` take
-   * `checkedAt` for it.
+   * `attemptedAt`: when a check last ran, found or failed, null before any; `checkedAt`, `latest`
+   * and `cli`: the last check that found a package or program version, or null. Files written
+   * before `attemptedAt` take `checkedAt` for it.
    */
   agents: Partial<
     Record<
@@ -582,7 +583,7 @@ export interface AgentUpdatesFile {
         checkedAt: number | null
         attemptedAt: number | null
         latest: AgentUpdate | null
-        /** The newest version of the user's own CLI on npm. */
+        /** The newest version of the user's own CLI (from npm, Homebrew or an official endpoint). */
         cli?: string
         /** The update whose notice the user dismissed, until a newer one is found. */
         skipped?: AgentUpdate
@@ -1488,14 +1489,26 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
     const entry = data.agents[id]
     if (!isRecord(entry)) continue
     const latest = isRecord(entry.latest) ? entry.latest : null
+    const rawCheckedAt = isTime(entry.checkedAt) ? entry.checkedAt : null
     const found =
       latest &&
-      isTime(entry.checkedAt) &&
+      rawCheckedAt !== null &&
       isVersion(latest.adapterVersion) &&
       (latest.cliVersion === null || isVersion(latest.cliVersion))
         ? { adapterVersion: latest.adapterVersion, cliVersion: latest.cliVersion }
         : null
-    const checkedAt = found && isTime(entry.checkedAt) ? entry.checkedAt : null
+    const rawCli = isVersion(entry.cli) ? entry.cli : null
+    // Earlier versions dropped `checkedAt` on load whenever `latest` was null (CLI-only harnesses)
+    // and then persisted `checkedAt: null` alongside `attemptedAt` and `cli`. Recover that time
+    // only for `checkedAt === null` so corrupt non-time values are still rejected.
+    const cliCheckedAt =
+      rawCli && rawCheckedAt !== null
+        ? rawCheckedAt
+        : rawCli && entry.checkedAt === null && isTime(entry.attemptedAt)
+          ? entry.attemptedAt
+          : null
+    const cli = cliCheckedAt !== null ? rawCli : null
+    const checkedAt = found && rawCheckedAt !== null ? rawCheckedAt : cliCheckedAt
     const attemptedAt = isTime(entry.attemptedAt) ? entry.attemptedAt : checkedAt
     const skippedEntry = isRecord(entry.skipped) ? entry.skipped : null
     const skipped =
@@ -1507,7 +1520,6 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
             cliVersion: skippedEntry.cliVersion,
           }
         : null
-    const cli = isVersion(entry.cli) ? entry.cli : null
     const skippedCli = isVersion(entry.skippedCli) ? entry.skippedCli : null
     const versions = parseRunVersions(entry)
     if (attemptedAt === null && Object.keys(versions).length === 0) continue

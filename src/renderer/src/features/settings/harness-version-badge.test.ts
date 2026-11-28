@@ -469,4 +469,102 @@ describe('Settings > Harnesses badge rendering', () => {
     const html2 = r2(createElement(s2.HarnessGroupActions))
     expect(html2).not.toContain('all up to date')
   })
+
+  it('renders consistent badges across Claude Code, Minion Code, npm Codex, and script Antigravity after restart', () => {
+    const checkedAt = Date.now() - 5 * 60_000
+    const claude = makeStatus({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      version: '2.1.332',
+      package: {
+        name: '@anthropic-ai/claude-agent-sdk',
+        version: '0.3.314',
+        installed: true,
+        isSdk: true,
+      },
+      cli: {
+        command: 'claude',
+        installed: {
+          path: '/Users/test/.local/bin/claude',
+          version: '2.1.332',
+          variable: null,
+          problem: null,
+        },
+        method: 'script',
+        update: null,
+        checkable: true,
+        newerVersion: null,
+      },
+      updateCheckedAt: checkedAt,
+    })
+    const minion = makeStatus({
+      id: 'minion',
+      harnessId: 'minion',
+      harnessName: 'Minion Code',
+      version: '0.1.45',
+      cli: null,
+      release: { version: '0.1.45', registry: true },
+      updateCheckedAt: checkedAt,
+    })
+    const codex = makeStatus({
+      id: 'codex',
+      harnessId: 'codex',
+      harnessName: 'Codex',
+      version: '0.172.0',
+      cli: {
+        command: 'codex',
+        installed: {
+          path: '/Users/test/.npm-global/bin/codex',
+          version: '0.172.0',
+          variable: null,
+          problem: null,
+        },
+        method: 'npm',
+        update: null,
+        checkable: true,
+        newerVersion: null,
+      },
+      updateCheckedAt: checkedAt,
+    })
+    const antigravity = makeStatus({
+      id: 'antigravity',
+      harnessId: 'antigravity',
+      harnessName: 'Google Antigravity',
+      version: '1.5.18',
+      cli: {
+        command: 'agy',
+        installed: {
+          path: '/Users/test/.local/bin/agy',
+          version: '1.5.18',
+          variable: null,
+          problem: null,
+        },
+        method: 'script',
+        update: { version: '1.5.19', command: 'agy update' },
+        checkable: true,
+        newerVersion: '1.5.19',
+      },
+      updateCheckedAt: checkedAt,
+    })
+    const statuses = [claude, minion, codex, antigravity]
+    const { section, render } = loadTestHarness(statuses)
+
+    const actionsHtml = render(createElement(section.HarnessGroupActions))
+    expect(actionsHtml).toMatch(/Checked \d+ min ago · 1 update/)
+
+    expect(render(createElement(section.HarnessListItem, { status: claude }))).toContain(
+      'Up to date',
+    )
+    expect(render(createElement(section.HarnessListItem, { status: minion }))).toContain(
+      'Up to date',
+    )
+    expect(render(createElement(section.HarnessListItem, { status: codex }))).toContain(
+      'Up to date',
+    )
+    const agyHtml = render(createElement(section.HarnessListItem, { status: antigravity }))
+    expect(agyHtml).toContain('1.5.19 is out')
+    expect(agyHtml).toContain('Update')
+    expect(agyHtml).not.toContain('Up to date')
+  })
 })

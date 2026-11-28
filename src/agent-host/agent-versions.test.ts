@@ -1,4 +1,5 @@
 import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
@@ -7,8 +8,11 @@ import type { InstallOptions, InstalledAdapter } from './adapter-install'
 import type { ArchiveInstallOptions, InstalledArchive } from './archive-install'
 import type { ExitInfo } from './agent-process'
 import { AgentManager, type AgentTimings, type LaunchedAgent } from './agents'
+import { ANTIGRAVITY } from './agents/antigravity'
+import { CLAUDE_CODE } from './agents/claude-code'
 import { CODEWHALE } from './agents/codewhale'
 import { CODEX } from './agents/codex'
+import { MINION } from './agents/minion'
 import { archiveKey } from './binary-install'
 import type { AgentDefinition } from './catalog'
 import { Diagnostics } from './diagnostics'
@@ -18,7 +22,12 @@ import { CliVersions } from './installed-cli'
 import { parseRegistry, type RegistryAgents } from './registry'
 import { TextRing } from './ring'
 import { EnvironmentService } from './shell-env'
-import type { AgentUpdatesFile, HarnessManifestFile } from './storage'
+import {
+  agentUpdatesFile,
+  registryListingFile,
+  type AgentUpdatesFile,
+  type HarnessManifestFile,
+} from './storage'
 import { inProcessLauncher, loadFakeAgent } from './testing/harness'
 import { manifestDocument, manifestSigner } from './testing/manifest'
 import { tempFolder } from './testing/temp'
@@ -864,5 +873,336 @@ describe('refreshing externally upgraded CLIs', () => {
     await m.agents.check('codewhale')
     expect(m.status().version).toBe('2.0.0')
     expect(m.status().cli?.installed?.version).toBe('2.0.0')
+  })
+})
+
+describe('persisting and restoring update status across restarts', () => {
+  async function createMultiHarnessFixture() {
+    const root = await realpath(await tempFolder('kettu-restart-updates-'))
+    const home = path.join(root, 'home')
+    const userData = path.join(root, 'user-data')
+    const adaptersDir = path.join(root, 'harnesses')
+
+    // User-installed npm Codex (global prefix).
+    const npmPrefix = path.join(root, 'npm-prefix')
+    const codexScript = path.join(
+      npmPrefix,
+      'lib',
+      'node_modules',
+      '@openai',
+      'codex',
+      'bin',
+      'codex.js',
+    )
+    await mkdir(path.dirname(codexScript), { recursive: true })
+    await writeFile(codexScript, '#!/bin/sh\nexit 0\n')
+    await chmod(codexScript, 0o755)
+    const npmBin = path.join(npmPrefix, 'bin')
+    await mkdir(npmBin, { recursive: true })
+    const codexBin = path.join(npmBin, 'codex')
+    await symlink(codexScript, codexBin)
+
+    // User-installed official-script Antigravity (~/.local/bin/agy).
+    const localBin = path.join(home, '.local', 'bin')
+    await mkdir(localBin, { recursive: true })
+    const agyBin = path.join(localBin, 'agy')
+    await writeFile(agyBin, '#!/bin/sh\nexit 0\n')
+    await chmod(agyBin, 0o755)
+
+    // User-installed official-script Claude Code (~/.local/share/claude/claude) + Kettu SDK.
+    const claudeBinDir = path.join(home, '.local', 'share', 'claude')
+    await mkdir(claudeBinDir, { recursive: true })
+    const claudeBin = path.join(claudeBinDir, 'claude')
+    await writeFile(claudeBin, '#!/bin/sh\nexit 0\n')
+    await chmod(claudeBin, 0o755)
+    const claudeSdkDir = path.join(adaptersDir, 'claude-code', '0.3.314')
+    const claudePkgDir = path.join(
+      claudeSdkDir,
+      'node_modules',
+      '@anthropic-ai',
+      'claude-agent-sdk',
+    )
+    await mkdir(claudePkgDir, { recursive: true })
+    await writeFile(path.join(claudePkgDir, 'package.json'), JSON.stringify({ main: 'index.js' }))
+    await writeFile(path.join(claudePkgDir, 'index.js'), 'export {}')
+    await writeFile(
+      path.join(claudeSdkDir, 'installed.json'),
+      JSON.stringify({
+        package: '@anthropic-ai/claude-agent-sdk',
+        version: '0.3.314',
+        node: null,
+        npm: null,
+        installedAt: Date.now(),
+      }),
+    )
+
+    // Kettu-managed uvx Minion Code (uvx on PATH).
+    const uvBinDir = path.join(root, 'uv-bin')
+    await mkdir(uvBinDir, { recursive: true })
+    const uvxBin = path.join(uvBinDir, 'uvx')
+    await writeFile(uvxBin, '#!/bin/sh\nexit 0\n')
+    await chmod(uvxBin, 0o755)
+
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const pathValue = [npmBin, localBin, claudeBinDir, uvBinDir].join(path.delimiter)
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const settings: HostSettings = {
+      ...DEFAULT_SETTINGS,
+      locale: 'en',
+      initialSetupDone: true,
+      agents: {
+        'claude-code': { enabled: true },
+        codex: { enabled: true },
+        antigravity: { enabled: true },
+        minion: { enabled: true },
+      },
+      addedAgents: [],
+      disabledAgents: [],
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      downloadService: false,
+    }
+    const log = () => {}
+
+    function buildManager(options: {
+      offline?: boolean
+      onlinePath?: boolean
+      timings?: Partial<AgentTimings>
+      updatesStore?: ReturnType<typeof agentUpdatesFile>
+      registryStore?: ReturnType<typeof registryListingFile>
+      agyLatest?: string
+      codexLatest?: string
+    }) {
+      let pathReady = options.onlinePath !== false
+      const agyLatest = options.agyLatest ?? '1.5.19'
+      const codexLatest = options.codexLatest ?? '0.172.0'
+      const env = new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: pathReady ? pathValue : '', HOME: home },
+        resolve: async () => ({
+          env: { PATH: pathReady ? pathValue : '', HOME: home },
+          source: pathReady ? 'inherited' : 'fallback',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: pathReady ? '24.11.0' : null,
+          npmPath: pathReady ? path.join(root, 'npm') : null,
+          nodePath: pathReady ? path.join(root, 'node') : null,
+        }),
+      })
+      const agents = new AgentManager({
+        catalog: [CLAUDE_CODE, CODEX, ANTIGRAVITY, MINION],
+        platform,
+        nodeRuntime,
+        appVersion: '0.1.35',
+        env,
+        diagnostics: new Diagnostics(),
+        launcher: {
+          launch: () => {
+            throw new Error('test starts nothing')
+          },
+        },
+        settings: () => settings,
+        reportsDir: path.join(root, 'reports'),
+        adaptersDir,
+        ...(options.timings ? { timings: options.timings } : {}),
+        probeCli: async (program) => {
+          const base = path.basename(program)
+          if (base === 'codex') return { version: '0.172.0' }
+          if (base === 'agy') return { version: '1.5.18' }
+          if (base === 'claude') return { version: '2.1.332' }
+          return { version: '0.1.0' }
+        },
+        fetchRegistry: async () => {
+          if (options.offline) throw new Error('offline')
+          return parseRegistry({
+            agents: [
+              {
+                id: 'minion-code',
+                version: '0.1.45',
+                distribution: { uvx: { package: 'minion-code==0.1.45' } },
+              },
+            ],
+          })!
+        },
+        fetchLatest: async (opts) => {
+          if (options.offline) throw new Error('offline')
+          if (opts.package === '@openai/codex') {
+            return { adapterVersion: codexLatest, cliVersion: null }
+          }
+          if (opts.package === '@anthropic-ai/claude-agent-sdk') {
+            return { adapterVersion: '0.3.314', cliVersion: '2.1.332' }
+          }
+          throw new Error(`unexpected npm package ${opts.package}`)
+        },
+        fetchProgramLatest: async (opts) => {
+          if (options.offline) throw new Error('offline')
+          if (opts.name === ANTIGRAVITY.name) return agyLatest
+          if (opts.name === CLAUDE_CODE.name) return '2.1.332'
+          throw new Error(`unexpected HTTP program ${opts.name}`)
+        },
+        rememberUpdates: (file) => options.updatesStore?.save(file),
+        rememberRegistry: (file) => options.registryStore?.save(file),
+        status: () => {},
+        processes: () => {},
+        authCommands: () => {},
+      })
+      return {
+        agents,
+        env,
+        setPathReady(ready: boolean) {
+          pathReady = ready
+        },
+      }
+    }
+
+    return { root, home, userData, log, buildManager }
+  }
+
+  it('keeps updateCheckedAt and updates for npm Codex, script Antigravity, Claude Code, and Minion Code across a disk-backed restart', async () => {
+    const fixture = await createMultiHarnessFixture()
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fixture.home)
+    try {
+      const updatesStore1 = agentUpdatesFile(fixture.userData, fixture.log)
+      const registryStore1 = registryListingFile(fixture.userData, fixture.log)
+      const run1 = fixture.buildManager({
+        updatesStore: updatesStore1,
+        registryStore: registryStore1,
+        agyLatest: '1.5.19',
+        codexLatest: '0.172.0',
+      })
+      await run1.agents.list()
+      await run1.agents.checkUpdates()
+      await vi.waitFor(() =>
+        expect(run1.agents.status('antigravity').cli?.update).toEqual({
+          version: '1.5.19',
+          command: 'agy update',
+        }),
+      )
+      const codexCheckedAt = run1.agents.status('codex').updateCheckedAt
+      const agyCheckedAt = run1.agents.status('antigravity').updateCheckedAt
+      const claudeCheckedAt = run1.agents.status('claude-code').updateCheckedAt
+      const minionCheckedAt = run1.agents.status('minion').updateCheckedAt
+      expect(codexCheckedAt).not.toBeNull()
+      expect(agyCheckedAt).not.toBeNull()
+      expect(claudeCheckedAt).not.toBeNull()
+      expect(minionCheckedAt).not.toBeNull()
+
+      await updatesStore1.flush()
+      await registryStore1.flush()
+
+      // Simulate a restart reading back agent-updates.json and acp-registry.json with no network.
+      const updatesStore2 = agentUpdatesFile(fixture.userData, fixture.log)
+      const registryStore2 = registryListingFile(fixture.userData, fixture.log)
+      const [restoredUpdates, restoredRegistry] = await Promise.all([
+        updatesStore2.load(),
+        registryStore2.load(),
+      ])
+      const run2 = fixture.buildManager({
+        offline: true,
+        updatesStore: updatesStore2,
+        registryStore: registryStore2,
+      })
+      run2.agents.restoreRegistry(restoredRegistry)
+      run2.agents.restoreUpdates(restoredUpdates)
+      await run2.agents.list()
+
+      expect(run2.agents.status('codex').updateCheckedAt).toBe(codexCheckedAt)
+      expect(run2.agents.status('codex').cli?.checkable).toBe(true)
+      expect(run2.agents.status('codex').cli?.update).toBeNull()
+      expect(run2.agents.status('codex').cli?.newerVersion).toBeNull()
+
+      expect(run2.agents.status('antigravity').updateCheckedAt).toBe(agyCheckedAt)
+      expect(run2.agents.status('antigravity').cli?.checkable).toBe(true)
+      expect(run2.agents.status('antigravity').cli?.newerVersion).toBe('1.5.19')
+      await vi.waitFor(() =>
+        expect(run2.agents.status('antigravity').cli?.update).toEqual({
+          version: '1.5.19',
+          command: 'agy update',
+        }),
+      )
+
+      expect(run2.agents.status('claude-code').updateCheckedAt).toBe(claudeCheckedAt)
+      expect(run2.agents.status('claude-code').cli?.update).toBeNull()
+      expect(run2.agents.status('minion').updateCheckedAt).toBe(minionCheckedAt)
+    } finally {
+      homedirSpy.mockRestore()
+    }
+  })
+
+  it('recovers checkedAt on restart from legacy agent-updates.json files where CLI-only checkedAt was nulled', async () => {
+    const fixture = await createMultiHarnessFixture()
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fixture.home)
+    try {
+      const store = agentUpdatesFile(fixture.userData, fixture.log)
+      await mkdir(path.dirname(store.file), { recursive: true })
+      await writeFile(
+        store.file,
+        JSON.stringify({
+          version: 1,
+          agents: {
+            codex: { checkedAt: null, attemptedAt: 42_000, latest: null, cli: '0.172.0' },
+            antigravity: { checkedAt: null, attemptedAt: 43_000, latest: null, cli: '1.5.19' },
+          },
+        }),
+      )
+      const loaded = await store.load()
+      const run = fixture.buildManager({ offline: true, updatesStore: store })
+      run.agents.restoreUpdates(loaded)
+      await run.agents.list()
+
+      expect(run.agents.status('codex').updateCheckedAt).toBe(42_000)
+      expect(run.agents.status('codex').cli?.update).toBeNull()
+      expect(run.agents.status('antigravity').updateCheckedAt).toBe(43_000)
+      await vi.waitFor(() =>
+        expect(run.agents.status('antigravity').cli?.update).toEqual({
+          version: '1.5.19',
+          command: 'agy update',
+        }),
+      )
+    } finally {
+      homedirSpy.mockRestore()
+    }
+  })
+
+  it('reschedules background update checks when redetect finds checkable harnesses after environment recovery', async () => {
+    const fixture = await createMultiHarnessFixture()
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fixture.home)
+    const run = fixture.buildManager({
+      onlinePath: false,
+      timings: { updateDelayMs: 15, updateIntervalMs: 60_000 },
+      agyLatest: '1.5.19',
+      codexLatest: '0.172.0',
+    })
+    try {
+      await run.agents.list()
+      // Startup scheduled update checks while PATH was empty (no checkable harnesses yet).
+      run.agents.scheduleUpdateChecks()
+      expect(run.agents.status('codex').updateCheckedAt).toBeNull()
+      expect(run.agents.status('antigravity').updateCheckedAt).toBeNull()
+
+      // Once the login shell environment recovers, reloadEnvironment()/redetect() picks them up.
+      run.setPathReady(true)
+      await run.agents.reloadEnvironment()
+      await vi.waitFor(() => {
+        expect(run.agents.status('codex').updateCheckedAt).not.toBeNull()
+        expect(run.agents.status('antigravity').updateCheckedAt).not.toBeNull()
+        expect(run.agents.status('antigravity').cli?.update).toEqual({
+          version: '1.5.19',
+          command: 'agy update',
+        })
+      })
+    } finally {
+      await run.agents.stopAll()
+      homedirSpy.mockRestore()
+    }
   })
 })
