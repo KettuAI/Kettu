@@ -93,12 +93,18 @@ export interface BotSessionBridge {
   deleteSession(sessionId: string): Promise<void>
   /** Cancels a currently running turn on a local session if supported. */
   cancelSession?(sessionId: string): Promise<void>
-  /** Detaches all historical work sessions of a Bot into regular user sessions. */
+  /** Detaches all historical work and non-empty main sessions of a Bot into regular user sessions. */
   detachBotSessions(botId: string): Promise<number>
+  /** Permanently deletes all local work and main sessions owned by a Bot; returns deleted IDs. */
+  deleteBotSessions?(botId: string): Promise<string[]>
   /** Detaches a single Bot work session and promotes it into a regular user project session. */
   detachSession?(sessionId: string): Promise<boolean> | boolean
   /** Counts work sessions currently owned by the given Bot. */
   countBotWorkSessions(botId: string): number
+  /** Counts non-empty main conversations (current and archived) owned by the given Bot. */
+  countBotMainSessions?(botId: string): number
+  /** Returns whether a local Bot main session already holds conversation content. */
+  isBotMainNonEmpty?(sessionId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
   /** Inserts or updates a dispatch card inside the Bot's main conversation. */
@@ -223,6 +229,18 @@ function formatExternalReply(text: string | null, mode: BotChannelReplyMode): st
   const limit = mode === 'full' ? 3_800 : 1_200
   if (clean.length <= limit) return clean
   return `${clean.slice(0, limit - 1).trimEnd()}…`
+}
+
+/** Derives a concise single-line title from the user's opening main message, falling back to Bot name. */
+function mainTitleFromText(text: string | undefined, fallback: string): string {
+  const line = (text ?? '')
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find((part) => part.length > 0)
+  if (!line) return fallback
+  const compact = line.replace(/\s+/g, ' ').trim()
+  if (!compact) return fallback
+  return compact.length <= 60 ? compact : `${compact.slice(0, 59).trimEnd()}…`
 }
 
 function normalizeScopeBasename(scope: string): string {
@@ -407,14 +425,18 @@ export class BotManager {
     return this.toView(bot)
   }
 
-  /** Counts work sessions associated with a Bot. */
+  /** Counts historical sessions associated with a Bot (work + non-empty main conversations). */
   countSessions(botId: string): number {
-    const localCount = this.deps.sessions.countBotWorkSessions(botId)
-    let requestCount = 0
+    const localWorkCount = this.deps.sessions.countBotWorkSessions(botId)
+    const localMainCount = this.deps.sessions.countBotMainSessions?.(botId) ?? 0
+    let localWorkRequests = 0
+    let remoteWorkRequests = 0
     for (const req of this.requests.values()) {
-      if (req.botId === botId && req.sessionId) requestCount++
+      if (req.botId !== botId || !req.sessionId) continue
+      if (req.targetHostId === null) localWorkRequests++
+      else remoteWorkRequests++
     }
-    return Math.max(localCount, requestCount)
+    return Math.max(localWorkCount, localWorkRequests) + remoteWorkRequests + localMainCount
   }
 
   /** Creates a new Bot. */
@@ -511,7 +533,7 @@ export class BotManager {
       if (changes.model === undefined) next.model = null
       if (changes.effort === undefined) next.effort = null
       if (next.mainSessionId) {
-        this.primedMainSessions.delete(next.mainSessionId)
+        await this.retireMainSession(next.mainSessionId)
         next.mainSessionId = null
       }
     }
@@ -561,7 +583,7 @@ export class BotManager {
     return view
   }
 
-  /** Deletes a Bot; by default keeps historical work sessions as normal project sessions. */
+  /** Deletes a Bot; by default keeps historical work & non-empty main sessions as normal sessions. */
   async delete(botId: string, keepSessions = true): Promise<void> {
     await this.load()
     const bot = this.bots.get(botId)
@@ -569,15 +591,24 @@ export class BotManager {
 
     if (bot.mainSessionId) {
       this.primedMainSessions.delete(bot.mainSessionId)
-      await this.deps.sessions.archiveSession(bot.mainSessionId).catch(() => {})
     }
     if (keepSessions) {
       await this.deps.sessions.detachBotSessions(botId)
     } else {
+      const deletedLocal = new Set<string>(
+        (await this.deps.sessions.deleteBotSessions?.(botId).catch(() => [])) ?? [],
+      )
+      if (bot.mainSessionId && !deletedLocal.has(bot.mainSessionId)) {
+        await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
+        deletedLocal.add(bot.mainSessionId)
+      }
       for (const req of this.requests.values()) {
         if (req.botId !== botId || !req.sessionId) continue
         if (req.targetHostId === null) {
-          await this.deps.sessions.deleteSession(req.sessionId).catch(() => {})
+          if (!deletedLocal.has(req.sessionId)) {
+            await this.deps.sessions.deleteSession(req.sessionId).catch(() => {})
+            deletedLocal.add(req.sessionId)
+          }
         } else {
           await this.callRemote({
             kind: 'archive_session',
@@ -759,8 +790,18 @@ export class BotManager {
     }
   }
 
+  /** Archives a non-empty main session for history review, or deletes an empty untouched shell. */
+  private async retireMainSession(sessionId: string): Promise<void> {
+    this.primedMainSessions.delete(sessionId)
+    if (this.deps.sessions.isBotMainNonEmpty?.(sessionId) === false) {
+      await this.deps.sessions.deleteSession(sessionId).catch(() => {})
+    } else {
+      await this.deps.sessions.archiveSession(sessionId).catch(() => {})
+    }
+  }
+
   /** Ensures the Bot's physically isolated main conversation session exists. */
-  async ensureMainSession(botId: string): Promise<string> {
+  async ensureMainSession(botId: string, initialTitle?: string): Promise<string> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
@@ -772,7 +813,7 @@ export class BotManager {
       bot,
       workspaceDir,
       readOnly,
-      title: bot.name,
+      title: mainTitleFromText(initialTitle, bot.name),
     })
     const updated: Bot = { ...bot, mainSessionId: sessionId, updatedAt: this.now() }
     await this.storage.saveBot(updated, this.roles.get(botId) ?? '')
@@ -787,8 +828,7 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     if (bot.mainSessionId) {
-      this.primedMainSessions.delete(bot.mainSessionId)
-      await this.deps.sessions.archiveSession(bot.mainSessionId).catch(() => {})
+      await this.retireMainSession(bot.mainSessionId)
     }
     const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     await this.storage.saveBot(updated, this.roles.get(botId) ?? '')
@@ -845,7 +885,11 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    const sessionId = await this.ensureMainSession(bot.id)
+    const openingText =
+      params.text.trim() ||
+      params.content?.find((b): b is Extract<UserContent, { type: 'text' }> => b.type === 'text')
+        ?.text
+    const sessionId = await this.ensureMainSession(bot.id, openingText)
     this.unattendedRounds.set(bot.id, 0)
 
     const blocks: UserContent[] =

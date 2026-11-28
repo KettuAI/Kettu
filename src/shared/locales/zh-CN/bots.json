@@ -7,8 +7,8 @@
   "deleteBot": "删除 Bot",
   "deleteConfirmTitle": "删除「{{name}}」？",
   "deleteConfirmBody": "这将移除本主控电脑上的 Bot 配置、职责文档、外部渠道凭据和 Bot 专属记忆。",
-  "keepSessionsLabel": "保留 {{count}} 个历史工作会话为普通会话",
-  "keepSessionsHint": "推荐开启：过往执行记录会完整保留在项目会话列表中。",
+  "keepSessionsLabel": "保留 {{count}} 个历史会话为普通会话",
+  "keepSessionsHint": "推荐开启：过往工作会话保留在项目历史中，有内容的主对话保留为独立无项目会话。",
   "paused": "已暂停",
   "pause": "暂停",
   "resume": "恢复",
@@ -236,7 +236,12 @@
     "quickDispatchTarget": "目标电脑与项目",
     "quickDispatchWorktree": "在独立 Git Worktree 中隔离执行",
     "quickDispatchSubmit": "立即派发",
-    "isolatedWorkspace": "Bot 隔离工作空间"
+    "isolatedWorkspace": "Bot 隔离工作空间",
+    "mainHistory": "主对话历史",
+    "currentMainThread": "当前主对话",
+    "newMainThreadState": "等待开启新对话",
+    "viewingArchivedMain": "正在查看已归档主对话",
+    "backToCurrentMain": "返回当前对话"
   },
   "changeCard": {
     "title_create": "新建 Bot",

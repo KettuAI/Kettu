@@ -6,22 +6,37 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
+  Clock01Icon,
   PauseIcon,
   PencilEdit02Icon,
   PlayIcon,
+  RefreshIcon,
   Rocket01Icon,
   SentIcon,
   SidebarRight01Icon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import type { BotView } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { isBotBoundToChannel, useBotsStore } from '@renderer/stores/bots'
+import { archivedBotMainSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openBotEditor } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
 import { BotWorkPanel, type BotPanelTab } from './bot-work-panel'
@@ -33,14 +48,32 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const channels = useBotsStore((s) => s.channels)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const setPaused = useBotsStore((s) => s.setPaused)
+  const resetMain = useBotsStore((s) => s.resetMain)
   const sendMain = useBotsStore((s) => s.sendMain)
   const dispatch = useBotsStore((s) => s.dispatch)
+  const archivedMainThreads = useSessionsStore(
+    useShallow((s) => archivedBotMainSessions(s.byId, botId)),
+  )
+  const currentMainSummary = useSessionsStore((s) =>
+    bot?.mainSessionId ? s.byId[bot.mainSessionId] : undefined,
+  )
+  const now = useNow()
 
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelTab, setPanelTab] = useState<BotPanelTab>('work')
   const [quickOpen, setQuickOpen] = useState(false)
   const [firstPrompt, setFirstPrompt] = useState('')
   const [sending, setSending] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [viewingHistory, setViewingHistory] = useState<{
+    botId: string
+    sessionId: string
+  } | null>(null)
+
+  const activeHistory = useMemo(() => {
+    if (!viewingHistory || viewingHistory.botId !== botId) return null
+    return archivedMainThreads.find((s) => s.id === viewingHistory.sessionId) ?? null
+  }, [viewingHistory, botId, archivedMainThreads])
 
   useEffect(() => {
     void refreshTargets()
@@ -88,10 +121,24 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     try {
       await sendMain(bot.id, text)
       setFirstPrompt('')
+      setViewingHistory(null)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
       setSending(false)
+    }
+  }
+
+  const handleResetMain = async () => {
+    if (resetting) return
+    setResetting(true)
+    try {
+      await resetMain(bot.id)
+      setViewingHistory(null)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setResetting(false)
     }
   }
 
@@ -154,6 +201,76 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         </div>
 
         <div className="app-region-no-drag flex shrink-0 items-center gap-1.5">
+          {archivedMainThreads.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant={activeHistory ? 'secondary' : 'outline'}
+                    size="xs"
+                    aria-label={t('workbench.mainHistory')}
+                    title={t('workbench.mainHistory')}
+                  />
+                }
+              >
+                <Glyph icon={Clock01Icon} size={13} />
+                <span className="tabular-nums">{archivedMainThreads.length}</span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-72">
+                <DropdownMenuLabel>{t('workbench.mainHistory')}</DropdownMenuLabel>
+                <DropdownMenuItem onClick={() => setViewingHistory(null)}>
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-medium text-primary">
+                      {t('workbench.currentMainThread')}
+                    </span>
+                    <span className="truncate text-[11px] text-tertiary">
+                      {currentMainSummary
+                        ? sessionTitle(currentMainSummary)
+                        : t('workbench.newMainThreadState')}
+                    </span>
+                  </div>
+                  {activeHistory === null && (
+                    <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {archivedMainThreads.map((item) => {
+                  const selected = activeHistory?.id === item.id
+                  const when = item.archivedAt ?? item.updatedAt
+                  return (
+                    <DropdownMenuItem
+                      key={item.id}
+                      onClick={() => setViewingHistory({ botId: bot.id, sessionId: item.id })}
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-primary">{sessionTitle(item)}</span>
+                        <span className="text-[11px] text-tertiary" title={fullTime(when)}>
+                          {mediumAgo(when, now)}
+                        </span>
+                      </div>
+                      {selected && (
+                        <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
+                      )}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {bot.mainSessionId && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={resetting}
+              aria-label={t('resetMain')}
+              title={t('resetMain')}
+              onClick={() => void handleResetMain()}
+            >
+              <Glyph icon={RefreshIcon} size={14} />
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -221,7 +338,45 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          {bot.mainSessionId ? (
+          {activeHistory ? (
+            <>
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-subtle)/70 px-4 py-1.5 text-caption text-secondary">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Glyph icon={Clock01Icon} size={13} className="shrink-0 text-tertiary" />
+                  <span className="shrink-0 font-medium text-primary">
+                    {t('workbench.viewingArchivedMain')}
+                  </span>
+                  <span aria-hidden className="text-tertiary">
+                    ·
+                  </span>
+                  <span className="truncate text-secondary">{sessionTitle(activeHistory)}</span>
+                  <span
+                    className="hidden shrink-0 text-tertiary tabular-nums sm:inline"
+                    title={fullTime(activeHistory.archivedAt ?? activeHistory.updatedAt)}
+                  >
+                    ({mediumAgo(activeHistory.archivedAt ?? activeHistory.updatedAt, now)})
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="shrink-0"
+                  onClick={() => setViewingHistory(null)}
+                >
+                  {t('workbench.backToCurrentMain')}
+                </Button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <SessionView
+                  key={activeHistory.id}
+                  sessionId={activeHistory.id}
+                  hideHeader
+                  archivedBar={null}
+                />
+              </div>
+            </>
+          ) : bot.mainSessionId ? (
             <SessionView key={bot.mainSessionId} sessionId={bot.mainSessionId} hideHeader />
           ) : (
             <div className="flex h-full flex-col items-center justify-center p-6">
@@ -280,7 +435,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         </div>
 
         {panelOpen && (
-          <BotWorkPanel bot={bot} targets={targets} tab={panelTab} onTabChange={setPanelTab} />
+          <BotWorkPanel
+            bot={bot}
+            targets={targets}
+            tab={panelTab}
+            onTabChange={setPanelTab}
+            onMainReset={() => setViewingHistory(null)}
+          />
         )}
       </div>
     </div>

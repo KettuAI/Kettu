@@ -7,8 +7,8 @@
   "deleteBot": "Delete Bot",
   "deleteConfirmTitle": "Delete {{name}}?",
   "deleteConfirmBody": "This removes the Bot configuration, role instructions, external channel credentials and Bot-only memory on this Home Host.",
-  "keepSessionsLabel": "Keep {{count}} work session(s) as regular sessions",
-  "keepSessionsHint": "Recommended: past work stays readable in your project history.",
+  "keepSessionsLabel": "Keep {{count}} historical session(s) as regular sessions",
+  "keepSessionsHint": "Recommended: past work stays in project history, and non-empty main threads stay as standalone sessions.",
   "paused": "Paused",
   "pause": "Pause",
   "resume": "Resume",
@@ -236,7 +236,12 @@
     "quickDispatchTarget": "Target computer & project",
     "quickDispatchWorktree": "Isolate in a new git worktree",
     "quickDispatchSubmit": "Dispatch",
-    "isolatedWorkspace": "Isolated Bot workspace"
+    "isolatedWorkspace": "Isolated Bot workspace",
+    "mainHistory": "Main thread history",
+    "currentMainThread": "Current main thread",
+    "newMainThreadState": "Ready for a new thread",
+    "viewingArchivedMain": "Viewing archived main thread",
+    "backToCurrentMain": "Back to current"
   },
   "changeCard": {
     "title_create": "Create Bot",

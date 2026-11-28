@@ -414,10 +414,11 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   loaded: false,
   error: null,
   setAll(summaries, hostId = null) {
-    // The list leaves out a routine's run sessions; one that is open stays for its view, which
-    // the host still knows, and its removal comes as a session.removed event.
+    // The list leaves out routine runs and task steps; ones already open stay for their view, and
+    // their removal comes as a session.removed event.
     const kept = (summary: SessionSummary) =>
-      hostOfPath(summary.projectPath) !== hostId || (hostId === null && !listedOrigin(summary))
+      hostOfPath(summary.projectPath) !== hostId ||
+      (hostId === null && (summary.origin === 'routine' || summary.origin === 'task'))
     set((state) => ({
       byId: {
         ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
@@ -695,13 +696,28 @@ export function archivedSessions(
   return Object.values(byId)
     .filter(
       (s) =>
-        (listedOrigin(s) || s.origin === 'bot_work') &&
+        (listedOrigin(s) ||
+          s.origin === 'bot_work' ||
+          (s.origin === 'bot_main' && s.empty !== true)) &&
         s.origin !== 'subagent' &&
         !!s.archivedAt &&
         hostOfSession(s) === hostId &&
         !(s.parentId && sessionArchived(byId, s.parentId)),
     )
     .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
+}
+
+/** Archived non-empty main conversations owned by a Bot, newest archived first. */
+export function archivedBotMainSessions(
+  byId: Record<string, SessionSummary>,
+  botId: string,
+): SessionSummary[] {
+  return Object.values(byId)
+    .filter(
+      (s) =>
+        s.origin === 'bot_main' && s.bot?.botId === botId && !!s.archivedAt && s.empty !== true,
+    )
+    .sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt))
 }
 
 function buildTree(

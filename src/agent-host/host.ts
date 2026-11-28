@@ -2390,9 +2390,12 @@ export class AgentHost {
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         deleteSession: (sessionId) => this.sessions.delete(sessionId),
         cancelSession: (sessionId) => this.sessions.cancel(sessionId),
-        detachBotSessions: async (botId) => this.sessions.detachBotSessions(botId),
+        detachBotSessions: (botId) => this.sessions.detachBotSessions(botId),
+        deleteBotSessions: (botId) => this.sessions.deleteBotSessions(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
         countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
+        countBotMainSessions: (botId) => this.sessions.countBotMainSessions(botId),
+        isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         upsertDispatchEntry: (sessionId, entry) =>
           this.sessions.upsertBotDispatchEntry(sessionId, entry),

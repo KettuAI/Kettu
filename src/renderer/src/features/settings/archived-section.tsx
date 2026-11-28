@@ -1265,12 +1265,14 @@ function FullArchivedRow({
 }
 
 function ArchivedBotBadge({ bot }: { bot: NonNullable<ArchivedEntry['summary']['bot']> }) {
+  const { t } = useTranslation('bots')
   const live = useBotsStore((s) => s.byId[bot.botId])
-  const label = live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
+  const name = live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
+  const label = bot.role === 'main' ? `${name} · ${t('sourceShort.main')}` : name
   return (
     <span
       className="k-ar-kids inline-flex items-center gap-1"
-      title={bot.botHandle ? `@${bot.botHandle}` : label}
+      title={bot.botHandle ? `@${bot.botHandle}` : name}
     >
       {live && <BotAvatar avatar={live.avatar} name={live.name} botId={live.id} size={14} />}
       <span>{label}</span>

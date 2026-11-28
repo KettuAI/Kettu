@@ -1961,6 +1961,9 @@ export class SessionManager {
       phase: live && status === 'running' ? turnPhase(live.thread).phase : null,
       lastTurn: record.lastTurn ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
+      ...(record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)
+        ? { empty: true as const }
+        : {}),
       ...(record.worktree ? { worktree: this.worktreeSummary(record.worktree) } : {}),
       ...(record.agentWorktree ? { agentWorktree: { ...record.agentWorktree } } : {}),
       ...(live?.prepared
@@ -2234,6 +2237,7 @@ export class SessionManager {
   private emit(live: Live, patches: readonly Patch[]): void {
     let plan = false
     let activity = false
+    let becameNonEmpty = false
     for (const patch of patches) {
       if (patch.op === 'thread.reset') {
         const keeper = new ReplayKeeper(live.thread)
@@ -2243,17 +2247,20 @@ export class SessionManager {
       if (keeper && patch.op === 'entry.add') {
         for (const entry of keeper.before(patch.entry)) this.apply(live, { op: 'entry.add', entry })
       }
+      const hadMessages = live.record.hasMessages === true
       if (!this.apply(live, patch)) continue
+      if (!hadMessages && live.record.hasMessages === true) becameNonEmpty = true
       plan ||= changesPlan(live.thread, patch)
       activity = live.activity.follow(live.thread, patch, this.now()) || activity
       if (keeper && patch.op === 'entry.add') {
         for (const entry of keeper.after(patch.entry)) this.apply(live, { op: 'entry.add', entry })
       }
     }
+    if (becameNonEmpty && live.saved) this.persist(live)
     this.scheduleFlush(live)
     this.scheduleCheckpoint(live)
     // A replay ends with a summary of its own, which carries the plan it brought back.
-    if ((plan || activity) && !live.replaying) this.touch(live.id)
+    if ((plan || activity || becameNonEmpty) && !live.replaying) this.touch(live.id)
   }
 
   /** Applies one patch and queues it to send; false for one the thread could not take. */
@@ -2265,6 +2272,9 @@ export class SessionManager {
       // A bug in the mapper, not in the agent: recorded, and the patch is not sent.
       this.deps.diagnostics.log('error', `Session ${live.id}: ${error.message}`)
       return false
+    }
+    if (patch.op === 'entry.add' && !live.record.hasMessages && isConversationEntry(patch.entry)) {
+      live.record.hasMessages = true
     }
     if (
       live.turn &&
@@ -3856,25 +3866,131 @@ export class SessionManager {
     this.touch(live.id)
   }
 
-  /** Detaches all work sessions of a deleted Bot so they remain as normal user sessions. */
-  detachBotSessions(botId: string): number {
+  /** Returns whether a live session already holds conversation content. */
+  private liveHasContent(live: Live): boolean {
+    if (live.thread.session.queue.length > 0) return true
+    return live.thread.order.some((id) => isConversationEntry(live.thread.byId[id]))
+  }
+
+  /** Returns whether a `bot_main` record has real conversation content (live or persisted). */
+  isNonEmptyBotMain(record: SessionRecord): boolean {
+    if (record.origin !== 'bot_main') return false
+    if (record.hasMessages) return true
+    const live = this.live.get(record.id)
+    if (live) {
+      if (this.liveHasContent(live)) {
+        record.hasMessages = true
+        return true
+      }
+      return false
+    }
+    // Fallback for persisted records created before `hasMessages` was recorded.
+    return (
+      record.lastTurn !== undefined ||
+      record.cache !== undefined ||
+      (record.queue?.length ?? 0) > 0 ||
+      record.customTitle !== undefined ||
+      record.titleSource === 'agent'
+    )
+  }
+
+  /** Returns whether a local `bot_main` session (by ID) has real conversation content. */
+  isBotMainNonEmpty(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record ? this.isNonEmptyBotMain(record) : false
+  }
+
+  /** Returns all local `bot_work` and `bot_main` records owned by the given Bot. */
+  private botRecords(botId: string): SessionRecord[] {
+    const seen = new Set<string>()
+    const out: SessionRecord[] = []
+    for (const record of [
+      ...this.records.values(),
+      ...[...this.live.values()].map((l) => l.record),
+    ]) {
+      if (seen.has(record.id)) continue
+      if (
+        record.bot?.botId === botId &&
+        (record.origin === 'bot_work' || record.origin === 'bot_main')
+      ) {
+        seen.add(record.id)
+        out.push(record)
+      }
+    }
+    return out
+  }
+
+  /**
+   * Detaches a `bot_main` session into a standalone project-less (`scratch`) user session so it
+   * never references a deleted Bot's internal workspace or registers that folder as a project.
+   */
+  private async detachBotMainRecordToScratch(
+    record: SessionRecord,
+    options: { unarchive?: boolean } = {},
+  ): Promise<void> {
+    await this.settled(record.id)
+    if (this.live.has(record.id)) {
+      await this.closeAll([record], true)
+    }
+    if (!this.deps.scratch.contains(record.projectPath)) {
+      record.projectPath = await this.deps.scratch.create()
+    }
+    delete record.projectOwner
+    record.origin = 'user'
+    delete record.bot
+    if (options.unarchive) {
+      delete record.archivedAt
+      this.takeBackSubSessions(record)
+    }
+    this.saveRecord(record.id)
+  }
+
+  /**
+   * Detaches all historical sessions of a deleted Bot so they remain as normal user sessions:
+   * `bot_work` sessions keep their project path; non-empty `bot_main` sessions (current and
+   * previously archived) move into standalone scratch storage; empty `bot_main` shells are deleted.
+   */
+  async detachBotSessions(botId: string): Promise<number> {
     let detached = 0
-    for (const record of this.records.values()) {
-      if (record.origin === 'bot_work' && record.bot?.botId === botId) {
+    let workDetached = false
+    for (const record of this.botRecords(botId)) {
+      if (record.origin === 'bot_work') {
         record.origin = 'user'
         delete record.bot
         detached++
+        workDetached = true
         const live = this.live.get(record.id)
         if (live) {
           this.update(live, { origin: 'user', bot: null })
           this.touch(live.id)
         } else {
-          this.deps.events.summary(this.summary(record.id))
+          this.touch(record.id)
+        }
+      } else if (record.origin === 'bot_main') {
+        if (this.isNonEmptyBotMain(record)) {
+          await this.detachBotMainRecordToScratch(record)
+          detached++
+        } else {
+          await this.delete(record.id).catch(() => {})
         }
       }
     }
-    if (detached > 0) this.saveIndex()
+    if (workDetached) this.saveIndex()
     return detached
+  }
+
+  /** Permanently deletes all local `bot_work` and `bot_main` sessions owned by a Bot. */
+  async deleteBotSessions(botId: string): Promise<string[]> {
+    const deleted: string[] = []
+    for (const record of this.botRecords(botId)) {
+      try {
+        await this.delete(record.id)
+        deleted.push(record.id)
+      } catch {
+        // Ignore sessions already gone during concurrent cleanup.
+      }
+    }
+    return deleted
   }
 
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
@@ -3888,7 +4004,7 @@ export class SessionManager {
       this.update(live, { origin: 'user', bot: null })
       this.touch(live.id)
     } else {
-      this.deps.events.summary(this.summary(record.id))
+      this.touch(record.id)
     }
     this.saveIndex()
     return true
@@ -3909,10 +4025,24 @@ export class SessionManager {
   /** Counts local work sessions currently owned by the given Bot. */
   countBotWorkSessions(botId: string): number {
     let count = 0
-    for (const record of this.records.values()) {
-      if (record.origin === 'bot_work' && record.bot?.botId === botId) count++
+    for (const record of this.botRecords(botId)) {
+      if (record.origin === 'bot_work') count++
     }
     return count
+  }
+
+  /** Counts local non-empty main conversations (current and archived) owned by the given Bot. */
+  countBotMainSessions(botId: string): number {
+    let count = 0
+    for (const record of this.botRecords(botId)) {
+      if (record.origin === 'bot_main' && this.isNonEmptyBotMain(record)) count++
+    }
+    return count
+  }
+
+  /** Counts all local historical sessions (work + non-empty main) owned by the given Bot. */
+  countBotSessions(botId: string): number {
+    return this.countBotWorkSessions(botId) + this.countBotMainSessions(botId)
   }
 
   /** Returns whether a local session currently has an active turn running. */
@@ -16035,6 +16165,12 @@ export class SessionManager {
       }
       if (record.archivedAt === undefined) return
     }
+    // Restoring an archived Bot main thread detaches it into a standalone scratch user session so
+    // it never registers the Bot's internal workspace as a project or collides with active main.
+    if (record.origin === 'bot_main') {
+      await this.detachBotMainRecordToScratch(record, { unarchive: true })
+      return
+    }
     // The sidebar lists only active projects, so restore or re-add the owning project if needed.
     const { projectPath } = record
     const { projects, platform } = this.deps
@@ -17649,4 +17785,12 @@ export function turnRoundOf(
     if (id === entryId) return round > 0 ? round : undefined
   }
   return undefined
+}
+
+/** Whether a thread entry represents real conversation content (message or dispatch card). */
+function isConversationEntry(entry: ThreadEntry | undefined): boolean {
+  return (
+    entry !== undefined &&
+    (entry.kind === 'user' || entry.kind === 'agent' || entry.kind === 'bot_dispatch')
+  )
 }
