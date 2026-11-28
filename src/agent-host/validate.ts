@@ -52,6 +52,7 @@ import { isBotChannelReplyMode, parseBotChannelKey } from '@shared/plugin-bot-ch
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import { isComputerAppDecision } from '@shared/computer-use'
 import { FILE_READ_LIMIT } from '@shared/files'
+import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
   isMemoryScope,
@@ -2031,6 +2032,46 @@ export function createValidators(platform: Platform): Validators {
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
     'settings.undoChange': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
+    'genui.saveState': (params) => {
+      const o = fields(params)
+      const checked = validateGenUiState(o.state)
+      if (!checked.ok) throw invalidParams(checked.error)
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        state: checked.value,
+      }
+    },
+    'genui.submit': (params) => {
+      const o = fields(params)
+      const action = string(o, 'action', 64)
+      if (!GENUI_KEY_PATTERN.test(action)) {
+        throw invalidParams('action must be a valid identifier')
+      }
+      const checkedState = validateGenUiState(o.state)
+      if (!checkedState.ok) throw invalidParams(checkedState.error)
+      let payload: Record<string, string | number | boolean | null | string[]> | undefined
+      if (o.payload !== undefined) {
+        const checkedPayload = validateGenUiState(o.payload)
+        if (!checkedPayload.ok) throw invalidParams(checkedPayload.error)
+        payload = checkedPayload.value
+      }
+      const label = optionalString(o, 'label', GENUI_LIMITS.maxLabelChars)
+      const summary = optionalString(o, 'summary', GENUI_LIMITS.maxSummaryChars)
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        action,
+        state: checkedState.value,
+        ...(label !== undefined ? { label } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+        ...(payload !== undefined ? { payload } : {}),
+      }
+    },
+    'genui.dismiss': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },

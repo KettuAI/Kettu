@@ -36,6 +36,7 @@ import { SubagentCard } from './subagent-card'
 import { TakeoverEntry } from './takeover-entry'
 import { TaskDeliveryEntry } from './task-delivery-entry'
 import { ToolCard } from './tool-card'
+import { GenUiEntry } from '../genui/genui-card'
 
 /** One thread entry, by its kind. */
 export const Entry = memo(function Entry({
@@ -125,6 +126,8 @@ export const Entry = memo(function Entry({
       return <PluginDenialEntry {...props} />
     case 'remote_delegation':
       return <RemoteDelegationEntry {...props} />
+    case 'genui':
+      return <GenUiEntry {...props} />
     default:
       return null
   }

@@ -97,6 +97,7 @@ import {
   isBotToolName,
   type BotTools,
 } from '../bots/tools'
+import { GENUI_TOOL_NAMES, GENUI_TOOLS, isGenUiToolName, type GenUiTools } from '../genui/tools'
 import type { LogFn } from '../storage'
 import {
   SessionTools,
@@ -204,6 +205,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [SUGGEST_TOOLS, 'sessions'],
       [TOOLS, 'artifacts'],
       [DATA_TOOLS, 'artifacts'],
+      [GENUI_TOOLS, 'artifacts'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
       [DEVICE_TOOLS, 'devices'],
@@ -234,6 +236,7 @@ const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
   routines: 'routines',
   mcp: 'mcp',
   bots: 'bots',
+  genui: 'artifacts',
 }
 /** The tools that wait for the user's answer in the session before they act. */
 const ASKING_TOOLS: ReadonlySet<string> = new Set([
@@ -325,6 +328,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   mcp?: McpTools
   /** Cross-computer Bot dispatch and controlled self-management MCP tool group. */
   bots?: BotTools
+  /** In-session Generative Interactive UI (`render_ui`) tool group. */
+  genui?: GenUiTools
   /** The tools the plugins that are on give agents; without it the service lists none. */
   plugins?: PluginTools
   /** The skills behind the skill tools, which only an agent that loads no skill folders gets. */
@@ -412,6 +417,7 @@ function entry(url: string, token: string, prompt: string): McpServer[] {
         ...ROUTINE_TOOL_NAMES,
         ...MCP_TOOL_NAMES,
         ...BOT_TOOL_NAMES,
+        ...GENUI_TOOL_NAMES,
       ],
       // 仅在 Auto 权限模式下自动放行的可回滚内置工具（不可逆删除、高危终端命令、桌面点击/键入与插件工具仍需确认）。
       autoModeAllow: [
@@ -661,6 +667,7 @@ export class ArtifactService {
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
       ...(this.deps.mcp ? MCP_TOOLS : []),
       ...(this.deps.bots ? BOT_TOOLS : []),
+      ...(this.deps.genui ? GENUI_TOOLS : []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
     ]
   }
@@ -1294,6 +1301,15 @@ export class ArtifactService {
     if (bots && isBotToolName(name)) {
       try {
         return await bots.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const genui = this.deps.genui
+    if (genui && isGenUiToolName(name)) {
+      try {
+        return await genui.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

@@ -92,6 +92,9 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'computer.answerApp',
   'computer.declineSetup',
   'workflows.suggestions',
+  'genui.saveState',
+  'genui.submit',
+  'genui.dismiss',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */

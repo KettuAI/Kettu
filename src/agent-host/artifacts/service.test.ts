@@ -114,6 +114,8 @@ describe('the servers a session attaches with', () => {
       'create_bot',
       'update_bot',
       'delete_bot',
+      // Declarative inline GenUI cards are pure safe UI and never execute arbitrary code.
+      'render_ui',
       'read_kettu_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',
@@ -254,6 +256,7 @@ async function everythingOn(): Promise<ArtifactService> {
     market: { on: true },
     computer: { call: () => Promise.reject(new Error('not in this test')) },
     workflow: { library: { suggest: true }, isStep: () => false },
+    genui: {},
     skills: { of: () => [] },
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)

@@ -1,0 +1,1135 @@
+import { Fragment, useMemo, useState } from 'react'
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  Copy01Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { useTranslation } from 'react-i18next'
+import {
+  evalGenUiCondition,
+  evalGenUiExpr,
+  interpolateGenUiText,
+  type GenUiButtonNode,
+  type GenUiChartNode,
+  type GenUiNode,
+  type GenUiSectionNode,
+  type GenUiState,
+  type GenUiTableNode,
+  type GenUiTabsNode,
+  type GenUiTone,
+  type GenUiValue,
+} from '@shared/genui'
+import { cn } from '@renderer/lib/utils'
+
+export interface GenUiRenderContext {
+  state: GenUiState
+  readOnly: boolean
+  busy: boolean
+  onChange: (key: string, value: GenUiValue) => void
+  onButton: (button: GenUiButtonNode) => void
+}
+
+const CHART_PALETTE = [
+  'var(--focus)',
+  'var(--success)',
+  'var(--attention-dot)',
+  'var(--merged)',
+  'var(--agent-teal)',
+  'var(--warning)',
+  'var(--danger)',
+  'var(--text-tertiary)',
+]
+
+function toneColor(tone: GenUiTone | undefined, index: number): string {
+  switch (tone) {
+    case 'accent':
+      return 'var(--focus)'
+    case 'ok':
+      return 'var(--success)'
+    case 'warn':
+      return 'var(--warning)'
+    case 'danger':
+      return 'var(--danger)'
+    case 'fox':
+      return 'var(--attention-dot)'
+    case 'neutral':
+      return 'var(--text-tertiary)'
+    default:
+      return CHART_PALETTE[index % CHART_PALETTE.length]!
+  }
+}
+
+function formatMetricNumber(val: unknown, precision?: number): string {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return val.toLocaleString(undefined, {
+      minimumFractionDigits: precision ?? 0,
+      maximumFractionDigits: precision ?? (Number.isInteger(val) ? 0 : 2),
+    })
+  }
+  if (val === null || val === undefined) return '—'
+  return String(val)
+}
+
+export function GenUiNodeList({
+  nodes,
+  ctx,
+}: {
+  nodes: readonly GenUiNode[]
+  ctx: GenUiRenderContext
+}) {
+  return (
+    <>
+      {nodes.map((node, index) => (
+        <GenUiNodeView key={node.id ?? `${node.type}-${index}`} node={node} ctx={ctx} />
+      ))}
+    </>
+  )
+}
+
+export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRenderContext }) {
+  if (!evalGenUiCondition(node.visibleWhen, ctx.state)) return null
+
+  switch (node.type) {
+    case 'stack':
+      return (
+        <div
+          className={cn(
+            'ks-genui-stack',
+            node.direction === 'horizontal' && 'ks-genui-stack--horizontal',
+            node.gap === 'sm' && 'ks-genui-stack--sm',
+            node.gap === 'lg' && 'ks-genui-stack--lg',
+          )}
+        >
+          <GenUiNodeList nodes={node.children} ctx={ctx} />
+        </div>
+      )
+
+    case 'grid': {
+      const cols = node.columns ?? 2
+      return (
+        <div className={cn('ks-genui-grid', `ks-genui-grid--${cols}`)}>
+          <GenUiNodeList nodes={node.children} ctx={ctx} />
+        </div>
+      )
+    }
+
+    case 'tabs':
+      return <TabsView node={node} ctx={ctx} />
+
+    case 'section':
+      return <SectionView node={node} ctx={ctx} />
+
+    case 'divider':
+      return <hr className="ks-genui-divider" />
+
+    case 'text':
+      return (
+        <p
+          className={cn(
+            'ks-genui-text',
+            node.size === 'sm' && 'ks-genui-text--sm',
+            node.size === 'lg' && 'ks-genui-text--lg',
+            node.mono && 'ks-genui-text--mono',
+            node.tone && `ks-genui-tone--${node.tone}`,
+          )}
+        >
+          {interpolateGenUiText(node.content, ctx.state)}
+        </p>
+      )
+
+    case 'metric': {
+      const evaluated = node.expr !== undefined ? evalGenUiExpr(node.expr, ctx.state) : node.value
+      const formatted = formatMetricNumber(evaluated, node.precision)
+      const deltaText =
+        node.deltaExpr !== undefined
+          ? String(evalGenUiExpr(node.deltaExpr, ctx.state) ?? '')
+          : node.delta !== undefined
+            ? interpolateGenUiText(node.delta, ctx.state)
+            : null
+      return (
+        <div className="ks-genui-metric">
+          <span className="ks-genui-metric__label">
+            {interpolateGenUiText(node.label, ctx.state)}
+          </span>
+          <span className="ks-genui-metric__value">
+            {node.prefix ?? ''}
+            {formatted}
+            {node.suffix ?? ''}
+          </span>
+          {deltaText && (
+            <span
+              className={cn(
+                'ks-genui-metric__delta',
+                node.deltaTone && `ks-genui-tone--${node.deltaTone}`,
+              )}
+            >
+              {deltaText}
+            </span>
+          )}
+        </div>
+      )
+    }
+
+    case 'badge':
+      return (
+        <span className={cn('ks-genui-badge', node.tone && `ks-genui-badge--${node.tone}`)}>
+          {interpolateGenUiText(node.text, ctx.state)}
+        </span>
+      )
+
+    case 'progress': {
+      const rawVal =
+        node.expr !== undefined
+          ? Number(evalGenUiExpr(node.expr, ctx.state) ?? 0)
+          : (node.value ?? 0)
+      const max = node.max && node.max > 0 ? node.max : 100
+      const pct = Math.max(0, Math.min(100, Number.isFinite(rawVal) ? (rawVal / max) * 100 : 0))
+      return (
+        <div className="ks-genui-progress">
+          {node.label && (
+            <div className="ks-genui-progress__top">
+              <span>{interpolateGenUiText(node.label, ctx.state)}</span>
+              <span>{Math.round(pct)}%</span>
+            </div>
+          )}
+          <div
+            className="ks-genui-progress__track"
+            role="progressbar"
+            aria-valuenow={Math.round(pct)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className={cn(
+                'ks-genui-progress__fill',
+                node.tone &&
+                  node.tone !== 'accent' &&
+                  node.tone !== 'neutral' &&
+                  `ks-genui-progress__fill--${node.tone}`,
+              )}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+      )
+    }
+
+    case 'kv':
+      return (
+        <div className="ks-genui-kv">
+          {node.items.map((item, idx) => {
+            const val =
+              item.expr !== undefined
+                ? evalGenUiExpr(item.expr, ctx.state)
+                : typeof item.value === 'string'
+                  ? interpolateGenUiText(item.value, ctx.state)
+                  : item.value
+            return (
+              <div key={`${item.label}-${idx}`} className="ks-genui-kv__row">
+                <span className="ks-genui-kv__label">{item.label}</span>
+                <span className={cn('ks-genui-kv__value', item.mono && 'ks-genui-text--mono')}>
+                  {val === null || val === undefined ? '—' : String(val)}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )
+
+    case 'callout':
+      return (
+        <div className={cn('ks-genui-callout', node.tone && `ks-genui-callout--${node.tone}`)}>
+          {node.title && (
+            <div className="ks-genui-callout__title">
+              {interpolateGenUiText(node.title, ctx.state)}
+            </div>
+          )}
+          <div>{interpolateGenUiText(node.content, ctx.state)}</div>
+        </div>
+      )
+
+    case 'table':
+      return <TableView node={node} ctx={ctx} />
+
+    case 'chart':
+      return <ChartView node={node} ctx={ctx} />
+
+    case 'slider': {
+      const current =
+        typeof ctx.state[node.bind] === 'number' ? (ctx.state[node.bind] as number) : node.min
+      const step = node.step ?? 1
+      return (
+        <div className="ks-genui-field">
+          <div className="ks-genui-field__head">
+            <label className="ks-genui-field__label" htmlFor={`genui-slider-${node.bind}`}>
+              {node.label}
+            </label>
+            <span className="ks-genui-field__value">
+              {current}
+              {node.unit ? ` ${node.unit}` : ''}
+            </span>
+          </div>
+          <input
+            id={`genui-slider-${node.bind}`}
+            type="range"
+            className="ks-genui-slider"
+            min={node.min}
+            max={node.max}
+            step={step}
+            value={current}
+            disabled={ctx.readOnly || ctx.busy}
+            onChange={(e) => ctx.onChange(node.bind, Number(e.target.value))}
+          />
+          {node.marks && node.marks.length > 0 && (
+            <div className="ks-genui-slider__marks">
+              {node.marks.map((mark) => (
+                <span key={`${mark.value}-${mark.label}`}>{mark.label}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      )
+    }
+
+    case 'number_input': {
+      const current =
+        typeof ctx.state[node.bind] === 'number'
+          ? (ctx.state[node.bind] as number)
+          : (node.min ?? 0)
+      const step = node.step ?? 1
+      const clamp = (n: number): number => {
+        let out = n
+        if (node.min !== undefined) out = Math.max(node.min, out)
+        if (node.max !== undefined) out = Math.min(node.max, out)
+        return out
+      }
+      return (
+        <div className="ks-genui-field">
+          <label className="ks-genui-field__label" htmlFor={`genui-num-${node.bind}`}>
+            {node.label}
+          </label>
+          <div className="ks-genui-number">
+            <button
+              type="button"
+              className="ks-genui-number__step"
+              disabled={ctx.readOnly || ctx.busy || (node.min !== undefined && current <= node.min)}
+              onClick={() => ctx.onChange(node.bind, clamp(current - step))}
+              aria-label={`Decrease ${node.label}`}
+            >
+              −
+            </button>
+            <input
+              id={`genui-num-${node.bind}`}
+              type="number"
+              className="ks-genui-input ks-genui-number__input"
+              value={current}
+              min={node.min}
+              max={node.max}
+              step={step}
+              placeholder={node.placeholder}
+              disabled={ctx.readOnly || ctx.busy}
+              onChange={(e) => {
+                const parsed = Number(e.target.value)
+                if (Number.isFinite(parsed)) ctx.onChange(node.bind, clamp(parsed))
+              }}
+            />
+            <button
+              type="button"
+              className="ks-genui-number__step"
+              disabled={ctx.readOnly || ctx.busy || (node.max !== undefined && current >= node.max)}
+              onClick={() => ctx.onChange(node.bind, clamp(current + step))}
+              aria-label={`Increase ${node.label}`}
+            >
+              +
+            </button>
+            {node.unit && <span className="ks-genui-number__unit">{node.unit}</span>}
+          </div>
+        </div>
+      )
+    }
+
+    case 'text_input': {
+      const current =
+        typeof ctx.state[node.bind] === 'string' ? (ctx.state[node.bind] as string) : ''
+      return (
+        <div className="ks-genui-field">
+          <label className="ks-genui-field__label" htmlFor={`genui-text-${node.bind}`}>
+            {node.label}
+          </label>
+          {node.multiline ? (
+            <textarea
+              id={`genui-text-${node.bind}`}
+              className="ks-genui-textarea"
+              value={current}
+              placeholder={node.placeholder}
+              maxLength={node.maxLength}
+              disabled={ctx.readOnly || ctx.busy}
+              onChange={(e) => ctx.onChange(node.bind, e.target.value)}
+            />
+          ) : (
+            <input
+              id={`genui-text-${node.bind}`}
+              type="text"
+              className="ks-genui-input"
+              value={current}
+              placeholder={node.placeholder}
+              maxLength={node.maxLength}
+              disabled={ctx.readOnly || ctx.busy}
+              onChange={(e) => ctx.onChange(node.bind, e.target.value)}
+            />
+          )}
+        </div>
+      )
+    }
+
+    case 'switch': {
+      const checked = Boolean(ctx.state[node.bind])
+      return (
+        <div className="ks-genui-switch">
+          <div className="ks-genui-switch__text">
+            <span className="ks-genui-field__label">{node.label}</span>
+            {node.description && <span className="ks-genui-switch__desc">{node.description}</span>}
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={checked}
+            aria-label={node.label}
+            className="ks-genui-switch__track"
+            disabled={ctx.readOnly || ctx.busy}
+            onClick={() => ctx.onChange(node.bind, !checked)}
+          >
+            <span className="ks-genui-switch__thumb" />
+          </button>
+        </div>
+      )
+    }
+
+    case 'segmented': {
+      const current = String(ctx.state[node.bind] ?? node.options[0]?.value ?? '')
+      return (
+        <div className="ks-genui-field">
+          {node.label && <span className="ks-genui-field__label">{node.label}</span>}
+          <div className="ks-genui-segmented" role="group" aria-label={node.label ?? node.bind}>
+            {node.options.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className="ks-genui-segmented__btn"
+                aria-pressed={current === opt.value}
+                disabled={ctx.readOnly || ctx.busy}
+                onClick={() => ctx.onChange(node.bind, opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )
+    }
+
+    case 'select': {
+      const current = String(ctx.state[node.bind] ?? node.options[0]?.value ?? '')
+      return (
+        <div className="ks-genui-field">
+          <label className="ks-genui-field__label" htmlFor={`genui-sel-${node.bind}`}>
+            {node.label}
+          </label>
+          <select
+            id={`genui-sel-${node.bind}`}
+            className="ks-genui-select"
+            value={current}
+            disabled={ctx.readOnly || ctx.busy}
+            onChange={(e) => ctx.onChange(node.bind, e.target.value)}
+          >
+            {node.options.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )
+    }
+
+    case 'radio_group': {
+      const current = String(ctx.state[node.bind] ?? '')
+      const cols = node.columns ?? (node.options.length <= 3 ? node.options.length : 2)
+      const colClass =
+        cols === 1
+          ? 'ks-genui-radio-grid--1'
+          : cols === 3
+            ? 'ks-genui-radio-grid--3'
+            : 'ks-genui-radio-grid--2'
+      return (
+        <div className="ks-genui-field">
+          {node.label && <span className="ks-genui-field__label">{node.label}</span>}
+          <div
+            className={cn('ks-genui-radio-grid', colClass)}
+            role="radiogroup"
+            aria-label={node.label ?? node.bind}
+          >
+            {node.options.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={current === opt.value}
+                className="ks-genui-radio-card"
+                disabled={ctx.readOnly || ctx.busy}
+                onClick={() => ctx.onChange(node.bind, opt.value)}
+              >
+                <span className="ks-genui-radio-card__label">{opt.label}</span>
+                {opt.description && (
+                  <span className="ks-genui-radio-card__desc">{opt.description}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )
+    }
+
+    case 'checkbox_group': {
+      const raw = ctx.state[node.bind]
+      const selected = new Set(Array.isArray(raw) ? raw : [])
+      const toggle = (val: string) => {
+        const next = new Set(selected)
+        if (next.has(val)) next.delete(val)
+        else next.add(val)
+        ctx.onChange(node.bind, [...next])
+      }
+      return (
+        <div className="ks-genui-field">
+          {node.label && <span className="ks-genui-field__label">{node.label}</span>}
+          <div className="ks-genui-checks">
+            {node.options.map((opt) => (
+              <label key={opt.value} className="ks-genui-check">
+                <input
+                  type="checkbox"
+                  checked={selected.has(opt.value)}
+                  disabled={ctx.readOnly || ctx.busy}
+                  onChange={() => toggle(opt.value)}
+                />
+                <span>
+                  {opt.label}
+                  {opt.description && (
+                    <span className="ks-genui-check__desc">{opt.description}</span>
+                  )}
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )
+    }
+
+    case 'date_picker': {
+      const current =
+        typeof ctx.state[node.bind] === 'string' ? (ctx.state[node.bind] as string) : ''
+      return (
+        <div className="ks-genui-field">
+          <label className="ks-genui-field__label" htmlFor={`genui-date-${node.bind}`}>
+            {node.label}
+          </label>
+          <input
+            id={`genui-date-${node.bind}`}
+            type="date"
+            className="ks-genui-input"
+            value={current}
+            min={node.min}
+            max={node.max}
+            disabled={ctx.readOnly || ctx.busy}
+            onChange={(e) => ctx.onChange(node.bind, e.target.value)}
+          />
+        </div>
+      )
+    }
+
+    case 'button':
+      return <GenUiButtonView button={node} ctx={ctx} />
+  }
+}
+
+export function GenUiButtonView({
+  button,
+  ctx,
+  isPrimaryEnter,
+}: {
+  button: GenUiButtonNode
+  ctx: GenUiRenderContext
+  isPrimaryEnter?: boolean
+}) {
+  if (!evalGenUiCondition(button.visibleWhen, ctx.state)) return null
+  const behavior = button.behavior ?? 'submit'
+  const condDisabled = button.disabledWhen
+    ? evalGenUiCondition(button.disabledWhen, ctx.state)
+    : false
+  const disabled = ctx.busy || condDisabled || (ctx.readOnly && behavior !== 'copy')
+  const variant = button.variant ?? (behavior === 'submit' ? 'primary' : 'subtle')
+
+  return (
+    <button
+      type="button"
+      className={cn(
+        'ks-genui-btn',
+        variant === 'primary' && 'ks-genui-btn--primary',
+        variant === 'ghost' && 'ks-genui-btn--ghost',
+        variant === 'danger' && 'ks-genui-btn--danger',
+      )}
+      disabled={disabled}
+      data-answer-enter={isPrimaryEnter && behavior === 'submit' ? '' : undefined}
+      onClick={() => ctx.onButton(button)}
+    >
+      {behavior === 'copy' && (
+        <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={1.9} aria-hidden />
+      )}
+      {behavior === 'submit' && variant === 'primary' && (
+        <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.1} aria-hidden />
+      )}
+      <span>{interpolateGenUiText(button.label, ctx.state)}</span>
+    </button>
+  )
+}
+
+function TabsView({ node, ctx }: { node: GenUiTabsNode; ctx: GenUiRenderContext }) {
+  const [activeId, setActiveId] = useState(node.defaultTab ?? node.tabs[0]?.id ?? '')
+  const active = node.tabs.find((tab) => tab.id === activeId) ?? node.tabs[0]
+  return (
+    <div>
+      <div className="ks-genui-tabs__bar" role="tablist">
+        {node.tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active?.id === tab.id}
+            className="ks-genui-tabs__tab"
+            onClick={() => setActiveId(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+      {active && (
+        <div className="ks-genui-stack">
+          <GenUiNodeList nodes={active.children} ctx={ctx} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SectionView({ node, ctx }: { node: GenUiSectionNode; ctx: GenUiRenderContext }) {
+  const [open, setOpen] = useState(node.defaultOpen ?? true)
+  return (
+    <div className="ks-genui-section">
+      {node.collapsible ? (
+        <button
+          type="button"
+          className="ks-genui-section__head ks-genui-section__head--btn"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <div>
+            <div className="ks-genui-section__title">{node.title}</div>
+            {node.subtitle && <div className="ks-genui-section__subtitle">{node.subtitle}</div>}
+          </div>
+          <HugeiconsIcon
+            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+            size={14}
+            strokeWidth={1.9}
+            aria-hidden
+          />
+        </button>
+      ) : (
+        <div className="ks-genui-section__head">
+          <div>
+            <div className="ks-genui-section__title">{node.title}</div>
+            {node.subtitle && <div className="ks-genui-section__subtitle">{node.subtitle}</div>}
+          </div>
+        </div>
+      )}
+      {open && (
+        <div className="ks-genui-stack">
+          <GenUiNodeList nodes={node.children} ctx={ctx} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TableView({ node, ctx }: { node: GenUiTableNode; ctx: GenUiRenderContext }) {
+  const { t } = useTranslation('session')
+  const [query, setQuery] = useState('')
+  const [activeFilterIdx, setActiveFilterIdx] = useState<number | null>(null)
+  const [sortKey, setSortKey] = useState<string | null>(node.defaultSort?.key ?? null)
+  const [sortDesc, setSortDesc] = useState<boolean>(node.defaultSort?.desc ?? false)
+
+  const selectable = node.selectable ?? 'none'
+  const bindKey = node.bindSelection
+  const selectedIds = useMemo(() => {
+    if (!bindKey) return new Set<string>()
+    const raw = ctx.state[bindKey]
+    if (Array.isArray(raw)) return new Set(raw)
+    if (typeof raw === 'string' && raw !== '') return new Set([raw])
+    return new Set<string>()
+  }, [bindKey, ctx.state])
+
+  const filteredRows = useMemo(() => {
+    let rows = node.rows
+    if (activeFilterIdx !== null && node.filters?.[activeFilterIdx]) {
+      const f = node.filters[activeFilterIdx]!
+      rows = rows.filter((row) => row[f.key] === f.value)
+    }
+    const q = query.trim().toLowerCase()
+    if (q) {
+      rows = rows.filter((row) =>
+        node.columns.some((col) =>
+          String(row[col.key] ?? '')
+            .toLowerCase()
+            .includes(q),
+        ),
+      )
+    }
+    if (sortKey) {
+      const copy = [...rows]
+      copy.sort((a, b) => {
+        const va = a[sortKey]
+        const vb = b[sortKey]
+        if (typeof va === 'number' && typeof vb === 'number') {
+          return sortDesc ? vb - va : va - vb
+        }
+        const cmp = String(va ?? '').localeCompare(String(vb ?? ''), undefined, { numeric: true })
+        return sortDesc ? -cmp : cmp
+      })
+      return copy
+    }
+    return rows
+  }, [activeFilterIdx, node.columns, node.filters, node.rows, query, sortDesc, sortKey])
+
+  const toggleSort = (key: string) => {
+    if (sortKey === key) setSortDesc((d) => !d)
+    else {
+      setSortKey(key)
+      setSortDesc(false)
+    }
+  }
+
+  const toggleRow = (rowId: string) => {
+    if (ctx.readOnly || ctx.busy || selectable === 'none' || !bindKey) return
+    if (selectable === 'single') {
+      ctx.onChange(bindKey, selectedIds.has(rowId) ? '' : rowId)
+      return
+    }
+    const next = new Set(selectedIds)
+    if (next.has(rowId)) next.delete(rowId)
+    else next.add(rowId)
+    ctx.onChange(bindKey, [...next])
+  }
+
+  const toggleAllVisible = () => {
+    if (ctx.readOnly || ctx.busy || selectable !== 'multi' || !bindKey) return
+    const allSelected =
+      filteredRows.length > 0 && filteredRows.every((row) => selectedIds.has(row.id))
+    const next = new Set(selectedIds)
+    for (const row of filteredRows) {
+      if (allSelected) next.delete(row.id)
+      else next.add(row.id)
+    }
+    ctx.onChange(bindKey, [...next])
+  }
+
+  const showToolbar = Boolean(node.searchable || (node.filters && node.filters.length > 0))
+
+  return (
+    <div className="ks-genui-table-wrap">
+      {showToolbar && (
+        <div className="ks-genui-table__toolbar">
+          {node.searchable && (
+            <input
+              type="search"
+              className="ks-genui-table__search"
+              value={query}
+              placeholder={node.searchPlaceholder ?? t('genui.searchTable')}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
+          {node.filters && node.filters.length > 0 && (
+            <div className="ks-genui-table__filters">
+              <button
+                type="button"
+                className="ks-genui-table__chip"
+                aria-pressed={activeFilterIdx === null}
+                onClick={() => setActiveFilterIdx(null)}
+              >
+                {t('genui.filterAll')}
+              </button>
+              {node.filters.map((f, idx) => (
+                <button
+                  key={`${f.key}-${idx}`}
+                  type="button"
+                  className="ks-genui-table__chip"
+                  aria-pressed={activeFilterIdx === idx}
+                  onClick={() => setActiveFilterIdx(activeFilterIdx === idx ? null : idx)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="ks-genui-table__scroll">
+        <table className="ks-genui-table">
+          <thead>
+            <tr>
+              {selectable !== 'none' && (
+                <th style={{ width: 32 }}>
+                  {selectable === 'multi' && (
+                    <input
+                      type="checkbox"
+                      aria-label={t('genui.selectAll')}
+                      checked={
+                        filteredRows.length > 0 &&
+                        filteredRows.every((row) => selectedIds.has(row.id))
+                      }
+                      disabled={ctx.readOnly || ctx.busy}
+                      onChange={toggleAllVisible}
+                    />
+                  )}
+                </th>
+              )}
+              {node.columns.map((col) => (
+                <th
+                  key={col.key}
+                  data-numeric={col.numeric ? 'true' : undefined}
+                  data-sortable={col.sortable ? 'true' : undefined}
+                  onClick={col.sortable ? () => toggleSort(col.key) : undefined}
+                >
+                  {col.label}
+                  {col.sortable && sortKey === col.key ? (sortDesc ? ' ↓' : ' ↑') : ''}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {filteredRows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={node.columns.length + (selectable !== 'none' ? 1 : 0)}
+                  className="ks-genui-table__empty"
+                >
+                  {t('genui.emptyTable')}
+                </td>
+              </tr>
+            ) : (
+              filteredRows.map((row) => {
+                const isSelected = selectedIds.has(row.id)
+                return (
+                  <tr
+                    key={row.id}
+                    data-selected={isSelected ? 'true' : undefined}
+                    data-clickable={selectable !== 'none' && !ctx.readOnly ? 'true' : undefined}
+                    onClick={selectable !== 'none' ? () => toggleRow(row.id) : undefined}
+                  >
+                    {selectable !== 'none' && (
+                      <td>
+                        <input
+                          type={selectable === 'single' ? 'radio' : 'checkbox'}
+                          checked={isSelected}
+                          disabled={ctx.readOnly || ctx.busy}
+                          onChange={() => toggleRow(row.id)}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      </td>
+                    )}
+                    {node.columns.map((col) => {
+                      const cell = row[col.key]
+                      return (
+                        <td
+                          key={col.key}
+                          data-numeric={col.numeric ? 'true' : undefined}
+                          className={col.mono ? 'ks-genui-text--mono' : undefined}
+                        >
+                          {cell === null || cell === undefined ? '—' : String(cell)}
+                        </td>
+                      )
+                    })}
+                  </tr>
+                )
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContext }) {
+  const [localSelected, setLocalSelected] = useState<string | null>(null)
+  const selectedLabel =
+    node.bindSelected && typeof ctx.state[node.bindSelected] === 'string'
+      ? (ctx.state[node.bindSelected] as string)
+      : localSelected
+
+  const pick = (label: string) => {
+    const next = selectedLabel === label ? '' : label
+    setLocalSelected(next || null)
+    if (node.bindSelected && !ctx.readOnly && !ctx.busy) {
+      ctx.onChange(node.bindSelected, next)
+    }
+  }
+
+  const height = node.height ?? 180
+  const maxVal = Math.max(1, ...node.data.map((d) => Math.abs(d.value)))
+  const total = node.data.reduce((sum, d) => sum + Math.max(0, d.value), 0)
+  const activePoint = node.data.find((d) => d.label === selectedLabel)
+
+  if (node.chartType === 'donut') {
+    const size = Math.min(height, 168)
+    const r = size * 0.36
+    const cx = size / 2
+    const cy = size / 2
+    const circumference = 2 * Math.PI * r
+    const slices = node.data.reduce<
+      { d: (typeof node.data)[number]; idx: number; dash: number; offset: number }[]
+    >((list, d, idx) => {
+      const prevFrac =
+        idx === 0
+          ? 0
+          : list.reduce((sum, item) => sum + (total > 0 ? Math.max(0, item.d.value) / total : 0), 0)
+      const frac = total > 0 ? Math.max(0, d.value) / total : 0
+      list.push({ d, idx, dash: frac * circumference, offset: -prevFrac * circumference })
+      return list
+    }, [])
+    return (
+      <div className="ks-genui-chart">
+        <div className="ks-genui-chart__donut-wrap">
+          <svg
+            width={size}
+            height={size}
+            viewBox={`0 0 ${size} ${size}`}
+            className="ks-genui-chart__svg"
+            style={{ width: size, flexShrink: 0 }}
+          >
+            {slices.map(({ d, idx, dash, offset }) => {
+              const isSelected = selectedLabel === d.label
+              return (
+                <circle
+                  key={`${d.label}-${idx}`}
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  fill="none"
+                  stroke={toneColor(d.tone, idx)}
+                  strokeWidth={isSelected ? 22 : 17}
+                  strokeDasharray={`${dash} ${circumference}`}
+                  strokeDashoffset={offset}
+                  transform={`rotate(-90 ${cx} ${cy})`}
+                  opacity={selectedLabel && !isSelected ? 0.42 : 1}
+                  className="ks-genui-chart__bar"
+                  onClick={() => pick(d.label)}
+                />
+              )
+            })}
+            <text
+              x={cx}
+              y={cy - 2}
+              textAnchor="middle"
+              fill="var(--text-primary)"
+              fontSize="15"
+              fontWeight="600"
+            >
+              {activePoint ? activePoint.value : total}
+              {node.unit ?? ''}
+            </text>
+            <text
+              x={cx}
+              y={cy + 14}
+              textAnchor="middle"
+              fill="var(--text-tertiary)"
+              fontSize="10.5"
+            >
+              {activePoint ? activePoint.label : 'Total'}
+            </text>
+          </svg>
+          <div className="ks-genui-chart__legend">
+            {node.data.map((d, idx) => {
+              const pct = total > 0 ? Math.round((Math.max(0, d.value) / total) * 100) : 0
+              return (
+                <button
+                  key={`${d.label}-${idx}`}
+                  type="button"
+                  className="ks-genui-chart__legend-row"
+                  data-selected={selectedLabel === d.label ? 'true' : undefined}
+                  onClick={() => pick(d.label)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <span
+                      className="ks-genui-chart__swatch"
+                      style={{ background: toneColor(d.tone, idx) }}
+                    />
+                    <span>{d.label}</span>
+                  </span>
+                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {d.value}
+                    {node.unit ?? ''} ({pct}%)
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+        {activePoint?.note && <div className="ks-genui-chart__note">{activePoint.note}</div>}
+      </div>
+    )
+  }
+
+  const width = 520
+  const padTop = 22
+  const padBottom = 26
+  const padX = 18
+  const plotH = Math.max(60, height - padTop - padBottom)
+  const plotW = width - padX * 2
+  const count = Math.max(1, node.data.length)
+  const slot = plotW / count
+
+  if (node.chartType === 'line') {
+    const pts = node.data.map((d, idx) => {
+      const x = padX + (count === 1 ? plotW / 2 : (idx / (count - 1)) * plotW)
+      const y = padTop + plotH - (Math.max(0, d.value) / maxVal) * plotH
+      return { x, y, d, idx }
+    })
+    const polyline = pts.map((p) => `${p.x},${p.y}`).join(' ')
+    const area =
+      pts.length > 1
+        ? `M ${pts[0]!.x},${padTop + plotH} L ${pts.map((p) => `${p.x},${p.y}`).join(' L ')} L ${pts[pts.length - 1]!.x},${padTop + plotH} Z`
+        : ''
+    return (
+      <div className="ks-genui-chart">
+        <svg viewBox={`0 0 ${width} ${height}`} className="ks-genui-chart__svg" style={{ height }}>
+          <line
+            x1={padX}
+            y1={padTop + plotH}
+            x2={width - padX}
+            y2={padTop + plotH}
+            stroke="var(--border-subtle)"
+            strokeWidth={1}
+          />
+          {area && <path d={area} fill="color-mix(in srgb, var(--focus) 12%, transparent)" />}
+          <polyline
+            fill="none"
+            stroke="var(--focus)"
+            strokeWidth={2}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            points={polyline}
+          />
+          {pts.map(({ x, y, d, idx }) => {
+            const isSelected = selectedLabel === d.label
+            return (
+              <Fragment key={`${d.label}-${idx}`}>
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={isSelected ? 5.5 : 4}
+                  fill={toneColor(d.tone, 0)}
+                  stroke="var(--bg-surface)"
+                  strokeWidth={1.5}
+                  className="ks-genui-chart__bar"
+                  onClick={() => pick(d.label)}
+                />
+                <text
+                  x={x}
+                  y={y - 9}
+                  textAnchor="middle"
+                  fill="var(--text-secondary)"
+                  fontSize="10.5"
+                >
+                  {d.value}
+                  {node.unit ?? ''}
+                </text>
+                <text
+                  x={x}
+                  y={height - 8}
+                  textAnchor="middle"
+                  fill={isSelected ? 'var(--primary-foreground)' : 'var(--text-tertiary)'}
+                  fontSize="10.5"
+                  fontWeight={isSelected ? 600 : 400}
+                >
+                  {d.label}
+                </text>
+              </Fragment>
+            )
+          })}
+        </svg>
+        {activePoint?.note && <div className="ks-genui-chart__note">{activePoint.note}</div>}
+      </div>
+    )
+  }
+
+  // Bar chart
+  const barW = Math.min(44, Math.max(14, slot * 0.54))
+  return (
+    <div className="ks-genui-chart">
+      <svg viewBox={`0 0 ${width} ${height}`} className="ks-genui-chart__svg" style={{ height }}>
+        <line
+          x1={padX}
+          y1={padTop + plotH}
+          x2={width - padX}
+          y2={padTop + plotH}
+          stroke="var(--border-subtle)"
+          strokeWidth={1}
+        />
+        {node.data.map((d, idx) => {
+          const h = Math.max(2, (Math.max(0, d.value) / maxVal) * plotH)
+          const x = padX + idx * slot + (slot - barW) / 2
+          const y = padTop + plotH - h
+          const isSelected = selectedLabel === d.label
+          return (
+            <g
+              key={`${d.label}-${idx}`}
+              className="ks-genui-chart__bar"
+              onClick={() => pick(d.label)}
+            >
+              <rect
+                x={x}
+                y={y}
+                width={barW}
+                height={h}
+                rx={5}
+                fill={toneColor(d.tone, idx)}
+                opacity={selectedLabel && !isSelected ? 0.42 : 1}
+              />
+              <text
+                x={x + barW / 2}
+                y={y - 6}
+                textAnchor="middle"
+                fill="var(--text-secondary)"
+                fontSize="10.5"
+              >
+                {d.value}
+                {node.unit ?? ''}
+              </text>
+              <text
+                x={x + barW / 2}
+                y={height - 8}
+                textAnchor="middle"
+                fill={isSelected ? 'var(--primary-foreground)' : 'var(--text-tertiary)'}
+                fontSize="10.5"
+                fontWeight={isSelected ? 600 : 400}
+              >
+                {d.label}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+      {activePoint?.note && <div className="ks-genui-chart__note">{activePoint.note}</div>}
+    </div>
+  )
+}

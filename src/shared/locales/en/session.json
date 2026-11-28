@@ -2020,6 +2020,23 @@
     "seconds": "{{n}} s",
     "by": "Answered by {{agent}}"
   },
+  "genui": {
+    "waiting": "Awaiting confirmation",
+    "dismiss": "Dismiss",
+    "reset": "Reset to defaults",
+    "submitted": "Submitted",
+    "dismissed": "Dismissed",
+    "expand": "Details",
+    "collapse": "Hide",
+    "viewParams": "Parameters",
+    "hideParams": "Hide",
+    "searchTable": "Search rows…",
+    "filterAll": "All",
+    "selectAll": "Select all rows",
+    "emptyTable": "No matching rows",
+    "copied": "Copied to clipboard",
+    "copyFailed": "Could not copy"
+  },
   "settingsChange": {
     "title_one": "Change {{count}} setting",
     "title_other": "Change {{count}} settings",

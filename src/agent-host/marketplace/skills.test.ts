@@ -222,6 +222,7 @@ describe("Kettu's own skills", () => {
     'kettu-routines',
     'kettu-mcp',
     'kettu-bots',
+    'kettu-genui',
   ]
 
   function withOwn(

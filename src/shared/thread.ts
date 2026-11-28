@@ -61,6 +61,16 @@ import {
   type McpSwitchTarget,
 } from './mcp-switch'
 import type { TaskDeliverable, Workflow } from './workflow'
+import {
+  GENUI_FORMAT,
+  validateGenUiSpec,
+  validateGenUiState,
+  type GenUiInteraction,
+  type GenUiSpec,
+  type GenUiState,
+  type GenUiStatus,
+  type GenUiSubmission,
+} from './genui'
 
 export {
   AUTO_AGENT_HARNESSES,
@@ -665,6 +675,7 @@ export type ThreadEntry =
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
+  | GenUiEntry // In-session interactive Generative UI card rendered by the agent
 
 /** Source location of a configuration warning reported by an agent (e.g. Codex `config.toml`). */
 export interface ConfigWarningSource {
@@ -786,6 +797,30 @@ export interface ArtifactEntry {
 }
 
 export type ArtifactAction = 'create' | 'update' | 'restore' | 'delete'
+
+/**
+ * An in-session Generative Interactive UI (GenUI) card created or updated by `render_ui`.
+ * Keeps its validated declarative spec, latest interactive state, submission record, and
+ * Markdown fallback so all platforms and replays preserve the exact card state.
+ */
+export interface GenUiEntry {
+  kind: 'genui'
+  id: string
+  format: typeof GENUI_FORMAT
+  mode: 'spec'
+  title: string
+  interaction: GenUiInteraction
+  status: GenUiStatus
+  spec: GenUiSpec
+  state: GenUiState
+  initialState?: GenUiState
+  submission?: GenUiSubmission
+  fallbackMarkdown?: string
+  device?: FromDevice
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+  at?: number
+}
 
 /**
  * An agent's page asked to open a new site. `decision` is null while it waits for the user, then
@@ -2662,9 +2697,39 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.decision === null || isProjectAnswer(value.decision)) &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'genui':
+      return (
+        value.format === GENUI_FORMAT &&
+        value.mode === 'spec' &&
+        typeof value.title === 'string' &&
+        (value.interaction === 'passive' || value.interaction === 'blocking') &&
+        (value.status === 'active' ||
+          value.status === 'waiting' ||
+          value.status === 'submitted' ||
+          value.status === 'dismissed' ||
+          value.status === 'error') &&
+        validateGenUiSpec(value.spec).ok &&
+        validateGenUiState(value.state).ok &&
+        (value.initialState === undefined || validateGenUiState(value.initialState).ok) &&
+        (value.submission === undefined || isGenUiSubmission(value.submission)) &&
+        (value.fallbackMarkdown === undefined || typeof value.fallbackMarkdown === 'string') &&
+        (value.at === undefined || typeof value.at === 'number') &&
+        (value.after === null || typeof value.after === 'string')
+      )
     default:
       return false
   }
+}
+
+function isGenUiSubmission(value: unknown): value is GenUiSubmission {
+  return (
+    isRecord(value) &&
+    typeof value.action === 'string' &&
+    validateGenUiState(value.state).ok &&
+    (value.payload === undefined || validateGenUiState(value.payload).ok) &&
+    (value.summary === undefined || typeof value.summary === 'string') &&
+    typeof value.submittedAt === 'number'
+  )
 }
 
 const DECLARED_KINDS: ReadonlySet<unknown> = new Set([

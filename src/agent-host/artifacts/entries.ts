@@ -36,6 +36,7 @@ type OwnEntry = Extract<
       | 'plugin_denial'
       | 'remote_delegation'
       | 'takeover'
+      | 'genui'
   }
 >
 
@@ -180,6 +181,7 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'git':
     case 'turn_end':
     case 'takeover':
+    case 'genui':
       return true
     case 'notice':
       return entry.after !== undefined

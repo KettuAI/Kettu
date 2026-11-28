@@ -83,7 +83,9 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
     if (entry.kind === 'subagent' && !tools) return WORKING
     // A pending control request waits for the user instead of continuing an earlier writing phase.
     if (entry.kind === 'control_ask' && entry.outcome === null && !tools) return WORKING
-    if (QUIET.has(entry.kind)) continue
+    // A blocking GenUI card waits for the user instead of continuing an earlier writing phase.
+    if (entry.kind === 'genui' && entry.status === 'waiting' && !tools) return WORKING
+    if (QUIET.has(entry.kind) || entry.kind === 'genui') continue
     if (tools) break
     if (entry.kind === 'thought') return entry.streaming ? { phase: 'thinking', count: 1 } : WORKING
     if (entry.kind === 'agent') return entry.streaming ? { phase: 'writing', count: 1 } : WORKING
@@ -114,7 +116,9 @@ export function writingEntryId(state: ThreadState | null | undefined): string | 
     if (entry.kind === 'subagent') return null
     // A pending control request waits for the user, so TurnStatus owns the indicator.
     if (entry.kind === 'control_ask' && entry.outcome === null) return null
-    if (QUIET.has(entry.kind)) continue
+    // A blocking GenUI card waits for the user, so TurnStatus owns the indicator.
+    if (entry.kind === 'genui' && entry.status === 'waiting') return null
+    if (QUIET.has(entry.kind) || entry.kind === 'genui') continue
     return entry.kind === 'agent' && entry.streaming ? entry.id : null
   }
   return null
@@ -130,6 +134,10 @@ export function awaitsAnswer(state: ThreadState | null | undefined): boolean {
   let asked = false
   for (let i = order.length - 1; i >= Math.max(0, order.length - LOOKBACK); i--) {
     const entry = byId[order[i]!]
+    if (entry?.kind === 'genui' && entry.status === 'waiting') {
+      asked = true
+      continue
+    }
     if (entry?.kind !== 'tool' || !entry.permission) continue
     const { plan, elicitation, questions } = entry.permission
     if (plan || elicitation || (!questions && entry.question === undefined)) return false

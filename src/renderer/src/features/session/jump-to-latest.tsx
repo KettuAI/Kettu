@@ -42,6 +42,7 @@ const AFTER_END = new Set([
   'plugin_denial',
   'remote_delegation',
   'session_started',
+  'genui',
 ])
 
 interface Ending {

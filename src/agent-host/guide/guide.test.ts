@@ -45,6 +45,7 @@ describe("Kettu's own skills", () => {
       'kettu-routines',
       'kettu-mcp',
       'kettu-bots',
+      'kettu-genui',
     ])
     expect(names(NONE)).toEqual([
       'kettu-artifacts',
@@ -57,6 +58,7 @@ describe("Kettu's own skills", () => {
       'kettu-routines',
       'kettu-mcp',
       'kettu-bots',
+      'kettu-genui',
     ])
   })
 
@@ -102,6 +104,7 @@ describe('read_kettu_guide', () => {
       'routines',
       'mcp',
       'bots',
+      'genui',
     ])
     expect(guideTopics(NONE)).not.toContain('computer')
     expect(guideTopics(NONE)).not.toContain('marketplace')

@@ -144,6 +144,7 @@ import {
   type SampleQuestion,
 } from './artifacts/runtime/sample-capability'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
+import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
 import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion } from './artifacts/types/export'
@@ -781,6 +782,8 @@ export class AgentHost {
   /** Long-lived cross-computer Bot coordinator and MCP tool group. */
   readonly bots: BotManager
   private readonly botTools: BotTools
+  /** In-session Generative Interactive UI (`render_ui`) tool group. */
+  private readonly genuiTools: GenUiTools
   /** What was put off or refused, to publish later. */
   private readonly publishDrafts: PublishDrafts
   /** The Marketplace tools of Kettu's MCP service. */
@@ -1078,6 +1081,11 @@ export class AgentHost {
       open: (sessionId, target) => this.openSettings(sessionId, target),
       words: tSettings,
       english: tSettingsEnglish,
+    })
+    this.genuiTools = new GenUiTools({
+      create: (sessionId, request) => this.sessions.genuiCreated(sessionId, request, GENUI_WAIT_MS),
+      update: (sessionId, entryId, request) =>
+        this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -1660,6 +1668,7 @@ export class AgentHost {
       routines: this.routineTools,
       mcp: this.mcpTools,
       bots: this.botTools,
+      genui: this.genuiTools,
       plugins: this.pluginTools,
       skills: {
         of: (sessionId) => {
@@ -2092,6 +2101,7 @@ export class AgentHost {
           this.settingsTools.turnEnded(sessionId)
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
+          this.genuiTools.turnEnded(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
             this.options.send({ type: 'host:device-turn-ended', sessionId })
           }
@@ -5525,6 +5535,12 @@ export class AgentHost {
       'settings.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerSettings(sessionId, entryId, decision, fromDevice(device)),
       'settings.undoChange': ({ sessionId, entryId }) => this.undoSettings(sessionId, entryId),
+      'genui.saveState': ({ sessionId, entryId, state }) =>
+        this.sessions.saveGenUiState(sessionId, entryId, state),
+      'genui.submit': (params, { portId, device }) =>
+        this.sessions.submitGenUi(params, portId, fromDevice(device)),
+      'genui.dismiss': ({ sessionId, entryId }, { device }) =>
+        this.sessions.dismissGenUi(sessionId, entryId, fromDevice(device)),
       'market.answerPublish': ({ sessionId, entryId, ...answer }, { device }) =>
         this.sessions.answerMarket(
           sessionId,
