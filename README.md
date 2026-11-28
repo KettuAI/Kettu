@@ -31,6 +31,7 @@
   <a href="https://github.com/KettuAI/relay">Self-Hosted Relay</a> ·
   <a href="./ROADMAP.md">Roadmap</a> ·
   <a href="https://www.kettu.sh/contributors/">Contributors</a> ·
+  <a href="https://kettu.sh/discord">Discord</a> ·
   <a href="https://t.me/KettuAI">Telegram</a> ·
   <a href="https://www.kettu.sh/community/">Community</a> ·
   <a href="./README.zh-CN.md">简体中文</a>
@@ -229,7 +230,7 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 ## Community & Contributing
 
 - **Issues & feedback**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose) in any language, or use **Help › Report a Problem…** inside the app.
-- **Community**: Join the [Telegram group (`@KettuAI`)](https://t.me/KettuAI) or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
+- **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
 - **Development & security**: See [CONTRIBUTING.md](./CONTRIBUTING.md) to build from source, and [SECURITY.md](./SECURITY.md) to report vulnerabilities privately.
 
 ## License
