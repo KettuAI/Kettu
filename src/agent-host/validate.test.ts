@@ -2342,4 +2342,104 @@ describe('worktree requests', () => {
       }),
     )
   })
+
+  it('validates Bot targetMode, bots.listTargets botId, and sessions.create scope/bot metadata', () => {
+    // bots.create / bots.update targetMode validation
+    expect(
+      posix['bots.create']({
+        name: 'Lead',
+        handle: 'lead',
+        agentId: 'codex',
+        targetMode: 'local',
+      }),
+    ).toMatchObject({ name: 'Lead', handle: 'lead', agentId: 'codex', targetMode: 'local' })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { targetMode: 'selected', targets: [{ hostId: null, projectPath: '/repo' }] },
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      changes: { targetMode: 'selected', targets: [{ hostId: null, projectPath: '/repo' }] },
+    })
+    rejects(() =>
+      posix['bots.create']({
+        name: 'Lead',
+        handle: 'lead',
+        agentId: 'codex',
+        targetMode: 'anywhere',
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { targetMode: 'unrestricted' },
+      }),
+    )
+
+    // bots.listTargets accepts omitted params or a bounded botId
+    expect(posix['bots.listTargets'](undefined)).toBeUndefined()
+    expect(posix['bots.listTargets']({})).toBeUndefined()
+    expect(posix['bots.listTargets']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    rejects(() => posix['bots.listTargets']({ botId: '' }))
+
+    // sessions.create validates title, scope, and bot work metadata strictly
+    const botMeta = {
+      botId: 'bot-aabbcc112233',
+      role: 'work' as const,
+      requestId: 'req-001122334455',
+      homeHostId: null,
+      botName: 'Reviewer',
+      botHandle: 'reviewer',
+      sourceKind: 'channel' as const,
+    }
+    expect(
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+        title: 'Review PR',
+        scope: { level: 'read', web: false },
+        bot: botMeta,
+      }),
+    ).toEqual({
+      agentId: 'codex',
+      projectPath: '/repo',
+      title: 'Review PR',
+      scope: { level: 'read', web: false },
+      bot: botMeta,
+    })
+
+    // Rejects invalid scope, bot.role !== 'work', extra unknown bot fields, or bot + parentId
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+        scope: { level: 'full-access', web: true },
+      }),
+    )
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+        bot: { ...botMeta, role: 'main' },
+      }),
+    )
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+        bot: { ...botMeta, extraField: 'nope' },
+      }),
+    )
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+        parentId: 'parent-1',
+        bot: botMeta,
+      }),
+    )
+  })
 })

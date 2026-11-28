@@ -16,12 +16,18 @@ import {
   BOT_TERMINAL_STATUSES,
   BOT_WORKING_STATUSES,
   DEFAULT_BOT_GLOBAL_SETTINGS,
+  botProjectBasename,
   computeBotStatus,
+  filterAuthorizedTargets,
   isBotAvatar,
   isBotHandle,
+  isBotTargetMode,
   isBotTargetRef,
   normalizeBotChannels,
   normalizeBotLimits,
+  normalizeBotProjectPath,
+  resolveAuthorizedTarget,
+  resolveInitialBotTargetMode,
   slugifyBotHandle,
   type Bot,
   type BotAvatarMimeType,
@@ -461,6 +467,10 @@ export class BotManager {
         ? draft.avatar
         : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
     const targets = (draft.targets ?? []).filter(isBotTargetRef).slice(0, BOT_MAX_TARGETS)
+    if (draft.targetMode !== undefined && !isBotTargetMode(draft.targetMode)) {
+      throw invalidParams('Invalid Bot targetMode.')
+    }
+    const targetMode = resolveInitialBotTargetMode(draft.targetMode, targets)
     const scope =
       draft.scope && isPermissionScope(draft.scope)
         ? draft.scope
@@ -478,6 +488,7 @@ export class BotManager {
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
+      targetMode,
       targets,
       scope,
       limits,
@@ -539,11 +550,26 @@ export class BotManager {
     }
     if (changes.model !== undefined) next.model = changes.model
     if (changes.effort !== undefined) next.effort = changes.effort
+    if (changes.targetMode !== undefined) {
+      if (!isBotTargetMode(changes.targetMode)) {
+        throw invalidParams('Invalid Bot targetMode.')
+      }
+      next.targetMode = changes.targetMode
+    }
     if (changes.targets !== undefined) {
       if (!Array.isArray(changes.targets) || changes.targets.length > BOT_MAX_TARGETS) {
         throw invalidParams('Invalid Bot targets list.')
       }
       next.targets = changes.targets.filter(isBotTargetRef)
+      // Backward compatibility: callers that explicitly supply non-empty targets without targetMode
+      // switch into 'selected' mode so those targets take effect.
+      if (
+        changes.targetMode === undefined &&
+        next.targets.length > 0 &&
+        current.targetMode !== 'selected'
+      ) {
+        next.targetMode = 'selected'
+      }
     }
     if (changes.scope !== undefined) {
       if (!isPermissionScope(changes.scope)) throw invalidParams('Invalid Bot scope.')
@@ -567,7 +593,12 @@ export class BotManager {
     await this.storage.saveBot(next, roleMarkdown)
     this.bots.set(botId, next)
     this.roles.set(botId, roleMarkdown)
-    if (changes.roleMarkdown !== undefined && next.mainSessionId) {
+    if (
+      (changes.roleMarkdown !== undefined ||
+        changes.targetMode !== undefined ||
+        changes.targets !== undefined) &&
+      next.mainSessionId
+    ) {
       this.primedMainSessions.delete(next.mainSessionId)
     }
     await this.channels.syncAll()
@@ -741,9 +772,17 @@ export class BotManager {
     return dataUrl ? { dataUrl } : null
   }
 
-  /** Lists the local Home Host and all paired remote computers with projects, agents and load. */
-  async listTargets(): Promise<BotHostTarget[]> {
+  /**
+   * Lists the local Home Host and paired remote computers with registered projects, agents and load.
+   * When `botId` is supplied, restricts the returned hosts and projects to those authorized for that Bot.
+   */
+  async listTargets(botId?: string): Promise<BotHostTarget[]> {
     await this.load()
+    let bot: Bot | undefined
+    if (botId !== undefined) {
+      bot = this.bots.get(botId)
+      if (!bot) throw notFound(`Bot ${botId} not found`)
+    }
     const selfWorking = [...this.requests.values()].filter(
       (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
     ).length
@@ -769,10 +808,35 @@ export class BotManager {
       load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
     }
     const remoteRes = await this.callRemote({ kind: 'list_targets' })
-    const remotes =
+    const rawRemotes =
       remoteRes.ok && Array.isArray(remoteRes.data) ? (remoteRes.data as BotHostTarget[]) : []
+    const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
+    const remotes = rawRemotes.map((remote) => {
+      if (!remote.online && remote.projects.length === 0) {
+        const cached = prevById.get(remote.hostId)
+        if (cached && cached.projects.length > 0) {
+          return { ...remote, projects: cached.projects }
+        }
+      }
+      return remote
+    })
     this.remoteTargetsCache = remotes
-    return [selfTarget, ...remotes]
+    const allTargets = [selfTarget, ...remotes]
+    return bot ? filterAuthorizedTargets(bot, allTargets) : allTargets
+  }
+
+  /** Asserts that `(targetHostId, projectPath)` is authorized and registered for `bot`. */
+  private assertAuthorizedTarget(
+    bot: Bot,
+    targetHostId: string | null,
+    projectPath: string,
+    allTargets: readonly BotHostTarget[],
+  ): { host: BotHostTarget; project: { path: string; name: string } } {
+    const verdict = resolveAuthorizedTarget(bot, targetHostId, projectPath, allTargets)
+    if (!verdict.ok) {
+      throw new HostError('forbidden', verdict.reason)
+    }
+    return { host: verdict.host, project: verdict.project }
   }
 
   private async callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer> {
@@ -839,7 +903,7 @@ export class BotManager {
   /** Builds the system preamble injected on the first message of a Bot's main conversation. */
   private async buildMainContextPreamble(bot: Bot): Promise<string> {
     const role = (this.roles.get(bot.id) ?? '').trim()
-    const targets = await this.listTargets()
+    const targets = await this.listTargets(bot.id)
     const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id) : ''
     const activeWork = [...this.requests.values()]
       .filter(
@@ -861,12 +925,13 @@ export class BotManager {
       '<kettu-bot-context>',
       `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
       'Your main conversation runs in an isolated empty workspace. Do NOT edit project code directly here.',
-      'Use Kettu MCP tools (list_bot_targets, dispatch_bot_session, read_bot_work, send_to_bot_session, archive_bot_session) to dispatch and coordinate real sessions on the right computer and project, then report clearly to the user.',
+      'Use Kettu MCP tools (list_bot_targets, dispatch_bot_session, read_bot_work, send_to_bot_session, archive_bot_session) to dispatch and coordinate real sessions on authorized computers and registered projects only, then report clearly to the user.',
       'When a target computer is offline, dispatch_bot_session saves a local pending item on Home Host until the user confirms once it returns online.',
+      `Target scope mode: ${bot.targetMode}`,
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
       memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
-      `\n## Available computers & projects\n${targetLines.join('\n') || '(none)'}`,
+      `\n## Authorized computers & projects\n${targetLines.join('\n') || '(none)'}`,
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
       '</kettu-bot-context>',
     ]
@@ -978,18 +1043,21 @@ export class BotManager {
       }
     }
 
-    // Step 3: resolve target host/project and clamp permission ceiling.
+    // Step 3: enforce target authorization against registered projects and clamp permission ceiling.
     const scope = clampScope(params.scope, bot.scope)
     const targetHostId = params.targetHostId ?? null
-    const targets = await this.listTargets()
-    const hostInfo = targets.find((t) => t.hostId === targetHostId)
-    const targetHostName =
-      hostInfo?.name ??
-      (targetHostId === null ? this.deps.hostName() || os.hostname() : targetHostId)
-    const targetPlatform: Platform = hostInfo?.platform ?? this.deps.platform
-    const matchedProject = hostInfo?.projects.find((p) => p.path === params.projectPath)
-    const projectName =
-      matchedProject?.name ?? (path.basename(params.projectPath) || params.projectPath)
+    const allTargets = await this.listTargets()
+    const authorized = this.assertAuthorizedTarget(
+      bot,
+      targetHostId,
+      params.projectPath,
+      allTargets,
+    )
+    const hostInfo = authorized.host
+    const targetHostName = hostInfo.name
+    const targetPlatform: Platform = hostInfo.platform
+    const projectPath = authorized.project.path
+    const projectName = authorized.project.name
     const agentId = params.agentId ?? bot.agentId
     const model = params.model !== undefined ? params.model : bot.model
 
@@ -1024,7 +1092,7 @@ export class BotManager {
       targetHostId,
       targetHostName,
       targetPlatform,
-      projectPath: params.projectPath,
+      projectPath,
       projectName,
       agentId,
       model,
@@ -1175,13 +1243,20 @@ export class BotManager {
     if (bot.paused) {
       throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
     }
-    if (request.targetHostId !== null) {
-      const targets = await this.listTargets()
-      const hostInfo = targets.find((t) => t.hostId === request.targetHostId)
-      if (!hostInfo || !hostInfo.online) {
-        throw new HostError('conflict', `${request.targetHostName} is still offline.`)
-      }
+    const allTargets = await this.listTargets()
+    const authorized = this.assertAuthorizedTarget(
+      bot,
+      request.targetHostId,
+      request.projectPath,
+      allTargets,
+    )
+    if (request.targetHostId !== null && !authorized.host.online) {
+      throw new HostError('conflict', `${request.targetHostName} is still offline.`)
     }
+    request.projectPath = authorized.project.path
+    request.projectName = authorized.project.name
+    request.targetHostName = authorized.host.name
+    request.targetPlatform = authorized.host.platform
     if (!this.hasConcurrencySlot(bot)) {
       request.status = 'queued'
       request.updatedAt = this.now()
@@ -1655,46 +1730,71 @@ export class BotManager {
     bot: Bot,
     message: ChannelInboundMessage,
   ): Promise<{ targetHostId: string | null; projectPath: string; projectName: string } | null> {
-    const targets = await this.listTargets()
+    const authorizedTargets = await this.listTargets(bot.id)
+    if (authorizedTargets.length === 0) return null
     const scopeBase = message.scope ? normalizeScopeBasename(message.scope) : null
 
-    // 1. If the channel supplied a scope (e.g. `owner/repo`), match a configured target by folder/project name.
-    if (scopeBase) {
-      for (const ref of bot.targets) {
-        const name = (ref.projectName || path.basename(ref.projectPath)).toLowerCase()
-        if (name === scopeBase) {
-          return {
-            targetHostId: ref.hostId,
-            projectPath: ref.projectPath,
-            projectName: ref.projectName || path.basename(ref.projectPath),
-          }
-        }
-      }
-      // 2. Otherwise search online hosts for a project matching the scope basename.
-      for (const host of targets) {
-        if (!host.online) continue
+    const findMatchingProject = (
+      hosts: readonly BotHostTarget[],
+      wantBase: string,
+    ): { targetHostId: string | null; projectPath: string; projectName: string } | null => {
+      for (const host of hosts) {
         const found = host.projects.find(
           (p) =>
-            p.name.toLowerCase() === scopeBase || path.basename(p.path).toLowerCase() === scopeBase,
+            p.name.toLowerCase() === wantBase ||
+            botProjectBasename(p.path, host.platform).toLowerCase() === wantBase,
         )
         if (found) {
           return { targetHostId: host.hostId, projectPath: found.path, projectName: found.name }
         }
       }
+      return null
     }
 
-    // 3. Fallback to the Bot's first configured target, then the local host's first project.
-    const firstRef = bot.targets[0]
-    if (firstRef) {
-      return {
-        targetHostId: firstRef.hostId,
-        projectPath: firstRef.projectPath,
-        projectName: firstRef.projectName || path.basename(firstRef.projectPath),
-      }
+    // 1. If the channel supplied a scope (e.g. `owner/repo`), match only within authorized targets.
+    if (scopeBase) {
+      const onlineMatch = findMatchingProject(
+        authorizedTargets.filter((host) => host.online),
+        scopeBase,
+      )
+      if (onlineMatch) return onlineMatch
+      const offlineMatch = findMatchingProject(
+        authorizedTargets.filter((host) => !host.online),
+        scopeBase,
+      )
+      if (offlineMatch) return offlineMatch
     }
-    const localProject = this.deps.projects().find((p) => !p.missing)
-    if (localProject) {
-      return { targetHostId: null, projectPath: localProject.path, projectName: localProject.name }
+
+    // 2. In 'selected' mode, prefer the first explicit allowlist entry that is authorized.
+    if (bot.targetMode === 'selected') {
+      for (const ref of bot.targets) {
+        const host = authorizedTargets.find((h) => h.hostId === ref.hostId)
+        if (!host) continue
+        const wantKey = normalizeBotProjectPath(ref.projectPath, host.platform)
+        const matched = host.projects.find(
+          (p) => normalizeBotProjectPath(p.path, host.platform) === wantKey,
+        )
+        if (matched) {
+          return {
+            targetHostId: host.hostId,
+            projectPath: matched.path,
+            projectName: matched.name,
+          }
+        }
+      }
+      return null
+    }
+
+    // 3. Otherwise fall back to the first authorized project (preferring online hosts).
+    const ordered = [
+      ...authorizedTargets.filter((host) => host.online),
+      ...authorizedTargets.filter((host) => !host.online),
+    ]
+    for (const host of ordered) {
+      const first = host.projects[0]
+      if (first) {
+        return { targetHostId: host.hostId, projectPath: first.path, projectName: first.name }
+      }
     }
     return null
   }
@@ -2000,8 +2100,24 @@ export class BotManager {
     const queued = [...this.requests.values()]
       .filter((r) => r.botId === botId && r.status === 'queued')
       .sort((a, b) => a.createdAt - b.createdAt)
+    if (queued.length === 0) return
+    const allTargets = await this.listTargets()
     for (const next of queued) {
       if (!this.hasConcurrencySlot(bot)) break
+      const verdict = resolveAuthorizedTarget(bot, next.targetHostId, next.projectPath, allTargets)
+      if (!verdict.ok) {
+        next.status = 'failed'
+        next.error = verdict.reason
+        next.endedAt = this.now()
+        next.updatedAt = this.now()
+        await this.persistRequests()
+        this.syncMainDispatchCard(bot, next)
+        this.emitRequest(next)
+        await this.emitBotChanged(bot)
+        continue
+      }
+      next.projectPath = verdict.project.path
+      next.projectName = verdict.project.name
       await this.launchRequest(bot, next)
     }
   }

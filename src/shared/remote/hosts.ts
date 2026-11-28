@@ -145,7 +145,7 @@ export type HostConnection =
    * `relay`, in the `region` its signed list names or, with `own`, the relay the host's owner runs;
    * `terminal` while its owner allows devices the terminal.
    */
-  | { state: 'online'; address: DirectAddress; terminal?: true }
+  | { state: 'online'; address: DirectAddress; terminal?: true; features?: string[] }
   | {
       state: 'online'
       relay: string
@@ -153,6 +153,7 @@ export type HostConnection =
       regionNames?: Record<string, string>
       own?: true
       terminal?: true
+      features?: string[]
     }
   /** Not reached; tried again with backoff. `relay` says what the relay answered, if anything. */
   | { state: 'offline'; relay?: RelayProblem }
@@ -492,12 +493,30 @@ export function parseKnownHost(value: unknown): KnownHost | null {
 
 const STOPS: readonly string[] = ['removed', 'update_client', 'update_host', 'other_account']
 
+function parseConnectionFeatures(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (const item of value.slice(0, 32)) {
+    if (
+      typeof item === 'string' &&
+      item.length > 0 &&
+      item.length <= 64 &&
+      // eslint-disable-next-line no-control-regex
+      !/[\u0000-\u001f\u007f-\u009f]/.test(item) &&
+      !seen.has(item)
+    ) {
+      seen.add(item)
+      kept.push(item)
+    }
+  }
+  return kept.length > 0 ? kept : undefined
+}
+
 function parseConnection(value: unknown): HostConnection | null {
   if (typeof value !== 'object' || value === null) return null
-  const { state, address, relay, region, regionNames, own, reason, terminal } = value as Record<
-    string,
-    unknown
-  >
+  const { state, address, relay, region, regionNames, own, reason, terminal, features } =
+    value as Record<string, unknown>
   if (state === 'connecting') return { state }
   if (state === 'offline') {
     return RELAY_PROBLEMS.includes(relay as string)
@@ -505,7 +524,11 @@ function parseConnection(value: unknown): HostConnection | null {
       : { state }
   }
   if (state === 'online') {
-    const extra = terminal === true ? { terminal: true as const } : {}
+    const parsedFeatures = parseConnectionFeatures(features)
+    const extra = {
+      ...(terminal === true ? { terminal: true as const } : {}),
+      ...(parsedFeatures ? { features: parsedFeatures } : {}),
+    }
     if (typeof relay === 'string') {
       if (relayOrigin(relay) !== relay) return null
       if (own === true) return { state, relay, own: true, ...extra }

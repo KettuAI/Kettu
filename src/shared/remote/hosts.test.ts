@@ -159,6 +159,25 @@ describe('parseHostStatus', () => {
       expect(connection({ state: 'online', relay, region })).toEqual({ state: 'online', relay })
     }
   })
+
+  it('keeps valid welcome features on online connections and drops malformed ones', () => {
+    const relay = 'https://relay.kettu.sh'
+    expect(
+      connection({
+        state: 'online',
+        relay,
+        features: ['load', 'session-scope', 'load', '', 'bad\nfeat', 123],
+      }),
+    ).toEqual({
+      state: 'online',
+      relay,
+      features: ['load', 'session-scope'],
+    })
+    expect(connection({ state: 'online', relay, features: [] })).toEqual({
+      state: 'online',
+      relay,
+    })
+  })
 })
 
 describe('foldedHost', () => {

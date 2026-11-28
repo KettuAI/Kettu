@@ -72,7 +72,9 @@
     "offline": "离线",
     "workingCount": "{{count}} 个执行中",
     "offlineSavedNote": "已保存在本主控电脑本地待办中，待目标电脑重新上线后由你确认派发。",
-    "hostBackOnline": "{{host}} 已重新上线，有 {{count}} 条 Bot 待办等待确认派发。"
+    "hostBackOnline": "{{host}} 已重新上线，有 {{count}} 条 Bot 待办等待确认派发。",
+    "noAuthorizedTargets": "尚未为该 Bot 授权任何电脑或项目。",
+    "configureTargets": "配置授权范围"
   },
   "channels": {
     "title": "外部渠道与定时触发",
@@ -161,7 +163,20 @@
     "harnessHint": "可自由选择任意已启用且支持 Kettu MCP 的 Harness。主对话运行在物理隔离的空目录，不直接改业务代码。",
     "model": "模型（可选）",
     "modelDefault": "跟随该 Agent 默认模型",
-    "targetsHint": "勾选该 Bot 负责的本机或已配对电脑上的项目；留空则按需动态调度。",
+    "targetsHint": "严格限定该 Bot 允许派发工作会话的电脑与已添加项目范围。",
+    "targetMode": {
+      "local": "仅本机",
+      "localDesc": "仅允许调度本机已添加的项目，绝不会派发到已配对的远程电脑。",
+      "selected": "指定项目",
+      "selectedDesc": "仅允许调度下方明确勾选的电脑与项目。",
+      "all": "全部已配对电脑",
+      "allDesc": "允许调度本机以及所有已配对远程电脑上的已添加项目。"
+    },
+    "targetModeAllWarning": "风险提示：选择此模式后，该 Bot 将有权向你已配对的任意远程电脑派发工作会话。",
+    "targetModeSelectedEmpty": "尚未勾选任何项目；在至少选择一个项目前，所有派发请求都将被拒绝。",
+    "targetModeLocalSummary": "仅限本机已添加的项目（当前共 {{count}} 个）。",
+    "selectAll": "全选",
+    "clearAll": "清空",
     "noPairedHosts": "单机多项目开箱即用；如需跨电脑调度，可在「设置 › 远程共享」配对更多电脑。",
     "scopeLevel": "派发工作会话权限上限",
     "scopeWeb": "允许派发的工作会话联网搜索与抓取网页",
@@ -236,6 +251,7 @@
     "quickDispatchTarget": "目标电脑与项目",
     "quickDispatchWorktree": "在独立 Git Worktree 中隔离执行",
     "quickDispatchSubmit": "立即派发",
+    "quickDispatchNoTargets": "该 Bot 暂无已授权的目标项目，请先在编辑页配置授权范围。",
     "isolatedWorkspace": "Bot 隔离工作空间",
     "mainHistory": "主对话历史",
     "currentMainThread": "当前主对话",
@@ -271,8 +287,10 @@
     "fieldLimits": "运行限额",
     "fieldTargets": "受管项目",
     "fieldRole": "职责（ROLE.md）",
-    "targetsCount": "{{count}} 个项目",
-    "targetsAny": "按需动态路由"
+    "targetsCount": "已选 {{count}} 个项目",
+    "targetsNone": "未选择项目",
+    "targetsLocal": "仅本机（全部项目）",
+    "targetsAll": "全部已配对电脑"
   },
   "handoff": {
     "banner": "将以当前会话上下文转交给 {{name}}（@{{handle}}）",

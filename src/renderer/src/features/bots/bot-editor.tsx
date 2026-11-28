@@ -3,16 +3,22 @@
 // - 4 configuration sections: Identity & MCP Harness, Computers x Projects matrix, Permissions & Limits, ROLE.md
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ArrowLeft01Icon, ComputerIcon, LaptopIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, ArrowLeft01Icon, ComputerIcon, LaptopIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   BOT_EXAMPLES,
+  BOT_TARGET_MODES,
   DEFAULT_BOT_LIMITS,
+  DEFAULT_BOT_TARGET_MODE,
+  normalizeBotProjectPath,
   slugifyBotHandle,
   type BotAvatar as BotAvatarSpec,
   type BotExampleId,
+  type BotHostTarget,
+  type BotTargetMode,
   type BotTargetRef,
 } from '@shared/bots'
+import type { Platform } from '@shared/platform'
 import type { AgentStatus } from '@shared/agent-host'
 import { TIME_LIMITS, type PermissionScope, type TimeLimitMinutes } from '@shared/routines'
 import type { AgentId } from '@shared/agents'
@@ -29,8 +35,8 @@ import { openBot, openNewSession } from '@renderer/stores/view'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 
-function targetKey(t: BotTargetRef): string {
-  return `${t.hostId ?? 'local'}::${t.projectPath}`
+function targetKey(t: Pick<BotTargetRef, 'hostId' | 'projectPath'>, platform: Platform): string {
+  return `${t.hostId ?? 'local'}::${normalizeBotProjectPath(t.projectPath, platform)}`
 }
 
 export default function BotEditorPage({
@@ -82,6 +88,9 @@ export default function BotEditorPage({
       ? selectedAgentId
       : defaultAgentId
   const [model, setModel] = useState(existing?.model ?? '')
+  const [targetMode, setTargetMode] = useState<BotTargetMode>(
+    existing?.targetMode ?? DEFAULT_BOT_TARGET_MODE,
+  )
   const [selectedTargets, setSelectedTargets] = useState<BotTargetRef[]>(existing?.targets ?? [])
   const [scope, setScope] = useState<PermissionScope>(
     existing?.scope ?? initialExample?.scope ?? { level: 'edit', web: true },
@@ -130,13 +139,56 @@ export default function BotEditorPage({
     setRoleMarkdown(t(`examples.${exId}.role`))
   }
 
-  const toggleTarget = (ref: BotTargetRef) => {
-    const key = targetKey(ref)
+  const platformByHost = useMemo(() => {
+    const map = new Map<string | null, Platform>()
+    for (const host of targets) map.set(host.hostId, host.platform)
+    return map
+  }, [targets])
+
+  const selectedKeys = useMemo(
+    () =>
+      new Set(
+        selectedTargets.map((item) => targetKey(item, platformByHost.get(item.hostId) ?? 'darwin')),
+      ),
+    [selectedTargets, platformByHost],
+  )
+
+  const keyOfRef = (ref: Pick<BotTargetRef, 'hostId' | 'projectPath'>): string =>
+    targetKey(ref, platformByHost.get(ref.hostId) ?? 'darwin')
+
+  const toggleTarget = (ref: BotTargetRef, platform: Platform) => {
+    const key = targetKey(ref, platform)
     setSelectedTargets((prev) =>
-      prev.some((item) => targetKey(item) === key)
-        ? prev.filter((item) => targetKey(item) !== key)
+      prev.some((item) => keyOfRef(item) === key)
+        ? prev.filter((item) => keyOfRef(item) !== key)
         : [...prev, ref],
     )
+  }
+
+  const toggleAllForHost = (hostTarget: BotHostTarget) => {
+    if (hostTarget.projects.length === 0) return
+    const hostKeys = new Set(
+      hostTarget.projects.map((proj) =>
+        targetKey({ hostId: hostTarget.hostId, projectPath: proj.path }, hostTarget.platform),
+      ),
+    )
+    const allSelected = hostTarget.projects.every((proj) =>
+      selectedKeys.has(
+        targetKey({ hostId: hostTarget.hostId, projectPath: proj.path }, hostTarget.platform),
+      ),
+    )
+    setSelectedTargets((prev) => {
+      const kept = prev.filter((item) => !hostKeys.has(keyOfRef(item)))
+      if (allSelected) return kept
+      return [
+        ...kept,
+        ...hostTarget.projects.map((proj) => ({
+          hostId: hostTarget.hostId,
+          projectPath: proj.path,
+          projectName: proj.name,
+        })),
+      ]
+    })
   }
 
   const handleSubmit = async (event: FormEvent) => {
@@ -147,6 +199,7 @@ export default function BotEditorPage({
       avatar.kind === 'image' && pendingUpload
         ? { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
         : avatar
+    const payloadTargets = targetMode === 'selected' ? selectedTargets : []
     setSaving(true)
     try {
       let savedBot = existing
@@ -157,7 +210,8 @@ export default function BotEditorPage({
             avatar: payloadAvatar,
             agentId,
             model: model.trim() || null,
-            targets: selectedTargets,
+            targetMode,
+            targets: payloadTargets,
             scope,
             limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
             roleMarkdown,
@@ -169,7 +223,8 @@ export default function BotEditorPage({
             avatar: payloadAvatar,
             agentId,
             model: model.trim() || null,
-            targets: selectedTargets,
+            targetMode,
+            targets: payloadTargets,
             scope,
             limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
             roleMarkdown,
@@ -185,8 +240,8 @@ export default function BotEditorPage({
     }
   }
 
-  const selectedKeys = useMemo(() => new Set(selectedTargets.map(targetKey)), [selectedTargets])
   const hasRemoteHosts = targets.some((tItem) => !tItem.self)
+  const localProjectCount = targets.find((tItem) => tItem.self)?.projects.length ?? 0
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-(--bg-app)">
@@ -352,7 +407,7 @@ export default function BotEditorPage({
             </div>
           </section>
 
-          {/* 2. Computers x Projects matrix */}
+          {/* 2. Computers x Projects authorization */}
           <section className="flex flex-col gap-3 rounded-2xl border border-(--border-subtle) bg-(--bg-surface) p-5">
             <div>
               <h2 className="text-small font-semibold text-primary">
@@ -361,65 +416,143 @@ export default function BotEditorPage({
               <p className="mt-0.5 text-caption text-tertiary">{t('editor.targetsHint')}</p>
             </div>
 
-            <div className="flex flex-col gap-3">
-              {targets.map((hostTarget) => (
-                <div
-                  key={hostTarget.hostId ?? 'local'}
-                  className="rounded-xl border border-(--border-subtle) bg-(--bg-app) p-3"
-                >
-                  <div className="mb-2 flex items-center gap-2 text-caption font-medium text-primary">
-                    {hostTarget.self ? (
-                      <Glyph
-                        icon={hostTarget.platform === 'darwin' ? LaptopIcon : ComputerIcon}
-                        size={14}
-                      />
-                    ) : (
-                      <HostIcon platform={hostTarget.platform} className="size-3.5" />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup">
+              {BOT_TARGET_MODES.map((mode) => {
+                const active = targetMode === mode
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setTargetMode(mode)}
+                    className={cn(
+                      'flex flex-col gap-1 rounded-xl border px-3 py-2.5 text-left transition-colors',
+                      active
+                        ? 'border-(--control-on) bg-(--control-on-tint) text-primary'
+                        : 'border-(--border-default) bg-(--bg-app) text-secondary hover:border-(--border-strong)',
                     )}
-                    <span>{hostTarget.name}</span>
-                    <span
-                      className={cn(
-                        'rounded-full px-1.5 py-0.5 text-[10.5px]',
-                        hostTarget.online
-                          ? 'bg-(--success-tint) text-(--success)'
-                          : 'bg-(--bg-subtle) text-tertiary',
-                      )}
-                    >
-                      {hostTarget.online ? t('work.online') : t('work.offline')}
+                  >
+                    <span className="text-caption font-medium text-primary">
+                      {t(`editor.targetMode.${mode}`)}
                     </span>
-                  </div>
-                  {hostTarget.projects.length === 0 ? (
-                    <p className="text-caption text-tertiary">—</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {hostTarget.projects.map((proj) => {
-                        const ref: BotTargetRef = {
-                          hostId: hostTarget.hostId,
-                          projectPath: proj.path,
-                          projectName: proj.name,
-                        }
-                        const checked = selectedKeys.has(targetKey(ref))
-                        return (
-                          <button
-                            key={proj.path}
-                            type="button"
-                            onClick={() => toggleTarget(ref)}
-                            className={cn(
-                              'rounded-lg border px-2.5 py-1 text-caption transition-colors',
-                              checked
-                                ? 'border-(--control-on) bg-(--control-on-tint) font-medium text-primary'
-                                : 'border-(--border-default) bg-(--bg-surface) text-secondary hover:border-(--border-strong)',
-                            )}
-                          >
-                            {proj.name}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              ))}
+                    <span className="text-[11px] leading-snug text-tertiary">
+                      {t(`editor.targetMode.${mode}Desc`)}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
+
+            {targetMode === 'local' && (
+              <p className="rounded-xl border border-(--border-subtle) bg-(--bg-app) px-3 py-2 text-caption text-secondary">
+                {t('editor.targetModeLocalSummary', { count: localProjectCount })}
+              </p>
+            )}
+
+            {targetMode === 'all' && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-(--warning)/35 bg-(--warning-tint) px-3 py-2.5 text-caption text-(--warning)"
+              >
+                <Glyph icon={Alert02Icon} size={15} className="mt-0.5 shrink-0" />
+                <span>{t('editor.targetModeAllWarning')}</span>
+              </div>
+            )}
+
+            {targetMode === 'selected' && (
+              <>
+                <div className="flex flex-col gap-3">
+                  {targets.map((hostTarget) => {
+                    const hasProjects = hostTarget.projects.length > 0
+                    const allSelected =
+                      hasProjects &&
+                      hostTarget.projects.every((proj) =>
+                        selectedKeys.has(
+                          targetKey(
+                            { hostId: hostTarget.hostId, projectPath: proj.path },
+                            hostTarget.platform,
+                          ),
+                        ),
+                      )
+                    return (
+                      <div
+                        key={hostTarget.hostId ?? 'local'}
+                        className="rounded-xl border border-(--border-subtle) bg-(--bg-app) p-3"
+                      >
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2 text-caption font-medium text-primary">
+                            {hostTarget.self ? (
+                              <Glyph
+                                icon={hostTarget.platform === 'darwin' ? LaptopIcon : ComputerIcon}
+                                size={14}
+                              />
+                            ) : (
+                              <HostIcon platform={hostTarget.platform} className="size-3.5" />
+                            )}
+                            <span className="truncate">{hostTarget.name}</span>
+                            <span
+                              className={cn(
+                                'shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px]',
+                                hostTarget.online
+                                  ? 'bg-(--success-tint) text-(--success)'
+                                  : 'bg-(--bg-subtle) text-tertiary',
+                              )}
+                            >
+                              {hostTarget.online ? t('work.online') : t('work.offline')}
+                            </span>
+                          </div>
+                          {hasProjects && (
+                            <button
+                              type="button"
+                              onClick={() => toggleAllForHost(hostTarget)}
+                              className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium text-secondary transition-colors hover:bg-(--bg-hover) hover:text-primary"
+                            >
+                              {allSelected ? t('editor.clearAll') : t('editor.selectAll')}
+                            </button>
+                          )}
+                        </div>
+                        {!hasProjects ? (
+                          <p className="text-caption text-tertiary">—</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {hostTarget.projects.map((proj) => {
+                              const ref: BotTargetRef = {
+                                hostId: hostTarget.hostId,
+                                projectPath: proj.path,
+                                projectName: proj.name,
+                              }
+                              const checked = selectedKeys.has(targetKey(ref, hostTarget.platform))
+                              return (
+                                <button
+                                  key={proj.path}
+                                  type="button"
+                                  onClick={() => toggleTarget(ref, hostTarget.platform)}
+                                  className={cn(
+                                    'rounded-lg border px-2.5 py-1 text-caption transition-colors',
+                                    checked
+                                      ? 'border-(--control-on) bg-(--control-on-tint) font-medium text-primary'
+                                      : 'border-(--border-default) bg-(--bg-surface) text-secondary hover:border-(--border-strong)',
+                                  )}
+                                >
+                                  {proj.name}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {selectedTargets.length === 0 && (
+                  <p className="text-caption text-(--warning)">
+                    {t('editor.targetModeSelectedEmpty')}
+                  </p>
+                )}
+              </>
+            )}
 
             {!hasRemoteHosts && (
               <p className="text-caption text-tertiary">{t('editor.noPairedHosts')}</p>

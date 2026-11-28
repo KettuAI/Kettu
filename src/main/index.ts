@@ -46,6 +46,7 @@ import { AppStateStore } from './app-state'
 import { applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
+import { dispatchRemoteBotSession } from './bot-remote-dispatch'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -1056,15 +1057,12 @@ async function start(): Promise<void> {
     }
     try {
       if (call.kind === 'dispatch_session') {
-        const created = (await hostSessions.call(call.hostId, 'sessions.create', {
-          agentId: call.agentId,
-          projectPath: call.projectPath,
-          prompt: [{ type: 'text', text: call.prompt }],
-          title: call.title,
-          ...(call.model ? { options: { model: call.model } } : {}),
-          ...(call.worktree ? { worktree: { base: 'HEAD' } } : {}),
-        })) as SessionSummary
-        return { ok: true, data: { sessionId: created.id, branch: created.branch } }
+        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
+        return await dispatchRemoteBotSession({
+          call,
+          host: targetHost,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
       }
       if (call.kind === 'send_session') {
         await hostSessions.call(call.hostId, 'sessions.queue', {

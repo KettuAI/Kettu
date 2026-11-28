@@ -89,10 +89,16 @@ function BotChangeCard({
     .join(' · ')
   const scopeLabel = t(`bots:editor.scope.${entry.bot.scope.level}`)
   const limitsLabel = `${entry.bot.limits.maxConcurrent} / ${entry.bot.limits.maxDaily} / ${entry.bot.limits.timeLimitMinutes}m`
-  const targetsLabel =
-    entry.bot.targets.length > 0
-      ? t('bots:changeCard.targetsCount', { count: entry.bot.targets.length })
-      : t('bots:changeCard.targetsAny')
+  const formatTargets = (fields: Entry['bot']) => {
+    const mode = fields.targetMode ?? (fields.targets.length > 0 ? 'selected' : 'local')
+    if (mode === 'local') return t('bots:changeCard.targetsLocal')
+    if (mode === 'all') return t('bots:changeCard.targetsAll')
+    return fields.targets.length > 0
+      ? t('bots:changeCard.targetsCount', { count: fields.targets.length })
+      : t('bots:changeCard.targetsNone')
+  }
+  const targetsLabel = formatTargets(entry.bot)
+  const beforeTargetsLabel = entry.before ? formatTargets(entry.before) : null
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -179,6 +185,14 @@ function BotChangeCard({
                     {t('bots:changeCard.fieldTargets')}
                   </span>
                   <span className="ks-settings-rows__value ks-routine-rows__value">
+                    {beforeTargetsLabel !== null && beforeTargetsLabel !== targetsLabel && (
+                      <>
+                        <del>{beforeTargetsLabel}</del>
+                        <span aria-hidden className="ks-settings-rows__arrow">
+                          →
+                        </span>
+                      </>
+                    )}
                     <ins>{targetsLabel}</ins>
                   </span>
                 </li>

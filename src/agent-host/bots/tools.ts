@@ -14,11 +14,14 @@ import {
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  BOT_TARGET_MODES,
   isBotAvatarPalette,
   isBotAvatarPreset,
   isBotHandle,
+  isBotTargetMode,
   isBotTargetRef,
   normalizeBotLimits,
+  resolveInitialBotTargetMode,
   slugifyBotHandle,
   type BotAvatar,
   type BotCardFields,
@@ -29,6 +32,7 @@ import {
   type BotHostTarget,
   type BotList,
   type BotRequest,
+  type BotTargetMode,
   type BotTargetRef,
   type BotView,
 } from '@shared/bots'
@@ -141,11 +145,19 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     enum: [...BOT_AVATAR_PALETTES],
     description: 'Color palette for the Bot avatar.',
   },
+  targetMode: {
+    type: 'string',
+    enum: [...BOT_TARGET_MODES],
+    description:
+      'Target authorization mode: local (registered projects on this computer only, default), ' +
+      'selected (only explicit entries in targets), or all (all paired computers and projects).',
+  },
   targets: {
     type: 'array',
     items: TARGET_SCHEMA,
     maxItems: BOT_MAX_TARGETS,
-    description: 'List of computer + project targets this Bot manages.',
+    description:
+      'Explicit allowlist of computer + project targets used when targetMode is "selected".',
   },
   scope: {
     type: 'string',
@@ -195,9 +207,21 @@ export const BOT_TOOLS: Tool[] = [
     name: LIST_BOT_TARGETS,
     title: 'List cross-computer Bot targets',
     description:
-      'Lists this computer (Home Host) and all paired remote computers with online status, ' +
-      'projects, available agents and current active load for routing Bot work.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      'Lists authorized computers and registered projects with online status, available agents ' +
+      'and active load for routing Bot work. Automatically scoped to the calling Bot when ' +
+      'invoked from a Bot main or work session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        botId: {
+          type: 'string',
+          description:
+            'Optional Bot id or @handle to scope the listed targets to that Bot. Ignored/enforced ' +
+            'to the calling Bot when invoked from a Bot session.',
+        },
+      },
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -385,7 +409,7 @@ export interface BotToolsDeps {
   create(draft: BotDraft): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   delete(botId: string, keepSessions: boolean): Promise<void>
-  listTargets(): Promise<BotHostTarget[]>
+  listTargets(botId?: string): Promise<BotHostTarget[]>
   dispatch(params: {
     botId: string
     targetHostId: string | null
@@ -459,6 +483,7 @@ function toCardFields(view: BotView, keepSessions?: boolean): BotCardFields {
     agentId: view.agentId,
     model: view.model,
     effort: view.effort,
+    targetMode: view.targetMode,
     targets: view.targets,
     scope: view.scope,
     limits: view.limits,
@@ -505,7 +530,7 @@ export class BotTools {
         case LIST_BOTS:
           return await this.listBots()
         case LIST_BOT_TARGETS:
-          return await this.listTargets()
+          return await this.listTargets(caller, o)
         case DISPATCH_BOT_SESSION:
           return await this.dispatch(caller, o)
         case READ_BOT_WORK:
@@ -540,8 +565,14 @@ export class BotTools {
   }
 
   private resolveCallerBotId(caller: Caller, explicit: unknown): string {
-    if (typeof explicit === 'string' && explicit.trim()) return explicit.trim()
     const own = this.deps.botIdOfSession(caller.sessionId)
+    if (typeof explicit === 'string' && explicit.trim()) {
+      const requested = explicit.trim()
+      if (own && requested !== own) {
+        throw new Refusal('A Bot session cannot act on behalf of another Bot.')
+      }
+      return requested
+    }
     if (own) return own
     throw new Refusal('botId is required when calling outside a Bot main conversation.')
   }
@@ -551,13 +582,27 @@ export class BotTools {
     if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
     const lines = bots.map(
       (b) =>
-        `- ${b.name} (@${b.handle}, id=${b.id}, agent=${b.agentId}, status=${b.status}, active=${b.activeCount}, needsYou=${b.needsYouCount}, pendingHost=${b.pendingHostCount})`,
+        `- ${b.name} (@${b.handle}, id=${b.id}, agent=${b.agentId}, targetMode=${b.targetMode}, status=${b.status}, active=${b.activeCount}, needsYou=${b.needsYouCount}, pendingHost=${b.pendingHostCount})`,
     )
     return okResult(lines.join('\n'), { bots })
   }
 
-  private async listTargets(): Promise<CallToolResult> {
-    const targets = await this.deps.listTargets()
+  private async listTargets(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
+    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
+    let scopedBotId: string | undefined = ownBotId ?? undefined
+    if (typeof o.botId === 'string' && o.botId.trim()) {
+      const resolved = await this.resolveBot(o.botId)
+      if (ownBotId && resolved.id !== ownBotId) {
+        throw new Refusal('A Bot session may only inspect its own authorized targets.')
+      }
+      scopedBotId = resolved.id
+    }
+    const targets = await this.deps.listTargets(scopedBotId)
+    if (targets.length === 0) {
+      return okResult('No authorized computers or projects are configured for this Bot.', {
+        targets: [],
+      })
+    }
     const lines = targets.map((t) => {
       const id = t.hostId ?? 'local'
       const projects = t.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(no projects)'
@@ -676,6 +721,13 @@ export class BotTools {
     const targets: BotTargetRef[] = Array.isArray(o.targets)
       ? (o.targets.filter(isBotTargetRef) as BotTargetRef[]).slice(0, BOT_MAX_TARGETS)
       : []
+    if (o.targetMode !== undefined && !isBotTargetMode(o.targetMode)) {
+      throw new Refusal('targetMode must be one of: local, selected, all.')
+    }
+    const targetMode: BotTargetMode = resolveInitialBotTargetMode(
+      o.targetMode as BotTargetMode | undefined,
+      targets,
+    )
     const scope = parseScopeArg(o, { level: 'edit', web: true })
     const limits = normalizeBotLimits({
       maxConcurrent: typeof o.maxConcurrent === 'number' ? o.maxConcurrent : undefined,
@@ -697,6 +749,7 @@ export class BotTools {
       agentId,
       model: typeof o.model === 'string' ? o.model : null,
       effort: typeof o.effort === 'string' ? o.effort : null,
+      targetMode,
       targets,
       scope,
       limits,
@@ -711,6 +764,7 @@ export class BotTools {
       agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
+      targetMode,
       targets,
       scope,
       limits,
@@ -743,11 +797,24 @@ export class BotTools {
     if (o.avatarPreset !== undefined || o.avatarPalette !== undefined) {
       changes.avatar = parseAvatarArg(o, existing.avatar)
     }
+    if (o.targetMode !== undefined) {
+      if (!isBotTargetMode(o.targetMode)) {
+        throw new Refusal('targetMode must be one of: local, selected, all.')
+      }
+      changes.targetMode = o.targetMode
+    }
     if (Array.isArray(o.targets)) {
       changes.targets = (o.targets.filter(isBotTargetRef) as BotTargetRef[]).slice(
         0,
         BOT_MAX_TARGETS,
       )
+      if (
+        changes.targetMode === undefined &&
+        changes.targets.length > 0 &&
+        existing.targetMode !== 'selected'
+      ) {
+        changes.targetMode = 'selected'
+      }
     }
     if (o.scope !== undefined || o.web !== undefined) {
       changes.scope = parseScopeArg(o, existing.scope)
@@ -779,6 +846,7 @@ export class BotTools {
       ...(changes.agentId !== undefined ? { agentId: changes.agentId } : {}),
       ...(changes.model !== undefined ? { model: changes.model } : {}),
       ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
+      ...(changes.targetMode !== undefined ? { targetMode: changes.targetMode } : {}),
       ...(changes.targets !== undefined ? { targets: changes.targets } : {}),
       ...(changes.scope !== undefined ? { scope: changes.scope } : {}),
       ...(changes.limits !== undefined

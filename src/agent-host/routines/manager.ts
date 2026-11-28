@@ -32,6 +32,7 @@ import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
+import { askingModeForScope } from './scope'
 import {
   LIMITS_FRESH_MS,
   RoutineScheduler,
@@ -839,7 +840,7 @@ export class RoutinesManager {
           scheduledFor: live.run.scheduledFor,
         },
         scope: effectiveScope,
-        mode: askingMode(effectiveAgent, effectiveScope.level),
+        mode: askingModeForScope(effectiveAgent, effectiveScope.level),
       })
       if (routine.botId && this.deps.bots) {
         void this.deps.bots
@@ -1267,18 +1268,6 @@ export function resetTime(at: number, now: number): string {
 
 // Pi has no mode menu to switch; Kettu enforces its routine scope via Kettu's Pi extension
 // `tool_call` hook (`SessionOptions.enforcePermissions`).
-const ASKING_MODES: Partial<Record<AgentId, Record<PermissionScope['level'], string>>> = {
-  'claude-code': { read: 'default', edit: 'default', commands: 'default' },
-  codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
-  opencode: { read: 'plan', edit: 'build', commands: 'build' },
-  'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
-}
-
-/** The mode each level names for the agent, from the observed table. */
-function askingMode(agentId: AgentId, level: PermissionScope['level']): string | null {
-  return ASKING_MODES[agentId]?.[level] ?? null
-}
-
 function isWorking(run: RoutineRun): boolean {
   return run.status === 'starting' || run.status === 'running' || run.status === 'waiting'
 }

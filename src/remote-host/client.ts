@@ -1306,7 +1306,7 @@ class HostLink {
       return this.set({ state: 'stopped', reason: 'other_account' })
     }
     this.failures = 0
-    this.set(this.online(session.via, welcome.terminal))
+    this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
     if (!resumed) void this.openPort(session, ++this.sessions)
@@ -1425,7 +1425,9 @@ class HostLink {
     }
     // The owner allowed devices the terminal, or stopped allowing it.
     if (type === 'terminal' && this.connection.state === 'online') {
-      return this.set(this.online(viaOf(this.connection), allowed === true))
+      return this.set(
+        this.online(viaOf(this.connection), allowed === true, session.welcome?.features),
+      )
     }
     if (OWN.has(type) || this.forwards.message(value)) return
     this.requests.received(value as Record<string, unknown>)
@@ -1547,8 +1549,11 @@ class HostLink {
   }
 
   /** Online through `via`, naming the relay's region when the signed list names it. */
-  private online(via: Via, terminal: boolean): HostConnection {
-    const allowed = terminal ? { terminal: true as const } : {}
+  private online(via: Via, terminal: boolean, features?: readonly string[]): HostConnection {
+    const allowed = {
+      ...(terminal ? { terminal: true as const } : {}),
+      ...(features && features.length > 0 ? { features: [...features] } : {}),
+    }
     if (!('relay' in via)) return { state: 'online', address: via.address, ...allowed }
     if (this.client.ownRelayUrl(via.relay)) {
       return { state: 'online', relay: via.relay, own: true, ...allowed }
