@@ -6,6 +6,7 @@ import { renderUnicodeCompact } from 'uqr'
 import { platformName } from '@shared/platform'
 import {
   browserPairingLink,
+  hostedPairingLink,
   ownRelayPairingLink,
   parsePairingLink,
   type PairingDevice,
@@ -47,6 +48,8 @@ export interface PairOptions {
   ssh?: SshForward | null
   /** The owner's own relay when it serves the web client, which a browser pairs on. */
   ownRelayWeb?: string | null
+  /** Whether the cleartext LAN HTTP web client is enabled on the direct port. */
+  directWeb?: boolean
 }
 
 const KINDS: Record<string, string> = {
@@ -85,33 +88,48 @@ export function sshTarget(
 }
 
 /**
- * The browser links: the owner's own relay's when it serves the web client, then the code's
- * addresses, then the SSH forward and its localhost link.
+ * The browser links: the hosted HTTPS web client when an official relay is active, the owner's own
+ * relay when it serves the web client, then cleartext LAN HTTP links and the SSH forward only when
+ * `directWeb` is explicitly enabled.
  */
 export function browserText(
   payload: PairingPayload,
   ssh: SshForward | null,
   ownRelayWeb: string | null = null,
+  directWeb = false,
 ): string {
-  const links = payload.addresses.flatMap((address) => browserPairingLink(address, payload) ?? [])
-  let text = ''
+  const hasOfficial = payload.relay?.urls.some((url) => url !== ownRelayWeb) ?? false
+  const hostedLink = hasOfficial ? hostedPairingLink(payload) : null
   const relayLink = ownRelayWeb && payload.relay ? ownRelayPairingLink(payload, ownRelayWeb) : null
+  let text = ''
+  if (hostedLink) {
+    text +=
+      'Or open this link in a browser on any network (HTTPS, signed in to your Kettu account):\n\n' +
+      `  ${hostedLink}\n\n`
+  }
   if (relayLink) {
     text +=
       'Or open this link in a browser on any network; your relay serves the web client:\n\n' +
       `  ${relayLink}\n\n`
   }
-  if (links.length > 0) {
+  if (directWeb) {
+    const links = payload.addresses.flatMap((address) => browserPairingLink(address, payload) ?? [])
+    if (links.length > 0) {
+      text +=
+        'Or open one of these links in a browser on a device on the same network or VPN:\n\n' +
+        links.map((link) => `  ${link}\n`).join('') +
+        '\n'
+    }
+    if (ssh) {
+      const local = browserPairingLink({ host: 'localhost', port: ssh.port }, payload)
+      text +=
+        'Over SSH, run this on your own computer, then open the link below in its browser:\n\n' +
+        `  ssh -L ${ssh.port}:localhost:${ssh.port} ${ssh.target}\n  ${local}\n\n`
+    }
+  } else if (!hostedLink && !relayLink) {
     text +=
-      'Or open one of these links in a browser on a device on the same network or VPN:\n\n' +
-      links.map((link) => `  ${link}\n`).join('') +
-      '\n'
-  }
-  if (ssh) {
-    const local = browserPairingLink({ host: 'localhost', port: ssh.port }, payload)
-    text +=
-      'Over SSH, run this on your own computer, then open the link below in its browser:\n\n' +
-      `  ssh -L ${ssh.port}:localhost:${ssh.port} ${ssh.target}\n  ${local}\n\n`
+      'Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for HTTPS\n' +
+      'browser access, or run `kettu direct web on` on a trusted private network or VPN.\n\n'
   }
   return text
 }
@@ -130,7 +148,7 @@ export function pairDevice(
   client: ControlClient,
   terminal: PairTerminal,
   signal: AbortSignal,
-  { now = Date.now, ssh = null, ownRelayWeb = null }: PairOptions = {},
+  { now = Date.now, ssh = null, ownRelayWeb = null, directWeb = false }: PairOptions = {},
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     let codeId: number | null = null
@@ -166,7 +184,7 @@ export function pairDevice(
         `${terminalQr(pairing.link)}\n\n` +
           'Scan it with Kettu on an iPhone or iPad. The same code as a link, which another computer\n' +
           `pastes in Kettu's Settings › Hosts › Add host…:\n\n  ${pairing.link}\n\n` +
-          (payload ? browserText(payload, ssh, ownRelayWeb) : '') +
+          (payload ? browserText(payload, ssh, ownRelayWeb, directWeb) : '') +
           (payload?.relay
             ? 'It adds one device, which reaches this computer through the relay, or directly on the\n' +
               'same network, the same VPN or at an address of your own.\n\n'
@@ -184,10 +202,18 @@ export function pairDevice(
       ticker = setInterval(() => terminal.write(`\r\x1b[2K${line()}`), 1000)
     }
 
-    const confirm = async (device: PairingDevice): Promise<void> => {
+    const confirm = async (
+      device: PairingDevice,
+      verificationCode?: string,
+    ): Promise<void> => {
       stopCounting()
+      const codeBlock = verificationCode
+        ? `Verification code: ${verificationCode.slice(0, 3)} ${verificationCode.slice(3)}\n` +
+          'Confirm that this code matches the one shown on the device before adding it.\n'
+        : ''
       terminal.write(
         `\n${device.name} (${deviceLine(device)}) used the code.\n` +
+          codeBlock +
           'Add it only if it is the device you just scanned with; one that merely saw the code\n' +
           'cannot connect unless you add it here. Rejecting voids the code.\n\n',
       )
@@ -208,7 +234,7 @@ export function pairDevice(
         case 'waiting':
           return waiting(pairing)
         case 'confirm':
-          return void confirm(pairing.device).catch(fail)
+          return void confirm(pairing.device, pairing.code).catch(fail)
         case 'added':
           return finish(0, `Added ${pairing.device.name}; it can connect now.`)
         case 'void':

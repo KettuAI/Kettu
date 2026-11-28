@@ -4,7 +4,7 @@
 
 import { HandshakeDropped } from './device-channel'
 import type { KeyPair } from './noise'
-import type { PairingPayload } from './pairing'
+import { pairingCode, type PairingPayload } from './pairing'
 import type { Hello, Welcome } from './protocol'
 import { awaitWelcome, hello, openChannel, type Dial, type Later, type Opened } from './link'
 
@@ -27,8 +27,8 @@ export type PairFailure =
 
 export type PairProgress =
   | { state: 'connecting' }
-  /** The secret checked out; the owner is asked on the host. */
-  | { state: 'waiting' }
+  /** The secret checked out; the owner is asked on the host. `code` is the 6-digit verification code. */
+  | { state: 'waiting'; code?: string }
   | { state: 'failed'; reason: PairFailure }
 
 export interface Paired {
@@ -74,7 +74,8 @@ export async function pair(
     })
     return null
   }
-  progress({ state: 'waiting' })
+  const code = await pairingCode(opened.channel.handshakeHash)
+  progress({ state: 'waiting', code })
   const answer = await awaitWelcome(opened, null)
   if ('welcome' in answer) return { opened, welcome: answer.welcome, later: answer.later }
   const reason = answer.closing

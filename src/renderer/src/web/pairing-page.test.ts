@@ -212,6 +212,15 @@ describe('PairingView hosted account discovery', () => {
     expect(busyLinkHtml).toContain('Chrome · macOS')
     expect(busyLinkHtml).not.toContain('Computers on your account')
 
+    const busyCodeHtml = renderView({
+      progress: { state: 'waiting', code: '098632' },
+    })
+    expect(busyCodeHtml).toContain('098')
+    expect(busyCodeHtml).toContain('632')
+    expect(busyCodeHtml).toContain('Verification code 0 9 8 6 3 2')
+    expect(busyCodeHtml).toContain('Confirm where the code is shown')
+    expect(busyCodeHtml).toContain('same 6-digit code')
+
     const failedLinkHtml = renderView({
       discovered: { state: 'ok', hosts: [STUDIO] },
       progress: { state: 'failed', reason: 'void' },

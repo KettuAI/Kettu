@@ -621,7 +621,12 @@ describe('WebSettings host remote read-only vs writable sync', () => {
     hostFile.remote = {
       enabled: true,
       name: 'Studio Mac',
-      direct: { enabled: true, port: 43210, addresses: [{ host: '10.0.0.8', port: 43210 }] },
+      direct: {
+        enabled: true,
+        web: false,
+        port: 43210,
+        addresses: [{ host: '10.0.0.8', port: 43210 }],
+      },
       terminal: true,
       relay: true,
       relayRegions: ['gz-1'],

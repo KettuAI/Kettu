@@ -1800,6 +1800,7 @@
       "waiting": "Waiting for the host…",
       "confirmTitle": "Confirm on that host",
       "confirmBody": "Connected, and waiting for Add on the host. Nothing is added until then, and anyone else with this link cannot get in.",
+      "confirmBodyCode": "Check that the host shows this same 6-digit code before choosing Add there. Nothing is added until then.",
       "invalid": "This is not a Kettu pairing link, or it was not copied whole.",
       "void": "This pairing code no longer works: it expired, was used, or the host made a new one. Click Add device on the host for a new code and paste that.",
       "rejected": "The host did not add this computer.",
@@ -2228,6 +2229,11 @@
       "description": "Always on while devices have no relay to use. Plain TCP, so a tunnel that only forwards HTTPS can’t carry them.",
       "descriptionFree": "On the same network, a VPN or a port you forward. Plain TCP, so a tunnel that only forwards HTTPS can’t carry them.",
       "keywords": "direct connection port address lan network vpn tailscale frp forward forwarding",
+      "web": {
+        "name": "LAN HTTP web client",
+        "description": "Serve the web client over cleartext HTTP (no HTTPS) on the direct port. Only enable on a trusted private network or VPN such as Tailscale.",
+        "keywords": "lan http web client browser cleartext direct port tailscale vpn"
+      },
       "port": {
         "name": "Port",
         "description": "Picked at random the first time, then kept.",
@@ -2338,6 +2344,7 @@
         "again": "Added before; just connected with this code again",
         "name": "Name",
         "nameHint": "It can be changed on the device too.",
+        "codeHint": "Check that the device shows the same 6-digit code before choosing Add.",
         "reject": "Reject",
         "add": "Add"
       },
@@ -2346,7 +2353,8 @@
       "description_web": "It adds one device. Anyone who sees the code before then could use it.",
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
-      "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client."
+      "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
+      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN."
     },
     "device": {
       "rename": "Rename",
@@ -2909,6 +2917,7 @@
       "kettuMcp": "Without it, this agent loses Kettu’s tools and the guide that comes with them.",
       "remote": "Paired devices will be able to connect to this computer and use its sessions.",
       "direct": "Devices on the same network, a VPN or a forwarded port will reach this computer directly.",
+      "directWeb": "The web client will be served over cleartext HTTP without HTTPS on the direct port.",
       "terminal": "Paired devices will be able to run any command on this computer.",
       "discoverable": "Devices signed in to your Kettu account will be able to find this computer and ask to be added.",
       "relay": "Changes which relay your devices reach this computer through from other networks.",

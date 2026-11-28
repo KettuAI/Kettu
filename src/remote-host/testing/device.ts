@@ -21,6 +21,8 @@ export interface HostStream {
 export interface TestDevice {
   /** Whether the host answered the handshake, once it did or the connection ended first. */
   answered: Promise<boolean>
+  /** The finished Noise handshake hash, or null when the handshake did not finish. */
+  handshakeHash: Promise<Uint8Array | null>
   /** The host's first message after the handshake: its welcome, or why it closes. */
   first: Promise<unknown>
   /** The host protocol, once welcomed. */
@@ -179,6 +181,10 @@ export async function connectDevice(options: TestDeviceOptions): Promise<TestDev
     answered: opened.then(
       () => true,
       () => false,
+    ),
+    handshakeHash: opened.then(
+      (open) => open.handshakeHash,
+      () => null,
     ),
     first,
     port,

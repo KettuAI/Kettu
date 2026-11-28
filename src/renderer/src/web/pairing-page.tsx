@@ -357,23 +357,47 @@ export function PairingView({
             onRefreshCache={onRefreshCache}
           />
         ) : linkBusy ? (
-          <div className="flex items-start gap-3 rounded-xl bg-card px-4 py-3.5 shadow-card">
-            <Spinner className="mt-0.5" />
-            <div className="flex flex-col gap-1 text-sm" aria-live="polite">
-              {added ? (
-                <span>{t('pair.added')}</span>
-              ) : progress?.state === 'waiting' ? (
-                <>
+          !added && progress?.state === 'waiting' && progress.code ? (
+            <div className="flex flex-col gap-4 rounded-xl bg-card p-4 shadow-card">
+              <div
+                role="img"
+                aria-label={t('pair.account.codeLabel', {
+                  code: [...progress.code].join(' '),
+                })}
+                className="flex min-h-18 items-center justify-center gap-3 rounded-xl bg-subtle px-4 py-3 font-mono text-3xl font-medium tracking-[0.08em] text-primary tabular-nums select-none"
+              >
+                <span aria-hidden>{progress.code.slice(0, 3)}</span>
+                <span aria-hidden>{progress.code.slice(3)}</span>
+              </div>
+              <div className="flex items-start gap-3">
+                <Spinner className="mt-0.5" />
+                <div className="flex flex-col gap-1 text-sm" aria-live="polite">
                   <span className="font-medium">{t('pair.waiting')}</span>
                   <span className="text-secondary">
-                    {t('pair.waitingHint', { name: deviceName })}
+                    {t('pair.waitingCodeHint', { name: deviceName })}
                   </span>
-                </>
-              ) : (
-                <span>{t('pair.connecting')}</span>
-              )}
+                </div>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-start gap-3 rounded-xl bg-card px-4 py-3.5 shadow-card">
+              <Spinner className="mt-0.5" />
+              <div className="flex flex-col gap-1 text-sm" aria-live="polite">
+                {added ? (
+                  <span>{t('pair.added')}</span>
+                ) : progress?.state === 'waiting' ? (
+                  <>
+                    <span className="font-medium">{t('pair.waiting')}</span>
+                    <span className="text-secondary">
+                      {t('pair.waitingHint', { name: deviceName })}
+                    </span>
+                  </>
+                ) : (
+                  <span>{t('pair.connecting')}</span>
+                )}
+              </div>
+            </div>
+          )
         ) : hasDiscovery ? (
           <div className="flex flex-col gap-5">
             <AccountHostsSection

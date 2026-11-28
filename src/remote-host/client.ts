@@ -65,7 +65,7 @@ import {
   type SshRoute,
 } from '@shared/remote/hosts'
 import type { KeyPair } from '@shared/remote/noise'
-import type { PairingPayload } from '@shared/remote/pairing'
+import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
   decodeRelayBytes,
@@ -1659,7 +1659,12 @@ class Pairing {
       if (problem === 'wrong_account' || problem === 'signed_out') return this.fail(problem)
       return this.fail('unreachable')
     }
-    this.say({ state: 'confirm' })
+    const code = await pairingCode(result.channel.handshakeHash)
+    if (this.done) {
+      result.channel.close()
+      return
+    }
+    this.say({ state: 'confirm', code })
     const session = new HostSession(result.channel, result.via, options.log, options.keepalive)
     this.session = session
     session.start(

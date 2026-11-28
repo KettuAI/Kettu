@@ -1780,6 +1780,7 @@
       "waiting": "等那台电脑确认…",
       "confirmTitle": "在那台电脑上确认",
       "confirmBody": "已连上，正在等那台电脑上点添加。确认之后才算添加，别人拿到这个链接也连不进来。",
+      "confirmBodyCode": "确认那台电脑上显示相同的 6 位验证码后再点击添加。在那之前不会完成添加。",
       "invalid": "这不是 Kettu 的配对链接，或者没复制完整。",
       "void": "这个配对码已经失效：过期了、用过了，或者那台电脑换了新码。在那台电脑上点添加设备，换一个新码再粘贴。",
       "rejected": "那台电脑没有添加这台电脑。",
@@ -2201,6 +2202,11 @@
       "description": "设备用不了中继时一直开启。走的是普通 TCP，只转发 HTTPS 的隧道传不了。",
       "descriptionFree": "在同一网络、VPN 或你转发的端口上连接。走的是普通 TCP，只转发 HTTPS 的隧道传不了。",
       "keywords": "直连 端口 地址 局域网 网络 VPN tailscale frp 转发 direct port address",
+      "web": {
+        "name": "局域网 HTTP 网页端",
+        "description": "在直连端口上通过明文 HTTP（无 HTTPS）提供网页客户端。仅在可信的私有局域网或 VPN（如 Tailscale）中开启。",
+        "keywords": "局域网 http 网页 浏览器 明文 直连 端口 tailscale vpn"
+      },
       "port": {
         "name": "端口",
         "description": "第一次随机选定，之后保持不变。",
@@ -2308,6 +2314,7 @@
         "again": "添加过，刚用这个码重新连上",
         "name": "名字",
         "nameHint": "设备上也能改。",
+        "codeHint": "点击添加前，请确认对方设备上显示相同的 6 位验证码。",
         "reject": "拒绝",
         "add": "添加"
       },
@@ -2316,7 +2323,8 @@
       "description_web": "只添加一台设备。码过期前，任何看到它的人都能用它。",
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
-      "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。"
+      "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。"
     },
     "device": {
       "rename": "改名",
@@ -2863,6 +2871,7 @@
       "kettuMcp": "关掉后，这个智能体就没有 Kettu 的工具和随附的说明了。",
       "remote": "配对的设备将能连接这台电脑、使用它的会话。",
       "direct": "同一网络、VPN 或转发的端口上的设备将能直接连到这台电脑。",
+      "directWeb": "将在直连端口上通过无 HTTPS 保护的明文 HTTP 提供网页客户端。",
       "terminal": "配对的设备将能在这台电脑上运行任何命令。",
       "discoverable": "登录同一个 Kettu 账号的设备将能找到这台电脑并请求添加。",
       "relay": "会改变设备从别的网络经哪个中继连到这台电脑。",

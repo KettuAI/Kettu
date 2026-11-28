@@ -1112,6 +1112,51 @@ describe('the relay a host uses', () => {
     ).toBe(false)
   })
 
+  it('defaults remote.direct.web to false, validates patches, and never force-enables it during migration', async () => {
+    expect(DEFAULT_SETTINGS.remote.direct.web).toBe(false)
+
+    // Patch validation accepts booleans and rejects non-booleans.
+    const enabled = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ remote: { direct: { web: true } } }),
+    )
+    expect(enabled.remote.direct.web).toBe(true)
+    const disabled = mergeSettings(
+      enabled,
+      validateSettingsPatch({ remote: { direct: { web: false } } }),
+    )
+    expect(disabled.remote.direct.web).toBe(false)
+    expect(() => validateSettingsPatch({ remote: { direct: { web: 'yes' } } })).toThrow()
+
+    // Existing config missing `web` (even before remoteDirectVersion migration) keeps `web: false`.
+    await save({
+      version: 1,
+      remote: {
+        enabled: true,
+        direct: { enabled: false, port: 47821, addresses: [] },
+      },
+    })
+    const migrated = (await SettingsStore.load(dir)).get()
+    expect(migrated.remote.direct.enabled).toBe(true)
+    expect(migrated.remote.direct.web).toBe(false)
+
+    // Holding direct connections on with no relay never turns `web` on.
+    const noRelay = structuredClone(DEFAULT_SETTINGS)
+    noRelay.remote.enabled = true
+    noRelay.remote.relay = false
+    noRelay.remote.direct.enabled = false
+    noRelay.remote.direct.web = false
+    expect(effectiveDirect(noRelay, false)).toMatchObject({ enabled: true, web: false })
+
+    // Host settings sync carries `direct.web` and defaults missing older hosts to false.
+    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(enabled)).remote.direct.web).toBe(
+      true,
+    )
+    const legacyPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete (legacyPart.remote.direct as { web?: boolean }).web
+    expect(withHostSettings(enabled, legacyPart).remote.direct.web).toBe(false)
+  })
+
   it('sends both independent booleans plus a legacy fallback field to older clients', () => {
     const file = withOwnRelay(structuredClone(DEFAULT_SETTINGS), own)
     const bothPart = hostSettingsPart(file)
@@ -1634,7 +1679,12 @@ describe('host remote read-only vs writable setting split', () => {
     file.remote = {
       enabled: true,
       name: 'Lab Mac',
-      direct: { enabled: false, port: 44444, addresses: [{ host: '10.0.0.2', port: 44444 }] },
+      direct: {
+        enabled: false,
+        web: false,
+        port: 44444,
+        addresses: [{ host: '10.0.0.2', port: 44444 }],
+      },
       terminal: true,
       relay: true,
       relayRegions: ['gz-1', 'sh-1'],
@@ -1648,7 +1698,12 @@ describe('host remote read-only vs writable setting split', () => {
     expect(part.remote).toMatchObject({
       enabled: true,
       name: 'Lab Mac',
-      direct: { enabled: false, port: 44444, addresses: [{ host: '10.0.0.2', port: 44444 }] },
+      direct: {
+        enabled: false,
+        web: false,
+        port: 44444,
+        addresses: [{ host: '10.0.0.2', port: 44444 }],
+      },
       terminal: true,
       relay: true,
       relayRegions: ['gz-1', 'sh-1'],

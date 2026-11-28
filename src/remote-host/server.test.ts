@@ -18,7 +18,8 @@ import {
 } from '@shared/remote/discovery'
 import { isHostAdminEvent, type HostAdminEvent } from '@shared/remote/host-admin'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
-import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
+import { pair, type PairProgress } from '@shared/remote/pair'
+import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import { BACKGROUND_PACE_MS, PROTOCOL_VERSION } from '@shared/remote/protocol'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
@@ -893,8 +894,13 @@ describe('pairing', () => {
     const padKey = await generateKeyPair()
     const pad = await t.pairWith(secret, padKey)
     const asked = await t.until(1, 'confirm')
+    const clientHash = await pad.handshakeHash
+    expect(clientHash).not.toBeNull()
+    const expectedCode = await pairingCode(clientHash!)
+    expect(expectedCode).toMatch(/^\d{6}$/)
     expect(asked).toEqual({
       state: 'confirm',
+      code: expectedCode,
       device: {
         name: 'iPad Air',
         model: 'iPad Air',
@@ -1042,6 +1048,48 @@ describe('pairing', () => {
       expect(await device.first).toEqual({ type: 'closing', reason: 'invalid' })
     }
     expect(await t.until(1, 'void')).toEqual({ state: 'void', reason: 'attempts' })
+  })
+
+  it('derives the exact same 6-digit verification code on both host and client during Noise IKpsk1 pairing', async () => {
+    const t = await setup()
+    t.pairing.open(1)
+    const waiting = await t.until(1, 'waiting')
+    if (waiting.state !== 'waiting') throw new Error('Expected waiting state')
+    const payload = parsePairingLink(waiting.link)!
+    const clientKey = await generateKeyPair()
+    const progress: PairProgress[] = []
+
+    const pairingPromise = pair(
+      {
+        dial: async () => {
+          const [deviceEnd, hostEnd] = memoryTransports()
+          t.server.accept(hostEnd)
+          return deviceEnd
+        },
+        payload,
+        key: clientKey,
+        client: { kind: 'web', version: '1.0.0', platform: 'macOS' },
+        device: { name: 'Chrome · macOS', model: 'Chrome' },
+      },
+      (state) => progress.push(state),
+    )
+
+    const asked = await t.until(1, 'confirm')
+    if (asked.state !== 'confirm') throw new Error('Expected confirm state')
+    await expect
+      .poll(() => progress.find((state) => state.state === 'waiting'))
+      .toBeDefined()
+    const clientWaiting = progress.find((state) => state.state === 'waiting')!
+    if (clientWaiting.state !== 'waiting') throw new Error('Expected waiting progress')
+
+    expect(asked.code).toMatch(/^\d{6}$/)
+    expect(clientWaiting.code).toBe(asked.code)
+
+    t.pairing.answer(1, { add: true, name: 'Chrome · macOS' })
+    const paired = await pairingPromise
+    expect(paired).not.toBeNull()
+    expect(await pairingCode(paired!.opened.channel.handshakeHash)).toBe(asked.code)
+    paired!.opened.channel.close()
   })
 })
 

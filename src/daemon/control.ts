@@ -83,6 +83,8 @@ export interface DaemonStatus {
 export interface DirectReport {
   /** The port the settings name, picked at random on the first run. */
   port: number | null
+  /** Whether the cleartext HTTP web client is enabled on the direct port. */
+  web?: boolean
   /** The owner's own addresses, which devices try first. */
   own: DirectAddress[]
   /** As the remote host runs them, or null while remote access is not running. */
@@ -132,6 +134,8 @@ export interface ControlCalls {
   /** Adds an address of the owner's own, which devices online get at once. */
   'direct.add': { params: DirectAddress; result: DirectReport }
   'direct.remove': { params: DirectAddress; result: DirectReport }
+  /** Enables or disables the cleartext LAN HTTP web client on the direct port. */
+  'direct.web': { params: { enabled: boolean }; result: DirectReport }
   /** Whether devices may use this computer's terminal. */
   'terminal.get': { params: undefined; result: TerminalReport }
   /** Allows devices the terminal, or stops allowing it, which closes their terminals at once. */
@@ -298,6 +302,13 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   },
   'direct.add': address,
   'direct.remove': address,
+  'direct.web': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
   'terminal.get': none,
   'relay.get': none,
   'relay.use': (raw) => {

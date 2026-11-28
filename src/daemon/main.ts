@@ -125,11 +125,12 @@ async function pair(socket: string): Promise<number> {
   process.once('SIGINT', abort)
   const questions = terminalQuestions(process.stdin, process.stdout)
   try {
-    const { status } = await client.call('direct.get', undefined)
+    const { status, web } = await client.call('direct.get', undefined)
     const relay = await client.call('relay.get', undefined)
     const own = relay.own
+    const directWeb = web === true
     const ssh =
-      status?.state === 'listening'
+      directWeb && status?.state === 'listening'
         ? {
             port: status.port,
             target: sshTarget(process.env, os.userInfo().username, os.hostname()),
@@ -139,7 +140,7 @@ async function pair(socket: string): Promise<number> {
       client,
       { write: out, live: process.stdout.isTTY === true, ask: questions.ask },
       stop.signal,
-      { ssh, ownRelayWeb: own?.web ? own.url : null },
+      { ssh, ownRelayWeb: own?.web ? own.url : null, directWeb },
     )
   } catch (error) {
     if (error instanceof ControlError) throw new Failure(error.message)
@@ -153,7 +154,10 @@ async function pair(socket: string): Promise<number> {
 /** A command of `kettu direct`, which goes through the running daemon's control socket. */
 async function direct(
   socket: string,
-  command: Extract<Command, { kind: 'direct' | 'direct-port' | 'direct-add' | 'direct-remove' }>,
+  command: Extract<
+    Command,
+    { kind: 'direct' | 'direct-port' | 'direct-add' | 'direct-remove' | 'direct-web' }
+  >,
 ): Promise<number> {
   try {
     switch (command.kind) {
@@ -191,6 +195,11 @@ async function direct(
         await callControl(socket, 'direct.remove', command.address)
         out(`Removed ${addressText(command.address)}.\n`)
         return 0
+      case 'direct-web': {
+        const report = await callControl(socket, 'direct.web', { enabled: command.enabled })
+        out(directReport(report))
+        return 0
+      }
     }
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
@@ -717,6 +726,7 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     case 'direct-port':
     case 'direct-add':
     case 'direct-remove':
+    case 'direct-web':
       return direct(socket, command)
 
     case 'terminal':

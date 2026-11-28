@@ -12,6 +12,7 @@
     "connecting": "Connecting to the computer…",
     "waiting": "Confirm where the code is shown",
     "waitingHint": "Kettu asks there whether to add “{{name}}”. Choose Add.",
+    "waitingCodeHint": "Check that Kettu shows this same 6-digit code for “{{name}}”, then choose Add.",
     "added": "Added. Opening Kettu…",
     "again": "Try again",
     "back": "Back",

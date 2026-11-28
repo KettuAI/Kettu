@@ -12,6 +12,7 @@
     "connecting": "正在连接电脑…",
     "waiting": "在显示这个码的地方确认",
     "waitingHint": "那里的 Kettu 在问要不要添加“{{name}}”，在那里点添加。",
+    "waitingCodeHint": "确认那里为“{{name}}”显示相同的 6 位验证码，再点添加。",
     "added": "已添加，正在打开 Kettu…",
     "again": "重试",
     "back": "返回",

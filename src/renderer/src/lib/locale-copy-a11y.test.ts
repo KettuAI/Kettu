@@ -130,6 +130,22 @@ describe('locale catalogs parity and remote access Android copy (#2887)', () => 
     expect(platformName('android')).toBe('Android')
     expect(platformName('android 15')).toBe('Android 15')
   })
+
+  it('documents cleartext LAN HTTP warnings and 6-digit pairing verification prompts in both locales', () => {
+    expect(enSettings.remote.direct.web.name).toContain('HTTP')
+    expect(enSettings.remote.direct.web.description).toContain('HTTP')
+    expect(enSettings.remote.direct.web.description).toContain('VPN')
+    expect(enSettings.remote.pair.browserUnavailable).toContain('HTTPS')
+    expect(enSettings.remote.pair.confirm.codeHint).toContain('6-digit')
+    expect(enSettings.hosts.add.confirmBodyCode).toContain('6-digit')
+
+    expect(zhSettings.remote.direct.web.name).toContain('HTTP')
+    expect(zhSettings.remote.direct.web.description).toContain('HTTP')
+    expect(zhSettings.remote.direct.web.description).toContain('VPN')
+    expect(zhSettings.remote.pair.browserUnavailable).toContain('HTTPS')
+    expect(zhSettings.remote.pair.confirm.codeHint).toContain('6 位')
+    expect(zhSettings.hosts.add.confirmBodyCode).toContain('6 位')
+  })
 })
 
 describe('shared component accessible button labels in Simplified Chinese (#2898)', () => {

@@ -400,8 +400,10 @@ function UpdateHostRelayFlow({
         kind: 'failed',
         reason: reason as Extract<AddHostStep, { kind: 'failed' }>['reason'],
       })
-    } else if (state.state === 'connecting' || state.state === 'confirm') {
-      setStep({ kind: state.state })
+    } else if (state.state === 'connecting') {
+      setStep({ kind: 'connecting' })
+    } else if (state.state === 'confirm') {
+      setStep({ kind: 'confirm', ...(state.code ? { code: state.code } : {}) })
     }
   }
 

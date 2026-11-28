@@ -11,12 +11,10 @@ import {
 import type { DirectAddress } from '@shared/remote/protocol'
 
 /**
- * The browser's links: for a code with the Kettu relay the hosted web client's first, which works
- * on any network with the account, unless Kettu's cloud is off here; for one with the owner's own
- * relay that relay's web client, when it serves one; then each of the code's addresses
- * that a browser can open, the ones this computer found first: a browser on the same network is
- * the usual one, and the owner's own addresses, such as a forwarded port, often reach it from
- * outside in plain http.
+ * The browser's links: for a code with the Kettu relay the hosted HTTPS web client's first, which
+ * works on any network with the account, unless Kettu's cloud is off here; for one with the
+ * owner's own relay that relay's web client, when it serves one; then cleartext `http://` LAN
+ * addresses only when `directWeb` is explicitly enabled, with the ones this computer found first.
  */
 export function browserLinks(
   appLink: string | null,
@@ -24,6 +22,8 @@ export function browserLinks(
   cloud: boolean,
   /** The owner's own relay, when the code carries it. */
   ownRelay: { url: string; web: boolean } | null,
+  /** Whether the host serves the web client over cleartext HTTP on its direct port. */
+  directWeb = false,
 ): { address: string; link: string; relay?: true }[] {
   const payload = appLink ? parsePairingLink(appLink) : null
   if (!payload) return []
@@ -33,14 +33,17 @@ export function browserLinks(
   const hasOfficial = payload.relay?.urls.some((url) => url !== ownRelay?.url) ?? false
   const hosted = cloud && (!ownRelay || hasOfficial) ? hostedPairingLink(payload) : null
   const relayed = ownRelay?.web && payload.relay ? ownRelayPairingLink(payload, ownRelay.url) : null
+  const direct = directWeb
+    ? [...found, ...theirs].flatMap((address) => {
+        const link = browserPairingLink(address, payload)
+        return link ? [{ address: addressText(address), link }] : []
+      })
+    : []
   return [
     ...(hosted ? [{ address: new URL(HOSTED_WEB_URL).host, link: hosted }] : []),
     ...(relayed
       ? [{ address: new URL(ownRelay!.url).host, link: relayed, relay: true as const }]
       : []),
-    ...[...found, ...theirs].flatMap((address) => {
-      const link = browserPairingLink(address, payload)
-      return link ? [{ address: addressText(address), link }] : []
-    }),
+    ...direct,
   ]
 }

@@ -41,25 +41,31 @@ function list(addresses: DirectAddress[], label: (address: DirectAddress) => str
 /** What `kettu direct` prints: the port and the addresses devices try, or why nothing listens. */
 export function directReport(report: DirectReport): string {
   const { status, own } = report
+  const webLine =
+    report.web === true
+      ? 'LAN HTTP web client: on (cleartext HTTP without HTTPS; trusted network or VPN only).\n'
+      : 'LAN HTTP web client: off (enable on a trusted network or VPN with kettu direct web on).\n'
   const yours = own.length > 0 ? `Your addresses:\n${list(own, () => '')}\n` : ''
   if (!status) {
     return (
       `Remote access is not running, so direct connections do not listen; the port is ${report.port}.\n` +
+      webLine +
       yours
     )
   }
   switch (status.state) {
     case 'off':
-      return `Direct connections are off.\n${yours}`
+      return `Direct connections are off.\n${webLine}${yours}`
     case 'failed':
       return (
         `Direct connections cannot listen on port ${status.port}: ${CANNOT_LISTEN[status.reason]}.\n` +
         `Pick another port with kettu direct port <port>, or try this one again with\n` +
         `kettu direct port ${status.port}.\n` +
+        webLine +
         yours
       )
     case 'listening': {
-      const head = `Direct connections listen on port ${status.port}.\n`
+      const head = `Direct connections listen on port ${status.port}.\n${webLine}`
       if (status.addresses.length === 0) {
         return (
           head +

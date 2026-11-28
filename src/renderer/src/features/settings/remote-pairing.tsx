@@ -29,6 +29,7 @@ import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { Segmented, SetButton, SettingSelect, Spin } from './controls'
+import { PairCode } from './host-account'
 import { closeRequest } from './pair-close'
 import { HOSTED_WEB_URL } from '@shared/remote/pairing'
 import { browserLinks } from './pair-links'
@@ -224,14 +225,16 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
   const [target, setTarget] = useState<'app' | 'browser'>('app')
   const [chosen, setChosen] = useState<string | null>(null)
   const own = useSettingsStore((s) => s.settings.remote.direct.addresses)
+  const directWeb = useSettingsStore((s) => s.settings.remote.direct.web)
   const ownRelay = useRemoteStore((s) => s.status?.relay?.own ?? null)
   const cloudOff = useCloudOffHere()
-  const browsers = browserLinks(appLink, own, !cloudOff, ownRelay)
+  const browsers = browserLinks(appLink, own, !cloudOff, ownRelay, directWeb)
   const browser = browsers.find((b) => b.address === chosen) ?? browsers[0] ?? null
+  const browserUnavailable = target === 'browser' && appLink !== null && browsers.length === 0
   const link = target === 'browser' ? (browser?.link ?? null) : appLink
   return (
     <div className="kettu-sd__pair">
-      {!end && shown.kind !== 'failed' && browsers.length > 0 && (
+      {!end && shown.kind !== 'failed' && (browsers.length > 0 || appLink !== null) && (
         <Segmented
           label={t('remote.pair.target')}
           value={target}
@@ -242,27 +245,31 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
           onChange={setTarget}
         />
       )}
-      <div className="kettu-sd__qr">
-        {link && (
-          <QrCode text={link} label={t('remote.pair.qr')} className={cn(end && 'opacity-8')} />
-        )}
-        {end && (
-          <div className="kettu-sd__qr-end">
-            <EndIcon end={end} size={20} />
-            <span>{t(`remote.pair.ends.${endKey(end)}.short`)}</span>
-          </div>
-        )}
-        {!link && !end && (
-          <div className="kettu-sd__qr-end">
-            <Spin />
-          </div>
-        )}
-      </div>
+      {!browserUnavailable && (
+        <div className="kettu-sd__qr">
+          {link && (
+            <QrCode text={link} label={t('remote.pair.qr')} className={cn(end && 'opacity-8')} />
+          )}
+          {end && (
+            <div className="kettu-sd__qr-end">
+              <EndIcon end={end} size={20} />
+              <span>{t(`remote.pair.ends.${endKey(end)}.short`)}</span>
+            </div>
+          )}
+          {!link && !end && (
+            <div className="kettu-sd__qr-end">
+              <Spin />
+            </div>
+          )}
+        </div>
+      )}
       <div className="kettu-sd__pair-text">
         {shown.kind === 'failed' ? (
           <p className="kettu-sd__error">{t('remote.pair.failed', { message: shown.message })}</p>
         ) : end ? (
           <EndText end={end} />
+        ) : browserUnavailable ? (
+          <p className="kettu-sd__hint">{t('remote.pair.browserUnavailable')}</p>
         ) : target === 'browser' ? (
           <>
             <p>
@@ -294,7 +301,7 @@ export function CodeBody({ shown, link: appLink }: { shown: Shown; link: string 
           </p>
         )}
       </div>
-      <LinkBox link={link} disabled={!waiting} />
+      {!browserUnavailable && <LinkBox link={link} disabled={!waiting} />}
       {waiting && (
         <div className="kettu-sd__waiting">
           <Spin />
@@ -419,6 +426,12 @@ export function Confirm({
             <small>{line}</small>
           </span>
         </div>
+        {pairing.code && (
+          <div className="kettu-sd__stack kettu-sd__compare">
+            <PairCode code={pairing.code} />
+            <p className="kettu-sd__hint">{t('remote.pair.confirm.codeHint')}</p>
+          </div>
+        )}
         <SettingsField
           label={t('remote.pair.confirm.name')}
           htmlFor="pair-name"

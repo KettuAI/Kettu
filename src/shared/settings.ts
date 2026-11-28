@@ -194,6 +194,8 @@ export interface OwnRelaySettings {
 /** Devices connecting over TCP on the same network or a VPN, without the relay. */
 export interface DirectSettings {
   enabled: boolean
+  /** Serve the web client over cleartext HTTP on the direct port (opt-in; off by default). */
+  web: boolean
   // Picked at random the first time direct connections turn on, then kept, so firewall rules and
   // forwarded ports stay valid.
   port: number | null
@@ -430,7 +432,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remote: {
     enabled: false,
     name: null,
-    direct: { enabled: true, port: null, addresses: [] },
+    direct: { enabled: true, web: false, port: null, addresses: [] },
     terminal: false,
     relay: true,
     relayRegions: null,
@@ -531,7 +533,7 @@ export interface SettingsPatch {
     enabled?: boolean
     name?: string | null
     // `port` from 1024: below it a port may need privileges; the list is replaced whole.
-    direct?: { enabled?: boolean; port?: number; addresses?: DirectAddress[] }
+    direct?: { enabled?: boolean; web?: boolean; port?: number; addresses?: DirectAddress[] }
     terminal?: boolean
     // Boolean switches the official relay independently; legacy choice strings remain accepted.
     relay?: RelayChoice | boolean

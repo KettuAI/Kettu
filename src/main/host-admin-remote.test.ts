@@ -308,6 +308,7 @@ describe('HostAdmin remote trust boundary', () => {
       { remote: { enabled: false } },
       { remote: { terminal: true } },
       { remote: { direct: { enabled: false } } },
+      { remote: { direct: { web: true } } },
       { remote: { direct: { port: 42000 } } },
       { remote: { direct: { addresses: [{ host: '203.0.113.7', port: 42000 }] } } },
       { remote: { relay: false } },

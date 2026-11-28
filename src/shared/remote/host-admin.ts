@@ -202,8 +202,12 @@ function remoteOf(
         ...new Set(relayRegions.filter((id): id is string => isRegionId(id) && id !== 'main')),
       ].slice(0, MAX_REGIONS - 1)
     : null
+  const direct = rest.direct
+    ? { ...structuredClone(rest.direct), web: rest.direct.web === true }
+    : structuredClone(DEFAULT_SETTINGS.remote.direct)
   return {
     ...structuredClone(rest),
+    direct,
     relay: official,
     relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
     relayPreference: localPreference,

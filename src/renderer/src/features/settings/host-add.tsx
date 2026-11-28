@@ -17,7 +17,7 @@ import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { openSettingsItem } from '@renderer/stores/view'
 import { Segmented, SetButton, Spin } from './controls'
-import { AccountHostsPicker, AccountPairAllFlow, AccountPairFlow } from './host-account'
+import { AccountHostsPicker, AccountPairAllFlow, AccountPairFlow, PairCode } from './host-account'
 import { Added } from './host-added'
 import { SshListBody, SshManualBody } from './host-add-ssh'
 import { closeRequest } from './pair-close'
@@ -38,7 +38,7 @@ type LinkFailure = Exclude<AddHostFailure, SshAddFailure>
 export type AddHostStep =
   | { kind: 'paste'; invalid: boolean }
   | { kind: 'connecting' }
-  | { kind: 'confirm' }
+  | { kind: 'confirm'; code?: string }
   | { kind: 'failed'; reason: LinkFailure }
   | { kind: 'added'; host: HostStatus; updated?: boolean }
 
@@ -138,8 +138,10 @@ function AddHostFlow({
       // Only adding over SSH fails for ssh.
       const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
       setStep({ kind: 'failed', reason: reason as LinkFailure })
-    } else if (state.state === 'connecting' || state.state === 'confirm') {
-      setStep({ kind: state.state })
+    } else if (state.state === 'connecting') {
+      setStep({ kind: 'connecting' })
+    } else if (state.state === 'confirm') {
+      setStep({ kind: 'confirm', ...(state.code ? { code: state.code } : {}) })
     }
   }
 
@@ -413,9 +415,14 @@ export function AddHostBody({
           </p>
         )}
         {step.kind === 'confirm' && (
-          <div className="k-inset">
-            <b>{t('hosts.add.confirmTitle')}</b>
-            <div className="kettu-sd__hint">{t('hosts.add.confirmBody')}</div>
+          <div className="kettu-sd__stack kettu-sd__compare">
+            {step.code && <PairCode code={step.code} />}
+            <div className="k-inset">
+              <b>{t('hosts.add.confirmTitle')}</b>
+              <div className="kettu-sd__hint">
+                {t(step.code ? 'hosts.add.confirmBodyCode' : 'hosts.add.confirmBody')}
+              </div>
+            </div>
           </div>
         )}
       </SettingsDialogBody>
