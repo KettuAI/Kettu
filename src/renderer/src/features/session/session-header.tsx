@@ -24,6 +24,7 @@ import { BranchNavigator } from './branch-navigator'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
 import { buildSessionFamily, selectSessionFamilyMembers } from './session-family-model'
+import { SessionWorkspaceChip } from './session-workspace-chip'
 import { ViewersChip } from './viewers-chip'
 import { WorktreeBarChip } from './worktree/worktree-tag'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
@@ -192,6 +193,7 @@ export const SessionHeader = memo(function SessionHeader({
         />
         {family && !family.parent && <SessionFamilyMenu family={family} variant="chip" />}
         <BranchNavigator summary={summary} session={session} archived={archived} />
+        <SessionWorkspaceChip summary={summary} session={session} />
         {summary.worktree && <WorktreeBarChip worktree={summary.worktree} />}
         <PrBarChip projectPath={sessionFolder(summary)} sessionId={summary.id} />
         {session && !archived && summary.origin !== 'subagent' && (

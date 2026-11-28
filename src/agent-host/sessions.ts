@@ -50,6 +50,7 @@ import {
   type StillRunning,
 } from '@shared/agent-host'
 import { isFullAccessMode, type HarnessId } from '@shared/agents'
+import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
@@ -412,6 +413,12 @@ import {
   type SuggestionRoute,
 } from './next-message'
 import { SIDE_ENTRIES, type StoredSideChat } from './threads/side-chat'
+import {
+  resolveSessionWorkspace,
+  sessionWorkspace,
+  workspacePromptBlock,
+  type SessionWorkspace,
+} from './session-workspace'
 import { ToolActivity } from './session-activity'
 import { listedTitle, titleMessageText, writeBranchSlug, writeSessionTitle } from './session-titles'
 import {
@@ -1944,6 +1951,7 @@ export class SessionManager {
       agentId: record.agentId,
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
+      ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
       scratch: this.deps.scratch.contains(record.projectPath),
       title: record.customTitle ?? (session ? session.title : record.title),
       status,
@@ -2145,6 +2153,102 @@ export class SessionManager {
       }
     }
     return false
+  }
+
+  /**
+   * Collects the owning project's existing directories as a multi-directory snapshot for a new
+   * local session. Returns undefined for scratch or single-directory projects.
+   */
+  private async sessionFoldersOf(
+    projectPath: string,
+    projectOwner?: string,
+  ): Promise<string[] | undefined> {
+    if (this.deps.scratch.contains(projectPath)) return undefined
+    const { projects, platform } = this.deps
+    const ownerPath = projectOwner ?? projectPath
+    const project =
+      (typeof projects.findPrimary === 'function' ? projects.findPrimary(ownerPath) : undefined) ??
+      (typeof projects.find === 'function' ? projects.find(projectPath) : undefined)
+    if (!project) return undefined
+    let candidates: string[]
+    if (typeof projects.repositoriesOf === 'function') {
+      const repos = await projects.repositoriesOf(project)
+      candidates = repos.filter((repo) => !repo.missing).map((repo) => repo.path)
+    } else if (typeof projects.foldersOf === 'function') {
+      candidates = projects.foldersOf(project)
+    } else {
+      candidates = [project.path, ...(project.folders ?? [])]
+    }
+    const workspace = resolveSessionWorkspace({
+      cwd: projectPath,
+      folders: candidates,
+      platform,
+    })
+    return workspace.folders.length > 1 ? workspace.folders : undefined
+  }
+
+  /**
+   * Additional workspace roots passed to turn-undo for `record`: all session-authorized roots
+   * outside `cwd`, plus nested project repositories under `cwd` for per-repo attribution.
+   * Worktree sessions stay strictly isolated to their own worktree root.
+   */
+  private async turnUndoAdditionalRoots(record: SessionRecord): Promise<string[]> {
+    if (record.worktree) return []
+    const { platform, projects, scratch } = this.deps
+    const workspace = sessionWorkspace(record, platform)
+    const roots: string[] = []
+    const seen = new Set<string>([pathKey(workspace.cwd, platform)])
+    const add = (folder: string): void => {
+      if (!folder) return
+      const key = pathKey(folder, platform)
+      if (seen.has(key)) return
+      seen.add(key)
+      roots.push(folder)
+    }
+    for (const folder of workspace.folders) add(folder)
+    if (!scratch.contains(record.projectPath)) {
+      const ownerPath = record.projectOwner ?? record.projectPath
+      const project =
+        (typeof projects.findPrimary === 'function'
+          ? projects.findPrimary(ownerPath)
+          : undefined) ??
+        (typeof projects.find === 'function' ? projects.find(record.projectPath) : undefined)
+      if (project && typeof projects.repositoriesOf === 'function') {
+        const repos = await projects.repositoriesOf(project).catch(() => [])
+        for (const repo of repos) {
+          // Only include sub-repositories nested inside cwd automatically; external roots come
+          // strictly from the session's captured `folders` snapshot.
+          if (!repo.missing && isInside(repo.path, workspace.cwd, platform)) {
+            add(repo.path)
+          }
+        }
+      }
+    }
+    return roots
+  }
+
+  /** Whether the agent for `record` supports `additionalDirectories` at runtime. */
+  private supportsAdditionalDirectories(
+    record: Pick<SessionRecord, 'agentId'>,
+    runtime: AgentRuntime | null | undefined,
+  ): boolean {
+    const resolved = resolveHarnessCapabilities(record.agentId, runtime?.init.capabilities ?? null)
+    return resolved.find((item) => item.id === 'additionalDirectories')?.status === 'supported'
+  }
+
+  /** Multi-directory workspace prompt block for `record`, or null for single-folder sessions. */
+  private workspacePromptFor(
+    record: Pick<SessionRecord, 'agentId' | 'projectPath' | 'folders' | 'worktree'>,
+    runtime: AgentRuntime | null | undefined,
+    workspace: SessionWorkspace = sessionWorkspace(record, this.deps.platform),
+  ): string | null {
+    return workspacePromptBlock({
+      cwd: workspace.cwd,
+      folders: workspace.folders,
+      extraRoots: workspace.extraRoots,
+      supportsAdditionalDirectories: this.supportsAdditionalDirectories(record, runtime),
+      platform: this.deps.platform,
+    })
   }
 
   /** Primary path of the project that owns `projectPath` when it is an additional source folder. */
@@ -2601,9 +2705,11 @@ export class SessionManager {
     const live = await this.revive(sessionId)
     this.assertIdleForTurnUndo(live)
     const { entries, alreadyUndone } = this.resolveTurnToolEntries(live, toolIds)
+    const additionalRoots = await this.turnUndoAdditionalRoots(live.record)
     try {
       return await previewTurnUndo({
         workRoot: workDir,
+        ...(additionalRoots.length > 0 ? { additionalRoots } : {}),
         entries,
         platform: this.deps.platform,
         alreadyUndone,
@@ -2638,10 +2744,12 @@ export class SessionManager {
         live,
         toolIds,
       )
+      const additionalRoots = await this.turnUndoAdditionalRoots(live.record)
       let result: TurnUndoResult
       try {
         result = await applyTurnUndo({
           workRoot: workDir,
+          ...(additionalRoots.length > 0 ? { additionalRoots } : {}),
           entries,
           expectedDigests,
           platform: this.deps.platform,
@@ -4070,11 +4178,15 @@ export class SessionManager {
       newWorktree = true
     }
     const now = this.now()
+    const projectOwner = this.projectOwnerOf(projectPath)
+    const folders = worktree ? undefined : await this.sessionFoldersOf(projectPath, projectOwner)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(projectOwner ? { projectOwner } : {}),
+      ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
       ...(worktree ? { worktree } : {}),
       title: params.title,
       titleSource: 'written',
@@ -5873,6 +5985,8 @@ export class SessionManager {
     const skills = (await this.deps.skills?.(record, reached)) ?? {}
     const memory = await this.memoryFor(sessionId, record, reached)
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
+    const workspace = sessionWorkspace(record, this.deps.platform)
+    const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const append = runtime?.connection.systemPromptAppend
       ? kettuAhead(
           reached
@@ -5880,6 +5994,7 @@ export class SessionManager {
             : null,
           memory?.text ?? null,
           role,
+          workspacePrompt,
         )
       : null
     return {
@@ -5894,6 +6009,8 @@ export class SessionManager {
       ...(memory ? { memory } : {}),
       ...(record.instructionsAhead ? { promptAhead: true } : {}),
       ...(role ? { role } : {}),
+      ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
+      ...(workspace.extraRoots.length > 0 ? { additionalDirectories: workspace.extraRoots } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.deps.settings().promptSuggestions ? { suggestions: true } : {}),
       ...(record.customTitle !== undefined || record.titleSource === 'given'
@@ -7083,12 +7200,19 @@ export class SessionManager {
     }
     const now = this.now()
     const givenTitle = params.title?.trim() ? params.title : null
+    const folders = worktree
+      ? undefined
+      : params.parentId !== undefined
+        ? (this.recordOf(params.parentId).folders ??
+          (await this.sessionFoldersOf(projectPath, projectOwner)))
+        : await this.sessionFoldersOf(projectPath, projectOwner)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
+      ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
       ...(worktree ? { worktree } : {}),
       title: givenTitle,
       ...(givenTitle === null
@@ -7500,11 +7624,23 @@ export class SessionManager {
           : await projects.resolveDirectory(params.projectPath)
     }
     const now = this.now()
+    const projectOwner =
+      params.parentId !== undefined
+        ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
+        : this.projectOwnerOf(projectPath)
+    const folders = worktree
+      ? undefined
+      : params.parentId !== undefined
+        ? (this.recordOf(params.parentId).folders ??
+          (await this.sessionFoldersOf(projectPath, projectOwner)))
+        : await this.sessionFoldersOf(projectPath, projectOwner)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(projectOwner ? { projectOwner } : {}),
+      ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
       ...(worktree ? { worktree } : {}),
       title: null,
       createdAt: now,
@@ -10640,7 +10776,8 @@ export class SessionManager {
       : (this.deps.mcp?.guide(record.agentId, this.suggestsByTool(record, runtime)) ?? '')
     const memory = (await this.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
-    return kettuAhead(tools && this.deps.mcp && text ? text : null, memory, role)
+    const workspacePrompt = this.workspacePromptFor(record, runtime)
+    return kettuAhead(tools && this.deps.mcp && text ? text : null, memory, role, workspacePrompt)
   }
 
   /** The agent that had the session before any takeover. */
@@ -11632,6 +11769,7 @@ export class SessionManager {
         : forkTitle(forkBase(sourceTitle), this.titlesIn(source.record.projectPath))
     const record: SessionRecord = {
       ...source.record,
+      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
       origin: 'user',
       id: forkId,
       acpSessionId: setup.sessionId,
@@ -11642,6 +11780,7 @@ export class SessionManager {
       branch: null,
       ...(own ? { worktree: own } : {}),
     }
+    if (own) delete record.folders
     // A queued prompt, the attachments it holds, and the source's pin or archive stay with it.
     delete record.queue
     delete record.rewound
@@ -17732,15 +17871,19 @@ function sessionRole(role: FoundRole): SessionRole {
   return { name: role.ref, title: role.title, instructions: role.instructions }
 }
 
-/** Kettu's guide, marked as such, then its memory and a role's block; null when there is none. */
+/** Kettu's guide, marked as such, then its memory, role, and multi-directory workspace block; null when none. */
 function kettuAhead(
   guide: string | null,
   memory: string | null,
   role: string | null = null,
+  workspace: string | null = null,
 ): string | null {
-  const parts = [guide ? `<kettu-guide>\n${guide}\n</kettu-guide>` : null, memory, role].filter(
-    (part): part is string => part !== null,
-  )
+  const parts = [
+    guide ? `<kettu-guide>\n${guide}\n</kettu-guide>` : null,
+    memory,
+    role,
+    workspace,
+  ].filter((part): part is string => part !== null)
   return parts.length > 0 ? parts.join('\n\n') : null
 }
 

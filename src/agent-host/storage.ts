@@ -399,6 +399,8 @@ export interface SessionRecord {
   projectPath: string
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
   projectOwner?: string
+  /** Authorized directory snapshot captured when the session was created (omitted for single-folder sessions). */
+  folders?: string[]
   title: string | null
   titleSource?: 'agent' | 'written' | 'given' // absent: the cut first line (or none); 'given': set explicitly by an agent, plugin or workflow
   createdAt: number
@@ -1214,6 +1216,14 @@ function agentWorktreeOf(value: unknown): { agentWorktree?: SessionRecord['agent
   }
 }
 
+function sessionFoldersOf(value: unknown): { folders?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const folders = [
+    ...new Set(value.filter((folder): folder is string => isString(folder) && folder !== '')),
+  ]
+  return folders.length > 1 ? { folders } : {}
+}
+
 export function parseSessionsFile(data: Record<string, unknown>): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
@@ -1249,6 +1259,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }
         : {}),
+      ...sessionFoldersOf(item.folders),
       title: item.title,
       ...(item.titleSource === 'agent' ||
       item.titleSource === 'written' ||

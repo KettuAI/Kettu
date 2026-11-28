@@ -1361,6 +1361,7 @@
         "fork": "会话分叉",
         "imageInput": "图片输入",
         "mcp": "MCP 服务器",
+        "additionalDirectories": "多目录工作区授权",
         "contextBreakdown": "上下文构成拆解",
         "usageHistory": "用量与费用统计",
         "planLimits": "套餐限额与账号",

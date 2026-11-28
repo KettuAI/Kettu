@@ -1372,6 +1372,7 @@
         "fork": "Session forking",
         "imageInput": "Image input",
         "mcp": "MCP servers",
+        "additionalDirectories": "Additional project directories",
         "contextBreakdown": "Context breakdown",
         "usageHistory": "Usage & cost tracking",
         "planLimits": "Plan limits & account",

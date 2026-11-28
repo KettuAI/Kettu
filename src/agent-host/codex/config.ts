@@ -73,6 +73,24 @@ export function modeOf(id: string): Mode | null {
   return MODES.find((mode) => mode.id === id) ?? null
 }
 
+/**
+ * Returns the sandbox policy for `mode` with `additionalDirectories` added to `writableRoots`
+ * only when the mode uses `workspaceWrite`. `read-only` stays read-only and `agent-full-access`
+ * stays `dangerFullAccess`.
+ */
+export function sandboxPolicyFor(
+  mode: Pick<Mode, 'sandbox'>,
+  additionalDirectories?: readonly string[],
+): SandboxPolicy {
+  if (mode.sandbox.type !== 'workspaceWrite') return mode.sandbox
+  const extra = additionalDirectories?.filter((dir) => dir.length > 0) ?? []
+  if (extra.length === 0) return mode.sandbox
+  return {
+    ...mode.sandbox,
+    writableRoots: [...extra],
+  }
+}
+
 /** The mode a thread's policy matches, as codex-acp read it back on a resume; else the default. */
 export function modeFromPolicy(
   settings: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'>,

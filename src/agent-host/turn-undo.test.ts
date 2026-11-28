@@ -503,4 +503,203 @@ describe('turn-undo engine', () => {
     expect(await readFile(created, 'utf8')).toBe('created-body\n')
     expect(await readFile(second, 'utf8')).toBe('second-after\n')
   })
+
+  it('reverts, creates, and deletes across multiple workspace roots with longest-prefix attribution', async () => {
+    const parent = await makeWorkspace()
+    const subRepo = path.join(parent, 'kettu')
+    const externalRepo = await makeWorkspace()
+    await mkdir(path.join(subRepo, 'src'), { recursive: true })
+    await mkdir(path.join(externalRepo, 'src'), { recursive: true })
+
+    const subFile = path.join(subRepo, 'src', 'index.ts')
+    const extFile = path.join(externalRepo, 'src', 'index.ts')
+    const extCreated = path.join(externalRepo, 'src', 'new.ts')
+    await writeFile(subFile, 'export const a = 2\n', 'utf8')
+    await writeFile(extFile, 'export const b = 2\n', 'utf8')
+    await writeFile(extCreated, 'brand new\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-multi',
+        content: [
+          {
+            type: 'diff',
+            path: 'kettu/src/index.ts',
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+          {
+            type: 'diff',
+            path: extFile,
+            oldText: 'export const b = 1',
+            newText: 'export const b = 2',
+          },
+          { type: 'diff', path: extCreated, oldText: null, newText: 'brand new\n' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({
+      workRoot: parent,
+      additionalRoots: [subRepo, externalRepo],
+      entries,
+      platform: process.platform,
+    })
+
+    expect(preview.canApply).toBe(true)
+    expect(preview.conflicts).toEqual([])
+    expect(preview.affectedFiles).toHaveLength(3)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'kettu/src/index.ts',
+      rootPath: subRepo,
+      rootName: 'kettu',
+      rootRelativePath: 'src/index.ts',
+      action: 'revert',
+      status: 'ready',
+    })
+    expect(preview.affectedFiles[1]).toMatchObject({
+      rootPath: externalRepo,
+      rootName: path.basename(externalRepo),
+      rootRelativePath: 'src/index.ts',
+      action: 'revert',
+      status: 'ready',
+    })
+    expect(preview.roots).toEqual([
+      { rootPath: subRepo, rootName: 'kettu', fileCount: 1, conflictCount: 0 },
+      {
+        rootPath: externalRepo,
+        rootName: path.basename(externalRepo),
+        fileCount: 2,
+        conflictCount: 0,
+      },
+    ])
+
+    const applied = await applyTurnUndo({
+      workRoot: parent,
+      additionalRoots: [subRepo, externalRepo],
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+
+    expect(applied.status).toBe('applied')
+    if (applied.status === 'applied') {
+      expect(applied.revertedFiles).toHaveLength(2)
+      expect(applied.deletedFiles).toHaveLength(1)
+      expect(applied.roots).toEqual([
+        { rootPath: subRepo, rootName: 'kettu', fileCount: 1 },
+        { rootPath: externalRepo, rootName: path.basename(externalRepo), fileCount: 2 },
+      ])
+    }
+    expect(await readFile(subFile, 'utf8')).toBe('export const a = 1\n')
+    expect(await readFile(extFile, 'utf8')).toBe('export const b = 1\n')
+    await expect(readFile(extCreated, 'utf8')).rejects.toThrow()
+  })
+
+  it('reports root attribution on multi-root conflicts and blocks .git or unauthorized roots', async () => {
+    const primary = await makeWorkspace()
+    const externalRepo = await makeWorkspace()
+    const unauthorized = await makeWorkspace()
+    await mkdir(path.join(externalRepo, '.git'), { recursive: true })
+
+    const primaryFile = path.join(primary, 'a.ts')
+    const extConflictFile = path.join(externalRepo, 'b.ts')
+    const extGitConfig = path.join(externalRepo, '.git', 'config')
+    const outsiderFile = path.join(unauthorized, 'c.ts')
+    await writeFile(primaryFile, 'after-a\n', 'utf8')
+    await writeFile(extConflictFile, 'edited-later\n', 'utf8')
+    await writeFile(extGitConfig, '[core]\n', 'utf8')
+    await writeFile(outsiderFile, 'outsider-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-conflict',
+        content: [
+          { type: 'diff', path: primaryFile, oldText: 'before-a', newText: 'after-a' },
+          { type: 'diff', path: extConflictFile, oldText: 'before-b', newText: 'after-b' },
+          { type: 'diff', path: extGitConfig, oldText: '[core]', newText: '[core]\nfoo=bar' },
+          {
+            type: 'diff',
+            path: outsiderFile,
+            oldText: 'outsider-before',
+            newText: 'outsider-after',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries,
+      platform: process.platform,
+    })
+
+    expect(preview.canApply).toBe(false)
+    expect(preview.conflicts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rootPath: externalRepo,
+          rootName: path.basename(externalRepo),
+          reason: 'content_mismatch',
+        }),
+        expect.objectContaining({ path: extGitConfig, reason: 'outside_workspace' }),
+        expect.objectContaining({ path: outsiderFile, reason: 'outside_workspace' }),
+      ]),
+    )
+
+    const result = await applyTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('conflict')
+    // All-or-nothing: primaryFile must stay untouched when externalRepo has a conflict.
+    expect(await readFile(primaryFile, 'utf8')).toBe('after-a\n')
+  })
+
+  it('rolls back across roots when a mid-write I/O error fails on the second root', async () => {
+    const primary = await makeWorkspace()
+    const externalRepo = await makeWorkspace()
+    const first = path.join(primary, 'first.ts')
+    const second = path.join(externalRepo, 'second.ts')
+    await writeFile(first, 'first-after\n', 'utf8')
+    await writeFile(second, 'second-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-rollback',
+        content: [
+          { type: 'diff', path: first, oldText: 'first-before', newText: 'first-after' },
+          { type: 'diff', path: second, oldText: 'second-before', newText: 'second-after' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries,
+      platform: process.platform,
+    })
+    expect(preview.canApply).toBe(true)
+
+    await expect(
+      applyTurnUndo({
+        workRoot: primary,
+        additionalRoots: [externalRepo],
+        entries,
+        expectedDigests: preview.fileDigests,
+        platform: process.platform,
+        beforeWrite: (_relative, index) => {
+          if (index === 1) throw new Error('Simulated cross-root I/O failure')
+        },
+      }),
+    ).rejects.toThrow('Simulated cross-root I/O failure')
+
+    expect(await readFile(first, 'utf8')).toBe('first-after\n')
+    expect(await readFile(second, 'utf8')).toBe('second-after\n')
+  })
 })

@@ -77,6 +77,11 @@ describe('harness-capabilities', () => {
       status: 'partial',
       note: 'acpStdioAlwaysHttpDepends',
     })
+    expect(byId.additionalDirectories).toEqual({
+      id: 'additionalDirectories',
+      status: 'partial',
+      note: 'dependsOnAcpAdapter',
+    })
   })
 
   it('refines runtime-negotiated ACP entries once capabilities are observed', () => {
@@ -85,6 +90,7 @@ describe('harness-capabilities', () => {
       forkSession: true,
       forkAtMessage: false,
       mcpHttp: true,
+      additionalDirectories: true,
       prompt: { image: true },
     })
     const supportedById = Object.fromEntries(supportedRuntime.map((item) => [item.id, item]))
@@ -97,12 +103,17 @@ describe('harness-capabilities', () => {
     })
     expect(supportedById.imageInput).toEqual({ id: 'imageInput', status: 'supported' })
     expect(supportedById.mcp).toEqual({ id: 'mcp', status: 'supported' })
+    expect(supportedById.additionalDirectories).toEqual({
+      id: 'additionalDirectories',
+      status: 'supported',
+    })
 
     const limitedRuntime = resolveHarnessCapabilities('cursor', {
       steering: false,
       forkSession: false,
       forkAtMessage: false,
       mcpHttp: false,
+      additionalDirectories: false,
       prompt: { image: false },
     })
     const limitedById = Object.fromEntries(limitedRuntime.map((item) => [item.id, item]))
@@ -122,6 +133,11 @@ describe('harness-capabilities', () => {
       status: 'partial',
       gapReason: 'upstream',
       note: 'acpStdioOnlyNoHttp',
+    })
+    expect(limitedById.additionalDirectories).toEqual({
+      id: 'additionalDirectories',
+      status: 'unavailable',
+      gapReason: 'upstream',
     })
   })
 

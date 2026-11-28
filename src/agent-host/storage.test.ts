@@ -600,6 +600,20 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps multi-folder snapshots on session records and omits single-folder or malformed values', () => {
+    const multi = { ...session, folders: ['/repo', '/repo/api', '/code/cloud', '/repo'] }
+    expect(parseSessionsFile({ sessions: [multi] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, folders: ['/repo', '/repo/api', '/code/cloud'] }],
+    })
+    for (const omitted of [['/repo'], [], [''], 'not-a-list', null]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, folders: omitted }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
   it("keeps which agent session was handed Kettu's memory, and drops one that does not read", () => {
     const sent = { ...session, memorySentTo: 'acp-1' }
     expect(parseSessionsFile({ sessions: [sent] })).toEqual({ version: 1, sessions: [sent] })

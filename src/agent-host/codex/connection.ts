@@ -80,6 +80,7 @@ import {
   modeFromPolicy,
   modeOf,
   resolveServiceTier,
+  sandboxPolicyFor,
   SERVICE_TIER_ID,
   serviceTierParam,
   STANDARD_SERVICE_TIER,
@@ -296,7 +297,9 @@ function sessionConfig(
   const features: Record<string, JsonValue> = { default_mode_request_user_input: true }
   const config: Record<string, JsonValue> = {
     // Codex keeps a folder's trust by its repository's root, which the user may have trusted.
-    projects: Object.fromEntries([cwd, ...folders].map((folder) => [folder, { trust_level }])),
+    projects: Object.fromEntries(
+      [...new Set([cwd, ...folders])].map((folder) => [folder, { trust_level }]),
+    ),
     features,
     // Codex warns in the thread that an under-development feature is on.
     suppress_unstable_features_warning: true,
@@ -379,6 +382,7 @@ function developerInstructions(
     ),
     ...(options.memory ? [options.memory.text] : []),
     ...(options.role ? [options.role] : []),
+    ...(options.workspace ? [options.workspace] : []),
   ]
   return prompts.length > 0 ? { developerInstructions: prompts.join('\n\n') } : {}
 }
@@ -402,6 +406,8 @@ interface ThreadRecord {
   id: string
   /** The folder the session was opened in; null for a thread Kettu only saw. */
   cwd: string | null
+  /** Extra directories outside `cwd` granted to this thread's writable sandbox. */
+  additionalDirectories: string[]
   /** Whether history uses paginated item listing or legacy `thread/read` turns. */
   historyMode?: string
   settings: Settings
@@ -434,12 +440,15 @@ interface ThreadRecord {
 function threadRecord(
   id: string,
   settings: Settings,
-  fields: Pick<ThreadRecord, 'cwd' | 'known' | 'hidden' | 'prompted' | 'mapper'>,
+  fields: Pick<ThreadRecord, 'cwd' | 'known' | 'hidden' | 'prompted' | 'mapper'> & {
+    additionalDirectories?: readonly string[]
+  },
 ): ThreadRecord {
   return {
     id,
     settings,
     ...fields,
+    additionalDirectories: [...(fields.additionalDirectories ?? [])],
     running: null,
     prompting: null,
     usage: null,
@@ -620,6 +629,7 @@ export class CodexConnection implements AgentConnection {
         logout: this.launch !== null,
         steering: true,
         rewind: true,
+        additionalDirectories: true,
         mcpHttp: true,
         // Codex speaks streamable HTTP and stdio to MCP servers; it has no SSE client.
         mcpSse: false,
@@ -754,12 +764,21 @@ export class CodexConnection implements AgentConnection {
     void this.readModels()
   }
 
+  private async trustRoots(cwd: string, options: SessionOptions): Promise<string[]> {
+    const extra = options.additionalDirectories?.filter((dir) => dir.length > 0) ?? []
+    if (extra.length === 0) return projectRoots(cwd)
+    const dirs = [cwd, ...extra]
+    const all = await Promise.all(dirs.map((dir) => projectRoots(dir)))
+    return [...new Set([...dirs, ...all.flat()])]
+  }
+
   private async record(
     id: string,
     cwd: string,
     response: ThreadResponse,
     hidden: boolean,
     base?: Settings,
+    additionalDirectories?: readonly string[],
   ): Promise<ThreadRecord> {
     const models = await this.listModels()
     this.rereadModels()
@@ -784,6 +803,10 @@ export class CodexConnection implements AgentConnection {
       known: true,
       prompted: false,
       mapper,
+      additionalDirectories:
+        additionalDirectories !== undefined
+          ? additionalDirectories
+          : (seen?.additionalDirectories ?? []),
     })
     record.historyMode = response.thread.historyMode ?? seen?.historyMode
     record.usage = seen?.usage ?? null
@@ -808,12 +831,19 @@ export class CodexConnection implements AgentConnection {
       approvalPolicy: mode.approvalPolicy,
       approvalsReviewer: mode.approvalsReviewer,
       sandbox: sandboxMode(mode.sandbox),
-      config: sessionConfig(cwd, options, await projectRoots(cwd)),
+      config: sessionConfig(cwd, options, await this.trustRoots(cwd, options)),
       ...developerInstructions(options),
       ephemeral: hidden,
       experimentalRawEvents: false,
     })
-    const record = await this.record(response.thread.id, cwd, response, hidden)
+    const record = await this.record(
+      response.thread.id,
+      cwd,
+      response,
+      hidden,
+      undefined,
+      options.additionalDirectories ?? [],
+    )
     record.settings = { ...record.settings, mode: DEFAULT_MODE }
     if (!hidden && this.startupConfigWarnings.size > 0) {
       for (const warning of this.startupConfigWarnings.values()) {
@@ -843,11 +873,18 @@ export class CodexConnection implements AgentConnection {
             sandbox: sandboxMode(mode.sandbox),
           }
         : {}),
-      config: sessionConfig(cwd, options, await projectRoots(cwd)),
+      config: sessionConfig(cwd, options, await this.trustRoots(cwd, options)),
       ...developerInstructions(options),
       excludeTurns: true,
     })
-    const record = await this.record(threadId, cwd, response, options.hidden !== undefined, known)
+    const record = await this.record(
+      threadId,
+      cwd,
+      response,
+      options.hidden !== undefined,
+      known,
+      options.additionalDirectories ?? [],
+    )
     record.prompted = true
     return record
   }
@@ -982,12 +1019,19 @@ export class CodexConnection implements AgentConnection {
       sandbox: sandboxMode(mode.sandbox),
       // A fork takes the model and effort of the configuration, not of its source.
       ...(source ? { model: source.model } : {}),
-      config: sessionConfig(cwd, options, await projectRoots(cwd)),
+      config: sessionConfig(cwd, options, await this.trustRoots(cwd, options)),
       ...developerInstructions(options),
       ephemeral: hidden,
       excludeTurns: true,
     })
-    const record = await this.record(response.thread.id, cwd, response, hidden, source)
+    const record = await this.record(
+      response.thread.id,
+      cwd,
+      response,
+      hidden,
+      source,
+      options.additionalDirectories ?? [],
+    )
     record.prompted = true
     return { sessionId: record.id, config: await this.config(record) }
   }
@@ -1100,7 +1144,11 @@ export class CodexConnection implements AgentConnection {
       approvalPolicy: 'never',
       sandbox: 'read-only',
       ...(source ? { model: source.model } : {}),
-      config: sessionConfig(cwd, { ...options, mcpServers: servers }, await projectRoots(cwd)),
+      config: sessionConfig(
+        cwd,
+        { ...options, mcpServers: servers },
+        await this.trustRoots(cwd, options),
+      ),
       developerInstructions: own ? `${own}\n\n${SIDE_INSTRUCTIONS}` : SIDE_INSTRUCTIONS,
       ephemeral: true,
       excludeTurns: true,
@@ -1298,7 +1346,7 @@ export class CodexConnection implements AgentConnection {
         threadId: childId,
         approvalPolicy: mode.approvalPolicy,
         approvalsReviewer: mode.approvalsReviewer,
-        sandboxPolicy: mode.sandbox,
+        sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
       }).catch((error: unknown) => {
         if (!this.isClosed) {
           this.hooks.log(
@@ -1796,7 +1844,7 @@ export class CodexConnection implements AgentConnection {
       threadId: record.id,
       approvalPolicy: mode.approvalPolicy,
       approvalsReviewer: mode.approvalsReviewer,
-      sandboxPolicy: mode.sandbox,
+      sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
       summary: 'auto',
       ...(settings.model ? { model: settings.model } : {}),
       ...(settings.effort ? { effort: settings.effort } : {}),

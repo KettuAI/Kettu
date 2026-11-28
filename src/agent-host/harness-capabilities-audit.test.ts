@@ -180,4 +180,26 @@ describe('harness capability matrix vs agent-host registries', () => {
       gapReason: 'upstream',
     })
   })
+
+  it('matches additionalDirectories support across native and ACP harnesses', () => {
+    expect(HARNESS_CAPABILITIES['claude-code'].additionalDirectories).toEqual({
+      status: 'supported',
+    })
+    expect(HARNESS_CAPABILITIES.codex.additionalDirectories).toEqual({
+      status: 'supported',
+    })
+    for (const native of ['opencode', 'pi', 'cline', 'deepseek'] as const) {
+      expect(HARNESS_CAPABILITIES[native].additionalDirectories).toEqual({
+        status: 'unavailable',
+        gapReason: 'upstream',
+      })
+    }
+    for (const def of catalog) {
+      if (['claude-code', 'codex', 'opencode', 'pi', 'cline', 'deepseek'].includes(def.id)) continue
+      expect(HARNESS_CAPABILITIES[def.id].additionalDirectories).toEqual({
+        status: 'partial',
+        note: 'dependsOnAcpAdapter',
+      })
+    }
+  })
 })

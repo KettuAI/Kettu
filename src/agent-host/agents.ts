@@ -6451,6 +6451,9 @@ export class AgentManager {
         ...(capabilities?.rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),
         ...(capabilities?.branches || slot.def.protocol === 'pi-rpc' ? { branches: true } : {}),
+        ...(capabilities?.additionalDirectories !== undefined
+          ? { additionalDirectories: capabilities.additionalDirectories }
+          : {}),
         reports: this.hasLimits(slot.id),
         context: this.hasContext(slot.id),
         liveContext: this.driver(slot).reads?.context === true || slot.def.readsContext === true,
