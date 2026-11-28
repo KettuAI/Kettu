@@ -55,7 +55,17 @@ const MAIN = vectors.regions.main
 const KEYS = { ...REGION_KEYS, [vectors.regions.key.id]: vectors.regions.key.publicKey }
 const DEVICE = '0123456789abcdef0123456789abcdef'
 const OTHER = 'fedcba9876543210fedcba9876543210'
+const realSetTimeout = globalThis.setTimeout
 const cleanups: (() => Promise<void> | void)[] = []
+
+/** 在假时钟下使用真实定时器轮询条件，等待 WebCrypto 等异步线程池任务完成。 */
+async function waitForCondition(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = vi.getRealSystemTime() + timeoutMs
+  while (!check()) {
+    if (vi.getRealSystemTime() >= deadline) break
+    await new Promise((resolve) => realSetTimeout(resolve, 5))
+  }
+}
 // The test key t1's private half, for lists the vectors do not hold.
 const T1 = createPrivateKey({
   key: Buffer.concat([
@@ -135,7 +145,13 @@ async function regions(options: {
 
 describe('the remote host’s relay regions', () => {
   it('signs in by the region rules once it holds a relay token and the signed list', async () => {
-    const t = await regions({ features: ['regions', 'relay-tokens'], relayToken: 'relay-token' })
+    // 固定时钟，避免模拟瞬时 ping 跨越真实毫秒边界导致等权区域 RTT 排序抖动。
+    const now = Date.now()
+    const t = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      now: () => now,
+    })
     await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
     expect(t.regions.allowed([MAIN, 'https://hk-1.relay.kettu.sh'])).toHaveLength(2)
 
@@ -198,7 +214,13 @@ describe('the remote host’s relay regions', () => {
   })
 
   it('signs in to no region a device preferred from a list older than the newest seen', async () => {
-    const t = await regions({ features: ['regions', 'relay-tokens'], relayToken: 'relay-token' })
+    // 固定时钟，避免模拟瞬时 ping 跨越真实毫秒边界导致等权区域 RTT 排序抖动。
+    const now = Date.now()
+    const t = await regions({
+      features: ['regions', 'relay-tokens'],
+      relayToken: 'relay-token',
+      now: () => now,
+    })
     await expect.poll(() => t.plans.at(-1)?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
     await t.regions.preferred(DEVICE, {
       type: 'relay.prefer',
@@ -317,11 +339,8 @@ describe('the remote host’s relay regions', () => {
       },
     })
 
-    // Wait for async WebCrypto verification of the signed region list, then advance fake timers
-    // so every concurrent RTT ping settles deterministically.
-    for (let i = 0; i < 50 && !t.regions.source.list; i++) {
-      await new Promise((resolve) => setImmediate(resolve))
-    }
+    // 等待签名区域清单的异步 WebCrypto 验签完成，再推进假时钟使并发 RTT 探测确定性结算。
+    await waitForCondition(() => t.regions.source.list !== null)
     expect(t.regions.source.list).not.toBeNull()
     await vi.advanceTimersByTimeAsync(1_000)
 

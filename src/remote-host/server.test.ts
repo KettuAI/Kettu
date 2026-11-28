@@ -1568,6 +1568,8 @@ describe("the host's events", () => {
     t.server.adminEvent(restarting, null)
     await t.server.flushAdminEvents()
     await t.server.stop('stopping')
+    // 等待设备侧通道读完关闭前到达的帧后再断言，避免内存传输与异步解密尚未落地。
+    expect(await phone.closing).toEqual({ type: 'closing', reason: 'stopping' })
     expect(phone.port.events.filter(isHostAdminEvent)).toContainEqual(restarting)
   })
 })

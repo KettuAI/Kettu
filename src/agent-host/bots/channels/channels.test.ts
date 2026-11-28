@@ -134,8 +134,10 @@ describe('Plugin-driven BotChannelManager', () => {
   })
 
   afterEach(async () => {
-    await manager.dispose()
-    if (tmpDir) await rm(tmpDir, { recursive: true, force: true })
+    await manager?.dispose()
+    if (tmpDir) {
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    }
   })
 
   it('starts and stops plugin channels based on shared config and required settings', async () => {

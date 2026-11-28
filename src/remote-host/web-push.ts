@@ -107,9 +107,18 @@ export function isVapidPair(publicKey: Uint8Array, privateKey: Uint8Array): bool
 /** Whether a subscription's keys are ones: its key a point on the curve, its VAPID pair a pair. */
 export function isUsableSubscription(subscription: WebPushSubscription): boolean {
   const p256dh = decodeRelayBytes(subscription.p256dh)
+  const auth = decodeRelayBytes(subscription.auth)
   const publicKey = decodeRelayBytes(subscription.vapid.publicKey)
   const privateKey = decodeRelayBytes(subscription.vapid.privateKey)
-  if (!p256dh || !publicKey || !privateKey || !isVapidPair(publicKey, privateKey)) return false
+  if (
+    !p256dh ||
+    auth?.length !== 16 ||
+    publicKey?.length !== 65 ||
+    privateKey?.length !== 32 ||
+    !isVapidPair(publicKey, privateKey)
+  ) {
+    return false
+  }
   try {
     const ecdh = createECDH(CURVE)
     ecdh.generateKeys()
