@@ -61,6 +61,62 @@ function shareOf(tokens: number, size: number): number | null {
   return Math.round((tokens / size) * 1000) / 10
 }
 
+function apiInputTokens(usage: AgyProtoGenMetadata['usage']): number {
+  if (!usage) return 0
+  const input = Number.isFinite(usage.inputTokens) ? Math.max(0, Math.round(usage.inputTokens)) : 0
+  const cacheRead = Number.isFinite(usage.cacheReadTokens)
+    ? Math.max(0, Math.round(usage.cacheReadTokens))
+    : 0
+  return input + cacheRead
+}
+
+/**
+ * Calibrates local estimated context buckets so their sum matches the real API prompt token count
+ * (`inputTokens + cacheReadTokens`) from the same `gen_metadata` record.
+ *
+ * When a `Messages` bucket is present and static overhead fits below `targetTotal`, static buckets
+ * stay untouched (keeping their expanded child lists consistent) and `Messages` absorbs the
+ * estimation delta. Otherwise, all buckets scale proportionally with largest-remainder integer
+ * rounding so the calibrated total equals `targetTotal` with no negative or zero-token entries.
+ */
+function calibrateBucketTokens(
+  buckets: ReadonlyMap<string, number>,
+  summedUsed: number,
+  targetTotal: number,
+): Map<string, number> {
+  if (summedUsed <= 0 || summedUsed === targetTotal) return new Map(buckets)
+
+  const messageTokens = buckets.get('Messages')
+  if (messageTokens !== undefined) {
+    const nonMessageSum = summedUsed - messageTokens
+    if (nonMessageSum < targetTotal) {
+      const calibrated = new Map(buckets)
+      calibrated.set('Messages', targetTotal - nonMessageSum)
+      return calibrated
+    }
+  }
+
+  const entries = [...buckets.entries()].map(([name, tokens], index) => {
+    const exact = (tokens * targetTotal) / summedUsed
+    const floor = Math.floor(exact)
+    return { name, tokens, index, floor, remainder: exact - floor }
+  })
+
+  const remaining = targetTotal - entries.reduce((sum, entry) => sum + entry.floor, 0)
+  const byRemainder = [...entries].sort(
+    (a, b) => b.remainder - a.remainder || b.tokens - a.tokens || a.index - b.index,
+  )
+  for (let i = 0; i < remaining && i < byRemainder.length; i++) {
+    byRemainder[i]!.floor += 1
+  }
+
+  const calibrated = new Map<string, number>()
+  for (const entry of entries) {
+    if (entry.floor > 0) calibrated.set(entry.name, entry.floor)
+  }
+  return calibrated
+}
+
 /**
  * 将 Antigravity `gen_metadata` 中的官方上下文构成映射为 Kettu 的 `ContextBreakdown`。
  * 分类名与 Kettu `context-bar.ts` 对齐，可直接复用多色进度条与分类明细面板。
@@ -170,10 +226,14 @@ export function mapAgyContextBreakdown(
   if (bucketTokens.size === 0) return null
 
   const summedUsed = [...bucketTokens.values()].reduce((sum, val) => sum + val, 0)
-  const used = cw.totalTokens > 0 ? Math.max(summedUsed, cw.totalTokens) : summedUsed
+  const apiUsed = apiInputTokens(gen.usage)
+  const calibratedBuckets =
+    apiUsed > 0 ? calibrateBucketTokens(bucketTokens, summedUsed, apiUsed) : bucketTokens
+  const used =
+    apiUsed > 0 ? apiUsed : cw.totalTokens > 0 ? Math.max(summedUsed, cw.totalTokens) : summedUsed
   const size = cw.maxContextTokens > 0 ? cw.maxContextTokens : 0
 
-  const categories: ContextBreakdown['categories'] = [...bucketTokens.entries()].map(
+  const categories: ContextBreakdown['categories'] = [...calibratedBuckets.entries()].map(
     ([name, tokens]) => ({
       name,
       tokens,

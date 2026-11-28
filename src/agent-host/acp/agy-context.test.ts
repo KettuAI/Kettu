@@ -273,4 +273,305 @@ describe('agy-context', () => {
       'System tools',
     ])
   })
+
+  it('calibrates overshooting local context estimates against real API input tokens', () => {
+    const breakdown = mapAgyContextBreakdown(
+      {
+        model: 'gemini-4-neon',
+        responseModel: 'gemini-4-neon',
+        modelDisplayName: 'Gemini 4 Neon (XHigh)',
+        usage: {
+          model: 'gemini-4-neon',
+          inputTokens: 12_450,
+          outputTokens: 1_200,
+          cacheReadTokens: 484_000,
+          thinkingOutputTokens: 300,
+          responseOutputTokens: 900,
+          apiProvider: 'google-gemini',
+          requestId: 'req-3128',
+        },
+        ttftMs: 900,
+        streamingDurationMs: 4_000,
+        extraMeta: {},
+        retries: [],
+        contextWindow: {
+          estimatedTokensUsed: 535_321,
+          maxContextTokens: 512_000,
+          totalTokens: 535_321,
+          groups: [
+            { name: 'System Prompt', type: 1, source: 1, tokens: 3_000, children: [] },
+            {
+              name: 'Tools',
+              type: 2,
+              source: 1,
+              tokens: 18_000,
+              children: [
+                { name: 'read_file', tokens: 10_000 },
+                { name: 'mcp_kettu_set_plan', tokens: 8_000 },
+              ],
+            },
+            {
+              name: 'Skills',
+              type: 5,
+              source: 1,
+              tokens: 3_555,
+              children: [{ name: 'frontend-design', tokens: 3_555 }],
+            },
+            {
+              name: 'Rules',
+              type: 3,
+              source: 1,
+              tokens: 5_000,
+              children: [{ name: 'user_rules', tokens: 5_000 }],
+            },
+            { name: 'Chat Messages', type: 7, source: 0, tokens: 505_766, children: [] },
+          ],
+        },
+      },
+      12345,
+    )
+
+    expect(breakdown).not.toBeNull()
+    expect(breakdown!.used).toBe(496_450)
+    expect(breakdown!.size).toBe(512_000)
+
+    const byName = Object.fromEntries(breakdown!.categories.map((c) => [c.name, c.tokens]))
+    expect(byName).toEqual({
+      'System prompt': 3_000,
+      'MCP tools': 8_000,
+      'System tools': 10_000,
+      Skills: 3_555,
+      'Memory files': 5_000,
+      Messages: 466_895,
+      'Free space': 15_550,
+    })
+
+    const sourceSum = breakdown!.categories
+      .filter((c) => c.name !== 'Free space')
+      .reduce((sum, c) => sum + c.tokens, 0)
+    expect(sourceSum).toBe(496_450)
+
+    // Static child lists stay unchanged when only Messages absorbs the delta.
+    expect(breakdown!.lists).toEqual([
+      { name: 'MCP tools', items: [{ name: 'kettu', detail: null, tokens: '8k tokens' }] },
+      { name: 'Skills', items: [{ name: 'frontend-design', detail: null, tokens: '3.6k tokens' }] },
+      { name: 'Memory files', items: [{ name: 'user_rules', detail: null, tokens: '5k tokens' }] },
+      { name: 'System tools', items: [{ name: 'read_file', detail: null, tokens: '10k tokens' }] },
+    ])
+  })
+
+  it('absorbs undershooting estimates (e.g. multimodal chat content) into Messages', () => {
+    const breakdown = mapAgyContextBreakdown(
+      {
+        model: 'gemini-4-neon',
+        responseModel: 'gemini-4-neon',
+        modelDisplayName: null,
+        usage: {
+          model: 'gemini-4-neon',
+          inputTokens: 50_000,
+          outputTokens: 500,
+          cacheReadTokens: 100_000,
+          thinkingOutputTokens: null,
+          responseOutputTokens: null,
+          apiProvider: null,
+          requestId: null,
+        },
+        ttftMs: null,
+        streamingDurationMs: null,
+        extraMeta: {},
+        retries: [],
+        contextWindow: {
+          estimatedTokensUsed: 110_000,
+          maxContextTokens: 512_000,
+          totalTokens: 110_000,
+          groups: [
+            { name: 'System Prompt', type: 1, source: 1, tokens: 5_000, children: [] },
+            { name: 'Tools', type: 2, source: 1, tokens: 15_000, children: [] },
+            { name: 'Chat Messages', type: 7, source: 0, tokens: 90_000, children: [] },
+          ],
+        },
+      },
+      12345,
+    )
+
+    expect(breakdown).not.toBeNull()
+    expect(breakdown!.used).toBe(150_000)
+    const byName = Object.fromEntries(breakdown!.categories.map((c) => [c.name, c.tokens]))
+    expect(byName).toEqual({
+      'System prompt': 5_000,
+      'System tools': 15_000,
+      Messages: 130_000,
+      'Free space': 362_000,
+    })
+  })
+
+  it('proportionally scales buckets when static overhead reaches apiUsed or Messages is absent', () => {
+    // Case 1: static estimates alone exceed apiUsed on a tiny turn.
+    const smallTurn = mapAgyContextBreakdown(
+      {
+        model: 'gemini-4-neon',
+        responseModel: 'gemini-4-neon',
+        modelDisplayName: null,
+        usage: {
+          model: 'gemini-4-neon',
+          inputTokens: 10_001,
+          outputTokens: 100,
+          cacheReadTokens: 0,
+          thinkingOutputTokens: null,
+          responseOutputTokens: null,
+          apiProvider: null,
+          requestId: null,
+        },
+        ttftMs: null,
+        streamingDurationMs: null,
+        extraMeta: {},
+        retries: [],
+        contextWindow: {
+          estimatedTokensUsed: 31_000,
+          maxContextTokens: 512_000,
+          totalTokens: 31_000,
+          groups: [
+            { name: 'System Prompt', type: 1, source: 1, tokens: 10_000, children: [] },
+            { name: 'Tools', type: 2, source: 1, tokens: 15_000, children: [] },
+            { name: 'Skills', type: 5, source: 1, tokens: 5_000, children: [] },
+            { name: 'Chat Messages', type: 7, source: 0, tokens: 1_000, children: [] },
+          ],
+        },
+      },
+      12345,
+    )
+
+    expect(smallTurn).not.toBeNull()
+    expect(smallTurn!.used).toBe(10_001)
+    const smallSources = smallTurn!.categories.filter((c) => c.name !== 'Free space')
+    expect(smallSources.every((c) => Number.isInteger(c.tokens) && c.tokens > 0)).toBe(true)
+    expect(smallSources.reduce((sum, c) => sum + c.tokens, 0)).toBe(10_001)
+    expect(smallTurn!.categories.find((c) => c.name === 'Free space')?.tokens).toBe(501_999)
+
+    // Case 2: Messages bucket is absent and a tiny bucket rounds down to zero and is dropped.
+    const noMessages = mapAgyContextBreakdown(
+      {
+        model: 'gemini-4-neon',
+        responseModel: 'gemini-4-neon',
+        modelDisplayName: null,
+        usage: {
+          model: 'gemini-4-neon',
+          inputTokens: 100,
+          outputTokens: 20,
+          cacheReadTokens: 0,
+          thinkingOutputTokens: null,
+          responseOutputTokens: null,
+          apiProvider: null,
+          requestId: null,
+        },
+        ttftMs: null,
+        streamingDurationMs: null,
+        extraMeta: {},
+        retries: [],
+        contextWindow: {
+          estimatedTokensUsed: 10_000,
+          maxContextTokens: 100_000,
+          totalTokens: 10_000,
+          groups: [
+            { name: 'System Prompt', type: 1, source: 1, tokens: 9_999, children: [] },
+            { name: 'Skills', type: 5, source: 1, tokens: 1, children: [] },
+          ],
+        },
+      },
+      12345,
+    )
+
+    expect(noMessages).not.toBeNull()
+    expect(noMessages!.used).toBe(100)
+    expect(noMessages!.categories).toEqual([
+      { name: 'System prompt', tokens: 100, share: 0.1 },
+      { name: 'Free space', tokens: 99_900, share: 99.9 },
+    ])
+  })
+
+  it('preserves real overflow when apiUsed genuinely exceeds maxContextTokens', () => {
+    const breakdown = mapAgyContextBreakdown(
+      {
+        model: 'gemini-4-neon',
+        responseModel: 'gemini-4-neon',
+        modelDisplayName: null,
+        usage: {
+          model: 'gemini-4-neon',
+          inputTokens: 20_000,
+          outputTokens: 300,
+          cacheReadTokens: 500_000,
+          thinkingOutputTokens: null,
+          responseOutputTokens: null,
+          apiProvider: null,
+          requestId: null,
+        },
+        ttftMs: null,
+        streamingDurationMs: null,
+        extraMeta: {},
+        retries: [],
+        contextWindow: {
+          estimatedTokensUsed: 560_000,
+          maxContextTokens: 512_000,
+          totalTokens: 560_000,
+          groups: [
+            { name: 'System Prompt', type: 1, source: 1, tokens: 20_000, children: [] },
+            { name: 'Chat Messages', type: 7, source: 0, tokens: 540_000, children: [] },
+          ],
+        },
+      },
+      12345,
+    )
+
+    expect(breakdown).not.toBeNull()
+    expect(breakdown!.used).toBe(520_000)
+    expect(breakdown!.size).toBe(512_000)
+    expect(breakdown!.categories.find((c) => c.name === 'Free space')).toBeUndefined()
+    const byName = Object.fromEntries(breakdown!.categories.map((c) => [c.name, c.tokens]))
+    expect(byName).toEqual({
+      'System prompt': 20_000,
+      Messages: 500_000,
+    })
+  })
+
+  it('falls back to local totalTokens when gen.usage is missing or zero', () => {
+    const zeroUsage = mapAgyContextBreakdown(
+      {
+        model: 'gemini-4-neon',
+        responseModel: 'gemini-4-neon',
+        modelDisplayName: null,
+        usage: {
+          model: 'gemini-4-neon',
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          thinkingOutputTokens: null,
+          responseOutputTokens: null,
+          apiProvider: null,
+          requestId: null,
+        },
+        ttftMs: null,
+        streamingDurationMs: null,
+        extraMeta: {},
+        retries: [],
+        contextWindow: {
+          estimatedTokensUsed: 50_000,
+          maxContextTokens: 512_000,
+          totalTokens: 55_000,
+          groups: [
+            { name: 'System Prompt', type: 1, source: 1, tokens: 5_000, children: [] },
+            { name: 'Chat Messages', type: 7, source: 0, tokens: 45_000, children: [] },
+          ],
+        },
+      },
+      12345,
+    )
+
+    expect(zeroUsage).not.toBeNull()
+    expect(zeroUsage!.used).toBe(55_000)
+    expect(Object.fromEntries(zeroUsage!.categories.map((c) => [c.name, c.tokens]))).toEqual({
+      'System prompt': 5_000,
+      Messages: 45_000,
+      'Free space': 457_000,
+    })
+  })
 })
