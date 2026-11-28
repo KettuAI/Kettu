@@ -22,6 +22,7 @@ import {
 } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
 import { MAX_HEIGHT_SHARE, useComposerHeight } from '@renderer/stores/composer-height'
+import { cjkWordKeymap } from './cjk-words'
 import { chipHooks, chips, keepAsText, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
 import { markdownPreview } from './markdown-preview'
@@ -339,6 +340,7 @@ export function ComposerEditor({
             { key: 'Mod-z', run: undo, preventDefault: true },
             { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
             { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
+            ...cjkWordKeymap,
             ...standardKeymap,
           ]),
           markdownPreview,
