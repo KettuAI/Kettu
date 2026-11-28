@@ -24,6 +24,7 @@ import type { AgentDefinition } from './catalog'
 import { Diagnostics } from './diagnostics'
 import { parseRegistry } from './registry'
 import { EnvironmentService } from './shell-env'
+import { parseAgentUpdatesFile } from './storage'
 import { tempFolder } from './testing/temp'
 
 const PLATFORM = process.platform === 'win32' ? 'win32' : process.platform
@@ -249,12 +250,13 @@ describe('Antigravity version checks', () => {
       httpLatest: '1.5.18',
       hasNpm: false,
     })
-    m.agents.restoreUpdates({
-      version: 1,
+    const parsed = parseAgentUpdatesFile({
       agents: {
         antigravity: { checkedAt: 42_000, attemptedAt: 42_000, latest: null, cli: '1.5.18' },
       },
     })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') m.agents.restoreUpdates(parsed)
     await m.agents.list()
     expect(m.status().updateCheckedAt).toBe(42_000)
     expect(m.status().cli?.update).toBeNull()

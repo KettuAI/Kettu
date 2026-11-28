@@ -1349,6 +1349,34 @@ describe('the host files', () => {
     expect(agentUpdatesFile(dir, log).file).toBe(path.join(dir, 'state', 'agent-updates.json'))
   })
 
+  it('preserves checkedAt for CLI-only harness entries and recovers legacy nulled entries', () => {
+    expect(
+      parseAgentUpdatesFile({
+        agents: {
+          // User-installed npm CLI (Codex) and script CLI (Antigravity) store latest: null with cli.
+          codex: { checkedAt: 2_000, attemptedAt: 2_000, latest: null, cli: '0.172.0' },
+          antigravity: { checkedAt: 3_000, latest: null, cli: '1.5.19' },
+          // A later failed attempt preserves the earlier successful CLI check timestamp.
+          opencode: { checkedAt: 1_500, attemptedAt: 4_000, latest: null, cli: '2.4.2' },
+          // Legacy entries corrupted when older versions dropped checkedAt on CLI-only harnesses.
+          pi: { checkedAt: null, attemptedAt: 5_000, latest: null, cli: '1.5.2' },
+          // Corrupt non-time checkedAt must still be rejected.
+          grok: { checkedAt: -1, latest: null, cli: '1.0.92' },
+          kilo: { checkedAt: -1, attemptedAt: 6_000, latest: null, cli: '7.8.27' },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: {
+        codex: { checkedAt: 2_000, attemptedAt: 2_000, latest: null, cli: '0.172.0' },
+        antigravity: { checkedAt: 3_000, attemptedAt: 3_000, latest: null, cli: '1.5.19' },
+        opencode: { checkedAt: 1_500, attemptedAt: 4_000, latest: null, cli: '2.4.2' },
+        pi: { checkedAt: 5_000, attemptedAt: 5_000, latest: null, cli: '1.5.2' },
+        kilo: { checkedAt: null, attemptedAt: 6_000, latest: null },
+      },
+    })
+  })
+
   it('keeps why a version moved, and reads a reason it does not know as none', () => {
     const moved = { from: '1.1.0', to: '1.0.0', at: 9_000, withdrawn: true }
     const parsed = parseAgentUpdatesFile({
