@@ -7,9 +7,12 @@ import {
   SmartPhone01Icon,
   Tablet01Icon,
 } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import type { PairedDevice } from '@shared/remote/device'
 import { SystemLogo } from '@renderer/components/system-logo'
 import { cn } from '@renderer/lib/utils'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { Pill } from './controls'
 import { deviceShape, systemLogoOf } from './remote-text'
 
 function Glyph({ icon, className }: { icon: IconSvgElement; className?: string }) {
@@ -68,4 +71,28 @@ export function DeviceTile({ icon, large }: { icon: ReactNode; large?: boolean }
       {icon}
     </span>
   )
+}
+
+/** Read-only on/off state of a host remote access boolean setting. */
+export function RemoteBooleanPill({ value }: { value: boolean }) {
+  const { t } = useTranslation('settings')
+  return (
+    <Pill tone={value ? 'success' : 'neutral'}>
+      {t(value ? 'remote.state.on' : 'remote.state.off')}
+    </Pill>
+  )
+}
+
+/** "This browser" after the name of the device the web client is, in the list and on its page. */
+export function ThisBrowserBadge({
+  deviceId,
+  className,
+}: {
+  deviceId: string
+  className?: string
+}) {
+  const { t } = useTranslation('settings')
+  const own = useWebHostStore((s) => s.host?.device.id === deviceId)
+  if (!own) return null
+  return <Pill className={className}>{t('remote.web.thisBrowser')}</Pill>
 }

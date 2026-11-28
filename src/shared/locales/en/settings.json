@@ -2147,6 +2147,28 @@
   "remote": {
     "keywords": "remote access phone iphone ipad android tablet device devices pair pairing qr code scan connect",
     "switch": "Remote access",
+    "state": {
+      "on": "On",
+      "off": "Off"
+    },
+    "readOnly": {
+      "note": "Remote access settings, device pairing, and device management can only be changed on {{host}}.",
+      "noteGeneric": "Remote access settings, device pairing, and device management can only be changed on that computer.",
+      "noteDaemon": "Remote access settings, device pairing, and device management can only be changed on {{host}} (for example with kettu pair).",
+      "noteDaemonGeneric": "Remote access settings, device pairing, and device management can only be changed on that host (for example with kettu pair).",
+      "devicesNote": "To add or remove other devices, open Settings › Remote access on {{host}}.",
+      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote access on that computer.",
+      "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
+      "devicesNoteDaemonGeneric": "To add or remove other devices, run kettu pair or manage devices on that host.",
+      "emptyHint": "Pair new devices on {{host}}.",
+      "emptyHintGeneric": "Pair new devices on that computer.",
+      "emptyHintDaemon": "Run kettu pair on {{host}} to add a device.",
+      "emptyHintDaemonGeneric": "Run kettu pair on that host to add a device.",
+      "removeOther": "Other devices can only be removed on {{host}}.",
+      "removeOtherGeneric": "Other devices can only be removed on that computer.",
+      "removeOtherDaemon": "Manage or remove other devices on {{host}} using the kettu CLI.",
+      "removeOtherDaemonGeneric": "Manage or remove other devices on that host using the kettu CLI."
+    },
     "status": {
       "on": "On",
       "listening": "listening on port {{port}}",
@@ -2209,6 +2231,7 @@
       "port": {
         "name": "Port",
         "description": "Picked at random the first time, then kept.",
+        "unset": "Automatic",
         "invalid": "Use a port from 1024 to 65535",
         "confirmTitle": "Change the port to {{port}}?",
         "confirmBody": "Devices online now learn the new port. Devices that are not connected only know the old one and cannot connect until you add them again. A port you forward has to change too.",
@@ -2224,6 +2247,7 @@
       "own": {
         "name": "Your own addresses",
         "description": "Such as a public address that frp forwards here.",
+        "none": "None configured.",
         "label": "Add an address of your own",
         "placeholder": "Host or IP:port",
         "add": "Add",

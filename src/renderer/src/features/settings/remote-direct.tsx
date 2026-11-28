@@ -35,6 +35,7 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 export function DirectPortField({ label }: { label: string }) {
   const { hostId, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
+  const readOnly = isWeb || hostId !== null
   const onHost = useHostContext()
   // A host added over SSH is reached through it alone, whatever its direct port.
   const direct = useOtherHost(hostId)?.ssh === undefined
@@ -43,6 +44,13 @@ export function DirectPortField({ label }: { label: string }) {
   const [asking, setAsking] = useState<number | null>(null)
   const [apply, error] = useApply()
   const shown = port === null ? '' : String(port)
+  if (readOnly) {
+    return (
+      <span data-selectable="" className={shown ? 'k-value k-mono' : 'k-value'}>
+        {shown || t('remote.direct.port.unset')}
+      </span>
+    )
+  }
   const invalid = draft !== null && draft.trim() !== '' && parsePort(draft) === null
   const commit = (): void => {
     if (draft === null) return
@@ -154,13 +162,30 @@ export function FoundAddresses({ text }: { text: ReactNode }) {
 
 /** The owner's own addresses, such as a forwarded port, with a field to add one. */
 export function OwnAddresses({ text }: { text: ReactNode }) {
-  const { useSettingsStore } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
+  const readOnly = isWeb || hostId !== null
   const own = useSettingsStore((s) => s.settings.remote.direct.addresses)
   const [draft, setDraft] = useState('')
   const [problem, setProblem] = useState<'format' | 'repeat' | null>(null)
   const [apply, error] = useApply()
   const errorId = useId()
+  if (readOnly) {
+    return (
+      <>
+        <BlockLine text={text} />
+        {own.length > 0 ? (
+          <AddressList>
+            {own.map((address) => (
+              <AddressLine key={addressKey(address)} address={address} />
+            ))}
+          </AddressList>
+        ) : (
+          <p className="k-block-note">{t('remote.direct.own.none')}</p>
+        )}
+      </>
+    )
+  }
   const full = own.length >= MAX_OWN_ADDRESSES
   const add = (event: FormEvent): void => {
     event.preventDefault()

@@ -21,9 +21,11 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { TextField } from '@renderer/components/affect/text-field'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
+import { isWeb } from '@renderer/lib/platform'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CONFIRM, ControlError, SetButton, SettingSwitch } from './controls'
+import { RemoteBooleanPill } from './remote-parts'
 import { MeasureRelays, RelayRegions, RetryRelay } from './remote-relay'
 import { BlockLine, GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
 import { errorGroup, relayHostName } from './relay-text'
@@ -59,7 +61,8 @@ function useKeptKeyEnd(): string | null {
  */
 export function RelayCard() {
   const { t } = useTranslation(['settings', 'common'])
-  const { useSettingsStore, useRemoteStore } = useHostScope()
+  const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
+  const readOnly = isWeb || hostId !== null
   const officialSetting = useSettingsStore((s) => s.settings.remote.relay)
   const ownSetting = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
   const savedOwn = useSettingsStore((s) => s.settings.remote.ownRelay)
@@ -84,7 +87,7 @@ export function RelayCard() {
       ((s.status.relay.available?.length ?? 0) > 0 || s.status.relay.relays.length > 0),
   )
   const officialChecked = !cloudOff && officialSetting
-  const ownChecked = ownSetting || editing !== null
+  const ownChecked = ownSetting || (!readOnly && editing !== null)
 
   const applyOfficial = (next: boolean): void => {
     if (dualRelay) apply({ remote: { relay: next } })
@@ -167,13 +170,19 @@ export function RelayCard() {
               <RowText name={t('remote.relay.official.name')} description={officialDescription} />
             }
           >
-            <ControlError error={error} />
-            <SettingSwitch
-              label={t('remote.relay.official.name')}
-              checked={officialChecked}
-              disabled={cloudOff}
-              onChange={toggleOfficial}
-            />
+            {readOnly ? (
+              <RemoteBooleanPill value={officialChecked} />
+            ) : (
+              <>
+                <ControlError error={error} />
+                <SettingSwitch
+                  label={t('remote.relay.official.name')}
+                  checked={officialChecked}
+                  disabled={cloudOff}
+                  onChange={toggleOfficial}
+                />
+              </>
+            )}
           </RowLine>
         </RowShell>
         {officialChecked && regions && (
@@ -197,15 +206,19 @@ export function RelayCard() {
           <RowLine
             text={<RowText name={t('remote.relay.own.toggleName')} description={ownDescription} />}
           >
-            <SettingSwitch
-              label={t('remote.relay.own.toggleName')}
-              checked={ownChecked}
-              disabled={!canOwn}
-              onChange={toggleOwn}
-            />
+            {readOnly ? (
+              <RemoteBooleanPill value={ownSetting} />
+            ) : (
+              <SettingSwitch
+                label={t('remote.relay.own.toggleName')}
+                checked={ownChecked}
+                disabled={!canOwn}
+                onChange={toggleOwn}
+              />
+            )}
           </RowLine>
         </RowShell>
-        {editing ? (
+        {!readOnly && editing ? (
           <RowShell>
             <OwnRelayForm
               mode={editing}
@@ -215,25 +228,27 @@ export function RelayCard() {
             />
           </RowShell>
         ) : (
-          ownSetting && <OwnRelayInUse onEdit={setEditing} />
+          ownSetting && <OwnRelayInUse readOnly={readOnly} onEdit={setEditing} />
         )}
       </RowGroup>
-      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && settle(false)}>
-        <AlertDialogContent className={CONFIRM}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('remote.relay.confirm.offTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('remote.relay.confirm.offBody', { count: deviceCount, ...onHost })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => settle(true)}>
-              {t('remote.relay.confirm.offConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {!readOnly && (
+        <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && settle(false)}>
+          <AlertDialogContent className={CONFIRM}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t('remote.relay.confirm.offTitle')}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t('remote.relay.confirm.offBody', { count: deviceCount, ...onHost })}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => settle(true)}>
+                {t('remote.relay.confirm.offConfirm')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </>
   )
 }
@@ -260,7 +275,13 @@ function useRelayNote(): string {
 }
 
 /** The own relay while it is the one in use: its address and state, and its key's end. */
-function OwnRelayInUse({ onEdit }: { onEdit: (mode: FormMode) => void }) {
+function OwnRelayInUse({
+  readOnly,
+  onEdit,
+}: {
+  readOnly: boolean
+  onEdit: (mode: FormMode) => void
+}) {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const saved = useSettingsStore((s) => s.settings.remote.ownRelay)
@@ -277,7 +298,7 @@ function OwnRelayInUse({ onEdit }: { onEdit: (mode: FormMode) => void }) {
             />
           }
         >
-          <OwnRelayAction own={own} onEdit={onEdit} />
+          <OwnRelayAction readOnly={readOnly} own={own} onEdit={onEdit} />
         </RowLine>
       </RowShell>
       <RowShell>
@@ -295,7 +316,9 @@ function OwnRelayInUse({ onEdit }: { onEdit: (mode: FormMode) => void }) {
             />
           }
         >
-          <SetButton onClick={() => onEdit('replace')}>{t('remote.relay.own.replace')}</SetButton>
+          {!readOnly && (
+            <SetButton onClick={() => onEdit('replace')}>{t('remote.relay.own.replace')}</SetButton>
+          )}
         </RowLine>
       </RowShell>
     </>
@@ -352,9 +375,11 @@ function OwnRelayState({ own }: { own: OwnRelayReport | null }) {
 
 /** The next step the state calls for: a new link for a refused key, Retry, or Change…. */
 function OwnRelayAction({
+  readOnly,
   own,
   onEdit,
 }: {
+  readOnly: boolean
   own: OwnRelayReport | null
   onEdit: (mode: FormMode) => void
 }) {
@@ -368,6 +393,12 @@ function OwnRelayAction({
     !own ||
     ((connection?.state === 'refused' || connection?.state === 'retrying') &&
       errorGroup(connection.error) === 'refused')
+  if (readOnly) {
+    if (!refused && (connection?.state === 'retrying' || connection?.state === 'conflict')) {
+      return <RetryRelay />
+    }
+    return null
+  }
   if (refused) {
     return (
       <SetButton variant="primary" onClick={() => onEdit('replace')}>

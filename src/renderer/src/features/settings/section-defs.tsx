@@ -15,7 +15,6 @@ import {
   Settings02Icon,
   Share08Icon,
   UserCircleIcon,
-  Wifi01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -110,24 +109,7 @@ import {
   OtherAccountHosts,
   SelfRow,
 } from './hosts-section'
-import { DevicePage } from './remote-device'
-import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
-import { DirectSwitch, DiscoverableSwitch } from './remote-relay'
-import { RelayCard, RelayNote } from './remote-relay-choice'
 import { ClientRelayNodesCard, ClientRelayNodesMeasureButton } from './client-relay-nodes'
-import { relayInUse } from './relay-text'
-import {
-  AddDeviceButton,
-  DeviceRow,
-  HostNameField,
-  NoDevices,
-  PlainKeyNote,
-  RemoteSwitchRow,
-  ResetRemote,
-  StaleNote,
-  TerminalSwitch,
-} from './remote-section'
-import { deviceLine } from './remote-text'
 import {
   AutoPublishSwitch,
   KettuSharingAccount,
@@ -1414,179 +1396,7 @@ function useDesktopHostsSection(): SectionDef {
   }
 }
 
-export function useRemoteSection(): SectionDef {
-  const { t } = useTranslation('settings')
-  const onHost = useHostContext()
-  const { useSettingsStore, useRemoteStore } = useHostScope()
-  const enabled = useSettingsStore((s) => s.settings.remote.enabled)
-  const officialRelay = useSettingsStore((s) => s.settings.remote.relay)
-  const ownRelayEnabled = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
-  const status = useRemoteStore((s) => s.status)
-  const resettable = useHostHas('remoteReset')
-  // Finding this computer and the relay are the account's, so self-hosted it shows neither.
-  const cloudOff = useCloudOffHere()
-  const state = group('status', t('remote.switch'), {
-    unlabeled: true,
-    note: enabled && <PlainKeyNote />,
-  })
-  const switchRow: RowDef = {
-    id: 'remote',
-    setting: 'remote.remote',
-    params: onHost,
-    group: state,
-    layout: 'custom',
-    render: () => <RemoteSwitchRow />,
-  }
-  const base = {
-    id: 'remote' as const,
-    title: t('sections.remote'),
-    description: t('pages.remote', onHost),
-    icon: Wifi01Icon,
-    itemPage: (id: string) => <DevicePage id={id} />,
-  }
-  const devices = status?.devices ?? []
-  const online = status?.online ?? []
-  const list = group('devices', t('remote.devices.group'), {
-    count: devices.length > 0 ? devices.length : undefined,
-    actions: devices.length > 0 && <AddDeviceButton disabled={!enabled} />,
-    note: enabled ? (
-      <StaleNote />
-    ) : (
-      <>
-        <StaleNote />
-        <GroupNote>{t('remote.devices.addOff')}</GroupNote>
-      </>
-    ),
-  })
-  const deviceRows: RowDef[] = [
-    ...devices.map((device): RowDef => ({
-      id: device.id,
-      setting: 'remote.devices',
-      item: { name: device.name, description: deviceLine(t, device) },
-      group: list,
-      layout: 'custom',
-      render: () => <DeviceRow device={device} online={online.includes(device.id)} />,
-      open: () => openSettingsItem('remote', device.id),
-    })),
-    {
-      id: 'add-device',
-      setting: 'remote.add-device',
-      group: list,
-      layout: devices.length === 0 ? 'custom' : undefined,
-      searchOnly: devices.length > 0,
-      render: () => (devices.length === 0 ? <NoDevices /> : null),
-    },
-  ]
-  // Off, the devices are still listed to rename and remove; only adding one waits.
-  if (!enabled)
-    return { ...base, rows: devices.length > 0 ? [switchRow, ...deviceRows] : [switchRow] }
-  const direct = group('direct', t('remote.direct.group'))
-  // The card draws its rows itself, since the choice decides which rows follow it.
-  const relayGroup = group('relay', t('remote.relay.group'), {
-    note: <RelayNote />,
-    card: () => <RelayCard />,
-  })
-  const permissions = group('permissions', t('remote.groups.permissions'))
-  const rows: RowDef[] = [
-    switchRow,
-    {
-      id: 'host-name',
-      setting: 'remote.host-name',
-      params: onHost,
-      group: state,
-      render: () => <HostNameField label={t('remote.hostName.name', onHost)} />,
-    },
-    ...deviceRows,
-    {
-      id: 'relay',
-      setting: 'remote.relay',
-      params: onHost,
-      group: relayGroup,
-      render: () => null,
-    },
-    {
-      id: 'own-relay',
-      setting: 'remote.own-relay',
-      params: onHost,
-      group: relayGroup,
-      render: () => null,
-    },
-    ...(officialRelay && !cloudOff
-      ? [
-          {
-            id: 'relay-regions',
-            setting: 'remote.relay-regions',
-            group: relayGroup,
-            // Drawn by the relay's card, under the official relay row.
-            searchOnly: true,
-            render: () => null,
-          } satisfies RowDef,
-        ]
-      : []),
-    {
-      id: 'direct',
-      setting: 'remote.direct',
-      description: t(
-        relayInUse(status) && (!cloudOff || ownRelayEnabled)
-          ? 'remote.direct.descriptionFree'
-          : 'remote.direct.description',
-      ),
-      group: direct,
-      render: () => <DirectSwitch label={t('remote.direct.name')} />,
-    },
-    {
-      id: 'direct-port',
-      setting: 'remote.direct-port',
-      group: direct,
-      render: () => <DirectPortField label={t('remote.direct.port.name')} />,
-    },
-    {
-      id: 'direct-found',
-      setting: 'remote.direct-found',
-      params: onHost,
-      group: direct,
-      layout: 'block',
-      render: (text) => <FoundAddresses text={text} />,
-    },
-    {
-      id: 'direct-own',
-      setting: 'remote.direct-own',
-      group: direct,
-      layout: 'block',
-      render: (text) => <OwnAddresses text={text} />,
-    },
-    {
-      id: 'terminal',
-      setting: 'remote.terminal',
-      params: onHost,
-      group: permissions,
-      render: () => <TerminalSwitch label={t('remote.terminal.name')} />,
-    },
-    ...(cloudOff
-      ? []
-      : [
-          {
-            id: 'discoverable',
-            setting: 'remote.discoverable',
-            params: onHost,
-            // Only the Kettu relay names this computer to the account; dimmed when off.
-            description: !officialRelay ? t('remote.relay.onlyKettu') : undefined,
-            group: permissions,
-            render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
-          } satisfies RowDef,
-        ]),
-  ]
-  if (resettable !== false) {
-    rows.push({
-      id: 'reset',
-      setting: 'remote.reset',
-      params: onHost,
-      group: group('danger', t('remote.groups.danger')),
-      render: () => <ResetRemote />,
-    })
-  }
-  return { ...base, rows }
-}
+export { useRemoteSection } from './remote-section-def'
 
 /** Each published artifact's title, read while there are published pages to name. */
 function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {

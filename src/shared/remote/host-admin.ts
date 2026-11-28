@@ -67,17 +67,7 @@ export const HOST_SETTING_KEYS = {
   updates: 'all',
   diagnostics: 'all',
   usage: ['fromComputer'],
-  remote: [
-    'enabled',
-    'name',
-    'direct',
-    'terminal',
-    'relay',
-    'relayRegions',
-    'ownRelayEnabled',
-    'ownRelay',
-    'discoverable',
-  ],
+  remote: ['name', 'relayRegions'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /**
@@ -87,6 +77,15 @@ export const HOST_SETTING_KEYS = {
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
   computerUse: 'all',
+  remote: [
+    'enabled',
+    'terminal',
+    'direct',
+    'relay',
+    'ownRelayEnabled',
+    'ownRelay',
+    'discoverable',
+  ],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /** The host's part of the settings file. */
@@ -145,7 +144,9 @@ function hostKeys(section: string): Keys | undefined {
 }
 
 function pick(value: object, keys: readonly string[], kept: boolean): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(value).filter(([key]) => keys.includes(key) === kept))
+  return Object.fromEntries(
+    Object.entries(value).filter(([key, v]) => v !== undefined && keys.includes(key) === kept),
+  )
 }
 
 /** The host's part of a settings file. */
@@ -156,7 +157,16 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     ...Object.entries(READ_ONLY_HOST_SETTING_KEYS),
   ] as [keyof SettingsFile, Keys][]) {
     const value = file[section]
-    part[section] = keys === 'all' ? structuredClone(value) : pick(value as object, keys, true)
+    if (keys === 'all') {
+      part[section] = structuredClone(value)
+    } else {
+      const picked = structuredClone(pick(value as object, keys, true))
+      const existing = part[section]
+      part[section] =
+        typeof existing === 'object' && existing !== null
+          ? { ...(existing as Record<string, unknown>), ...picked }
+          : picked
+    }
   }
   const remote = part.remote as SettingsFile['remote']
   part.remote = {
@@ -277,7 +287,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
   return next as unknown as SettingsFile
 }
 
-/** Read-only host setting sections touched by `patch`, which paired devices may not change. */
+/** Read-only host setting sections or keys touched by `patch`, which paired devices may not change. */
 export function readOnlyHostKeys(patch: Record<string, unknown>): string[] {
   const touched: string[] = []
   for (const [section, keys] of Object.entries(READ_ONLY_HOST_SETTING_KEYS) as [string, Keys][]) {
@@ -290,7 +300,16 @@ export function readOnlyHostKeys(patch: Record<string, unknown>): string[] {
     const entries = Object.entries(value as Record<string, unknown>).filter(
       ([, v]) => v !== undefined,
     )
-    if (entries.length === 0 || entries.some(([key]) => keys.includes(key))) {
+    const writable = hostKeys(section)
+    if (entries.length === 0) {
+      if (!writable) touched.push(section)
+      continue
+    }
+    const matched = entries.filter(([key]) => keys.includes(key)).map(([key]) => key)
+    if (matched.length === 0) continue
+    if (writable) {
+      for (const key of matched) touched.push(`${section}.${key}`)
+    } else {
       touched.push(section)
     }
   }
@@ -309,7 +328,9 @@ export function splitSettingsPatch(patch: SettingsPatch): {
     const keys = hostKeys(section)
     if (keys === 'all') host[section] = value
     else if (!keys) client[section] = value
-    else {
+    else if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      host[section] = value
+    } else {
       const kept = pick(value as object, keys, true)
       const rest = pick(value as object, keys, false)
       if (Object.keys(kept).length > 0) host[section] = kept
@@ -486,13 +507,15 @@ export interface HostAdminContract {
     result: void
   }
   'remote.status': { params: undefined; result: RemoteStatus }
-  /** Opens a pairing code whose progress goes to this device alone; null while remote access is off. */
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.pair': { params: undefined; result: number | null }
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.closePairing': { params: { codeId: number }; result: null }
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
   /** The request of a device of the account that waits now, if any. */
   'remote.pendingDiscovery': { params: undefined; result: DiscoveryRequestEvent | null }
-  /** The first answer counts; `gone` when it was answered elsewhere, expired or closed. */
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.answerDiscovery': {
     params: { requestId: number; add: boolean; name: string }
     result: 'gone' | null
@@ -503,14 +526,16 @@ export interface HostAdminContract {
    */
   'remote.addReverseHost': { params: ReverseHost; result: ReverseGrant | 'unsupported' }
   'remote.renameDevice': { params: { id: string; name: string }; result: 'not_renamed' | null }
+  /** A paired device may only remove itself (`id === calling deviceId`); other ids are forbidden. */
   'remote.removeDevice': { params: { id: string }; result: 'not_removed' | null }
   'remote.activity': { params: { id: string }; result: DeviceActivity[] }
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.reset': { params: undefined; result: null }
   'remote.retryDirect': { params: undefined; result: null }
   'remote.retryRelay': { params: undefined; result: null }
   /** Measures latency to every available official relay region on the host. */
   'remote.measureRelays': { params: undefined; result: null }
-  /** The key goes to the host alone, which never answers with it. */
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.useOwnRelay': { params: OwnRelayInput; result: OwnRelayCheck }
   'host.info': { params: undefined; result: HostInfo }
   'host.restart': { params: { process: 'agent' | 'terminal' }; result: null }

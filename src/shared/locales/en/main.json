@@ -221,7 +221,12 @@
     "noPrint": "This host does not print",
     "noReports": "This host makes no reports",
     "noSubmit": "This host submits no reports",
-    "noReverseHost": "This computer could not keep the other one as a host"
+    "noReverseHost": "This computer could not keep the other one as a host",
+    "pairHostOnly": "Only the host computer can pair new devices",
+    "discoveryHostOnly": "Only the host computer can approve device connection requests",
+    "resetHostOnly": "Only the host computer can reset remote access",
+    "ownRelayHostOnly": "Only the host computer can configure its own relay",
+    "removeOtherDeviceHostOnly": "A paired device can only remove itself; remove other devices on the host computer"
   },
   "remoteHost": {
     "notOn": "Remote access is not on",

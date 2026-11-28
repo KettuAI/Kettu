@@ -2124,6 +2124,28 @@
   "remote": {
     "keywords": "远程 访问 手机 平板 安卓 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android",
     "switch": "远程访问",
+    "state": {
+      "on": "已开启",
+      "off": "已关闭"
+    },
+    "readOnly": {
+      "note": "远程访问设置、设备配对和设备管理只能在 {{host}} 上更改。",
+      "noteGeneric": "远程访问设置、设备配对和设备管理只能在那台电脑上更改。",
+      "noteDaemon": "远程访问设置、设备配对和设备管理只能在 {{host}} 上操作（例如运行 kettu pair）。",
+      "noteDaemonGeneric": "远程访问设置、设备配对和设备管理只能在该主机上操作（例如运行 kettu pair）。",
+      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
+      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
+      "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
+      "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
+      "emptyHint": "请在 {{host}} 上配对新设备。",
+      "emptyHintGeneric": "请在那台电脑上配对新设备。",
+      "emptyHintDaemon": "在 {{host}} 上运行 kettu pair 来添加设备。",
+      "emptyHintDaemonGeneric": "在该主机上运行 kettu pair 来添加设备。",
+      "removeOther": "只能在 {{host}} 上移除其他设备。",
+      "removeOtherGeneric": "只能在那台电脑上移除其他设备。",
+      "removeOtherDaemon": "请在 {{host}} 上使用 kettu 命令行管理或移除其他设备。",
+      "removeOtherDaemonGeneric": "请在该主机上使用 kettu 命令行管理或移除其他设备。"
+    },
     "status": {
       "on": "已打开",
       "listening": "在端口 {{port}} 监听",
@@ -2182,6 +2204,7 @@
       "port": {
         "name": "端口",
         "description": "第一次随机选定，之后保持不变。",
+        "unset": "自动",
         "invalid": "端口要在 1024 到 65535 之间",
         "confirmTitle": "换成端口 {{port}}？",
         "confirmBody": "在线的设备会收到新端口；不在线的设备只认得旧端口，要重新添加才连得上。做了端口转发的话，也要跟着改。",
@@ -2197,6 +2220,7 @@
       "own": {
         "name": "自己的地址",
         "description": "比如 frp 转发到这里的公网地址。",
+        "none": "未配置。",
         "label": "添加自己的地址",
         "placeholder": "主机或 IP:端口",
         "add": "添加",
