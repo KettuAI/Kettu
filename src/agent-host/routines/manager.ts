@@ -252,8 +252,10 @@ export class RoutinesManager {
   async create(draft: RoutineDraft): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     const now = this.now()
+    const { botId, ...rest } = draft
     const routine: Routine = {
-      ...draft,
+      ...rest,
+      ...(typeof botId === 'string' && botId.length > 0 ? { botId } : {}),
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath:
@@ -288,6 +290,10 @@ export class RoutinesManager {
     if (changes.prompt !== undefined) next.prompt = changes.prompt
     if (changes.agentId !== undefined) next.agentId = changes.agentId
     if (projectPath !== undefined) next.projectPath = projectPath
+    if (changes.botId !== undefined) {
+      if (changes.botId === null || changes.botId === '') delete next.botId
+      else next.botId = changes.botId
+    }
     if (changes.options !== undefined) next.options = changes.options
     if (changes.trigger !== undefined) next.trigger = changes.trigger
     if (changes.scope !== undefined) next.scope = changes.scope

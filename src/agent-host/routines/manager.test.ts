@@ -1,8 +1,11 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
 import { nextRuns } from '@shared/schedule'
-import type { JsonFile, RoutinesFile } from '../storage'
+import { routinesFile, type JsonFile, type RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessions, RunTurnResult } from './hooks'
@@ -131,16 +134,21 @@ class FakeRuns {
   }
 }
 
-function setup() {
+function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Routine[] }) {
   const store = new FakeRuns()
   const saved: RoutinesFile[] = []
-  const file = {
-    status: 'ok',
-    backupPath: null,
-    load: async () => ({ version: 1, routines: [{ ...ROUTINE }] }),
-    save: (data: RoutinesFile) => saved.push(structuredClone(data)),
-    flush: async () => {},
-  } as unknown as JsonFile<RoutinesFile>
+  const file =
+    overrides?.file ??
+    ({
+      status: 'ok',
+      backupPath: null,
+      load: async () => ({
+        version: 1,
+        routines: (overrides?.initialRoutines ?? [ROUTINE]).map((routine) => ({ ...routine })),
+      }),
+      save: (data: RoutinesFile) => saved.push(structuredClone(data)),
+      flush: async () => {},
+    } as unknown as JsonFile<RoutinesFile>)
   // What a client shows, fed by the events alone.
   const shown = new Map<string, RoutineView>()
   const events: string[] = []
@@ -398,5 +406,109 @@ describe('RoutinesManager', () => {
     expect(h.store.runs.size).toBe(0)
     expect(h.attention).toEqual([])
     expect(h.events.at(-1)).toBe(`removed ${ID}`)
+  })
+
+  it('persists binding, switching, preserving, and unbinding botId across reloads', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-routines-bot-'))
+    try {
+      const seed = routinesFile(dir, () => {})
+      seed.save({ version: 1, routines: [{ ...ROUTINE }] })
+      await seed.flush()
+
+      const file1 = routinesFile(dir, () => {})
+      const h1 = setup({ file: file1 })
+      await h1.manager.load()
+
+      // Bind an unbound routine to a Bot.
+      const bound = await h1.manager.update(ID, { botId: 'bot-1' })
+      expect(bound.botId).toBe('bot-1')
+      expect(h1.shown.get(ID)?.botId).toBe('bot-1')
+      await file1.flush()
+
+      // Reload from disk and verify binding persisted.
+      const file2 = routinesFile(dir, () => {})
+      const h2 = setup({ file: file2 })
+      await h2.manager.load()
+      expect((await h2.manager.list()).routines[0]?.botId).toBe('bot-1')
+
+      // Switch to a different Bot.
+      const switched = await h2.manager.update(ID, { botId: 'bot-2' })
+      expect(switched.botId).toBe('bot-2')
+      expect(h2.shown.get(ID)?.botId).toBe('bot-2')
+      await file2.flush()
+
+      // Update an unrelated field without botId: existing botId stays intact.
+      const renamed = await h2.manager.update(ID, { name: 'Renamed check' })
+      expect(renamed.name).toBe('Renamed check')
+      expect(renamed.botId).toBe('bot-2')
+      expect(h2.shown.get(ID)?.botId).toBe('bot-2')
+      await file2.flush()
+
+      const file3 = routinesFile(dir, () => {})
+      const h3 = setup({ file: file3 })
+      await h3.manager.load()
+      expect((await h3.manager.list()).routines[0]).toMatchObject({
+        name: 'Renamed check',
+        botId: 'bot-2',
+      })
+
+      // Unbind with null: removes botId from returned view, emitted event, and saved file.
+      const unbound = await h3.manager.update(ID, { botId: null })
+      expect(unbound.botId).toBeUndefined()
+      expect('botId' in unbound).toBe(false)
+      expect(h3.shown.get(ID)?.botId).toBeUndefined()
+      expect('botId' in (h3.shown.get(ID) ?? {})).toBe(false)
+      await file3.flush()
+
+      const file4 = routinesFile(dir, () => {})
+      const h4 = setup({ file: file4 })
+      await h4.manager.load()
+      const reloaded = (await h4.manager.list()).routines[0]!
+      expect(reloaded.botId).toBeUndefined()
+      expect('botId' in reloaded).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('clears botId on empty string in update and omits null or empty botId on create', async () => {
+    const h = setup({ initialRoutines: [{ ...ROUTINE, botId: 'bot-1' }] })
+    await h.manager.load()
+
+    const cleared = await h.manager.update(ID, { botId: '' })
+    expect(cleared.botId).toBeUndefined()
+    expect('botId' in cleared).toBe(false)
+    expect('botId' in (h.saved.at(-1)?.routines[0] ?? {})).toBe(false)
+
+    const baseDraft = {
+      name: 'New routine',
+      prompt: 'Check status',
+      agentId: 'claude-code' as const,
+      projectPath: null,
+      options: [],
+      trigger: {
+        kind: 'schedule' as const,
+        schedule: { kind: 'weekly' as const, days: [1], time: '09:00' },
+      },
+      scope: { level: 'read' as const, web: false },
+      timeLimitMinutes: 60 as const,
+      keptRunSessions: 100 as const,
+    }
+
+    const createdWithNull = await h.manager.create({ ...baseDraft, botId: null })
+    expect(createdWithNull.botId).toBeUndefined()
+    expect('botId' in createdWithNull).toBe(false)
+    const savedNull = h.saved.at(-1)?.routines.find((r) => r.id === createdWithNull.id)
+    expect(savedNull).toBeDefined()
+    expect('botId' in savedNull!).toBe(false)
+
+    const createdWithEmpty = await h.manager.create({ ...baseDraft, botId: '' })
+    expect(createdWithEmpty.botId).toBeUndefined()
+    expect('botId' in createdWithEmpty).toBe(false)
+
+    const createdWithBot = await h.manager.create({ ...baseDraft, botId: 'bot-3' })
+    expect(createdWithBot.botId).toBe('bot-3')
+    const savedBot = h.saved.at(-1)?.routines.find((r) => r.id === createdWithBot.id)
+    expect(savedBot?.botId).toBe('bot-3')
   })
 })

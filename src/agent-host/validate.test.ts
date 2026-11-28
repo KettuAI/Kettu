@@ -1160,6 +1160,35 @@ describe('routine requests', () => {
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 0 } }))
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 1000 } }))
   })
+
+  it('validates botId on routine create and update', () => {
+    const routineId = 'r-0123456789ab'
+    expect(posix['routines.create'](draft)).not.toHaveProperty('botId')
+    expect(posix['routines.create']({ ...draft, botId: 'bot-1' })).toMatchObject({
+      botId: 'bot-1',
+    })
+    expect(posix['routines.create']({ ...draft, botId: null })).toMatchObject({ botId: null })
+    expect(posix['routines.create']({ ...draft, botId: '' })).toMatchObject({ botId: null })
+    rejects(() => posix['routines.create']({ ...draft, botId: 123 }))
+
+    expect(posix['routines.update']({ routineId, changes: { botId: 'bot-1' } })).toEqual({
+      routineId,
+      changes: { botId: 'bot-1' },
+    })
+    expect(posix['routines.update']({ routineId, changes: { botId: null } })).toEqual({
+      routineId,
+      changes: { botId: null },
+    })
+    expect(posix['routines.update']({ routineId, changes: { botId: '' } })).toEqual({
+      routineId,
+      changes: { botId: null },
+    })
+    expect(posix['routines.update']({ routineId, changes: { name: 'Daily' } })).toEqual({
+      routineId,
+      changes: { name: 'Daily' },
+    })
+    rejects(() => posix['routines.update']({ routineId, changes: { botId: 123 } }))
+  })
 })
 
 describe('promptContent', () => {

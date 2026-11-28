@@ -753,6 +753,20 @@ describe('the host files', () => {
     expect(parseRoutinesFile({ routines: [{ ...routine, keptRunSessions: 30 }] })).toBe(
       'routine 0 is malformed',
     )
+
+    // Optional botId persists when non-empty and is omitted when null or empty.
+    const withBot = { ...routine, botId: 'bot-1' }
+    store.save({ version: 1, routines: [withBot] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [withBot] })
+    expect(parseRoutinesFile({ routines: [{ ...routine, botId: null }] })).toEqual({
+      version: 1,
+      routines: [routine],
+    })
+    expect(parseRoutinesFile({ routines: [{ ...routine, botId: '' }] })).toEqual({
+      version: 1,
+      routines: [routine],
+    })
   })
 
   it('validates projects', async () => {
