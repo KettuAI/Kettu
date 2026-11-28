@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
+import { countBotHistoricalSessions } from './bots'
 import {
+  archivedBotMainSessions,
+  archivedSessions,
   hasNoProjectSessions,
   localHarnessCounts,
   needsYouSummaries,
@@ -186,5 +190,127 @@ describe('sessions store indexing and deduplication', () => {
     const [activeNode] = sessionTree({ 'agy-1': woken }, '/proj/a')
     expect(activeNode?.own.running).toBe(true)
     expect(activeNode?.running).toBe(true)
+  })
+
+  it('includes non-empty archived bot_main in archivedSessions and archivedBotMainSessions while hiding empty shells (#3116)', () => {
+    const archivedMainOlder = makeSummary('m-old', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: 100,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const archivedMainNewer = makeSummary('m-new', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: 200,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const archivedMainEmpty = makeSummary('m-empty', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: 300,
+      empty: true,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const activeMain = makeSummary('m-live', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: null,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const otherBotMain = makeSummary('m-other', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-2/workspace',
+      archivedAt: 250,
+      bot: { botId: 'bot-2', role: 'main', botName: 'Other', botHandle: 'other' },
+    })
+    const archivedWork = makeSummary('w-1', {
+      origin: 'bot_work',
+      projectPath: '/proj/a',
+      archivedAt: 150,
+      bot: { botId: 'bot-1', role: 'work', botName: 'Lead', botHandle: 'lead' },
+    })
+
+    const byId = {
+      [archivedMainOlder.id]: archivedMainOlder,
+      [archivedMainNewer.id]: archivedMainNewer,
+      [archivedMainEmpty.id]: archivedMainEmpty,
+      [activeMain.id]: activeMain,
+      [otherBotMain.id]: otherBotMain,
+      [archivedWork.id]: archivedWork,
+    }
+
+    expect(archivedSessions(byId).map((s) => s.id)).toEqual(['m-other', 'm-new', 'w-1', 'm-old'])
+    expect(archivedBotMainSessions(byId, 'bot-1').map((s) => s.id)).toEqual(['m-new', 'm-old'])
+  })
+
+  it('drops deleted local bot sessions on setAll refresh while keeping routine/task sessions', () => {
+    const routine = makeSummary('r-1', { origin: 'routine' })
+    const botMain = makeSummary('bm-1', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      bot: { botId: 'bot-1', role: 'main' },
+    })
+    useSessionsStore.setState({ byId: { 'r-1': routine, 'bm-1': botMain }, loaded: true })
+
+    useSessionsStore.getState().setAll([])
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['r-1'])
+  })
+
+  it('counts Bot historical sessions including work, remote requests, and non-empty main threads', () => {
+    const byId: Record<string, SessionSummary> = {
+      'm-empty': makeSummary('m-empty', {
+        origin: 'bot_main',
+        empty: true,
+        bot: { botId: 'bot-1', role: 'main' },
+      }),
+      'm-current': makeSummary('m-current', {
+        origin: 'bot_main',
+        bot: { botId: 'bot-1', role: 'main' },
+      }),
+      'm-archived': makeSummary('m-archived', {
+        origin: 'bot_main',
+        archivedAt: 500,
+        bot: { botId: 'bot-1', role: 'main' },
+      }),
+      'w-local': makeSummary('w-local', {
+        origin: 'bot_work',
+        bot: { botId: 'bot-1', role: 'work' },
+      }),
+    }
+    const baseReq: BotRequest = {
+      id: 'req-1',
+      botId: 'bot-1',
+      title: 'Task',
+      prompt: 'Run',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/proj/a',
+      projectName: 'a',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'edit', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'w-local',
+      status: 'delivered',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      startedAt: 1,
+      endedAt: 2,
+      archivedAt: null,
+    }
+    const requestsById: Record<string, BotRequest> = {
+      'req-local-dup': baseReq,
+      'req-remote': { ...baseReq, id: 'req-remote', targetHostId: 'host-b', sessionId: 'w-remote' },
+      'req-no-session': { ...baseReq, id: 'req-no-session', sessionId: null },
+    }
+    // 1 local work (deduplicated with req-local-dup) + 1 remote work + 2 non-empty main = 4 (empty main excluded).
+    expect(countBotHistoricalSessions('bot-1', byId, requestsById)).toBe(4)
   })
 })

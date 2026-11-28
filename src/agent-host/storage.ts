@@ -479,6 +479,8 @@ export interface SessionRecord {
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
   imported?: true
+  /** True once the session has recorded at least one conversation message or dispatch card. */
+  hasMessages?: true
 }
 
 /** An edit from a message, until the next send cuts the agent's own session or Put back undoes it. */
@@ -1298,6 +1300,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { branchLeafId: item.branchLeafId }
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
+      ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
     })
   }
   return {

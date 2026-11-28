@@ -47,8 +47,14 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
-import { isBotBoundToChannel, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import {
+  countBotHistoricalSessions,
+  isBotBoundToChannel,
+  requestsOfBot,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openBotEditor,
   openMarketplace,
@@ -64,11 +70,13 @@ export function BotWorkPanel({
   targets,
   tab: controlledTab,
   onTabChange,
+  onMainReset,
 }: {
   bot: BotView
   targets: BotHostTarget[]
   tab?: BotPanelTab
   onTabChange?: (next: BotPanelTab) => void
+  onMainReset?: () => void
 }) {
   const { t } = useTranslation('bots')
   const [internalTab, setInternalTab] = useState<BotPanelTab>('work')
@@ -106,7 +114,9 @@ export function BotWorkPanel({
         {tab === 'work' && <WorkTab bot={bot} targets={targets} />}
         {tab === 'role' && <RoleTab key={bot.id} bot={bot} />}
         {tab === 'memory' && <MemoryTab key={bot.id} bot={bot} />}
-        {tab === 'settings' && <ChannelsSettingsTab key={bot.id} bot={bot} />}
+        {tab === 'settings' && (
+          <ChannelsSettingsTab key={bot.id} bot={bot} onMainReset={onMainReset} />
+        )}
       </div>
     </aside>
   )
@@ -1039,12 +1049,13 @@ function PluginChannelCard({
   )
 }
 
-function ChannelsSettingsTab({ bot }: { bot: BotView }) {
+function ChannelsSettingsTab({ bot, onMainReset }: { bot: BotView; onMainReset?: () => void }) {
   const { t } = useTranslation('bots')
   const setPaused = useBotsStore((s) => s.setPaused)
   const resetMain = useBotsStore((s) => s.resetMain)
   const remove = useBotsStore((s) => s.remove)
   const requestsById = useBotsStore((s) => s.requestsById)
+  const sessionsById = useSessionsStore((s) => s.byId)
   const channels = useBotsStore((s) => s.channels)
   const refreshChannels = useBotsStore((s) => s.refreshChannels)
   const routinesById = useRoutinesStore((s) => s.byId)
@@ -1063,8 +1074,8 @@ function ChannelsSettingsTab({ bot }: { bot: BotView }) {
   )
 
   const sessionCount = useMemo(
-    () => Object.values(requestsById).filter((r) => r.botId === bot.id && r.sessionId).length,
-    [requestsById, bot.id],
+    () => countBotHistoricalSessions(bot.id, sessionsById, requestsById),
+    [bot.id, sessionsById, requestsById],
   )
 
   const copyText = (text: string, label: string) => {
@@ -1217,7 +1228,9 @@ function ChannelsSettingsTab({ bot }: { bot: BotView }) {
           variant="outline"
           size="xs"
           className="col-span-2"
-          onClick={() => void resetMain(bot.id)}
+          onClick={() => {
+            void resetMain(bot.id).then(() => onMainReset?.())
+          }}
         >
           <Glyph icon={RefreshIcon} size={12} />
           {t('resetMain')}

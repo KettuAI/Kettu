@@ -12,7 +12,15 @@ import {
   pinnedFolders,
 } from '@renderer/stores/projects'
 import { sidebarTabStop, visibleOrder, type SidebarView } from '@renderer/stores/sessions'
-import { buildArchivedEntries, buildArchivedProjects } from './archived-model'
+import {
+  NO_PROJECT_KEY,
+  buildArchivedEntries,
+  buildArchivedProjects,
+  groupArchivedEntries,
+  matchesArchivedQuery,
+  projectFacets,
+  queryWords,
+} from './archived-model'
 
 function makeProject(overrides: Partial<Project> & { path: string; name: string }): Project {
   return {
@@ -243,5 +251,50 @@ describe('buildArchivedProjects for Settings > Archived', () => {
     const remoteList = buildArchivedProjects(projects, byId, HOST_B)
     expect(remoteList.map((entry) => entry.project.path)).toEqual([onHost(HOST_B, '/srv/gamma')])
     expect(remoteList[0]!.sessions.map((s) => s.summary.id)).toEqual(['r-1'])
+  })
+
+  it('maps archived bot_main sessions to No project without leaking internal Bot workspace folders (#3116)', () => {
+    const botMain = makeSession({
+      id: 'bot-main-1',
+      origin: 'bot_main',
+      projectPath: '/Users/dev/Library/Application Support/Kettu/bots/bot-1/workspace',
+      title: 'Weekly architecture review',
+      archivedAt: 1_000,
+      bot: {
+        botId: 'bot-1',
+        role: 'main',
+        botName: 'Dev Lead',
+        botHandle: 'devlead',
+      },
+    })
+    const entries = buildArchivedEntries(
+      [botMain],
+      { [botMain.id]: botMain },
+      [],
+      null,
+      'No project',
+    )
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      projectKey: NO_PROJECT_KEY,
+      projectLabel: 'No project',
+      title: 'Weekly architecture review',
+    })
+
+    const facets = projectFacets(entries, [], null)
+    expect(facets.options).toEqual([
+      { id: NO_PROJECT_KEY, label: 'No project', count: 1, scratch: true },
+    ])
+
+    const grouped = groupArchivedEntries(entries, 'project', 2_000)
+    expect(grouped[0]).toMatchObject({
+      projectKey: NO_PROJECT_KEY,
+      projectLabel: 'No project',
+      scratch: true,
+    })
+
+    expect(matchesArchivedQuery(entries[0]!, queryWords('devlead'))).toBe(true)
+    expect(matchesArchivedQuery(entries[0]!, queryWords('Dev Lead'))).toBe(true)
+    expect(matchesArchivedQuery(entries[0]!, queryWords('workspace'))).toBe(false)
   })
 })

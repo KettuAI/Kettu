@@ -114,6 +114,8 @@ function makeFakeSessionBridge() {
   const archived: string[] = []
   const deleted: string[] = []
   const detachedBots: string[] = []
+  const deletedBots: string[] = []
+  const createdMainTitles: Array<{ sessionId: string; title: string }> = []
   const handoffs: Array<{
     sessionId: string
     entryId: string
@@ -121,9 +123,15 @@ function makeFakeSessionBridge() {
     summary: string | null
   }> = []
   const workCount = new Map<string, number>()
+  const mainSessions = new Map<string, { botId: string; nonEmpty: boolean }>()
 
   const bridge: BotSessionBridge = {
-    createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
+    createMainSession: vi.fn(async ({ bot, title }) => {
+      const sessionId = `main-${seq++}`
+      mainSessions.set(sessionId, { botId: bot.id, nonEmpty: false })
+      createdMainTitles.push({ sessionId, title })
+      return { sessionId }
+    }),
     createWorkSession: vi.fn(async ({ bot }) => {
       workCount.set(bot.botId, (workCount.get(bot.botId) ?? 0) + 1)
       return { sessionId: `work-${seq++}`, branch: 'feat/demo' }
@@ -133,6 +141,8 @@ function makeFakeSessionBridge() {
         .map((c: { type: string; text?: string }) => (c.type === 'text' ? (c.text ?? '') : ''))
         .join('\n')
       sent.push({ sessionId, text, kettu: options?.kettu })
+      const main = mainSessions.get(sessionId)
+      if (main) main.nonEmpty = true
     }),
     readLatestReply: vi.fn(async (sessionId) => `Done reply from ${sessionId}`),
     archiveSession: vi.fn(async (sessionId) => {
@@ -140,12 +150,35 @@ function makeFakeSessionBridge() {
     }),
     deleteSession: vi.fn(async (sessionId) => {
       deleted.push(sessionId)
+      mainSessions.delete(sessionId)
     }),
     detachBotSessions: vi.fn(async (botId) => {
       detachedBots.push(botId)
-      return workCount.get(botId) ?? 0
+      let mainKept = 0
+      for (const [sid, meta] of [...mainSessions.entries()]) {
+        if (meta.botId !== botId) continue
+        if (meta.nonEmpty) mainKept++
+        else deleted.push(sid)
+        mainSessions.delete(sid)
+      }
+      return (workCount.get(botId) ?? 0) + mainKept
+    }),
+    deleteBotSessions: vi.fn(async (botId) => {
+      deletedBots.push(botId)
+      const removed: string[] = []
+      for (const [sid, meta] of [...mainSessions.entries()]) {
+        if (meta.botId === botId) {
+          mainSessions.delete(sid)
+          deleted.push(sid)
+          removed.push(sid)
+        }
+      }
+      return removed
     }),
     countBotWorkSessions: (botId) => workCount.get(botId) ?? 0,
+    countBotMainSessions: (botId) =>
+      [...mainSessions.values()].filter((m) => m.botId === botId && m.nonEmpty).length,
+    isBotMainNonEmpty: (sessionId) => mainSessions.get(sessionId)?.nonEmpty ?? false,
     isSessionRunning: () => false,
     upsertDispatchEntry: vi.fn((sessionId, entry) => {
       dispatches.push({ sessionId, requestId: entry.requestId, status: entry.status })
@@ -163,7 +196,17 @@ function makeFakeSessionBridge() {
       }
     }),
   }
-  return { bridge, sent, dispatches, archived, deleted, detachedBots, handoffs }
+  return {
+    bridge,
+    sent,
+    dispatches,
+    archived,
+    deleted,
+    detachedBots,
+    deletedBots,
+    createdMainTitles,
+    handoffs,
+  }
 }
 
 describe('BotManager & BotTools', () => {
@@ -511,5 +554,71 @@ describe('BotManager & BotTools', () => {
     // Undo removes the entry cleanly.
     expect(await memory.undo(saved.undo)).toBe('undone')
     expect(await memory.list(scope)).toHaveLength(0)
+  })
+
+  it('tracks non-empty main threads across resetMain, delete(keepSessions=true/false), and countSessions (#3116)', async () => {
+    const bot = await manager.create({
+      name: 'Release Lead',
+      handle: 'rel',
+      agentId: 'claude-code',
+    })
+
+    // Fresh Bot with no main thread or untouched empty main thread counts as 0 sessions.
+    expect(manager.countSessions(bot.id)).toBe(0)
+    const emptyMainId = await manager.ensureMainSession(bot.id)
+    expect(manager.countSessions(bot.id)).toBe(0)
+
+    // Resetting an untouched empty main thread deletes it rather than archiving an empty orphan.
+    await manager.resetMain(bot.id)
+    expect(sessions.deleted).toContain(emptyMainId)
+    expect(sessions.archived).not.toContain(emptyMainId)
+
+    // Sending a message makes main non-empty and derives a concise title from the first line.
+    const first = await manager.sendMain({
+      botId: bot.id,
+      text: 'Prepare release checklist\nInclude changelog verification',
+    })
+    expect(sessions.createdMainTitles.at(-1)).toEqual({
+      sessionId: first.sessionId,
+      title: 'Prepare release checklist',
+    })
+    expect(manager.countSessions(bot.id)).toBe(1)
+
+    // Resetting a non-empty main thread archives it while keeping it counted as a historical session.
+    await manager.resetMain(bot.id)
+    expect(sessions.archived).toContain(first.sessionId)
+    expect(manager.countSessions(bot.id)).toBe(1)
+
+    // Starting a second main thread + dispatching a local work session counts all 3.
+    const second = await manager.sendMain({ botId: bot.id, text: 'Audit CI failures' })
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Check flaky tests',
+      prompt: 'Inspect CI logs',
+    })
+    expect(manager.countSessions(bot.id)).toBe(3)
+
+    // Deleting with keepSessions=true delegates detaching without force-archiving active main first.
+    const archivedBeforeDelete = [...sessions.archived]
+    await manager.delete(bot.id, true)
+    expect(sessions.archived).toEqual(archivedBeforeDelete)
+    expect(sessions.archived).not.toContain(second.sessionId)
+    expect(sessions.detachedBots).toContain(bot.id)
+
+    // Deleting another Bot with keepSessions=false removes both current and reset-archived main sessions.
+    const bot2 = await manager.create({
+      name: 'Temp Bot',
+      handle: 'temp',
+      agentId: 'claude-code',
+    })
+    const m1 = await manager.sendMain({ botId: bot2.id, text: 'First main turn' })
+    await manager.resetMain(bot2.id)
+    const m2 = await manager.sendMain({ botId: bot2.id, text: 'Second main turn' })
+    await manager.delete(bot2.id, false)
+    expect(sessions.deletedBots).toContain(bot2.id)
+    expect(sessions.deleted).toContain(m1.sessionId)
+    expect(sessions.deleted).toContain(m2.sessionId)
   })
 })

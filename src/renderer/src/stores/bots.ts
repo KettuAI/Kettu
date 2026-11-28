@@ -3,6 +3,7 @@
 // and bots.* RPC wrappers.
 
 import { create } from 'zustand'
+import type { SessionSummary } from '@shared/agent-host'
 import type {
   BotAvatarMimeType,
   BotChannelBinding,
@@ -319,4 +320,30 @@ export function isBotBoundToChannel(bot: BotView, channel: BotChannelView): bool
   const binding = bot.channels?.[channel.channelKey]
   if (binding) return binding.enabled
   return channel.config.defaultBotId === bot.id
+}
+
+/**
+ * Counts historical sessions owned by a Bot for the delete confirmation dialog:
+ * all work sessions (local + remote requests) plus all non-empty main conversations
+ * (both current and previously archived via resetMain).
+ */
+export function countBotHistoricalSessions(
+  botId: string,
+  sessionsById: Record<string, SessionSummary>,
+  requestsById: Record<string, BotRequest>,
+): number {
+  const localWorkIds = new Set<string>()
+  let mainCount = 0
+  for (const s of Object.values(sessionsById)) {
+    if (s.bot?.botId !== botId) continue
+    if (s.origin === 'bot_work') localWorkIds.add(s.id)
+    else if (s.origin === 'bot_main' && s.empty !== true) mainCount++
+  }
+  let extraRequestCount = 0
+  for (const req of Object.values(requestsById)) {
+    if (req.botId !== botId || !req.sessionId) continue
+    if (req.targetHostId === null && localWorkIds.has(req.sessionId)) continue
+    extraRequestCount++
+  }
+  return localWorkIds.size + extraRequestCount + mainCount
 }

@@ -182,9 +182,11 @@ export function buildArchivedEntries(
 ): ArchivedEntry[] {
   const subCounts = archivedSubSessionCounts(byId)
   return archived.map((summary) => {
-    const owner = summary.scratch ? undefined : findProjectForSession(projects, summary)
-    const projectKey = summary.scratch ? NO_PROJECT_KEY : (owner?.path ?? summary.projectPath)
-    const projectLabel = summary.scratch
+    // Bot main threads run in an internal isolated workspace that is never a user project.
+    const isProjectless = summary.scratch || summary.origin === 'bot_main'
+    const owner = isProjectless ? undefined : findProjectForSession(projects, summary)
+    const projectKey = isProjectless ? NO_PROJECT_KEY : (owner?.path ?? summary.projectPath)
+    const projectLabel = isProjectless
       ? noProjectLabel
       : (owner?.name ?? basename(hostPath(summary.projectPath)))
     const parent = summary.parentId ? byId[summary.parentId] : undefined
@@ -212,8 +214,11 @@ export function queryWords(query: string): string[] {
 
 export function matchesArchivedQuery(entry: ArchivedEntry, words: readonly string[]): boolean {
   if (words.length === 0) return true
+  const botText = entry.summary.bot
+    ? `${entry.summary.bot.botName ?? ''}\n${entry.summary.bot.botHandle ? `@${entry.summary.bot.botHandle}` : ''}`
+    : ''
   const haystack =
-    `${entry.title}\n${entry.projectLabel}\n${entry.searchBranch ?? ''}\n${entry.parentTitle ?? ''}`.toLowerCase()
+    `${entry.title}\n${entry.projectLabel}\n${entry.searchBranch ?? ''}\n${entry.parentTitle ?? ''}\n${botText}`.toLowerCase()
   return words.every((word) => haystack.includes(word))
 }
 
@@ -259,7 +264,7 @@ export function projectFacets(
         id: entry.projectKey,
         label: entry.projectLabel,
         count: 1,
-        scratch: entry.summary.scratch,
+        scratch: entry.projectKey === NO_PROJECT_KEY,
         ...(entry.projectIcon ? { icon: entry.projectIcon } : {}),
       })
     }
@@ -386,7 +391,7 @@ export function groupArchivedEntries(
         projectKey: entry.projectKey,
         projectLabel: entry.projectLabel,
         ...(entry.projectIcon ? { projectIcon: entry.projectIcon } : {}),
-        scratch: entry.summary.scratch,
+        scratch: entry.projectKey === NO_PROJECT_KEY,
         entries: [],
       }
       byProject.set(id, group)

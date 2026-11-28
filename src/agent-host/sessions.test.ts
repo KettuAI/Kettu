@@ -14,7 +14,7 @@ import { Diagnostics } from './diagnostics'
 import type { LastRequest, OutsideReader } from './outside-sessions'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { Projects } from './projects'
-import type { ScratchFolders } from './scratch'
+import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools } from './session-tools'
 import {
@@ -69,6 +69,7 @@ function manager(
     timings?: Partial<SessionTimings>
     settingsTargets?: SessionManagerDeps['settingsTargets']
     events?: Partial<SessionEvents>
+    scratch?: ScratchFolders
   } = {},
 ) {
   const added: string[] = []
@@ -96,7 +97,7 @@ function manager(
           },
           ...projects,
         }) as unknown as Projects,
-    scratch: { contains: () => false } as unknown as ScratchFolders,
+    scratch: extra.scratch ?? ({ contains: () => false } as unknown as ScratchFolders),
     file: sessionsFile(dir, log),
     returned: returnedFile(dir, log),
     portOpen: () => false,
@@ -4489,5 +4490,318 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     } finally {
       connection.close()
     }
+  })
+})
+
+describe('Bot main session history, scratch detach, delete, and safe unarchive (#3116)', () => {
+  function seedRecord(overrides: Partial<SessionRecord> & { id: string }): SessionRecord {
+    return {
+      agentId: 'claude-code',
+      acpSessionId: `acp-${overrides.id}`,
+      projectPath: path.join(dir, 'bots', 'bot-alpha', 'workspace'),
+      title: 'Bot Main',
+      titleSource: 'written',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      lastViewedAt: 1_000,
+      parentId: null,
+      origin: 'bot_main',
+      bot: {
+        botId: 'bot-alpha',
+        role: 'main',
+        homeHostId: null,
+        botName: 'Alpha Bot',
+        botHandle: 'alpha',
+      },
+      description: null,
+      branch: null,
+      ...overrides,
+    }
+  }
+
+  it('distinguishes empty vs non-empty bot_main, detaches non-empty to scratch on Bot delete, and deletes empty shells', async () => {
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    await scratch.ready()
+    const botWorkspace = path.join(dir, 'bots', 'bot-alpha', 'workspace')
+    const workRepo = path.join(dir, 'repo-a')
+    await mkdir(botWorkspace, { recursive: true })
+    await mkdir(workRepo, { recursive: true })
+
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        seedRecord({ id: 'main-empty', projectPath: botWorkspace }),
+        seedRecord({
+          id: 'main-active',
+          projectPath: botWorkspace,
+          title: 'Active planning thread',
+          hasMessages: true,
+        }),
+        seedRecord({
+          id: 'main-archived',
+          projectPath: botWorkspace,
+          title: 'Previous sprint recap',
+          archivedAt: 2_000,
+          lastTurn: { reason: 'end_turn', endedAt: 1_900 },
+        }),
+        seedRecord({
+          id: 'work-1',
+          origin: 'bot_work',
+          projectPath: workRepo,
+          title: 'Fix auth bug',
+          bot: {
+            botId: 'bot-alpha',
+            role: 'work',
+            requestId: 'req-1',
+            homeHostId: null,
+            botName: 'Alpha Bot',
+            botHandle: 'alpha',
+          },
+        }),
+      ],
+    })
+    await file.flush()
+
+    const { sessions, added } = manager({}, { scratch })
+    await sessions.load()
+
+    // Empty bot_main is marked empty and excluded from Bot counts; non-empty current & archived main are counted.
+    expect(sessions.summary('main-empty').empty).toBe(true)
+    expect(sessions.summary('main-active').empty).toBeUndefined()
+    expect(sessions.summary('main-archived').empty).toBeUndefined()
+    expect(sessions.isBotMainNonEmpty('main-empty')).toBe(false)
+    expect(sessions.isBotMainNonEmpty('main-active')).toBe(true)
+    expect(sessions.isBotMainNonEmpty('main-archived')).toBe(true)
+    expect(sessions.countBotWorkSessions('bot-alpha')).toBe(1)
+    expect(sessions.countBotMainSessions('bot-alpha')).toBe(2)
+    expect(sessions.countBotSessions('bot-alpha')).toBe(3)
+
+    // Detaching preserves work sessions in their real project, moves non-empty main sessions into
+    // scratch folders, preserves archived state, and deletes empty main shells without adding projects.
+    const detached = await sessions.detachBotSessions('bot-alpha')
+    expect(detached).toBe(3)
+    expect(sessions.has('main-empty')).toBe(false)
+    expect(added).toEqual([])
+
+    const activeSummary = sessions.summary('main-active')
+    expect(activeSummary.origin).toBe('user')
+    expect(activeSummary.bot).toBeNull()
+    expect(activeSummary.scratch).toBe(true)
+    expect(activeSummary.archivedAt).toBeNull()
+    expect(activeSummary.projectPath).not.toBe(botWorkspace)
+    expect(scratch.contains(activeSummary.projectPath)).toBe(true)
+
+    const archivedSummary = sessions.summary('main-archived')
+    expect(archivedSummary.origin).toBe('user')
+    expect(archivedSummary.bot).toBeNull()
+    expect(archivedSummary.scratch).toBe(true)
+    expect(archivedSummary.archivedAt).toBe(2_000)
+    expect(archivedSummary.projectPath).not.toBe(botWorkspace)
+    expect(scratch.contains(archivedSummary.projectPath)).toBe(true)
+
+    const workSummary = sessions.summary('work-1')
+    expect(workSummary.origin).toBe('user')
+    expect(workSummary.bot).toBeNull()
+    expect(workSummary.scratch).toBe(false)
+    expect(workSummary.projectPath).toBe(workRepo)
+  })
+
+  it('unarchiving an archived bot_main detaches it to a scratch user session and never calls projects.add on Bot workspace', async () => {
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    await scratch.ready()
+    const botWorkspace = path.join(dir, 'bots', 'bot-beta', 'workspace')
+    await mkdir(botWorkspace, { recursive: true })
+
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        seedRecord({
+          id: 'beta-main-old',
+          projectPath: botWorkspace,
+          title: 'Old architecture chat',
+          archivedAt: 3_000,
+          hasMessages: true,
+          bot: {
+            botId: 'bot-beta',
+            role: 'main',
+            homeHostId: null,
+            botName: 'Beta Bot',
+            botHandle: 'beta',
+          },
+        }),
+      ],
+    })
+    await file.flush()
+
+    const { sessions, added } = manager({}, { scratch })
+    await sessions.load()
+
+    await sessions.unarchive('beta-main-old')
+
+    expect(added).toEqual([])
+    const restored = sessions.summary('beta-main-old')
+    expect(restored.archivedAt).toBeNull()
+    expect(restored.origin).toBe('user')
+    expect(restored.bot).toBeNull()
+    expect(restored.scratch).toBe(true)
+    expect(restored.projectPath).not.toBe(botWorkspace)
+    expect(scratch.contains(restored.projectPath)).toBe(true)
+  })
+
+  it('deleteBotSessions permanently removes all local bot_work and bot_main sessions (active and archived)', async () => {
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    await scratch.ready()
+    const botWorkspace = path.join(dir, 'bots', 'bot-gamma', 'workspace')
+
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        seedRecord({
+          id: 'gamma-main-now',
+          projectPath: botWorkspace,
+          hasMessages: true,
+          bot: { botId: 'bot-gamma', role: 'main', homeHostId: null },
+        }),
+        seedRecord({
+          id: 'gamma-main-old',
+          projectPath: botWorkspace,
+          archivedAt: 4_000,
+          hasMessages: true,
+          bot: { botId: 'bot-gamma', role: 'main', homeHostId: null },
+        }),
+        seedRecord({
+          id: 'gamma-work',
+          origin: 'bot_work',
+          projectPath: '/repo-gamma',
+          bot: { botId: 'bot-gamma', role: 'work', homeHostId: null },
+        }),
+        seedRecord({
+          id: 'other-bot-main',
+          projectPath: path.join(dir, 'bots', 'bot-other', 'workspace'),
+          hasMessages: true,
+          bot: { botId: 'bot-other', role: 'main', homeHostId: null },
+        }),
+      ],
+    })
+    await file.flush()
+
+    const { sessions } = manager({}, { scratch })
+    await sessions.load()
+
+    const removed = await sessions.deleteBotSessions('bot-gamma')
+    expect(removed.sort()).toEqual(['gamma-main-now', 'gamma-main-old', 'gamma-work'])
+    expect(sessions.has('gamma-main-now')).toBe(false)
+    expect(sessions.has('gamma-main-old')).toBe(false)
+    expect(sessions.has('gamma-work')).toBe(false)
+    expect(sessions.has('other-bot-main')).toBe(true)
+  })
+
+  it('marks a live bot_main as non-empty once a message or dispatch arrives and detaches it cleanly into scratch', async () => {
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    await scratch.ready()
+    const botWorkspace = path.join(dir, 'bots', 'bot-live', 'workspace')
+    const closeSession = vi.fn(async () => {})
+    const runtime = {
+      init: {
+        capabilities: {
+          closeSession: true,
+          mcpHttp: true,
+        },
+        agentInfo: null,
+      },
+      connection: {
+        newSession: async () => ({ sessionId: 'acp-bot-live', config: [] }),
+        closeSession,
+        register: () => {},
+        unregister: () => {},
+        isClosed: false,
+      },
+      harnessVersion: '1.0.0',
+    }
+    const { sessions, added } = manager(
+      {},
+      {
+        scratch,
+        agents: {
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+      },
+    )
+    await sessions.load()
+    const { sessionId } = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-live',
+        name: 'Live Bot',
+        handle: 'livebot',
+        description: '',
+        avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        targets: [],
+        scope: { level: 'edit', web: true },
+        limits: { maxConcurrent: 3, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10 },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: botWorkspace,
+      readOnly: true,
+      title: 'Live Bot',
+    })
+
+    // Newly created live bot_main with no messages is treated as empty.
+    expect(sessions.isBotMainNonEmpty(sessionId)).toBe(false)
+    expect(sessions.summary(sessionId).empty).toBe(true)
+    expect(sessions.countBotSessions('bot-live')).toBe(0)
+
+    // Recording conversation content flips it to non-empty immediately and persists hasMessages.
+    sessions.upsertBotDispatchEntry(sessionId, {
+      kind: 'bot_dispatch',
+      requestId: 'req-live-1',
+      botId: 'bot-live',
+      title: 'Run checks',
+      targetHostId: null,
+      targetHostName: 'Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/repo',
+      projectName: 'repo',
+      agentId: 'claude-code',
+      model: null,
+      branch: null,
+      scope: { level: 'edit', web: true },
+      sessionId: 'work-live-1',
+      status: 'running',
+      sourceKind: 'main',
+      sourceLabel: null,
+      repliedAt: null,
+      summary: null,
+      error: null,
+    })
+
+    expect(sessions.isBotMainNonEmpty(sessionId)).toBe(true)
+    expect(sessions.summary(sessionId).empty).toBeUndefined()
+    expect(sessions.countBotSessions('bot-live')).toBe(1)
+
+    // Detaching closes the live session and re-homes it into scratch storage.
+    const detached = await sessions.detachBotSessions('bot-live')
+    expect(detached).toBe(1)
+    expect(closeSession).toHaveBeenCalledWith('acp-bot-live')
+    expect(added).toEqual([])
+    const summary = sessions.summary(sessionId)
+    expect(summary.origin).toBe('user')
+    expect(summary.bot).toBeNull()
+    expect(summary.scratch).toBe(true)
+    expect(summary.status).toBe('closed')
+    expect(summary.archivedAt).toBeNull()
+    expect(scratch.contains(summary.projectPath)).toBe(true)
   })
 })

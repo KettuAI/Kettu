@@ -1014,6 +1014,8 @@ export interface SessionSummary {
   pinnedAt: number | null // when the user pinned it; a top-level session only
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
+  /** Set on untouched bot_main sessions that have no conversation content yet. */
+  empty?: true
   prepared?: PreparedInfo // a prepared session, outside the index until its first message
   worktree?: SessionWorktree // the worktree it works in; absent when it works in projectPath
   agentWorktree?: { path: string; branch: string | null } // one its agent made for this subagent

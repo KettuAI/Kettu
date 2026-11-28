@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
@@ -72,17 +72,28 @@ import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 export function SessionView({
   sessionId,
   hideHeader = false,
+  archivedBar,
 }: {
   sessionId: string
   /** Omits the standalone SessionHeader when embedded inside a host view such as BotWorkbench. */
   hideHeader?: boolean
+  /** Optional custom footer replacing the default ArchivedComposer when viewing archived sessions. */
+  archivedBar?: ReactNode
 }) {
   const summary = useSessionsStore((s) => s.byId[sessionId])
   if (!summary) return null
-  return <SessionBody summary={summary} hideHeader={hideHeader} />
+  return <SessionBody summary={summary} hideHeader={hideHeader} archivedBar={archivedBar} />
 }
 
-function SessionBody({ summary, hideHeader }: { summary: SessionSummary; hideHeader: boolean }) {
+function SessionBody({
+  summary,
+  hideHeader,
+  archivedBar,
+}: {
+  summary: SessionSummary
+  hideHeader: boolean
+  archivedBar?: ReactNode
+}) {
   const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
   const replicaStatus = useThreadsStore((s) => s.replicas[sessionId]?.status ?? 'loading')
@@ -382,7 +393,11 @@ function SessionBody({ summary, hideHeader }: { summary: SessionSummary; hideHea
                     ) : summary.origin === 'subagent' ? (
                       <SubagentBar summary={summary} session={session} />
                     ) : sessionIsArchived ? (
-                      <ArchivedComposer sessionId={sessionId} />
+                      archivedBar !== undefined ? (
+                        archivedBar
+                      ) : (
+                        <ArchivedComposer sessionId={sessionId} />
+                      )
                     ) : archivedProject ? (
                       <ArchivedProjectComposer project={archivedProject} />
                     ) : summary.worktree?.state === 'gone' ? (

@@ -16,6 +16,8 @@ vi.mock('@renderer/stores/settings', () => ({
   useSettingsStore: { getState: () => ({ settings: { cloud: { enabled: true } } }) },
 }))
 
+import enBots from '@shared/locales/en/bots.json'
+import zhBots from '@shared/locales/zh-CN/bots.json'
 import enCommon from '@shared/locales/en/common.json'
 import zhCommon from '@shared/locales/zh-CN/common.json'
 import enComposer from '@shared/locales/en/composer.json'
@@ -71,6 +73,7 @@ describe('locale catalogs parity and remote access Android copy (#2887)', () => 
 
   it('keeps en and zh-CN base keys synchronized for updated namespaces', () => {
     const pairs: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ['bots', enBots, zhBots],
       ['settings', enSettings, zhSettings],
       ['sidebar', enSidebar, zhSidebar],
       ['composer', enComposer, zhComposer],
