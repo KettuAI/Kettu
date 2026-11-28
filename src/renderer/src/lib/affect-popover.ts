@@ -22,7 +22,69 @@ export const POPOVER_RIGHT_GAP = 12
 /** Minimum padding kept between a popover and its clipping container edges (`8px`). */
 export const POPOVER_MARGIN = 8
 
+/** Horizontal gap between a submenu row and its flyout subpanel matching `.ui-as-menu__subpanel` (`4px`). */
+export const SUBMENU_GAP = 4
+
+/** Vertical offset of `.ui-as-menu__subpanel` relative to its `.ui-as-menu__sub` row (`-4px`). */
+export const SUBMENU_TOP_OFFSET = -4
+
 const CLIP_OVERFLOW = /(auto|scroll|hidden|clip)/
+const CLIP_CONTAIN = /\b(paint|content|strict)\b/
+
+export type SubmenuSide = 'right' | 'left'
+
+function clipRectOf(node: HTMLElement): PopoverRect {
+  const rect = node.getBoundingClientRect()
+  const offsetW = node.offsetWidth
+  const clientW = node.clientWidth
+  const offsetH = node.offsetHeight
+  const clientH = node.clientHeight
+  let left = rect.left
+  let right = rect.right
+  let top = rect.top
+  let bottom = rect.bottom
+  if (
+    typeof offsetW === 'number' &&
+    typeof clientW === 'number' &&
+    offsetW > 0 &&
+    clientW > 0 &&
+    clientW < offsetW
+  ) {
+    const sx = rect.width / offsetW
+    if (sx > 0 && Number.isFinite(sx)) {
+      const clientLeft = typeof node.clientLeft === 'number' ? node.clientLeft : 0
+      left = rect.left + clientLeft * sx
+      right = left + clientW * sx
+    }
+  }
+  if (
+    typeof offsetH === 'number' &&
+    typeof clientH === 'number' &&
+    offsetH > 0 &&
+    clientH > 0 &&
+    clientH < offsetH
+  ) {
+    const sy = rect.height / offsetH
+    if (sy > 0 && Number.isFinite(sy)) {
+      const clientTop = typeof node.clientTop === 'number' ? node.clientTop : 0
+      top = rect.top + clientTop * sy
+      bottom = top + clientH * sy
+    }
+  }
+  return { top, right, bottom, left }
+}
+
+function clipAxesOf(
+  node: HTMLElement,
+  style: CSSStyleDeclaration,
+): { clipX: boolean; clipY: boolean } {
+  const isShell = node.classList.contains('ui-as')
+  const clipsContain = CLIP_CONTAIN.test(style.contain || '')
+  return {
+    clipX: isShell || clipsContain || CLIP_OVERFLOW.test(style.overflowX || style.overflow),
+    clipY: isShell || clipsContain || CLIP_OVERFLOW.test(style.overflowY || style.overflow),
+  }
+}
 
 /**
  * Walks up from `el.parentElement` to find the nearest box-generating ancestor for layout
@@ -46,9 +108,7 @@ export function resolvePopoverClipAncestors(el: HTMLElement): HTMLElement[] {
     if (node === document.body || node === document.documentElement) continue
     const style = getComputedStyle(node)
     if (style.display === 'contents') continue
-    const isShell = node.classList.contains('ui-as')
-    const clipX = isShell || CLIP_OVERFLOW.test(style.overflowX || style.overflow)
-    const clipY = isShell || CLIP_OVERFLOW.test(style.overflowY || style.overflow)
+    const { clipX, clipY } = clipAxesOf(node, style)
     if (clipX || clipY) ancestors.push(node)
   }
   return ancestors
@@ -65,11 +125,9 @@ export function resolvePopoverClipBox(el: HTMLElement): PopoverRect {
     if (node === document.body || node === document.documentElement) continue
     const style = getComputedStyle(node)
     if (style.display === 'contents') continue
-    const isShell = node.classList.contains('ui-as')
-    const clipX = isShell || CLIP_OVERFLOW.test(style.overflowX || style.overflow)
-    const clipY = isShell || CLIP_OVERFLOW.test(style.overflowY || style.overflow)
+    const { clipX, clipY } = clipAxesOf(node, style)
     if (clipX || clipY) {
-      box = intersectClipAxes(box, node.getBoundingClientRect(), clipX, clipY)
+      box = intersectClipAxes(box, clipRectOf(node), clipX, clipY)
     }
   }
   return box
@@ -387,7 +445,264 @@ export function applyPopoverLayout(
   if (card && savedCardScroll > 0) card.scrollTop = savedCardScroll
   if (savedElScroll > 0) el.scrollTop = savedElScroll
 
+  applyPopoverSubmenuLayouts(el, {
+    clip: box,
+    scaleX,
+    scaleY,
+    overflow: layout.overflow,
+  })
+
   return layout
+}
+
+export interface SubmenuLayoutInput {
+  /** Preferred expansion side (`'right'` by default, or `'left'` for nested left-side submenus). */
+  preferredSide?: SubmenuSide
+  /** Viewport rect of the `.ui-as-menu__sub` row containing `.ui-as-menu__subpanel`. */
+  row: PopoverRect
+  /** Clipping box in viewport coordinates. */
+  clip: PopoverRect
+  /** Natural unconstrained width of the subpanel in CSS pixels. */
+  contentWidth: number
+  /** Natural unconstrained height of the subpanel in CSS pixels. */
+  contentHeight: number
+  /** Viewport-to-CSS-pixel horizontal scale factor (defaults to 1). */
+  scaleX?: number
+  /** Viewport-to-CSS-pixel vertical scale factor (defaults to 1). */
+  scaleY?: number
+  gap?: number
+  topOffset?: number
+  margin?: number
+}
+
+export interface SubmenuLayout {
+  side: SubmenuSide
+  /** Horizontal translation in CSS pixels to stay inside `clip` when neither side fits cleanly. */
+  dx: number
+  /** Vertical translation in CSS pixels to stay inside `clip` vertically. */
+  dy: number
+  /** Maximum usable width in CSS pixels inside `clip`, or null if clip is empty. */
+  maxWidth: number | null
+  /** Maximum usable height in CSS pixels inside `clip`, or null if clip is empty. */
+  maxHeight: number | null
+  /** Whether the natural height exceeds `maxHeight` and requires vertical scrolling. */
+  overflow: boolean
+}
+
+/**
+ * Computes side (`right` vs `left`), edge-clamping translation (`dx`, `dy`), and maximum
+ * dimensions for a `.ui-as-menu__subpanel` inside its clipping box so flyout submenus flip
+ * cleanly away from sidebars and container edges instead of getting clipped.
+ */
+export function resolveSubmenuLayout({
+  preferredSide = 'right',
+  row,
+  clip,
+  contentWidth,
+  contentHeight,
+  scaleX = 1,
+  scaleY = 1,
+  gap = SUBMENU_GAP,
+  topOffset = SUBMENU_TOP_OFFSET,
+  margin = POPOVER_MARGIN,
+}: SubmenuLayoutInput): SubmenuLayout {
+  const clipW = clip.right - clip.left
+  const clipH = clip.bottom - clip.top
+  if (clipW <= 0 || clipH <= 0) {
+    return {
+      side: preferredSide,
+      dx: 0,
+      dy: 0,
+      maxWidth: null,
+      maxHeight: null,
+      overflow: false,
+    }
+  }
+
+  const sx = scaleX > 0 && Number.isFinite(scaleX) ? scaleX : 1
+  const sy = scaleY > 0 && Number.isFinite(scaleY) ? scaleY : 1
+  const marginX = Math.min(margin * sx, clipW / 2)
+  const marginY = Math.min(margin * sy, clipH / 2)
+  const usableLeft = clip.left + marginX
+  const usableRight = clip.right - marginX
+  const usableTop = clip.top + marginY
+  const usableBottom = clip.bottom - marginY
+
+  const maxWidth = Math.max(0, Math.floor((usableRight - usableLeft) / sx))
+  const maxHeight = Math.max(0, Math.floor((usableBottom - usableTop) / sy))
+  const effectiveWidth = Math.min(Math.max(0, contentWidth), maxWidth)
+  const widthPx = effectiveWidth * sx
+  const needH = Math.ceil(Math.max(0, contentHeight))
+  const overflow = needH > maxHeight
+  const effectiveHeightPx = Math.min(needH, maxHeight) * sy
+
+  const gapPx = gap * sx
+  const rightLeft = row.right + gapPx
+  const rightRight = rightLeft + widthPx
+  const rightOverflow = Math.max(0, rightRight - usableRight) + Math.max(0, usableLeft - rightLeft)
+
+  const leftRight = row.left - gapPx
+  const leftLeft = leftRight - widthPx
+  const leftOverflow = Math.max(0, leftRight - usableRight) + Math.max(0, usableLeft - leftLeft)
+
+  let side: SubmenuSide = preferredSide
+  if (preferredSide === 'right' && rightOverflow > 0 && leftOverflow < rightOverflow) {
+    side = 'left'
+  } else if (preferredSide === 'left' && leftOverflow > 0 && rightOverflow < leftOverflow) {
+    side = 'right'
+  }
+
+  const chosenLeft = side === 'right' ? rightLeft : leftLeft
+  const chosenRight = side === 'right' ? rightRight : leftRight
+  let dxPx = 0
+  if (chosenRight > usableRight) dxPx = usableRight - chosenRight
+  if (chosenLeft + dxPx < usableLeft) dxPx = usableLeft - chosenLeft
+
+  const naturalTop = row.top + topOffset * sy
+  const naturalBottom = naturalTop + effectiveHeightPx
+  let dyPx = 0
+  if (naturalBottom > usableBottom) dyPx = usableBottom - naturalBottom
+  if (naturalTop + dyPx < usableTop) dyPx = usableTop - naturalTop
+
+  return {
+    side,
+    dx: cleanOffset(dxPx / sx),
+    dy: cleanOffset(dyPx / sy),
+    maxWidth,
+    maxHeight,
+    overflow,
+  }
+}
+
+/**
+ * Resolves the clipping box bounding a submenu row, starting outside the enclosing `.ui-as-popover`
+ * (or standalone `.ui-as-menu`) so the menu's own list containers are never treated as clipping bounds.
+ */
+export function resolveSubmenuClipBox(subEl: HTMLElement): PopoverRect {
+  const popover =
+    typeof subEl.closest === 'function' ? subEl.closest<HTMLElement>('.ui-as-popover') : null
+  if (popover) return resolvePopoverClipBox(popover)
+
+  let host: HTMLElement = subEl
+  for (let node = subEl.parentElement; node; node = node.parentElement) {
+    if (
+      node.classList.contains('ui-as-menu__list') ||
+      node.classList.contains('ui-as-menu__subpanel') ||
+      node.classList.contains('ui-as-menu__sub') ||
+      node.classList.contains('ui-as-menu')
+    ) {
+      host = node
+      continue
+    }
+    break
+  }
+  return resolvePopoverClipBox(host)
+}
+
+/** Clears flyout placement attributes and inline bounds from a `.ui-as-menu__subpanel`. */
+export function clearSubmenuLayout(subpanel: HTMLElement): void {
+  delete subpanel.dataset.subSide
+  subpanel.style.translate = ''
+  subpanel.style.minWidth = ''
+  subpanel.style.removeProperty('--as-subpanel-max-w')
+  subpanel.style.removeProperty('--as-subpanel-max-h')
+}
+
+/**
+ * Measures a `.ui-as-menu__sub` row and its direct `.ui-as-menu__subpanel` against its clipping
+ * box, flipping to the left when the right side is obstructed (e.g. next to a side panel) and
+ * clamping horizontally/vertically inside the clip bounds.
+ */
+export function applySubmenuLayout(
+  subEl: HTMLElement,
+  options?: { clip?: PopoverRect; scaleX?: number; scaleY?: number },
+): SubmenuLayout | null {
+  const subpanel = subEl.querySelector<HTMLElement>(':scope > .ui-as-menu__subpanel')
+  if (!subpanel) return null
+
+  const popover =
+    typeof subEl.closest === 'function' ? subEl.closest<HTMLElement>('.ui-as-popover') : null
+  if (popover?.hasAttribute('data-overflow') || getComputedStyle(subpanel).position === 'static') {
+    clearSubmenuLayout(subpanel)
+    return null
+  }
+
+  const subList = subpanel.querySelector<HTMLElement>(':scope > .ui-as-menu__list')
+  const savedScroll = subList?.scrollTop ?? 0
+
+  clearSubmenuLayout(subpanel)
+
+  const clip = options?.clip ?? resolveSubmenuClipBox(subEl)
+  const rowRect = subEl.getBoundingClientRect()
+  const scaleX =
+    subEl.offsetWidth > 0 && rowRect.width > 0
+      ? rowRect.width / subEl.offsetWidth
+      : (options?.scaleX ?? 1)
+  const scaleY =
+    subEl.offsetHeight > 0 && rowRect.height > 0
+      ? rowRect.height / subEl.offsetHeight
+      : (options?.scaleY ?? 1)
+
+  const subRect = subpanel.getBoundingClientRect()
+  const contentWidth = subpanel.offsetWidth || (scaleX > 0 ? subRect.width / scaleX : subRect.width)
+  const contentHeight =
+    subpanel.offsetHeight || (scaleY > 0 ? subRect.height / scaleY : subRect.height)
+
+  const parentSubpanel =
+    typeof subEl.parentElement?.closest === 'function'
+      ? subEl.parentElement.closest<HTMLElement>('.ui-as-menu__subpanel')
+      : null
+  const preferredSide: SubmenuSide = parentSubpanel?.dataset.subSide === 'left' ? 'left' : 'right'
+
+  const layout = resolveSubmenuLayout({
+    preferredSide,
+    row: rowRect,
+    clip,
+    contentWidth,
+    contentHeight,
+    scaleX,
+    scaleY,
+  })
+
+  subpanel.dataset.subSide = layout.side
+  if (layout.maxWidth !== null && contentWidth > layout.maxWidth) {
+    subpanel.style.minWidth = '0px'
+    subpanel.style.setProperty('--as-subpanel-max-w', `${layout.maxWidth}px`)
+  }
+  if (layout.maxHeight !== null) {
+    subpanel.style.setProperty('--as-subpanel-max-h', `${layout.maxHeight}px`)
+  }
+  if (layout.dx || layout.dy) {
+    subpanel.style.translate = `${layout.dx}px ${layout.dy}px`
+  }
+
+  if (subList && savedScroll > 0) subList.scrollTop = savedScroll
+
+  return layout
+}
+
+/** Updates placement for every `.ui-as-menu__sub` inside a popover element. */
+export function applyPopoverSubmenuLayouts(
+  popoverEl: HTMLElement,
+  options?: { clip?: PopoverRect; scaleX?: number; scaleY?: number; overflow?: boolean },
+): void {
+  const subs =
+    typeof popoverEl.querySelectorAll === 'function'
+      ? popoverEl.querySelectorAll<HTMLElement>('.ui-as-menu__sub')
+      : []
+  const overflow = options?.overflow ?? popoverEl.hasAttribute('data-overflow')
+  for (const sub of subs) {
+    if (overflow) {
+      const subpanel = sub.querySelector<HTMLElement>(':scope > .ui-as-menu__subpanel')
+      if (subpanel) clearSubmenuLayout(subpanel)
+      continue
+    }
+    applySubmenuLayout(sub, {
+      clip: options?.clip,
+      scaleX: options?.scaleX,
+      scaleY: options?.scaleY,
+    })
+  }
 }
 
 /**
