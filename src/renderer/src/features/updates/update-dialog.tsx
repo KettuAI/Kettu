@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { RunningWork } from '@shared/ipc'
-import { releaseUrl, restartWaitsFor } from '@shared/updates'
+import { restartWaitsFor } from '@shared/updates'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,7 +16,7 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
-import { openUpdateDialog, useUpdatesStore } from '@renderer/stores/updates'
+import { openReleaseNotes, openUpdateDialog, useUpdatesStore } from '@renderer/stores/updates'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { RunningWorkList } from './running-work'
 
@@ -80,6 +80,7 @@ export interface UpdateDialogViewProps {
   onRestartNow: () => void
   onRestartWhenIdle: () => void
   onStopWaiting: () => void
+  onOpenReleaseNotes?: () => void
 }
 
 /**
@@ -98,6 +99,7 @@ export function UpdateDialogView({
   onRestartNow,
   onRestartWhenIdle,
   onStopWaiting,
+  onOpenReleaseNotes,
 }: UpdateDialogViewProps) {
   const { t } = useTranslation('updates')
   const sessions = work?.sessions ?? []
@@ -167,14 +169,13 @@ export function UpdateDialogView({
         </div>
         <AlertDialogFooter className="mt-4.5 shrink-0 items-center px-5.5">
           {version !== null && (
-            <a
-              href={releaseUrl(version)}
-              target="_blank"
-              rel="noreferrer"
-              className="mr-auto text-control text-secondary underline underline-offset-2 hover:text-foreground focus-ring"
+            <button
+              type="button"
+              onClick={onOpenReleaseNotes}
+              className="mr-auto cursor-pointer border-0 bg-transparent p-0 text-control text-secondary underline underline-offset-2 hover:text-foreground focus-ring"
             >
               {t('dialog.releaseNotes')}
-            </a>
+            </button>
           )}
           {waiting ? (
             <>
@@ -222,6 +223,7 @@ export function UpdateDialog() {
   const { i18n } = useTranslation('updates')
   const defaultButton = useRef<HTMLButtonElement>(null)
   const open = useUpdatesStore((s) => s.dialogOpen)
+  const current = useUpdatesStore((s) => s.status?.current ?? null)
   const state = useUpdatesStore((s) => s.status?.state ?? null)
   const waiting = useUpdatesStore((s) => s.status?.restartWhenIdle ?? null) !== null
   const ready = state?.kind === 'ready' ? state : null
@@ -248,6 +250,16 @@ export function UpdateDialog() {
     warnOnFailure(window.kettu.updates.cancelRestartWhenIdle(), 'stop waiting to restart')
   }
 
+  const openReleaseNotesModal = () => {
+    if (!ready) return
+    openReleaseNotes({
+      version: ready.version,
+      fromVersion: current && current !== ready.version ? current : null,
+      context: 'pending',
+      overDialog: true,
+    })
+  }
+
   return (
     <UpdateDialogView
       open={shown}
@@ -261,6 +273,7 @@ export function UpdateDialog() {
       onRestartNow={restartNow}
       onRestartWhenIdle={restartWhenIdle}
       onStopWaiting={stopWaiting}
+      onOpenReleaseNotes={openReleaseNotesModal}
     />
   )
 }

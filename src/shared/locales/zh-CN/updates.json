@@ -140,5 +140,40 @@
     "bodyOne": "{{name}} 是你自己装的，Kettu 用它的安装方式对应的命令来更新，在后台运行。",
     "body": "这些是你自己装的，Kettu 用各自安装方式对应的命令来更新，在后台依次运行。",
     "run": "运行"
+  },
+  "releaseNotes": {
+    "title": "Kettu {{version}}",
+    "installedBadge": "当前安装版本",
+    "readyMeta": "更新包已下载就绪，重启后生效",
+    "publishedOn": "发布于 {{date}}",
+    "featureCount_other": "{{count}} 项新功能",
+    "fixCount_other": "{{count}} 项修复",
+    "loadingMeta": "正在读取 v{{version}} 发行说明…",
+    "errorMeta": "v{{version}} · 未能获取发行说明",
+    "filters": {
+      "label": "筛选更新内容",
+      "all": "全部",
+      "features": "新功能",
+      "fixes": "问题修复"
+    },
+    "sections": {
+      "features": "新功能与体验提升",
+      "fixes": "问题修复"
+    },
+    "footnotePrefix": "完整提交日志与校验和见 ",
+    "footnoteLink": "GitHub Release v{{version}}",
+    "footnoteSuffix": "，正文链接仅在显式点击时打开外部浏览器。",
+    "empty": "v{{version}} 暂未发布更新说明。",
+    "errorTitle": "无法加载更新内容",
+    "errorBody": "暂时无法连接 GitHub Release（已遵循当前应用代理设置）。你可以在客户端内重新加载，或手动在浏览器查看。",
+    "tryAgain": "重新加载",
+    "viewInBrowser": "在浏览器查看",
+    "viewOnGitHub": "在 GitHub 查看",
+    "copyVersion": "复制版本号",
+    "copied": "已复制",
+    "gotIt": "知道了",
+    "later": "稍后",
+    "restartToUpdate": "重启并更新",
+    "openExternalHint": "在默认浏览器中打开"
   }
 }

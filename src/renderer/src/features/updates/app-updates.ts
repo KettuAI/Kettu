@@ -1,4 +1,4 @@
-import { releaseUrl, type UpdateStatus } from '@shared/updates'
+import type { UpdateStatus } from '@shared/updates'
 import { i18n } from '@renderer/lib/i18n'
 
 /** The app's update notice, shown only when there is something to do. */
@@ -116,7 +116,6 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
         i18n.t('updates:app.updatedNote', { version: notice.from }),
         'whats-new',
         i18n.t('updates:whatsNew'),
-        releaseUrl(version),
       )
     case 'downloading':
       return text(

@@ -32,7 +32,7 @@ import type {
   ThemeInstallResult,
   ThemeLoadFailure,
 } from '../themes'
-import type { UpdateConfirmationAction, UpdateStatus } from '../updates'
+import type { ReleaseNotes, UpdateConfirmationAction, UpdateStatus } from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
@@ -572,6 +572,7 @@ export interface HostAdminContract {
     result: UpdateStatus
   }
   'updates.dismiss': { params: undefined; result: null }
+  'updates.releaseNotes': { params: { version: string }; result: ReleaseNotes }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
   /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */
@@ -681,6 +682,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.restart': true,
   'updates.confirm': true,
   'updates.dismiss': true,
+  'updates.releaseNotes': true,
   'computer.status': true,
   'diagnostics.status': true,
   'diagnostics.startRecording': true,

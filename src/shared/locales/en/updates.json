@@ -144,5 +144,42 @@
     "bodyOne": "You installed {{name}} yourself, so Kettu updates it with the command its install uses. It runs in the background.",
     "body": "You installed these yourself, so Kettu updates each with the command its install uses. They run in the background, one after another.",
     "run": "Run"
+  },
+  "releaseNotes": {
+    "title": "Kettu {{version}}",
+    "installedBadge": "Installed",
+    "readyMeta": "Ready to install on restart",
+    "publishedOn": "Released {{date}}",
+    "featureCount_one": "{{count}} new feature",
+    "featureCount_other": "{{count}} new features",
+    "fixCount_one": "{{count}} fix",
+    "fixCount_other": "{{count}} fixes",
+    "loadingMeta": "Loading release notes for v{{version}}…",
+    "errorMeta": "v{{version}} · Couldn’t load release notes",
+    "filters": {
+      "label": "Filter release notes",
+      "all": "All",
+      "features": "New",
+      "fixes": "Fixes"
+    },
+    "sections": {
+      "features": "Highlights & improvements",
+      "fixes": "Bug fixes"
+    },
+    "footnotePrefix": "Full changelog and checksums on ",
+    "footnoteLink": "GitHub Release v{{version}}",
+    "footnoteSuffix": ". Links only open in your browser when clicked.",
+    "empty": "No release notes were published for v{{version}}.",
+    "errorTitle": "Couldn’t load release notes",
+    "errorBody": "Couldn’t reach GitHub Releases with your current network settings. Try again here, or open the release page in your browser.",
+    "tryAgain": "Try again",
+    "viewInBrowser": "View in browser",
+    "viewOnGitHub": "View on GitHub",
+    "copyVersion": "Copy version",
+    "copied": "Copied",
+    "gotIt": "Got it",
+    "later": "Later",
+    "restartToUpdate": "Restart to update",
+    "openExternalHint": "Opens in your default browser"
   }
 }

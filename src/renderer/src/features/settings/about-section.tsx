@@ -9,7 +9,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
-import { releaseUrl, type UpdateStatus } from '@shared/updates'
+import type { UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { useRefresh } from '@renderer/components/refresh'
@@ -19,7 +19,13 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { checkForUpdates, restartToUpdate, useUpdatesStore } from '@renderer/stores/updates'
+import {
+  checkForUpdates,
+  openReleaseNotes,
+  restartToUpdate,
+  useUpdatesStore,
+  type ReleaseNotesContext,
+} from '@renderer/stores/updates'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
@@ -141,8 +147,23 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
     )
   }
   const { state } = status
-  const whatsNew = (version: string) => (
-    <LinkButton href={releaseUrl(version)}>{t('about.updates.whatsNew')}</LinkButton>
+  const whatsNew = (
+    version: string,
+    context: ReleaseNotesContext = 'about',
+    fromVersion: string | null = null,
+  ) => (
+    <SetButton
+      onClick={() =>
+        openReleaseNotes({
+          version,
+          fromVersion,
+          context,
+          overDialog: true,
+        })
+      }
+    >
+      {t('about.updates.whatsNew')}
+    </SetButton>
   )
   // While a check runs the button stays, busy, so the row does not change shape. It stays beside
   // an update already found or downloaded too, since a newer release replaces it.
@@ -178,7 +199,12 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
           detail = t('about.updates.checkedAgo', { ago: mediumAgo(state.checkedAt, now) })
         }
       } else title = t('about.updates.notChecked')
-      action = check
+      action = (
+        <>
+          {whatsNew(status.current, 'about', null)}
+          {check}
+        </>
+      )
       break
     case 'checking':
       title = t('about.updates.checking')
@@ -224,7 +250,11 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
       action = (
         <>
           {check}
-          {whatsNew(state.version)}
+          {whatsNew(
+            state.version,
+            'pending',
+            status.current !== state.version ? status.current : null,
+          )}
           <SetButton
             variant="primary"
             disabled={hostConfirming || restarting}
@@ -243,7 +273,11 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
       action = (
         <>
           {check}
-          {whatsNew(state.version)}
+          {whatsNew(
+            state.version,
+            'about',
+            status.current !== state.version ? status.current : null,
+          )}
           <SetButton variant="primary" onClick={() => run(window.kettu.updates.download)}>
             {state.mode === 'link' ? t('about.updates.download') : t('about.updates.update')}
           </SetButton>

@@ -301,7 +301,15 @@
     "stalled": "The download made no progress for {{seconds}} s",
     "noDiskImage": "This update has no installer for this Mac",
     "diskImageMismatch": "The downloaded installer does not match the release’s checksum",
-    "openFailed": "Could not open the downloaded installer: {{reason}}"
+    "openFailed": "Could not open the downloaded installer: {{reason}}",
+    "invalidVersion": "Invalid release version",
+    "releaseNotesNotFound": "Release notes for v{{version}} were not found on GitHub.",
+    "releaseNotesRateLimited": "GitHub API rate limit reached (HTTP {{status}}).",
+    "releaseNotesHttpError": "GitHub returned HTTP {{status}} while loading release notes.",
+    "releaseNotesInvalid": "Received an invalid release notes response from GitHub.",
+    "releaseNotesTooLarge": "Release notes response exceeded the size limit.",
+    "releaseNotesTimeout": "Timed out while loading release notes from GitHub.",
+    "releaseNotesFailed": "Could not load release notes: {{reason}}"
   },
   "marketKeys": {
     "valueEmpty": "The value of “{{name}}” is empty; clear it instead",

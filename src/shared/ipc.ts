@@ -72,7 +72,7 @@ import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesStat
 import type { IslandState } from './island'
 import type { AgentId, HarnessId } from './thread'
 import type { TrayHostAgents, TrayTarget } from './tray'
-import type { UpdateStatus } from './updates'
+import type { ReleaseNotes, UpdateStatus } from './updates'
 
 /** How a host of the account is connected to: alone, or in a batch under one code. */
 export interface DiscoveredPairOptions {
@@ -367,6 +367,7 @@ export interface IpcInvokeContract {
   'update:restart-when-idle': { args: []; result: void }
   'update:cancel-restart-when-idle': { args: []; result: void }
   'update:dismiss': { args: []; result: void }
+  'update:release-notes': { args: [version: string]; result: ReleaseNotes }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
   'terminal-host:running': { args: []; result: boolean }
@@ -1105,6 +1106,8 @@ export interface KettuApi {
     /** Stops waiting to restart; the update stays ready. */
     cancelRestartWhenIdle(): Promise<void>
     dismiss(): Promise<void>
+    /** Fetches or reads cached Markdown release notes for a specific version. */
+    releaseNotes(version: string): Promise<ReleaseNotes>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */

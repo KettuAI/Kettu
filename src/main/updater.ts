@@ -7,6 +7,10 @@ import type { Platform } from '@shared/platform'
 import type { SettingsFile } from '@shared/settings'
 import {
   LOCAL_UPDATE_INITIATOR,
+  normalizeReleaseVersion,
+  releaseApiUrl,
+  releaseUrl,
+  type ReleaseNotes,
   type UpdateBusySummary,
   type UpdateConfirmationAction,
   type UpdateConfirmationRequest,
@@ -25,6 +29,7 @@ import { createLogger } from './log'
 import { sessionProxy } from './proxy'
 import type { QuitRequestOptions, UpdateRestartPrepareResult } from './quit'
 import type { SettingsSection } from './settings-schema'
+import { readBody } from './theme-catalog'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
 import { guardUpdaterHttpExecutor } from './update-http'
 import {
@@ -80,6 +85,60 @@ const IDLE_POLLS = 2
 const MOVE_PAINT_MS = 100
 // Squirrel.Mac unpacks and verifies a downloaded update in seconds; past this, a restart goes on.
 const SQUIRREL_PREPARE_MS = 60_000
+const RELEASE_NOTES_TIMEOUT_MS = 15_000
+const RELEASE_NOTES_MAX_BYTES = 512 * 1024
+const RELEASE_NOTES_CACHE_LIMIT = 32
+const RELEASE_NOTES_UTF8 = new TextDecoder('utf-8', { fatal: false })
+
+function looksLikeHtmlFragment(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('<')) return false
+  // Bilingual GitHub release bodies frequently contain `<details>` while remaining Markdown.
+  if (/^<details\b/i.test(trimmed)) return false
+  return /^<(?:h[1-6]|ul|ol|li|p|div|section)\b/i.test(trimmed)
+}
+
+function extractRawReleaseNotes(notes: unknown): string | null {
+  const text =
+    typeof notes === 'string'
+      ? notes
+      : Array.isArray(notes)
+        ? notes
+            .map((entry) =>
+              typeof entry === 'object' &&
+              entry !== null &&
+              typeof (entry as { note?: unknown }).note === 'string'
+                ? (entry as { note: string }).note
+                : '',
+            )
+            .filter((part) => part.trim().length > 0)
+            .join('\n\n')
+        : ''
+  const trimmed = text.trim()
+  if (!trimmed || looksLikeHtmlFragment(trimmed)) return null
+  return trimmed
+}
+
+function safeReleaseHtmlUrl(value: unknown, version: string): string {
+  if (typeof value !== 'string') return releaseUrl(version)
+  const parsed = URL.parse(value)
+  if (
+    !parsed ||
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'github.com' ||
+    parsed.username ||
+    parsed.password ||
+    !parsed.pathname.startsWith('/KettuAI/Kettu/releases/')
+  ) {
+    return releaseUrl(version)
+  }
+  return parsed.href
+}
+
+function isAbortTimeoutError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return error.name === 'TimeoutError' || error.name === 'AbortError'
+}
 
 /** Subset of electron-updater's NsisUpdater internals read on Windows for host confirmation flow. */
 interface NsisUpdaterInternals {
@@ -131,6 +190,8 @@ export interface UpdaterDeps {
   flushRemoteEvents?(): Promise<void>
   /** Test seam for Windows NSIS installer execution and UAC confirmation handling. */
   runWindowsInstaller?: (options: WindowsInstallOptions) => Promise<WindowsInstallResult>
+  /** Proxy-aware fetch used to load GitHub Release notes when not already cached in memory. */
+  fetchReleaseNotes?: (url: string, init: RequestInit) => Promise<Response>
   /** Test seam for host platform; defaults to `process.platform`. */
   platform?: Platform
   /** The status changed, which the windows hear too. */
@@ -203,6 +264,10 @@ export class Updater {
   private cancelSource: 'local' | 'remote' = 'local'
   /** Set on Windows when `prepareRestartForInstall` already launched the installer after confirmation. */
   private alreadyLaunchedInstaller = false
+  /** In-memory cache of raw release notes keyed by normalized semver version. */
+  private readonly releaseNotesCache = new Map<string, ReleaseNotes>()
+  /** In-flight release notes requests deduplicated by normalized semver version. */
+  private readonly releaseNotesPending = new Map<string, Promise<ReleaseNotes>>()
 
   constructor(private readonly deps: UpdaterDeps) {
     const current = app.getVersion()
@@ -686,6 +751,138 @@ export class Updater {
     this.publish({ ...this.status, dismissed: target })
   }
 
+  /**
+   * Returns Markdown release notes for `rawVersion`: serves from in-memory cache (including notes
+   * captured during updater events) first, then fetches from GitHub Releases API through the
+   * app's configured proxy session and caches the result.
+   */
+  async releaseNotes(rawVersion: unknown): Promise<ReleaseNotes> {
+    const version = normalizeReleaseVersion(rawVersion)
+    if (!version) throw new Error(t('updater.invalidVersion'))
+
+    const cached = this.releaseNotesCache.get(version)
+    if (cached) return cached
+
+    const pending = this.releaseNotesPending.get(version)
+    if (pending) return pending
+
+    const request = this.fetchReleaseNotes(version).finally(() => {
+      if (this.releaseNotesPending.get(version) === request) {
+        this.releaseNotesPending.delete(version)
+      }
+    })
+    this.releaseNotesPending.set(version, request)
+    return request
+  }
+
+  private rememberReleaseNotes(entry: ReleaseNotes): void {
+    this.releaseNotesCache.delete(entry.version)
+    this.releaseNotesCache.set(entry.version, entry)
+    while (this.releaseNotesCache.size > RELEASE_NOTES_CACHE_LIMIT) {
+      const oldest = this.releaseNotesCache.keys().next().value
+      if (oldest === undefined) break
+      this.releaseNotesCache.delete(oldest)
+    }
+  }
+
+  private cacheUpdaterReleaseNotes(
+    rawVersion: string,
+    rawNotes: unknown,
+    releaseDate?: string | null,
+  ): void {
+    const version = normalizeReleaseVersion(rawVersion)
+    if (!version) return
+    const body = extractRawReleaseNotes(rawNotes)
+    if (!body) return
+    const publishedAt =
+      typeof releaseDate === 'string' && releaseDate.trim().length > 0 ? releaseDate.trim() : null
+    const existing = this.releaseNotesCache.get(version)
+    if (existing && existing.body.length >= body.length && existing.publishedAt) return
+    this.rememberReleaseNotes({
+      version,
+      publishedAt: publishedAt ?? existing?.publishedAt ?? null,
+      body,
+      htmlUrl: existing?.htmlUrl ?? releaseUrl(version),
+    })
+  }
+
+  private async fetchReleaseNotes(version: string): Promise<ReleaseNotes> {
+    const url = releaseApiUrl(version)
+    const fetcher = this.deps.fetchReleaseNotes ?? ((target, init) => fetch(target, init))
+    let response: Response
+    try {
+      response = await fetcher(url, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': updaterUserAgent(app.getVersion(), this.platform, process.arch),
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        signal: AbortSignal.timeout(RELEASE_NOTES_TIMEOUT_MS),
+      })
+    } catch (error) {
+      if (isAbortTimeoutError(error)) {
+        log.warn(`Timed out loading release notes for v${version}`)
+        throw new Error(t('updater.releaseNotesTimeout'), { cause: error })
+      }
+      const reason = errorMessage(error)
+      log.warn(`Could not fetch release notes for v${version}: ${reason}`)
+      throw new Error(t('updater.releaseNotesFailed', { reason }), { cause: error })
+    }
+
+    if (!response.ok) {
+      void response.body?.cancel()
+      log.warn(`GitHub release notes for v${version} answered HTTP ${response.status}`)
+      if (response.status === 404) {
+        throw new Error(t('updater.releaseNotesNotFound', { version }))
+      }
+      if (response.status === 403 || response.status === 429) {
+        throw new Error(t('updater.releaseNotesRateLimited', { status: response.status }))
+      }
+      throw new Error(t('updater.releaseNotesHttpError', { status: response.status }))
+    }
+
+    let bytes: Buffer | null
+    try {
+      bytes = await readBody(response, RELEASE_NOTES_MAX_BYTES)
+    } catch (error) {
+      if (isAbortTimeoutError(error)) {
+        throw new Error(t('updater.releaseNotesTimeout'), { cause: error })
+      }
+      const reason = errorMessage(error)
+      log.warn(`Could not read release notes body for v${version}: ${reason}`)
+      throw new Error(t('updater.releaseNotesFailed', { reason }), { cause: error })
+    }
+    if (!bytes) {
+      log.warn(`Release notes response for v${version} exceeded ${RELEASE_NOTES_MAX_BYTES} bytes`)
+      throw new Error(t('updater.releaseNotesTooLarge'))
+    }
+
+    let payload: unknown
+    try {
+      payload = JSON.parse(RELEASE_NOTES_UTF8.decode(bytes))
+    } catch (error) {
+      log.warn(`Invalid JSON in release notes response for v${version}`)
+      throw new Error(t('updater.releaseNotesInvalid'), { cause: error })
+    }
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+      throw new Error(t('updater.releaseNotesInvalid'))
+    }
+    const record = payload as Record<string, unknown>
+    const rawBody = typeof record.body === 'string' ? record.body.trim() : ''
+    const publishedAt =
+      typeof record.published_at === 'string' && record.published_at.trim().length > 0
+        ? record.published_at.trim()
+        : null
+    const entry: ReleaseNotes = {
+      version,
+      publishedAt,
+      body: rawBody,
+      htmlUrl: safeReleaseHtmlUrl(record.html_url, version),
+    }
+    this.rememberReleaseNotes(entry)
+    return entry
+  }
+
   /** The last step of a restart to update, after the hosts stopped and files were flushed. */
   async installNow(): Promise<void> {
     if (this.shuttingDown) {
@@ -932,6 +1129,7 @@ export class Updater {
           this.dispatch({ type: 'checking', manual: this.manual }),
         )
         autoUpdater.on('update-available', (info) => {
+          this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
           if (!this.newerThanReady(info.version)) {
             log.info(`${info.version} is downloaded already and waits for a restart`)
             return
@@ -952,6 +1150,7 @@ export class Updater {
           this.dispatch({ type: 'progress', percent: progress.percent }),
         )
         autoUpdater.on('update-downloaded', (info) => {
+          this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
           // electron-updater hands the file to Squirrel.Mac right after this event while
           // autoInstallOnAppQuit is on, which the microtask below may turn off only afterwards.
           if (this.platform === 'darwin' && autoUpdater.autoInstallOnAppQuit) {
