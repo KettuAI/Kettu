@@ -103,7 +103,7 @@ describe('AgentCapabilitiesGroup', () => {
     )
 
     expect(html).toContain('Integration capabilities')
-    expect(html).toContain('8 supported · 2 partial · 1 unavailable')
+    expect(html).toContain('9 supported · 2 partial · 1 unavailable')
     expect(html).toContain('data-status="supported"')
     expect(html).toContain('data-status="partial"')
     expect(html).toContain('data-status="unavailable"')
@@ -135,7 +135,7 @@ describe('AgentCapabilitiesGroup', () => {
     const claudeHtml = renderToStaticMarkup(
       createElement(AgentCapabilitiesGroup, { status: makeStatus('claude-code~work') }),
     )
-    expect(claudeHtml).toContain('10 supported · 0 partial · 1 unavailable')
+    expect(claudeHtml).toContain('11 supported · 0 partial · 1 unavailable')
     expect(claudeHtml).not.toContain('data-reason=')
     expect(claudeHtml).not.toContain('Upstream limit')
     expect(claudeHtml).not.toContain('Not yet in Kettu')
@@ -148,7 +148,7 @@ describe('AgentCapabilitiesGroup', () => {
     )
 
     expect(html).toContain('接入能力')
-    expect(html).toContain('3 项支持 · 3 项部分支持 · 5 项不可用')
+    expect(html).toContain('3 项支持 · 3 项部分支持 · 6 项不可用')
     expect(html).toContain('支持')
     expect(html).toContain('部分支持')
     expect(html).toContain('不可用')

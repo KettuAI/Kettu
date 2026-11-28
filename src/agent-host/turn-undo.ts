@@ -16,8 +16,9 @@ import type {
   TurnUndoPreview,
   TurnUndoReason,
   TurnUndoResult,
+  TurnUndoRootSummary,
 } from '@shared/turn-undo'
-import { isAbsolutePath, pathKey } from './paths'
+import { folderName, isAbsolutePath, pathKey } from './paths'
 
 const BINARY_PROBE_BYTES = 8_000
 const HUNK_CONTEXT_LINES = 3
@@ -82,30 +83,87 @@ type FileOp =
   | { kind: 'edit'; oldText: string; newText: string }
   | { kind: 'unsupported'; reason: TurnUndoReason }
 
+interface LogicalRoot {
+  logical: string
+  resolved: string
+  key: string
+  name: string
+  /** Disambiguated prefix used when formatting paths outside the primary root. */
+  label: string
+  isPrimary: boolean
+}
+
+function buildLogicalRoots(
+  workRoot: string,
+  additionalRoots: readonly string[] | undefined,
+  platform: Platform,
+): LogicalRoot[] {
+  const api = platform === 'win32' ? path.win32 : path.posix
+  const rawList = [workRoot, ...(additionalRoots ?? [])]
+  const roots: LogicalRoot[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < rawList.length; i++) {
+    const raw = rawList[i]
+    if (!raw) continue
+    const resolved = api.resolve(raw)
+    const key = pathKey(resolved, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const name = folderName(resolved, platform)
+    roots.push({
+      logical: raw,
+      resolved,
+      key,
+      name,
+      label: name,
+      isPrimary: roots.length === 0,
+    })
+  }
+  const nameCounts = new Map<string, number>()
+  for (const root of roots) {
+    const k = platform === 'win32' ? root.name.toLowerCase() : root.name
+    nameCounts.set(k, (nameCounts.get(k) ?? 0) + 1)
+  }
+  for (const root of roots) {
+    const k = platform === 'win32' ? root.name.toLowerCase() : root.name
+    if ((nameCounts.get(k) ?? 0) > 1) {
+      const parent = folderName(api.dirname(root.resolved), platform)
+      if (parent && parent !== root.name) root.label = `${parent}/${root.name}`
+    }
+  }
+  return roots
+}
+
 interface CollectedFile {
   /** Canonical key for merging multiple ops on the same file within one turn. */
   key: string
-  /** Workspace-relative '/'-separated path when valid, else the raw recorded path. */
+  /** Display/digest path ('/'-separated) when valid, else the raw recorded path. */
   path: string
   /** First path string recorded in the turn's tool entries. */
   displayPath: string
-  /** Whether the logical path stays within the workspace and outside `.git`. */
+  /** Matched workspace root when valid; null when outside all authorized roots. */
+  root: LogicalRoot | null
+  /** Path relative to `root` using '/' separators when valid. */
+  rootRelativePath: string
+  /** Whether the logical path stays within an authorized root and outside `.git`. */
   pathValid: boolean
   /** Reason if `pathValid` is false. */
   pathReason?: TurnUndoReason
   ops: FileOp[]
 }
 
-function normalizeLogicalPath(
-  workRoot: string,
+function matchLogicalPath(
+  roots: readonly LogicalRoot[],
   rawPath: string,
   platform: Platform,
-): { ok: true; relative: string } | { ok: false; reason: TurnUndoReason } {
+):
+  | { ok: true; root: LogicalRoot; rootRelative: string; displayPath: string }
+  | { ok: false; reason: TurnUndoReason } {
   const api = platform === 'win32' ? path.win32 : path.posix
-  if (rawPath === '' || rawPath.includes('\0')) {
+  if (rawPath === '' || rawPath.includes('\0') || roots.length === 0) {
     return { ok: false, reason: 'outside_workspace' }
   }
-  const resolvedRoot = api.resolve(workRoot)
+  const primary = roots[0]!
   let resolvedTarget: string
   if (isAbsolutePath(rawPath, platform)) {
     resolvedTarget = api.resolve(rawPath)
@@ -113,20 +171,41 @@ function normalizeLogicalPath(
     if (platform === 'win32' && rawPath.includes(':')) {
       return { ok: false, reason: 'outside_workspace' }
     }
-    resolvedTarget = api.resolve(resolvedRoot, rawPath)
+    resolvedTarget = api.resolve(primary.resolved, rawPath)
   }
-  if (!withinRoot(resolvedRoot, resolvedTarget, platform)) {
-    return { ok: false, reason: 'outside_workspace' }
+
+  // Sort candidate roots by longest path key so nested repositories win over parent folders.
+  const ordered = [...roots].sort((a, b) => b.key.length - a.key.length)
+  for (const root of ordered) {
+    if (!withinRoot(root.resolved, resolvedTarget, platform)) continue
+    const rel = api.relative(root.resolved, resolvedTarget)
+    if (rel === '' || rel === '.' || rel.startsWith('..') || isAbsolutePath(rel, platform)) {
+      continue
+    }
+    const segments = rel.split(platform === 'win32' ? /[\\/]/ : '/').filter(Boolean)
+    if (segments.length === 0 || segments.includes('..') || segments.includes('.git')) {
+      return { ok: false, reason: 'outside_workspace' }
+    }
+    const rootRelative = segments.join('/')
+    const multiRoot = roots.length > 1
+    let displayPath = rootRelative
+    if (multiRoot) {
+      if (withinRoot(primary.resolved, resolvedTarget, platform)) {
+        const relPrimary = api.relative(primary.resolved, resolvedTarget)
+        const primarySegments = relPrimary
+          .split(platform === 'win32' ? /[\\/]/ : '/')
+          .filter(Boolean)
+        if (primarySegments.includes('.git')) {
+          return { ok: false, reason: 'outside_workspace' }
+        }
+        displayPath = primarySegments.join('/')
+      } else {
+        displayPath = `${root.label}/${rootRelative}`
+      }
+    }
+    return { ok: true, root, rootRelative, displayPath }
   }
-  const rel = api.relative(resolvedRoot, resolvedTarget)
-  if (rel === '' || rel === '.' || rel.startsWith('..') || isAbsolutePath(rel, platform)) {
-    return { ok: false, reason: 'outside_workspace' }
-  }
-  const segments = rel.split(platform === 'win32' ? /[\\/]/ : '/').filter(Boolean)
-  if (segments.length === 0 || segments.includes('..') || segments.includes('.git')) {
-    return { ok: false, reason: 'outside_workspace' }
-  }
-  return { ok: true, relative: segments.join('/') }
+  return { ok: false, reason: 'outside_workspace' }
 }
 
 /** Collects per-file operations in chronological order from one turn's completed tool entries. */
@@ -134,23 +213,31 @@ export function collectTurnFileOps(
   entries: readonly ToolEntry[],
   workRoot: string,
   platform: Platform,
+  additionalRoots?: readonly string[],
 ): CollectedFile[] {
+  const roots = buildLogicalRoots(workRoot, additionalRoots, platform)
   const byKey = new Map<string, CollectedFile>()
 
-  const getOrAdd = (rawPath: string): CollectedFile => {
-    const normalized = normalizeLogicalPath(workRoot, rawPath, platform)
-    const logicalPath = normalized.ok ? normalized.relative : rawPath
-    const key = normalized.ok
-      ? `rel:${platform === 'win32' ? logicalPath.toLowerCase() : logicalPath}`
+  const keyFor = (rawPath: string) => {
+    const matched = matchLogicalPath(roots, rawPath, platform)
+    const key = matched.ok
+      ? `rel:${matched.root.key}\0${platform === 'win32' ? matched.rootRelative.toLowerCase() : matched.rootRelative}`
       : `raw:${rawPath}`
+    return { matched, key }
+  }
+
+  const getOrAdd = (rawPath: string): CollectedFile => {
+    const { matched, key } = keyFor(rawPath)
     let item = byKey.get(key)
     if (!item) {
       item = {
         key,
-        path: logicalPath,
+        path: matched.ok ? matched.displayPath : rawPath,
         displayPath: rawPath,
-        pathValid: normalized.ok,
-        ...(normalized.ok ? {} : { pathReason: normalized.reason }),
+        root: matched.ok ? matched.root : null,
+        rootRelativePath: matched.ok ? matched.rootRelative : rawPath,
+        pathValid: matched.ok,
+        ...(matched.ok ? {} : { pathReason: matched.reason }),
         ops: [],
       }
       byKey.set(key, item)
@@ -199,10 +286,7 @@ export function collectTurnFileOps(
     } else if (entry.toolKind === 'edit') {
       // An edit tool with no diff content on a file already touched in this turn makes its state incomplete.
       for (const loc of entry.locations) {
-        const normalized = normalizeLogicalPath(workRoot, loc.path, platform)
-        const key = normalized.ok
-          ? `rel:${platform === 'win32' ? normalized.relative.toLowerCase() : normalized.relative}`
-          : `raw:${loc.path}`
+        const { key } = keyFor(loc.path)
         const existing = byKey.get(key)
         if (existing) {
           existing.ops.push({ kind: 'unsupported', reason: 'missing_before_snapshot' })
@@ -324,11 +408,14 @@ interface DiskSnapshot {
 
 async function readDiskSnapshot(
   target: Extract<TargetCheck, { ok: true }>,
+  digestPath: string,
+  rootPath: string | undefined,
   maxBytes: number,
 ): Promise<DiskSnapshot> {
+  const rootMeta = rootPath ? { rootPath } : {}
   if (!target.exists || target.info === null) {
     return {
-      digest: { path: target.relative, exists: false, sha256: null, size: null },
+      digest: { path: digestPath, ...rootMeta, exists: false, sha256: null, size: null },
       exists: false,
       textLf: null,
       eol: '\n',
@@ -341,7 +428,7 @@ async function readDiskSnapshot(
   const { size, mode, nlink } = target.info
   if (size > maxBytes) {
     return {
-      digest: { path: target.relative, exists: true, sha256: null, size },
+      digest: { path: digestPath, ...rootMeta, exists: true, sha256: null, size },
       exists: true,
       textLf: null,
       eol: '\n',
@@ -368,7 +455,8 @@ async function readDiskSnapshot(
   }
 
   const digest: TurnUndoFileDigest = {
-    path: target.relative,
+    path: digestPath,
+    ...rootMeta,
     exists: true,
     sha256: sha256Hex(bytes),
     size: bytes.length,
@@ -830,6 +918,11 @@ export function reverseFileOps(
 
 interface PlannedWrite {
   relative: string
+  /** Path relative to `realRoot` using '/' separators. */
+  rootRelative: string
+  realRoot: string
+  rootPath?: string
+  rootName?: string
   targetPath: string
   action: TurnUndoAction
   /** True when disk state already equals post-undo state (no-op). */
@@ -842,35 +935,81 @@ interface PlannedWrite {
 }
 
 interface InternalPlan {
-  realRoot: string
+  multiRoot: boolean
   preview: TurnUndoPreview
   writes: PlannedWrite[]
 }
 
+function digestKey(digest: Pick<TurnUndoFileDigest, 'path' | 'rootPath'>): string {
+  return digest.rootPath ? `${digest.rootPath}\0${digest.path}` : digest.path
+}
+
 function combinedFingerprint(digests: readonly TurnUndoFileDigest[]): string {
-  const sorted = [...digests].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const sorted = [...digests].sort((a, b) => {
+    const ka = digestKey(a)
+    const kb = digestKey(b)
+    return ka < kb ? -1 : ka > kb ? 1 : 0
+  })
   return sha256Hex(JSON.stringify(sorted))
 }
 
 async function buildPlan(options: {
   workRoot: string
+  additionalRoots?: readonly string[]
   entries: readonly ToolEntry[]
   platform: Platform
   alreadyUndone: boolean
   maxBytes?: number
 }): Promise<InternalPlan> {
-  const { workRoot, entries, platform, alreadyUndone } = options
+  const { workRoot, additionalRoots, entries, platform, alreadyUndone } = options
   const maxBytes = options.maxBytes ?? FILE_READ_LIMIT
-  const realRoot = await realpath(workRoot)
-  const collected = collectTurnFileOps(entries, workRoot, platform)
+  const roots = buildLogicalRoots(workRoot, additionalRoots, platform)
+  const multiRoot = roots.length > 1
+  const primaryRealRoot = await realpath(workRoot)
+  const realRoots = new Map<string, string | null>()
+  if (roots[0]) realRoots.set(roots[0].key, primaryRealRoot)
+  for (const root of roots.slice(1)) {
+    realRoots.set(root.key, await realpath(root.resolved).catch(() => null))
+  }
+
+  const collected = collectTurnFileOps(entries, workRoot, platform, additionalRoots)
 
   const fileDigests: TurnUndoFileDigest[] = []
   const affectedFiles: TurnUndoFilePreview[] = []
   const conflicts: TurnUndoConflict[] = []
   const writes: PlannedWrite[] = []
+  const rootStats = new Map<string, TurnUndoRootSummary>()
+
+  const recordRootStat = (root: LogicalRoot | null, hasConflict: boolean): void => {
+    if (!multiRoot || !root) return
+    let entry = rootStats.get(root.key)
+    if (!entry) {
+      entry = {
+        rootPath: root.logical,
+        rootName: root.name,
+        fileCount: 0,
+        conflictCount: 0,
+      }
+      rootStats.set(root.key, entry)
+    }
+    entry.fileCount++
+    if (hasConflict) entry.conflictCount++
+  }
 
   for (const item of collected) {
-    if (!item.pathValid) {
+    const rootMeta =
+      multiRoot && item.root
+        ? {
+            rootPath: item.root.logical,
+            rootName: item.root.name,
+            rootRelativePath: item.rootRelativePath,
+          }
+        : {}
+    const conflictRootMeta =
+      multiRoot && item.root ? { rootPath: item.root.logical, rootName: item.root.name } : {}
+    const digestRootMeta = multiRoot && item.root ? { rootPath: item.root.logical } : {}
+
+    if (!item.pathValid || !item.root) {
       const reason = item.pathReason ?? 'outside_workspace'
       fileDigests.push({ path: item.path, exists: false, sha256: null, size: null })
       affectedFiles.push({
@@ -887,12 +1026,44 @@ async function buildPlan(options: {
       continue
     }
 
-    const checked = await resolveSafeTarget(realRoot, item.path, platform)
-    if (!checked.ok) {
-      fileDigests.push({ path: item.path, exists: false, sha256: null, size: null })
+    const matchedRealRoot = realRoots.get(item.root.key) ?? null
+    if (!matchedRealRoot) {
+      fileDigests.push({
+        path: item.path,
+        ...digestRootMeta,
+        exists: false,
+        sha256: null,
+        size: null,
+      })
       affectedFiles.push({
         path: item.path,
         displayPath: item.displayPath,
+        ...rootMeta,
+        action: inferAction(item.ops),
+        status: 'conflict',
+        reason: 'file_missing',
+        beforeText: null,
+        afterText: null,
+        editCount: item.ops.length,
+      })
+      conflicts.push({ path: item.path, ...conflictRootMeta, reason: 'file_missing' })
+      recordRootStat(item.root, true)
+      continue
+    }
+
+    const checked = await resolveSafeTarget(matchedRealRoot, item.rootRelativePath, platform)
+    if (!checked.ok) {
+      fileDigests.push({
+        path: item.path,
+        ...digestRootMeta,
+        exists: false,
+        sha256: null,
+        size: null,
+      })
+      affectedFiles.push({
+        path: item.path,
+        displayPath: item.displayPath,
+        ...rootMeta,
         action: inferAction(item.ops),
         status: checked.reason === 'directory_in_way' ? 'conflict' : 'unsupported',
         reason: checked.reason,
@@ -900,17 +1071,24 @@ async function buildPlan(options: {
         afterText: null,
         editCount: item.ops.length,
       })
-      conflicts.push({ path: item.path, reason: checked.reason })
+      conflicts.push({ path: item.path, ...conflictRootMeta, reason: checked.reason })
+      recordRootStat(item.root, true)
       continue
     }
 
-    const disk = await readDiskSnapshot(checked, maxBytes)
+    const disk = await readDiskSnapshot(
+      checked,
+      item.path,
+      multiRoot ? item.root.logical : undefined,
+      maxBytes,
+    )
     fileDigests.push(disk.digest)
 
     if (disk.readError) {
       affectedFiles.push({
         path: item.path,
         displayPath: item.displayPath,
+        ...rootMeta,
         action: inferAction(item.ops),
         status: 'unsupported',
         reason: disk.readError,
@@ -918,7 +1096,8 @@ async function buildPlan(options: {
         afterText: null,
         editCount: item.ops.length,
       })
-      conflicts.push({ path: item.path, reason: disk.readError })
+      conflicts.push({ path: item.path, ...conflictRootMeta, reason: disk.readError })
+      recordRootStat(item.root, true)
       continue
     }
 
@@ -927,6 +1106,7 @@ async function buildPlan(options: {
       affectedFiles.push({
         path: item.path,
         displayPath: item.displayPath,
+        ...rootMeta,
         action: reversed.action,
         status: reversed.status,
         reason: reversed.reason,
@@ -934,7 +1114,8 @@ async function buildPlan(options: {
         afterText: null,
         editCount: item.ops.length,
       })
-      conflicts.push({ path: item.path, reason: reversed.reason })
+      conflicts.push({ path: item.path, ...conflictRootMeta, reason: reversed.reason })
+      recordRootStat(item.root, true)
       continue
     }
 
@@ -948,15 +1129,20 @@ async function buildPlan(options: {
     affectedFiles.push({
       path: item.path,
       displayPath: item.displayPath,
+      ...rootMeta,
       action: reversed.action,
       status: 'ready',
       beforeText: disk.textLf,
       afterText: reversed.afterText,
       editCount: item.ops.length,
     })
+    recordRootStat(item.root, false)
 
     writes.push({
       relative: item.path,
+      rootRelative: item.rootRelativePath,
+      realRoot: matchedRealRoot,
+      ...(multiRoot ? { rootPath: item.root.logical, rootName: item.root.name } : {}),
       targetPath: checked.targetPath,
       action: reversed.action,
       noop,
@@ -970,14 +1156,16 @@ async function buildPlan(options: {
 
   const fingerprint = combinedFingerprint(fileDigests)
   const canApply = !alreadyUndone && affectedFiles.length > 0 && conflicts.length === 0
+  const rootSummaries = [...rootStats.values()]
 
   return {
-    realRoot,
+    multiRoot,
     preview: {
       fingerprint,
       fileDigests,
       affectedFiles,
       conflicts,
+      ...(multiRoot && rootSummaries.length > 0 ? { roots: rootSummaries } : {}),
       canApply,
       alreadyUndone,
     },
@@ -988,6 +1176,7 @@ async function buildPlan(options: {
 /** Computes a read-only preview and current disk fingerprints for undoing one turn. */
 export async function previewTurnUndo(options: {
   workRoot: string
+  additionalRoots?: readonly string[]
   entries: readonly ToolEntry[]
   platform: Platform
   alreadyUndone?: boolean
@@ -995,6 +1184,7 @@ export async function previewTurnUndo(options: {
 }): Promise<TurnUndoPreview> {
   const plan = await buildPlan({
     workRoot: options.workRoot,
+    ...(options.additionalRoots ? { additionalRoots: options.additionalRoots } : {}),
     entries: options.entries,
     platform: options.platform,
     alreadyUndone: options.alreadyUndone ?? false,
@@ -1008,15 +1198,15 @@ export function diffFileDigests(
   expected: readonly TurnUndoFileDigest[],
   actual: readonly TurnUndoFileDigest[],
 ): string[] {
-  const expectedMap = new Map(expected.map((d) => [d.path, d]))
-  const actualMap = new Map(actual.map((d) => [d.path, d]))
-  const allPaths = new Set([...expectedMap.keys(), ...actualMap.keys()])
+  const expectedMap = new Map(expected.map((d) => [digestKey(d), d]))
+  const actualMap = new Map(actual.map((d) => [digestKey(d), d]))
+  const allKeys = new Set([...expectedMap.keys(), ...actualMap.keys()])
   const changed: string[] = []
-  for (const filePath of allPaths) {
-    const a = expectedMap.get(filePath)
-    const b = actualMap.get(filePath)
+  for (const key of allKeys) {
+    const a = expectedMap.get(key)
+    const b = actualMap.get(key)
     if (!a || !b || a.exists !== b.exists || a.sha256 !== b.sha256 || a.size !== b.size) {
-      changed.push(filePath)
+      changed.push((b ?? a)!.path)
     }
   }
   changed.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -1168,6 +1358,7 @@ async function rollbackApplied(
  */
 export async function applyTurnUndo(options: {
   workRoot: string
+  additionalRoots?: readonly string[]
   entries: readonly ToolEntry[]
   expectedDigests: readonly TurnUndoFileDigest[]
   platform: Platform
@@ -1176,9 +1367,10 @@ export async function applyTurnUndo(options: {
   /** Optional hook for testing mid-write rollback on unexpected I/O errors. */
   beforeWrite?: (relative: string, index: number) => void
 }): Promise<TurnUndoResult> {
-  const { workRoot, entries, expectedDigests, platform } = options
+  const { workRoot, additionalRoots, entries, expectedDigests, platform } = options
   const plan = await buildPlan({
     workRoot,
+    ...(additionalRoots ? { additionalRoots } : {}),
     entries,
     platform,
     alreadyUndone: options.alreadyUndone ?? false,
@@ -1209,6 +1401,18 @@ export async function applyTurnUndo(options: {
   const revertedFiles: string[] = []
   const deletedFiles: string[] = []
   const restoredFiles: string[] = []
+  const appliedByRoot = new Map<string, { rootPath: string; rootName: string; fileCount: number }>()
+
+  const countAppliedRoot = (write: PlannedWrite): void => {
+    if (!plan.multiRoot || !write.rootPath || !write.rootName) return
+    const key = pathKey(write.rootPath, platform)
+    let entry = appliedByRoot.get(key)
+    if (!entry) {
+      entry = { rootPath: write.rootPath, rootName: write.rootName, fileCount: 0 }
+      appliedByRoot.set(key, entry)
+    }
+    entry.fileCount++
+  }
 
   try {
     for (let i = 0; i < plan.writes.length; i++) {
@@ -1217,7 +1421,7 @@ export async function applyTurnUndo(options: {
       options.beforeWrite?.(write.relative, i)
 
       // Final TOCTOU safety guard before touching disk.
-      const recheck = await resolveSafeTarget(plan.realRoot, write.relative, platform)
+      const recheck = await resolveSafeTarget(write.realRoot, write.rootRelative, platform)
       if (!recheck.ok) {
         throw new Error(`Unsafe undo target (${recheck.reason}): ${write.relative}`)
       }
@@ -1226,16 +1430,18 @@ export async function applyTurnUndo(options: {
         await unlink(recheck.targetPath)
         applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath })
         deletedFiles.push(write.relative)
+        countAppliedRoot(write)
       } else if (write.action === 'restore') {
         const { parentDir, createdDirs } = await ensureSafeParentDirs(
-          plan.realRoot,
-          write.relative,
+          write.realRoot,
+          write.rootRelative,
           platform,
         )
-        const finalPath = api.join(parentDir, api.basename(write.relative))
+        const finalPath = api.join(parentDir, api.basename(write.rootRelative))
         await createFileExclusive(finalPath, write.writeBytes ?? Buffer.alloc(0))
         applied.push({ plan: write, createdDirs, finalPath })
         restoredFiles.push(write.relative)
+        countAppliedRoot(write)
       } else {
         await replaceFileAtomic(
           recheck.targetPath,
@@ -1246,6 +1452,7 @@ export async function applyTurnUndo(options: {
         )
         applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath })
         revertedFiles.push(write.relative)
+        countAppliedRoot(write)
       }
     }
   } catch (error) {
@@ -1253,10 +1460,12 @@ export async function applyTurnUndo(options: {
     throw error
   }
 
+  const appliedRoots = [...appliedByRoot.values()]
   return {
     status: 'applied',
     revertedFiles,
     deletedFiles,
     restoredFiles,
+    ...(plan.multiRoot && appliedRoots.length > 0 ? { roots: appliedRoots } : {}),
   }
 }

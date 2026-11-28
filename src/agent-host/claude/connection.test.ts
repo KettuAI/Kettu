@@ -4847,4 +4847,43 @@ describe('the connection', () => {
     expect(await s.connection.defaultMode?.('/repo')).toBe('acceptEdits')
     expect(s.sdk.queries).toEqual([])
   })
+
+  it('passes additionalDirectories and workspace context to SDK queries on new, resume, and fork', async () => {
+    const { sdk, connection } = await setup()
+    const extra = ['/code/kettu-cloud', '/code/kettu-ios']
+    const workspace = '<kettu-workspace>\n- kettu (primary cwd): /repo\n</kettu-workspace>'
+
+    const opened = await connection.newSession('/repo', {
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toEqual(extra)
+    expect(sdk.last.options.systemPrompt).toEqual({
+      type: 'preset',
+      preset: 'claude_code',
+      append: workspace,
+    })
+
+    await connection.closeSession(opened.sessionId)
+    await connection.resumeSession(opened.sessionId, '/repo', {
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toEqual(extra)
+
+    await connection.forkSession(opened.sessionId, '/repo', {
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toEqual(extra)
+
+    // Bare hidden sample sessions receive neither additionalDirectories nor workspace instructions.
+    await connection.newSession('/repo', {
+      hidden: 'sample',
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toBeUndefined()
+    expect(sdk.last.options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
+  })
 })

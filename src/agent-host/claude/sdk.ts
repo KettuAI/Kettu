@@ -179,6 +179,8 @@ export interface FlagSettings {
 
 export interface QueryOptions {
   cwd: string
+  /** Extra directories outside `cwd` granted to the session. */
+  additionalDirectories?: string[]
   env: Record<string, string | undefined>
   pathToClaudeCodeExecutable: string
   spawnClaudeCodeProcess: (options: SpawnOptions) => ChildProcess

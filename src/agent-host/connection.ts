@@ -177,6 +177,8 @@ export interface AgentInit {
     rewindFiles?: boolean
     /** Browses and switches native branches inside a single session (Pi). */
     branches?: boolean
+    /** Grants extra directories outside `cwd` when opening or resuming a session. */
+    additionalDirectories?: boolean
     /** MCP servers over HTTP, which the artifacts service needs. */
     mcpHttp: boolean
     /** MCP servers over the older SSE transport. */
@@ -457,6 +459,10 @@ export interface SessionOptions {
    * handed over the way the guide and memory are, and ahead of its prompts in the cases they are.
    */
   role?: string
+  /** Multi-directory workspace context block injected alongside Kettu's guide, memory, and role. */
+  workspace?: string
+  /** Extra authorized directories outside `cwd` granted to this session. */
+  additionalDirectories?: readonly string[]
   /**
    * Kettu's guide and memory worded for an agent with `systemPromptAppend`, which adds them to the
    * system prompt of a session it starts; the agent keeps them with the session, so only

@@ -286,6 +286,7 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
     qualifyProjects(hostId, result)
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
+  if (method === 'sessions.list') qualifySessions(hostId, result)
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
   if (method === 'artifacts.hidden' && Array.isArray(result)) {
     for (const id of result) {
@@ -366,6 +367,35 @@ function qualifyRepositorySummaries(hostId: string, value: unknown): void {
   }
 }
 
+function qualifySession(hostId: string, value: unknown): void {
+  const record = value as {
+    id?: unknown
+    agentId?: unknown
+    projectPath?: unknown
+    projectOwner?: unknown
+    folders?: unknown
+  } | null
+  if (!record || typeof record.id !== 'string' || typeof record.agentId !== 'string') return
+  if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
+    record.projectPath = onHost(hostId, record.projectPath)
+  }
+  if (typeof record.projectOwner === 'string' && hostOfPath(record.projectOwner) === null) {
+    record.projectOwner = onHost(hostId, record.projectOwner)
+  }
+  if (Array.isArray(record.folders)) {
+    record.folders = record.folders.map((folder) =>
+      typeof folder === 'string' && hostOfPath(folder) === null ? onHost(hostId, folder) : folder,
+    )
+  }
+  sessionHosts.set(record.id, hostId)
+}
+
+function qualifySessions(hostId: string, value: unknown): void {
+  for (const session of Array.isArray(value) ? value : [value]) {
+    qualifySession(hostId, session)
+  }
+}
+
 /** Qualifies each project path in place, as a result is the host's own copy, and learns sessions. */
 function qualify(hostId: string, value: unknown, depth: number): void {
   if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return
@@ -375,15 +405,15 @@ function qualify(hostId: string, value: unknown, depth: number): void {
     return
   }
   const record = value as Record<string, unknown>
-  if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
-    record.projectPath = onHost(hostId, record.projectPath)
-    // A session's summary or view: its id, agent and folder.
-    if (typeof record.id === 'string' && typeof record.agentId === 'string') {
-      sessionHosts.set(record.id, hostId)
+  if (typeof record.id === 'string' && typeof record.agentId === 'string') {
+    qualifySession(hostId, record)
+  } else {
+    if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
+      record.projectPath = onHost(hostId, record.projectPath)
     }
-  }
-  if (typeof record.projectOwner === 'string' && hostOfPath(record.projectOwner) === null) {
-    record.projectOwner = onHost(hostId, record.projectOwner)
+    if (typeof record.projectOwner === 'string' && hostOfPath(record.projectOwner) === null) {
+      record.projectOwner = onHost(hostId, record.projectOwner)
+    }
   }
   if (
     typeof record.importedProjectPath === 'string' &&

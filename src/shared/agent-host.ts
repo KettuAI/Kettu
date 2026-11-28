@@ -716,6 +716,7 @@ export interface AgentStatus {
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
     branches?: boolean // browses and switches native conversation branches inside one session
+    additionalDirectories?: boolean // grants additional project directories outside cwd
     reports: boolean // plan limits from its own report (`/usage`, `/status`)
     context: boolean // what fills the context from its own report (`/context`)
     liveContext: boolean // what fills the context from its connection through a running turn
@@ -1011,6 +1012,8 @@ export interface SessionSummary {
   projectPath: string
   /** Primary path of the owning project when `projectPath` is one of its additional source folders. */
   projectOwner?: string
+  /** Authorized directory snapshot captured when this session was created (omitted for single-folder sessions). */
+  folders?: string[]
   scratch: boolean // started with No project: projectPath is its own scratch folder
   title: string | null
   status: SessionStatus

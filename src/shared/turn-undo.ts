@@ -26,6 +26,8 @@ export type TurnUndoReason =
 export interface TurnUndoFileDigest {
   /** Workspace-relative path using '/' separators, or the raw path when outside the workspace. */
   path: string
+  /** Matched root directory path when the session covers multiple roots (omitted for single-root). */
+  rootPath?: string
   /** Whether the file existed on disk when fingerprinted. */
   exists: boolean
   /** SHA-256 hex digest of raw file bytes; null when absent or unreadable. */
@@ -40,6 +42,12 @@ export interface TurnUndoFilePreview {
   path: string
   /** Path as originally recorded in the turn's tool entries. */
   displayPath: string
+  /** Matched root directory path when the session covers multiple roots. */
+  rootPath?: string
+  /** Display name of the matched root directory when the session covers multiple roots. */
+  rootName?: string
+  /** Path relative to `rootPath` using '/' separators when the session covers multiple roots. */
+  rootRelativePath?: string
   action: TurnUndoAction
   status: TurnUndoFileStatus
   reason?: TurnUndoReason
@@ -55,6 +63,18 @@ export interface TurnUndoFilePreview {
 export interface TurnUndoConflict {
   path: string
   reason: TurnUndoReason
+  /** Matched root directory path when the session covers multiple roots. */
+  rootPath?: string
+  /** Display name of the matched root directory when the session covers multiple roots. */
+  rootName?: string
+}
+
+/** Per-root summary attached when a turn touches multiple workspace roots. */
+export interface TurnUndoRootSummary {
+  rootPath: string
+  rootName: string
+  fileCount: number
+  conflictCount: number
 }
 
 /** Full preview and verification snapshot for undoing one turn's file changes. */
@@ -67,6 +87,8 @@ export interface TurnUndoPreview {
   affectedFiles: TurnUndoFilePreview[]
   /** Every file that currently blocks applying the undo. */
   conflicts: TurnUndoConflict[]
+  /** Per-root counts when multiple workspace roots are configured. */
+  roots?: TurnUndoRootSummary[]
   /** True only when every affected file is ready, there are no conflicts, and not already undone. */
   canApply: boolean
   /** True when this turn's file changes were already undone earlier. */
@@ -80,6 +102,8 @@ export type TurnUndoResult =
       revertedFiles: string[]
       deletedFiles: string[]
       restoredFiles: string[]
+      /** Per-root applied counts when multiple workspace roots were updated. */
+      roots?: { rootPath: string; rootName: string; fileCount: number }[]
     }
   | {
       status: 'stale'

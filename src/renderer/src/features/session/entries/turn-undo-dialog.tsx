@@ -1,5 +1,12 @@
-import { useEffect, useState } from 'react'
-import { Alert02Icon, ArrowDown01Icon, RefreshIcon, Undo02Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Alert02Icon,
+  ArrowDown01Icon,
+  Book02Icon,
+  Folder01Icon,
+  RefreshIcon,
+  Undo02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type {
   TurnUndoAction,
@@ -26,10 +33,14 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host } from '@renderer/lib/host'
+import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { refreshFiles } from '@renderer/stores/files'
-import { refreshGitProject } from '@renderer/stores/git'
+import { loadProjectRepositories, refreshGitProject } from '@renderer/stores/git'
+import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { Clamp } from '../clamp'
 import { Diff } from '../markdown'
 import { PANEL } from './helpers'
@@ -49,9 +60,42 @@ function actionBadgeClass(action: TurnUndoAction): string {
   return 'ks-undo__badge ks-undo__badge--revert'
 }
 
+function undoFileKey(file: Pick<TurnUndoFilePreview, 'path' | 'rootPath'>): string {
+  return file.rootPath ? `${file.rootPath}\0${file.path}` : file.path
+}
+
 function defaultExpandedPaths(preview: TurnUndoPreview): Record<string, boolean> {
   const firstReady = preview.affectedFiles.find((file) => file.status === 'ready')
-  return firstReady ? { [firstReady.path]: true } : {}
+  return firstReady ? { [undoFileKey(firstReady)]: true } : {}
+}
+
+interface UndoRootGroup {
+  key: string
+  rootPath: string | null
+  rootName: string | null
+  files: TurnUndoFilePreview[]
+  conflictCount: number
+}
+
+function groupUndoFilesByRoot(files: readonly TurnUndoFilePreview[]): UndoRootGroup[] {
+  const groups = new Map<string, UndoRootGroup>()
+  for (const file of files) {
+    const key = file.rootPath ?? '__other__'
+    let group = groups.get(key)
+    if (!group) {
+      group = {
+        key,
+        rootPath: file.rootPath ?? null,
+        rootName: file.rootName ?? null,
+        files: [],
+        conflictCount: 0,
+      }
+      groups.set(key, group)
+    }
+    group.files.push(file)
+    if (file.status !== 'ready') group.conflictCount++
+  }
+  return [...groups.values()]
 }
 
 /** Modal dialog that previews reverse changes for one turn and applies them all-or-nothing. */
@@ -158,6 +202,19 @@ function TurnUndoDialogBody({
       toast(t('session:undoTurn.applied', { count: total }))
       refreshGitProject(projectPath)
       refreshFiles(projectPath)
+      const hostId = hostOfPath(projectPath)
+      for (const root of result.roots ?? []) {
+        const qualified =
+          hostId !== null && hostOfPath(root.rootPath) === null
+            ? onHost(hostId, root.rootPath)
+            : root.rootPath
+        if (!sameRepoPath(qualified, projectPath)) {
+          refreshGitProject(qualified)
+          refreshFiles(qualified)
+        }
+      }
+      const owner = findProjectForRepoPath(useProjectsStore.getState().projects, projectPath)
+      if (owner) void loadProjectRepositories(owner.path).catch(() => {})
       onApplied?.()
       onClose()
     } catch (err) {
@@ -172,6 +229,24 @@ function TurnUndoDialogBody({
   }
 
   const confirmDisabled = !preview || !preview.canApply || loading || applying
+  const rootGroups = useMemo(
+    () => (preview ? groupUndoFilesByRoot(preview.affectedFiles) : []),
+    [preview],
+  )
+  const showMultiRoot = useMemo(() => {
+    if (!preview) return false
+    const distinctRoots = new Set(
+      preview.affectedFiles
+        .map((file) => file.rootPath)
+        .filter((root): root is string => Boolean(root)),
+    )
+    if (distinctRoots.size >= 2) return true
+    if (distinctRoots.size === 1) {
+      const only = [...distinctRoots][0]!
+      return !sameRepoPath(only, projectPath)
+    }
+    return false
+  }, [preview, projectPath])
 
   return (
     <>
@@ -242,7 +317,13 @@ function TurnUndoDialogBody({
                   <p className="mt-0.5 text-meta">{t('session:undoTurn.conflictBody')}</p>
                   <ul className="mt-1.5 flex flex-col gap-1 text-xs">
                     {preview.conflicts.map((conflict) => (
-                      <li key={conflict.path} className="flex flex-wrap items-baseline gap-1.5">
+                      <li
+                        key={undoFileKey(conflict)}
+                        className="flex flex-wrap items-baseline gap-1.5"
+                      >
+                        {showMultiRoot && conflict.rootName && (
+                          <span className="ks-undo__repo-pill">{conflict.rootName}</span>
+                        )}
                         <span className="font-mono font-medium">{conflict.path}</span>
                         <span className="text-meta">— {reasonLabel(conflict.reason)}</span>
                       </li>
@@ -256,17 +337,65 @@ function TurnUndoDialogBody({
               <p className="py-6 text-center text-meta text-muted-foreground">
                 {t('session:undoTurn.noChanges')}
               </p>
+            ) : showMultiRoot ? (
+              <div className="ks-undo__groups" data-undo-files="" data-undo-multi-root="">
+                {rootGroups.map((group) => (
+                  <div
+                    key={group.key}
+                    className="ks-undo__group"
+                    data-undo-repo={group.rootName ?? 'other'}
+                  >
+                    <div className="ks-undo__group-head">
+                      <Glyph
+                        icon={group.rootPath ? Book02Icon : Folder01Icon}
+                        size={13}
+                        className="shrink-0 text-tertiary"
+                      />
+                      <span className="ks-undo__group-name">
+                        {group.rootName ?? t('session:changes.otherGroup')}
+                      </span>
+                      <span className="ks-undo__group-meta tabular">
+                        {t('session:undoTurn.groupFiles', { count: group.files.length })}
+                        {group.conflictCount > 0 && (
+                          <span className="ks-undo__group-conflict">
+                            {' '}
+                            · {t('session:undoTurn.groupConflicts', { count: group.conflictCount })}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="ks-undo__list">
+                      {group.files.map((file) => {
+                        const key = undoFileKey(file)
+                        return (
+                          <UndoFileCard
+                            key={key}
+                            file={file}
+                            displayPath={file.rootRelativePath ?? file.path}
+                            open={expanded[key] === true}
+                            onOpenChange={(nextOpen) => toggleFile(key, nextOpen)}
+                            reasonLabel={reasonLabel}
+                          />
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
             ) : (
               <div className="ks-undo__list" data-undo-files="">
-                {preview.affectedFiles.map((file) => (
-                  <UndoFileCard
-                    key={file.path}
-                    file={file}
-                    open={expanded[file.path] === true}
-                    onOpenChange={(nextOpen) => toggleFile(file.path, nextOpen)}
-                    reasonLabel={reasonLabel}
-                  />
-                ))}
+                {preview.affectedFiles.map((file) => {
+                  const key = undoFileKey(file)
+                  return (
+                    <UndoFileCard
+                      key={key}
+                      file={file}
+                      open={expanded[key] === true}
+                      onOpenChange={(nextOpen) => toggleFile(key, nextOpen)}
+                      reasonLabel={reasonLabel}
+                    />
+                  )
+                })}
               </div>
             )}
           </>
@@ -315,17 +444,20 @@ function TurnUndoDialogBody({
 
 function UndoFileCard({
   file,
+  displayPath,
   open,
   onOpenChange,
   reasonLabel,
 }: {
   file: TurnUndoFilePreview
+  displayPath?: string
   open: boolean
   onOpenChange: (open: boolean) => void
   reasonLabel: (reason: TurnUndoReason) => string
 }) {
   const { t } = useTranslation('session')
-  const cut = file.path.lastIndexOf('/') + 1
+  const shown = displayPath ?? file.path
+  const cut = shown.lastIndexOf('/') + 1
   const blocked = file.status !== 'ready'
 
   return (
@@ -338,10 +470,10 @@ function UndoFileCard({
         <span className={cn('ks-undo__chevron shrink-0', !open && '-rotate-90')}>
           <Icon icon={ArrowDown01Icon} size={14} />
         </span>
-        <FileTypeIcon path={file.path} className="size-4 shrink-0" />
+        <FileTypeIcon path={shown} className="size-4 shrink-0" />
         <span className="ks-file__name">
-          <span className="ks-file__dir">{file.path.slice(0, cut)}</span>
-          {file.path.slice(cut)}
+          <span className="ks-file__dir">{shown.slice(0, cut)}</span>
+          {shown.slice(cut)}
         </span>
         <span className={actionBadgeClass(file.action)}>{t(`undoTurn.action.${file.action}`)}</span>
         {blocked && (

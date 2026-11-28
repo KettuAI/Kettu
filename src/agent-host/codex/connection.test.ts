@@ -3041,4 +3041,97 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       },
     })
   })
+
+  it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {
+    const { server, connection } = await connect()
+    const extra = ['/code/kettu-cloud', '/code/kettu-ios']
+    const workspace = '<kettu-workspace>\n- kettu (primary cwd): /project\n</kettu-workspace>'
+
+    const opened = await connection.newSession('/project', {
+      additionalDirectories: extra,
+      projectTrusted: true,
+      workspace,
+    })
+    expect(server.sent('thread/start')[0]).toMatchObject({
+      config: expect.objectContaining({
+        projects: expect.objectContaining({
+          '/project': { trust_level: 'trusted' },
+          '/code/kettu-cloud': { trust_level: 'trusted' },
+          '/code/kettu-ios': { trust_level: 'trusted' },
+        }),
+      }),
+      developerInstructions: workspace,
+    })
+
+    // Default 'agent' mode (workspaceWrite) grants writableRoots.
+    const agentTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'edit' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: extra,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await agentTurn
+
+    // Switching to read-only must keep readOnly sandbox without granting writableRoots.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'read-only')
+    const roTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'inspect' }])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await roTurn
+
+    // Switching to agent-full-access keeps dangerFullAccess unchanged.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'agent-full-access')
+    const fullTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('turn/start')[2]).toMatchObject({
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await fullTurn
+
+    // Resuming updates additionalDirectories and trust roots for subsequent turns.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'workspace-write')
+    const updatedExtra = ['/code/kettu-docs']
+    await connection.resumeSession(opened.sessionId, '/project', {
+      additionalDirectories: updatedExtra,
+    })
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      config: expect.objectContaining({
+        projects: expect.objectContaining({
+          '/project': { trust_level: 'untrusted' },
+          '/code/kettu-docs': { trust_level: 'untrusted' },
+        }),
+      }),
+    })
+    const resumedTurn = connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'after resume' },
+    ])
+    await until(() => server.sent('turn/start').length === 4)
+    expect(server.sent('turn/start')[3]).toMatchObject({
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: updatedExtra,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-4', 'completed'),
+    })
+    await resumedTurn
+  })
 })

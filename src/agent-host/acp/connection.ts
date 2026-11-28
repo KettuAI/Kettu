@@ -530,6 +530,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyAppDataDirs = new Map<string, string>()
   /** agy takes a system prompt addition for a new session, once `initialize` has answered. */
   private appendsSystemPrompt = false
+  /** Agent advertises `sessionCapabilities.additionalDirectories`, once `initialize` has answered. */
+  private supportsAdditionalDirectories = false
   /** agy 会话的托管模式与完全访问状态（按 sessionId 索引）。 */
   private readonly agyAccess = new Map<string, AgyAccess>()
   /** Per-session serialization tail for config mutations and agy access restarts. */
@@ -1145,6 +1147,7 @@ export class AcpConnection implements AgentConnection {
           (init._meta as { steering?: { supported?: unknown } } | null | undefined)?.steering
             ?.supported === true ||
           (this.agy && steersAgy(init.agentInfo?.version ?? null)),
+        additionalDirectories: Boolean(session.additionalDirectories),
         mcpHttp:
           caps.mcpCapabilities?.http === true || takesHttpUndeclared(this.hooks.agentId, init),
         mcpSse: caps.mcpCapabilities?.sse === true,
@@ -1163,6 +1166,7 @@ export class AcpConnection implements AgentConnection {
     this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
     this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
     this.appendsSystemPrompt = this.agy && takesSystemPromptAppend(result.version, caps)
+    this.supportsAdditionalDirectories = result.capabilities.additionalDirectories === true
     this.naming = mcpNaming(init.agentInfo)
     this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
     this.subagents?.stop()
@@ -1322,6 +1326,13 @@ export class AcpConnection implements AgentConnection {
     return out && Object.keys(out).length > 0 ? out : undefined
   }
 
+  private extraDirectories(
+    options: SessionOptions,
+  ): { additionalDirectories: string[] } | Record<string, never> {
+    if (!this.supportsAdditionalDirectories || !options.additionalDirectories?.length) return {}
+    return { additionalDirectories: [...options.additionalDirectories] }
+  }
+
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     const started = this.meta(options)
     const meta =
@@ -1333,6 +1344,7 @@ export class AcpConnection implements AgentConnection {
       return this.call(() =>
         this.connection.agent.request(methods.agent.session.new, {
           cwd,
+          ...this.extraDirectories(options),
           mcpServers: mcpServers(options.mcpServers),
           ...(sent ? { _meta: sent } : {}),
         }),
@@ -1380,6 +1392,7 @@ export class AcpConnection implements AgentConnection {
       this.connection.agent.request(methods.agent.session.load, {
         sessionId,
         cwd,
+        ...this.extraDirectories(options),
         mcpServers: mcpServers(options.mcpServers),
         ...(meta ? { _meta: meta } : {}),
       }),
@@ -1411,6 +1424,7 @@ export class AcpConnection implements AgentConnection {
         this.connection.agent.request(methods.agent.session.resume, {
           sessionId,
           cwd,
+          ...this.extraDirectories(options),
           mcpServers: mcpServers(options.mcpServers),
           ...(sent ? { _meta: sent } : {}),
         }),
@@ -1484,6 +1498,7 @@ export class AcpConnection implements AgentConnection {
       this.connection.agent.request(methods.agent.session.fork, {
         sessionId,
         cwd,
+        ...this.extraDirectories(options),
         mcpServers: mcpServers(options.mcpServers),
         ...(forkMeta ? { _meta: forkMeta } : {}),
       }),

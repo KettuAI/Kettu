@@ -15,6 +15,7 @@ export const HARNESS_CAPABILITY_IDS = [
   'fork',
   'imageInput',
   'mcp',
+  'additionalDirectories',
   'contextBreakdown',
   'usageHistory',
   'planLimits',
@@ -86,6 +87,7 @@ export interface RuntimeCapabilitiesSnapshot {
   readonly forkSession?: boolean
   readonly forkAtMessage?: boolean
   readonly mcpHttp?: boolean | null
+  readonly additionalDirectories?: boolean
   readonly prompt?: { readonly image: boolean } | null
 }
 
@@ -116,6 +118,11 @@ const ACP_DYNAMIC_IMAGE: HarnessCapabilityEntry = {
 const ACP_DYNAMIC_MCP: HarnessCapabilityEntry = {
   status: 'partial',
   note: 'acpStdioAlwaysHttpDepends',
+}
+
+const ACP_DYNAMIC_ADDITIONAL_DIRS: HarnessCapabilityEntry = {
+  status: 'partial',
+  note: 'dependsOnAcpAdapter',
 }
 
 const NO_SILENT_DELETE: HarnessCapabilityEntry = {
@@ -169,6 +176,7 @@ function acpProfile(
     fork: ACP_DYNAMIC_FORK,
     imageInput: ACP_DYNAMIC_IMAGE,
     mcp: ACP_DYNAMIC_MCP,
+    additionalDirectories: ACP_DYNAMIC_ADDITIONAL_DIRS,
     contextBreakdown: UNAVAILABLE,
     usageHistory: UNAVAILABLE,
     planLimits,
@@ -190,6 +198,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fork: SUPPORTED,
     imageInput: SUPPORTED,
     mcp: SUPPORTED,
+    additionalDirectories: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
     planLimits: SUPPORTED,
@@ -207,6 +216,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fork: SUPPORTED,
     imageInput: SUPPORTED,
     mcp: SUPPORTED,
+    additionalDirectories: SUPPORTED,
     contextBreakdown: {
       status: 'partial',
       gapReason: 'upstream',
@@ -224,6 +234,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fork: SUPPORTED,
     imageInput: SUPPORTED,
     mcp: SUPPORTED,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
     contextBreakdown: UNAVAILABLE,
     usageHistory: SUPPORTED,
     planLimits: SUPPORTED,
@@ -245,6 +256,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
       gapReason: 'upstream',
       note: 'piExtensionRequired',
     },
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
     contextBreakdown: UNAVAILABLE,
     usageHistory: SUPPORTED,
     planLimits: LIMITS_PROVIDER_MANAGED,
@@ -265,6 +277,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fork: UPSTREAM_UNAVAILABLE,
     imageInput: SUPPORTED,
     mcp: SUPPORTED,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
     contextBreakdown: UNAVAILABLE,
     usageHistory: {
       status: 'partial',
@@ -282,6 +295,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fork: UPSTREAM_UNAVAILABLE,
     imageInput: SUPPORTED,
     mcp: SUPPORTED,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
     contextBreakdown: UNAVAILABLE,
     usageHistory: UNAVAILABLE,
     planLimits: {
@@ -408,6 +422,11 @@ function refineWithRuntime(
     return runtime.mcpHttp
       ? SUPPORTED
       : { status: 'partial', gapReason: 'upstream', note: 'acpStdioOnlyNoHttp' }
+  }
+
+  if (id === 'additionalDirectories' && entry.note === 'dependsOnAcpAdapter' && observed) {
+    if (runtime.additionalDirectories === true) return SUPPORTED
+    if (runtime.additionalDirectories === false) return UPSTREAM_UNAVAILABLE
   }
 
   return entry

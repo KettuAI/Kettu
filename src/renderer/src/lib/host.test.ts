@@ -147,12 +147,58 @@ describe('project update and multi-folder host path qualification', () => {
       agentId: 'fake-agent',
       projectPath: '/work/docs',
       projectOwner: '/work/app',
+      folders: ['/work/docs', '/work/app', '/work/api'],
     })
     expect(session).toEqual({
       id: 's1',
       agentId: 'fake-agent',
       projectPath: onHost(HOST_A, '/work/docs'),
       projectOwner: onHost(HOST_A, '/work/app'),
+      folders: [
+        onHost(HOST_A, '/work/docs'),
+        onHost(HOST_A, '/work/app'),
+        onHost(HOST_A, '/work/api'),
+      ],
+    })
+
+    const listedSessions = fromHost(HOST_A, 'sessions.list', [
+      {
+        id: 's2',
+        agentId: 'codex',
+        projectPath: '/work/app',
+        folders: ['/work/app', '/work/app/api', '/srv/cloud'],
+      },
+    ])
+    expect(listedSessions).toEqual([
+      {
+        id: 's2',
+        agentId: 'codex',
+        projectPath: onHost(HOST_A, '/work/app'),
+        folders: [
+          onHost(HOST_A, '/work/app'),
+          onHost(HOST_A, '/work/app/api'),
+          onHost(HOST_A, '/srv/cloud'),
+        ],
+      },
+    ])
+
+    const summaryEvent = fromHostEvent(HOST_A, {
+      type: 'session.summary',
+      summary: {
+        id: 's3',
+        agentId: 'claude-code',
+        projectPath: '/work/app',
+        folders: ['/work/app', '/srv/cloud'],
+      } as never,
+    })
+    expect(summaryEvent).toEqual({
+      type: 'session.summary',
+      summary: {
+        id: 's3',
+        agentId: 'claude-code',
+        projectPath: onHost(HOST_A, '/work/app'),
+        folders: [onHost(HOST_A, '/work/app'), onHost(HOST_A, '/srv/cloud')],
+      },
     })
   })
 

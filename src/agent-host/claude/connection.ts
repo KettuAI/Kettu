@@ -693,6 +693,7 @@ export class ClaudeConnection implements AgentConnection {
         logout: true,
         steering: true,
         rewind: true,
+        additionalDirectories: true,
         mcpHttp: true,
         mcpSse: true,
         mcpStdio: true,
@@ -1200,6 +1201,7 @@ export class ClaudeConnection implements AgentConnection {
           ...servers.flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? []))),
           ...(options.memory ? [options.memory.text] : []),
           ...(options.role ? [options.role] : []),
+          ...(options.workspace ? [options.workspace] : []),
         ]
     const cli = await this.runnableCli()
     // Written last, so nothing that could still fail leaves them behind.
@@ -1222,6 +1224,9 @@ export class ClaudeConnection implements AgentConnection {
     let spawned = false
     const queryOptions: QueryOptions = {
       cwd,
+      ...(!bare && options.additionalDirectories?.length
+        ? { additionalDirectories: [...options.additionalDirectories] }
+        : {}),
       env,
       pathToClaudeCodeExecutable: cli,
       spawnClaudeCodeProcess: (spawn) => {
