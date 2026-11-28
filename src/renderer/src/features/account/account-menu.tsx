@@ -17,7 +17,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { RELEASES_URL, releaseUrl } from '@shared/updates'
+import { RELEASES_URL } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -31,7 +31,7 @@ import { switchHost } from '@renderer/stores/host-switch'
 import { isAway, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useUpdatesStore } from '@renderer/stores/updates'
+import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings, showShortcuts, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { chosenHost, systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
@@ -311,7 +311,23 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
       shortcut: latest ?? undefined,
       onSelect: () => {
         close()
-        openPage(latest ? releaseUrl(latest) : RELEASES_URL)
+        if (latest) {
+          const isReady = state?.kind === 'ready' && state.version === latest
+          const fromVersion = isReady
+            ? status?.current && status.current !== latest
+              ? status.current
+              : null
+            : status?.updatedFrom && status.current === latest
+              ? status.updatedFrom
+              : null
+          openReleaseNotes({
+            version: latest,
+            fromVersion,
+            context: isReady ? 'pending' : fromVersion ? 'updated' : 'about',
+          })
+        } else {
+          openPage(RELEASES_URL)
+        }
       },
     },
     {

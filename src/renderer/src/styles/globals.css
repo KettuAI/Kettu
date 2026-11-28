@@ -2543,3 +2543,48 @@ body > div[id^='dkettu-mermaid-'] {
   font-size: var(--code-size);
   line-height: calc(21px + var(--code-line-height-offset));
 }
+
+/* Restrained plain-Markdown fallback typography inside the in-app Release Notes modal. */
+.rn-prose h1,
+.rn-prose h2,
+.rn-prose h3,
+.rn-prose h4 {
+  margin: 14px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--shell-ink);
+}
+.rn-prose h1:first-child,
+.rn-prose h2:first-child,
+.rn-prose h3:first-child,
+.rn-prose h4:first-child {
+  margin-top: 0;
+}
+.rn-prose p {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+}
+.rn-prose blockquote {
+  margin: 10px 0 12px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--border-strong);
+  background: var(--bg-subtle);
+  border-radius: 0 8px 8px 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+.rn-prose pre {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-x: auto;
+  color: var(--text-primary);
+}
+.rn-prose pre code {
+  background: none;
+  color: inherit;
+  padding: 0;
+}

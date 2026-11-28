@@ -388,9 +388,7 @@ function AppCard({
 }) {
   const { t } = useTranslation('updates')
   const text = appUpdateText(notice)
-  const hit = text.href
-    ? () => window.open(text.href!, '_blank', 'noopener')
-    : () => runAppAction(text.action)
+  const hit = () => runAppAction(text.action, notice)
   return (
     <CardFrame
       label={label}

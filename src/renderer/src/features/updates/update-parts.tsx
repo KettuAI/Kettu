@@ -13,7 +13,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Button, buttonVariants } from '@renderer/components/ui/button'
+import { Button } from '@renderer/components/ui/button'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
 import { runningSessions, updateHarnessNow } from './harness-updates'
 import { CARD_BUTTON, runAppAction } from './update-actions'
@@ -54,24 +54,15 @@ export function CardButton({
   )
 }
 
-/** The app's action: Restart, Update and Download run here, What's new opens the browser. */
+/** The app's action: Restart, Update, Download, and What's new all run in-app. */
 export function AppAction({ notice }: { notice: AppUpdateNotice }) {
   const text = appUpdateText(notice)
   if (!text.action) return null
-  if (text.href) {
-    return (
-      <a
-        href={text.href}
-        target="_blank"
-        rel="noreferrer"
-        className={buttonVariants({ variant: 'secondary', size: 'xs', className: CARD_BUTTON })}
-      >
-        {text.actionLabel}
-      </a>
-    )
-  }
   return (
-    <CardButton primary onClick={() => runAppAction(text.action)}>
+    <CardButton
+      primary={text.action !== 'whats-new'}
+      onClick={() => runAppAction(text.action, notice)}
+    >
       {text.actionLabel}
     </CardButton>
   )

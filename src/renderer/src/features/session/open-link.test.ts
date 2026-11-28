@@ -880,7 +880,8 @@ describe('representative session UI call sites route clicks cleanly (#2848)', ()
       "openLinkIn(request.url, 'browser', null)",
     )
     expect(readSource('src/features/settings/sections.tsx')).toContain('target="_blank"')
-    expect(readSource('src/features/updates/update-dialog.tsx')).toContain('target="_blank"')
+    expect(readSource('src/features/updates/update-dialog.tsx')).toContain('openReleaseNotes(')
+    expect(readSource('src/features/updates/release-notes-dialog.tsx')).toContain('target="_blank"')
     expect(readSource('src/features/account/account-menu.tsx')).toContain(
       "window.open(url, '_blank', 'noreferrer')",
     )

@@ -172,8 +172,48 @@ export function restartWaitsFor(session: BusySession): boolean {
   return session.turnStartedAt !== null || (session.background?.subagents.length ?? 0) > 0
 }
 
+export interface ReleaseNotes {
+  /** Normalized semver version without a leading `v`, e.g. `0.1.35`. */
+  version: string
+  /** ISO 8601 publication timestamp from GitHub Release, or null when unavailable. */
+  publishedAt: string | null
+  /** Full Markdown release notes body (unmodified for client-side parsing or Markdown fallback). */
+  body: string
+  /** Canonical GitHub release page URL for explicit external opening. */
+  htmlUrl: string
+}
+
+const RELEASE_VERSION_MAX_LENGTH = 64
+const RELEASE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+
+/**
+ * Validates and normalizes a release version tag (`0.1.35` or `v0.1.35` -> `0.1.35`).
+ * Rejects path separators, query/fragment characters, `..` segments, whitespace, and oversized input.
+ */
+export function normalizeReleaseVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  if (/[\p{Cc}]/u.test(value)) return null
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > RELEASE_VERSION_MAX_LENGTH) return null
+  const normalized = trimmed.startsWith('v') || trimmed.startsWith('V') ? trimmed.slice(1) : trimmed
+  if (normalized.includes('..')) return null
+  return RELEASE_VERSION_PATTERN.test(normalized) ? normalized : null
+}
+
 export const RELEASES_URL = 'https://github.com/KettuAI/Kettu/releases'
+export const GITHUB_RELEASE_API_URL = 'https://api.github.com/repos/KettuAI/Kettu/releases/tags'
 
 export function releaseUrl(version: string): string {
-  return `${RELEASES_URL}/tag/v${version}`
+  const normalized = normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
+  return `${RELEASES_URL}/tag/v${normalized}`
+}
+
+export function releaseApiUrl(version: string): string {
+  const normalized = normalizeReleaseVersion(version)
+  if (!normalized) throw new Error(`Invalid release version: ${version}`)
+  return `${GITHUB_RELEASE_API_URL}/v${encodeURIComponent(normalized)}`
+}
+
+export function releaseIssueUrl(number: number | string): string {
+  return `https://github.com/KettuAI/Kettu/issues/${number}`
 }

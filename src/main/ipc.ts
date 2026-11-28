@@ -729,6 +729,7 @@ export function registerIpcHandlers({
   handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
   handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
   handle('update:dismiss', 0, () => updater.dismiss())
+  handle('update:release-notes', 1, (_, version) => updater.releaseNotes(version))
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()

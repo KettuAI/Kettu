@@ -2,12 +2,12 @@ import type { ReactNode } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import { RELEASES_URL, releaseUrl } from '@shared/updates'
+import { RELEASES_URL } from '@shared/updates'
 import { Button } from '@renderer/components/ui/button'
 import { PopoverTitle } from '@renderer/components/ui/popover'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
-import { useUpdatesStore } from '@renderer/stores/updates'
+import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
 import {
@@ -45,14 +45,40 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
         <PopoverTitle className="flex-1 text-control leading-4 font-semibold">
           {t('review.title')}
         </PopoverTitle>
-        <a
-          href={latest ? releaseUrl(latest) : RELEASES_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="rounded-xs text-small text-tertiary outline-none hover:text-secondary focus-visible:focus-ring"
-        >
-          {t('whatsNew')}
-        </a>
+        {latest ? (
+          <button
+            type="button"
+            onClick={() =>
+              openReleaseNotes({
+                version: latest,
+                fromVersion:
+                  app?.notice.kind === 'updated'
+                    ? app.notice.from
+                    : app && current && current !== latest
+                      ? current
+                      : null,
+                context:
+                  app?.notice.kind === 'ready'
+                    ? 'pending'
+                    : app?.notice.kind === 'updated'
+                      ? 'updated'
+                      : 'about',
+              })
+            }
+            className="cursor-pointer rounded-xs border-0 bg-transparent p-0 text-small text-tertiary outline-none hover:text-secondary focus-visible:focus-ring"
+          >
+            {t('whatsNew')}
+          </button>
+        ) : (
+          <a
+            href={RELEASES_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-xs text-small text-tertiary outline-none hover:text-secondary focus-visible:focus-ring"
+          >
+            {t('whatsNew')}
+          </a>
+        )}
       </div>
       <ul className="flex flex-col">
         {app?.kind === 'app' && (

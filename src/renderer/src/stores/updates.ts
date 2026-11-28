@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { AgentId } from '@shared/thread'
-import type { UpdateStatus } from '@shared/updates'
+import { normalizeReleaseVersion, type ReleaseNotes, type UpdateStatus } from '@shared/updates'
 import { readJson, writeJson } from '@renderer/lib/storage'
 
 /** A harness update asked for in the batch the update card follows, with how it ended so far. */
@@ -12,6 +12,18 @@ export interface HarnessBatchEntry {
   ended: 'updated' | 'failed' | null
 }
 
+/** Where the in-app release notes modal was opened from, controlling header badges and footer CTAs. */
+export type ReleaseNotesContext = 'updated' | 'pending' | 'about'
+
+export interface ReleaseNotesTarget {
+  version: string
+  /** Previous version shown as a span (`0.1.34 → 0.1.35`) when applicable. */
+  fromVersion?: string | null
+  context: ReleaseNotesContext
+  /** Renders an explicit backdrop layer when opened above Settings or another dialog. */
+  overDialog?: boolean
+}
+
 interface UpdatesStore {
   status: UpdateStatus | null
   /** Set for 4 s after a check the user started found nothing. */
@@ -20,6 +32,8 @@ interface UpdatesStore {
   updatedDismissed: boolean
   /** The dialog that restarts into a downloaded update, which only Restart opens. */
   dialogOpen: boolean
+  /** Target release currently shown in the in-app release notes modal, or null when closed. */
+  releaseNotesTarget: ReleaseNotesTarget | null
   /** Harness updates asked for that wait for the harness's running sessions to end. */
   harnessWaiting: AgentId[]
   /** Harness updates asked for that wait their turn behind the one installing. */
@@ -42,6 +56,7 @@ export const useUpdatesStore = create<UpdatesStore>()(() => ({
   justChecked: false,
   updatedDismissed: false,
   dialogOpen: false,
+  releaseNotesTarget: null,
   harnessWaiting: [],
   harnessQueued: [],
   harnessInstalling: null,
@@ -58,6 +73,39 @@ export function askUpdateList(): void {
 /** Shows what the downloaded update brings, with Restart now and Later. */
 export function openUpdateDialog(open = true): void {
   useUpdatesStore.setState({ dialogOpen: open })
+}
+
+/** Opens the in-app release notes modal for a specific version without launching a browser. */
+export function openReleaseNotes(target: ReleaseNotesTarget): void {
+  useUpdatesStore.setState({ releaseNotesTarget: target })
+}
+
+/** Closes the in-app release notes modal while preserving underlying context. */
+export function closeReleaseNotes(): void {
+  useUpdatesStore.setState({ releaseNotesTarget: null })
+}
+
+// Renderer-side memory cache so revisiting a release renders synchronously without flicker.
+const releaseNotesCache = new Map<string, ReleaseNotes>()
+
+export function releaseNotesCacheKey(version: string): string {
+  return normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
+}
+
+export function getCachedReleaseNotes(version: string): ReleaseNotes | undefined {
+  return releaseNotesCache.get(releaseNotesCacheKey(version))
+}
+
+export function setCachedReleaseNotes(notes: ReleaseNotes): void {
+  releaseNotesCache.set(releaseNotesCacheKey(notes.version), notes)
+}
+
+export function deleteCachedReleaseNotes(version: string): void {
+  releaseNotesCache.delete(releaseNotesCacheKey(version))
+}
+
+export function clearReleaseNotesCache(): void {
+  releaseNotesCache.clear()
 }
 
 export function setSettingsDot(on: boolean): void {

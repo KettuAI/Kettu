@@ -295,7 +295,15 @@
     "stalled": "下载已经 {{seconds}} 秒没有进展",
     "noDiskImage": "这个更新没有适用于这台 Mac 的安装程序",
     "diskImageMismatch": "下载的安装程序与发布版的校验和不一致",
-    "openFailed": "无法打开已下载的安装程序：{{reason}}"
+    "openFailed": "无法打开已下载的安装程序：{{reason}}",
+    "invalidVersion": "无效的版本号",
+    "releaseNotesNotFound": "在 GitHub 上未找到 v{{version}} 的更新说明。",
+    "releaseNotesRateLimited": "GitHub API 请求频率受限（HTTP {{status}}）。",
+    "releaseNotesHttpError": "读取更新说明时 GitHub 返回 HTTP {{status}}。",
+    "releaseNotesInvalid": "从 GitHub 返回的更新说明格式无效。",
+    "releaseNotesTooLarge": "更新说明内容过大，无法读取。",
+    "releaseNotesTimeout": "连接 GitHub 读取更新说明超时。",
+    "releaseNotesFailed": "无法读取更新说明：{{reason}}"
   },
   "marketKeys": {
     "valueEmpty": "“{{name}}”的值是空的；要删除请清除这一项",

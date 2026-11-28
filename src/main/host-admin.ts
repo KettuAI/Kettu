@@ -48,6 +48,8 @@ import type { CatalogInstallResult, CatalogState, ThemeInstallResult } from '@sh
 import { isHarnessId } from '@shared/thread'
 import {
   isUpdateConfirmationAction,
+  normalizeReleaseVersion,
+  type ReleaseNotes,
   type UpdateConfirmationAction,
   type UpdateInitiator,
   type UpdateStatus,
@@ -204,6 +206,7 @@ export interface AdminUpdates {
   ): UpdateStatus
   revokeRemoteDevice?(deviceId: string): void
   dismiss(): void
+  releaseNotes?(version: unknown): Promise<ReleaseNotes>
 }
 
 /**
@@ -700,6 +703,15 @@ export class HostAdmin {
       case 'updates.dismiss':
         this.updates().dismiss()
         return null
+      case 'updates.releaseNotes': {
+        const version = normalizeReleaseVersion(fields(params).version)
+        if (!version) throw invalid('"version" must be a valid release version')
+        const updates = this.updates()
+        if (!updates.releaseNotes) {
+          throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+        }
+        return updates.releaseNotes(version)
+      }
       case 'computer.status': {
         if (!this.deps.computerStatus) {
           throw new AdminError('unavailable', t('hostAdmin.noComputerUse'))
