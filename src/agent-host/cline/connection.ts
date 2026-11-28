@@ -201,6 +201,7 @@ function instructions(options: SessionOptions): string | null {
     ...(options.memory ? [options.memory.text] : []),
     ...(options.role ? [options.role] : []),
     ...(options.workspace ? [options.workspace] : []),
+    ...(options.botContext ? [options.botContext] : []),
   ]
   return parts.length > 0 ? parts.join('\n\n') : null
 }

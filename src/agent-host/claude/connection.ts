@@ -1202,6 +1202,7 @@ export class ClaudeConnection implements AgentConnection {
           ...(options.memory ? [options.memory.text] : []),
           ...(options.role ? [options.role] : []),
           ...(options.workspace ? [options.workspace] : []),
+          ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
     // Written last, so nothing that could still fail leaves them behind.

@@ -1,4 +1,4 @@
-import type { UserContent } from '@shared/thread'
+import { stripLegacyBotContext, type UserContent } from '@shared/thread'
 
 /**
  * Full copyable text of a user prompt: every text part and link URI joined by newlines, matching
@@ -6,7 +6,9 @@ import type { UserContent } from '@shared/thread'
  */
 export function userText(content: readonly UserContent[]): string {
   return content
-    .map((c) => (c.type === 'text' ? c.text : c.ref.kind === 'link' ? c.ref.uri : ''))
+    .map((c) =>
+      c.type === 'text' ? stripLegacyBotContext(c.text) : c.ref.kind === 'link' ? c.ref.uri : '',
+    )
     .filter(Boolean)
     .join('\n')
 }

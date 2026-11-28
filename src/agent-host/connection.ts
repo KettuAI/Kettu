@@ -461,6 +461,8 @@ export interface SessionOptions {
   role?: string
   /** Multi-directory workspace context block injected alongside Kettu's guide, memory, and role. */
   workspace?: string
+  /** Bot main conversation context block (role, memory, authorized targets, active work). */
+  botContext?: string
   /** Extra authorized directories outside `cwd` granted to this session. */
   additionalDirectories?: readonly string[]
   /**

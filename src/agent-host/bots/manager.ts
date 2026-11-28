@@ -101,6 +101,8 @@ export interface BotSessionBridge {
   deleteSession(sessionId: string): Promise<void>
   /** Cancels a currently running turn on a local session if supported. */
   cancelSession?(sessionId: string): Promise<void>
+  /** Marks a Bot main session so its next turn injects refreshed Bot context without altering thread display. */
+  markBotContextDirty?(sessionId: string): void
   /** Detaches all historical work and non-empty main sessions of a Bot into regular user sessions. */
   detachBotSessions(botId: string): Promise<number>
   /** Permanently deletes all local work and main sessions owned by a Bot; returns deleted IDs. */
@@ -270,8 +272,6 @@ export class BotManager {
   private readonly bots = new Map<string, Bot>()
   private readonly roles = new Map<string, string>()
   private readonly requests = new Map<string, BotRequest>()
-  /** Main sessions that already received their role/memory/target preamble. */
-  private readonly primedMainSessions = new Set<string>()
   /** Consecutive unattended report wakeups since the last user message. */
   private readonly unattendedRounds = new Map<string, number>()
   /** Coalesced completion reports and debounce timers per Bot. */
@@ -655,7 +655,7 @@ export class BotManager {
         changes.targets !== undefined) &&
       next.mainSessionId
     ) {
-      this.primedMainSessions.delete(next.mainSessionId)
+      this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
     }
     await this.channels.syncAll()
     return this.emitBotChanged(next)
@@ -676,9 +676,6 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
 
-    if (bot.mainSessionId) {
-      this.primedMainSessions.delete(bot.mainSessionId)
-    }
     if (keepSessions) {
       await this.deps.sessions.detachBotSessions(botId)
     } else {
@@ -912,7 +909,6 @@ export class BotManager {
 
   /** Archives a non-empty main session for history review, or deletes an empty untouched shell. */
   private async retireMainSession(sessionId: string): Promise<void> {
-    this.primedMainSessions.delete(sessionId)
     if (this.deps.sessions.isBotMainNonEmpty?.(sessionId) === false) {
       await this.deps.sessions.deleteSession(sessionId).catch(() => {})
     } else {
@@ -956,7 +952,19 @@ export class BotManager {
     return this.emitBotChanged(updated)
   }
 
-  /** Builds the system preamble injected on the first message of a Bot's main conversation. */
+  /**
+   * Builds the hidden `<kettu-bot-context>` system block for a Bot's main conversation so
+   * `SessionManager` injects it via system instructions or wire-only prompt prefix rather than
+   * mutating the stored user message bubble.
+   */
+  async mainContextPreamble(botId: string): Promise<string | null> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) return null
+    return this.buildMainContextPreamble(bot)
+  }
+
+  /** Builds the system preamble injected into a Bot's main conversation. */
   private async buildMainContextPreamble(bot: Bot): Promise<string> {
     const role = (this.roles.get(bot.id) ?? '').trim()
     const targets = await this.listTargets(bot.id)
@@ -1018,17 +1026,6 @@ export class BotManager {
         ? [...params.content]
         : [{ type: 'text', text: params.text }]
 
-    if (!this.primedMainSessions.has(sessionId)) {
-      const preamble = await this.buildMainContextPreamble(bot)
-      this.primedMainSessions.add(sessionId)
-      const firstText = blocks.findIndex((b) => b.type === 'text')
-      if (firstText >= 0) {
-        const orig = blocks[firstText] as Extract<UserContent, { type: 'text' }>
-        blocks[firstText] = { type: 'text', text: `${preamble}\n\n${orig.text}` }
-      } else {
-        blocks.unshift({ type: 'text', text: preamble })
-      }
-    }
     await this.deps.sessions.sendMessage(sessionId, blocks)
     const view = await this.emitBotChanged(this.bots.get(bot.id)!)
     return { sessionId, bot: view }

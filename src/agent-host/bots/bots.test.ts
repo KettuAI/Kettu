@@ -119,6 +119,7 @@ function makeFakeSessionBridge() {
   const dispatches: Array<{ sessionId: string; requestId: string; status: string }> = []
   const archived: string[] = []
   const deleted: string[] = []
+  const dirtyMainSessions: string[] = []
   const detachedBots: string[] = []
   const deletedBots: string[] = []
   const createdMainTitles: Array<{ sessionId: string; title: string }> = []
@@ -149,6 +150,9 @@ function makeFakeSessionBridge() {
       sent.push({ sessionId, text, kettu: options?.kettu })
       const main = mainSessions.get(sessionId)
       if (main) main.nonEmpty = true
+    }),
+    markBotContextDirty: vi.fn((sessionId) => {
+      dirtyMainSessions.push(sessionId)
     }),
     readLatestReply: vi.fn(async (sessionId) => `Done reply from ${sessionId}`),
     archiveSession: vi.fn(async (sessionId) => {
@@ -208,6 +212,7 @@ function makeFakeSessionBridge() {
     dispatches,
     archived,
     deleted,
+    dirtyMainSessions,
     detachedBots,
     deletedBots,
     createdMainTitles,
@@ -336,9 +341,16 @@ describe('BotManager & BotTools', () => {
         title: '帮我看下两个项目',
       }),
     )
-    expect(sessions.sent[0]?.text).toContain('<kettu-bot-context>')
-    expect(sessions.sent[0]?.text).toContain('dedicated scratch workspace')
-    expect(sessions.sent[0]?.text).toContain('dispatch_bot_session')
+    expect(sessions.sent[0]?.text).toBe('帮我看下两个项目')
+    expect(sessions.sent[0]?.text).not.toContain('<kettu-bot-context>')
+    const preamble = await manager.mainContextPreamble(bot.id)
+    expect(preamble).toContain('<kettu-bot-context>')
+    expect(preamble).toContain('dedicated scratch workspace')
+    expect(preamble).toContain('dispatch_bot_session')
+
+    // Updating role instructions marks the existing main session dirty for hidden wire refresh.
+    await manager.update(bot.id, { roleMarkdown: 'Focus on P0 bugs first.' })
+    expect(sessions.dirtyMainSessions).toContain(sessions.sent[0]?.sessionId)
 
     // 1. Local dispatch + idempotent dedupKey.
     const r1 = await manager.dispatch({
@@ -881,17 +893,19 @@ describe('BotManager & BotTools', () => {
         }),
       ).rejects.toMatchObject({ code: 'forbidden' })
 
-      // 7. buildMainContextPreamble only injects authorized targets for that Bot.
+      // 7. mainContextPreamble only injects authorized targets for that Bot, and sendMain keeps user text clean.
       const sentBefore = sessions.sent.length
       await reloaded.sendMain({ botId: localBot.id, text: 'Hello local bot' })
-      const localPreamble = sessions.sent[sentBefore]?.text ?? ''
+      expect(sessions.sent[sentBefore]?.text).toBe('Hello local bot')
+      const localPreamble = (await reloaded.mainContextPreamble(localBot.id)) ?? ''
       expect(localPreamble).toContain('/Users/dev/app')
       expect(localPreamble).not.toContain('Linux Build Box')
       expect(localPreamble).not.toContain('/srv/api')
 
       const sentBeforeSel = sessions.sent.length
       await reloaded.sendMain({ botId: migratedList.id, text: 'Hello selected bot' })
-      const selPreamble = sessions.sent[sentBeforeSel]?.text ?? ''
+      expect(sessions.sent[sentBeforeSel]?.text).toBe('Hello selected bot')
+      const selPreamble = (await reloaded.mainContextPreamble(migratedList.id)) ?? ''
       expect(selPreamble).toContain('/Users/dev/app')
       expect(selPreamble).not.toContain('/Users/dev/other')
       expect(selPreamble).not.toContain('Linux Build Box')

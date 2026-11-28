@@ -521,4 +521,37 @@ describe('UserContentView integration', () => {
     )
     expect(withRepo).toContain('data-streamdown="inline-code">#123</code>')
   })
+
+  it('strips legacy <kettu-bot-context> preamble in UserContentView and userText while preserving inline mentions', async () => {
+    const { stripLegacyBotContext } = await import('@shared/thread')
+    const { UserContentView } = await import('./user-content')
+    const { userText } = await import('./user-text')
+
+    const legacy =
+      '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager" (@dev).\n## Role instructions (ROLE.md)\nLead.\n</kettu-bot-context>\n\n1'
+    expect(stripLegacyBotContext(legacy)).toBe('1')
+    expect(stripLegacyBotContext('<kettu-bot-context>\nOnly preamble\n</kettu-bot-context>')).toBe(
+      '',
+    )
+    expect(
+      stripLegacyBotContext('Please inspect <kettu-bot-context>\nblock\n</kettu-bot-context>'),
+    ).toBe('Please inspect <kettu-bot-context>\nblock\n</kettu-bot-context>')
+
+    const html = renderToStaticMarkup(
+      createElement(UserContentView, {
+        content: [{ type: 'text', text: legacy }],
+      }),
+    )
+    expect(html).not.toContain('kettu-bot-context')
+    expect(html).not.toContain('Role instructions')
+    expect(html).toContain('>1<')
+
+    expect(userText([{ type: 'text', text: legacy }])).toBe('1')
+    expect(
+      userText([
+        { type: 'text', text: '<kettu-bot-context>\nOnly preamble\n</kettu-bot-context>' },
+        { type: 'text', text: 'actual prompt' },
+      ]),
+    ).toBe('actual prompt')
+  })
 })
