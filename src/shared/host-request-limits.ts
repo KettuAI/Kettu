@@ -429,6 +429,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'genui.saveState': HOST_MS,
   'genui.submit': AGENT_MS,
   'genui.dismiss': HOST_MS,
+  'genui.promote': HOST_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

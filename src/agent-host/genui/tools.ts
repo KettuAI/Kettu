@@ -8,9 +8,13 @@ import {
   buildGenUiFallbackMarkdown,
   GENUI_INTERACTIONS,
   GENUI_LIMITS,
+  GENUI_MODES,
+  validateGenUiHeight,
+  validateGenUiHtml,
   validateGenUiSpec,
   validateGenUiState,
   type GenUiInteraction,
+  type GenUiMode,
   type GenUiSpec,
   type GenUiState,
   type GenUiStatus,
@@ -31,16 +35,19 @@ export const GENUI_TOOLS: Tool[] = [
     name: RENDER_UI_TOOL,
     title: 'Render interactive UI in session',
     description:
-      'Renders or updates an inline interactive UI card in this session (configurator, table, ' +
-      'chart, form). Omit id to create; pass id to update or continue waiting. Read guide topic ' +
-      'genui before first use.',
+      'Renders or updates an inline interactive UI card in this session (mode "spec" for native ' +
+      'configurators/tables/charts/forms, or mode "html" for sandboxed custom SVG/Canvas micro-apps). ' +
+      'Omit id to create; pass id to update or continue waiting. Read guide topic genui before first use.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 1, maxLength: ID_CHARS },
+        mode: { type: 'string', enum: [...GENUI_MODES] },
         title: { type: 'string', minLength: 1, maxLength: GENUI_LIMITS.maxTitleChars },
         interaction: { type: 'string', enum: [...GENUI_INTERACTIONS] },
         spec: { type: 'object' },
+        html: { type: 'string' },
+        height: { type: 'number' },
         state: { type: 'object' },
         patchState: { type: 'object' },
         status: { type: 'string', enum: ['active', 'waiting', 'submitted', 'dismissed'] },
@@ -59,17 +66,23 @@ export function isGenUiToolName(name: string): boolean {
 }
 
 export interface GenUiCreateRequest {
+  mode: GenUiMode
   title: string
   interaction: GenUiInteraction
-  spec: GenUiSpec
+  spec?: GenUiSpec
+  html?: string
+  height?: number
   state: GenUiState
   fallbackMarkdown: string
 }
 
 export interface GenUiUpdateRequest {
+  mode?: GenUiMode
   title?: string
   interaction?: GenUiInteraction
   spec?: GenUiSpec
+  html?: string
+  height?: number
   patchState?: GenUiState
   status?: Extract<GenUiStatus, 'active' | 'waiting' | 'submitted' | 'dismissed'>
   fallbackMarkdown?: string
@@ -133,9 +146,12 @@ function failed(message: string): CallToolResult {
 
 const ALLOWED_KEYS = new Set([
   'id',
+  'mode',
   'title',
   'interaction',
   'spec',
+  'html',
+  'height',
   'state',
   'patchState',
   'status',
@@ -240,8 +256,28 @@ export class GenUiTools {
       throw new Refusal('interaction must be "passive" or "blocking".')
     }
 
-    const specCheck = validateGenUiSpec(input.spec)
-    if (!specCheck.ok) throw new Refusal(`Invalid spec: ${specCheck.error}`)
+    const modeRaw =
+      input.mode ?? (input.html !== undefined && input.spec === undefined ? 'html' : 'spec')
+    if (modeRaw !== 'spec' && modeRaw !== 'html') {
+      throw new Refusal('mode must be "spec" or "html".')
+    }
+
+    let spec: GenUiSpec | undefined
+    let html: string | undefined
+    let height: number | undefined
+
+    if (modeRaw === 'spec') {
+      const specCheck = validateGenUiSpec(input.spec)
+      if (!specCheck.ok) throw new Refusal(`Invalid spec: ${specCheck.error}`)
+      spec = specCheck.value
+    } else {
+      const htmlCheck = validateGenUiHtml(input.html)
+      if (!htmlCheck.ok) throw new Refusal(`Invalid html: ${htmlCheck.error}`)
+      html = htmlCheck.value
+      const heightCheck = validateGenUiHeight(input.height)
+      if (!heightCheck.ok) throw new Refusal(`Invalid height: ${heightCheck.error}`)
+      height = heightCheck.value
+    }
 
     const stateCheck =
       input.state === undefined
@@ -256,13 +292,16 @@ export class GenUiTools {
       }
       fallbackMarkdown = input.fallbackMarkdown
     } else {
-      fallbackMarkdown = buildGenUiFallbackMarkdown(title, specCheck.value, stateCheck.value)
+      fallbackMarkdown = buildGenUiFallbackMarkdown(title, spec, stateCheck.value)
     }
 
     const created = this.deps.create(sessionId, {
+      mode: modeRaw,
       title,
       interaction: interactionRaw,
-      spec: specCheck.value,
+      ...(spec ? { spec } : {}),
+      ...(html ? { html } : {}),
+      ...(height !== undefined ? { height } : {}),
       state: stateCheck.value,
       fallbackMarkdown,
     })
@@ -275,10 +314,11 @@ export class GenUiTools {
     }
 
     return reply(
-      `Rendered interactive GenUI card "${title}" (${created.entryId}). The user can interact ` +
-        'with it locally and click submit to send a follow-up.',
+      `Rendered interactive GenUI card "${title}" (${created.entryId}, mode: ${modeRaw}). ` +
+        'The user can interact with it locally and click submit to send a follow-up.',
       {
         id: created.entryId,
+        mode: modeRaw,
         status: created.status,
         interaction: interactionRaw,
       },
@@ -291,9 +331,12 @@ export class GenUiTools {
     input: Record<string, unknown>,
   ): Promise<CallToolResult> {
     const hasMutatingField =
+      input.mode !== undefined ||
       input.title !== undefined ||
       input.interaction !== undefined ||
       input.spec !== undefined ||
+      input.html !== undefined ||
+      input.height !== undefined ||
       input.state !== undefined ||
       input.patchState !== undefined ||
       input.status !== undefined ||
@@ -304,11 +347,17 @@ export class GenUiTools {
       const existing = this.jobs.get(sessionId)?.get(entryId)
       if (existing) return this.follow(sessionId, existing)
       throw new Refusal(
-        `GenUI card ${entryId} is not currently waiting. Provide spec, patchState, title, or status to update it.`,
+        `GenUI card ${entryId} is not currently waiting. Provide spec, html, patchState, title, or status to update it.`,
       )
     }
 
     const update: GenUiUpdateRequest = {}
+    if (input.mode !== undefined) {
+      if (input.mode !== 'spec' && input.mode !== 'html') {
+        throw new Refusal('mode must be "spec" or "html".')
+      }
+      update.mode = input.mode
+    }
     if (input.title !== undefined) {
       if (
         typeof input.title !== 'string' ||
@@ -331,6 +380,16 @@ export class GenUiTools {
       const specCheck = validateGenUiSpec(input.spec)
       if (!specCheck.ok) throw new Refusal(`Invalid spec: ${specCheck.error}`)
       update.spec = specCheck.value
+    }
+    if (input.html !== undefined) {
+      const htmlCheck = validateGenUiHtml(input.html)
+      if (!htmlCheck.ok) throw new Refusal(`Invalid html: ${htmlCheck.error}`)
+      update.html = htmlCheck.value
+    }
+    if (input.height !== undefined) {
+      const heightCheck = validateGenUiHeight(input.height)
+      if (!heightCheck.ok) throw new Refusal(`Invalid height: ${heightCheck.error}`)
+      if (heightCheck.value !== undefined) update.height = heightCheck.value
     }
     const rawPatch = input.patchState ?? input.state
     if (rawPatch !== undefined) {

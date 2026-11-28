@@ -1253,3 +1253,49 @@
   border-color: var(--danger-border);
   color: var(--danger);
 }
+
+/* Tier-2 sandboxed HTML micro-app iframe container */
+.ks-genui-html-wrap {
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.ks-genui-html-frame {
+  display: block;
+  width: 100%;
+  border: none;
+  background: transparent;
+}
+
+.ks-genui__promote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0.5px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.ks-genui__promote-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.ks-genui__promote-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

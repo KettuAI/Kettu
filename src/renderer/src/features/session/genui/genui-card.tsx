@@ -4,6 +4,7 @@ import {
   ArrowRight01Icon,
   CancelCircleIcon,
   CheckmarkCircle02Icon,
+  LinkSquare02Icon,
   RotateLeft01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -19,8 +20,10 @@ import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from '../entries/helpers'
+import { GenUiHtmlFrame } from './genui-html-frame'
 import { GenUiButtonView, GenUiNodeList, type GenUiRenderContext } from './genui-nodes'
 
 const SAVE_DEBOUNCE_MS = 400
@@ -32,12 +35,15 @@ export interface GenUiCardCallbacks {
     label?: string
     summary?: string
     state: GenUiState
+    payload?: GenUiState
   }) => Promise<void> | void
   onDismiss?: () => Promise<void> | void
+  onPromote?: () => Promise<{ artifactId: string; version: number }> | void
+  onOpenArtifact?: (artifactId: string) => void
 }
 
 /**
- * Connected thread entry for an inline GenUI card.
+ * Connected thread entry for an inline GenUI card (Tier-1 declarative spec or Tier-2 sandboxed HTML).
  */
 export const GenUiEntry = memo(function GenUiEntry({
   sessionId,
@@ -52,7 +58,7 @@ export const GenUiEntry = memo(function GenUiEntry({
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({
       onSaveState: (state) => host('genui.saveState', { sessionId, entryId, state }),
-      onSubmit: ({ action, label, summary, state }) =>
+      onSubmit: ({ action, label, summary, state, payload }) =>
         host('genui.submit', {
           sessionId,
           entryId,
@@ -60,8 +66,15 @@ export const GenUiEntry = memo(function GenUiEntry({
           ...(label ? { label } : {}),
           ...(summary ? { summary } : {}),
           state,
+          ...(payload ? { payload } : {}),
         }),
       onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
+      onPromote: async () => {
+        const result = await host('genui.promote', { sessionId, entryId })
+        openArtifactTab(sessionId, result.artifactId)
+        return result
+      },
+      onOpenArtifact: (artifactId) => openArtifactTab(sessionId, artifactId),
     }),
     [sessionId, entryId],
   )
@@ -87,6 +100,7 @@ export const GenUiCardView = memo(function GenUiCardView({
   const cardRef = useRef<HTMLDivElement>(null)
   const [draftState, setDraftState] = useState<GenUiState>(() => ({ ...entry.state }))
   const [busy, setBusy] = useState(false)
+  const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -137,6 +151,15 @@ export const GenUiCardView = memo(function GenUiCardView({
     [scheduleSave],
   )
 
+  const handleHtmlStateChange = useCallback(
+    (nextState: GenUiState) => {
+      setError(null)
+      setDraftState(nextState)
+      scheduleSave(nextState)
+    },
+    [scheduleSave],
+  )
+
   const handleReset = useCallback(() => {
     const base = entry.initialState ?? entry.state
     const next = { ...base }
@@ -162,6 +185,49 @@ export const GenUiCardView = memo(function GenUiCardView({
     }
   }, [busy, callbacks])
 
+  const handleSubmitPayload = useCallback(
+    async (params: {
+      action: string
+      label?: string
+      summary?: string
+      state: GenUiState
+      payload?: GenUiState
+    }) => {
+      if (busy || !callbacks?.onSubmit) return
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      setBusy(true)
+      setError(null)
+      try {
+        await callbacks.onSubmit(params)
+      } catch (err) {
+        setError(errorMessage(err))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [busy, callbacks],
+  )
+
+  const handlePromote = useCallback(async () => {
+    if (entry.artifactId) {
+      callbacks?.onOpenArtifact?.(entry.artifactId)
+      return
+    }
+    if (promoting || !callbacks?.onPromote) return
+    setPromoting(true)
+    setError(null)
+    try {
+      await callbacks.onPromote()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setPromoting(false)
+    }
+  }, [callbacks, entry.artifactId, promoting])
+
   const handleButton = useCallback(
     async (button: GenUiButtonNode) => {
       const behavior = button.behavior ?? 'submit'
@@ -184,34 +250,23 @@ export const GenUiCardView = memo(function GenUiCardView({
         }
         return
       }
-      if (busy || !callbacks?.onSubmit) return
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current)
-        saveTimerRef.current = null
-      }
-      setBusy(true)
-      setError(null)
-      try {
-        const summarySource = button.summaryTemplate ?? entry.spec.footer?.summaryTemplate
-        const summary = summarySource
-          ? interpolateGenUiText(summarySource, draftState).trim()
-          : undefined
-        await callbacks.onSubmit({
-          action: button.actionId,
-          label: interpolateGenUiText(button.label, draftState),
-          ...(summary ? { summary } : {}),
-          state: draftState,
-        })
-      } catch (err) {
-        setError(errorMessage(err))
-      } finally {
-        setBusy(false)
-      }
+      const summarySource = button.summaryTemplate ?? entry.spec?.footer?.summaryTemplate
+      const summary = summarySource
+        ? interpolateGenUiText(summarySource, draftState).trim()
+        : undefined
+      await handleSubmitPayload({
+        action: button.actionId,
+        label: interpolateGenUiText(button.label, draftState),
+        ...(summary ? { summary } : {}),
+        state: draftState,
+      })
     },
-    [busy, callbacks, draftState, entry.spec.footer?.summaryTemplate, handleReset, t],
+    [draftState, entry.spec?.footer?.summaryTemplate, handleReset, handleSubmitPayload, t],
   )
 
   const readOnly = entry.status === 'submitted' || entry.status === 'dismissed'
+  const isHtml = entry.mode === 'html' && typeof entry.html === 'string' && entry.html.trim() !== ''
+  const bodyNodes = entry.spec?.body ?? []
 
   const ctx = useMemo<GenUiRenderContext>(
     () => ({
@@ -225,6 +280,10 @@ export const GenUiCardView = memo(function GenUiCardView({
     }),
     [busy, draftState, handleButton, handleFieldChange, readOnly],
   )
+
+  const showPromote =
+    (isHtml || Boolean(entry.artifactId)) &&
+    Boolean(callbacks?.onPromote || callbacks?.onOpenArtifact)
 
   // Compact recessed summary bar for settled (submitted / dismissed) cards.
   if (entry.status === 'submitted' || entry.status === 'dismissed') {
@@ -272,17 +331,30 @@ export const GenUiCardView = memo(function GenUiCardView({
         </button>
         {expanded && (
           <div className="ks-genui-settled__detail">
-            <div className="ks-genui-stack">
-              <GenUiNodeList nodes={entry.spec.body} ctx={ctx} />
-            </div>
+            {isHtml ? (
+              <GenUiHtmlFrame
+                title={entry.title}
+                html={entry.html!}
+                initialHeight={entry.height}
+                state={draftState}
+                readOnly
+                onStateChange={() => {}}
+                onSubmit={() => {}}
+                onDismiss={() => {}}
+              />
+            ) : (
+              <div className="ks-genui-stack">
+                <GenUiNodeList nodes={bodyNodes} ctx={ctx} />
+              </div>
+            )}
           </div>
         )}
       </div>
     )
   }
 
-  const footerActions = entry.spec.footer?.actions ?? []
-  const footerSummary = entry.spec.footer?.summaryTemplate
+  const footerActions = entry.spec?.footer?.actions ?? []
+  const footerSummary = entry.spec?.footer?.summaryTemplate
     ? interpolateGenUiText(entry.spec.footer.summaryTemplate, draftState)
     : null
   const isWaiting = entry.status === 'waiting'
@@ -298,6 +370,7 @@ export const GenUiCardView = memo(function GenUiCardView({
       ref={cardRef}
       className={cn('ks-genui', className)}
       data-entry-id={entry.id}
+      data-genui-mode={entry.mode}
       data-genui-status={entry.status}
       aria-label={entry.title}
     >
@@ -306,7 +379,7 @@ export const GenUiCardView = memo(function GenUiCardView({
           <div className="ks-genui__title-row">
             <h3 className="ks-genui__title">{entry.title}</h3>
           </div>
-          {entry.spec.subtitle && (
+          {entry.spec?.subtitle && (
             <p className="ks-genui__subtitle">
               {interpolateGenUiText(entry.spec.subtitle, draftState)}
             </p>
@@ -318,6 +391,23 @@ export const GenUiCardView = memo(function GenUiCardView({
               <span className="ks-genui__wait-dot" aria-hidden />
               <span>{t('genui.waiting')}</span>
             </span>
+          )}
+          {showPromote && (
+            <button
+              type="button"
+              className="ks-genui__promote-btn"
+              disabled={promoting || busy}
+              onClick={() => void handlePromote()}
+            >
+              <HugeiconsIcon icon={LinkSquare02Icon} size={12} strokeWidth={1.9} aria-hidden />
+              <span>
+                {entry.artifactId
+                  ? t('genui.openArtifact')
+                  : promoting
+                    ? t('genui.promotingArtifact')
+                    : t('genui.promoteArtifact')}
+              </span>
+            </button>
           )}
           {canReset && (
             <div className="ks-genui__tools">
@@ -337,7 +427,24 @@ export const GenUiCardView = memo(function GenUiCardView({
       </header>
 
       <div className="ks-genui__body">
-        <GenUiNodeList nodes={entry.spec.body} ctx={ctx} />
+        {isHtml ? (
+          <GenUiHtmlFrame
+            title={entry.title}
+            html={entry.html!}
+            initialHeight={entry.height}
+            state={draftState}
+            readOnly={readOnly || busy}
+            onStateChange={handleHtmlStateChange}
+            onSubmit={(params) => {
+              void handleSubmitPayload(params)
+            }}
+            onDismiss={() => {
+              void handleDismiss()
+            }}
+          />
+        ) : (
+          <GenUiNodeList nodes={bodyNodes} ctx={ctx} />
+        )}
       </div>
 
       {error && (

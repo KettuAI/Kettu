@@ -2668,6 +2668,11 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: void
   }
+  // Promotes an inline GenUI card (especially Tier-2 HTML) into a versioned project Artifact.
+  'genui.promote': {
+    params: { sessionId: string; entryId: string }
+    result: { artifactId: string; version: number }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -3184,6 +3189,7 @@ export const HOST_METHODS = [
   'genui.saveState',
   'genui.submit',
   'genui.dismiss',
+  'genui.promote',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',

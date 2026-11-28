@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildGenUiFallbackMarkdown,
+  buildGenUiStandaloneArtifactHtml,
   evalGenUiCondition,
   evalGenUiExpr,
   formatGenUiActionNotice,
   GENUI_LIMITS,
   interpolateGenUiText,
   parseGenUiActionNotice,
+  validateGenUiHeight,
+  validateGenUiHtml,
   validateGenUiSpec,
   validateGenUiState,
   type GenUiSpec,
@@ -164,5 +167,28 @@ describe('genui semantic action notice & fallback markdown', () => {
     )
     expect(md).toContain('**Cluster Config**')
     expect(md).toContain('- nodes: 3')
+  })
+})
+
+describe('genui Tier-2 HTML validator and artifact promotion', () => {
+  it('accepts inline HTML/SVG/Canvas and rejects external scripts or empty payloads', () => {
+    expect(validateGenUiHtml('<canvas id="c"></canvas><script>console.log(1)</script>').ok).toBe(
+      true,
+    )
+    expect(validateGenUiHtml('').ok).toBe(false)
+    expect(validateGenUiHtml('<script src="https://evil.test/a.js"></script>').ok).toBe(false)
+    expect(validateGenUiHeight(120)).toEqual({ ok: true, value: GENUI_LIMITS.minHeightPx })
+    expect(validateGenUiHeight(9999)).toEqual({ ok: true, value: GENUI_LIMITS.maxHeightPx })
+    expect(validateGenUiHeight('bad').ok).toBe(false)
+  })
+
+  it('builds a standalone Artifact HTML document with bootstrapped state', () => {
+    const doc = buildGenUiStandaloneArtifactHtml('Wave simulator', '<div id="app">hi</div>', {
+      freq: 440,
+    })
+    expect(doc).toContain('<!doctype html>')
+    expect(doc).toContain('Wave simulator')
+    expect(doc).toContain('"freq":440')
+    expect(doc).toContain('<div id="app">hi</div>')
   })
 })

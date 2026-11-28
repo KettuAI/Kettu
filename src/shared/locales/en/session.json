@@ -2035,7 +2035,10 @@
     "selectAll": "Select all rows",
     "emptyTable": "No matching rows",
     "copied": "Copied to clipboard",
-    "copyFailed": "Could not copy"
+    "copyFailed": "Could not copy",
+    "promoteArtifact": "Save as Artifact",
+    "promotingArtifact": "Saving…",
+    "openArtifact": "Open Artifact"
   },
   "settingsChange": {
     "title_one": "Change {{count}} setting",

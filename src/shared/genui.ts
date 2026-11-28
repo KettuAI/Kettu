@@ -4,6 +4,9 @@
 
 export const GENUI_FORMAT = 1
 
+export const GENUI_MODES = ['spec', 'html'] as const
+export type GenUiMode = (typeof GENUI_MODES)[number]
+
 export const GENUI_INTERACTIONS = ['passive', 'blocking'] as const
 export type GenUiInteraction = (typeof GENUI_INTERACTIONS)[number]
 
@@ -48,6 +51,10 @@ export const GENUI_LIMITS = {
   maxTitleChars: 120,
   maxSubtitleChars: 240,
   maxSpecBytes: 128 * 1024,
+  maxHtmlBytes: 256 * 1024,
+  minHeightPx: 160,
+  maxHeightPx: 680,
+  defaultHeightPx: 360,
   maxStateBytes: 32 * 1024,
   maxStateKeys: 64,
   maxNodes: 120,
@@ -1793,6 +1800,119 @@ export function parseGenUiActionNotice(text: string): GenUiActionNotice | null {
   } catch {
     return null
   }
+}
+
+/** Validates a Tier-2 inline HTML micro-app payload before storing or rendering it in a sandbox. */
+export function validateGenUiHtml(input: unknown): GenUiValidationResult<string> {
+  if (typeof input !== 'string' || input.trim() === '') {
+    return { ok: false, error: 'html must be a non-empty UTF-8 HTML string.' }
+  }
+  if (utf8Bytes(input) > GENUI_LIMITS.maxHtmlBytes) {
+    return {
+      ok: false,
+      error: `html exceeds ${GENUI_LIMITS.maxHtmlBytes} bytes (use create_artifact for larger pages).`,
+    }
+  }
+  if (/<script\b[^>]*\bsrc\s*=/i.test(input)) {
+    return {
+      ok: false,
+      error:
+        'External <script src="..."> tags are blocked in inline GenUI sandboxes; inline your JS/SVG/Canvas or use create_artifact.',
+    }
+  }
+  return { ok: true, value: input }
+}
+
+/** Validates and clamps an optional initial height (in px) for Tier-2 inline HTML cards. */
+export function validateGenUiHeight(input: unknown): GenUiValidationResult<number | undefined> {
+  if (input === undefined) return { ok: true, value: undefined }
+  if (typeof input !== 'number' || !Number.isFinite(input)) {
+    return { ok: false, error: 'height must be a finite number in pixels.' }
+  }
+  const clamped = Math.max(
+    GENUI_LIMITS.minHeightPx,
+    Math.min(GENUI_LIMITS.maxHeightPx, Math.round(input)),
+  )
+  return { ok: true, value: clamped }
+}
+
+/** Escapes HTML special characters for safe static document assembly. */
+function escapeHtmlText(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
+
+/**
+ * Wraps an inline Tier-2 GenUI HTML payload (or a Tier-1 summary fallback) as a standalone
+ * HTML document suitable for promotion into a versioned Kettu Artifact.
+ */
+export function buildGenUiStandaloneArtifactHtml(
+  title: string,
+  html: string | undefined,
+  state: GenUiState,
+  fallbackMarkdown?: string,
+): string {
+  const safeStateJson = JSON.stringify(state).replaceAll('<', '\\u003c')
+  const stateBootstrap =
+    `<script>(function(){` +
+    `var s=${safeStateJson};` +
+    `window.kettuGenUi=window.kettuGenUi||{` +
+    `theme:document.documentElement.dataset.theme==='dark'?'dark':'light',` +
+    `readOnly:false,` +
+    `state:Object.assign({},s),` +
+    `getState:function(){return Object.assign({},s);},` +
+    `setState:function(p){if(p&&typeof p==='object'){Object.assign(s,p);this.state=Object.assign({},s);}},` +
+    `submit:function(){},dismiss:function(){},resize:function(){},` +
+    `onStateChange:function(){return function(){};},onThemeChange:function(){return function(){};}` +
+    `};` +
+    `})();</script>`
+
+  if (html && html.trim() !== '') {
+    if (/<html[\s>]/i.test(html)) {
+      return /<head[\s>]/i.test(html)
+        ? html.replace(/<head([^>]*)>/i, `<head$1>${stateBootstrap}`)
+        : `${stateBootstrap}\n${html}`
+    }
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtmlText(title)}</title>
+<style>
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  body { margin: 0; padding: 20px; background: #ffffff; color: #1f1f1f; }
+  @media (prefers-color-scheme: dark) { body { background: #141416; color: #ececef; } }
+</style>
+${stateBootstrap}
+</head>
+<body>
+${html}
+</body>
+</html>`
+  }
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtmlText(title)}</title>
+<style>
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  body { margin: 0 auto; max-width: 760px; padding: 28px 24px; line-height: 1.6; color: #242426; background: #ffffff; }
+  pre { padding: 14px; border-radius: 10px; background: #f5f5f7; overflow: auto; font-size: 13px; }
+  @media (prefers-color-scheme: dark) { body { background: #141416; color: #ececef; } pre { background: #1f1f23; } }
+</style>
+</head>
+<body>
+<h1>${escapeHtmlText(title)}</h1>
+<pre>${escapeHtmlText(fallbackMarkdown ?? JSON.stringify(state, null, 2))}</pre>
+</body>
+</html>`
 }
 
 /** Builds a concise plain-text / Markdown summary for search indexing, export, and older clients. */
