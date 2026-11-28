@@ -559,9 +559,13 @@ export type PushRequest = {
   push: GatewayPush
 }
 
+/** Allowed APNs alert expiration TTL bounds (seconds) accepted by the push gateway. */
+export const MIN_ALERT_TTL_S = 60
+export const MAX_ALERT_TTL_S = 24 * 60 * 60
+
 export type GatewayPush =
   /** A notification the device shows; `collapse` replaces an earlier one of the same tag. */
-  | { type: 'alert'; sealed: string; collapse: string }
+  | { type: 'alert'; sealed: string; collapse: string; ttl?: number }
   /** A silent update for the app, as to withdraw a notification. */
   | { type: 'background'; sealed: string }
   /** Starts a Live Activity, its state and its fixed attributes each sealed. */
@@ -594,15 +598,21 @@ const isSealed = (value: unknown): value is string =>
 
 const COLLAPSE = /^[A-Za-z0-9_-]{1,64}$/
 
+const isAlertTtl = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isSafeInteger(value) &&
+  value >= MIN_ALERT_TTL_S &&
+  value <= MAX_ALERT_TTL_S
+
 function parseGatewayPush(value: unknown): GatewayPush | null {
   if (typeof value !== 'object' || value === null) return null
-  const { type, sealed, collapse, event, attributes } = value as Record<string, unknown>
+  const { type, sealed, collapse, ttl, event, attributes } = value as Record<string, unknown>
   if (!isSealed(sealed)) return null
   switch (type) {
     case 'alert':
-      return typeof collapse === 'string' && COLLAPSE.test(collapse)
-        ? { type, sealed, collapse }
-        : null
+      if (typeof collapse !== 'string' || !COLLAPSE.test(collapse)) return null
+      if (ttl !== undefined && !isAlertTtl(ttl)) return null
+      return ttl === undefined ? { type, sealed, collapse } : { type, sealed, collapse, ttl }
     case 'background':
       return { type, sealed }
     case 'liveactivity':

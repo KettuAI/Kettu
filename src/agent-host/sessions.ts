@@ -11524,6 +11524,10 @@ export class SessionManager {
     live.scope = newTurnScope()
     live.interruptibleWaits.clear()
     live.failure = null
+    // Starting a new turn supersedes any unseen completion/error notice from the previous turn.
+    live.unread = false
+    live.errorSeen = true
+    this.deps.events.seen(live.id)
     // A running turn has no ending, so a list never shows the last one's on it.
     delete live.record.lastTurn
     this.clearContinueTimer(live.id)

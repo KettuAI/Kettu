@@ -125,6 +125,23 @@ describe('a request to the gateway', () => {
     for (const text of vectors.requests.valid) expect(parsePushRequest(text)).not.toBeNull()
     for (const text of vectors.requests.invalid) expect(parsePushRequest(text)).toBeNull()
     expect(parsePushRequest('x'.repeat(9000))).toBeNull()
+    const base = JSON.parse(vectors.request.body) as {
+      time: number
+      token: string
+      environment: 'production'
+      push: { type: 'alert'; sealed: string; collapse: string; ttl?: number }
+    }
+    expect(parsePushRequest(JSON.stringify({ ...base, push: { ...base.push, ttl: 600 } }))).toEqual(
+      { ...base, push: { ...base.push, ttl: 600 } },
+    )
+    expect(
+      parsePushRequest(JSON.stringify({ ...base, push: { ...base.push, ttl: 86_400 } })),
+    ).toEqual({ ...base, push: { ...base.push, ttl: 86_400 } })
+    for (const bad of [0, -1, 59, 86_401, 120.5, '600', null]) {
+      expect(
+        parsePushRequest(JSON.stringify({ ...base, push: { ...base.push, ttl: bad } })),
+      ).toBeNull()
+    }
   })
 
   it('goes to the project gateway unless a development run names another', () => {

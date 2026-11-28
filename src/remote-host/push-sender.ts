@@ -39,8 +39,24 @@ const RETRY: PushRetry = { firstMs: 1000, maxMs: 60_000, attempts: 6 }
 
 /** How long one request to the gateway may take. */
 const REQUEST_TIMEOUT_MS = 15_000
-/** 灵动岛非结束类推送（start/update）超过该时长仍未送达网关则放弃重试，防止延迟回弹旧状态。 */
+/** Transient Live Activity pushes (`start`/`update`) older than this are dropped instead of retried. */
 const MAX_TRANSIENT_ACTIVITY_AGE_MS = 45_000
+/** APNs expiration TTL (seconds) for transient turn/routine completion alerts. */
+export const TURN_ALERT_TTL_S = 10 * 60
+/** APNs expiration TTL (seconds) for high-priority alerts (approvals, errors, limits, device requests). */
+export const IMPORTANT_ALERT_TTL_S = 60 * 60
+
+/** Chooses the APNs expiration window in seconds for an alert event. */
+export function alertTtlSeconds(event: PushEvent): number {
+  switch (event.kind) {
+    case 'turn-ended':
+    case 'routine-ended':
+    case 'device-joined':
+      return TURN_ALERT_TTL_S
+    default:
+      return IMPORTANT_ALERT_TTL_S
+  }
+}
 
 /** Which of a device's tokens a push went to, which Apple may say is gone. */
 export type PushTokenKind = 'device' | 'activity-start' | 'activity-update'
@@ -410,11 +426,12 @@ export class PushSender {
     const { hostId, key } = this.options
     const details = push.choices.details
     const tag = await pushTag(devicePublicKey, hostId, job.subject)
+    const contentAt = job.type === 'alert' ? (job.occurredAt ?? at) : at
     const base = {
       v: 1 as const,
       host: hostId,
       hostName: this.options.hostName(),
-      at,
+      at: contentAt,
       tag,
     }
     const seal = async (content: PushContent): Promise<string | null> => {
@@ -431,7 +448,9 @@ export class PushSender {
         // A text too long once sealed goes without it, as with details off.
         const sealed =
           (await seal({ ...base, ...text, ...event })) ?? (await seal({ ...base, ...event }))
-        return sealed ? { type: 'alert', sealed, collapse: tag } : null
+        return sealed
+          ? { type: 'alert', sealed, collapse: tag, ttl: alertTtlSeconds(job.event) }
+          : null
       }
       case 'background': {
         const sealed = await seal({ ...base, ...job.event })

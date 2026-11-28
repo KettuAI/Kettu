@@ -6,7 +6,7 @@ import {
   LIVE_ACTIVITY_V2,
   type DevicePush,
 } from '@shared/remote/push'
-import { Notifier, type PushJob } from './notifier'
+import { AWAY_CATCHUP_MAX_AGE_MS, Notifier, STALE_TURN_ALERT_MS, type PushJob } from './notifier'
 
 const TOKEN = 'a1'.repeat(32)
 const START_TOKEN = 'b2'.repeat(32)
@@ -679,6 +679,161 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
     vi.advanceTimersByTime(20)
     expect(jobs).toHaveLength(2)
 
+    notifier.stop()
+  })
+})
+
+describe('Notifier away catch-up window and stale alert guards', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('replays recent unseen turn-ended notices within the 5-minute handoff window with original occurredAt', () => {
+    vi.useFakeTimers()
+    const start = 1_762_560_000_000
+    vi.setSystemTime(start)
+    const device = makeDevice({ choices: { ...DEFAULT_CHOICES, onlyAway: true } })
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [device],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    notifier.setPresent(true)
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-recent',
+      title: 'Recent session',
+      body: 'Finished cleanly',
+      inFront: false,
+      devices: [],
+    })
+    vi.advanceTimersByTime(20)
+    expect(jobs).toEqual([])
+
+    // Stepping away 3 minutes later still catches up with the original occurredAt timestamp.
+    vi.advanceTimersByTime(3 * 60_000)
+    notifier.setPresent(false)
+    vi.advanceTimersByTime(20)
+
+    const alerts = jobs.filter((job) => job.type === 'alert')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({
+      type: 'alert',
+      subject: 's-recent',
+      event: { kind: 'turn-ended', sessionId: 's-recent' },
+      occurredAt: start,
+    })
+    notifier.stop()
+  })
+
+  it('does not replay hours-old unseen turn-ended/error/routine-ended notices when leaving, while still replaying waiting permissions', () => {
+    vi.useFakeTimers()
+    const start = 1_762_560_000_000
+    vi.setSystemTime(start)
+    const device = makeDevice({
+      choices: { ...DEFAULT_CHOICES, onlyAway: true, routines: true },
+    })
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [device],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    notifier.setPresent(true)
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-old-turn',
+      title: 'Old finished session',
+      body: 'Done hours ago',
+      inFront: false,
+      devices: [],
+    })
+    notifier.attention({
+      kind: 'error',
+      sessionId: 's-old-err',
+      title: 'Old errored session',
+      body: 'Failed hours ago',
+      inFront: false,
+      devices: [],
+    })
+    notifier.attention({
+      kind: 'routine-ended',
+      sessionId: 's-old-routine',
+      title: 'Old routine',
+      body: 'Routine done hours ago',
+      inFront: false,
+      devices: [],
+    })
+    notifier.attention({
+      kind: 'permission',
+      sessionId: 's-waiting',
+      title: 'Still waiting',
+      body: 'Wants to run pnpm test',
+      requestId: 'req-wait',
+      inFront: false,
+      devices: [],
+    })
+    notifier.setWaiting({ 's-waiting': ['req-wait'] })
+    vi.advanceTimersByTime(20)
+    expect(jobs).toEqual([])
+
+    // Two hours later the user leaves the desktop: only the still-waiting permission replays.
+    vi.advanceTimersByTime(2 * 60 * 60_000)
+    notifier.setPresent(false)
+    vi.advanceTimersByTime(20)
+
+    const alerts = jobs.filter((job) => job.type === 'alert')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({
+      type: 'alert',
+      subject: 's-waiting',
+      event: { kind: 'permission', sessionId: 's-waiting', requestId: 'req-wait' },
+      occurredAt: start,
+    })
+    notifier.stop()
+  })
+
+  it('drops stale turn-ended and routine-ended jobs in isJobValid after STALE_TURN_ALERT_MS', () => {
+    vi.useFakeTimers()
+    const start = 1_762_560_000_000
+    vi.setSystemTime(start)
+    const device = makeDevice({ choices: { ...DEFAULT_CHOICES, onlyAway: false } })
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [device],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    notifier.attention({
+      kind: 'turn-ended',
+      sessionId: 's-1',
+      title: 'Build',
+      body: 'Done',
+      inFront: false,
+      devices: [],
+    })
+    vi.advanceTimersByTime(20)
+    const alertJob = jobs.find((job) => job.type === 'alert')!
+    expect(notifier.isJobValid(alertJob)).toBe(true)
+
+    // Still valid inside the away catch-up window.
+    vi.advanceTimersByTime(AWAY_CATCHUP_MAX_AGE_MS)
+    expect(notifier.isJobValid(alertJob)).toBe(true)
+
+    // Dropped once older than STALE_TURN_ALERT_MS.
+    vi.advanceTimersByTime(STALE_TURN_ALERT_MS)
+    expect(notifier.isJobValid(alertJob)).toBe(false)
+
+    // Marking the session seen clears open state and withdraws previously sent notices.
+    notifier.seen('s-1')
+    expect(jobs.some((job) => job.type === 'background' && job.subject === 's-1')).toBe(true)
     notifier.stop()
   })
 })

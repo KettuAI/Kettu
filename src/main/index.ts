@@ -642,6 +642,7 @@ async function start(): Promise<void> {
     onSessionsEnded: (sessionIds) => {
       terminalHost.endSessions(sessionIds)
       deviceHost.endSessions(sessionIds)
+      for (const sessionId of sessionIds) remoteHost.seen(sessionId)
     },
     onAuthCommands: (commands) => terminalHost.setAuthCommands(commands),
     onMediaGrant: (grant) => mediaGrants.add(grant),
