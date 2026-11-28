@@ -216,7 +216,7 @@ export async function createSession(
   options: OptionValues | null = null,
   preparedId: string | null = null,
   paneId: string = newSessionAt() ?? '',
-  worktree: { base: string; branch?: string } | null = null,
+  worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
   role: string | null = null,
 ): Promise<void> {
   usePendingSession.setState({
@@ -451,7 +451,7 @@ export function startNewSession(
   prompt: UserContent[],
   options: OptionValues | null,
   preparedId: string | null = null,
-  worktree: { base: string; branch?: string } | null = null,
+  worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
   role: string | null = null,
 ): Promise<void> {
   const { main } = useViewStore.getState()

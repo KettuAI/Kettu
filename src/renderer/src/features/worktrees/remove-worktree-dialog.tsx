@@ -98,12 +98,15 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
       const next = await removeWorktree(summary, branch, inspected)
       closeRemoval()
       const name = worktree?.branch ?? ''
+      const keptReasons = next.worktree?.kept?.map((item) => item.reason).join('; ')
       toast(
-        next.worktree?.state === 'gone'
-          ? t('worktree.removedWithBranch', { branch: name })
-          : branch === 'delete'
-            ? t('worktree.branchKept', { branch: name })
-            : t('worktree.removed', { title }),
+        keptReasons
+          ? keptReasons
+          : next.worktree?.state === 'gone'
+            ? t('worktree.removedWithBranch', { branch: name })
+            : branch === 'delete'
+              ? t('worktree.branchKept', { branch: name })
+              : t('worktree.removed', { title }),
       )
     } catch (error) {
       const code = errorCode(error)

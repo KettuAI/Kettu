@@ -637,6 +637,10 @@
     "keysMove": "↑↓ Move",
     "keysSwitch": "↵ Switch",
     "rescan": "Rescan",
+    "otherRepositories": "Other repositories…",
+    "addToWorktree": "Add {{name}} to worktree",
+    "addingToWorktree": "Adding…",
+    "addedToWorktree": "Added {{name}} to this session's worktree",
     "emptyTitle": "No Git repositories found",
     "emptyText": "Neither {{name}} nor its nested folders contain a Git repository."
   }

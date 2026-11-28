@@ -187,6 +187,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'worktrees.retrySetup': NONE,
   'worktrees.skipSetup': HOST_MS,
   'worktrees.setupLog': HOST_MS,
+  'worktrees.addRepository': NONE,
   'sessions.switchAgent': AGENT_MS,
   'sessions.delegateAgents': HOST_MS,
   'sessions.delegate': AGENT_MS,

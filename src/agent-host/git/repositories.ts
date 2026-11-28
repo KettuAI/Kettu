@@ -52,7 +52,8 @@ export async function readRepositorySummary(exec: Exec, root: string): Promise<G
   const parsed = parsePorcelainStatus(status.stdout)
   const entries = parsePorcelainEntries(status.stdout)
   // An unborn branch has a name in git's output but no commit to compare.
-  const branch = parsed.oid === null ? null : parsed.branch
+  const unborn = parsed.oid === null
+  const branch = unborn ? null : parsed.branch
   const published = parsed.upstream !== null && parsed.ahead !== null
   // Exit code 1 means no entry matched.
   const remote =
@@ -66,6 +67,7 @@ export async function readRepositorySummary(exec: Exec, root: string): Promise<G
     behind: published ? parsed.behind : 0,
     changed: entries.paths.length + entries.untrackedPaths.length + entries.folders.length,
     github: remote ? parseGithubRemote(remote.url) : null,
+    ...(unborn ? { unborn: true as const } : {}),
   }
 }
 

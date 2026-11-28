@@ -9,7 +9,7 @@ export function sessionFolder(
   // `scratch` is there so a thread's view, which carries no worktree, is never passed by mistake.
   summary: Pick<SessionSummary, 'projectPath' | 'worktree' | 'scratch'>,
 ): string {
-  return summary.worktree ? summary.worktree.path : summary.projectPath
+  return summary.worktree ? (summary.worktree.cwd ?? summary.worktree.path) : summary.projectPath
 }
 
 /** The folder the session works in, or null while it is unknown. */

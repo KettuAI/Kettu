@@ -39,7 +39,7 @@ import { pushNow, runStep } from '../steps'
 import { planSync, PUSHING, stepOf } from '../sync'
 import { openBranchGraph } from './open-pane'
 import { ActionBtn, Note } from './pane-ui'
-import { RepoSwitcher } from './repo-switcher'
+import { RepoSwitcher, type AddableWorktreeRepo } from './repo-switcher'
 
 export interface PaneTopRepoContext {
   projectPath: string
@@ -47,6 +47,12 @@ export interface PaneTopRepoContext {
   items: readonly MergedRepositoryItem[]
   /** True for multi-repo dropdown; false for a single sub-repo static label. */
   interactive: boolean
+  /** Project repositories not yet checked out into a running task-folder worktree. */
+  addableRepos?: readonly AddableWorktreeRepo[]
+  /** Adds a repository from `addableRepos` to the current session's task-folder worktree. */
+  onAddRepo?: (repositoryPath: string) => Promise<void>
+  /** Overrides default project rescan (used for task-folder worktree repository lists). */
+  onRescan?: () => Promise<void>
 }
 
 /** The branch, its worktree, an operation stopped midway, and the Branch graph entry. */
@@ -106,6 +112,9 @@ export function PaneTop({
             activeRepoRoot={repo.activeRepoRoot}
             items={repo.items}
             interactive={repo.interactive}
+            addableRepos={repo.addableRepos}
+            onAddRepo={repo.onAddRepo}
+            onRescan={repo.onRescan}
           />
           <span aria-hidden className="my-1.5 w-px shrink-0 bg-border-strong" />
           {branchTrigger}

@@ -468,7 +468,7 @@ export interface TaskStart {
   /** Who does steps for this task only, by step id. */
   pins?: Record<string, StepPick>
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
-  worktree?: { base: string; branch?: string }
+  worktree?: { base: string; branch?: string; repositories?: string[] }
 }
 
 // Suggestions: the cards an agent's suggest_workflow and create_workflow show in its session.

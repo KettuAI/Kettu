@@ -13,6 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import type { ProjectRepository } from '@shared/agent-host'
 import { isDiffContentItem, toolContentItems, type ToolEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -47,7 +48,11 @@ import { fileManagerName } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { openDiff, openFile } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
-import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-repos'
+import {
+  findProjectForRepoPath,
+  repoPathBasename,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
@@ -111,16 +116,36 @@ export const ChangesCard = memo(function ChangesCard({
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoneLocally, setUndoneLocally] = useState(false)
   const summary = useSessionsStore((s) => s.byId[sessionId])
+  const worktree = summary?.worktree
+  const worktreeRepos = worktree?.repositories
+  const isTaskFolderWorktree = Boolean(worktreeRepos && worktreeRepos.length > 0)
   const ownerProject = useProjectsStore((s) =>
-    summary?.worktree
-      ? undefined
-      : findProjectForRepoPath(s.projects, summary?.projectOwner ?? projectPath),
+    worktree ? undefined : findProjectForRepoPath(s.projects, summary?.projectOwner ?? projectPath),
   )
-  const sessionFolders = summary?.worktree ? undefined : summary?.folders
-  const projectRepositories = summary?.worktree ? undefined : ownerProject?.repositories
-  const repoSummaries = useGitStore((s) =>
-    ownerProject && !summary?.worktree ? s.repositories[ownerProject.path] : undefined,
-  )
+  const rawFolders = summary?.folders
+  const sessionFolders = useMemo(() => {
+    if (!worktree) return rawFolders
+    if (!worktreeRepos || worktreeRepos.length === 0) return undefined
+    const cwd = worktree.cwd ?? worktree.path
+    return [cwd, ...worktreeRepos.map((entry) => entry.path)]
+  }, [worktree, rawFolders, worktreeRepos])
+  const ownerRepos = ownerProject?.repositories
+  const projectRepositories = useMemo((): readonly ProjectRepository[] | undefined => {
+    if (!worktree) return ownerRepos
+    if (!worktreeRepos || worktreeRepos.length === 0) return undefined
+    return worktreeRepos.map((entry) => ({
+      path: entry.path,
+      name: repoPathBasename(entry.path),
+      git: true,
+      source: 'discovered',
+    }))
+  }, [worktree, ownerRepos, worktreeRepos])
+  const repoSummaries = useGitStore((s) => {
+    if (isTaskFolderWorktree && worktree?.path) {
+      return s.repositories[worktree.path]
+    }
+    return ownerProject && !worktree ? s.repositories[ownerProject.path] : undefined
+  })
   const statusKeys = useMemo(() => {
     const keys = new Set<string>([projectPath])
     for (const folder of sessionFolders ?? []) keys.add(folder)
@@ -132,16 +157,29 @@ export const ChangesCard = memo(function ChangesCard({
     }
     return [...keys]
   }, [projectPath, sessionFolders, projectRepositories, repoSummaries])
-  const statusHints = useGitStore(
-    useShallow((s): Record<string, GitStatusHint> => {
-      const hints: Record<string, GitStatusHint> = {}
-      for (const key of statusKeys) {
-        const status = s.status[key]
-        if (status?.repo) hints[key] = { root: status.repo.root, branch: status.head.branch }
-      }
-      return hints
+  const liveStatuses = useGitStore(
+    useShallow((s) => {
+      const out: Record<string, (typeof s.status)[string]> = {}
+      for (const key of statusKeys) out[key] = s.status[key]
+      return out
     }),
   )
+  const statusHints = useMemo((): Record<string, GitStatusHint> => {
+    const hints: Record<string, GitStatusHint> = {}
+    for (const key of statusKeys) {
+      const status = liveStatuses[key]
+      if (status?.repo) hints[key] = { root: status.repo.root, branch: status.head.branch }
+    }
+    if (isTaskFolderWorktree && worktree) {
+      const fallbackBranch = worktree.branch || null
+      for (const repo of worktreeRepos ?? []) {
+        if (!hints[repo.path]) {
+          hints[repo.path] = { root: repo.path, branch: fallbackBranch }
+        }
+      }
+    }
+    return hints
+  }, [statusKeys, liveStatuses, isTaskFolderWorktree, worktree, worktreeRepos])
   const root = statusHints[projectPath]?.root ?? null
   const gitDeleted = useDeletedGitPaths(projectPath)
   const local = isLocalProject(projectPath)

@@ -257,10 +257,19 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
   for (const [key, value] of Object.entries(params)) {
     if (
       typeof value === 'string' &&
-      (key === 'projectPath' || ((key === 'path' || key === 'before') && isProjectCall(method)))
+      (key === 'projectPath' ||
+        ((key === 'path' || key === 'before') && isProjectCall(method)) ||
+        (key === 'repositoryPath' && method === 'worktrees.addRepository'))
     ) {
       copy[key] = hostPath(value)
-    } else if (key === 'folders' && isProjectCall(method) && Array.isArray(value)) {
+    } else if (
+      ((key === 'folders' && isProjectCall(method)) ||
+        (key === 'repositories' &&
+          (method === 'sessions.create' ||
+            method === 'tasks.start' ||
+            method === 'projects.setWorktreeSettings'))) &&
+      Array.isArray(value)
+    ) {
       copy[key] = value.map((item) => (typeof item === 'string' ? hostPath(item) : item))
     } else {
       copy[key] = toHost(method, value, depth + 1)
@@ -287,6 +296,8 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.list') qualifySessions(hostId, result)
+  if (method === 'worktrees.addRepository') qualifyWorktree(hostId, result)
+  if (method === 'projects.worktreeSettings') qualifyWorktreeSettings(hostId, result)
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
   if (method === 'artifacts.hidden' && Array.isArray(result)) {
     for (const id of result) {
@@ -396,6 +407,54 @@ function qualifySessions(hostId: string, value: unknown): void {
   }
 }
 
+function qualifyWorktreeSettings(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const settings = value as { repositories?: unknown }
+  if (Array.isArray(settings.repositories)) {
+    settings.repositories = settings.repositories.map((item) =>
+      typeof item === 'string' && hostOfPath(item) === null ? onHost(hostId, item) : item,
+    )
+  }
+}
+
+function qualifyWorktree(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const folder = value as {
+    path?: unknown
+    cwd?: unknown
+    repositories?: unknown
+    kept?: unknown
+  }
+  if (typeof folder.path === 'string' && folder.path !== '' && hostOfPath(folder.path) === null) {
+    folder.path = onHost(hostId, folder.path)
+  }
+  if (typeof folder.cwd === 'string' && folder.cwd !== '' && hostOfPath(folder.cwd) === null) {
+    folder.cwd = onHost(hostId, folder.cwd)
+  }
+  if (Array.isArray(folder.repositories)) {
+    for (const repo of folder.repositories) {
+      const entry = repo as { repo?: unknown; path?: unknown } | null
+      if (typeof entry?.repo === 'string' && entry.repo !== '' && hostOfPath(entry.repo) === null) {
+        entry.repo = onHost(hostId, entry.repo)
+      }
+      if (typeof entry?.path === 'string' && entry.path !== '' && hostOfPath(entry.path) === null) {
+        entry.path = onHost(hostId, entry.path)
+      }
+    }
+  }
+  if (Array.isArray(folder.kept)) {
+    for (const item of folder.kept) {
+      const entry = item as { repo?: unknown; path?: unknown } | null
+      if (typeof entry?.repo === 'string' && entry.repo !== '' && hostOfPath(entry.repo) === null) {
+        entry.repo = onHost(hostId, entry.repo)
+      }
+      if (typeof entry?.path === 'string' && entry.path !== '' && hostOfPath(entry.path) === null) {
+        entry.path = onHost(hostId, entry.path)
+      }
+    }
+  }
+}
+
 /** Qualifies each project path in place, as a result is the host's own copy, and learns sessions. */
 function qualify(hostId: string, value: unknown, depth: number): void {
   if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return
@@ -423,14 +482,7 @@ function qualify(hostId: string, value: unknown, depth: number): void {
   }
   // A session's worktrees are folders of its host too, which its panels open.
   for (const key of ['worktree', 'agentWorktree']) {
-    const folder = record[key] as { path?: unknown } | null | undefined
-    if (
-      typeof folder?.path === 'string' &&
-      folder.path !== '' &&
-      hostOfPath(folder.path) === null
-    ) {
-      folder.path = onHost(hostId, folder.path)
-    }
+    qualifyWorktree(hostId, record[key])
   }
   for (const item of Object.values(record)) {
     if (typeof item === 'object' && item !== null) qualify(hostId, item, depth + 1)

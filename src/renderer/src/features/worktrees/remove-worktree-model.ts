@@ -145,6 +145,7 @@ export async function removeWorktree(
     uncommitted: inspected.uncommitted,
     unpushed: inspected.unpushed,
     merged: inspected.merged,
+    ...(inspected.repositories ? { repositories: inspected.repositories } : {}),
   }
   const next = await host('worktrees.remove', { sessionId: summary.id, branch, expected })
   useSessionsStore.getState().upsert(next)

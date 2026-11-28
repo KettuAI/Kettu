@@ -528,7 +528,16 @@ export class Projects {
   /** How the project names and prepares its sessions' worktrees, with the defaults filled in. */
   worktreeSettings(value: string): ProjectWorktreeSettings {
     const stored = this.find(value)?.worktree ?? {}
-    return { ...DEFAULT_WORKTREE_SETTINGS, ...stored, copy: [...(stored.copy ?? [])] }
+    return {
+      ...DEFAULT_WORKTREE_SETTINGS,
+      ...stored,
+      copy: [...(stored.copy ?? [])],
+      ...(stored.repositories === 'all'
+        ? { repositories: 'all' as const }
+        : Array.isArray(stored.repositories)
+          ? { repositories: [...stored.repositories] }
+          : {}),
+    }
   }
 
   /** Stores only what differs from the defaults; a project that is not listed is refused. */
@@ -540,6 +549,9 @@ export class Projects {
       if (JSON.stringify(settings[key]) !== JSON.stringify(DEFAULT_WORKTREE_SETTINGS[key])) {
         Object.assign(differs, { [key]: settings[key] })
       }
+    }
+    if (settings.repositories !== undefined) {
+      differs.repositories = settings.repositories === 'all' ? 'all' : [...settings.repositories]
     }
     if (Object.keys(differs).length > 0) record.worktree = differs
     else delete record.worktree

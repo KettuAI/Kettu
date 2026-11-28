@@ -6,6 +6,7 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CloudIcon,
+  Folder01Icon,
   FolderLinksIcon,
   GitBranchIcon,
   GitCommitIcon,
@@ -19,6 +20,7 @@ import type { BranchList, GitStatus } from '@shared/git'
 import { FolderMark } from '@renderer/components/affect/assistant-home'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Combobox,
   ComboboxCollection,
@@ -42,11 +44,14 @@ import { glide } from '@renderer/lib/motion'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   chooseBase,
   chooseWhere,
+  chooseWorktreeRepositories,
+  keepDefaultRepositories,
   keepTemplate,
   namedBranch,
   slugFrame,
@@ -64,10 +69,13 @@ import {
   type LocalBranchSwitchFailure,
 } from './local-branch'
 import { currentBase } from './worktree-base'
+import { resolveSelectedWorktreeRepos, type WorktreeRepoCandidate } from './worktree-repos'
 
 type Page = 'home' | 'base' | 'name' | 'branch'
 type Where = 'local' | 'worktree'
 type Loaded = { list: BranchList; error: null } | { list: null; error: string } | null
+
+const NO_REPO_CANDIDATES: readonly WorktreeRepoCandidate[] = []
 
 // A page pushes the one before aside; going back pushes it in again. `custom` is 1 going in.
 const SLIDE: Variants = {
@@ -81,12 +89,33 @@ const SLIDE: Variants = {
  * immediate local branch switching), or a new worktree, whose base and branch name each open a
  * page of their own. Remembered per project.
  */
-export function WorktreeMenu({ projectPath, status }: { projectPath: string; status: GitStatus }) {
+export function WorktreeMenu({
+  projectPath,
+  status,
+  ownerProjectPath,
+  multiRepo = false,
+  plainRoot = false,
+  repoCandidates,
+}: {
+  projectPath: string
+  status: GitStatus | null
+  /** Primary project path when `projectPath` is a secondary folder or sub-repo. */
+  ownerProjectPath?: string
+  /** True for multi-repo or plain-folder projects using task-folder worktrees. */
+  multiRepo?: boolean
+  /** True when the project root itself is a plain folder rather than a Git repository. */
+  plainRoot?: boolean
+  /** Valid Git repositories eligible for a multi-repo worktree. */
+  repoCandidates?: readonly WorktreeRepoCandidate[]
+}) {
   const { t } = useTranslation('session')
   const { t: tg } = useTranslation('git')
+  const settingsPath = ownerProjectPath ?? projectPath
   const where = useWorktreeChoice((s) => s.where[projectPath] ?? 'local')
   const picked = useWorktreeChoice((s) => s.base[projectPath] ?? null)
   const template = useWorktreeChoice((s) => s.template[projectPath])
+  const userPickedRepos = useWorktreeChoice((s) => s.repositories[settingsPath])
+  const defaultRepoSetting = useWorktreeChoice((s) => s.defaultRepositories[settingsPath])
   const runningGit = useGitStore((s) => s.running[projectPath] ?? null)
   const runningLocal = useSessionsStore((s) => runningLocalSessionsCount(s.byId, projectPath))
   const [open, setOpen] = useState(false)
@@ -107,7 +136,16 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
     openRef.current = open
   }, [open])
 
-  const current = currentBase(status)
+  const candidates = repoCandidates ?? NO_REPO_CANDIDATES
+  const selectedRepos = useMemo(
+    () =>
+      multiRepo
+        ? resolveSelectedWorktreeRepos(candidates, userPickedRepos, defaultRepoSetting)
+        : [],
+    [multiRepo, candidates, userPickedRepos, defaultRepoSetting],
+  )
+
+  const current = status ? currentBase(status) : null
   const base = picked ?? current
   const worktree = where === 'worktree'
   // The last list read stays while it is read again, but never another project's.
@@ -117,7 +155,7 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
   const switchBusy = switchingBranch !== null || runningGit !== null
 
   useEffect(() => {
-    if (!open) return
+    if (!open || !status) return
     let live = true
     host('git.branches', { projectPath }).then(
       (list) => live && setRead({ projectPath, loaded: { list, error: null } }),
@@ -127,7 +165,7 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
     return () => {
       live = false
     }
-  }, [open, projectPath, attempt])
+  }, [open, projectPath, status, attempt])
 
   // Read again on each opening, since the project's settings may have changed it; a branch named
   // for the send needs it even while closed.
@@ -135,21 +173,27 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
   useEffect(() => {
     if (!needTemplate) return
     let live = true
-    host('projects.worktreeSettings', { path: projectPath }).then(
-      (settings) => live && keepTemplate(projectPath, settings.branchTemplate),
+    host('projects.worktreeSettings', { path: settingsPath }).then(
+      (settings) => {
+        if (!live) return
+        keepTemplate(projectPath, settings.branchTemplate)
+        keepDefaultRepositories(settingsPath, settings.repositories)
+      },
       (error: unknown) => live && templateFailed(projectPath, errorMessage(error)),
     )
     return () => {
       live = false
     }
-  }, [needTemplate, projectPath])
+  }, [needTemplate, projectPath, settingsPath])
 
   const go = (next: Page) => {
     setInto(next === 'home' ? -1 : 1)
     setPage(next)
   }
   const label = (value: string | null): string =>
-    value && value === status.head.oid && !status.head.branch ? shortOid(value) : (value ?? '')
+    status && value && value === status.head.oid && !status.head.branch
+      ? shortOid(value)
+      : (value ?? '')
 
   const handleLocalSwitch = async (branch: string, create: boolean) => {
     if (switchBusy) return
@@ -184,6 +228,13 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
     }
   }
 
+  const toggleRepo = (repoPath: string, checked: boolean) => {
+    const next = checked
+      ? [...selectedRepos.filter((p) => !sameRepoPath(p, repoPath)), repoPath]
+      : selectedRepos.filter((p) => !sameRepoPath(p, repoPath))
+    chooseWorktreeRepositories(settingsPath, next)
+  }
+
   return (
     <Popover
       open={open}
@@ -211,16 +262,30 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
         }
       >
         <Glyph
-          icon={worktree ? WORKTREE_ICON : status.head.branch ? GitBranchIcon : GitCommitIcon}
+          icon={
+            worktree
+              ? WORKTREE_ICON
+              : !status
+                ? Folder01Icon
+                : status.head.branch
+                  ? GitBranchIcon
+                  : GitCommitIcon
+          }
           size={13}
         />
         <span className="kettu-tray-link__text">
-          <Trans
-            t={t}
-            i18nKey={worktree ? 'worktree.newTrigger' : 'worktree.localTrigger'}
-            values={{ branch: label(worktree ? base : current) }}
-            components={{ name: <span className="font-mono" /> }}
-          />
+          {worktree && multiRepo ? (
+            t('worktree.newMultiTrigger', { count: selectedRepos.length })
+          ) : !status ? (
+            t('worktree.local')
+          ) : (
+            <Trans
+              t={t}
+              i18nKey={worktree ? 'worktree.newTrigger' : 'worktree.localTrigger'}
+              values={{ branch: label(worktree ? base : current) }}
+              components={{ name: <span className="font-mono" /> }}
+            />
+          )}
         </span>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} className="w-85 gap-0 p-0">
@@ -235,6 +300,18 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
               loaded={loaded}
               runningLocal={runningLocal}
               switchingBranch={switchingBranch}
+              multiRepo={multiRepo}
+              plainRoot={plainRoot}
+              candidates={candidates}
+              selectedRepos={selectedRepos}
+              onToggleRepo={toggleRepo}
+              onSelectAllRepos={() =>
+                chooseWorktreeRepositories(
+                  settingsPath,
+                  candidates.map((item) => item.path),
+                )
+              }
+              onClearRepos={() => chooseWorktreeRepositories(settingsPath, [])}
               onChangeWhere={(next) => {
                 setFailureState(null)
                 chooseWhere(projectPath, next)
@@ -244,7 +321,7 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
                 go(next)
               }}
             />
-          ) : page === 'branch' ? (
+          ) : page === 'branch' && status ? (
             <LocalBranchPage
               status={status}
               loaded={loaded}
@@ -277,7 +354,7 @@ export function WorktreeMenu({ projectPath, status }: { projectPath: string; sta
                 openGitDialog(projectPath, { kind: 'log' })
               }}
             />
-          ) : page === 'base' ? (
+          ) : page === 'base' && status ? (
             <BasePage
               status={status}
               base={base}
@@ -352,17 +429,31 @@ function Home({
   loaded,
   runningLocal,
   switchingBranch,
+  multiRepo,
+  plainRoot,
+  candidates,
+  selectedRepos,
+  onToggleRepo,
+  onSelectAllRepos,
+  onClearRepos,
   onChangeWhere,
   onPage,
 }: {
   projectPath: string
-  status: GitStatus
+  status: GitStatus | null
   where: Where
   base: string | null
   label: (value: string | null) => string
   loaded: Loaded
   runningLocal: number
   switchingBranch: string | null
+  multiRepo: boolean
+  plainRoot: boolean
+  candidates: readonly WorktreeRepoCandidate[]
+  selectedRepos: readonly string[]
+  onToggleRepo: (repoPath: string, checked: boolean) => void
+  onSelectAllRepos: () => void
+  onClearRepos: () => void
   onChangeWhere: (next: Where) => void
   onPage: (page: Page) => void
 }) {
@@ -370,10 +461,14 @@ function Home({
   const slug = useWorktreeChoice((s) => s.slug)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
   const template = useWorktreeChoice((s) => s.template[projectPath])
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  const uncommitted = staged + unstaged + untracked + conflicted
-  const kind = baseKind(base, status, loaded)
-  const oid = baseOid(base, status, loaded)
+  const uncommitted = status
+    ? status.changes.staged +
+      status.changes.unstaged +
+      status.changes.untracked +
+      status.changes.conflicted
+    : 0
+  const kind = status ? baseKind(base, status, loaded) : 'branch'
+  const oid = status ? baseOid(base, status, loaded) : null
   const frame = template === undefined ? null : slugFrame(template)
   const invalid = !!branch && branchProblem(branch) !== null
 
@@ -396,34 +491,38 @@ function Home({
       />
       {where === 'local' ? (
         <>
-          <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
-            <Row
-              label={t('worktree.branch')}
-              dataSlot="local-branch-row"
-              disabled={switchingBranch !== null}
-              onClick={() => onPage('branch')}
-            >
-              <Glyph
-                icon={status.head.branch ? GitBranchIcon : GitCommitIcon}
-                size={13}
-                className="shrink-0 text-icon"
-              />
-              <span className="min-w-0 truncate font-mono text-code">
-                {label(currentBase(status))}
-              </span>
-              {switchingBranch !== null ? (
-                <span className="shrink-0 text-hint text-tertiary">{t('worktree.switching')}</span>
-              ) : (
-                status.head.oid &&
-                status.head.branch && (
-                  <span className="shrink-0 font-mono text-code text-tertiary">
-                    {shortOid(status.head.oid)}
+          {status && (
+            <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
+              <Row
+                label={t('worktree.branch')}
+                dataSlot="local-branch-row"
+                disabled={switchingBranch !== null}
+                onClick={() => onPage('branch')}
+              >
+                <Glyph
+                  icon={status.head.branch ? GitBranchIcon : GitCommitIcon}
+                  size={13}
+                  className="shrink-0 text-icon"
+                />
+                <span className="min-w-0 truncate font-mono text-code">
+                  {label(currentBase(status))}
+                </span>
+                {switchingBranch !== null ? (
+                  <span className="shrink-0 text-hint text-tertiary">
+                    {t('worktree.switching')}
                   </span>
-                )
-              )}
-            </Row>
-          </div>
-          {runningLocal > 0 && (
+                ) : (
+                  status.head.oid &&
+                  status.head.branch && (
+                    <span className="shrink-0 font-mono text-code text-tertiary">
+                      {shortOid(status.head.oid)}
+                    </span>
+                  )
+                )}
+              </Row>
+            </div>
+          )}
+          {runningLocal > 0 && status && (
             <p
               data-slot="local-running-warning"
               className="flex items-start gap-1.75 px-1.5 pt-2.25 text-meta text-warning"
@@ -438,15 +537,79 @@ function Home({
         </>
       ) : (
         <>
+          {multiRepo && candidates.length > 0 && (
+            <div
+              data-slot="worktree-repo-picker"
+              className="mt-1.5 overflow-hidden rounded-lg shadow-card"
+            >
+              <div className="flex h-7 items-center justify-between border-b border-subtle px-2.5 text-hint font-semibold text-tertiary">
+                <span>{t('worktree.reposHeading')}</span>
+                <span className="flex items-center gap-2 font-normal">
+                  {candidates.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectedRepos.length === candidates.length
+                          ? onClearRepos()
+                          : onSelectAllRepos()
+                      }
+                      className="text-hint font-medium text-secondary hover:text-primary"
+                    >
+                      {selectedRepos.length === candidates.length
+                        ? t('worktree.clearRepos')
+                        : t('worktree.selectAllRepos')}
+                    </button>
+                  )}
+                  <span className="tabular">
+                    {t('worktree.reposCount', {
+                      selected: selectedRepos.length,
+                      total: candidates.length,
+                    })}
+                  </span>
+                </span>
+              </div>
+              <div className="max-h-44 overflow-y-auto overscroll-contain p-1">
+                {candidates.map((repo) => {
+                  const checked = selectedRepos.some((item) => sameRepoPath(item, repo.path))
+                  return (
+                    <label
+                      key={repo.path}
+                      className="flex h-7.5 cursor-pointer items-center gap-2 rounded-md px-1.75 text-control text-primary select-none hover:bg-hover"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={(next) => onToggleRepo(repo.path, Boolean(next))}
+                      />
+                      <span className={cn('min-w-0 truncate', repo.isCwd && 'font-medium')}>
+                        {repo.name}
+                      </span>
+                      <span className="ml-auto shrink-0 font-mono text-hint text-tertiary">
+                        {repo.branch ?? 'HEAD'}
+                        {repo.isCwd ? ` ${t('worktree.cwdSuffix')}` : ''}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+              <div className="flex items-center justify-between border-t border-subtle px-2.5 py-1.25 text-caption text-tertiary">
+                <span>{t('worktree.defaultLimitHint')}</span>
+                <span>{t('worktree.sameBranch')}</span>
+              </div>
+            </div>
+          )}
           <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
-            <Row label={t('worktree.basedOn')} onClick={() => onPage('base')}>
-              <Glyph icon={KIND_ICONS[kind]} size={13} className="shrink-0 text-icon" />
-              <span className="min-w-0 truncate font-mono text-code">{label(base)}</span>
-              {oid && kind !== 'commit' && (
-                <span className="shrink-0 font-mono text-code text-tertiary">{shortOid(oid)}</span>
-              )}
-            </Row>
-            <Row label={t('worktree.branch')} onClick={() => onPage('name')} divided>
+            {status && (
+              <Row label={t('worktree.basedOn')} onClick={() => onPage('base')}>
+                <Glyph icon={KIND_ICONS[kind]} size={13} className="shrink-0 text-icon" />
+                <span className="min-w-0 truncate font-mono text-code">{label(base)}</span>
+                {oid && kind !== 'commit' && (
+                  <span className="shrink-0 font-mono text-code text-tertiary">
+                    {shortOid(oid)}
+                  </span>
+                )}
+              </Row>
+            )}
+            <Row label={t('worktree.branch')} onClick={() => onPage('name')} divided={!!status}>
               {slug ? (
                 <span
                   className={cn('min-w-0 truncate font-mono text-code', invalid && 'text-danger')}
@@ -470,6 +633,17 @@ function Home({
               )}
             </Row>
           </div>
+          {multiRepo && selectedRepos.length === 0 && (
+            <p className="flex items-start gap-1.75 px-1.5 pt-2 text-meta text-warning">
+              <Glyph icon={Alert02Icon} size={13} className="mt-px shrink-0" />
+              <span className="min-w-0">{t('worktree.selectAtLeastOneRepo')}</span>
+            </p>
+          )}
+          {multiRepo && plainRoot && (
+            <p className="px-1.5 pt-2 pb-0.5 text-meta text-tertiary">
+              {t('worktree.plainFolderShareHint')}
+            </p>
+          )}
           {uncommitted > 0 && (
             <p className="flex items-start gap-1.75 px-1.5 pt-2.25 pb-0.75 text-meta text-warning">
               <Glyph icon={Alert02Icon} size={13} className="mt-px shrink-0" />
@@ -1036,19 +1210,58 @@ const NOTE = 'flex h-5 min-w-0 items-center gap-1.5 px-2.75 text-xs text-seconda
  * Under the tray while New worktree is chosen: the base it is cut from and the branch it starts
  * on, or that Kettu names it when the message is sent.
  */
-export function WorktreeNote({ projectPath, status }: { projectPath: string; status: GitStatus }) {
+export function WorktreeNote({
+  projectPath,
+  status,
+  multiRepo = false,
+  selectedRepoCount = 0,
+}: {
+  projectPath: string
+  status: GitStatus | null
+  multiRepo?: boolean
+  selectedRepoCount?: number
+}) {
   const { t } = useTranslation('session')
   const where = useWorktreeChoice((s) => s.where[projectPath] ?? 'local')
   const picked = useWorktreeChoice((s) => s.base[projectPath] ?? null)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
+  // The line stays while Local is chosen, so switching never moves the centered composer.
+  if (where !== 'worktree') return <p aria-hidden className={NOTE} />
+
+  const named = !!branch && branchProblem(branch) === null
+  const code = (text: string) => <b className="font-mono text-code font-normal">{text}</b>
+
+  if (multiRepo) {
+    if (selectedRepoCount === 0) {
+      return (
+        <p className={cn(NOTE, 'text-warning')}>
+          <Glyph icon={Alert02Icon} size={12} className="shrink-0" />
+          <span className="min-w-0 truncate">{t('worktree.selectAtLeastOneRepo')}</span>
+        </p>
+      )
+    }
+    return (
+      <p className={NOTE}>
+        <Glyph icon={WORKTREE_ICON} size={12} className="shrink-0 text-icon" />
+        <span className="min-w-0 truncate">
+          <Trans
+            t={t}
+            i18nKey={named ? 'worktree.noteMultiNamed' : 'worktree.noteMultiAuto'}
+            count={selectedRepoCount}
+            components={{ branch: code(named ? branch : '') }}
+          />
+        </span>
+      </p>
+    )
+  }
+
+  if (!status) return <p aria-hidden className={NOTE} />
   const current = currentBase(status)
   const base = picked ?? current
-  // The line stays while Local is chosen, so switching never moves the centered composer.
-  if (where !== 'worktree' || !base) return <p aria-hidden className={NOTE} />
+  if (!base) return <p aria-hidden className={NOTE} />
   // Only the current branch's or commit's oid is known here.
   const oid = base === current ? status.head.oid : null
   const detached = !status.head.branch && base === status.head.oid
-  const named = !!branch && branchProblem(branch) === null
   const key = named
     ? oid && !detached
       ? 'worktree.noteNamedAt'
@@ -1056,7 +1269,6 @@ export function WorktreeNote({ projectPath, status }: { projectPath: string; sta
     : oid && !detached
       ? 'worktree.noteAutoAt'
       : 'worktree.noteAuto'
-  const code = (text: string) => <b className="font-mono text-code font-normal">{text}</b>
   return (
     <p className={NOTE}>
       <Glyph icon={WORKTREE_ICON} size={12} className="shrink-0 text-icon" />

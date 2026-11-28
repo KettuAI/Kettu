@@ -43,12 +43,18 @@ describe.skipIf(PLATFORM === 'win32')('runSetup', () => {
   it('runs in the worktree with its paths and keeps the output', async () => {
     const chunks: string[] = []
     const run = await runSetup(
-      'pwd; echo "$KETTU_PROJECT_PATH $KETTU_WORKTREE_PATH"; echo oops >&2; exit 3',
-      { ...options, cwd: dir, onOutput: (chunk) => chunks.push(chunk) },
+      'pwd; echo "$KETTU_PROJECT_PATH $KETTU_WORKTREE_PATH $KETTU_WORKTREE_ROOT $KETTU_WORKTREE_BRANCH"; printf "%s\\n" "$KETTU_WORKTREE_REPOSITORIES"; echo oops >&2; exit 3',
+      {
+        ...options,
+        cwd: dir,
+        branch: 'kettu/demo',
+        repositories: ['/wt/a', '/wt/b'],
+        onOutput: (chunk) => chunks.push(chunk),
+      },
       deps,
     )
     expect(run).toEqual({ exitCode: 3, timedOut: false, tail: chunks.join('') })
-    expect(run.tail).toContain(`${dir}\n/project ${dir}\n`)
+    expect(run.tail).toContain(`${dir}\n/project ${dir} ${dir} kettu/demo\n/wt/a\n/wt/b\n`)
     expect(run.tail).toContain('oops')
   })
 

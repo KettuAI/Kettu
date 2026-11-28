@@ -289,6 +289,7 @@ import {
   githubReferenceOf,
   type SessionWorktree,
   type WorktreeFailure,
+  type WorktreeKeptRepository,
 } from '@shared/git'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
@@ -1364,7 +1365,44 @@ export interface OriginTarget {
  * that was removed or did not read is never swapped for the project's folder.
  */
 export function workDir(record: Pick<SessionRecord, 'projectPath' | 'worktree'>): string {
-  return record.worktree ? record.worktree.path : record.projectPath
+  return record.worktree ? (record.worktree.cwd ?? record.worktree.path) : record.projectPath
+}
+
+/**
+ * Whether `canonical` is allowed by a session record's worktree whitelist:
+ * - Single-repo worktrees and agent worktrees allow exact path matches;
+ * - Multi-repo task folders allow the container root, `cwd`, each linked repository root,
+ *   and paths nested inside the container or any linked repository root.
+ */
+export function isWorktreeFolderAllowed(
+  record: Pick<SessionRecord, 'worktree' | 'agentWorktree'>,
+  canonical: string,
+  platform: Platform,
+): boolean {
+  const key = pathKey(canonical, platform)
+  const { worktree, agentWorktree } = record
+  if (agentWorktree?.path && pathKey(agentWorktree.path, platform) === key) return true
+  if (!worktree || worktree.path === '') return false
+  if (pathKey(worktree.path, platform) === key) return true
+  if (worktree.cwd && pathKey(worktree.cwd, platform) === key) return true
+  if (worktree.removed === undefined && worktree.repositories && worktree.repositories.length > 0) {
+    if (isInside(canonical, worktree.path, platform)) return true
+    for (const repo of worktree.repositories) {
+      if (pathKey(repo.path, platform) === key || isInside(canonical, repo.path, platform)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
+  return {
+    ...worktree,
+    ...(worktree.repositories
+      ? { repositories: worktree.repositories.map((entry) => ({ ...entry })) }
+      : {}),
+  }
 }
 
 async function isFolder(value: string): Promise<boolean> {
@@ -1619,6 +1657,8 @@ export class SessionManager {
   private readonly preparing = new Map<string, Exclude<PrepareState, { state: 'ready' }>>()
   /** Worktrees whose folder was found gone, by path key, until they are made again. */
   private readonly missingWorktrees = new Set<string>()
+  /** Repositories kept behind after a partial task-folder removal, by container path key. */
+  private readonly keptWorktrees = new Map<string, WorktreeKeptRepository[]>()
   /**
    * New worktrees whose branch name their agent is writing, by path key, until it is settled, with
    * the template's other values they were made with.
@@ -2139,6 +2179,10 @@ export class SessionManager {
       if (projectPath) folders.set(pathKey(projectPath, platform), projectPath)
       if (worktree && worktree.path !== '' && worktree.removed === undefined) {
         folders.set(pathKey(worktree.path, platform), worktree.path)
+        if (worktree.cwd) folders.set(pathKey(worktree.cwd, platform), worktree.cwd)
+        for (const repo of worktree.repositories ?? []) {
+          folders.set(pathKey(repo.path, platform), repo.path)
+        }
       }
     }
     return [...folders.values()]
@@ -2190,10 +2234,10 @@ export class SessionManager {
   /**
    * Additional workspace roots passed to turn-undo for `record`: all session-authorized roots
    * outside `cwd`, plus nested project repositories under `cwd` for per-repo attribution.
-   * Worktree sessions stay strictly isolated to their own worktree root.
+   * Single-repository worktrees stay isolated to their own root (`[]`), while task-folder
+   * worktrees expose only their linked repository worktrees without inheriting shared project roots.
    */
   private async turnUndoAdditionalRoots(record: SessionRecord): Promise<string[]> {
-    if (record.worktree) return []
     const { platform, projects, scratch } = this.deps
     const workspace = sessionWorkspace(record, platform)
     const roots: string[] = []
@@ -2206,6 +2250,7 @@ export class SessionManager {
       roots.push(folder)
     }
     for (const folder of workspace.folders) add(folder)
+    if (record.worktree) return roots
     if (!scratch.contains(record.projectPath)) {
       const ownerPath = record.projectOwner ?? record.projectPath
       const project =
@@ -2271,10 +2316,41 @@ export class SessionManager {
 
   /** The project of the session worktree at `folder`, or null when no session works there. */
   worktreeProject(folder: string): string | null {
-    const key = pathKey(folder, this.deps.platform)
+    const { platform } = this.deps
+    const key = pathKey(folder, platform)
     for (const { projectPath, worktree } of this.allRecords()) {
-      if (worktree && worktree.path !== '' && pathKey(worktree.path, this.deps.platform) === key) {
-        return projectPath
+      if (!worktree || worktree.path === '') continue
+      if (pathKey(worktree.path, platform) === key) return projectPath
+      if (worktree.cwd && pathKey(worktree.cwd, platform) === key) return projectPath
+      if (worktree.repositories && worktree.repositories.length > 0) {
+        if (isInside(folder, worktree.path, platform)) return projectPath
+        if (
+          worktree.repositories.some(
+            (repo) => pathKey(repo.path, platform) === key || isInside(folder, repo.path, platform),
+          )
+        ) {
+          return projectPath
+        }
+      }
+    }
+    return null
+  }
+
+  /** Finds a session's active task-folder worktree containing `canonical`, or null. */
+  worktreeByFolder(canonical: string): { record: SessionRecord; worktree: WorktreeRecord } | null {
+    const { platform } = this.deps
+    const key = pathKey(canonical, platform)
+    for (const record of this.allRecords()) {
+      const { worktree } = record
+      if (!worktree || worktree.path === '' || worktree.removed !== undefined) continue
+      if (!worktree.repositories || worktree.repositories.length === 0) continue
+      if (
+        pathKey(worktree.path, platform) === key ||
+        (worktree.cwd !== undefined && pathKey(worktree.cwd, platform) === key) ||
+        worktree.repositories.some((repo) => pathKey(repo.path, platform) === key) ||
+        isInside(canonical, worktree.path, platform)
+      ) {
+        return { record, worktree }
       }
     }
     return null
@@ -2282,11 +2358,8 @@ export class SessionManager {
 
   /** Whether a canonical folder is a worktree a session record names. */
   isSessionWorktree(canonical: string): boolean {
-    const key = pathKey(canonical, this.deps.platform)
-    for (const { worktree, agentWorktree } of this.allRecords()) {
-      for (const folder of [worktree?.path, agentWorktree?.path]) {
-        if (folder && pathKey(folder, this.deps.platform) === key) return true
-      }
+    for (const record of this.allRecords()) {
+      if (isWorktreeFolderAllowed(record, canonical, this.deps.platform)) return true
     }
     return false
   }
@@ -6780,7 +6853,9 @@ export class SessionManager {
         agentId,
         acpSessionId: effect.sessionId,
         projectPath: parent.record.projectPath,
-        ...(parent.record.worktree ? { worktree: { ...parent.record.worktree } } : {}),
+        ...(parent.record.worktree
+          ? { worktree: cloneWorktreeRecord(parent.record.worktree) }
+          : {}),
         title: effect.title ?? null,
         createdAt: now,
         updatedAt: now,
@@ -7145,7 +7220,7 @@ export class SessionManager {
       /** Its title, when another session's agent starts it; the prompt's first line otherwise. */
       title?: string
       /** A new worktree to work in, cut from `base`; a sub-session takes its parent's instead. */
-      worktree?: { base: string; branch?: string }
+      worktree?: { base: string; branch?: string; repositories?: string[] }
       /** A role to start as, by its reference. */
       role?: string
       /** Permission ceiling enforced on this session (e.g. remote Bot work sessions). */
@@ -7216,7 +7291,7 @@ export class SessionManager {
     let newWorktree = false
     if (params.parentId !== undefined) {
       const inherited = this.recordOf(params.parentId).worktree
-      if (inherited) worktree = { ...inherited }
+      if (inherited) worktree = cloneWorktreeRecord(inherited)
     } else if (params.worktree !== undefined) {
       if (scratch.contains(projectPath)) {
         throw invalidParams(t('session.worktreeNeedsRepo'))
@@ -7224,6 +7299,9 @@ export class SessionManager {
       const request: Parameters<WorktreeManager['create']>[1] = {
         base: params.worktree.base,
         ...(params.worktree.branch === undefined ? {} : { branch: params.worktree.branch }),
+        ...(params.worktree.repositories === undefined
+          ? {}
+          : { repositories: params.worktree.repositories }),
         text: (prompt && fallbackTitle(prompt)) ?? '',
       }
       worktree = await this.createWorktree(projectPath, request, params, prompt ?? null)
@@ -7369,7 +7447,7 @@ export class SessionManager {
     const role = params.role === undefined ? null : await this.resolveRole(params.role)
     const roleTools = role ? this.deps.commands?.extra(params.agentId, role.needs) : undefined
     const now = this.now()
-    const worktree = params.worktree ? { ...params.worktree } : undefined
+    const worktree = params.worktree ? cloneWorktreeRecord(params.worktree) : undefined
     if (worktree) delete worktree.pending
     const record: SessionRecord = {
       id: randomUUID(),
@@ -7647,7 +7725,7 @@ export class SessionManager {
       ) {
         throw invalidParams(t('session.subSessionProject'))
       }
-      if (parent.worktree) worktree = { ...parent.worktree }
+      if (parent.worktree) worktree = cloneWorktreeRecord(parent.worktree)
     } else {
       projectPath =
         params.projectPath === null
@@ -16284,7 +16362,7 @@ export class SessionManager {
   // Worktrees.
 
   private worktreeSummary(worktree: NonNullable<SessionRecord['worktree']>): SessionWorktree {
-    const { path, branch, base, baseOid } = worktree
+    const { path, cwd, branch, base, baseOid, repositories } = worktree
     const key = pathKey(path, this.deps.platform)
     const preparing = this.preparing.get(key)
     let state: SessionWorktree['state'] = 'ready'
@@ -16299,7 +16377,20 @@ export class SessionManager {
         : state === 'setup-failed'
           ? { stage: 'setup', exitCode: null, message: t('session.worktreeInterrupted') }
           : undefined
-    return { path, branch, base, baseOid, state, ...(failure ? { failure } : {}) }
+    const kept = this.keptWorktrees.get(key)
+    return {
+      path,
+      ...(cwd !== undefined ? { cwd } : {}),
+      branch,
+      base,
+      baseOid,
+      ...(repositories && repositories.length > 0
+        ? { repositories: repositories.map((entry) => ({ ...entry })) }
+        : {}),
+      ...(kept && kept.length > 0 ? { kept: kept.map((entry) => ({ ...entry })) } : {}),
+      state,
+      ...(failure ? { failure } : {}),
+    }
   }
 
   /** Whether the session's first message, and what follows it, waits for its worktree. */
@@ -16321,11 +16412,14 @@ export class SessionManager {
     if (worktree.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'))
     }
+    const targetCwd = worktree.cwd ?? worktree.path
     const key = pathKey(worktree.path, this.deps.platform)
-    const there = await isFolder(worktree.path)
+    const there =
+      (await isFolder(worktree.path)) &&
+      (targetCwd === worktree.path || (await isFolder(targetCwd)))
     if (worktree.removed === undefined && there) {
       this.missingWorktrees.delete(key)
-      return worktree.path
+      return targetCwd
     }
     const manager = this.deps.worktrees
     if (!manager) throw new HostError('restricted', t('session.worktreeGone'))
@@ -16344,7 +16438,7 @@ export class SessionManager {
     this.markWorktree(worktree.path, (record) => {
       delete record.removed
     })
-    return worktree.path
+    return targetCwd
   }
 
   /** A new worktree for a fork of a session in one, cut from the source's branch; null to share. */
@@ -16359,6 +16453,9 @@ export class SessionManager {
     if (!manager) throw new HostError('restricted', t('session.worktreeGone'))
     return manager.create(source.projectPath, {
       base: `refs/heads/${worktree.branch}`,
+      ...(worktree.repositories && worktree.repositories.length > 0
+        ? { repositories: worktree.repositories.map((entry) => entry.repo) }
+        : {}),
       text: source.customTitle ?? source.title ?? '',
     })
   }
@@ -16369,7 +16466,22 @@ export class SessionManager {
     if (!manager) return
     try {
       const state = await manager.inspect(projectPath, worktree)
-      if (state.uncommitted > 0 || state.head !== worktree.baseOid) return
+      if (state.uncommitted > 0) return
+      if (worktree.repositories && worktree.repositories.length > 0) {
+        const byPath = new Map(
+          (state.repositories ?? []).map((entry) => [
+            pathKey(entry.path, this.deps.platform),
+            entry,
+          ]),
+        )
+        const untouched = worktree.repositories.every((entry) => {
+          const item = byPath.get(pathKey(entry.path, this.deps.platform))
+          return item !== undefined && item.uncommitted === 0 && item.head === entry.baseOid
+        })
+        if (!untouched) return
+      } else if (state.head !== worktree.baseOid) {
+        return
+      }
       await manager.remove(projectPath, worktree, { branch: 'delete', expected: state })
     } catch (error) {
       this.deps.diagnostics.log(
@@ -16636,11 +16748,81 @@ export class SessionManager {
     const key = pathKey(worktree.path, this.deps.platform)
     this.preparing.delete(key)
     this.missingWorktrees.delete(key)
-    this.markWorktree(worktree.path, (item) => {
-      item.removed = result.branchDeleted ? 'branch' : 'worktree'
-      delete item.pending
-    })
+    if (result.kept && result.kept.length > 0) {
+      const keptKeys = new Set(result.kept.map((entry) => pathKey(entry.path, this.deps.platform)))
+      this.keptWorktrees.set(key, result.kept)
+      this.markWorktree(worktree.path, (item) => {
+        if (item.repositories) {
+          item.repositories = item.repositories.filter((entry) =>
+            keptKeys.has(pathKey(entry.path, this.deps.platform)),
+          )
+        }
+        delete item.pending
+      })
+    } else {
+      this.keptWorktrees.delete(key)
+      this.markWorktree(worktree.path, (item) => {
+        item.removed = result.branchDeleted ? 'branch' : 'worktree'
+        delete item.pending
+      })
+    }
     return this.summary(sessionId)
+  }
+
+  /**
+   * Adds another project repository to a running session's task-folder worktree on the same branch,
+   * updates all sessions sharing that worktree, and returns the refreshed summary.
+   */
+  async addWorktreeRepository(
+    sessionId: string,
+    repositoryPath: string,
+    base?: string,
+  ): Promise<SessionWorktree> {
+    const record = this.recordOf(sessionId)
+    const { worktree } = record
+    const manager = this.deps.worktrees
+    if (!worktree || worktree.path === '' || worktree.removed !== undefined || !manager) {
+      throw notFound(t('session.noWorktree'))
+    }
+    if (!worktree.repositories || worktree.repositories.length === 0) {
+      throw invalidParams(t('worktree.notTaskFolder'))
+    }
+    const repoCanonical = await this.deps.projects.resolveDirectory(repositoryPath)
+    const existing = worktree.repositories.find((entry) =>
+      samePath(entry.repo, repoCanonical, this.deps.platform),
+    )
+    if (existing) return this.worktreeSummary(worktree)
+
+    const owner =
+      this.deps.projects.find(record.projectOwner ?? record.projectPath) ??
+      (await this.deps.projects.matchRepository(record.projectPath))
+    if (!owner) throw notFound(t('project.noProject', { path: record.projectPath }))
+    const projectRepos = await this.deps.projects.repositoriesOf(owner)
+    const allowed = projectRepos.some(
+      (entry) =>
+        entry.git &&
+        entry.missing !== true &&
+        samePath(entry.path, repoCanonical, this.deps.platform),
+    )
+    if (!allowed) {
+      throw invalidParams(t('worktree.repoNotInProject', { path: repositoryPath }))
+    }
+
+    const added = await manager.addRepository(
+      owner.path,
+      record.projectPath,
+      cloneWorktreeRecord(worktree),
+      repoCanonical,
+      base,
+    )
+    this.keptWorktrees.delete(pathKey(worktree.path, this.deps.platform))
+    this.markWorktree(worktree.path, (item) => {
+      const list = item.repositories ?? []
+      if (!list.some((entry) => samePath(entry.repo, added.repo, this.deps.platform))) {
+        item.repositories = [...list, { ...added }]
+      }
+    })
+    return this.worktreeSummary(this.recordOf(sessionId).worktree!)
   }
 
   /** The top-level session of a sub-session's tree. */
@@ -16696,7 +16878,7 @@ export class SessionManager {
       seen.add(key)
       if (await isFolder(worktree.path)) continue
       this.missingWorktrees.add(key)
-      await this.deps.worktrees?.prune(record.projectPath).catch(() => {})
+      await this.deps.worktrees?.prune(record.projectPath, worktree).catch(() => {})
       for (const user of this.worktreeUsers(worktree.path)) this.touch(user.id)
     }
   }

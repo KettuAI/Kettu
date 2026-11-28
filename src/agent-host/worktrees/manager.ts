@@ -1,11 +1,16 @@
 // Makes and prepares sessions' worktrees: the project's settings, the copy and the setup command.
 
-import { withLongPaths, type ProjectWorktreeSettings, type WorktreeFailure } from '@shared/git'
+import {
+  withLongPaths,
+  type ProjectWorktreeSettings,
+  type WorktreeFailure,
+  type WorktreeRepositoryRecord,
+} from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
 import type { WorktreeRecord } from '../storage'
-import type { WorktreeGit, WorktreeInspection } from './api'
+import type { RemoveWorktreeResult, WorktreeGit, WorktreeInspection } from './api'
 
 export const SETUP_TIMEOUT_MS = 10 * 60_000
 const MAX_LOG = 256 * 1024
@@ -21,6 +26,10 @@ export interface WorktreeManagerDeps {
   settings(projectPath: string): ProjectWorktreeSettings
   /** The host's chosen folder for worktrees, or null for the folder beside each project. */
   root(): string | null
+  /** Resolves the project's primary root and available Git repository roots for multi-repo worktrees. */
+  projectRepositories?(
+    projectPath: string,
+  ): Promise<{ projectRoot: string; repositories: string[] } | null>
   /** The environment agents run with, resolved. */
   env(): Promise<NodeJS.ProcessEnv>
   takenByPullRequest?(projectPath: string, branch: string): boolean
@@ -58,17 +67,42 @@ export class WorktreeManager {
   }
 
   /** Creates the branch and the worktree; rejects as the git side does, before any session. */
-  create(
+  async create(
     projectPath: string,
-    request: { base: string; branch?: string; text: string; type?: string; issue?: string },
+    request: {
+      base: string
+      branch?: string
+      repositories?: string[]
+      projectRoot?: string
+      projectRepositories?: string[]
+      text: string
+      type?: string
+      issue?: string
+    },
   ): Promise<WorktreeRecord> {
     const { takenByPullRequest } = this.deps
+    const settings = this.settings(projectPath)
+    let projectRoot = request.projectRoot
+    let projectRepositories = request.projectRepositories
+    if (projectRepositories === undefined && this.deps.projectRepositories) {
+      const discovered = await this.deps.projectRepositories(projectPath)
+      if (discovered) {
+        projectRoot ??= discovered.projectRoot
+        projectRepositories = discovered.repositories
+      }
+    }
     return this.deps.git.create({
       projectPath,
+      ...(projectRoot === undefined ? {} : { projectRoot }),
       root: this.deps.root(),
       base: request.base,
       ...(request.branch === undefined ? {} : { branch: request.branch }),
-      template: this.settings(projectPath).branchTemplate,
+      ...(request.repositories === undefined ? {} : { repositories: request.repositories }),
+      ...(projectRepositories === undefined ? {} : { projectRepositories }),
+      ...(settings.repositories === undefined
+        ? {}
+        : { defaultRepositories: settings.repositories }),
+      template: settings.branchTemplate,
       text: request.text,
       ...(request.type === undefined ? {} : { type: request.type }),
       ...(request.issue === undefined ? {} : { issue: request.issue }),
@@ -154,9 +188,39 @@ export class WorktreeManager {
     projectPath: string,
     record: WorktreeRecord,
     options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
-  ): Promise<{ branchDeleted: boolean }> {
+  ): Promise<RemoveWorktreeResult> {
     this.stop(record.path)
     return this.deps.git.remove(projectPath, record, options)
+  }
+
+  /**
+   * Adds another project repository to a running task-folder worktree on the same branch and
+   * copies its local files without blocking on copy warnings.
+   */
+  async addRepository(
+    projectRoot: string,
+    sessionCwd: string,
+    record: WorktreeRecord,
+    repositoryPath: string,
+    base?: string,
+  ): Promise<WorktreeRepositoryRecord> {
+    const added = await this.deps.git.addRepository({
+      projectRoot,
+      sessionCwd,
+      record,
+      repositoryPath,
+      ...(base === undefined ? {} : { base }),
+    })
+    const { copy } = this.settings(projectRoot)
+    try {
+      const copied = await this.deps.git.copyLocalFiles(added.repo, added.path, copy)
+      for (const { path, reason } of copied.skipped) {
+        this.deps.log('info', `Worktree copy skipped ${path}: ${reason}`)
+      }
+    } catch (error) {
+      this.deps.log('warn', `Worktree copy failed in ${added.path}: ${messageOf(error)}`)
+    }
+    return added
   }
 
   /**
@@ -166,15 +230,21 @@ export class WorktreeManager {
   async recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
     await this.deps.git.recreate(projectPath, record)
     const { copy } = this.settings(projectPath)
-    try {
-      await this.deps.git.copyLocalFiles(projectPath, record.path, copy)
-    } catch (error) {
-      this.deps.log('warn', `Worktree copy failed in ${record.path}: ${messageOf(error)}`)
+    const pairs =
+      record.repositories && record.repositories.length > 0
+        ? record.repositories.map((entry) => ({ source: entry.repo, target: entry.path }))
+        : [{ source: projectPath, target: record.path }]
+    for (const pair of pairs) {
+      try {
+        await this.deps.git.copyLocalFiles(pair.source, pair.target, copy)
+      } catch (error) {
+        this.deps.log('warn', `Worktree copy failed in ${pair.target}: ${messageOf(error)}`)
+      }
     }
   }
 
-  prune(projectPath: string): Promise<void> {
-    return this.deps.git.prune(projectPath)
+  prune(projectPath: string, record?: WorktreeRecord): Promise<void> {
+    return this.deps.git.prune(projectPath, record)
   }
 
   private async run(
@@ -195,10 +265,17 @@ export class WorktreeManager {
       state: 'setup-failed',
       failure: { stage: 'setup', exitCode: null, message: t('worktree.setupStopped') },
     })
+    const copyTargets =
+      record.repositories && record.repositories.length > 0
+        ? record.repositories.map((entry) => ({ source: entry.repo, target: entry.path }))
+        : [{ source: projectPath, target: record.path }]
     try {
-      const copy = await this.deps.git.copyLocalFiles(projectPath, record.path, settings.copy)
-      for (const { path, reason } of copy.skipped) {
-        this.deps.log('info', `Worktree copy skipped ${path}: ${reason}`)
+      for (const target of copyTargets) {
+        if (signal.aborted) return stopped()
+        const copy = await this.deps.git.copyLocalFiles(target.source, target.target, settings.copy)
+        for (const { path, reason } of copy.skipped) {
+          this.deps.log('info', `Worktree copy skipped ${path}: ${reason}`)
+        }
       }
     } catch (error) {
       if (signal.aborted) return stopped()
@@ -217,10 +294,16 @@ export class WorktreeManager {
     } catch (error) {
       return fail({ stage: 'setup', exitCode: null, message: messageOf(error) })
     }
+    const repoPaths =
+      record.repositories && record.repositories.length > 0
+        ? record.repositories.map((entry) => entry.path)
+        : [record.path]
     const run = await this.deps.git.runSetup(settings.setup, {
       cwd: record.path,
       projectPath,
       env,
+      branch: record.branch,
+      repositories: repoPaths,
       timeoutMs: this.deps.timeoutMs ?? SETUP_TIMEOUT_MS,
       signal,
       onOutput: (chunk) => {

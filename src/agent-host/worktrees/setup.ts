@@ -55,6 +55,11 @@ export function runSetup(
     ...options.env,
     KETTU_PROJECT_PATH: options.projectPath,
     KETTU_WORKTREE_PATH: options.cwd,
+    KETTU_WORKTREE_ROOT: options.cwd,
+    ...(options.branch !== undefined ? { KETTU_WORKTREE_BRANCH: options.branch } : {}),
+    ...(options.repositories !== undefined
+      ? { KETTU_WORKTREE_REPOSITORIES: options.repositories.join('\n') }
+      : {}),
   }
   const shell = shellCommand(command, deps.platform, env)
 

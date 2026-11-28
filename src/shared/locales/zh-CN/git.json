@@ -622,6 +622,10 @@
     "keysMove": "↑↓ 移动",
     "keysSwitch": "↵ 切换",
     "rescan": "重新扫描",
+    "otherRepositories": "其他仓库…",
+    "addToWorktree": "将 {{name}} 加入工作树",
+    "addingToWorktree": "正在加入…",
+    "addedToWorktree": "已将 {{name}} 加入此会话的工作树",
     "emptyTitle": "未找到 Git 仓库",
     "emptyText": "{{name}} 及其子目录中都没有包含 Git 仓库。"
   }
