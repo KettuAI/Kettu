@@ -546,3 +546,130 @@ describe('WebSettings host diagnostics sync', () => {
     expect(loaded.diagnostics).toEqual({ verboseUntil: null })
   })
 })
+
+describe('WebSettings host remote read-only vs writable sync', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let currentPart = structuredClone(initialPart)
+    let adminListener: ((event: HostAdminEvent) => void) | null = null
+    let stateListener: ((state: LinkState) => void) | null = null
+    const request = vi.fn(async (method: string, params: unknown) => {
+      if (method === 'settings.get') return structuredClone(currentPart)
+      if (method === 'settings.update') {
+        const patch = (
+          params as { patch: { remote?: { name?: string | null; relayRegions?: string[] | null } } }
+        ).patch
+        if (patch.remote) {
+          currentPart = {
+            ...currentPart,
+            remote: {
+              ...currentPart.remote,
+              ...(patch.remote.name !== undefined ? { name: patch.remote.name } : {}),
+              ...(patch.remote.relayRegions !== undefined
+                ? { relayRegions: patch.remote.relayRegions }
+                : {}),
+            },
+          }
+        }
+        return structuredClone(currentPart)
+      }
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: (listener) => {
+        adminListener = listener
+        return () => {
+          adminListener = null
+        }
+      },
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected: () =>
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >),
+      emitAdmin: (event: HostAdminEvent) => adminListener?.(event),
+    }
+  }
+
+  it('syncs all host remote fields, allows name/relayRegions/relayPreference, and rejects read-only remote writes locally', async () => {
+    // Stale browser storage cannot override read-only or host-owned remote keys.
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({
+        remote: {
+          enabled: true,
+          terminal: true,
+          discoverable: false,
+          relayPreference: 'official:gz-1',
+        },
+      }),
+    })
+    const web = new WebSettings(storage)
+    expect(web.current().remote.terminal).toBe(false)
+    expect(web.current().remote.relayPreference).toBe('official:gz-1')
+
+    const hostFile = structuredClone(DEFAULT_SETTINGS)
+    hostFile.remote = {
+      enabled: true,
+      name: 'Studio Mac',
+      direct: { enabled: true, port: 43210, addresses: [{ host: '10.0.0.8', port: 43210 }] },
+      terminal: true,
+      relay: true,
+      relayRegions: ['gz-1'],
+      relayPreference: 'auto',
+      ownRelayEnabled: false,
+      ownRelay: null,
+      discoverable: false,
+    }
+    const fake = fakeLink(hostSettingsPart(hostFile))
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.remote).toEqual({
+      ...hostFile.remote,
+      relayPreference: 'official:gz-1',
+    })
+
+    // Writable remote.name and remote.relayRegions reach the host.
+    const renamed = await web.update({ remote: { name: 'Build Mac', relayRegions: ['sh-1'] } })
+    expect(renamed.remote.name).toBe('Build Mac')
+    expect(renamed.remote.relayRegions).toEqual(['sh-1'])
+    expect(fake.request).toHaveBeenLastCalledWith('settings.update', {
+      patch: { remote: { name: 'Build Mac', relayRegions: ['sh-1'] } },
+    })
+
+    // Client-only relayPreference persists in browser storage without calling the host.
+    const callsBeforeClient = fake.request.mock.calls.length
+    await web.update({ remote: { relayPreference: 'auto' } })
+    expect(fake.request).toHaveBeenCalledTimes(callsBeforeClient)
+    const persisted = JSON.parse(storage.getItem('kettu.settings') ?? '{}') as {
+      remote?: Record<string, unknown>
+    }
+    expect(persisted.remote).toEqual({ relayPreference: 'auto' })
+
+    // Every read-only remote setting is rejected locally without sending a host RPC.
+    for (const patch of [
+      { remote: { enabled: false } },
+      { remote: { terminal: false } },
+      { remote: { direct: { enabled: false } } },
+      { remote: { direct: { port: 45000 } } },
+      { remote: { relay: false } },
+      { remote: { ownRelayEnabled: true } },
+      { remote: { discoverable: true } },
+      { remote: { name: 'Sneaky', terminal: false } },
+    ]) {
+      await expect(web.update(patch)).rejects.toThrow(/remote\./)
+    }
+    expect(fake.request).toHaveBeenCalledTimes(callsBeforeClient)
+  })
+})

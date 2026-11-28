@@ -17,6 +17,7 @@ import { signIn } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { ControlError, Pill, SetButton, SettingSwitch } from './controls'
+import { RemoteBooleanPill } from './remote-parts'
 import { errorGroup, relayInUse } from './relay-text'
 import { useApply } from './use-apply'
 
@@ -86,10 +87,12 @@ export function RelaySignIn() {
  * Kettu relay, which names the computer to the account.
  */
 export function DiscoverableSwitch({ label }: { label: string }) {
-  const { useSettingsStore } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
+  const readOnly = isWeb || hostId !== null
   const checked = useSettingsStore((s) => s.settings.remote.discoverable)
   const officialOff = useSettingsStore((s) => !s.settings.remote.relay)
   const [apply, error] = useApply()
+  if (readOnly) return <RemoteBooleanPill value={!officialOff && checked} />
   if (officialOff)
     return <SettingSwitch label={label} checked={false} disabled onChange={() => {}} />
   return (
@@ -274,13 +277,15 @@ function RegionPill({ relay }: { relay: RelayRegionStatus }) {
  * since they are then the devices' only way.
  */
 export function DirectSwitch({ label }: { label: string }) {
-  const { useSettingsStore, useRemoteStore } = useHostScope()
+  const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
+  const readOnly = isWeb || hostId !== null
   const enabled = useSettingsStore((s) => s.settings.remote.direct.enabled)
   const cloudOff = useCloudOffHere()
   const own = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
   // Local mode keeps the owner's own relay, so only the Kettu relay is off there.
   const free = useRemoteStore((s) => relayInUse(s.status)) && (!cloudOff || own)
   const [apply, error] = useApply()
+  if (readOnly) return <RemoteBooleanPill value={!free || enabled} />
   if (!free) return <SettingSwitch label={label} checked disabled onChange={() => {}} />
   return (
     <>

@@ -1627,3 +1627,85 @@ describe('host diagnostics.verboseUntil exposure to paired devices', () => {
     }
   })
 })
+
+describe('host remote read-only vs writable setting split', () => {
+  it('projects both writable and read-only remote keys in hostSettingsPart without dropping either', () => {
+    const file = structuredClone(DEFAULT_SETTINGS)
+    file.remote = {
+      enabled: true,
+      name: 'Lab Mac',
+      direct: { enabled: false, port: 44444, addresses: [{ host: '10.0.0.2', port: 44444 }] },
+      terminal: true,
+      relay: true,
+      relayRegions: ['gz-1', 'sh-1'],
+      relayPreference: 'official:gz-1',
+      ownRelayEnabled: true,
+      ownRelay: { url: 'https://relay.example.com', pin: null },
+      discoverable: false,
+    }
+
+    const part = hostSettingsPart(file)
+    expect(part.remote).toMatchObject({
+      enabled: true,
+      name: 'Lab Mac',
+      direct: { enabled: false, port: 44444, addresses: [{ host: '10.0.0.2', port: 44444 }] },
+      terminal: true,
+      relay: true,
+      relayRegions: ['gz-1', 'sh-1'],
+      ownRelayEnabled: true,
+      ownRelay: { url: 'https://relay.example.com', pin: null },
+      discoverable: false,
+    })
+    expect('relayPreference' in part.remote).toBe(false)
+
+    // Mutating the projected copy never mutates the host's settings file.
+    part.remote.direct.addresses.push({ host: '10.0.0.9', port: 44444 })
+    expect(file.remote.direct.addresses).toEqual([{ host: '10.0.0.2', port: 44444 }])
+
+    const merged = withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(file))
+    expect(merged.remote).toEqual({
+      ...file.remote,
+      relayPreference: DEFAULT_SETTINGS.remote.relayPreference,
+    })
+  })
+
+  it('flags every read-only remote key including nested direct patches while permitting name, relayRegions, and client relayPreference', () => {
+    expect(readOnlyHostKeys({ remote: { name: 'Studio' } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { relayRegions: ['gz-1'] } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { name: 'Studio', relayRegions: null } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { relayPreference: 'official:gz-1' } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { name: 'Studio', enabled: undefined } })).toEqual([])
+
+    expect(readOnlyHostKeys({ remote: { enabled: false } })).toEqual(['remote.enabled'])
+    expect(readOnlyHostKeys({ remote: { terminal: true } })).toEqual(['remote.terminal'])
+    expect(readOnlyHostKeys({ remote: { direct: { enabled: true } } })).toEqual(['remote.direct'])
+    expect(readOnlyHostKeys({ remote: { direct: { port: 42000 } } })).toEqual(['remote.direct'])
+    expect(readOnlyHostKeys({ remote: { relay: false } })).toEqual(['remote.relay'])
+    expect(readOnlyHostKeys({ remote: { ownRelayEnabled: true } })).toEqual([
+      'remote.ownRelayEnabled',
+    ])
+    expect(
+      readOnlyHostKeys({ remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } }),
+    ).toEqual(['remote.ownRelay'])
+    expect(readOnlyHostKeys({ remote: { discoverable: false } })).toEqual(['remote.discoverable'])
+    expect(
+      readOnlyHostKeys({ remote: { name: 'Studio', direct: { port: 42000 }, terminal: true } }),
+    ).toEqual(['remote.direct', 'remote.terminal'])
+    expect(readOnlyHostKeys({ remote: null })).toEqual(['remote'])
+
+    // Only writable remote keys go into the host side of splitSettingsPatch.
+    expect(splitSettingsPatch({ remote: { name: 'Studio', relayRegions: ['gz-1'] } })).toEqual({
+      host: { remote: { name: 'Studio', relayRegions: ['gz-1'] } },
+      client: null,
+    })
+    expect(
+      splitSettingsPatch({ remote: { name: 'Studio', relayPreference: 'official:gz-1' } }),
+    ).toEqual({
+      host: { remote: { name: 'Studio' } },
+      client: { remote: { relayPreference: 'official:gz-1' } },
+    })
+    expect(splitSettingsPatch({ remote: { enabled: false } }).host).toBeNull()
+    expect(splitSettingsPatch({ remote: { terminal: true } }).host).toBeNull()
+    expect(splitSettingsPatch({ remote: { direct: { port: 42000 } } }).host).toBeNull()
+  })
+})

@@ -22,7 +22,6 @@ import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsItem } from '@renderer/stores/view'
-import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   CONFIRM,
   ControlError,
@@ -34,85 +33,86 @@ import {
   Spin,
 } from './controls'
 import { PairDialog } from './remote-pairing'
-import { DeviceIcon, DeviceTile } from './remote-parts'
+import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
 import { RelaySignIn, RetryRelay } from './remote-relay'
 import { useRelayLine } from './relay-text'
 import { daysToRemoval, daysUnseen, focusDirectPort, kindLabel, lastSeen } from './remote-text'
 import { EmptyRow, GroupNote, ItemLine, ItemRow } from './rows'
 import { useApply } from './use-apply'
 
+export { ThisBrowserBadge }
+
 /** Remote access's switch, the first row: whether it runs and the devices online under it. */
 export function RemoteSwitchRow() {
   const { hostId, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
-  const onHost = useHostContext()
+  const readOnly = isWeb || hostId !== null
   const enabled = useSettingsStore((s) => s.settings.remote.enabled)
   const [apply, error] = useApply()
-  const [asking, setAsking] = useState(false)
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null)
   // A daemon is reached only through remote access, so it has no switch to turn it off.
   const switchable = useHostHas('remoteSwitch')
-  // From a browser or another computer, turning it off ends this device's own connection, so it
-  // asks first.
-  const change = (on: boolean): void => {
-    if (!on && (isWeb || hostId !== null)) setAsking(true)
-    else apply({ remote: { enabled: on } })
-  }
   return (
-    <>
-      <div className="ui-sg-row">
-        <StatusActionsSlot.Provider value={actionsSlot}>
-          <span className="ui-sg-label">
-            <b>{t('remote.switch')}</b>
-            <RemoteStatusLine on={enabled} />
-          </span>
-        </StatusActionsSlot.Provider>
-        <span className="ui-sg-control">
-          <span ref={setActionsSlot} className="k-status__actions" />
-          <ControlError error={error} />
-          {switchable !== false && (
-            <SettingSwitch label={t('remote.switch')} checked={enabled} onChange={change} />
-          )}
+    <div className="ui-sg-row">
+      <StatusActionsSlot.Provider value={actionsSlot}>
+        <span className="ui-sg-label">
+          <b>{t('remote.switch')}</b>
+          <RemoteStatusLine on={enabled} />
         </span>
-      </div>
-      <AlertDialog open={asking} onOpenChange={setAsking}>
-        <AlertDialogContent className={CONFIRM}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('remote.web.offTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(isWeb ? 'remote.web.offBody' : 'remote.other.offBody', onHost)}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setAsking(false)
-                apply({ remote: { enabled: false } })
-              }}
-            >
-              {t('remote.web.offConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+      </StatusActionsSlot.Provider>
+      <span className="ui-sg-control">
+        <span ref={setActionsSlot} className="k-status__actions" />
+        <ControlError error={error} />
+        {readOnly ? (
+          <RemoteBooleanPill value={enabled} />
+        ) : (
+          switchable !== false && (
+            <SettingSwitch
+              label={t('remote.switch')}
+              checked={enabled}
+              onChange={(on) => apply({ remote: { enabled: on } })}
+            />
+          )
+        )}
+      </span>
+    </div>
   )
 }
 
-/** "This browser" after the name of the device the web client is, in the list and on its page. */
-export function ThisBrowserBadge({
-  deviceId,
-  className,
-}: {
-  deviceId: string
-  className?: string
-}) {
+/** Explains why remote access settings and device management are read-only on paired devices. */
+export function RemoteReadOnlyNote() {
+  const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
-  const own = useWebHostStore((s) => s.host?.device.id === deviceId)
-  if (!own) return null
-  return <Pill className={className}>{t('remote.web.thisBrowser')}</Pill>
+  const onHost = useHostContext()
+  const hostName = onHost.host ?? ''
+  const isDaemon = useHostHas('remoteSwitch') === false
+  if (!isWeb && hostId === null) return null
+  const key = isDaemon
+    ? hostName
+      ? 'remote.readOnly.noteDaemon'
+      : 'remote.readOnly.noteDaemonGeneric'
+    : hostName
+      ? 'remote.readOnly.note'
+      : 'remote.readOnly.noteGeneric'
+  return <GroupNote>{t(key, { host: hostName })}</GroupNote>
+}
+
+/** Explains where to pair or remove other devices when viewing a remote host. */
+export function RemoteDevicesReadOnlyNote() {
+  const { hostId } = useHostScope()
+  const { t } = useTranslation('settings')
+  const onHost = useHostContext()
+  const hostName = onHost.host ?? ''
+  const isDaemon = useHostHas('remoteSwitch') === false
+  if (!isWeb && hostId === null) return null
+  const key = isDaemon
+    ? hostName
+      ? 'remote.readOnly.devicesNoteDaemon'
+      : 'remote.readOnly.devicesNoteDaemonGeneric'
+    : hostName
+      ? 'remote.readOnly.devicesNote'
+      : 'remote.readOnly.devicesNoteGeneric'
+  return <GroupNote>{t(key, { host: hostName })}</GroupNote>
 }
 
 /** Under the status card's title: whether remote access runs, and the devices online. */
@@ -203,14 +203,15 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
 
 /** Change port and Retry, when the direct connections' port could not be opened. */
 function RetryDirect() {
-  const { api } = useHostScope()
+  const { api, hostId } = useHostScope()
   const { t } = useTranslation('settings')
+  const readOnly = isWeb || hostId !== null
   const refresh = useRefresh()
   const [error, setError] = useState<string | null>(null)
   return (
     <>
       <ControlError error={error} />
-      <SetButton onClick={focusDirectPort}>{t('remote.status.changePort')}</SetButton>
+      {!readOnly && <SetButton onClick={focusDirectPort}>{t('remote.status.changePort')}</SetButton>}
       <SetButton
         loading={refresh.phase === 'turning'}
         icon={<Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />}
@@ -353,10 +354,27 @@ export function AddDeviceButton({ disabled = false }: { disabled?: boolean }) {
   )
 }
 
-/** The list before any device is added: what to do, and Add device. */
+/** The list before any device is added: what to do, and Add device on the local host. */
 export function NoDevices() {
+  const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
+  const readOnly = isWeb || hostId !== null
+  const onHost = useHostContext()
+  const hostName = onHost.host ?? ''
+  const isDaemon = useHostHas('remoteSwitch') === false
   const [open, setOpen] = useState(false)
+  if (readOnly) {
+    const hintKey = isDaemon
+      ? hostName
+        ? 'remote.readOnly.emptyHintDaemon'
+        : 'remote.readOnly.emptyHintDaemonGeneric'
+      : hostName
+        ? 'remote.readOnly.emptyHint'
+        : 'remote.readOnly.emptyHintGeneric'
+    return (
+      <EmptyRow title={t('remote.devices.emptyTitle')} hint={t(hintKey, { host: hostName })} />
+    )
+  }
   return (
     <>
       <EmptyRow
@@ -420,9 +438,11 @@ export function StaleNote() {
 
 /** Allow terminal: whether devices may use this computer's terminal. */
 export function TerminalSwitch({ label }: { label: string }) {
-  const { useSettingsStore } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
+  const readOnly = isWeb || hostId !== null
   const checked = useSettingsStore((s) => s.settings.remote.terminal)
   const [apply, error] = useApply()
+  if (readOnly) return <RemoteBooleanPill value={checked} />
   return (
     <>
       <ControlError error={error} />
@@ -435,7 +455,7 @@ export function TerminalSwitch({ label }: { label: string }) {
   )
 }
 
-/** Reset remote access, after a confirm naming how many devices go. */
+/** Reset remote access, after a confirm naming how many devices go. Local host only. */
 export function ResetRemote() {
   const { hostId, api, useRemoteStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
@@ -445,6 +465,7 @@ export function ResetRemote() {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  if (isWeb || hostId !== null) return null
   const reset = async (): Promise<void> => {
     setBusy(true)
     setError(null)

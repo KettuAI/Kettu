@@ -1,0 +1,510 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { create } from 'zustand'
+import type { HostInfo, HostSettingsPart } from '@shared/remote/host-admin'
+import { hostSettingsPart } from '@shared/remote/host-admin'
+import type { PairedDevice } from '@shared/remote/device'
+import type { RemoteStatus } from '@shared/remote/status'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+
+const hostRequests = vi.hoisted(() => vi.fn())
+const localUpdate = vi.hoisted(() => vi.fn())
+
+const WEB_DEVICE_ID = '0123456789abcdef0123456789abcdef'
+const OTHER_DEVICE_ID = 'fedcba9876543210fedcba9876543210'
+
+const SAMPLE_DEVICES: PairedDevice[] = [
+  {
+    id: WEB_DEVICE_ID,
+    publicKey: 'pk-web',
+    name: 'Work Chrome',
+    kind: 'web',
+    platform: 'macOS',
+    model: 'Chrome',
+    addedAt: 1_700_000_000_000,
+    lastConnectedAt: 1_700_000_100_000,
+    account: null,
+  },
+  {
+    id: OTHER_DEVICE_ID,
+    publicKey: 'pk-phone',
+    name: 'Studio iPhone',
+    kind: 'ios',
+    platform: 'iOS 26.1',
+    model: 'iPhone',
+    addedAt: 1_700_000_000_000,
+    lastConnectedAt: 1_700_000_100_000,
+    account: null,
+  },
+]
+
+function makeSettings(): SettingsFile {
+  const settings = structuredClone(DEFAULT_SETTINGS)
+  settings.remote = {
+    enabled: true,
+    name: 'Studio Mac',
+    direct: {
+      enabled: true,
+      port: 43210,
+      addresses: [{ host: 'frp.example.com', port: 43210 }],
+    },
+    terminal: true,
+    relay: true,
+    relayRegions: ['gz-1'],
+    relayPreference: 'auto',
+    ownRelayEnabled: true,
+    ownRelay: { url: 'https://relay.example.com', pin: null },
+    discoverable: true,
+  }
+  return settings
+}
+
+function makeRemoteStatus(): RemoteStatus {
+  return {
+    state: 'on',
+    hostName: 'Studio Mac',
+    systemName: 'Studio Mac',
+    devices: SAMPLE_DEVICES,
+    online: [WEB_DEVICE_ID],
+    plainTextKey: false,
+    direct: { state: 'listening', port: 43210, addresses: [{ host: '192.168.1.8', port: 43210 }] },
+    relay: {
+      state: 'on',
+      relays: [
+        {
+          id: 'main',
+          url: 'https://relay.kettu.sh',
+          connection: { state: 'connected' },
+          rtt: 18,
+        },
+      ],
+      available: [
+        {
+          id: 'main',
+          url: 'https://relay.kettu.sh',
+          connection: { state: 'connected' },
+          rtt: 18,
+        },
+        {
+          id: 'gz-1',
+          url: 'https://gz-1.relay.kettu.sh',
+          name: 'Guangzhou',
+          connection: { state: 'connected' },
+          rtt: 24,
+        },
+      ],
+      own: {
+        url: 'https://relay.example.com',
+        keyEnd: 'a1b2',
+        connection: { state: 'connected' },
+        rtt: 30,
+        pinned: false,
+        version: '0.1.0',
+        web: true,
+      },
+    },
+    ownRelayKeyEnd: 'a1b2',
+  }
+}
+
+function makeHostInfo(overrides: Partial<HostInfo> = {}): HostInfo {
+  return {
+    name: 'Kettu',
+    version: '0.1.35',
+    system: 'macOS 15.4',
+    userDataPath: '/tmp/remote',
+    isPackaged: true,
+    sharing: true,
+    updates: true,
+    remoteSwitch: true,
+    remoteReset: true,
+    ownRelay: true,
+    dualRelay: true,
+    relayMeasure: true,
+    thumbnails: true,
+    computerUse: true,
+    ...overrides,
+  }
+}
+
+function stubWindow(client: 'desktop' | 'web') {
+  const storage = new Map<string, string>()
+  if (client === 'desktop') {
+    storage.set(
+      'hosts.known',
+      JSON.stringify([
+        {
+          id: 'remote-mac',
+          name: 'Studio Mac',
+          platform: 'darwin',
+          lastOnlineAt: 1_700_000_000_000,
+        },
+        {
+          id: 'remote-daemon',
+          name: 'Build Linux',
+          platform: 'linux',
+          lastOnlineAt: 1_700_000_000_000,
+        },
+      ]),
+    )
+  }
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => void storage.set(key, value),
+    removeItem: (key: string) => void storage.delete(key),
+  })
+  vi.stubGlobal('document', {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getElementById: () => null,
+    documentElement: {
+      dataset: {},
+      style: { setProperty: () => {}, removeProperty: () => {} },
+      setAttribute: () => {},
+      removeAttribute: () => {},
+    },
+  })
+  const neverSettle = new Promise(() => {})
+  vi.stubGlobal('window', {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    kettu: {
+      platform: 'darwin',
+      client,
+      systemLocale: 'en',
+      hostPlatform: () => 'darwin',
+      agents: {
+        request: vi.fn(() => neverSettle),
+        onEvent: () => () => {},
+        onConnection: () => () => {},
+      },
+      hosts: {
+        request: hostRequests,
+        onChanged: () => () => {},
+        onSession: () => () => {},
+        status: vi.fn(() => neverSettle),
+      },
+      settings: {
+        get: vi.fn(async () => makeSettings()),
+        update: localUpdate,
+        onChanged: () => () => {},
+      },
+      remote: {
+        status: vi.fn(async () => makeRemoteStatus()),
+        activity: vi.fn(async () => []),
+        onChanged: () => () => {},
+        onDiscovery: () => () => {},
+        onDeviceJoined: () => () => {},
+        pendingDiscovery: vi.fn(async () => null),
+        measureRelays: vi.fn(async () => {}),
+      },
+      marketplace: {
+        setKeys: vi.fn(() => neverSettle),
+        setAgentEnv: vi.fn(() => neverSettle),
+      },
+    },
+  })
+}
+
+describe('Remote access settings UI trust boundary', () => {
+  afterAll(() => {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  describe('desktop local vs remote host scopes', () => {
+    let i18nMod: typeof import('@renderer/lib/i18n')
+    let hostScopeMod: typeof import('@renderer/stores/host-scope')
+    let remoteSectionDefMod: typeof import('./remote-section-def')
+    let remoteDeviceMod: typeof import('./remote-device')
+    let rowsMod: typeof import('./rows')
+
+    beforeAll(async () => {
+      vi.resetModules()
+      stubWindow('desktop')
+      i18nMod = await import('@renderer/lib/i18n')
+      hostScopeMod = await import('@renderer/stores/host-scope')
+      remoteSectionDefMod = await import('./remote-section-def')
+      remoteDeviceMod = await import('./remote-device')
+      rowsMod = await import('./rows')
+    })
+
+    beforeEach(() => {
+      hostRequests.mockReset()
+      localUpdate.mockReset()
+      void i18nMod.i18n.changeLanguage('en')
+    })
+
+    function renderRemoteSection(scope: import('@renderer/stores/host-scope').HostScope): string {
+      function Harness() {
+        const section = remoteSectionDefMod.useRemoteSection()
+        return createElement(rowsMod.SectionBody, { section })
+      }
+      return renderToStaticMarkup(
+        createElement(
+          hostScopeMod.HostScopeContext.Provider,
+          { value: scope },
+          createElement(Harness),
+        ),
+      )
+    }
+
+    function renderDevicePage(
+      scope: import('@renderer/stores/host-scope').HostScope,
+      deviceId: string,
+    ): string {
+      return renderToStaticMarkup(
+        createElement(
+          hostScopeMod.HostScopeContext.Provider,
+          { value: scope },
+          createElement(remoteDeviceMod.DevicePage, { id: deviceId }),
+        ),
+      )
+    }
+
+    function makeScope(hostId: string | null, info: HostInfo) {
+      const scopedSettings = create(() => ({
+        settings: makeSettings(),
+        loaded: true,
+        update: vi.fn(),
+      })) as unknown as typeof hostScopeMod.LOCAL_SCOPE.useSettingsStore
+      const scopedRemote = create(() => ({ status: makeRemoteStatus() }))
+      const scopedInfo = create(() => ({ info }))
+      return {
+        ...hostScopeMod.LOCAL_SCOPE,
+        hostId,
+        useSettingsStore: scopedSettings,
+        useRemoteStore: scopedRemote,
+        useInfoStore: scopedInfo,
+      } satisfies import('@renderer/stores/host-scope').HostScope
+    }
+
+    it('keeps local desktop Remote access settings fully editable', () => {
+      const localScope = makeScope(null, makeHostInfo({ remoteSwitch: true }))
+      const html = renderRemoteSection(localScope)
+
+      expect(html).toContain('role="switch"')
+      expect(html).toContain('Add device…')
+      expect(html).toContain('Reset…')
+      expect(html).toContain('id="remote-direct-port"')
+      expect(html).toContain('Add an address of your own')
+      expect(html).toContain('Change…')
+      expect(html).toContain('Replace…')
+      expect(html).not.toContain('can only be changed on')
+
+      const deviceHtml = renderDevicePage(localScope, OTHER_DEVICE_ID)
+      expect(deviceHtml).toContain('Remove')
+      expect(deviceHtml).not.toContain('Other devices can only be removed')
+    })
+
+    it('renders read-only remote settings and hides pairing/reset/device-removal controls on a remote desktop host', () => {
+      const scope = makeScope('remote-mac', makeHostInfo({ remoteSwitch: true }))
+      const html = renderRemoteSection(scope)
+
+      // Host name remains editable and official relay regions stay measurable/selectable.
+      expect(html).toContain('value="Studio Mac"')
+      expect(html).toContain('Guangzhou')
+      expect(html).toContain('role="checkbox"')
+
+      // Security-sensitive controls are strictly read-only: no switches, no pairing, no reset, no direct/own-relay editors.
+      expect(html).not.toContain('role="switch"')
+      expect(html).not.toContain('Add device…')
+      expect(html).not.toContain('Reset…')
+      expect(html).not.toContain('id="remote-direct-port"')
+      expect(html).not.toContain('Add an address of your own')
+      expect(html).not.toContain('Change…')
+      expect(html).not.toContain('Replace…')
+      expect(html).not.toContain('Paste new link…')
+
+      // Read-only values and explanatory copy are visible.
+      expect(html).toContain('43210')
+      expect(html).toContain('frp.example.com:43210')
+      expect(html).toContain('krk_••••a1b2')
+      expect(html).toContain(
+        'Remote access settings, device pairing, and device management can only be changed on Studio Mac.',
+      )
+      expect(html).toContain(
+        'To add or remove other devices, open Settings › Remote access on Studio Mac.',
+      )
+
+      const deviceHtml = renderDevicePage(scope, OTHER_DEVICE_ID)
+      expect(deviceHtml).toContain('Other devices can only be removed on Studio Mac.')
+      expect(deviceHtml).not.toContain('ui-sg-danger')
+
+      // Chinese localized copy.
+      void i18nMod.i18n.changeLanguage('zh-CN')
+      const zhHtml = renderRemoteSection(scope)
+      expect(zhHtml).toContain(
+        '远程访问设置、设备配对和设备管理只能在 Studio Mac 上更改。',
+      )
+      expect(zhHtml).toContain('要添加或移除其他设备，请在 Studio Mac 上打开 设置 › 远程访问。')
+      expect(zhHtml).not.toContain('role="switch"')
+    })
+
+    it('mentions kettu pair for daemon remote hosts without actionable pairing or removal controls', () => {
+      const scope = makeScope('remote-daemon', makeHostInfo({ remoteSwitch: false }))
+      const html = renderRemoteSection(scope)
+
+      expect(html).toContain('kettu pair')
+      expect(html).toContain('Build Linux')
+      expect(html).not.toContain('Add device…')
+      expect(html).not.toContain('Reset…')
+      expect(html).not.toContain('role="switch"')
+
+      const deviceHtml = renderDevicePage(scope, OTHER_DEVICE_ID)
+      expect(deviceHtml).toContain('Manage or remove other devices on Build Linux using the kettu CLI.')
+      expect(deviceHtml).not.toContain('ui-sg-danger')
+    })
+
+    it('enforces read-only remote keys in hostScope.useSettingsStore while forwarding writable name and relayRegions', async () => {
+      const remoteFile = makeSettings()
+      const remotePart: HostSettingsPart = hostSettingsPart(remoteFile)
+      hostRequests.mockImplementation(async (_hostId: string, method: string, params: unknown) => {
+        if (method === 'settings.get') return remotePart
+        if (method === 'settings.update') {
+          const patch = (params as { patch: { remote?: { name?: string | null } } }).patch
+          return {
+            ...remotePart,
+            remote: { ...remotePart.remote, ...patch.remote },
+          }
+        }
+        if (method === 'host.info') return makeHostInfo()
+        if (method === 'remote.status') return makeRemoteStatus()
+        if (method === 'agents.list') return []
+        if (method === 'git.tools') {
+          return {
+            git: { state: 'ready', version: '2.45.0', path: '/usr/bin/git' },
+            gh: { state: 'ready', version: '2.50.0', path: '/usr/bin/gh', account: null },
+          }
+        }
+        return null
+      })
+
+      const scope = hostScopeMod.hostScope('remote-mac-scope-check')
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Writable remote.name update is sent to the remote host.
+      await scope.useSettingsStore.getState().update({ remote: { name: 'Renamed Mac' } })
+      expect(hostRequests).toHaveBeenCalledWith('remote-mac-scope-check', 'settings.update', {
+        patch: { remote: { name: 'Renamed Mac' } },
+      })
+
+      // Read-only remote settings reject locally and never leak to local settings.
+      for (const patch of [
+        { remote: { enabled: false } },
+        { remote: { terminal: false } },
+        { remote: { direct: { port: 49999 } } },
+        { remote: { relay: false } },
+        { remote: { ownRelayEnabled: false } },
+        { remote: { discoverable: false } },
+      ]) {
+        await expect(scope.useSettingsStore.getState().update(patch)).rejects.toThrow(/remote\./)
+      }
+      expect(localUpdate).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('web client scope', () => {
+    let i18nMod: typeof import('@renderer/lib/i18n')
+    let hostScopeMod: typeof import('@renderer/stores/host-scope')
+    let remoteSectionDefMod: typeof import('./remote-section-def')
+    let remoteDeviceMod: typeof import('./remote-device')
+    let rowsMod: typeof import('./rows')
+
+    beforeAll(async () => {
+      vi.resetModules()
+      stubWindow('web')
+      vi.doMock('@renderer/stores/web-host', () => ({
+        useWebHostStore: create(() => ({
+          host: {
+            id: 'web-host',
+            name: 'Studio Mac',
+            platform: 'darwin',
+            version: '0.1.35',
+            address: { host: '127.0.0.1', port: 43210 },
+            connection: { state: 'online', address: { host: '127.0.0.1', port: 43210 } },
+            lastOnlineAt: 1_700_000_000_000,
+            device: { id: WEB_DEVICE_ID, name: 'Work Chrome' },
+          },
+          info: makeHostInfo({ remoteSwitch: true }),
+          actions: null,
+        })),
+      }))
+      i18nMod = await import('@renderer/lib/i18n')
+      hostScopeMod = await import('@renderer/stores/host-scope')
+      remoteSectionDefMod = await import('./remote-section-def')
+      remoteDeviceMod = await import('./remote-device')
+      rowsMod = await import('./rows')
+    })
+
+    afterAll(() => {
+      vi.doUnmock('@renderer/stores/web-host')
+    })
+
+    beforeEach(() => {
+      void i18nMod.i18n.changeLanguage('en')
+    })
+
+    it('renders read-only remote settings, allows removing this browser, and blocks removing other devices', () => {
+      const webScope: import('@renderer/stores/host-scope').HostScope = {
+        ...hostScopeMod.LOCAL_SCOPE,
+        hostId: null,
+        useSettingsStore: create(() => ({
+          settings: makeSettings(),
+          loaded: true,
+          update: vi.fn(),
+        })) as unknown as typeof hostScopeMod.LOCAL_SCOPE.useSettingsStore,
+        useRemoteStore: create(() => ({ status: makeRemoteStatus() })),
+        useInfoStore: create(() => ({ info: makeHostInfo({ remoteSwitch: true }) })),
+      }
+
+      function Harness() {
+        const section = remoteSectionDefMod.useRemoteSection()
+        return createElement(rowsMod.SectionBody, { section })
+      }
+      const sectionHtml = renderToStaticMarkup(
+        createElement(
+          hostScopeMod.HostScopeContext.Provider,
+          { value: webScope },
+          createElement(Harness),
+        ),
+      )
+
+      expect(sectionHtml).not.toContain('role="switch"')
+      expect(sectionHtml).not.toContain('Add device…')
+      expect(sectionHtml).not.toContain('Reset…')
+      expect(sectionHtml).toContain(
+        'Remote access settings, device pairing, and device management can only be changed on Studio Mac.',
+      )
+
+      // Self-removal stays available for this browser.
+      const ownHtml = renderToStaticMarkup(
+        createElement(
+          hostScopeMod.HostScopeContext.Provider,
+          { value: webScope },
+          createElement(remoteDeviceMod.DevicePage, { id: WEB_DEVICE_ID }),
+        ),
+      )
+      expect(ownHtml).toContain('This browser')
+      expect(ownHtml).toContain('ui-sg-danger')
+
+      // Removing other paired devices is not offered on web.
+      const otherHtml = renderToStaticMarkup(
+        createElement(
+          hostScopeMod.HostScopeContext.Provider,
+          { value: webScope },
+          createElement(remoteDeviceMod.DevicePage, { id: OTHER_DEVICE_ID }),
+        ),
+      )
+      expect(otherHtml).toContain('Other devices can only be removed on Studio Mac.')
+      expect(otherHtml).not.toContain('ui-sg-danger')
+    })
+  })
+})

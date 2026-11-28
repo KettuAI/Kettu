@@ -60,7 +60,6 @@ import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
 import { SettingsError } from './settings-schema'
-import { parseOwnRelayInput } from './own-relay'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import { checkThemeText, type ThemeReadResult, type ThemeSelect } from './themes'
 
@@ -267,13 +266,9 @@ export interface HostAdminDeps {
 
 /** Answers the owner's devices and tells them what changes on the host. */
 export class HostAdmin {
-  /** The device that opened each pairing code, which alone hears it and answers it. */
-  private readonly codes = new Map<number, string>()
   private sentSettings: string
   private sentRemote: string | null = null
   private sentDiagnostics: string | null = null
-  /** The devices with a session open as remote access last said, which a new one is not among. */
-  private online = new Set<string>()
   /** Themes a device's install showed, which its answer tells it to show. */
   private readonly shown = new Set<string>()
   private readonly showOnDevice: ThemeSelect = (id) => void this.shown.add(id)
@@ -318,24 +313,8 @@ export class HostAdmin {
     this.deps.send({ type: 'settings.changed', settings: part }, null)
   }
 
-  /**
-   * Remote access changed: devices hear its status when it is not what they last heard, and a
-   * code whose device has no session open any more is void, as a closed window's is.
-   */
+  /** Remote access changed: devices hear its status when it is not what they last heard. */
   remoteChanged(status: RemoteStatus): void {
-    for (const [codeId, deviceId] of [...this.codes]) {
-      if (status.online.includes(deviceId)) continue
-      this.codes.delete(codeId)
-      this.deps.remote.closePairing(codeId)
-    }
-    // A device that connects while a request waits hears of it, as the others did.
-    const pending = this.deps.remote.pendingDiscovery()
-    for (const deviceId of status.online) {
-      if (pending && !this.online.has(deviceId)) {
-        this.deps.send({ type: 'remote.discovery', event: pending }, deviceId)
-      }
-    }
-    this.online = new Set(status.online)
     const pendingConfirmation = this.deps.updates?.getStatus().confirmation
     if (
       pendingConfirmation?.initiator.kind === 'remote' &&
@@ -350,9 +329,12 @@ export class HostAdmin {
     this.deps.send({ type: 'remote.changed', status }, null)
   }
 
-  /** A device of the account asks to be added, or that request ended: every device hears it. */
+  /**
+   * Discovery approval is restricted to the host itself, so pending discovery requests are not
+   * broadcast to paired devices.
+   */
   discoveryChanged(event: DiscoveryRequestEvent): void {
-    this.deps.send({ type: 'remote.discovery', event }, null)
+    void event
   }
 
   /** A device joined: every other device hears it. */
@@ -444,11 +426,6 @@ export class HostAdmin {
   private deviceNamed(deviceId: string): string {
     const device = this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
     return device?.name ?? deviceId.slice(0, 8)
-  }
-
-  private ownCode(deviceId: string, value: unknown): number | null {
-    const codeId = pairingCode(value)
-    return this.codes.get(codeId) === deviceId ? codeId : null
   }
 
   private sharing(): AdminSharing {
@@ -568,43 +545,14 @@ export class HostAdmin {
       }
       case 'remote.status':
         return this.deps.remoteStatus()
-      case 'remote.pair': {
-        const codeId = remote.pair((pairing) => {
-          if (pairing.state === 'added' || pairing.state === 'void') this.codes.delete(codeId!)
-          this.deps.send({ type: 'remote.pairing', event: { codeId: codeId!, pairing } }, deviceId)
-        })
-        if (codeId !== null) this.codes.set(codeId, deviceId)
-        return codeId
-      }
-      case 'remote.closePairing': {
-        const owned = this.ownCode(deviceId, fields(params).codeId)
-        if (owned !== null) {
-          this.codes.delete(owned)
-          remote.closePairing(owned)
-        }
-        return null
-      }
-      case 'remote.answerPairing': {
-        const { codeId, add, name } = fields(params)
-        if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
-        const owned = this.ownCode(deviceId, codeId)
-        if (owned !== null) remote.answerPairing(owned, add, add ? deviceName(name) : '')
-        return null
-      }
+      case 'remote.pair':
+      case 'remote.closePairing':
+      case 'remote.answerPairing':
+        throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
       case 'remote.pendingDiscovery':
         return remote.pendingDiscovery()
-      case 'remote.answerDiscovery': {
-        const { requestId, add, name } = fields(params)
-        if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
-        const by = this.deviceNamed(deviceId)
-        const counted = await remote.answerDiscovery(
-          pairingCode(requestId),
-          add,
-          add ? deviceName(name) : '',
-          by,
-        )
-        return counted ? null : 'gone'
-      }
+      case 'remote.answerDiscovery':
+        throw new AdminError('forbidden', t('hostAdmin.discoveryHostOnly'))
       case 'remote.addReverseHost': {
         const host = parseReverseHost(params)
         if (!host) throw invalid("params must be the calling computer's own host")
@@ -616,13 +564,17 @@ export class HostAdmin {
         const { id, name } = fields(params)
         return (await remote.renameDevice(deviceIdArg(id), deviceName(name))) ? null : 'not_renamed'
       }
-      case 'remote.removeDevice':
-        return (await remote.removeDevice(deviceIdArg(fields(params).id))) ? null : 'not_removed'
+      case 'remote.removeDevice': {
+        const targetId = deviceIdArg(fields(params).id)
+        if (targetId !== deviceId) {
+          throw new AdminError('forbidden', t('hostAdmin.removeOtherDeviceHostOnly'))
+        }
+        return (await remote.removeDevice(targetId)) ? null : 'not_removed'
+      }
       case 'remote.activity':
         return remote.activity(deviceIdArg(fields(params).id))
       case 'remote.reset':
-        await remote.reset()
-        return null
+        throw new AdminError('forbidden', t('hostAdmin.resetHostOnly'))
       case 'remote.retryDirect':
         remote.retryDirect()
         return null
@@ -632,11 +584,8 @@ export class HostAdmin {
       case 'remote.measureRelays':
         await remote.measureRelays()
         return null
-      case 'remote.useOwnRelay': {
-        const input = parseOwnRelayInput(params)
-        if (!input) throw invalid('params must be an address, a key or null, and a pin or null')
-        return remote.useOwnRelay(input)
-      }
+      case 'remote.useOwnRelay':
+        throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
       case 'host.info':
         return this.deps.info()
       case 'host.restart': {
