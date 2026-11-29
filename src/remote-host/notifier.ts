@@ -190,6 +190,8 @@ interface Activity {
   running: boolean
   /** Last fingerprint sent to the gateway, used to decide whether an update is needed once a token arrives. */
   fingerprint: string
+  /** Update token targeted by the last remote update so token rotation always triggers a fresh sync. */
+  token?: string
   /** A push-to-start was issued and the device has not reported an update token yet. */
   awaitingToken?: boolean
   /** The exact start job awaiting delivery/token so unsent starts can clear `awaitingToken` safely. */
@@ -430,7 +432,8 @@ export class Notifier {
       }
       return true
     }
-    if (job.action === 'start' && this.options.foreground?.(job.deviceId)) return false
+    // Suppress remote push-to-start and updates while the foreground app drives the Live Activity locally.
+    if (this.options.foreground?.(job.deviceId)) return false
     const allowRich = supportsRichLiveActivity(device.push)
     if (!allowRich && job.payload && job.payload.kind !== 'waiting') return false
     const current = this.pickActivityPayload(choices, allowRich)
@@ -803,15 +806,33 @@ export class Notifier {
     const enabled = Boolean(target && choices && (tokens?.start || tokens?.update))
     const held = Boolean(choices && this.held(choices))
     const inForeground = Boolean(this.options.foreground?.(deviceId))
-    // 开启「仅在我离开时通知」且用户正在电脑前时，主机不再向手机推送远程灵动岛更新；
-    // 若手机处于前台由 App 自行维护本地活动则不干扰，若在后台则按无内容收尾。
-    if (held && inForeground) {
-      if (state?.awaitingToken) this.options.cancel?.(deviceId, ACTIVITY_SUBJECT)
-      return
-    }
     const allowRich = Boolean(device && supportsRichLiveActivity(device.push))
     const payload =
       enabled && choices && !held ? this.pickActivityPayload(choices, allowRich) : null
+
+    if (inForeground) {
+      // While foregrounded the app updates the Live Activity locally over the live channel.
+      // Suppress remote start/update/end pushes so they never race local writes, and invalidate
+      // host dedup state so backgrounding sends a fresh authoritative handover update (or end).
+      if (state?.awaitingToken && !tokens?.update) {
+        this.activities.set(deviceId, {
+          running: Boolean(payload),
+          fingerprint: '',
+          awaitingToken: true,
+          ...(state.startJob ? { startJob: state.startJob } : {}),
+          pendingEnd: !payload,
+          ...(payload ? {} : { pendingEndAt: state.pendingEndAt ?? Date.now() }),
+        })
+        this.options.cancel?.(deviceId, ACTIVITY_SUBJECT)
+        return
+      }
+      if (state) {
+        this.activities.delete(deviceId)
+        this.options.cancel?.(deviceId, ACTIVITY_SUBJECT)
+      }
+      return
+    }
+
     // Once a start was issued or the device reported an update token, treat the lifecycle as active.
     const hasLiveActivity = Boolean(state?.running || state?.awaitingToken || tokens?.update)
 
@@ -832,7 +853,7 @@ export class Notifier {
     if (payload) {
       const fingerprint = JSON.stringify(payload)
       if (!hasLiveActivity) {
-        if (!tokens?.start || !canStartActivity(payload) || inForeground) {
+        if (!tokens?.start || !canStartActivity(payload)) {
           return
         }
         const job = buildJob('start', payload)
@@ -858,14 +879,19 @@ export class Notifier {
         })
         return
       }
-      if (state?.running && !state.pendingEnd && fingerprint === state.fingerprint) {
+      if (
+        state?.running &&
+        !state.pendingEnd &&
+        fingerprint === state.fingerprint &&
+        (state.awaitingToken || state.token === tokens.update)
+      ) {
         if (state.awaitingToken) {
-          this.activities.set(deviceId, { running: true, fingerprint })
+          this.activities.set(deviceId, { running: true, fingerprint, token: tokens.update })
         }
         return
       }
       this.options.send(buildJob('update', payload))
-      this.activities.set(deviceId, { running: true, fingerprint })
+      this.activities.set(deviceId, { running: true, fingerprint, token: tokens.update })
       return
     }
 

@@ -6,6 +6,7 @@ import { Notifier, type PushJob } from './notifier'
 const TOKEN = 'a1'.repeat(32)
 const START_TOKEN = 'b2'.repeat(32)
 const UPDATE_TOKEN = 'c3'.repeat(32)
+const UPDATE_TOKEN_2 = 'd4'.repeat(32)
 
 function makeDevice(
   overrides: Partial<DevicePush> = {},
@@ -277,6 +278,444 @@ describe('Notifier Live Activity 全状态调度', () => {
       const activityJobs = jobs.filter((j) => j.type === 'activity')
       expect(activityJobs).toHaveLength(2)
       expect(activityJobs[1]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('suppresses APNs updates while foregrounded after local token registration, hands over on background, and deduplicates in background', () => {
+    vi.useFakeTimers()
+    try {
+      let inForeground = true
+      const device = makeDevice({
+        target: {
+          apns: { token: TOKEN, environment: 'sandbox' },
+          activity: { start: START_TOKEN, version: LIVE_ACTIVITY_V2 },
+        },
+      })
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => inForeground,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      const now = Date.now()
+      const empty: HostActivitySnapshot = {
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+      }
+      const runningStep = (step: number): HostActivitySnapshot => ({
+        ...empty,
+        running: [
+          {
+            sessionId: 's-fg',
+            agentId: 'claude-code',
+            title: 'Foreground task',
+            turnStartedAt: now,
+            plan: { done: step, total: 4, current: `Step ${step}` },
+            parentId: null,
+          },
+        ],
+      })
+
+      // 1. Host starts running while app is foregrounded: must not push-to-start.
+      notifier.setActivity(runningStep(1))
+      vi.advanceTimersByTime(20)
+      expect(jobs).toEqual([])
+
+      // 2. App creates the Live Activity locally and reports its update token while foregrounded:
+      // host must not race local updates with an APNs update.
+      device.push.target!.activity = {
+        start: START_TOKEN,
+        update: UPDATE_TOKEN,
+        version: LIVE_ACTIVITY_V2,
+      }
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toEqual([])
+
+      // 3. Host state evolves while foregrounded: still zero remote APNs updates.
+      notifier.setActivity(runningStep(2))
+      vi.advanceTimersByTime(20)
+      notifier.setActivity(runningStep(3))
+      vi.advanceTimersByTime(20)
+      expect(jobs).toEqual([])
+
+      // 4. App enters background and notifies deviceChanged(): host sends one handover update
+      // carrying the latest authoritative state.
+      inForeground = false
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+      expect(jobs[0]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: {
+          kind: 'running',
+          sessionId: 's-fg',
+          plan: { done: 3, total: 4, current: 'Step 3' },
+        },
+      })
+
+      // 5. While already in background with unchanged state and token, host deduplicates updates.
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      notifier.setActivity(runningStep(3))
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+
+      // 6. A new update token in background (e.g. recreated Live Activity) still gets synced.
+      device.push.target!.activity = {
+        start: START_TOKEN,
+        update: UPDATE_TOKEN_2,
+        version: LIVE_ACTIVITY_V2,
+      }
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(2)
+      expect(jobs[1]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: {
+          kind: 'running',
+          sessionId: 's-fg',
+          plan: { done: 3, total: 4, current: 'Step 3' },
+        },
+      })
+
+      // 7. In-flight update jobs become invalid if the device returns to foreground before retry.
+      inForeground = true
+      expect(notifier.isJobValid(jobs[1]!)).toBe(false)
+      expect(
+        notifier.isJobValid({
+          deviceId: device.id,
+          subject: 'activity',
+          type: 'activity',
+          action: 'end',
+          count: 0,
+          sessionId: null,
+          title: null,
+        }),
+      ).toBe(true)
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends a fresh handover update on backgrounding even when the fingerprint matches pre-foreground state', () => {
+    vi.useFakeTimers()
+    try {
+      let inForeground = false
+      const device = makeDevice()
+      const jobs: PushJob[] = []
+      const cancelled: { deviceId: string; key: string }[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => inForeground,
+        send: (job) => jobs.push(job),
+        cancel: (deviceId, key) => cancelled.push({ deviceId, key }),
+        mergeMs: 10,
+      })
+
+      const now = Date.now()
+      const empty: HostActivitySnapshot = {
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+      }
+      const runningSnap: HostActivitySnapshot = {
+        ...empty,
+        running: [
+          {
+            sessionId: 's-handover',
+            agentId: 'codex',
+            title: 'Long refactor',
+            turnStartedAt: now,
+            parentId: null,
+          },
+        ],
+      }
+
+      // 1. Background update establishes host dedup fingerprint.
+      notifier.setActivity(runningSnap)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+      expect(jobs[0]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: { kind: 'running', sessionId: 's-handover' },
+      })
+
+      // Repeated background evaluation deduplicates.
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+
+      // 2. Device enters foreground: host state transitions to waiting and back to the exact
+      // same running snapshot; no remote APNs updates are sent, and cached dedup state clears.
+      inForeground = true
+      notifier.attention({
+        kind: 'permission',
+        sessionId: 's-handover',
+        title: 'Long refactor',
+        body: 'Wants to run pnpm typecheck',
+        requestId: 'req-fg',
+        inFront: false,
+        devices: [],
+      })
+      notifier.setWaiting({ 's-handover': ['req-fg'] })
+      vi.advanceTimersByTime(20)
+      expect(jobs.filter((j) => j.type === 'activity')).toHaveLength(1)
+      expect(cancelled).toContainEqual({ deviceId: 'phone', key: 'activity' })
+
+      notifier.setWaiting({})
+      vi.advanceTimersByTime(20)
+      expect(jobs.filter((j) => j.type === 'activity')).toHaveLength(1)
+
+      // 3. Device backgrounds again with the same fingerprint as step 1: host MUST send a fresh
+      // handover update instead of skipping due to stale pre-foreground dedup state.
+      inForeground = false
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      const activityJobs = jobs.filter((j) => j.type === 'activity')
+      expect(activityJobs).toHaveLength(2)
+      expect(activityJobs[1]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: { kind: 'running', sessionId: 's-handover' },
+      })
+
+      // 4. Subsequent unchanged background updates deduplicate again.
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs.filter((j) => j.type === 'activity')).toHaveLength(2)
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('suppresses APNs end while foregrounded so local reuse is safe, and ends on background if a stale token remains', () => {
+    vi.useFakeTimers()
+    try {
+      let inForeground = false
+      const device = makeDevice()
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => inForeground,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      const now = Date.now()
+      const empty: HostActivitySnapshot = {
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+      }
+      const makeRunning = (sessionId: string): HostActivitySnapshot => ({
+        ...empty,
+        running: [
+          {
+            sessionId,
+            agentId: 'claude-code',
+            title: `Session ${sessionId}`,
+            turnStartedAt: now,
+            parentId: null,
+          },
+        ],
+      })
+
+      // Active in background first.
+      notifier.setActivity(makeRunning('s-1'))
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+      expect(jobs[0]).toMatchObject({ action: 'update', payload: { sessionId: 's-1' } })
+
+      // Enter foreground and finish s-1: must NOT send remote end while foregrounded.
+      inForeground = true
+      notifier.setActivity(empty)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+
+      // Next session s-2 starts in foreground and reuses the same local activity token.
+      notifier.setActivity(makeRunning('s-2'))
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+
+      // Backgrounding hands over s-2 cleanly over the intact update token.
+      inForeground = false
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(2)
+      expect(jobs[1]).toMatchObject({ action: 'update', payload: { sessionId: 's-2' } })
+
+      // Foreground again, work clears, and user backgrounds before the app clears the token:
+      // host immediately sends end to clean up the orphaned Live Activity.
+      inForeground = true
+      notifier.setActivity(empty)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(2)
+
+      inForeground = false
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(3)
+      expect(jobs[2]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
+
+      // If the app already cleared the update token locally before backgrounding, no end is sent.
+      device.push.target!.activity = { start: START_TOKEN, version: LIVE_ACTIVITY_V2 }
+      inForeground = true
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      inForeground = false
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(3)
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves awaitingToken and pendingEnd invariants across foreground and background transitions', () => {
+    vi.useFakeTimers()
+    try {
+      let inForeground = false
+      const device = makeDevice({
+        target: {
+          apns: { token: TOKEN, environment: 'sandbox' },
+          activity: { start: START_TOKEN, version: LIVE_ACTIVITY_V2 },
+        },
+      })
+      const jobs: PushJob[] = []
+      const cancelled: { deviceId: string; key: string }[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => inForeground,
+        send: (job) => jobs.push(job),
+        cancel: (deviceId, key) => cancelled.push({ deviceId, key }),
+        mergeMs: 10,
+      })
+
+      const now = Date.now()
+      const empty: HostActivitySnapshot = {
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+      }
+      const runningSnap: HostActivitySnapshot = {
+        ...empty,
+        running: [
+          {
+            sessionId: 's-await',
+            agentId: 'codex',
+            title: 'Awaiting token',
+            turnStartedAt: now,
+            parentId: null,
+          },
+        ],
+      }
+
+      // Case A: unsent start cancelled when entering foreground clears awaitingToken via callback.
+      notifier.setActivity(runningSnap)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+      expect(jobs[0]).toMatchObject({ type: 'activity', action: 'start' })
+
+      inForeground = true
+      notifier.setActivity(runningSnap)
+      vi.advanceTimersByTime(20)
+      expect(cancelled).toContainEqual({ deviceId: 'phone', key: 'activity' })
+      // Simulate PushSender confirming the queued start was never sent to APNs.
+      notifier.activityStartNotSent(jobs[0]!)
+
+      // Backgrounding can now cleanly issue a fresh start.
+      inForeground = false
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(2)
+      expect(jobs[1]).toMatchObject({ type: 'activity', action: 'start' })
+
+      // Case B: already-sent start (no activityStartNotSent) enters foreground while active,
+      // then backgrounds and finally reports its update token -> invalidated fingerprint ensures
+      // an authoritative handover update is sent even for the same running snapshot.
+      inForeground = true
+      notifier.setActivity(runningSnap)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(2)
+
+      inForeground = false
+      device.push.target!.activity = {
+        start: START_TOKEN,
+        update: UPDATE_TOKEN,
+        version: LIVE_ACTIVITY_V2,
+      }
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(3)
+      expect(jobs[2]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: { kind: 'running', sessionId: 's-await' },
+      })
+
+      // Case C: already-sent start clears while foregrounded before token arrives -> pendingEnd
+      // survives returning to background and fires end once the late token arrives.
+      notifier.setActivity(empty)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(4)
+      expect(jobs[3]).toMatchObject({ type: 'activity', action: 'end' })
+
+      device.push.target!.activity = { start: START_TOKEN, version: LIVE_ACTIVITY_V2 }
+      notifier.setActivity(runningSnap)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(5)
+      expect(jobs[4]).toMatchObject({ type: 'activity', action: 'start' })
+
+      // Foregrounded and work clears before update token arrives (start already in flight).
+      inForeground = true
+      notifier.setActivity(empty)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(5)
+
+      // Backgrounds before late token arrives, then token arrives -> immediate end cleanup.
+      inForeground = false
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(5)
+
+      device.push.target!.activity = {
+        start: START_TOKEN,
+        update: UPDATE_TOKEN_2,
+        version: LIVE_ACTIVITY_V2,
+      }
+      notifier.deviceChanged()
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(6)
+      expect(jobs[5]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
+
       notifier.stop()
     } finally {
       vi.useRealTimers()

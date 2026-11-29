@@ -101,8 +101,9 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
     notifier.stop()
   })
 
-  it('still sends updates and end for an already-active Live Activity even while foregrounded', () => {
+  it('suppresses remote updates and end while foregrounded and hands over once backgrounded', () => {
     vi.useFakeTimers()
+    let inForeground = true
     const device = makeDevice({
       target: {
         apns: { token: TOKEN, environment: 'sandbox' },
@@ -113,7 +114,7 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
     const notifier = new Notifier({
       devices: () => [device],
       showing: () => false,
-      foreground: () => true,
+      foreground: () => inForeground,
       send: (job) => jobs.push(job),
       mergeMs: 10,
     })
@@ -132,6 +133,12 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
       ],
     })
     vi.advanceTimersByTime(20)
+    expect(jobs).toEqual([])
+
+    // Backgrounding sends a fresh handover update with the current host state.
+    inForeground = false
+    notifier.deviceChanged()
+    vi.advanceTimersByTime(20)
     expect(jobs).toHaveLength(1)
     expect(jobs[0]).toMatchObject({
       type: 'activity',
@@ -139,7 +146,16 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
       payload: { kind: 'running', sessionId: 's-run' },
     })
 
+    // While foregrounded again, clearing work does not push a remote end that could race local UI.
+    inForeground = true
+    expect(notifier.isJobValid(jobs[0]!)).toBe(false)
     notifier.setActivity(EMPTY_ACTIVITY)
+    vi.advanceTimersByTime(20)
+    expect(jobs).toHaveLength(1)
+
+    // Once backgrounded with the stale update token still present, the host sends end cleanup.
+    inForeground = false
+    notifier.deviceChanged()
     vi.advanceTimersByTime(20)
     expect(jobs).toHaveLength(2)
     expect(jobs[1]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
