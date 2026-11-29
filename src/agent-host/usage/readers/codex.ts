@@ -35,7 +35,14 @@ interface PendingUsage {
   model: string
 }
 
-const STATE_VERSION = 1
+/** A committed billable row whose model was still unknown before the first turn_context arrived. */
+interface UnmodeledRow {
+  key: string
+  delta: Tokens
+  at: number
+}
+
+const STATE_VERSION = 2
 
 /** What reading a rollout carries from one scan to the next, kept in its cursor. */
 interface RolloutState {
@@ -55,6 +62,8 @@ interface RolloutState {
   bySource: Record<string, string>
   previous: string | null
   pending: PendingUsage | null
+  /** Committed rows awaiting model backfill once the rollout emits its first model name. */
+  unmodeled?: UnmodeledRow[]
   /** A fork's progress through its parent's events, while its own still match them. */
   replay: { open: boolean; pos: number } | null
   /** ms of the latest time read, for an event without its own. */
@@ -143,7 +152,10 @@ export function createCodexReader(): LogReader {
       for (const key of deferred.keys()) if (!listed.has(key)) deferred.delete(key)
 
       const toRead = pickRollouts(files).filter((file) => {
-        if (unchanged(ctx.cursor(file.name), file.size, file.mtimeNs)) return false
+        const cursor = ctx.cursor(file.name)
+        if (unchanged(cursor, file.size, file.mtimeNs) && restoreState(cursor?.state ?? null)) {
+          return false
+        }
         const memo = deferred.get(file.path)
         return !(
           memo &&
@@ -399,15 +411,30 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
 
   const session = { sessionId: state.threadId ?? file.rolloutId, project: state.project }
   const rows: UsageRow[] = []
+  // Backfill rows committed in an earlier scan once the rollout reports its first model name.
+  if (state.model && state.unmodeled && state.unmodeled.length > 0) {
+    for (const item of state.unmodeled) {
+      rows.push(toRow(item.key, { delta: item.delta, model: state.model, at: item.at }, session))
+    }
+    delete state.unmodeled
+  }
+  const stillUnmodeled: UnmodeledRow[] = state.unmodeled ? [...state.unmodeled] : []
   for (const event of tokens) {
     if (event.n !== null && !event.replay) {
-      rows.push(toRow(`codex:${file.rolloutId}:${event.n}`, event, session))
+      const key = `codex:${file.rolloutId}:${event.n}`
+      rows.push(toRow(key, event, session))
+      if (!event.model) stillUnmodeled.push({ key, delta: event.delta, at: event.at })
     }
   }
   // A replayed record without a response id has a key of this file's own; the parent counts it.
   for (const event of usage) {
-    if (!tokens[event.trigger]?.replay) rows.push(toRow(event.key, event, session))
+    if (!tokens[event.trigger]?.replay) {
+      rows.push(toRow(event.key, event, session))
+      if (!event.model) stillUnmodeled.push({ key: event.key, delta: event.delta, at: event.at })
+    }
   }
+  if (stillUnmodeled.length > 0) state.unmodeled = stillUnmodeled
+  else delete state.unmodeled
   ctx.commit(rows, {
     id: file.name,
     agentId: 'codex',
@@ -481,6 +508,22 @@ async function readRecords(
 ): Promise<{ tokens: TokenEvent[]; usage: UsageEvent[] }> {
   const tokens: TokenEvent[] = []
   const usage: UsageEvent[] = []
+  const setModel = (raw: unknown): void => {
+    if (typeof raw !== 'string') return
+    const normalized = normalizeModel(raw.trim())
+    if (!normalized) return
+    const wasEmpty = !state.model
+    state.model = normalized
+    if (!wasEmpty) return
+    // Backfill earlier events in this batch that arrived before the first turn_context.
+    for (const event of tokens) {
+      if (!event.model) event.model = normalized
+    }
+    for (const event of usage) {
+      if (!event.model) event.model = normalized
+    }
+    if (state.pending && !state.pending.model) state.pending.model = normalized
+  }
   for (const { value, end } of records) {
     const time = parseTime(value.timestamp)
     const at = time === null ? (state.lastAt ?? fallbackAt) : Number(time / 1_000_000n)
@@ -489,13 +532,17 @@ async function readRecords(
     switch (value.type) {
       case 'session_meta':
         if (!state.metaSeen) readMeta(state, value, file)
+        if (payload) {
+          const info = asObject(payload.info)
+          setModel(info ? field([payload, 'model'], [info, 'model']) : payload.model)
+        }
         break
       case 'turn_context': {
         if (!payload) break
         const model = Object.hasOwn(payload, 'model')
           ? payload.model
           : asObject(payload.info)?.model
-        if (typeof model === 'string') state.model = normalizeModel(model)
+        setModel(model)
         break
       }
       case 'token_usage_record': {
@@ -512,16 +559,14 @@ async function readRecords(
       case 'event_msg': {
         if (payload?.type === 'thread_settings_applied') {
           // Resumed threads may change models without another turn_context.
-          const model = asObject(payload.thread_settings)?.model
-          if (typeof model === 'string' && model.trim()) state.model = normalizeModel(model.trim())
+          setModel(asObject(payload.thread_settings)?.model)
           break
         }
         if (payload?.type !== 'token_count') break
         const info = asObject(payload.info)
         const sig = info && signature(info)
         if (!info || !sig) break
-        const model = field([info, 'model'], [info, 'model_name'], [payload, 'model'])
-        if (typeof model === 'string') state.model = normalizeModel(model)
+        setModel(field([info, 'model'], [info, 'model_name'], [payload, 'model']))
 
         const source = nonEmpty(asObject(payload.rate_limits)?.limit_id) ?? ''
         const total = readTokens(info.total_token_usage)
