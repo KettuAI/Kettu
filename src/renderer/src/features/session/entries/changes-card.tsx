@@ -112,7 +112,9 @@ export const ChangesCard = memo(function ChangesCard({
   const settled = counted || diffsSettled(all)
   const ordered = useMemo(() => (counted ? byChangedLines(changes) : changes), [changes, counted])
   const [allShown, setAllShown] = useState(false)
+  const [cardOpen, setCardOpen] = useState(true)
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoneLocally, setUndoneLocally] = useState(false)
   const summary = useSessionsStore((s) => s.byId[sessionId])
@@ -235,6 +237,8 @@ export const ChangesCard = memo(function ChangesCard({
   // Every row keeps the room of a Preview button when one has it, so the counts stay in a column.
   const pages = ordered.some((change) => page(change) !== null)
 
+  const cardToggleLabel = cardOpen ? t('changes.collapseCard') : t('changes.expandCard')
+
   if (grouping.grouped) {
     const reviewGroup = (group: TurnChangeRepoGroup): (() => void) | null => {
       if (!group.git || !group.repoRoot) return null
@@ -261,17 +265,34 @@ export const ChangesCard = memo(function ChangesCard({
       <section
         aria-label={t('changes.label')}
         data-changes-grouped=""
+        data-changes-collapsed={cardOpen ? undefined : ''}
         className={cn('ks-changes ks-changes--grouped', className)}
       >
         <div className="ks-changes__head">
-          <b>{t('changes.files', { count: changes.length })}</b>
-          {grouping.repositoryCount > 0 && (
-            <span className="ks-changes__repos">
-              · {t('changes.repositories', { count: grouping.repositoryCount })}
+          <button
+            type="button"
+            className="ks-changes__toggle focus-ring"
+            aria-expanded={cardOpen}
+            aria-label={cardToggleLabel}
+            title={cardToggleLabel}
+            data-changes-toggle=""
+            onClick={() => setCardOpen((open) => !open)}
+          >
+            <span
+              className={cn('ks-changes__chevron', !cardOpen && 'ks-changes__chevron--closed')}
+              aria-hidden="true"
+            >
+              <Icon icon={ArrowDown01Icon} size={14} />
             </span>
-          )}
-          {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
-          {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
+            <b>{t('changes.files', { count: changes.length })}</b>
+            {grouping.repositoryCount > 0 && (
+              <span className="ks-changes__repos">
+                · {t('changes.repositories', { count: grouping.repositoryCount })}
+              </span>
+            )}
+            {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+            {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
+          </button>
           <span className="ks-changes__actions">
             <Button
               variant="outline"
@@ -288,109 +309,44 @@ export const ChangesCard = memo(function ChangesCard({
           </span>
         </div>
 
-        <div className="ks-changes__groups">
-          {grouping.groups.map((group) => {
-            const groupOpen = expandedGroups[group.key] === true
-            const visible: GroupedTurnChange[] = groupOpen
-              ? group.items
-              : group.items.slice(0, SHOWN)
-            const hiddenInGroup = group.items.length - SHOWN
-            const onReview = reviewGroup(group)
-            const committableInGroup =
-              group.git && group.repoRoot
-                ? group.items
-                    .map((item) => item.repoRelativePath)
-                    .filter((item): item is string => item !== null)
-                : []
-            const rowProjectPath = group.repoRoot ?? projectPath
-            const groupTitle = group.name ?? t('changes.otherGroup')
-
-            return (
-              <div
-                key={group.key}
-                className="ks-changes__group"
-                data-changes-repo={group.name ?? 'other'}
-              >
-                <div className="ks-changes__repo-head">
-                  <Glyph
-                    icon={group.git ? Book02Icon : Folder01Icon}
-                    size={13}
-                    className="shrink-0 text-tertiary"
-                  />
-                  <span className="ks-changes__repo-name" title={groupTitle}>
-                    {groupTitle}
-                  </span>
-                  {group.branch && (
-                    <span className="ks-changes__repo-branch font-mono" title={group.branch}>
-                      {group.branch}
-                    </span>
-                  )}
-                  <span className="ks-changes__repo-actions">
-                    {onReview && (
-                      <Button
-                        variant="outline"
-                        className="ks-btn ks-btn--repo"
-                        aria-label={t('changes.reviewRepo', { repo: groupTitle })}
-                        title={t('changes.review')}
-                        onClick={onReview}
-                      >
-                        <Icon icon={ViewIcon} size={13} />
-                        <span>{t('changes.review')}</span>
-                      </Button>
-                    )}
-                    {group.repoRoot && committableInGroup.length > 0 && (
-                      <Button
-                        className="ks-btn ks-btn--repo ks-btn--solid"
-                        aria-label={t('changes.commitRepo', { repo: groupTitle })}
-                        title={t('changes.commitShort')}
-                        onClick={() =>
-                          openGitPane(projectPath, {
-                            tab: 'changes',
-                            repoRoot: group.repoRoot!,
-                            commit: { only: committableInGroup, andPush: false },
-                            panel: sessionId,
-                          })
-                        }
-                      >
-                        <Icon icon={GitPullRequestIcon} size={13} />
-                        <span>{t('changes.commitShort')}</span>
-                      </Button>
-                    )}
-                  </span>
-                </div>
-
-                {visible.map((item) => (
-                  <ChangeRow
-                    key={item.change.path}
+        <Collapsible open={cardOpen}>
+          <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
+            <div className="ks-changes__groups">
+              {grouping.groups.map((group) => {
+                const groupOpen = expandedGroups[group.key] === true
+                const groupCollapsed = collapsedGroups[group.key] === true
+                const committableInGroup =
+                  group.git && group.repoRoot
+                    ? group.items
+                        .map((item) => item.repoRelativePath)
+                        .filter((item): item is string => item !== null)
+                    : []
+                return (
+                  <ChangeGroupSection
+                    key={group.key}
+                    group={group}
                     sessionId={sessionId}
-                    change={item.change}
-                    projectPath={rowProjectPath}
-                    displayPath={item.displayPath}
-                    local={isLocalProject(rowProjectPath)}
-                    deleted={deletedOf(item.change, group.repoRoot)}
-                    counting={!settled}
-                    onPage={page(item.change)}
+                    projectPath={projectPath}
+                    settled={settled}
                     pages={pages}
-                  />
-                ))}
-
-                {hiddenInGroup > 0 && (
-                  <button
-                    type="button"
-                    className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
-                    aria-expanded={groupOpen}
-                    onClick={() =>
+                    groupOpen={groupOpen}
+                    groupCollapsed={groupCollapsed}
+                    onToggleAllShown={() =>
                       setExpandedGroups((prev) => ({ ...prev, [group.key]: !groupOpen }))
                     }
-                  >
-                    <Icon icon={ArrowDown01Icon} size={16} />
-                    {groupOpen ? t('changes.fewer') : t('changes.more', { count: hiddenInGroup })}
-                  </button>
-                )}
-              </div>
-            )
-          })}
-        </div>
+                    onToggleCollapsed={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [group.key]: !groupCollapsed }))
+                    }
+                    onReview={reviewGroup(group)}
+                    committableInGroup={committableInGroup}
+                    deletedOf={deletedOf}
+                    page={page}
+                  />
+                )
+              })}
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
 
         <TurnUndoDialog
           open={undoOpen}
@@ -437,12 +393,32 @@ export const ChangesCard = memo(function ChangesCard({
           .filter((path) => path !== null)
 
   return (
-    <section aria-label={t('changes.label')} className={cn('ks-changes', className)}>
+    <section
+      aria-label={t('changes.label')}
+      data-changes-collapsed={cardOpen ? undefined : ''}
+      className={cn('ks-changes', className)}
+    >
       {/* In a narrow column the buttons keep only their icons. */}
       <div className="ks-changes__head">
-        <b>{t('changes.files', { count: changes.length })}</b>
-        {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
-        {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
+        <button
+          type="button"
+          className="ks-changes__toggle focus-ring"
+          aria-expanded={cardOpen}
+          aria-label={cardToggleLabel}
+          title={cardToggleLabel}
+          data-changes-toggle=""
+          onClick={() => setCardOpen((open) => !open)}
+        >
+          <span
+            className={cn('ks-changes__chevron', !cardOpen && 'ks-changes__chevron--closed')}
+            aria-hidden="true"
+          >
+            <Icon icon={ArrowDown01Icon} size={14} />
+          </span>
+          <b>{t('changes.files', { count: changes.length })}</b>
+          {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+          {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
+        </button>
         <span className="ks-changes__actions">
           <Button
             variant="outline"
@@ -488,30 +464,36 @@ export const ChangesCard = memo(function ChangesCard({
           )}
         </span>
       </div>
-      {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
-        <ChangeRow
-          key={change.path}
-          sessionId={sessionId}
-          change={change}
-          projectPath={projectPath}
-          local={local}
-          deleted={deletedOf(change, effectiveRoot)}
-          counting={!settled}
-          onPage={page(change)}
-          pages={pages}
-        />
-      ))}
-      {hidden > 0 && (
-        <button
-          type="button"
-          className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
-          aria-expanded={allShown}
-          onClick={() => setAllShown(!allShown)}
-        >
-          <Icon icon={ArrowDown01Icon} size={16} />
-          {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
-        </button>
-      )}
+      <Collapsible open={cardOpen}>
+        <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
+          <div className="ks-changes__list">
+            {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
+              <ChangeRow
+                key={change.path}
+                sessionId={sessionId}
+                change={change}
+                projectPath={projectPath}
+                local={local}
+                deleted={deletedOf(change, effectiveRoot)}
+                counting={!settled}
+                onPage={page(change)}
+                pages={pages}
+              />
+            ))}
+            {hidden > 0 && (
+              <button
+                type="button"
+                className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
+                aria-expanded={allShown}
+                onClick={() => setAllShown(!allShown)}
+              >
+                <Icon icon={ArrowDown01Icon} size={16} />
+                {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
+              </button>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
       <TurnUndoDialog
         open={undoOpen}
         onOpenChange={setUndoOpen}
@@ -523,6 +505,166 @@ export const ChangesCard = memo(function ChangesCard({
     </section>
   )
 })
+
+function ChangeGroupSection({
+  group,
+  sessionId,
+  projectPath,
+  settled,
+  pages,
+  groupOpen,
+  groupCollapsed,
+  onToggleAllShown,
+  onToggleCollapsed,
+  onReview,
+  committableInGroup,
+  deletedOf,
+  page,
+}: {
+  group: TurnChangeRepoGroup
+  sessionId: string
+  projectPath: string
+  settled: boolean
+  pages: boolean
+  groupOpen: boolean
+  groupCollapsed: boolean
+  onToggleAllShown: () => void
+  onToggleCollapsed: () => void
+  onReview: (() => void) | null
+  committableInGroup: string[]
+  deletedOf: (change: TurnChange, repoRoot: string | null) => boolean
+  page: (change: TurnChange) => (() => void) | null
+}) {
+  const { t } = useTranslation('session')
+  const groupDiffs = useMemo(() => group.items.flatMap((item) => item.change.diffs), [group.items])
+  const groupTotals = useDiffStats(groupDiffs)
+  const visible: GroupedTurnChange[] = groupOpen ? group.items : group.items.slice(0, SHOWN)
+  const hiddenInGroup = group.items.length - SHOWN
+  const rowProjectPath = group.repoRoot ?? projectPath
+  const groupTitle = group.name ?? t('changes.otherGroup')
+  const repoKey = group.name ?? 'other'
+  const groupToggleLabel = groupCollapsed
+    ? t('changes.expandGroup', { name: groupTitle })
+    : t('changes.collapseGroup', { name: groupTitle })
+
+  return (
+    <div
+      className="ks-changes__group"
+      data-changes-repo={repoKey}
+      data-changes-group-collapsed={groupCollapsed ? '' : undefined}
+    >
+      <div className="ks-changes__repo-head">
+        <button
+          type="button"
+          className="ks-changes__repo-toggle focus-ring"
+          aria-expanded={!groupCollapsed}
+          aria-label={groupToggleLabel}
+          title={groupToggleLabel}
+          data-changes-repo-toggle={repoKey}
+          onClick={onToggleCollapsed}
+        >
+          <span
+            className={cn(
+              'ks-changes__chevron ks-changes__chevron--repo',
+              groupCollapsed && 'ks-changes__chevron--closed',
+            )}
+            aria-hidden="true"
+          >
+            <Icon icon={ArrowDown01Icon} size={13} />
+          </span>
+          <Glyph
+            icon={group.git ? Book02Icon : Folder01Icon}
+            size={13}
+            className="shrink-0 text-tertiary"
+          />
+          <span className="ks-changes__repo-name" title={groupTitle}>
+            {groupTitle}
+          </span>
+          {group.branch && (
+            <span className="ks-changes__repo-branch font-mono" title={group.branch}>
+              {group.branch}
+            </span>
+          )}
+          {groupCollapsed && (
+            <span className="ks-changes__repo-summary" data-changes-repo-summary="">
+              <span className="ks-changes__repo-count">
+                · {t('changes.groupFiles', { count: group.items.length })}
+              </span>
+              {groupTotals && (
+                <Counts insertions={groupTotals.insertions} deletions={groupTotals.deletions} />
+              )}
+            </span>
+          )}
+        </button>
+        <span className="ks-changes__repo-actions">
+          {onReview && (
+            <Button
+              variant="outline"
+              className="ks-btn ks-btn--repo"
+              aria-label={t('changes.reviewRepo', { repo: groupTitle })}
+              title={t('changes.review')}
+              onClick={onReview}
+            >
+              <Icon icon={ViewIcon} size={13} />
+              <span>{t('changes.review')}</span>
+            </Button>
+          )}
+          {group.repoRoot && committableInGroup.length > 0 && (
+            <Button
+              className="ks-btn ks-btn--repo ks-btn--solid"
+              aria-label={t('changes.commitRepo', { repo: groupTitle })}
+              title={t('changes.commitShort')}
+              onClick={() =>
+                openGitPane(projectPath, {
+                  tab: 'changes',
+                  repoRoot: group.repoRoot!,
+                  commit: { only: committableInGroup, andPush: false },
+                  panel: sessionId,
+                })
+              }
+            >
+              <Icon icon={GitPullRequestIcon} size={13} />
+              <span>{t('changes.commitShort')}</span>
+            </Button>
+          )}
+        </span>
+      </div>
+
+      <Collapsible open={!groupCollapsed}>
+        <CollapsibleContent className={PANEL} keepMounted={false} data-changes-repo-body={repoKey}>
+          <div className="ks-changes__group-body">
+            {visible.map((item) => (
+              <ChangeRow
+                key={item.change.path}
+                sessionId={sessionId}
+                change={item.change}
+                projectPath={rowProjectPath}
+                displayPath={item.displayPath}
+                local={isLocalProject(rowProjectPath)}
+                deleted={deletedOf(item.change, group.repoRoot)}
+                counting={!settled}
+                onPage={page(item.change)}
+                pages={pages}
+              />
+            ))}
+
+            {hiddenInGroup > 0 && (
+              <button
+                type="button"
+                className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
+                aria-expanded={groupOpen}
+                onClick={onToggleAllShown}
+              >
+                <Icon icon={ArrowDown01Icon} size={16} />
+                {groupOpen ? t('changes.fewer') : t('changes.more', { count: hiddenInGroup })}
+              </button>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
+  )
+}
 
 function Counts({ insertions, deletions }: { insertions: number; deletions: number }) {
   return (
