@@ -42,16 +42,40 @@ interface SessionsStore {
    * failed brings them back.
    */
   archiveNow(sessionId: string, leaving?: readonly string[]): (archived: boolean) => void
+  /**
+   * Removes the session and its descendants from the list before the host has deleted them; the
+   * returned function says how the host's delete went, and one that failed brings them back.
+   */
+  deleteNow(sessionId: string): (deleted: boolean) => void
 }
 
 /** Sessions archived here that the host has not answered for yet, with when. */
 const archiving = new Map<string, number>()
+
+/** Sessions deleted here that the host has not answered for yet, with their restore snapshots. */
+const deleting = new Map<string, { token: symbol; summary: SessionSummary }>()
 
 /**
  * Sub-sessions an archive here leaves in the list, by that archive's time, with their parent and
  * the parent the host last reported for them.
  */
 const leaving = new Map<string, { at: number; parentId: string; reported: string | null }>()
+
+/** Collects `sessionId` and all of its descendants currently present in `byId`. */
+function collectSubtreeIds(byId: Record<string, SessionSummary>, sessionId: string): string[] {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  const walk = (id: string) => {
+    if (seen.has(id) || !(id in byId)) return
+    seen.add(id)
+    ids.push(id)
+    for (const s of Object.values(byId)) {
+      if (s.parentId === id) walk(s.id)
+    }
+  }
+  walk(sessionId)
+  return ids
+}
 
 /**
  * A summary as the list shows it: one archived here stays archived, and a sub-session it leaves
@@ -425,16 +449,30 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     const kept = (summary: SessionSummary) =>
       hostOfPath(summary.projectPath) !== hostId ||
       (hostId === null && (summary.origin === 'routine' || summary.origin === 'task'))
+    const incoming: [string, SessionSummary][] = []
+    for (const summary of summaries) {
+      const pending = deleting.get(summary.id)
+      if (pending) {
+        pending.summary = summary
+        continue
+      }
+      incoming.push([summary.id, listed(summary)])
+    }
     set((state) => ({
       byId: {
         ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
-        ...Object.fromEntries(summaries.map((summary) => [summary.id, listed(summary)])),
+        ...Object.fromEntries(incoming),
       },
       loaded: hostId === null ? true : state.loaded,
       error: hostId === null ? null : state.error,
     }))
   },
   upsert(summary) {
+    const pending = deleting.get(summary.id)
+    if (pending) {
+      pending.summary = summary
+      return
+    }
     set((state) => {
       const next = listed(summary)
       const prev = state.byId[summary.id]
@@ -449,6 +487,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     })
   },
   remove(sessionId) {
+    deleting.delete(sessionId)
     set((state) => {
       if (!(sessionId in state.byId)) return state
       const byId = { ...state.byId }
@@ -507,6 +546,47 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       })
       if (!archived) mark(at, null)
       reparent(back, true)
+    }
+  },
+  deleteNow(sessionId) {
+    const current = get().byId
+    const ids = collectSubtreeIds(current, sessionId)
+    if (ids.length === 0) return () => {}
+    const token = Symbol('deleteNow')
+    for (const id of ids) {
+      const summary = current[id]
+      if (summary) deleting.set(id, { token, summary })
+    }
+    set((state) => {
+      const byId = { ...state.byId }
+      let changed = false
+      for (const id of ids) {
+        if (id in byId) {
+          delete byId[id]
+          changed = true
+        }
+      }
+      return changed ? { byId } : state
+    })
+    return (deleted) => {
+      const restored: SessionSummary[] = []
+      for (const id of ids) {
+        const entry = deleting.get(id)
+        if (entry?.token !== token) continue
+        deleting.delete(id)
+        if (!deleted) restored.push(entry.summary)
+      }
+      if (restored.length === 0) return
+      set((state) => {
+        const byId = { ...state.byId }
+        let changed = false
+        for (const summary of restored) {
+          if (summary.id in byId) continue
+          byId[summary.id] = listed(summary)
+          changed = true
+        }
+        return changed ? { byId } : state
+      })
     }
   },
 }))

@@ -94,7 +94,7 @@ export async function dissolve<P extends Piece>(options: DustOptions<P>): Promis
   })
   document.body.append(canvas)
 
-  const passed = (i: number): number => i * STAGGER_MS + SWEEP_MS + JITTER_MS
+  const passed = (i: number): number => i * STAGGER_MS + dust.sweepMs
   const alive = pieces.map(() => true)
   for (const [i, piece] of pieces.entries()) hide(piece, passed(i))
   drift(canvas, view, dpr, step, dust, alive)
@@ -205,6 +205,8 @@ async function decode(bytes: Uint8Array, what: string): Promise<ImageData | null
 /** Every particle's start, motion and color, one per `step` of the pieces that is not background. */
 interface Particles {
   count: number
+  /** Latest per-piece release time across all non-background particles, in milliseconds. */
+  sweepMs: number
   piece: Uint8Array
   /** Start in CSS pixels of the page. */
   x: Float32Array
@@ -259,6 +261,7 @@ function particles(
   const count = meta.length
   const out: Particles = {
     count,
+    sweepMs: 0,
     piece: new Uint8Array(count),
     x: new Float32Array(count),
     y: new Float32Array(count),
@@ -271,6 +274,7 @@ function particles(
     color: new Uint32Array(count),
     big: new Uint8Array(count),
   }
+  let sweepMs = 0
   for (let i = 0; i < count; i++) {
     const p = meta[i]
     out.piece[i] = p.piece
@@ -280,14 +284,14 @@ function particles(
     out.vy[i] = -(8 + Math.random() * 40)
     out.lift[i] = -(20 + Math.random() * 70)
     out.phase[i] = Math.random() * Math.PI * 2
-    out.delay[i] =
-      p.piece * STAGGER_MS +
-      (p.fx * 0.88 + (1 - p.fy) * 0.12) * SWEEP_MS +
-      Math.random() * JITTER_MS
+    const pieceSweep = (p.fx * 0.88 + (1 - p.fy) * 0.12) * SWEEP_MS + Math.random() * JITTER_MS
+    if (pieceSweep > sweepMs) sweepMs = pieceSweep
+    out.delay[i] = p.piece * STAGGER_MS + pieceSweep
     out.life[i] = LIFE_MS * (0.7 + Math.random() * 0.5)
     out.color[i] = p.color
     out.big[i] = Math.random() < 0.35 ? 1 : 0
   }
+  out.sweepMs = sweepMs
   return out
 }
 
@@ -348,7 +352,7 @@ function drift(
       }
     }
   }
-  const end = (alive.length - 1) * STAGGER_MS + SWEEP_MS + JITTER_MS + LIFE_MS * 1.2
+  const end = (alive.length - 1) * STAGGER_MS + dust.sweepMs + LIFE_MS * 1.2
   const start = performance.now()
   const draw = (now: number) => {
     const t = now - start

@@ -9,8 +9,13 @@ interface RecordedMenuItem {
 }
 
 const recordedItems: RecordedMenuItem[] = []
+const recordedDialogActions: RecordedMenuItem[] = []
 const toastMock = vi.fn()
 const writeTextMock = vi.fn<(text: string) => Promise<void>>()
+const deleteSessionMock = vi.fn()
+const dissolveRowsMock = vi.fn()
+const markReturningMock = vi.fn()
+let sessionsById: Record<string, SessionSummary> = {}
 
 function collectText(node: ReactNode): string {
   return Children.toArray(node)
@@ -74,8 +79,10 @@ vi.mock('@renderer/components/ui/dropdown-menu', () => ({
 
 vi.mock('@renderer/components/ui/alert-dialog', () => ({
   AlertDialog: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  AlertDialogAction: ({ children }: { children?: ReactNode }) =>
-    createElement('button', null, children),
+  AlertDialogAction: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) => {
+    recordedDialogActions.push({ text: collectText(children), onClick })
+    return createElement('button', null, children)
+  },
   AlertDialogCancel: ({ children }: { children?: ReactNode }) =>
     createElement('button', null, children),
   AlertDialogContent: ({ children }: { children?: ReactNode }) =>
@@ -164,13 +171,26 @@ vi.mock('@renderer/features/worktrees/remove-worktree-model', () => ({
 
 vi.mock('@renderer/app/actions', () => ({
   archiveSession: vi.fn(),
-  deleteSession: vi.fn(),
+  deleteSession: (...args: unknown[]) => deleteSessionMock(...args),
   descendantCount: () => 0,
   forkSession: vi.fn(),
   leaveSession: vi.fn(),
   markSessionUnread: vi.fn(),
   pinSession: vi.fn(),
   renameSession: vi.fn(),
+  treeIds: (sessionId: string) => {
+    const out = [sessionId]
+    const walk = (parentId: string) => {
+      for (const s of Object.values(sessionsById)) {
+        if (s.parentId === parentId) {
+          out.push(s.id)
+          walk(s.id)
+        }
+      }
+    }
+    walk(sessionId)
+    return out
+  },
   unarchiveSession: vi.fn(),
 }))
 
@@ -216,8 +236,9 @@ vi.mock('@renderer/stores/sessions', () => ({
   listedSubSessions: () => [],
   sessionTitle: (summary: SessionSummary) => summary.title ?? summary.id,
   useSessionsStore: Object.assign(
-    <T>(selector: (state: { byId: Record<string, SessionSummary> }) => T) => selector({ byId: {} }),
-    { getState: () => ({ byId: {} }) },
+    <T>(selector: (state: { byId: Record<string, SessionSummary> }) => T) =>
+      selector({ byId: sessionsById }),
+    { getState: () => ({ byId: sessionsById }) },
   ),
 }))
 
@@ -269,11 +290,11 @@ vi.mock('./running-work-list', () => ({
 }))
 
 vi.mock('./row-dust', () => ({
-  dissolveRows: vi.fn(),
+  dissolveRows: (...args: unknown[]) => dissolveRowsMock(...args),
 }))
 
 vi.mock('./row-exit', () => ({
-  markReturning: vi.fn(),
+  markReturning: (...args: unknown[]) => markReturningMock(...args),
 }))
 
 vi.mock('./subagents-menu', () => ({
@@ -307,8 +328,13 @@ async function flushPromises(): Promise<void> {
 
 beforeEach(() => {
   recordedItems.length = 0
+  recordedDialogActions.length = 0
+  sessionsById = {}
   toastMock.mockReset()
   writeTextMock.mockReset().mockResolvedValue(undefined)
+  deleteSessionMock.mockReset().mockResolvedValue(undefined)
+  dissolveRowsMock.mockReset().mockResolvedValue({ restore: vi.fn() })
+  markReturningMock.mockReset()
   vi.stubGlobal('navigator', { clipboard: { writeText: writeTextMock } })
 })
 
@@ -388,5 +414,70 @@ describe('SessionMenuItems copySessionId action', () => {
     await flushPromises()
 
     expect(toastMock).toHaveBeenCalledWith('Clipboard blocked')
+  })
+})
+
+describe('DeleteSessionDialog delete flow', () => {
+  it('starts deletes for all picked root sessions at once without waiting serially and skips nested descendants', async () => {
+    const parent = fakeSession({ id: 'parent-1', title: 'Parent' })
+    const child = fakeSession({ id: 'child-1', parentId: 'parent-1', title: 'Child' })
+    const sibling = fakeSession({ id: 'sibling-1', title: 'Sibling' })
+    sessionsById = {
+      [parent.id]: parent,
+      [child.id]: child,
+      [sibling.id]: sibling,
+    }
+
+    const restoreMock = vi.fn()
+    dissolveRowsMock.mockResolvedValueOnce({ restore: restoreMock })
+
+    const resolvers = new Map<string, { resolve: () => void; reject: (err: Error) => void }>()
+    const startedIds: string[] = []
+    deleteSessionMock.mockImplementation(
+      (id: string, options?: { onRestore?: () => void }) =>
+        new Promise<void>((resolve, reject) => {
+          startedIds.push(id)
+          resolvers.set(id, {
+            resolve,
+            reject: (err) => {
+              options?.onRestore?.()
+              reject(err)
+            },
+          })
+        }),
+    )
+
+    const { DeleteSessionDialog } = await import('./session-menu')
+    const onOpenChange = vi.fn()
+    renderToStaticMarkup(
+      createElement(DeleteSessionDialog, {
+        sessionId: parent.id,
+        title: 'Parent',
+        ids: [parent.id, child.id, sibling.id],
+        open: true,
+        onOpenChange,
+      }),
+    )
+
+    const deleteButton = recordedDialogActions.find((item) => item.text === 'row.delete')
+    expect(deleteButton).toBeDefined()
+
+    deleteButton!.onClick?.()
+    await flushPromises()
+    await flushPromises()
+
+    // Both independent root sessions must kick off immediately (so both leave the sidebar together),
+    // while child-1 is omitted because deleting parent-1 already deletes it.
+    expect(startedIds).toEqual(['parent-1', 'sibling-1'])
+
+    // Failing parent-1 restores dust and marks both parent-1 and child-1 returning, while sibling-1 succeeds.
+    resolvers.get('parent-1')!.reject(new Error('Delete failed'))
+    resolvers.get('sibling-1')!.resolve()
+    await flushPromises()
+    await flushPromises()
+
+    expect(markReturningMock).toHaveBeenCalledWith(['parent-1', 'child-1'])
+    expect(restoreMock).toHaveBeenCalledWith(['parent-1', 'child-1'])
+    expect(toastMock).toHaveBeenCalledWith('Delete failed')
   })
 })
