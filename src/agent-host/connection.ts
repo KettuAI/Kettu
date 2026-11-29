@@ -107,6 +107,15 @@ export interface SessionTarget {
    * when it lies elsewhere, is not there or is not text.
    */
   readProjectFile?(path: string): Promise<string | null>
+  /**
+   * 查询宿主是否已经登记或持久化了指定 `acpSessionId` 对应的子代理（即使它当前已从活跃内存卸载）。
+   */
+  hasSubagent?(acpSessionId: string): boolean
+  /**
+   * 在向父进程重新加载历史子代理前，按需将该子代理从本地持久化存储恢复到活跃内存并注册目标，
+   * 确保增量更新接续既有历史位置且不重复回放旧消息。
+   */
+  prepareSubagent?(acpSessionId: string): Promise<void>
 }
 
 export interface ConnectionHooks {
@@ -558,6 +567,15 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /**
+   * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
+   * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。
+   */
+  loadStandaloneSubagent?(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
   /** A new session that starts from this one, up to `point` for an agent with `forkAtMessage`. */

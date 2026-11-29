@@ -496,6 +496,12 @@ export interface SessionTimings {
   releaseShownMs: number
   /** ...or this long after it was only opened to read, nothing sent, wherever it is. */
   releaseUnusedMs: number
+  /** 单个 agy 进程周期内累计完成的子代理达到该阈值后，空闲时可提前触发热回收清堆。 */
+  agyRecycleSubagents: number
+  /** 达到 agy 子代理热回收阈值且会话完全空闲后，自动释放旧 agy 进程的等待时长。 */
+  releaseAgySubagentMs: number
+  /** 已结束且不在前台显示的 agy 子代理落盘后，从宿主活跃内存卸载的延迟时长。 */
+  unloadSubagentMs: number
   /** How long after a request the agent's transcript is read for its cache's lifetime. */
   cacheReadMs: number
   /** A prepared session is replaced this long after the last change to the agent's settings. */
@@ -531,6 +537,9 @@ export const SESSION_TIMINGS: SessionTimings = {
   releaseHiddenMs: 60_000,
   releaseShownMs: 30 * 60_000,
   releaseUnusedMs: 60_000,
+  agyRecycleSubagents: 8,
+  releaseAgySubagentMs: 2 * 60_000,
+  unloadSubagentMs: 5_000,
   cacheReadMs: 1_000,
   settingsDelayMs: 500,
   listedTitleRetryMs: 10_000,
@@ -1016,6 +1025,8 @@ interface Live {
   rewrite: boolean
   /** Checkpoints sent to the thread store, which the writes that fail compare. */
   writes: number
+  /** 最近一次持久化写入的结果 Promise，用于子代理卸载前确认落盘完成。 */
+  lastWrite: Promise<boolean>
   /** Writes that failed in a row, and when the next may go; 0 while they succeed. */
   writeFailures: number
   retryAt: number
@@ -1100,6 +1111,10 @@ interface Live {
   idleSince: number | null
   hiddenSince: number | null
   releaseTimer: ReturnType<typeof setTimeout> | null
+  /** 已结束子代理的延迟卸载定时器。 */
+  unloadTimer: ReturnType<typeof setTimeout> | null
+  /** 当前 agy 进程周期内累计完成的不同子代理 ID 集合，用于触发空闲热回收。 */
+  agyCompletedSubagentIds: Set<string>
   /** Deferred release reason queued while this session was busy or held; released once idle. */
   releaseAfterIdle: string | null
   /** The version of the harness's program its agent runs, when the agent says. */
@@ -1776,6 +1791,10 @@ export class SessionManager {
   >()
   /** Sessions being brought back from their stored threads, by id. */
   private readonly reviving = new Map<string, Promise<Live>>()
+  /** 正在按需从磁盘恢复到活跃内存的单个历史子代理，按会话 ID 去重。 */
+  private readonly preparingSubagents = new Map<string, Promise<void>>()
+  /** 正在通过独立临时 agy 进程单条回放的未缓存历史子代理，按会话 ID 去重。 */
+  private readonly loadingSubagents = new Map<string, Promise<SessionSnapshot | null>>()
   /** Idle sessions being let go, by id. */
   private readonly releasing = new Map<string, Promise<void>>()
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
@@ -5254,14 +5273,19 @@ export class SessionManager {
     live.cutAt = null
     live.setAsideDirty = false
     const write = ++live.writes
-    store.write(live.id, change).then(
+    const pending = store.write(live.id, change).then(
       () => {
         live.writeFailures = 0
         live.retryAt = 0
         this.noteDiskWriteSucceeded(`threads:${live.id}`, live.id)
+        return true
       },
-      (error: unknown) => this.writeFailed(live, change, write, error),
+      (error: unknown) => {
+        this.writeFailed(live, change, write, error)
+        return false
+      },
     )
+    live.lastWrite = pending
   }
 
   /**
@@ -5593,6 +5617,11 @@ export class SessionManager {
   /** The view of a session that is not live, with its stored page; empty without one. */
   private storedSnapshot(record: SessionRecord, page: ThreadPage | null): SessionSnapshot {
     const view = this.closedView(record)
+    // 离线只读展示历史子代理时，还原已落盘的结束原因与描述，但禁用取消按钮。
+    const subagent =
+      record.origin === 'subagent' && page?.session.subagent
+        ? { ...page.session.subagent, canCancel: false }
+        : view.subagent
     return {
       session: page
         ? {
@@ -5600,6 +5629,7 @@ export class SessionManager {
             config: page.session.config,
             commands: page.session.commands,
             usage: page.session.usage,
+            subagent,
             ...storedContext(page.session.context),
             ...storedSide(view, page.session.sideChat),
           }
@@ -6061,6 +6091,8 @@ export class SessionManager {
       startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
       readAgentFile: (file) => this.deps.agentFile?.(record.id, file) ?? Promise.resolve(null),
       readProjectFile: (file) => this.deps.projectFile?.(record.id, file) ?? Promise.resolve(null),
+      hasSubagent: (acpSessionId) => this.hasStoredSubagent(record.agentId, acpSessionId),
+      prepareSubagent: (acpSessionId) => this.prepareSubagentLive(live, acpSessionId),
     }
     const live: Live = {
       id: record.id,
@@ -6107,6 +6139,7 @@ export class SessionManager {
       sessionDirty: false,
       rewrite: false,
       writes: 0,
+      lastWrite: Promise.resolve(true),
       writeFailures: 0,
       retryAt: 0,
       fullNoticed: false,
@@ -6150,6 +6183,8 @@ export class SessionManager {
       idleSince: null,
       hiddenSince: this.inFront(record.id) ? null : this.now(),
       releaseTimer: null,
+      unloadTimer: null,
+      agyCompletedSubagentIds: new Set(),
       releaseAfterIdle: null,
       harnessVersion: null,
       resumeRead: null,
@@ -6683,6 +6718,7 @@ export class SessionManager {
     this.flushPatches(live)
     if (live.checkpointTimer) clearTimeout(live.checkpointTimer)
     if (live.releaseTimer) clearTimeout(live.releaseTimer)
+    if (live.unloadTimer) clearTimeout(live.unloadTimer)
     if (live.contextTimer) clearTimeout(live.contextTimer)
     this.contextRuns.delete(live.id)
     if (live.listedTitleTimer) clearTimeout(live.listedTitleTimer)
@@ -7134,6 +7170,10 @@ export class SessionManager {
     switch (state.kind) {
       case 'running':
       case 'requires_action':
+        if (child.unloadTimer) {
+          clearTimeout(child.unloadTimer)
+          child.unloadTimer = null
+        }
         if (!child.childRunning) child.childStartedAt = now
         child.childRunning = true
         info.stateKnown = true
@@ -7184,6 +7224,22 @@ export class SessionManager {
           ])
         }
         if (!child.replaying && !this.inFront(child.id)) child.unread = true
+        if (!child.replaying && harnessOf(child.record.agentId) === 'antigravity') {
+          // 仅统计在当前 agy 进程周期内实际运行过并刚结束的子代理，避免静态历史登记误触发热回收。
+          if (startedAt !== null && child.record.acpSessionId) {
+            const root = this.rootOf(child)
+            if (root && root !== child) {
+              root.agyCompletedSubagentIds.add(child.record.acpSessionId)
+              this.refreshRelease(root)
+            }
+          }
+          // 推迟到当前 applySubagent 完成 update/persist 后触发落盘与按需卸载。
+          queueMicrotask(() => {
+            if (this.live.get(child.id) !== child) return
+            this.checkpoint(child, { final: true })
+            this.scheduleSubagentUnload(child)
+          })
+        }
         break
       }
       case 'unknown':
@@ -7191,6 +7247,95 @@ export class SessionManager {
         info.stateKnown = false
         break
     }
+  }
+
+  /** 判断指定 agy 子代理是否已在宿主索引中登记（无论当前是否驻留活跃内存）。 */
+  private hasStoredSubagent(agentId: AgentId, acpSessionId: string): boolean {
+    if (!acpSessionId) return false
+    const found = this.findByAcp(agentId, acpSessionId)
+    return found !== undefined && found.origin === 'subagent' && this.records.has(found.id)
+  }
+
+  /**
+   * 当历史已卸载的 agy 子代理被父会话重新唤醒前，仅把这单个子代理从本地 threads SQLite
+   * 恢复到活跃内存并重新绑定连接，保证既有历史条目与位置指针连续不丢失。
+   */
+  private async prepareSubagentLive(parent: Live, acpSessionId: string): Promise<void> {
+    if (!acpSessionId) return
+    const record = this.findByAcp(parent.record.agentId, acpSessionId)
+    if (!record || record.origin !== 'subagent') return
+    const existing = this.live.get(record.id)
+    if (existing) {
+      if (existing.unloadTimer) {
+        clearTimeout(existing.unloadTimer)
+        existing.unloadTimer = null
+      }
+      if (parent.connection && existing.connection !== parent.connection) {
+        this.attach(existing, parent.connection)
+      }
+      return
+    }
+    let pending = this.preparingSubagents.get(record.id)
+    if (!pending) {
+      pending = (async () => {
+        const stored = await this.readThread(record)
+        if (this.live.has(record.id) || !this.records.has(record.id)) return
+        const child = this.makeLive(record, true, 'ready')
+        child.unread = false
+        if (stored) this.fill(child, stored)
+        if (parent.connection) this.attach(child, parent.connection)
+      })().finally(() => this.preparingSubagents.delete(record.id))
+      this.preparingSubagents.set(record.id, pending)
+    }
+    await pending
+  }
+
+  /** 判断一个已结束的 agy 子代理当前是否满足安全卸载出宿主活跃内存的条件。 */
+  private canUnloadSubagent(child: Live): boolean {
+    if (!this.deps.threads || this.stopped) return false
+    if (this.live.get(child.id) !== child) return false
+    if (child.record.origin !== 'subagent' || harnessOf(child.record.agentId) !== 'antigravity') {
+      return false
+    }
+    if (!child.saved || child.closing || child.replaying || child.partial) return false
+    if (child.childRunning || child.permissions.size > 0) return false
+    const { status } = child.thread.session
+    if (status === 'running' || status === 'starting' || status === 'awaiting_permission') {
+      return false
+    }
+    if (this.inFront(child.id) || this.watchers.has(child.id)) return false
+    return true
+  }
+
+  /** 为已结束且无人观看的 agy 子代理排期执行落盘卸载，避免常驻宿主内存。 */
+  private scheduleSubagentUnload(child: Live, delayMs = this.timings.unloadSubagentMs): void {
+    if (!this.canUnloadSubagent(child)) return
+    if (child.unloadTimer) clearTimeout(child.unloadTimer)
+    child.unloadTimer = setTimeout(
+      () => {
+        child.unloadTimer = null
+        void this.unloadSubagent(child)
+      },
+      Math.max(0, delayMs),
+    )
+    child.unloadTimer.unref?.()
+  }
+
+  /** 先确认最新状态与历史已写入 threads SQLite，再将该子代理从活跃内存卸载（保留索引记录）。 */
+  private async unloadSubagent(child: Live): Promise<void> {
+    if (!this.canUnloadSubagent(child)) return
+    this.persist(child)
+    this.checkpoint(child, { final: true })
+    const saved = await child.lastWrite.catch(() => false)
+    if (!saved) return
+    if (!this.canUnloadSubagent(child)) return
+    // 若等待写盘期间又有新脏数据进来，留给下一轮落盘再卸，避免丢数据。
+    if (this.hasChanges(child)) {
+      this.scheduleSubagentUnload(child)
+      return
+    }
+    this.dropLive(child)
+    this.touch(child.id)
   }
 
   // Watching and showing. A renderer keeps a few recent sessions watched, so switching back is
@@ -7236,7 +7381,11 @@ export class SessionManager {
   unwatch(sessionId: string, portId: string): void {
     const ports = this.watchers.get(sessionId)
     if (!ports?.delete(portId)) return
-    if (ports.size === 0) this.watchers.delete(sessionId)
+    if (ports.size === 0) {
+      this.watchers.delete(sessionId)
+      const live = this.live.get(sessionId)
+      if (live) this.scheduleSubagentUnload(live)
+    }
   }
 
   /**
@@ -7263,7 +7412,15 @@ export class SessionManager {
       const live = this.live.get(id)
       if (!live) continue
       live.hiddenSince = this.inFront(live.id) ? null : this.now()
-      if (this.inFront(live.id)) this.refreshContext(live)
+      if (this.inFront(live.id)) {
+        if (live.unloadTimer) {
+          clearTimeout(live.unloadTimer)
+          live.unloadTimer = null
+        }
+        this.refreshContext(live)
+      } else {
+        this.scheduleSubagentUnload(live)
+      }
       this.refreshRelease(live)
     }
     this.followShown([...next].filter((id) => !previous?.has(id)))
@@ -8837,6 +8994,11 @@ export class SessionManager {
       }
     }
     if (record.origin === 'subagent' && record.parentId) {
+      // agy 历史子代理在本地无缓存时，使用一次性独立临时进程单条回放并落盘，避免污染父 agy 进程。
+      if (harnessOf(record.agentId) === 'antigravity' && record.acpSessionId !== '') {
+        const standalone = await this.loadAgySubagentStandalone(record, images)
+        if (standalone) return standalone
+      }
       // A subagent's thread comes back with its parent's load, which replays the children.
       await this.open(record.parentId)
       return this.snapshot(sessionId, undefined, images)
@@ -8844,6 +9006,87 @@ export class SessionManager {
     const live = this.makeLive(record, true, 'starting')
     await this.runOpening(live)
     return this.snapshot(sessionId, undefined, images)
+  }
+
+  /**
+   * 仅针对未缓存的已结束 agy 历史子代理：通过不带父会话标记的独立临时 agy 进程单条回放，
+   * 写入本地 threads SQLite 后立刻关闭临时进程并卸载内存对象，绝不把老子代理灌入父进程。
+   */
+  private async loadAgySubagentStandalone(
+    record: SessionRecord,
+    images: ImageMode,
+  ): Promise<SessionSnapshot | null> {
+    let inflight = this.loadingSubagents.get(record.id)
+    if (!inflight) {
+      inflight = this.runLoadAgySubagentStandalone(record, images).finally(() =>
+        this.loadingSubagents.delete(record.id),
+      )
+      this.loadingSubagents.set(record.id, inflight)
+    }
+    const captured = await inflight
+    if (this.live.has(record.id)) return this.snapshot(record.id, undefined, images)
+    if (this.deps.threads) {
+      const page = await this.readPage(record, (store) => store.page(record.id, null, null, images))
+      if (page && !isEmptyStoredThread(record, page.entries.length, page.from, page.older)) {
+        return this.storedSnapshot(record, await this.hydratePage(record.id, page))
+      }
+    }
+    return captured
+  }
+
+  private async runLoadAgySubagentStandalone(
+    record: SessionRecord,
+    images: ImageMode,
+  ): Promise<SessionSnapshot | null> {
+    if (this.live.has(record.id)) return null
+    let runtime: AgentRuntime
+    try {
+      runtime = await this.deps.agents.ensureReady(record.agentId)
+    } catch {
+      return null
+    }
+    const { connection } = runtime
+    if (!connection.loadStandaloneSubagent) return null
+    if (this.live.has(record.id)) return null
+    const temp = this.makeLive(record, this.records.has(record.id), 'starting')
+    temp.replaying = true
+    temp.unread = false
+    this.attach(temp, connection)
+    let loaded = false
+    try {
+      const projectPath = await this.cwdOf(temp)
+      const attach = await this.attachOptions(temp.id, record, runtime)
+      await connection.loadStandaloneSubagent(record.acpSessionId, projectPath, attach)
+      loaded = true
+      temp.replaying = false
+      this.update(temp, { status: 'closed', error: null })
+      this.persist(temp)
+      if (this.deps.threads) {
+        this.checkpoint(temp, { final: true })
+        await temp.lastWrite.catch(() => false)
+      }
+      return await this.snapshot(temp.id, undefined, images)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not load historical agy subagent ${record.id} standalone: ${(error as Error).message}`,
+      )
+      return null
+    } finally {
+      temp.replaying = false
+      connection.unregister(record.acpSessionId, temp.target)
+      if (loaded && runtime.init.capabilities.closeSession && !connection.isClosed) {
+        await connection.closeSession(record.acpSessionId).catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not close standalone agy subagent ${record.id}: ${(error as Error).message}`,
+          )
+        })
+      }
+      if (this.live.get(record.id) === temp) {
+        this.dropLive(temp)
+      }
+    }
   }
 
   private runOpening(live: Live): Promise<void> {
@@ -9025,13 +9268,16 @@ export class SessionManager {
     live.emptyReplay = false
     live.scope = newTurnScope()
     this.emit(live, [{ op: 'thread.reset' }])
+    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
     for (const record of this.descendants(live.id, 'subagent')) {
-      const child =
-        this.live.get(record.id) ?? this.makeLive(record, this.records.has(record.id), 'starting')
+      const existing = this.live.get(record.id)
+      // agy 全量回放不再把已完成的历史子代理强行灌回内存或清空其既有缓存，仅处理当前已在内存中的子代理。
+      if (isAgy && !existing) continue
+      const child = existing ?? this.makeLive(record, this.records.has(record.id), 'starting')
       child.replaying = true
       child.mentioned = false
       child.scope = newTurnScope()
-      this.emit(child, [{ op: 'thread.reset' }])
+      if (!isAgy) this.emit(child, [{ op: 'thread.reset' }])
       this.attach(child, connection)
     }
   }
@@ -9053,6 +9299,7 @@ export class SessionManager {
         `Replay of ${live.record.agentId} session ${live.id} (${live.record.acpSessionId}) returned 0 entries; skipping empty thread cache`,
       )
     }
+    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
     for (const record of this.descendants(live.id, 'subagent')) {
       const child = this.live.get(record.id)
       if (!child) continue
@@ -9062,9 +9309,11 @@ export class SessionManager {
         if (child.thread.session.status === 'starting') this.update(child, { status: 'ready' })
         this.touch(child.id)
         this.checkpoint(child)
+        // agy 回放仅登记元数据卡片，结束后立刻排期从宿主内存卸载已完成子代理。
+        if (isAgy) this.scheduleSubagentUnload(child, 0)
         continue
       }
-      if (ok) this.missing.add(child.id)
+      if (ok && !isAgy) this.missing.add(child.id)
       this.dropLive(child)
       if (this.records.has(child.id)) this.touch(child.id)
       else this.forget(child.id)
@@ -9773,7 +10022,24 @@ export class SessionManager {
     const front = this.inFront(live.id)
     const hiddenFrom = Math.max(idleSince, live.hiddenSince ?? now)
     const idle = this.deps.idleRelease
-    if (!idle || harnessOf(live.record.agentId) !== 'claude-code') {
+    const harness = harnessOf(live.record.agentId)
+    if (!idle || harness !== 'claude-code') {
+      if (harness === 'antigravity') {
+        const rule = idle?.rule()
+        if (rule?.now) return { due: now, why: 'memory critical' }
+        let due = front ? idleSince + releaseShownMs : hiddenFrom + releaseHiddenMs
+        let why = front ? 'idle in view' : 'out of view'
+        // 单个 agy 进程累计跑完多个子代理且当前完全空闲时，提前触发热回收清堆；
+        // 会话界面保持不动，下次发消息再以 session/resume 拉起干净进程。
+        if (live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents) {
+          const recycleDue = idleSince + this.timings.releaseAgySubagentMs
+          if (recycleDue < due) {
+            due = recycleDue
+            why = 'subagent recycle'
+          }
+        }
+        return { due, why }
+      }
       return front
         ? { due: idleSince + releaseShownMs, why: 'idle in view' }
         : { due: hiddenFrom + releaseHiddenMs, why: 'out of view' }
@@ -9979,7 +10245,12 @@ export class SessionManager {
    * has rather than starting it again.
    */
   private async runRevive(sessionId: string): Promise<Live> {
-    const tree = [this.recordOf(sessionId), ...this.descendants(sessionId, 'subagent')]
+    const rootRecord = this.recordOf(sessionId)
+    // agy 历史子代理改为按需单条恢复/只读分页，恢复父会话时不再把几百个历史子代理全部读入宿主内存。
+    const tree =
+      harnessOf(rootRecord.agentId) === 'antigravity'
+        ? [rootRecord]
+        : [rootRecord, ...this.descendants(sessionId, 'subagent')]
     const threads = await Promise.all(
       tree.map((record) => (this.live.has(record.id) ? null : this.readThread(record))),
     )
@@ -11086,6 +11357,7 @@ export class SessionManager {
     this.endBackground(live)
     this.clearExtensionUi(live)
     live.agentTurn = false
+    live.agyCompletedSubagentIds.clear()
     if (!connection) return
     connection.unregister(acpSessionId, live.target)
     live.connection = null
@@ -18886,7 +19158,10 @@ function isEmptyStoredThread(
   setAsideCount = 0,
 ): boolean {
   if (entriesCount > 0 || nextPos > 0 || older !== null || setAsideCount > 0) return false
-  if (record.origin !== 'user' || record.acpSessionId === '') return false
+  if (record.acpSessionId === '') return false
+  // 仅登记了元数据的 agy 历史子代理在本地尚无内容条目，点开时应视为空缓存并触发独立懒加载。
+  if (record.origin === 'subagent' && harnessOf(record.agentId) === 'antigravity') return true
+  if (record.origin !== 'user') return false
   if (record.rewound || record.carry || record.queue?.length) return false
   return (
     record.imported === true ||

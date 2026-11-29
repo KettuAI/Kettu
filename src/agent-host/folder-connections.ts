@@ -186,6 +186,18 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return connection.loadSession(sessionId, cwd, options)
   }
 
+  async loadStandaloneSubagent(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup> {
+    const connection = await this.connectionFor(options)
+    this.attachOn(sessionId, connection)
+    return connection.loadStandaloneSubagent
+      ? connection.loadStandaloneSubagent(sessionId, cwd, options)
+      : connection.loadSession(sessionId, cwd, options)
+  }
+
   async resumeSession(
     sessionId: string,
     cwd: string,

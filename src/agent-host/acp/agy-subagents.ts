@@ -213,6 +213,14 @@ export interface SubagentHost {
   /** Whether Kettu's prompt in the session runs. */
   prompting(sessionId: string): boolean
   /**
+   * 查询宿主是否已记录指定历史子代理（即使该子代理已从活跃内存卸载）。
+   */
+  hasStored?(childId: string, parentId: string): boolean
+  /**
+   * 在需要把历史子代理重新接入父进程前，通知宿主先按需恢复这单个子代理到活跃内存。
+   */
+  prepareLive?(childId: string, parentId: string): Promise<void>
+  /**
    * Opens a child in its parent's process, which replays it and streams it from then on; `quiet`
    * leaves out the replay, of a child whose thread Kettu has.
    */
@@ -364,7 +372,12 @@ export class AgySubagents {
       const rows = await this.read(parents)
       if (rows !== null) {
         const seen = new Set(rows.map((row) => row.id))
-        for (const row of rows) await this.see(row, false)
+        // 优先处理运行中的子代理，避免本轮刚记录的 invoke_subagent 调用被历史已结束记录误匹配。
+        const ordered = [
+          ...rows.filter((row) => !row.killed && RUNNING.has(row.status)),
+          ...rows.filter((row) => row.killed || !RUNNING.has(row.status)),
+        ]
+        for (const row of ordered) await this.see(row, false)
         // 若某个先前运行中的子智能体记录已从存储中消失，及时结束其运行态以免永久阻塞模式切换。
         const queried = new Set(parents)
         for (const [id, known] of this.known) {
@@ -419,10 +432,17 @@ export class AgySubagents {
       if (!running && row.status === '' && !row.killed) return
       if (known.running === running || replay) return
       known.running = running
+      if (running) {
+        // 历史子代理被父会话重新唤醒前，先通知宿主按需从磁盘恢复到活跃内存，避免增量消息覆盖历史。
+        await this.host.prepareLive?.(row.id, known.parentId)
+      }
       this.host
         .target(known.parentId)
         ?.apply(subagent(row.id, { state: running ? { kind: 'running' } : stopped(row) }))
-      if (running && !known.loaded) await this.open(row, known, true)
+      if (running && !known.loaded) {
+        const kept = (this.host.target(row.id)?.context().thread.order.length ?? 0) > 0
+        await this.open(row, known, kept)
+      }
       if (!running) {
         this.host.childEnded?.(known.parentId, row.id)
         if (!this.running(this.rootOf(row.id))) this.host.settled(this.rootOf(row.id))
@@ -433,8 +453,18 @@ export class AgySubagents {
     if (!running && row.status !== IDLE) return
     const parent = this.host.target(row.parentId)
     if (!parent) return
-    const call = this.startOf(row)
     const runs = running && !replay
+    const stored = this.host.hasStored?.(row.id, row.parentId) === true
+    // 非全量回放场景下，已结束且宿主已登记的历史子代理直接跳过，既不拉进活跃内存，也不向父 agy 发 session/load。
+    if (!runs && !replay && stored) {
+      this.known.set(row.id, { parentId: row.parentId, running: false, loaded: false })
+      return
+    }
+    if (runs && stored) {
+      // 已落盘卸载的历史子代理以运行态重新出现时，先恢复既有历史线程再继续流式追加。
+      await this.host.prepareLive?.(row.id, row.parentId)
+    }
+    const call = this.startOf(row)
     const shown: Known = { parentId: row.parentId, running: runs, loaded: false }
     this.known.set(row.id, shown)
     const agent = row.agent !== '' && row.agent !== SELF ? row.agent : null
@@ -453,6 +483,10 @@ export class AgySubagents {
     if (!child) return
     // A child whose thread Kettu kept, as after its parent was let go, is not replayed into it.
     const kept = child.context().thread.order.length > 0
+    // 仅对运行中的子代理，或本轮刚发起但 300ms 轮询前已极速完结的全新子代理发 session/load；
+    // 其余历史已完成子代理（含 replay 全量恢复）绝不灌入父 agy 进程，改为用户点开时按需独立懒加载。
+    const shouldLoad = runs || (!replay && call !== null && !kept && !stored)
+    if (!shouldLoad) return
     if (call?.prompt && !kept) {
       child.apply(instruction(child, call.toolCallId, row.parentId, call.prompt))
     }
