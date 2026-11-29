@@ -1717,7 +1717,7 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, an
     })
   })
 
-  it('reserves --rise clearance in QueueStack across stack sizes so cards never protrude above its margin box into SessionLiveDock (#3183)', () => {
+  it('keeps folded document-flow margin stable while expanding the queue as an upward overlay', () => {
     const cases = [
       { count: 1, foldedRise: 0, openRise: 0 },
       { count: 2, foldedRise: 6, openRise: 34 },
@@ -1761,11 +1761,12 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, an
         )
       }
 
-      // Folded: --rise matches the highest peek card so it stays clear of siblings above.
-      expect(region!.style['--rise']).toBe(`${foldedRise}px`)
+      // Folded: --folded-rise matches resting peek cards and --open-rise precomputes overlay reach.
+      expect(region!.style['--folded-rise']).toBe(`${foldedRise}px`)
+      expect(region!.style['--open-rise']).toBe(`${openRise}px`)
       expect(maxUpwardOffset()).toBe(foldedRise)
 
-      // Opening the stack via keyboard focus increases --rise to match every fanned-open card and peek.
+      // Opening via focus fans cards upward without altering the folded layout margin variable.
       const firstCard = region!.find((el) =>
         (el.getAttribute('class') ?? '').includes('kettu-queue__card'),
       )
@@ -1773,21 +1774,25 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, an
         firstCard!.dispatchEvent({ type: 'focusin' })
       })
       expect(region!.getAttribute('data-open')).toBe('true')
-      expect(region!.style['--rise']).toBe(`${openRise}px`)
+      expect(region!.style['--folded-rise']).toBe(`${foldedRise}px`)
+      expect(region!.style['--open-rise']).toBe(`${openRise}px`)
       expect(maxUpwardOffset()).toBe(openRise)
 
       flushSync(() => root.unmount())
       mountedRoot = null
     }
 
-    // Verify CSS contract keeps .kettu-queue margin-top and open hit area bound to --rise.
+    // Verify CSS contract keeps flow margin fixed to --folded-rise while the open overlay lifts above
+    // SessionLiveDock (z-index: 5) and stays tucked behind Composer (z-index: 10).
     const affectCss = readFileSync(join(import.meta.dirname, '../../styles/affect.css'), 'utf8')
     const queueBlock = /\.kettu-queue\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
+    const openBlock = /\.kettu-queue\[data-open\]\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
     const openBeforeBlock =
       /\.kettu-queue\[data-open\]::before\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
-    expect(queueBlock).toContain('margin: var(--rise, 0px) 14px -26px;')
-    expect(queueBlock).toContain('transition: margin-top 340ms cubic-bezier(0.22, 1, 0.36, 1);')
-    expect(openBeforeBlock).toContain('height: calc(100% + var(--rise, 0px));')
+    expect(queueBlock).toContain('margin: var(--folded-rise, 0px) 14px -26px;')
+    expect(queueBlock).not.toContain('margin-top')
+    expect(openBlock).toContain('z-index: 8;')
+    expect(openBeforeBlock).toContain('height: calc(100% + var(--open-rise, 0px));')
   })
 
   it('routes Mod+Enter through ComposerEditor domEventHandlers at Prec.highest before CodeMirror keymap', () => {
