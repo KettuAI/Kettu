@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { buildView, type HostState } from './view'
@@ -70,5 +72,31 @@ describe('island buildView with waiting_background sessions (#2855)', () => {
     expect(runningRow?.status).toBe('running')
     expect(runningRow?.group).toBe('running')
     expect(runningRow?.phase).toBe('write')
+  })
+})
+
+describe('native island multi-agent marks (#3234)', () => {
+  const islandDir = join(import.meta.dirname, '../../../native/island/Sources')
+
+  it('renders MarkStack on a transparent background with positive spacing instead of black backing tiles', () => {
+    const signals = readFileSync(join(islandDir, 'Signals.swift'), 'utf8')
+    const theme = readFileSync(join(islandDir, 'Theme.swift'), 'utf8')
+    const markStackBlock = /struct MarkStack: View \{[\s\S]*?\n\}/.exec(signals)?.[0] ?? ''
+
+    expect(markStackBlock).toContain('HStack(spacing: Metrics.markSpacing)')
+    expect(markStackBlock).not.toContain('Theme.surface')
+    expect(markStackBlock).not.toContain('Color.black')
+    expect(markStackBlock).not.toContain('RoundedRectangle')
+    expect(theme).toMatch(/static let markSpacing:\s*CGFloat\s*=\s*[1-9]/)
+  })
+
+  it('renders multi-agent NoticeRow marks without black circular backdrops', () => {
+    const views = readFileSync(join(islandDir, 'Views.swift'), 'utf8')
+    const leadBlock =
+      /@ViewBuilder private var lead: some View \{[\s\S]*?\n {2}\}/.exec(views)?.[0] ?? ''
+
+    expect(leadBlock).toContain('HStack(spacing: 3)')
+    expect(leadBlock).not.toContain('Theme.surface')
+    expect(leadBlock).not.toContain('Circle()')
   })
 })

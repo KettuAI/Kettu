@@ -625,13 +625,9 @@ struct NoticeRow: View {
     } else if notice.marks.count == 1 {
       MarkView(agent: notice.marks[0].agent, size: 14)
     } else {
-      // Ringed in black where they overlap; the title moves over for the marks behind the first.
-      HStack(spacing: -4) {
-        ForEach(Array(notice.marks.enumerated()), id: \.offset) { index, mark in
+      HStack(spacing: 3) {
+        ForEach(Array(notice.marks.enumerated()), id: \.offset) { _, mark in
           MarkView(agent: mark.agent, size: 14)
-            .padding(1)
-            .background(Circle().fill(Theme.surface))
-            .zIndex(Double(notice.marks.count - index))
         }
       }
     }

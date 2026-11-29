@@ -66,7 +66,7 @@ enum Metrics {
   static let openWings: CGFloat = 260
   static let openRadius: CGFloat = 28
   static let wingMark: CGFloat = 18
-  static let markOverlap: CGFloat = 5
+  static let markSpacing: CGFloat = 4
   static let wingMin: CGFloat = 30
   static let maxHeightShare: CGFloat = 0.7
   /// Room around the island inside its window, for the shoulders and the shadow.
