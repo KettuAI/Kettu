@@ -743,6 +743,147 @@ describe('DOM popover anchor, clipBox, and layout integration', () => {
     expect(popover.hasAttribute('data-overflow')).toBe(true)
     expect(profileCard.scrollTop).toBe(96)
   })
+
+  it('does not toggle data-side or data-align across reflow when re-measuring a flipped popover (issue #3168)', () => {
+    const { docBody } = stubDomEnv({ width: 1280, height: 800 })
+    // Settings > Memory pane clips vertically; ProjectPicker trigger sits in the lower half so
+    // preferredSide="bottom" flips to "top".
+    const settingsPane = docBody.append(
+      new FakeElement({
+        rect: { top: 56, right: 1170, bottom: 744, left: 346 },
+        computed: { display: 'block', overflowY: 'auto', overflowX: 'visible' },
+      }),
+    )
+    const anchor = settingsPane.append(
+      new FakeElement({
+        rect: { top: 520, right: 980, bottom: 552, left: 770 },
+        computed: { display: 'inline-flex' },
+      }),
+    )
+    const popover = anchor.append(
+      new FakeElement({
+        rect: { top: 64, right: 980, bottom: 514, left: 760 },
+        offsetWidth: 220,
+        offsetHeight: 683,
+      }),
+    )
+
+    const initial = applyPopoverLayout(popover as unknown as HTMLElement, 'bottom', 'end')
+    expect(initial?.side).toBe('top')
+    expect(initial?.align).toBe('end')
+    expect(popover.dataset.side).toBe('top')
+    expect(popover.dataset.align).toBe('end')
+
+    const sideWrites: Array<string | undefined> = []
+    const alignWrites: Array<string | undefined> = []
+    const observedSideDuringLayoutReads: Array<string | undefined> = []
+    const rawDataset = popover.dataset
+    popover.dataset = new Proxy(rawDataset, {
+      set(target, prop, value) {
+        if (prop === 'side') sideWrites.push(value)
+        if (prop === 'align') alignWrites.push(value)
+        target[prop as string] = value
+        return true
+      },
+    })
+    const origAnchorRect = anchor.getBoundingClientRect.bind(anchor)
+    anchor.getBoundingClientRect = () => {
+      observedSideDuringLayoutReads.push(popover.dataset.side)
+      return origAnchorRect()
+    }
+    const origPopoverRect = popover.getBoundingClientRect.bind(popover)
+    popover.getBoundingClientRect = () => {
+      observedSideDuringLayoutReads.push(popover.dataset.side)
+      return origPopoverRect()
+    }
+
+    // Re-measurements (e.g. animationend, resize, scroll, MutationObserver) must never flip
+    // data-side back to "bottom" before reading layout, which would switch CSS animation-name
+    // between ui-as-popover and ui-as-popover-up and loop every 220ms.
+    const second = applyPopoverLayout(popover as unknown as HTMLElement, 'bottom', 'end')
+    expect(second?.side).toBe('top')
+    expect(second?.align).toBe('end')
+    expect(popover.dataset.side).toBe('top')
+    expect(observedSideDuringLayoutReads.length).toBeGreaterThan(0)
+    expect(observedSideDuringLayoutReads).toEqual(observedSideDuringLayoutReads.map(() => 'top'))
+    expect(sideWrites).toEqual([])
+    expect(alignWrites).toEqual([])
+  })
+
+  it('does not toggle data-side when re-measuring a top-preferred popover flipped to bottom, and updates cleanly when space changes', () => {
+    const { docBody } = stubDomEnv({ width: 1280, height: 800 })
+    const anchor = docBody.append(
+      new FakeElement({
+        rect: { top: 40, right: 300, bottom: 72, left: 100 },
+        computed: { display: 'inline-flex' },
+      }),
+    )
+    const popover = anchor.append(
+      new FakeElement({
+        rect: { top: 78, right: 320, bottom: 378, left: 100 },
+        offsetWidth: 220,
+        offsetHeight: 300,
+      }),
+    )
+
+    const initial = applyPopoverLayout(popover as unknown as HTMLElement, 'top', 'start')
+    expect(initial?.side).toBe('bottom')
+    expect(popover.dataset.side).toBe('bottom')
+
+    const sideWrites: Array<string | undefined> = []
+    const observedSideDuringLayoutReads: Array<string | undefined> = []
+    popover.dataset = new Proxy(popover.dataset, {
+      set(target, prop, value) {
+        if (prop === 'side') sideWrites.push(value)
+        target[prop as string] = value
+        return true
+      },
+    })
+    const origAnchorRect = anchor.getBoundingClientRect.bind(anchor)
+    let anchorTop = 40
+    let anchorBottom = 72
+    anchor.getBoundingClientRect = () => {
+      observedSideDuringLayoutReads.push(popover.dataset.side)
+      const rect = origAnchorRect()
+      return { ...rect, top: anchorTop, bottom: anchorBottom, y: anchorTop }
+    }
+
+    const repeat = applyPopoverLayout(popover as unknown as HTMLElement, 'top', 'start')
+    expect(repeat?.side).toBe('bottom')
+    expect(observedSideDuringLayoutReads).toEqual(['bottom'])
+    expect(sideWrites).toEqual([])
+
+    // Once the trigger moves down so there is plenty of room above, data-side updates to "top" once.
+    anchorTop = 520
+    anchorBottom = 552
+    const moved = applyPopoverLayout(popover as unknown as HTMLElement, 'top', 'start')
+    expect(moved?.side).toBe('top')
+    expect(popover.dataset.side).toBe('top')
+    expect(sideWrites).toEqual(['top'])
+  })
+
+  it('clears stale inline translate when a subsequent layout needs no edge shift', () => {
+    const { docBody } = stubDomEnv({ width: 1280, height: 800 })
+    const anchor = docBody.append(
+      new FakeElement({
+        rect: { top: 100, right: 200, bottom: 132, left: 100 },
+        computed: { display: 'inline-flex' },
+      }),
+    )
+    const popover = anchor.append(
+      new FakeElement({
+        rect: { top: 138, right: 320, bottom: 338, left: 100 },
+        offsetWidth: 220,
+        offsetHeight: 200,
+      }),
+    )
+    popover.style.translate = '24px 0px'
+
+    const layout = applyPopoverLayout(popover as unknown as HTMLElement, 'bottom', 'start')
+    expect(layout?.dx).toBe(0)
+    expect(layout?.dy).toBe(0)
+    expect(popover.style.translate).toBe('')
+  })
 })
 
 describe('ProfileMenu flyout submenu clamping (clampSubmenuTop)', () => {
@@ -1024,6 +1165,53 @@ describe('DateRangePicker panel placement and clamping', () => {
     expect(panel.style.getPropertyValue('--ui-drpc-panel-max-h')).toBe('214px')
     expect(panel.hasAttribute('data-overflow')).toBe(true)
     expect(clipEl.scrollTop).toBe(48)
+  })
+
+  it('does not toggle data-side across reflow when re-measuring a date picker flipped to top', () => {
+    const { docBody } = stubDomEnv({ width: 1050, height: 760 })
+    const sheet = docBody.append(
+      new FakeElement({
+        rect: { top: 8, right: 1042, bottom: 752, left: 272 },
+        computed: { display: 'block', overflow: 'clip' },
+      }),
+    )
+    const anchor = sheet.append(
+      new FakeElement({
+        rect: { top: 560, right: 980, bottom: 588, left: 952 },
+        computed: { display: 'inline-block' },
+      }),
+    )
+    const panel = anchor.append(
+      new FakeElement({
+        rect: { top: 214, right: 980, bottom: 554, left: 328 },
+        offsetWidth: 652,
+        offsetHeight: 340,
+      }),
+    )
+
+    const initial = applyDateRangePanelLayout(panel as unknown as HTMLElement, 'end')
+    expect(initial?.side).toBe('top')
+    expect(panel.dataset.side).toBe('top')
+
+    const sideWrites: Array<string | undefined> = []
+    const observedSideDuringLayoutReads: Array<string | undefined> = []
+    panel.dataset = new Proxy(panel.dataset, {
+      set(target, prop, value) {
+        if (prop === 'side') sideWrites.push(value)
+        target[prop as string] = value
+        return true
+      },
+    })
+    const origAnchorRect = anchor.getBoundingClientRect.bind(anchor)
+    anchor.getBoundingClientRect = () => {
+      observedSideDuringLayoutReads.push(panel.dataset.side)
+      return origAnchorRect()
+    }
+
+    const repeat = applyDateRangePanelLayout(panel as unknown as HTMLElement, 'end')
+    expect(repeat?.side).toBe('top')
+    expect(observedSideDuringLayoutReads).toEqual(['top'])
+    expect(sideWrites).toEqual([])
   })
 
   it('keeps DateRangePicker CSS and positioning integration contract intact', () => {
@@ -1355,7 +1543,9 @@ describe('flyout submenu placement (issue #3073)', () => {
       new URL('../components/affect/app-shell.tsx', import.meta.url),
       'utf8',
     )
-    expect(appShellSource).toContain('el.addEventListener("animationend", schedule)')
+    expect(appShellSource).toContain('if (event.target === el) schedule();')
+    expect(appShellSource).toContain('el.addEventListener("animationend", onAnimationEnd)')
+    expect(appShellSource).toContain('el.removeEventListener("animationend", onAnimationEnd)')
     expect(appShellSource).toContain('onPointerEnter={(e) => applySubmenuLayout(e.currentTarget)}')
     expect(appShellSource).toContain('onFocus={(e) => applySubmenuLayout(e.currentTarget)}')
 

@@ -1326,9 +1326,14 @@ export function Popover({
         schedule();
       }
     };
+    const onAnimationEnd = (event: AnimationEvent) => {
+      // Only re-measure when the popover's own entry animation settles (e.g. after scale(0.96)),
+      // ignoring animations bubbling from descendants inside the popover.
+      if (event.target === el) schedule();
+    };
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", onScroll, true);
-    el.addEventListener("animationend", schedule);
+    el.addEventListener("animationend", onAnimationEnd);
     const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(schedule) : null;
     mo?.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-open", "hidden"] });
 
@@ -1336,7 +1341,7 @@ export function Popover({
       if (frame) window.cancelAnimationFrame(frame);
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", onScroll, true);
-      el.removeEventListener("animationend", schedule);
+      el.removeEventListener("animationend", onAnimationEnd);
       mo?.disconnect();
     };
   }, [open, side, align]);
