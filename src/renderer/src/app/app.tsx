@@ -24,6 +24,7 @@ import {
   TitleBand,
 } from '@renderer/features/shell/top-bar'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
+import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { CommandConfirmDialog } from '@renderer/features/updates/command-confirm'
@@ -87,6 +88,7 @@ export function App() {
   useAttentionNotices()
   useActionLog()
   useReportNotices()
+  useMobileHistory()
 
   return (
     <TooltipProvider delay={500}>

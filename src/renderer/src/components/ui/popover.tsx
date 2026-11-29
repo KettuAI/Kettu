@@ -3,18 +3,14 @@
 import * as React from 'react'
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import { cn } from 'cn'
+import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 
 function Popover({ open, defaultOpen, onOpenChange, ...props }: PopoverPrimitive.Root.Props) {
-  const change = useOverlayRoot(open, defaultOpen, onOpenChange, { dismissible: true })
+  const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
+  const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { dismissible: true })
   return (
-    <PopoverPrimitive.Root
-      data-slot="popover"
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={change}
-      {...props}
-    />
+    <PopoverPrimitive.Root data-slot="popover" open={ctrl.open} onOpenChange={change} {...props} />
   )
 }
 

@@ -5,6 +5,7 @@ import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { cn } from 'cn'
 import { ArrowDown01Icon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
@@ -23,12 +24,16 @@ function Combobox<Value, Multiple extends boolean | undefined = false, Item = Va
   onOpenChange,
   ...props
 }: ComboboxPrimitive.Root.Props<Value, Multiple, Item>) {
-  const change = useOverlayRoot(open, defaultOpen, onOpenChange, { dismissible: true })
+  const inline = Boolean(props.inline)
+  const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
+  const shownOpen = inline ? false : ctrl.open
+  const changeHandler = inline ? undefined : ctrl.onOpenChange
+  const change = useOverlayRoot(shownOpen, undefined, changeHandler, { dismissible: true })
   return (
     <ComboboxPrimitive.Root
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={change}
+      open={inline ? open : ctrl.open}
+      defaultOpen={inline ? defaultOpen : undefined}
+      onOpenChange={inline ? onOpenChange : change}
       {...props}
     />
   )

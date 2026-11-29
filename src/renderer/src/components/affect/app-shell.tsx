@@ -63,6 +63,7 @@ import { FilterMenu, type FilterGroup, type FilterValue } from "./filter-menu";
 import { SetupGuide, type SetupGroup } from "./setup-guide";
 import { CommandMenu, defaultGroups, type CommandGroup } from "./command-menu";
 import { applyPopoverLayout, applySubmenuLayout } from "../../lib/affect-popover";
+import { useBackLayer } from "@renderer/stores/back-layers";
 
 /*
  * App Shell – the frame every affectUI screen sits in, in a single file.
@@ -1273,6 +1274,7 @@ export function Popover({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState({ side, align });
+  useBackLayer(open, onClose);
 
   // Mark enclosing virtualized thread items while a popover is open so paint containment lifts
   // without relying on a per-item `:has(.ui-as-popover)` selector across heavy thread subtrees.

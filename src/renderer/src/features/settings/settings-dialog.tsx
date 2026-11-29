@@ -42,6 +42,7 @@ export function SettingsDialogFrame({
   return (
     <Dialog
       open={open}
+      trackHistory={false}
       onOpenChange={(next, details) => {
         if (next) return
         // Esc steps back from an item's page first, and leaves a field being typed in alone.

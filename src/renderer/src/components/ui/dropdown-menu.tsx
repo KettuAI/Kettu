@@ -6,16 +6,17 @@ import { cn } from 'cn'
 import { ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { menuCollisionPadding } from '@renderer/lib/platform'
+import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 
 function DropdownMenu({ open, defaultOpen, onOpenChange, ...props }: MenuPrimitive.Root.Props) {
-  const change = useOverlayRoot(open, defaultOpen, onOpenChange, { dismissible: true })
+  const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
+  const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { dismissible: true })
   return (
     <MenuPrimitive.Root
       data-slot="dropdown-menu"
-      open={open}
-      defaultOpen={defaultOpen}
+      open={ctrl.open}
       onOpenChange={change}
       {...props}
     />

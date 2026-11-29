@@ -25,6 +25,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
   filterDelegateAgents,
@@ -158,6 +159,7 @@ export function DelegateAgentPickerPopover({
   const listId = useId()
 
   useOverlayPresence(open, { dismissible: true })
+  useBackLayer(open, () => onOpenChange(false))
 
   useEffect(() => {
     if (!open || !sessionId) return

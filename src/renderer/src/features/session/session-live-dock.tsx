@@ -29,6 +29,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -1026,6 +1027,8 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     },
     [sessionId],
   )
+
+  useBackLayer(effectiveMode !== null, closePopover)
 
   useEffect(() => {
     if (!effectiveMode) return
