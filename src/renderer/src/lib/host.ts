@@ -572,16 +572,22 @@ function learnTerminals(hostId: string, value: unknown): void {
 /** The code of a host or port error, if it has one. */
 export const errorCode = portErrorCode
 
+const UNTRUSTED_IPC_ERROR = /Rejected "[^"]+" (?:call|message) from untrusted sender/
+
 /** What to show for a failed request: the host's own words, or the port's in the user's language. */
 export function errorMessage(error: unknown): string {
   // The preload cannot translate, so its one error a user meets is worded here.
+  if (errorCode(error) === 'window_revoked') return i18n.t('errors.windowRevoked')
   if (errorCode(error) === 'host_restarted') return i18n.t('errors.hostRestarted')
   if (errorCode(error) === 'host_offline') return i18n.t('errors.hostOffline')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')
-  if (error instanceof Error) return error.message
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    return String((error as { message: unknown }).message)
-  }
-  return String(error)
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && error !== null && 'message' in error
+        ? String((error as { message: unknown }).message)
+        : String(error)
+  if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
+  return raw
 }

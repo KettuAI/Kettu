@@ -400,7 +400,12 @@ export async function loadHostState(): Promise<void> {
  * is restarted, and its return reads it all again.
  */
 export async function retryHostState(): Promise<void> {
-  if (useConnectionStore.getState().agentHost !== 'failed') return loadHostState()
+  const state = useConnectionStore.getState().agentHost
+  if (state === 'revoked') {
+    window.location.reload()
+    return
+  }
+  if (state !== 'failed') return loadHostState()
   try {
     await window.kettu.agents.restart()
   } catch (error) {

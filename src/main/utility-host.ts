@@ -132,7 +132,7 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
   /** Takes the page's port away; it gets a new one only by asking again through IPC. */
   revoke(webContents: WebContents): void {
     this.pendingConnects.delete(webContents.id)
-    this.sendReset(webContents, true)
+    this.sendReset(webContents, true, true)
   }
 
   /**
@@ -334,9 +334,9 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
     for (const webContents of this.clients) this.sendReset(webContents, failed)
   }
 
-  private sendReset(webContents: WebContents, failed: boolean): void {
+  private sendReset(webContents: WebContents, failed: boolean, revoked = false): void {
     if (webContents.isDestroyed() || !this.config.channel) return
-    const event: HostResetEvent = { failed }
+    const event: HostResetEvent = revoked ? { failed, revoked: true } : { failed }
     webContents.send(`${this.config.channel}:reset`, event)
   }
 

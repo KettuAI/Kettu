@@ -10,6 +10,8 @@
     "restarting": "Restarting the agent host. Your sessions come back by themselves.",
     "reconnecting": "Reconnecting to the host…",
     "stopped": "The agent host stopped and could not be restarted.",
+    "windowRevoked": "This window lost access to Kettu and needs to reload.",
+    "reloadWindow": "Reload window",
     "restart": "Restart",
     "reportProblem": "Report a problem"
   },

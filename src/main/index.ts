@@ -42,6 +42,7 @@ import { AgentHost } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
+import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { AppStateStore } from './app-state'
 import { applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
@@ -206,7 +207,7 @@ if (devUserData) {
 openAppLog(devUserData ?? (userDataSwitch.trim() ? app.getPath('userData') : null), isDebugRun())
 
 // Before the app is ready, and only once.
-protocol.registerSchemesAsPrivileged([artifactScheme, mediaScheme])
+protocol.registerSchemesAsPrivileged([artifactScheme, mediaScheme, genUiScheme])
 disableDnsPrefetching()
 
 async function start(): Promise<void> {
@@ -1249,6 +1250,8 @@ async function start(): Promise<void> {
     },
   })
   await artifacts.install(session.defaultSession)
+  const genUiFrames = new GenUiFrames()
+  serveGenUiFrames(session.defaultSession, genUiFrames)
   artifactsAccountChanged = () => artifacts.accountChanged()
   // The window's page only: the menu bar panel's shows no media.
   serveMedia(session.defaultSession, mediaGrants, (url) => rendererPage(url) === 'index', hostMedia)
@@ -1611,6 +1614,7 @@ async function start(): Promise<void> {
     terminalHost,
     deviceHost,
     artifacts,
+    genUiFrames,
     browserViews,
     siteIcons,
     mediaGrants,
@@ -1671,6 +1675,7 @@ async function start(): Promise<void> {
     quitFlow.watchWindow(window)
     watchSubframes(window.webContents, {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(window.webContents, url),
+      isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(window.webContents, url),
       onRevoked: () => {
         agentHost.revoke(window.webContents)
         terminalHost.revoke(window.webContents)
@@ -1678,6 +1683,8 @@ async function start(): Promise<void> {
       },
     })
     artifacts.watchWindow(window.webContents)
+    genUiFrames.watch(window.webContents)
+    guardGenUiFrames(window.webContents)
     window.once('show', () => applyBadgeTo(window))
     window.on('show', syncRemotePace)
     window.on('hide', syncRemotePace)

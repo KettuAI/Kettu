@@ -475,8 +475,10 @@ export function initTerminals(): void {
   api.onConnection((connection) => {
     const was = useTerminalsStore.getState().connection
     useTerminalsStore.setState({ connection })
-    // This computer's terminal host gave up; other hosts' terminals go on.
-    if (connection === 'failed') markStale((id) => terminalHost(id) === null)
+    // This computer's terminal host gave up or window IPC was revoked; other hosts' terminals go on.
+    if (connection === 'failed' || connection === 'revoked') {
+      markStale((id) => terminalHost(id) === null)
+    }
     if (connection === 'connected' && was !== 'resuming' && (!isWeb || was !== 'connected')) {
       void reconcileTerminals()
     }

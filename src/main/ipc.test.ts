@@ -41,6 +41,7 @@ const { watchSubframes } = await import('./subframes')
 const { markOverlay, markPanel } = await import('./window')
 
 const ARTIFACT = 'kettu-artifact://0123456789abcdef0123456789/'
+const GENUI = 'kettu-genui://0123456789abcdef0123456789abcdef/'
 
 interface FakeFrame {
   parent: FakeFrame | null
@@ -79,7 +80,12 @@ class FakeContents extends EventEmitter {
   }
 
   commit(frame: FakeFrame, url: string): void {
-    frame.origin = url.startsWith(ARTIFACT) ? ARTIFACT.slice(0, -1) : 'http://localhost:5173'
+    frame.url = url
+    frame.origin = url.startsWith(ARTIFACT)
+      ? ARTIFACT.slice(0, -1)
+      : url.startsWith('kettu-genui://')
+        ? 'null'
+        : 'http://localhost:5173'
     this.emit('did-frame-navigate', {}, url, 200, 'OK', false, frame.processId, frame.routingId)
   }
 }
@@ -91,6 +97,7 @@ function eventFrom(contents: FakeContents): IpcMainEvent {
 function watch(contents: FakeContents): void {
   watchSubframes(contents as unknown as WebContents, {
     isOpenedArtifact: (origin) => origin === ARTIFACT.slice(0, -1),
+    isOpenedIsolatedFrame: (url) => url === GENUI,
     onRevoked: () => {},
   })
 }
@@ -107,6 +114,16 @@ describe('isTrusted', () => {
     contents.mainFrame.frames = []
     contents.emit('did-navigate', {}, contents.mainFrame.url, -1, '')
     expect(isTrusted(eventFrom(contents))).toBe(true)
+  })
+
+  it('keeps trusting a window that frames a main-opened isolated GenUI URL, and revokes unknown ones', () => {
+    const contents = new FakeContents()
+    watch(contents)
+    contents.commit(contents.addFrame(), GENUI)
+    expect(isTrusted(eventFrom(contents))).toBe(true)
+
+    contents.commit(contents.addFrame(), 'kettu-genui://ffffffffffffffffffffffffffffffff/')
+    expect(isTrusted(eventFrom(contents))).toBe(false)
   })
 })
 
@@ -147,6 +164,8 @@ describe('mayUse', () => {
       'app:get-info',
       'remote:discovery-answer',
       'hosts:pair-discovered',
+      'genui:open-frame',
+      'genui:close-frame',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(false)
     }

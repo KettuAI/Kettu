@@ -73,6 +73,11 @@ export class PortClient<Event> {
       return Promise.reject(portError('unknown_method', `Unknown method "${String(method)}"`))
     }
     this.connect()
+    if (this.state === 'revoked') {
+      return Promise.reject(
+        portError('window_revoked', 'Window access was paused until it reloads'),
+      )
+    }
     if (this.state === 'failed') {
       return Promise.reject(portError('host_restarted', `The ${this.options.label} is not running`))
     }
@@ -171,8 +176,19 @@ export class PortClient<Event> {
     }
   }
 
-  private reset({ failed }: HostResetEvent): void {
+  private reset({ failed, revoked }: HostResetEvent): void {
     if (!this.requested) return
+    if (revoked) {
+      const message = 'Window access was paused until it reloads'
+      this.dropPort(message, 'window_revoked')
+      this.setState('revoked')
+      const queued = this.queued
+      this.queued = []
+      for (const { reject } of queued) {
+        reject(portError('window_revoked', message))
+      }
+      return
+    }
     this.dropPort(`The ${this.options.label} restarted`)
     if (failed) {
       this.setState('failed')
@@ -188,7 +204,7 @@ export class PortClient<Event> {
   }
 
   /** Forgets the current port; the host will never answer what is still in flight on it. */
-  private dropPort(message: string): void {
+  private dropPort(message: string, code: PortErrorCode = 'host_restarted'): void {
     const port = this.port
     this.port = null
     if (port) {
@@ -197,7 +213,7 @@ export class PortClient<Event> {
     }
     const inFlight = [...this.inFlight.values()]
     this.inFlight.clear()
-    for (const { reject } of inFlight) reject(portError('host_restarted', message))
+    for (const { reject } of inFlight) reject(portError(code, message))
   }
 
   private receive(port: ClientPort, data: unknown): void {

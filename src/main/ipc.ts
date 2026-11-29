@@ -57,6 +57,7 @@ import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
+import type { GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
 import type { BrowserViews } from './browser/views'
@@ -116,6 +117,7 @@ export interface IpcDeps {
   terminalHost: TerminalHost
   deviceHost: DeviceHost
   artifacts: Artifacts
+  genUiFrames: GenUiFrames
   browserViews: BrowserViews
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
@@ -481,6 +483,7 @@ export function registerIpcHandlers({
   terminalHost,
   deviceHost,
   artifacts,
+  genUiFrames,
   browserViews,
   siteIcons,
   mediaGrants,
@@ -747,6 +750,8 @@ export function registerIpcHandlers({
 
   handle('artifact:open', 1, ({ event }, id) => artifacts.open(event.sender, id))
   handle('artifact:close', 1, ({ event }, url) => artifacts.close(event.sender, url))
+  handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
+  handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>
     artifacts.thumbnail(id, version, layout),
   )

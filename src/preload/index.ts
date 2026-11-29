@@ -169,6 +169,10 @@ const api: KettuApi = {
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
   },
+  genui: {
+    openFrame: (html) => invoke('genui:open-frame', html),
+    closeFrame: (url) => invoke('genui:close-frame', url),
+  },
   remote: {
     status: () => invoke('remote:status'),
     pair: () => invoke('remote:pair'),

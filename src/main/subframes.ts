@@ -11,6 +11,11 @@ const REMOVED_POLL_MS = 100
 export interface SubframeOptions {
   /** Whether `origin` is an artifact origin the page opened with `artifact:open`. */
   isOpenedArtifact(origin: string): boolean
+  /**
+   * Whether `url` is an opaque-origin isolated frame (e.g. Tier-2 GenUI) opened by main for this
+   * page. Unlike artifact origins, these frames never allow nested subframes.
+   */
+  isOpenedIsolatedFrame?(url: string): boolean
   /** Runs once each time the page loses its access. */
   onRevoked(): void
   commitTimeoutMs?: number
@@ -22,6 +27,8 @@ interface Guard {
   pending: Map<number, NodeJS.Timeout>
   /** Frames of the main frame whose document is on an artifact origin the page opened. */
   artifacts: Set<number>
+  /** Frames of the main frame holding a sandboxed isolated frame (e.g. GenUI) opened by main. */
+  isolated: Set<number>
   waiters: (() => void)[]
   poll: NodeJS.Timeout | null
 }
@@ -56,6 +63,7 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
     revoked: false,
     pending: new Map(),
     artifacts: new Set(),
+    isolated: new Set(),
     waiters: [],
     poll: null,
   }
@@ -79,6 +87,7 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
     for (const timer of guard.pending.values()) clearTimeout(timer)
     guard.pending.clear()
     guard.artifacts.clear()
+    guard.isolated.clear()
     settle()
   }
   const revoke = (cause: string): void => {
@@ -127,11 +136,28 @@ export function watchSubframes(contents: WebContents, options: SubframeOptions):
       return
     }
     // By origin, not URL: a page that empties itself with about:blank stays on its own origin.
-    if (!options.isOpenedArtifact(originOf(frame))) {
-      return revoke(`it created a frame (${url || 'about:blank'})`)
+    const origin = originOf(frame)
+    if (options.isOpenedArtifact(origin)) {
+      guard.artifacts.add(id)
+      release(id)
+      return
     }
-    guard.artifacts.add(id)
-    release(id)
+    // Sandboxed isolated frames (e.g. GenUI) commit with an opaque ("null") origin on an exact
+    // main-issued URL bound to this window and never permit nested subframes. If an already-opened
+    // isolated frame clears itself to about:blank while keeping its opaque origin, keep trusting
+    // the window without allowing newly created about:blank frames.
+    if (origin === 'null' && frame.url === url) {
+      if (options.isOpenedIsolatedFrame?.(url) ?? false) {
+        guard.isolated.add(id)
+        release(id)
+        return
+      }
+      if (url === 'about:blank' && guard.isolated.has(id)) {
+        release(id)
+        return
+      }
+    }
+    return revoke(`it created a frame (${url || 'about:blank'})`)
   })
   // A new document replaces the frames of the old one; one that still has frames stays refused.
   contents.on('did-navigate', () => {

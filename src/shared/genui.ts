@@ -74,6 +74,15 @@ export const GENUI_LIMITS = {
   maxSummaryChars: 300,
 } as const
 
+/** Strict offline Content-Security-Policy applied to Tier-2 GenUI HTML micro-app frames. */
+export const GENUI_SANDBOX_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+  "img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; " +
+  "base-uri 'none'; frame-src 'none'; object-src 'none'"
+
+/** Upper bound in UTF-8 bytes for an assembled Tier-2 GenUI HTML document registered with main. */
+export const GENUI_FRAME_MAX_HTML_BYTES = 512 * 1024
+
 export type GenUiScalar = string | number | boolean | null
 export type GenUiValue = GenUiScalar | string[]
 export type GenUiState = Record<string, GenUiValue>
