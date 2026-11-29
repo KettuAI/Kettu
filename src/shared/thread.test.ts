@@ -1336,3 +1336,64 @@ describe('stripLegacyBotContext', () => {
     })
   })
 })
+
+describe('bot_handoff entry validation (#3214)', () => {
+  it('accepts legacy bot_handoff entries without dispatches and new entries with dispatches', () => {
+    expect(
+      isThreadEntry({
+        kind: 'bot_handoff',
+        id: 'h:1',
+        botId: 'bot-aabbcc112233',
+        botName: 'Ops Bot',
+        botHandle: 'ops',
+        botSessionId: 'main-1',
+        prompt: 'Fix CI',
+        status: 'sent',
+        summary: null,
+        after: null,
+      }),
+    ).toBe(true)
+
+    expect(
+      isThreadEntry({
+        kind: 'bot_handoff',
+        id: 'h:2',
+        botId: 'bot-aabbcc112233',
+        botName: 'Ops Bot',
+        botHandle: 'ops',
+        botSessionId: 'main-1',
+        prompt: 'Fix CI',
+        status: 'sent',
+        summary: null,
+        dispatches: [
+          {
+            requestId: 'req-1',
+            title: 'Fix CI',
+            status: 'running',
+            sessionId: 'work-1',
+            targetHostId: null,
+            projectPath: '/Users/dev/app',
+            projectName: 'app',
+          },
+        ],
+        after: 'e:1',
+      }),
+    ).toBe(true)
+
+    expect(
+      isThreadEntry({
+        kind: 'bot_handoff',
+        id: 'h:3',
+        botId: 'bot-aabbcc112233',
+        botName: 'Ops Bot',
+        botHandle: 'ops',
+        botSessionId: 'main-1',
+        prompt: 'Fix CI',
+        status: 'sent',
+        summary: null,
+        dispatches: [{ requestId: 123 }],
+        after: null,
+      }),
+    ).toBe(false)
+  })
+})

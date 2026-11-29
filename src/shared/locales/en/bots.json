@@ -362,6 +362,8 @@
   "handoff": {
     "banner": "Routing to {{name}} (@{{handle}}) with context from this session",
     "sent": "Handed off to {{name}} (@{{handle}})",
+    "dispatched": "{{name}} dispatched a work session",
+    "dispatchedMultiple": "{{name}} dispatched {{count}} work sessions",
     "completed": "{{name}} replied",
     "failed": "{{name}} could not complete the handoff",
     "openBot": "Open Bot",

@@ -2700,7 +2700,6 @@ export class AgentHost {
       ,
       ,
       ,
-      ,
       pendingUpdateResume,
     ] = await Promise.all([
       host.scratch.ready(),
@@ -2719,7 +2718,6 @@ export class AgentHost {
       host.attachments.load(),
       host.artifactService.start(),
       host.routines.load(),
-      host.bots.load(),
       host.memory.load(),
       host.workflowLibrary.load(),
       host.plugins.load(),
@@ -2730,6 +2728,9 @@ export class AgentHost {
         log: (level, message) => writeLog(level, 'host', message),
       }),
     ])
+    // After sessions and plugins have loaded, so persisted handoff recovery can write back to
+    // source threads and Bot channel plugins are already registered.
+    await host.bots.load()
     // After the sessions, whose step sessions it messages when it resumes.
     await host.tasks.load()
     // After the tasks, whose drafts keep their texts.
