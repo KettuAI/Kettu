@@ -1775,7 +1775,7 @@ li[data-row-exit='dust'] > * {
   height: 18px;
   color: var(--text-disabled);
 }
-.kp-stab[data-selected] .kp-stab__icon {
+.kp-stab:is([data-selected], :hover) .kp-stab__icon {
   color: var(--pane-muted);
 }
 .kp-stab__name {
@@ -1900,7 +1900,10 @@ li[data-row-exit='dust'] > * {
     background-color 120ms ease,
     color 120ms ease;
 }
-.kp-stab:is(:hover, :has(:focus-visible)):not([data-editing]) .kp-stab__icon > :first-child {
+/* Only fade the tab icon out when a close button exists to take its place. */
+.kp-stab:has(.kp-stab__x):is(:hover, :has(:focus-visible)):not([data-editing])
+  .kp-stab__icon
+  > :first-child {
   opacity: 0;
   transform: scale(0.5);
   filter: blur(2px);
