@@ -1,6 +1,6 @@
 // What the search index keeps of a thread: the text of finished user messages and agent replies.
 
-import type { ThreadEntry } from '@shared/thread'
+import { stripLegacyBotContextFromContent, type ThreadEntry } from '@shared/thread'
 
 export interface IndexedMessage {
   pos: number
@@ -23,7 +23,8 @@ export function messageText(entry: ThreadEntry): string {
     return parts.join('\n')
   }
   if (entry.kind !== 'user' || entry.approval || entry.kettu) return ''
-  return entry.content
+  const cleaned = stripLegacyBotContextFromContent(entry.content) ?? entry.content
+  return cleaned
     .flatMap((part) => (part.type === 'text' ? [part.text] : []))
     .join('\n')
     .trim()

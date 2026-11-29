@@ -30,6 +30,7 @@ import {
   rawInputText,
   toLf,
   toolEffects,
+  withoutAhead,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -157,13 +158,15 @@ function isToolResult(block: ContentBlock): block is ToolResultBlock {
 
 /** A user message's text as the thread shows it: a command as typed, meta text as nothing. */
 function userText(value: string): string | null {
-  const command = COMMAND_NAME.exec(value)
+  const cleaned = withoutAhead(value)
+  if (cleaned === '' && value !== '') return null
+  const command = COMMAND_NAME.exec(cleaned)
   if (command) {
-    const args = COMMAND_ARGS.exec(value)?.[1]?.trim()
+    const args = COMMAND_ARGS.exec(cleaned)?.[1]?.trim()
     return `/${command[1]}${args ? ` ${args}` : ''}`
   }
-  if (META_TEXT.test(value)) return null
-  return value
+  if (META_TEXT.test(cleaned)) return null
+  return cleaned
 }
 
 export interface ReplayedSubagent {

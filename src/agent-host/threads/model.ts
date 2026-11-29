@@ -4,14 +4,15 @@
 import type { SessionOutputs } from '@shared/agent-host'
 import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
-import type {
-  AgentId,
-  ConfigOption,
-  SessionUsage,
-  SessionView,
-  SlashCommand,
-  SubagentInfo,
-  ThreadEntry,
+import {
+  stripLegacyBotContextFromEntry,
+  type AgentId,
+  type ConfigOption,
+  type SessionUsage,
+  type SessionView,
+  type SlashCommand,
+  type SubagentInfo,
+  type ThreadEntry,
 } from '@shared/thread'
 
 /** A page reaches back at least this many entries, then on to the start of their turn... */
@@ -230,6 +231,8 @@ export interface StoredThread {
  */
 export function settled(entry: ThreadEntry): ThreadEntry {
   switch (entry.kind) {
+    case 'user':
+      return stripLegacyBotContextFromEntry(entry)
     case 'agent':
     case 'thought':
       return entry.streaming ? { ...entry, streaming: false } : entry

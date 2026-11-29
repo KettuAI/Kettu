@@ -21,7 +21,14 @@ import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { OUTLINE_TEXT } from '@shared/outline'
 import { isRoutineRun, type RoutineRun } from '@shared/routines'
-import { isThreadEntry, type SessionUsage, type ThreadEntry } from '@shared/thread'
+import {
+  isThreadEntry,
+  stripLegacyBotContext,
+  stripLegacyBotContextFromEntry,
+  type SessionUsage,
+  type ThreadEntry,
+} from '@shared/thread'
+import { titleWithoutAhead } from '../session-updates'
 import {
   contentHash,
   moveContent,
@@ -585,11 +592,18 @@ function prepareAll(db: DatabaseSync) {
       'SELECT turn FROM entries WHERE session_id = ? AND pos >= ? ORDER BY pos LIMIT 1',
     ),
     // A message's text as `outlineText` reads it, in two parts: the length, then the session.
+    // Legacy Bot prompts that start with `<kettu-bot-context>` are read uncut here so JS can strip
+    // a preamble longer than `OUTLINE_TEXT` before slicing the actual user message.
     userMessages: sql(`
       SELECT e.pos, e.entry_id, t.title,
-        substr((SELECT group_concat(json_extract(part.value, '$.text'), char(10))
-          FROM json_each(e.json, '$.content') AS part
-          WHERE json_extract(part.value, '$.type') = 'text'), 1, ?) AS text,
+        CASE WHEN instr(e.json, '<kettu-bot-context>') > 0
+          THEN (SELECT group_concat(json_extract(part.value, '$.text'), char(10))
+            FROM json_each(e.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'text')
+          ELSE substr((SELECT group_concat(json_extract(part.value, '$.text'), char(10))
+            FROM json_each(e.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'text'), 1, ?)
+        END AS text,
         (SELECT group_concat(COALESCE(
             json_extract(part.value, '$.ref.attachment.name'),
             json_extract(part.value, '$.ref.name')), ', ')
@@ -1099,7 +1113,7 @@ export class ThreadDb {
         return restored
       })
     }
-    if (isThreadEntry(value)) return value
+    if (isThreadEntry(value)) return stripLegacyBotContextFromEntry(value)
     this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
     return null
   }
@@ -1216,12 +1230,18 @@ export class ThreadDb {
     return this.guard((sql) => {
       const head = this.headOf(sql, sessionId)
       if (!head) return null
-      const entries: OutlineRow[] = sql.userMessages.all(OUTLINE_TEXT, sessionId).map((row) => ({
-        pos: Number(row.pos),
-        entryId: String(row.entry_id),
-        text: optionalText(row.text) || (optionalText(row.names) ?? ''),
-        title: optionalText(row.title),
-      }))
+      const entries: OutlineRow[] = sql.userMessages.all(OUTLINE_TEXT, sessionId).map((row) => {
+        const rawText = optionalText(row.text)
+        const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
+        const rawTitle = optionalText(row.title)
+        const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
+        return {
+          pos: Number(row.pos),
+          entryId: String(row.entry_id),
+          text: text || (optionalText(row.names) ?? ''),
+          title,
+        }
+      })
       const { session, ...rest } = head
       return { head: rest, session, entries }
     }, null)
@@ -1259,7 +1279,10 @@ export class ThreadDb {
     return this.guard((sql) => {
       const out: IndexedMessage[] = []
       for (const row of sql.messagesIn.all(sessionId, from, to)) {
-        const text = optionalText(row.text)?.trim()
+        const raw = optionalText(row.text)
+        const text = (
+          row.kind === 'user' && raw !== null ? stripLegacyBotContext(raw) : raw
+        )?.trim()
         if (!text) continue
         out.push({
           pos: Number(row.pos),

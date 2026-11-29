@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { newTurnScope, type MapperContext, type MapperEffect } from '../session-updates'
 import { ClaudeMapper } from './mapper'
-import type { SdkMessage } from './sdk'
+import type { SdkMessage, StoredMessage } from './sdk'
 
 function run(messages: Record<string, unknown>[]) {
   let thread: ThreadState = threadFromSnapshot({
@@ -165,6 +165,108 @@ describe('interruptible wait tools', () => {
       { kind: 'interruptibleWait', id: 't:tu-mcp', active: true },
       { kind: 'interruptibleWait', id: 't:tu-sleep', active: false },
       { kind: 'interruptibleWait', id: 't:tu-mcp', active: false },
+    ])
+  })
+})
+
+describe('replayed user messages with Kettu preambles', () => {
+  function runReplay(messages: StoredMessage[]) {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'bot_main',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 0
+    for (const delivery of mapper.replay(messages)) {
+      const ctx: MapperContext = {
+        thread,
+        replaying: true,
+        cancelling: false,
+        scope,
+        now: 1_000,
+        nextId: () => `e:${++n}`,
+        sessionIdFor: () => null,
+      }
+      thread = applyPatches(thread, delivery.map(ctx).patches)
+    }
+    return threadEntries(thread)
+  }
+
+  it('strips wire-only Bot context and internal preambles from replayed user blocks', () => {
+    const botContext =
+      '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager" (@dev).\n## Role instructions (ROLE.md)\nLead.\n</kettu-bot-context>'
+    const role = '<kettu-role name="Reviewer">\nReview carefully.\n</kettu-role>'
+    const workspace = '<kettu-workspace>\n- kettu (primary cwd): /repo\n</kettu-workspace>'
+
+    const entries = runReplay([
+      {
+        type: 'user',
+        uuid: 'u1',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          content: [
+            { type: 'text', text: `${botContext}\n\n` },
+            { type: 'text', text: 'Check PR #3154' },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u2',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          content: `<kettu-guide>\nUse Kettu.\n</kettu-guide>\n\n${role}\n\n${workspace}\n\n${botContext}\n\nRun checks`,
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u3',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          content: [{ type: 'text', text: `${botContext}\n\n` }],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u4',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          content: `Keep inline ${botContext}`,
+        },
+      },
+    ])
+
+    expect(entries).toEqual([
+      { kind: 'user', id: 'm:u1', content: [{ type: 'text', text: 'Check PR #3154' }] },
+      { kind: 'user', id: 'm:u2', content: [{ type: 'text', text: 'Run checks' }] },
+      { kind: 'user', id: 'm:u4', content: [{ type: 'text', text: `Keep inline ${botContext}` }] },
     ])
   })
 })

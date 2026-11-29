@@ -445,3 +445,48 @@ describe('ids and counts', () => {
     expect(tokenTotals(undefined)).toBeNull()
   })
 })
+
+describe('replayed user messages and titles with Bot context and role/workspace preambles', () => {
+  it('strips all Kettu internal preamble tags on replay and rename', () => {
+    const thread = new TestThread()
+    thread.replaying = true
+    const mapper = new SessionMapper(CWD)
+    const preamble = [
+      '<kettu-guide>\nUse Kettu.\n</kettu-guide>',
+      '<kettu-role name="Ops">\nOperate safely.\n</kettu-role>',
+      '<kettu-workspace>\n- kettu (primary cwd): /repo\n</kettu-workspace>',
+      '<kettu-bot-context>\nYou are Kettu Bot "Ops" (@ops).\n</kettu-bot-context>',
+    ].join('\n\n')
+
+    thread.apply(
+      mapper.message(
+        { type: 'user', id: 'u1', text: `${preamble}\n\nDeploy staging` },
+        thread.context(),
+      ),
+    )
+    thread.apply(
+      mapper.event(
+        {
+          type: 'session.renamed',
+          data: { title: '<kettu-bot-context>\nYou are Kettu Bot "Ops"…' },
+        },
+        thread.context(),
+      )!,
+    )
+    expect(thread.state.session.title).toBeNull()
+
+    thread.apply(
+      mapper.event(
+        {
+          type: 'session.renamed',
+          data: { title: `${preamble}\n\nStaging deployment` },
+        },
+        thread.context(),
+      )!,
+    )
+    expect(thread.entries).toEqual([
+      { kind: 'user', id: 'm:u1#user', content: [{ type: 'text', text: 'Deploy staging' }] },
+    ])
+    expect(thread.state.session.title).toBe('Staging deployment')
+  })
+})

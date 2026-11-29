@@ -10,6 +10,7 @@ import path from 'node:path'
 import { getEnv, type Env } from '../find-command'
 import type { Platform } from '@shared/platform'
 import type { ListedSession } from '../connection'
+import { titleWithoutAhead, withoutAhead } from '../session-updates'
 
 const HEAD_BYTES = 64 * 1024
 const TAIL_BYTES = 256 * 1024
@@ -286,8 +287,9 @@ function titleIn(lines: readonly string[]): string | null {
     if (!line.includes('"session_info"')) continue
     try {
       const entry = JSON.parse(line) as { type?: unknown; name?: unknown }
-      if (entry.type === 'session_info' && typeof entry.name === 'string' && entry.name.trim()) {
-        return entry.name.trim()
+      if (entry.type === 'session_info' && typeof entry.name === 'string') {
+        const title = titleWithoutAhead(entry.name).trim()
+        if (title) return title
       }
     } catch {
       // A line the tail cut.
@@ -306,15 +308,20 @@ function firstPrompt(lines: readonly string[]): string | null {
       }
       if (entry.type !== 'message' || entry.message?.role !== 'user') continue
       const content = entry.message.content
-      const text =
-        typeof content === 'string'
-          ? content
-          : Array.isArray(content)
-            ? ((content as { type?: unknown; text?: unknown }[]).find(
-                (block) => block.type === 'text' && typeof block.text === 'string',
-              )?.text as string | undefined)
-            : undefined
-      if (text?.trim()) return [...text.trim()].slice(0, TITLE_CHARS).join('')
+      let text: string | undefined
+      if (typeof content === 'string') {
+        text = withoutAhead(content).trim()
+      } else if (Array.isArray(content)) {
+        for (const block of content as { type?: unknown; text?: unknown }[]) {
+          if (block.type !== 'text' || typeof block.text !== 'string') continue
+          const cleaned = withoutAhead(block.text).trim()
+          if (cleaned) {
+            text = cleaned
+            break
+          }
+        }
+      }
+      if (text) return [...text].slice(0, TITLE_CHARS).join('')
     } catch {
       // A line the read cut.
     }

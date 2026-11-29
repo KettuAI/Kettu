@@ -2,7 +2,7 @@
 // small model of its agent in a hidden session, removed afterwards as the reports' are. A new
 // worktree's branch is named the same way.
 
-import type { UserContent } from '@shared/thread'
+import { stripLegacyBotContextFromContent, type UserContent } from '@shared/thread'
 import { writeTitles, type ModelPick } from './outline-titles'
 import type { HiddenRuntime } from './reports'
 import { repeatsFirstMessage, titleWithoutAhead } from './session-updates'
@@ -29,7 +29,8 @@ export interface SessionTitleRequest {
 
 /** The message's text parts, joined and cut for the prompt. */
 export function titleMessageText(message: readonly UserContent[]): string {
-  const text = message.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+  const cleaned = stripLegacyBotContextFromContent(message) ?? message
+  const text = cleaned.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
   return Array.from(text).slice(0, TITLE_PROMPT_CHARS).join('')
 }
 

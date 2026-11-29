@@ -31,6 +31,7 @@ import {
 import {
   addEntry,
   commandDescription,
+  titleWithoutAhead,
   toLf,
   toolEffects,
   withoutAhead,
@@ -438,7 +439,9 @@ export class SessionMapper {
         })
         break
       case 'session_info_changed': {
-        const title = event.name?.trim() || null
+        const raw = event.name?.trim() ?? ''
+        const title = raw === '' ? null : titleWithoutAhead(raw).trim()
+        if (title === '') break
         out.patches.push({ op: 'session.update', changes: { title, updatedAt: ctx.now } })
         out.effects.push({ kind: 'title', title })
         break
@@ -964,7 +967,9 @@ export class SessionMapper {
         this.custom(ctx, out, entry.content, entry.display !== false)
         break
       case 'session_info': {
-        const title = entry.name?.trim() || null
+        const raw = entry.name?.trim() ?? ''
+        const title = raw === '' ? null : titleWithoutAhead(raw).trim()
+        if (title === '') break
         out.patches.push({ op: 'session.update', changes: { title } })
         out.effects.push({ kind: 'title', title })
         break

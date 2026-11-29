@@ -3063,14 +3063,58 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
 
 const ARTIFACT_ACTIONS = new Set<string>(['create', 'update', 'restore', 'delete'])
 
-const LEGACY_BOT_CONTEXT_RE =
-  /^<kettu-bot-context>\r?\n[\s\S]*?\r?\n<\/kettu-bot-context>(?:\r?\n)*/
+const LEGACY_BOT_CONTEXT_BLOCK_RE =
+  /^\s*<kettu-bot-context>[\s\S]*?<\/kettu-bot-context>(?:(?:[ \t]*\r?\n)+|[ \t]+)?/
 
 /**
- * Strips the legacy `<kettu-bot-context>...</kettu-bot-context>` system preamble that earlier
- * builds prepended directly into a Bot main conversation's user message text.
+ * Strips one or more leading legacy `<kettu-bot-context>...</kettu-bot-context>` system preambles
+ * (with optional leading whitespace and trailing blank lines) that earlier builds prepended
+ * directly into a Bot main conversation's user message text, without altering body text or inline
+ * mentions.
  */
 export function stripLegacyBotContext(text: string): string {
-  if (!text.startsWith('<kettu-bot-context>')) return text
-  return text.replace(LEGACY_BOT_CONTEXT_RE, '')
+  if (!text.includes('<kettu-bot-context>')) return text
+  let rest = text
+  for (;;) {
+    const next = rest.replace(LEGACY_BOT_CONTEXT_BLOCK_RE, '')
+    if (next === rest) break
+    rest = next
+  }
+  if (rest !== text && rest.trim() === '') return ''
+  return rest
+}
+
+/**
+ * Returns user content with leading legacy `<kettu-bot-context>` preambles removed from text parts
+ * (dropping text parts that held only the preamble), or null when nothing changed.
+ */
+export function stripLegacyBotContextFromContent(
+  content: readonly UserContent[],
+): UserContent[] | null {
+  let changed = false
+  const out: UserContent[] = []
+  for (const part of content) {
+    if (part.type !== 'text') {
+      out.push(part)
+      continue
+    }
+    const stripped = stripLegacyBotContext(part.text)
+    if (stripped === part.text) {
+      out.push(part)
+      continue
+    }
+    changed = true
+    if (stripped !== '') out.push({ ...part, text: stripped })
+  }
+  return changed ? out : null
+}
+
+/**
+ * Returns a thread entry with legacy `<kettu-bot-context>` preambles stripped from user text parts,
+ * preserving the original object reference when nothing changed.
+ */
+export function stripLegacyBotContextFromEntry<T extends ThreadEntry>(entry: T): T {
+  if (entry.kind !== 'user') return entry
+  const content = stripLegacyBotContextFromContent(entry.content)
+  return content ? { ...entry, content } : entry
 }

@@ -561,6 +561,35 @@ describe('a replay of stored entries', () => {
     expect(run([prompt(ahead)], { replaying: true }).entries).toMatchObject([
       { kind: 'user', content: [{ type: 'text', text: 'Fix it' }] },
     ])
+    const botAhead = [
+      '<kettu-guide>\nUse Kettu.\n</kettu-guide>',
+      '<kettu-role name="Dev">\nFocus.\n</kettu-role>',
+      '<kettu-workspace>\n- kettu: /repo\n</kettu-workspace>',
+      '<kettu-bot-context>\nYou are Kettu Bot.\n</kettu-bot-context>',
+      'Check status',
+    ].join('\n\n')
+    expect(run([prompt(botAhead)], { replaying: true }).entries).toMatchObject([
+      { kind: 'user', content: [{ type: 'text', text: 'Check status' }] },
+    ])
+    expect(
+      run(
+        [
+          {
+            type: 'session_info',
+            id: 'n1',
+            parentId: null,
+            name: '<kettu-bot-context>\nYou are Kettu Bot…',
+          },
+          {
+            type: 'session_info',
+            id: 'n2',
+            parentId: 'n1',
+            name: '<kettu-bot-context>\nYou are Kettu Bot.\n</kettu-bot-context>\n\nStatus review',
+          },
+        ],
+        { replaying: true },
+      ).effects,
+    ).toEqual([{ kind: 'title', title: 'Status review' }])
     const expanded = (skill[2] as { message: { content: { text: string }[] } }).message.content[0]!
       .text
     expect(typedText(expanded)).toBe('/skill:find-skills just say "skill loaded" and nothing else')
