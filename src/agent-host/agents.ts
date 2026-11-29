@@ -726,6 +726,30 @@ interface AccountSnapshot {
   providersKey: string | null
 }
 
+/**
+ * Whether two OpenCode provider account lists represent the same credentials. When
+ * `listCredentials` fails transiently, `active` is omitted on the fresh list, so missing `active`
+ * flags on either side must not be treated as an account switch.
+ */
+function sameOpenCodeAccounts(
+  before: readonly AgentProvider['accounts'][number][],
+  after: readonly AgentProvider['accounts'][number][],
+): boolean {
+  if (before.length !== after.length) return false
+  return before.every((prev, index) => {
+    const next = after[index]!
+    if (
+      prev.id !== next.id ||
+      prev.label !== next.label ||
+      prev.method !== next.method ||
+      prev.needsAuth !== next.needsAuth
+    ) {
+      return false
+    }
+    return prev.active === undefined || next.active === undefined || prev.active === next.active
+  })
+}
+
 function providersIdentity(slot: Slot): string | null {
   if (slot.def.id !== 'opencode' || slot.providersReadAt === 0) return null
   return JSON.stringify(
@@ -4856,7 +4880,10 @@ export class AgentManager {
   }
 
   private applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void {
-    slot.balances = usage.balances
+    // Keep previously valid balances when a read returns empty limits and empty balances.
+    if (usage.balances.length > 0 || usage.limits.length > 0) {
+      slot.balances = usage.balances
+    }
     const gateway = throughGateway(slot)
     if (usage.tier && !gateway) {
       slot.account = slot.account
@@ -5328,11 +5355,17 @@ export class AgentManager {
       const display = this.display(slot)
       const providers = (await this.openCodeClient(slot).providers()).map((provider) => {
         const previous = slot.providers.find((p) => p.id === provider.id)
-        const sameAccounts =
-          previous && JSON.stringify(previous.accounts) === JSON.stringify(provider.accounts)
+        const sameAccounts = previous
+          ? sameOpenCodeAccounts(previous.accounts, provider.accounts)
+          : false
         if (provider.usage?.state === 'error' && previous?.usage && sameAccounts) {
           return {
             ...provider,
+            accounts: provider.accounts.map((account, index) =>
+              account.active === undefined && previous.accounts[index]?.active !== undefined
+                ? { ...account, active: previous.accounts[index]!.active }
+                : account,
+            ),
             usage: {
               ...provider.usage,
               limits: previous.usage.limits,

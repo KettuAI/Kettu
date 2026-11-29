@@ -2477,9 +2477,10 @@ export class CodexConnection implements AgentConnection {
   async readLimits(): Promise<PlanLimit[]> {
     const response = await this.call<GetAccountRateLimitsResponse>('account/rateLimits/read')
     const now = Date.now()
-    const snapshots = response.rateLimitsByLimitId
+    const byId = response.rateLimitsByLimitId
       ? Object.values(response.rateLimitsByLimitId).filter((s) => s !== undefined)
-      : [response.rateLimits]
+      : []
+    const snapshots = byId.length > 0 ? byId : response.rateLimits ? [response.rateLimits] : []
     return snapshots.flatMap((snapshot) => mapRateLimits(snapshot, now))
   }
 }

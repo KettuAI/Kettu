@@ -178,7 +178,7 @@ import { useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useViewStore } from '@renderer/stores/view'
+import { useViewStore, type MainView } from '@renderer/stores/view'
 import { PlanLimits } from '@renderer/features/usage/plan-limits'
 import { planCards } from './model'
 import { PlanLimitCard } from './plan-limit-card'
@@ -466,5 +466,152 @@ describe('PlanRing limit view sync (#3017)', () => {
     ])
     expect(leftHtml).toContain('100% left')
     expect(leftHtml).toContain('0% left')
+  })
+})
+
+describe('PlanRing stability across agents and views (#3188)', () => {
+  function seedAgents(agents: AgentStatus[], main: MainView): void {
+    useAgentsStore.setState({
+      byId: Object.fromEntries(agents.map((a) => [a.id, a])),
+      order: agents.map((a) => a.id),
+      hosts: {},
+      loaded: true,
+    })
+    useViewStore.setState({
+      main,
+      projectPath: null,
+      hostFilter: null,
+      hostOrder: [],
+    })
+  }
+
+  const codexAgent = () =>
+    makeAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      harnessName: 'Codex',
+      name: 'Codex',
+      account: { kind: 'account', label: 'ChatGPT Plus', email: 'alex@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 42,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 18,
+          resetsAt: NOW + 3 * DAY,
+        }),
+      ],
+    })
+
+  const antigravityWithoutLimits = () =>
+    makeAgent({
+      id: 'antigravity',
+      harnessId: 'antigravity',
+      harnessName: 'Google Antigravity',
+      name: 'Google Antigravity',
+      account: { kind: 'account', label: 'Google AI Ultra', email: null },
+      limits: [],
+    })
+
+  const openCodeWithoutLimits = () =>
+    makeAgent({
+      id: 'opencode',
+      harnessId: 'opencode',
+      harnessName: 'OpenCode',
+      name: 'OpenCode',
+      account: null,
+      providers: [],
+      limits: [],
+    })
+
+  it('stays visible with Codex limits when focusing an agent without limits (Google Antigravity or OpenCode)', () => {
+    const agents = [codexAgent(), antigravityWithoutLimits(), openCodeWithoutLimits()]
+
+    seedAgents(agents, { kind: 'new', agentId: 'antigravity', noProject: true })
+    const onAntigravityHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(onAntigravityHtml).toContain('Codex')
+    expect(onAntigravityHtml).toContain('42% used')
+    expect(parseRenderedRings(onAntigravityHtml)).toEqual([
+      { levelClass: 'text-limit-ok', percent: 42, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 18, lineCap: 'round' },
+    ])
+
+    seedAgents(agents, { kind: 'new', agentId: 'opencode', noProject: true })
+    const onOpenCodeHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(onOpenCodeHtml).toContain('Codex')
+    expect(onOpenCodeHtml).toContain('42% used')
+  })
+
+  it('renders on non-agent pages (Launch, Overview, Usage) whenever any account has limits', () => {
+    const agents = [codexAgent(), antigravityWithoutLimits()]
+    for (const main of [
+      { kind: 'launch' as const },
+      { kind: 'overview' as const },
+      { kind: 'usage' as const },
+    ]) {
+      seedAgents(agents, main)
+      const html = renderToStaticMarkup(createElement(PlanRing))
+      expect(html).toContain('Codex')
+      expect(html).toContain('42% used')
+    }
+  })
+
+  it('keeps rendering when all windows have passed resetsAt and when OpenCode only has persisted limits', () => {
+    const expiredCodex = makeAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      harnessName: 'Codex',
+      name: 'Codex',
+      account: { kind: 'account', label: 'ChatGPT Plus', email: 'alex@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 88,
+          resetsAt: NOW - 60_000,
+          observedAt: NOW - 2 * 60_000,
+          state: 'warning',
+        }),
+      ],
+    })
+    seedAgents([expiredCodex], { kind: 'new', agentId: 'codex', noProject: true })
+    const expiredHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(expiredHtml).toContain('Codex')
+    expect(expiredHtml).toContain('0% used')
+
+    const persistedOpenCode = makeAgent({
+      id: 'opencode',
+      harnessId: 'opencode',
+      harnessName: 'OpenCode',
+      name: 'OpenCode',
+      account: { kind: 'external', label: 'OpenCode Go', email: null },
+      providers: [],
+      limits: [
+        makeLimit({
+          window: 'opencode-go:rolling',
+          label: 'OpenCode Go · Rolling',
+          usedPercent: 31,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+      ],
+    })
+    seedAgents([persistedOpenCode], { kind: 'new', agentId: 'opencode', noProject: true })
+    const openCodeHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(openCodeHtml).toContain('Go')
+    expect(openCodeHtml).toContain('31% used')
+  })
+
+  it('renders nothing only when no configured account has limits or balances', () => {
+    seedAgents([antigravityWithoutLimits(), openCodeWithoutLimits()], {
+      kind: 'new',
+      agentId: 'antigravity',
+      noProject: true,
+    })
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
   })
 })
