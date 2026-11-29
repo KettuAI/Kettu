@@ -6,6 +6,7 @@ import {
   entryMessageId,
   isThreadEntry,
   outOfCreditTurn,
+  parseAgyInlineWarning,
   prependEntries,
   retryableTurn,
   stripLegacyBotContext,
@@ -1395,5 +1396,26 @@ describe('bot_handoff entry validation (#3214)', () => {
         after: null,
       }),
     ).toBe(false)
+  })
+})
+
+describe('parseAgyInlineWarning', () => {
+  it('extracts single-line Antigravity inline warnings wrapped in newlines without FE0F', () => {
+    expect(
+      parseAgyInlineWarning(
+        '\n⚠ There was a network issue connecting to the server, please try again.\n',
+      ),
+    ).toBe('There was a network issue connecting to the server, please try again.')
+    expect(parseAgyInlineWarning('\n⚠ Your AI credits balance is too low to continue.\n')).toBe(
+      'Your AI credits balance is too low to continue.',
+    )
+  })
+
+  it('ignores normal markdown warnings with variation selector, extra text, or multiple lines', () => {
+    expect(parseAgyInlineWarning('\n⚠️ Careful here.\n')).toBeNull()
+    expect(parseAgyInlineWarning('⚠ Careful here.')).toBeNull()
+    expect(parseAgyInlineWarning('Prefix\n⚠ Warning\n')).toBeNull()
+    expect(parseAgyInlineWarning('\n⚠ Line 1\nLine 2\n')).toBeNull()
+    expect(parseAgyInlineWarning('\n⚠    \n')).toBeNull()
   })
 })

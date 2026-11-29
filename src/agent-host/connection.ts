@@ -238,6 +238,8 @@ export class AgentRequestError extends Error {
     message: string,
     readonly code: number | null = null,
     readonly data?: unknown,
+    /** Existing notice entry id already emitted for this failure, for in-place upgrade in failTurn. */
+    readonly noticeId: string | null = null,
   ) {
     super(message)
     this.name = 'AgentRequestError'

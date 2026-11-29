@@ -31,6 +31,7 @@ import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
 import {
   harnessOf,
+  parseAgyInlineWarning,
   type AgentId,
   type ConfigOption,
   type PendingConfig,
@@ -461,6 +462,15 @@ const AGENT_MESSAGE_BOUNDARIES: ReadonlySet<SessionUpdate['sessionUpdate']> = ne
   'session_message_chunk',
 ])
 
+/** Updates showing agy resumed real work after an inline transient warning. */
+const AGY_PROGRESS_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
+  'agent_thought_chunk',
+  'tool_call',
+  'tool_call_update',
+  'plan',
+  'plan_update',
+])
+
 /** Kettu's prompt blocks as ACP content blocks. */
 function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
   return prompt.map((block): ContentBlock => {
@@ -593,6 +603,8 @@ export class AcpConnection implements AgentConnection {
   private agyWait: AgyBackgroundWait | null = null
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
+  /** Trailing inline warning notice emitted during the current agy prompt, if no work followed it. */
+  private readonly agyTurnNotice = new Map<string, { id: string; message: string }>()
   /** 仅在 Antigravity 连接上挂载：从本地轨迹库只读获取官方精确上下文分类构成。 */
   readonly readContext?: (
     sessionId: string,
@@ -1032,8 +1044,26 @@ export class AcpConnection implements AgentConnection {
       return
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
-      const state = this.agySuggestionOf(sessionId)
       const replaying = target.context().replaying
+      const inlineWarning = parseAgyInlineWarning(update.content.text)
+      if (inlineWarning !== null) {
+        this.flushAgySuggestionBoundary(sessionId, target, false)
+        const ctx = target.context()
+        const id = ctx.nextId()
+        const out: MapperOutput = { patches: [], effects: [] }
+        addEntry(ctx, out, {
+          kind: 'notice',
+          id,
+          severity: 'error',
+          title: inlineWarning,
+          after: agentEntryBefore(ctx.thread),
+        })
+        target.apply(out)
+        if (!replaying) this.agyTurnNotice.set(sessionId, { id, message: inlineWarning })
+        return
+      }
+      if (!replaying && update.content.text !== '') this.agyTurnNotice.delete(sessionId)
+      const state = this.agySuggestionOf(sessionId)
       const nextMessageId = update.messageId ?? null
       if (state.messageId !== null && nextMessageId !== null && state.messageId !== nextMessageId) {
         this.flushAgySuggestionBoundary(sessionId, target, !replaying)
@@ -1049,6 +1079,9 @@ export class AcpConnection implements AgentConnection {
       }
       target.apply(this.withAccess(sessionId, this.map(sessionId, filtered, target.context())))
       return
+    }
+    if (!target.context().replaying && AGY_PROGRESS_UPDATES.has(update.sessionUpdate)) {
+      this.agyTurnNotice.delete(sessionId)
     }
     if (AGENT_MESSAGE_BOUNDARIES.has(update.sessionUpdate)) {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
@@ -1724,6 +1757,7 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
+    this.agyTurnNotice.delete(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
   }
@@ -1763,6 +1797,7 @@ export class AcpConnection implements AgentConnection {
       this.agyPlans.set(sessionId, { calls: new Map(), written: null, last: plans?.last ?? null })
     }
     if (this.agy) {
+      this.agyTurnNotice.delete(sessionId)
       const state = this.agySuggestionOf(sessionId)
       state.stripper.reset()
       state.messageId = null
@@ -1804,6 +1839,18 @@ export class AcpConnection implements AgentConnection {
       const resolvedStop = isStopReason(answer.response.stopReason)
         ? answer.response.stopReason
         : 'end_turn'
+      const trailingNotice = this.agy ? (this.agyTurnNotice.get(sessionId) ?? null) : null
+      this.agyTurnNotice.delete(sessionId)
+      if (resolvedStop === 'end_turn' && trailingNotice) {
+        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+        throw new AgentRequestError(
+          'agent_error',
+          trailingNotice.message,
+          null,
+          undefined,
+          trailingNotice.id,
+        )
+      }
       if (resolvedStop === 'end_turn') {
         markerSuggestion = this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'end')
       } else {
@@ -1814,6 +1861,7 @@ export class AcpConnection implements AgentConnection {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
       throw error
     } finally {
+      this.agyTurnNotice.delete(sessionId)
       this.prompting.delete(sessionId)
       this.agyWait?.onPromptEnd(sessionId)
       chunked = this.chunkUsage.get(sessionId) ?? null
@@ -2078,6 +2126,7 @@ export class AcpConnection implements AgentConnection {
       const before = this.agyWait?.generationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
       if (outcome === 'injected') {
+        this.agyTurnNotice.delete(sessionId)
         this.agyWait?.onSteered(sessionId, before)
         const state = this.agySuggestions.get(sessionId)
         if (state && !sentCompact(prompt)) state.isCompact = false

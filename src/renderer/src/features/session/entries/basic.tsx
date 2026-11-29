@@ -17,6 +17,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
+import { parseAgyInlineWarning } from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
   Collapsible,
@@ -184,6 +185,17 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const [wrote, setWrote] = useState(writing)
   if (writing && !wrote) setWrote(true)
   if (!entry) return null
+  // Legacy threads recorded before host-side interception kept agy's inline warnings as agent text.
+  const inlineWarning =
+    entry.attachments.length === 0 ? parseAgyInlineWarning(entry.markdown) : null
+  if (inlineWarning) {
+    return (
+      <Alert variant="error" className={cn('ks-notice', animation)} data-entry-id={entryId}>
+        <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
+        <AlertTitle data-selectable="">{inlineWarning}</AlertTitle>
+      </Alert>
+    )
+  }
   const writingLabel = t('thread.phase.writing', { count: 1 })
   return (
     <div
