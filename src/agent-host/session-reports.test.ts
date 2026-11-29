@@ -53,17 +53,21 @@ async function busyCaller(): Promise<{ host: TestHost; window: TestPort; callerI
   return { host, window, callerId }
 }
 
-it('drops a queued report once the caller archives the session it reports on', async () => {
+it('drops a pending report on the inter-session channel once the caller archives the session it reports on', async () => {
   const { host, window, callerId } = await busyCaller()
   const startedId = await host.host.sessions.startFromTool(callerId, {
     prompt: 'Check the login page.',
     options: {},
     report: true,
   })
-  await window.until(() => window.thread(callerId).session.queue.some((item) => item.from?.ended))
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+  // Inter-session completion reports must never pollute the user-visible composer queue.
+  expect(window.thread(callerId).session.queue).toEqual([])
 
   await host.host.sessions.archiveStarted(startedId, 'Fake Agent')
-  await window.until(() => window.thread(callerId).session.queue.length === 0)
+  await window.until(() => host.host.sessions.pendingInterSessionOf(callerId).length === 0)
 
   await allow(window, callerId)
   await window.untilEntry(callerId, (entry) => entry.kind === 'turn_end')
@@ -83,7 +87,10 @@ it('still reports a turn whose session archives itself when it ends', async () =
   await window.untilStatus(startedId, 'awaiting_permission')
   host.host.sessions.archiveWhenIdle(startedId, 'Fake Agent')
   await allow(window, startedId)
-  await window.until(() => window.thread(callerId).session.queue.some((item) => item.from?.ended))
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+  expect(window.thread(callerId).session.queue).toEqual([])
 
   await allow(window, callerId)
   await window.untilEntry(callerId, isReport)
@@ -221,31 +228,37 @@ it('increments round metadata across follow-up turns with accurate timestamps an
   }
 })
 
-it('preserves exact round metadata from composer queue to thread history', async () => {
+it('preserves exact round metadata from independent inter-session channel to thread history', async () => {
   const { host, window, callerId } = await busyCaller()
   const childId = await host.host.sessions.startFromTool(callerId, {
     prompt: 'Queued round task.',
     options: {},
     report: true,
   })
-  await window.until(() => window.thread(callerId).session.queue.some((item) => item.from?.ended))
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+  expect(window.thread(callerId).session.queue).toEqual([])
 
-  const queued = window.thread(callerId).session.queue.find((item) => item.from?.ended)
-  expect(queued?.from?.ended).toBeDefined()
-  expect(queued?.from?.ended?.round).toBe(1)
-  expect(typeof queued?.from?.ended?.completedAt).toBe('number')
-  expect(queued?.from?.ended?.entryId).toBeTruthy()
-  expect(typeof queued?.from?.ended?.pos).toBe('number')
+  const pending = host.host.sessions
+    .pendingInterSessionOf(callerId)
+    .find((item) => item.from?.ended)
+  expect(pending?.from?.ended).toBeDefined()
+  expect(pending?.from?.ended?.round).toBe(1)
+  expect(typeof pending?.from?.ended?.completedAt).toBe('number')
+  expect(pending?.from?.ended?.entryId).toBeTruthy()
+  expect(typeof pending?.from?.ended?.pos).toBe('number')
 
-  const queuedEnded = { ...queued!.from!.ended! }
+  const pendingEnded = { ...pending!.from!.ended! }
   await allow(window, callerId)
   await window.untilEntry(callerId, isReport)
 
   const delivered = window
     .entries(callerId)
     .find((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => isReport(entry))
-  expect(delivered?.from?.ended).toEqual(queuedEnded)
+  expect(delivered?.from?.ended).toEqual(pendingEnded)
   expect(delivered?.from?.sessionId).toBe(childId)
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
 })
 
 it('keeps incrementing child session round numbers accurately after host restart', async () => {
@@ -302,4 +315,119 @@ it('keeps incrementing child session round numbers accurately after host restart
   expect(reports[1]!.from!.ended!.completedAt!).toBeGreaterThanOrEqual(
     reports[0]!.from!.ended!.completedAt!,
   )
+})
+
+it('coalesces multiple concurrent child completion reports into a single turn instead of N serial turns', async () => {
+  const { host, window, callerId } = await busyCaller()
+  const childIds = await Promise.all([
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task A.', options: {}, report: true }),
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task B.', options: {}, report: true }),
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task C.', options: {}, report: true }),
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task D.', options: {}, report: true }),
+  ])
+
+  await window.until(() => host.host.sessions.pendingInterSessionOf(callerId).length === 4)
+  // None of the 4 child reports appear in the user composer queue.
+  expect(window.thread(callerId).session.queue).toEqual([])
+
+  await allow(window, callerId)
+  await window.until(() => window.entries(callerId).filter(isReport).length === 4)
+  await window.untilStatus(callerId, 'ready')
+
+  const reports = window
+    .entries(callerId)
+    .filter((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => isReport(entry))
+  expect(reports).toHaveLength(4)
+  expect(new Set(reports.map((entry) => entry.from?.sessionId))).toEqual(new Set(childIds))
+  for (const report of reports) {
+    expect(report.from?.ended?.round).toBe(1)
+    expect(report.from?.ended?.entryId).toBeTruthy()
+  }
+
+  // All 4 coalesced reports ran inside either the active turn (via live steering, 1 turn_end)
+  // or a single follow-up turn (2 turn_ends), never 4 separate serial turns (5 turn_ends).
+  const turnEnds = window.entries(callerId).filter((entry) => entry.kind === 'turn_end')
+  expect(turnEnds.length).toBeLessThanOrEqual(2)
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
+})
+
+it('keeps child reports isolated from user composer queue and unaffected by queuePaused', async () => {
+  const { host, window, callerId } = await busyCaller()
+  // User manually queues their own follow-up message while the caller is held on permission.
+  await window.request('sessions.queue', {
+    sessionId: callerId,
+    content: [{ type: 'text', text: 'My own queued user message' }],
+  })
+  await window.until(() => window.thread(callerId).session.queue.length === 1)
+
+  // User cancels the current turn so the user queue becomes paused (`queuePaused: true`).
+  await window.request('sessions.cancel', { sessionId: callerId })
+  await window.until(
+    () =>
+      window.thread(callerId).session.status === 'ready' &&
+      window.thread(callerId).session.queuePaused,
+  )
+  expect(window.thread(callerId).session.queue).toHaveLength(1)
+
+  // A child session finishes now: its report must bypass the paused user queue without overwriting it.
+  const childId = await host.host.sessions.startFromTool(callerId, {
+    prompt: 'Independent background child.',
+    options: {},
+    report: true,
+  })
+  await window.until(() =>
+    window
+      .entries(callerId)
+      .some(
+        (entry) => entry.kind === 'user' && isReport(entry) && entry.from?.sessionId === childId,
+      ),
+  )
+  await window.untilStatus(callerId, 'ready')
+
+  // The user's own queued message remains untouched and paused in the composer queue.
+  expect(window.thread(callerId).session.queue).toHaveLength(1)
+  expect(window.thread(callerId).session.queue[0]?.from).toBeUndefined()
+  expect(window.thread(callerId).session.queuePaused).toBe(true)
+})
+
+it('persists pending inter-session reports across host restarts', async () => {
+  const dir = await tempFolder('kettu-pending-inter-session-')
+  tempDirs.push(dir)
+
+  const first = await startTestHost({ userDataPath: dir })
+  hosts.push(first)
+  const w1 = first.connect()
+  const { id: callerId } = await w1.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: first.project,
+  })
+  await w1.open(callerId)
+  await w1.untilStatus(callerId, 'ready')
+  await w1.request('sessions.prompt', {
+    sessionId: callerId,
+    content: [{ type: 'text', text: '/permission' }],
+  })
+  await w1.untilStatus(callerId, 'awaiting_permission')
+
+  const childId = await first.host.sessions.startFromTool(callerId, {
+    prompt: 'Pending across restart.',
+    options: {},
+    report: true,
+  })
+  await w1.until(() =>
+    first.host.sessions
+      .pendingInterSessionOf(callerId)
+      .some((item) => item.from?.sessionId === childId),
+  )
+  expect(w1.thread(callerId).session.queue).toEqual([])
+
+  hosts.pop()
+  await first.stop()
+
+  const second = await startTestHost({ userDataPath: dir })
+  hosts.push(second)
+  const pending = second.host.sessions.pendingInterSessionOf(callerId)
+  expect(pending).toHaveLength(1)
+  expect(pending[0]?.from?.sessionId).toBe(childId)
+  expect(pending[0]?.from?.ended?.round).toBe(1)
 })
