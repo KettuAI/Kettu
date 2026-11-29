@@ -3,6 +3,7 @@
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
 import { isFullAccessMode } from './agents'
+import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import { IDLE_RELEASE_MODES } from './idle-release'
 import { LOCALE_NAMES, LOCALES } from './locale'
@@ -1664,6 +1665,21 @@ const ENTRIES = {
     part: 'host',
     kind: 'path',
     get: (file) => file.git.worktreeRoot,
+  },
+  'git.autofix-max-failures': {
+    section: 'git',
+    row: 'autofix-max-failures',
+    group: 'git.groups.autofix',
+    name: 'git.autoFixMaxFailures.name',
+    description: 'git.autoFixMaxFailures.description',
+    keywords: 'git.autoFixMaxFailures.keywords',
+    part: 'host',
+    access: 'change',
+    kind: 'number',
+    min: AUTOFIX_FAILURES_MIN,
+    max: AUTOFIX_FAILURES_MAX,
+    get: (file) => file.git.autoFixMaxFailures,
+    patch: (value) => ({ git: { autoFixMaxFailures: Number(value) } }),
   },
 
   // ---- Archived

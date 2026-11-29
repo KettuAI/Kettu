@@ -79,6 +79,7 @@ export interface PullRequest {
   state: PullRequestState
   head: string
   base: string
+  headOid?: string | null
   checks: {
     state: 'none' | 'pending' | 'passing' | 'failing'
     passed: number

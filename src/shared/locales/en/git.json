@@ -97,7 +97,17 @@
     "comments_other": "{{count}} comments",
     "installGh": "Install the <cli>GitHub CLI</cli> to see its state and author.",
     "signInGh": "Sign in to the GitHub CLI to see its state and author:",
-    "unreadable": "Kettu can't read this one. It may be private to an account the GitHub CLI isn't signed in to, or deleted."
+    "unreadable": "Kettu can't read this one. It may be private to an account the GitHub CLI isn't signed in to, or deleted.",
+    "autofix": {
+      "isolated": "Isolated worktree",
+      "retry": "Retry",
+      "phase": {
+        "watching": "AutoFix watching",
+        "fixing": "AutoFix fixing",
+        "pushed": "AutoFix pushed",
+        "halted": "AutoFix halted"
+      }
+    }
   },
   "popover": {
     "notPublished": "not published",

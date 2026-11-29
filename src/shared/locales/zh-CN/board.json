@@ -99,7 +99,17 @@
     "closedBy": "关联 #{{number}}",
     "comments_other": "{{count}} 评论",
     "dragHint": "点击在浏览器打开 · 拖拽至对话框光标后引用，或拖到垃圾桶解除关联",
-    "openExternal": "在浏览器打开 {{ref}}"
+    "openExternal": "在浏览器打开 {{ref}}",
+    "autofix": {
+      "enable": "开启当前 PR 的 AutoFix 自动修复",
+      "toggleOff": "关闭 AutoFix 监听",
+      "retry": "AutoFix 已熔断，点击重试",
+      "phase": {
+        "fixing": "AutoFix 正在修复...",
+        "pushed": "AutoFix 已推送修复",
+        "halted": "AutoFix 已熔断停止"
+      }
+    }
   },
   "trash": {
     "title": "松手解除关联",

@@ -299,6 +299,7 @@ import { SystemReader } from './load/system'
 import { PortHub, type Handlers, type RequestContext } from './rpc'
 import { Attachments, toArrayBuffer } from './attachments'
 import { RoutinesManager, type RoutineTimings } from './routines/manager'
+import { AutoFixService } from './autofix/service'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
   keptTool,
@@ -631,6 +632,8 @@ export class AgentHost {
   readonly workflowLibrary: WorkflowLibrary
   /** The tasks that run through workflows. */
   readonly tasks: TaskEngine
+  /** Automated PR CI / Review monitor and repair orchestrator. */
+  readonly autofix: AutoFixService
   /** The cards the workflow tools leave in sessions, their answers and Start. */
   readonly workflowSuggestions: WorkflowSuggestions
   /** The attachments of drafts and queued prompts, until sent or removed. */
@@ -2581,6 +2584,54 @@ export class AgentHost {
       log,
     })
     taskHooks.current = this.tasks
+    this.autofix = new AutoFixService({
+      threads,
+      git: () => this.git,
+      exec: this.execRunner.exec,
+      worktrees: this.worktrees,
+      hasActiveSiblingWrites: (projectPath) => this.sessions.hasActiveWritesInProject(projectPath),
+      maxFailures: () => this.settings.git.autoFixMaxFailures,
+      runFixTurn: async ({ workPath, prompt, title }) => {
+        const defaultId = this.settings.defaultAgent
+        const statuses = this.agents.statuses()
+        const isReady = (s: (typeof statuses)[number]) =>
+          s.disabled !== true && s.uninstalled !== true && s.registered !== false
+        const chosen =
+          statuses.find((s) => s.id === defaultId && isReady(s)) ?? statuses.find(isReady)
+        if (!chosen) {
+          return {
+            ok: false,
+            sessionId: null,
+            error: 'No enabled coding agent available for AutoFix',
+          }
+        }
+        return this.sessions.runAutoFixTurn({
+          agentId: chosen.id,
+          projectPath: workPath,
+          title,
+          prompt,
+        })
+      },
+      events: {
+        changed: (watch) => {
+          this.broadcast({ type: 'autofix.changed', watch })
+          this.pluginHooks.emit('autofix.changed', null, {
+            prUrl: watch.prUrl,
+            owner: watch.owner,
+            repo: watch.repo,
+            number: watch.number,
+            phase: watch.phase,
+            attemptCount: watch.attemptCount,
+            failCount: watch.failCount,
+            pushedSha: watch.pushedSha,
+            haltReason: watch.haltReason,
+            summary: watch.summary,
+            updatedAt: watch.updatedAt,
+          })
+        },
+      },
+      log,
+    })
     const taskGit = createTaskGit(this.execRunner.exec)
     this.workflowSuggestions = new WorkflowSuggestions({
       file: suggestionsFile(options.userDataPath, log),
@@ -2744,6 +2795,7 @@ export class AgentHost {
     await host.bots.load()
     // After the sessions, whose step sessions it messages when it resumes.
     await host.tasks.load()
+    await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
     host.agents.restore(remembered)
@@ -2817,9 +2869,10 @@ export class AgentHost {
       git.onChanged((status) =>
         this.sendToRetainers(status.projectPath, { type: 'git.changed', status }),
       ),
-      git.onPullRequest((projectPath, pr) =>
-        this.sendToRetainers(projectPath, { type: 'git.pr', projectPath, pr }),
-      ),
+      git.onPullRequest((projectPath, pr) => {
+        this.sendToRetainers(projectPath, { type: 'git.pr', projectPath, pr })
+        if (pr) void this.autofix.evaluate(pr)
+      }),
       git.onTools((tools) => {
         this.broadcast({ type: 'git.tools', tools })
         this.star.recheck()
@@ -2827,7 +2880,13 @@ export class AgentHost {
       git.onBranchPullRequests((projectPath) => this.sessions.pullRequestsChanged(projectPath)),
       git.onReferenceChanged((url, found) => {
         this.hub.send(git.referenceWatchers(url), { type: 'git.reference', url, found })
-        if (found.kind === 'pull') this.sessions.pullRequestLoaded(found.pullRequest.url)
+        if (found.kind === 'pull') {
+          this.sessions.pullRequestLoaded(found.pullRequest.url)
+          void this.autofix.evaluate(found.pullRequest)
+        }
+      }),
+      git.onAutoFixPullRequest((pr) => {
+        void this.autofix.evaluate(pr)
       }),
       git.onSessionEvents((sessionId, events) => this.sessions.gitEvents(sessionId, events)),
     ]
@@ -5348,6 +5407,7 @@ export class AgentHost {
     }
     this.stopping ??= (async () => {
       await this.routines.shutdown()
+      await this.autofix.dispose()
       await this.bots.dispose()
       this.pluginWebSockets.dispose()
       this.sessions.shutdown()
@@ -6238,6 +6298,22 @@ export class AgentHost {
       'git.currentPullRequest': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.currentPullRequest(p)),
       'git.tools': () => this.gitCall((g) => g.tools()),
+      'autofix.toggle': async ({ projectPath, pr, enabled }) => {
+        await this.env.ready()
+        const canonical = await projects.resolveDirectory(projectPath).catch(() => projectPath)
+        return this.autofix.toggle({ projectPath: canonical, pr, enabled })
+      },
+      'autofix.retry': async ({ prUrl }) => {
+        await this.env.ready()
+        return this.autofix.retry({ prUrl })
+      },
+      'autofix.snapshot': async (params) => {
+        if (!params?.projectPath) return this.autofix.snapshot()
+        const canonical = await projects
+          .resolveDirectory(params.projectPath)
+          .catch(() => params.projectPath)
+        return this.autofix.snapshot(canonical)
+      },
       'star.state': async () => {
         await this.env.ready()
         return this.star.state()

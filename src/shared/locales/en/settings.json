@@ -466,10 +466,17 @@
       "choose": "Choose…",
       "reset": "Reset"
     },
+    "autoFixMaxFailures": {
+      "name": "Default AutoFix circuit breaker",
+      "description": "Consecutive failed AutoFix attempts before halting a watched pull request automatically (1–20).",
+      "keywords": "autofix circuit breaker retry max failures pr",
+      "invalid": "Enter a whole number between {{min}} and {{max}}."
+    },
     "groups": {
       "tools": "Tools",
       "sync": "Sync",
-      "worktrees": "Worktrees"
+      "worktrees": "Worktrees",
+      "autofix": "AutoFix"
     }
   },
   "notifications": {

@@ -465,10 +465,17 @@
       "choose": "选择…",
       "reset": "重置"
     },
+    "autoFixMaxFailures": {
+      "name": "默认 AutoFix 熔断次数",
+      "description": "连续修复失败达到此次数后自动熔断挂起当前 PR，等待手动重试（1–20 次）。",
+      "keywords": "autofix 熔断 次数 重试 上限 pr 自动修复",
+      "invalid": "请输入 {{min}} 到 {{max}} 之间的整数。"
+    },
     "groups": {
       "tools": "工具",
       "sync": "同步",
-      "worktrees": "工作树"
+      "worktrees": "工作树",
+      "autofix": "AutoFix 自动修复"
     }
   },
   "notifications": {

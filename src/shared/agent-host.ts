@@ -12,6 +12,12 @@ import type {
 
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
 import type { CompactUnit } from './auto-compact'
+import type {
+  AutoFixRetryParams,
+  AutoFixSnapshotParams,
+  AutoFixToggleParams,
+  AutoFixWatch,
+} from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
@@ -2421,6 +2427,9 @@ export interface HostContract {
   'git.avatarUrl': { params: { login: string }; result: string | null }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
   'git.tools': { params: void; result: GitTools }
+  'autofix.toggle': { params: AutoFixToggleParams; result: AutoFixWatch }
+  'autofix.retry': { params: AutoFixRetryParams; result: AutoFixWatch }
+  'autofix.snapshot': { params: AutoFixSnapshotParams | void; result: AutoFixWatch[] }
   // Kettu's own repository through this host's gh; the repository is fixed, never a parameter.
   'star.state': { params: void; result: GitHubStarState }
   // Stars it on the user's click; false when gh could not, and the client opens the page instead.
@@ -3191,6 +3200,9 @@ export const HOST_METHODS = [
   'git.avatarUrl',
   'git.currentPullRequest',
   'git.tools',
+  'autofix.toggle',
+  'autofix.retry',
+  'autofix.snapshot',
   'star.state',
   'star.add',
   'star.dismiss',
@@ -3331,6 +3343,7 @@ export type HostEvent =
   | { type: 'git.pr'; projectPath: string; pr: PullRequest | null }
   | { type: 'git.reference'; url: string; found: ReferenceLookup } // to the ports watching `url`
   | { type: 'git.tools'; tools: GitTools }
+  | { type: 'autofix.changed'; watch: AutoFixWatch }
   // To the ports watching the project's files, by the path each named it: list and read them again.
   | { type: 'files.changed'; projectPath: string }
   | { type: 'star.changed'; state: GitHubStarState }

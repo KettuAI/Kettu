@@ -41,7 +41,7 @@ function makeHostSettings(overrides: Partial<HostSettings> = {}): HostSettings {
     addedAgents: [],
     disabledAgents: [],
     proxy: { mode: 'environment' },
-    git: { backgroundFetch: false, worktreeRoot: null },
+    git: { ...DEFAULT_SETTINGS.git },
     mcp: { kettu: { off: [] } },
     marketplace: { mcp: [], skills: [] },
     startModes: {},

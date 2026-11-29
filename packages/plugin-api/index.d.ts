@@ -593,6 +593,22 @@ export interface PullRequestInfo {
   state: 'open' | 'draft' | 'merged' | 'closed' | null
   /** An open one has a failing check. */
   failing: boolean
+  headSha?: string | null
+  failedRuns?: string[]
+}
+
+export interface AutoFixWatchInfo {
+  prUrl: string
+  owner: string
+  repo: string
+  number: number
+  phase: 'idle' | 'watching' | 'fixing' | 'pushed' | 'halted'
+  attemptCount: number
+  failCount: number
+  pushedSha: string | null
+  haltReason: string | null
+  summary: string | null
+  updatedAt: number
 }
 
 /** What a step of a workflow task tells; none of the task's text, notes or reports. */
@@ -689,6 +705,8 @@ export interface KettuEvents {
   'task.stepStarted': TaskStepInfo
   /** Needs `sessions.summary`: a step ended, with its outcome followed or sent back by the user. */
   'task.stepEnded': TaskStepInfo
+  /** Needs `sessions.summary`: an AutoFix watch changed phase or state. */
+  'autofix.changed': AutoFixWatchInfo
   /**
    * One of Kettu's notices that the user sent to a channel the manifest declares under `channels`,
    * which wakes the script for it. Kettu's own notice has gone before it is told, and a listener

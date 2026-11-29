@@ -4,6 +4,7 @@ import {
   CheckmarkCircle01Icon,
   Comment01Icon,
   File01Icon,
+  FlashIcon,
   GitPullRequestIcon,
   Layers01Icon,
   RadioButtonIcon,
@@ -50,6 +51,7 @@ import {
   useGitStore,
   watchReference,
 } from '@renderer/stores/git'
+import { autoFixHostKey, retryAutoFix, useAutoFixStore } from '@renderer/stores/autofix'
 import { CopyButton } from './copy-button'
 import {
   referenceTitleOf,
@@ -368,6 +370,7 @@ function PullRequestDetails({
 }) {
   const { t } = useTranslation('git')
   const now = useNow()
+  const autoFix = useAutoFixStore((s) => s.byHost[autoFixHostKey(hostId)]?.[pr.url] ?? null)
   const live = pr.state === 'open' || pr.state === 'draft'
   // The pill says which time this is: merged, closed, or opened.
   const at =
@@ -439,6 +442,51 @@ function PullRequestDetails({
           </Stat>
         )}
       </div>
+      {pr.state === 'open' && autoFix && autoFix.phase !== 'idle' && (
+        <div className="gh-hc__af flex flex-col gap-1 rounded-lg border border-border/60 bg-subtle/70 px-2.5 py-2 text-small">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium text-primary">
+              <HugeiconsIcon
+                icon={FlashIcon}
+                strokeWidth={STROKE}
+                aria-hidden
+                className={cn(
+                  'size-3.5',
+                  autoFix.phase === 'halted'
+                    ? 'text-danger'
+                    : autoFix.phase === 'pushed'
+                      ? 'text-success'
+                      : 'text-send',
+                )}
+              />
+              {t(`ref.autofix.phase.${autoFix.phase}`)}
+              {autoFix.worktreeIsolated && (
+                <span className="rounded bg-hover px-1 py-px text-micro text-tertiary">
+                  {t('ref.autofix.isolated')}
+                </span>
+              )}
+            </span>
+            {autoFix.phase === 'halted' && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  void retryAutoFix(hostId, pr.url)
+                }}
+              >
+                {t('ref.autofix.retry')}
+              </Button>
+            )}
+          </div>
+          {(autoFix.summary || autoFix.haltReason) && (
+            <p className="line-clamp-2 text-micro text-secondary">
+              {autoFix.haltReason ?? autoFix.summary}
+            </p>
+          )}
+        </div>
+      )}
     </>
   )
 }

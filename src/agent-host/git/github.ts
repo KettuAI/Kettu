@@ -1,5 +1,12 @@
 // What the GitHub CLI is asked for, and how its JSON maps to Kettu's pull request model.
 
+import type {
+  AutoFixFailedCheckLog,
+  AutoFixFailureKind,
+  AutoFixReviewComment,
+  AutoFixReviewEntry,
+  AutoFixReviewThread,
+} from '@shared/autofix'
 import {
   GITHUB_ISSUE_URL,
   GITHUB_LOGIN,
@@ -23,7 +30,7 @@ import { LocalizedError } from '../localized-error'
 import type { BranchPullRequest } from './api'
 
 const PULL_REQUEST_FIELDS =
-  'number,title,state,isDraft,url,headRefName,baseRefName,reviewDecision,mergeStateStatus,statusCheckRollup,updatedAt,author,createdAt,mergedAt,closedAt,additions,deletions,changedFiles'
+  'number,title,state,isDraft,url,headRefName,baseRefName,headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup,updatedAt,author,createdAt,mergedAt,closedAt,additions,deletions,changedFiles'
 
 /** Arguments of `gh pr view` for the current branch, or for one pull request URL. */
 export function viewArgs(url?: string): string[] {
@@ -215,6 +222,7 @@ export function mapPullRequest(raw: unknown): PullRequest {
     state: pullRequestState(raw),
     head: text(raw.headRefName),
     base: text(raw.baseRefName),
+    headOid: text(raw.headRefOid) || null,
     checks: summarizeChecks(raw.statusCheckRollup),
     review: reviewOf(raw.reviewDecision),
     mergeable: mergeableOf(raw.mergeStateStatus),
@@ -511,9 +519,7 @@ export function mapBranchPullRequests(raw: unknown): Map<string, BranchPullReque
     const number = typeof item.number === 'number' ? item.number : NaN
     if (!branch || !url || Number.isNaN(number)) continue
     const state = pullRequestState(item)
-    const failing =
-      (state === 'open' || state === 'draft') &&
-      summarizeChecks(item.statusCheckRollup).state === 'failing'
+    const failing = state === 'open' && summarizeChecks(item.statusCheckRollup).state === 'failing'
     const entry = { number, state, url, failing }
     const existing = byBranch.get(branch)
     const live = (state: PullRequestState): boolean => state === 'open' || state === 'draft'
@@ -738,4 +744,251 @@ export function mapRepositoryReferences(
     byNumber.set(item.number, item)
   }
   return [...byNumber.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.number - a.number)
+}
+
+const ACTIONS_RUN_ID_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/(\d+)(?:\/|$|\?)/
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, 'g')
+const FAILED_LOG_MAX_LINES = 80
+const FAILED_LOG_MAX_CHARS = 4000
+const REVIEW_BODY_MAX_CHARS = 1500
+
+/** Extracts the numeric GitHub Actions workflow run ID from a check run URL, if any. */
+export function extractRunIdFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  const match = ACTIONS_RUN_ID_URL.exec(url.trim())
+  return match?.[1] ?? null
+}
+
+/** Arguments of `gh run view <runId> --log-failed` for a repository workflow run. */
+export function logFailedArgs(owner: string, repo: string, runId: string): string[] {
+  assertRepo(owner, repo)
+  if (!/^\d+$/.test(runId)) {
+    throw new LocalizedError({ key: 'git.unexpected.pullRequestUrl' })
+  }
+  return ['run', 'view', runId, '--repo', `${owner}/${repo}`, '--log-failed']
+}
+
+/** Classifies a failed CI check from its check name and log excerpt. */
+export function classifyCheckFailure(name: string, log: string): AutoFixFailureKind {
+  const target = `${name}\n${log}`
+  if (/\b(typecheck|type-check|tsc\b|ts\d{4}\b|error TS\d+|type error)/i.test(target)) {
+    return 'typecheck'
+  }
+  if (/\b(eslint|prettier|stylelint|oxlint|biome|lint(?:ing)?)\b/i.test(target)) {
+    return 'lint'
+  }
+  if (
+    /\b(vitest|jest|pytest|mocha|ava|playwright|cypress|assertionerror|test(?:s)? failed)\b/i.test(
+      target,
+    ) ||
+    /\bFAIL\s+\S+/.test(target)
+  ) {
+    return 'test'
+  }
+  if (/\b(build|vite|webpack|rollup|esbuild|compile|electron-builder)\b/i.test(target)) {
+    return 'build'
+  }
+  return 'unknown'
+}
+
+/** Masks tokens, private keys, Authorization headers, and secret assignments in CI logs. */
+export function redactSensitiveLog(text: string): string {
+  return text
+    .replace(
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+      '[REDACTED_PRIVATE_KEY]',
+    )
+    .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g, '[REDACTED_TOKEN]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{16,}\b/g, '[REDACTED_TOKEN]')
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED_AWS_KEY]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_KEY]')
+    .replace(
+      /(\b(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|AUTH_KEY|PRIVATE_KEY|CLIENT_SECRET)\s*[=:]\s*)(?:"[^"\n]+"|'[^'\n]+'|[^\s\n]+)/gi,
+      '$1[REDACTED]',
+    )
+}
+
+function truncateTail(text: string, maxLines: number, maxChars: number): string {
+  const lines = text.split(/\r?\n/)
+  const sliced = lines.slice(-maxLines).join('\n').trim()
+  if (sliced.length <= maxChars) return sliced
+  return sliced.slice(sliced.length - maxChars).trimStart()
+}
+
+function extractFailureSummary(name: string, kind: AutoFixFailureKind, excerpt: string): string {
+  const lines = excerpt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!
+    if (/\b(error|failed|fatal|exception|fail|ts\d{4})\b/i.test(line)) {
+      return line.length > 160 ? `${line.slice(0, 157)}...` : line
+    }
+  }
+  const tail = lines.at(-1)
+  if (tail) return tail.length > 160 ? `${tail.slice(0, 157)}...` : tail
+  return `${name}: ${kind} failed`
+}
+
+/** Sanitizes, redacts, tails, and classifies raw `gh run view --log-failed` output. */
+export function parseFailedRunLog(
+  name: string,
+  url: string | null,
+  runId: string | null,
+  rawLog: string,
+): AutoFixFailedCheckLog {
+  const cleaned = redactSensitiveLog(rawLog.replace(ANSI_ESCAPE, ''))
+  const logExcerpt = truncateTail(cleaned, FAILED_LOG_MAX_LINES, FAILED_LOG_MAX_CHARS)
+  const kind = classifyCheckFailure(name, logExcerpt)
+  const summary = extractFailureSummary(name, kind, logExcerpt)
+  return { name, url, runId, kind, summary, logExcerpt }
+}
+
+const REVIEW_CONTEXT_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      headRefOid
+      reviews(last: 10) {
+        nodes {
+          id
+          state
+          body
+          submittedAt
+          author { login }
+        }
+      }
+      reviewThreads(first: 50) {
+        nodes {
+          id
+          isResolved
+          isOutdated
+          path
+          line
+          startLine
+          comments(first: 10) {
+            nodes {
+              id
+              body
+              createdAt
+              author { login }
+            }
+          }
+        }
+      }
+      comments(last: 15) {
+        nodes {
+          id
+          body
+          createdAt
+          author { login }
+        }
+      }
+    }
+  }
+}`
+
+/** Arguments of `gh api graphql` to fetch PR head OID, reviews, unresolved threads, and comments. */
+export function reviewContextArgs(owner: string, repo: string, number: number): string[] {
+  assertRepo(owner, repo)
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    throw new LocalizedError({ key: 'git.unexpected.pullRequestUrl' })
+  }
+  return [
+    'api',
+    'graphql',
+    '--hostname',
+    'github.com',
+    '-f',
+    `query=${REVIEW_CONTEXT_QUERY}`,
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `repo=${repo}`,
+    '-F',
+    `number=${number}`,
+  ]
+}
+
+function clipBody(raw: unknown): string {
+  const body = redactSensitiveLog(text(raw).trim())
+  if (body.length <= REVIEW_BODY_MAX_CHARS) return body
+  return `${body.slice(0, REVIEW_BODY_MAX_CHARS - 3)}...`
+}
+
+function mapCommentNode(node: unknown): AutoFixReviewComment | null {
+  if (!isObject(node)) return null
+  const id = text(node.id)
+  if (!id) return null
+  const body = clipBody(node.body)
+  if (!body) return null
+  const author = isObject(node.author) ? text(node.author.login) || null : null
+  return {
+    id,
+    author,
+    body,
+    createdAt: timeOf(node.createdAt),
+  }
+}
+
+function nodeArray(container: unknown): unknown[] {
+  return isObject(container) && Array.isArray(container.nodes) ? container.nodes : []
+}
+
+/** Maps a `reviewContextArgs` GraphQL response into latest reviews and unresolved review threads. */
+export function mapPullRequestReviewContext(raw: unknown): {
+  headOid: string | null
+  latestReviews: AutoFixReviewEntry[]
+  reviewThreads: AutoFixReviewThread[]
+  issueComments: AutoFixReviewComment[]
+} {
+  if (!isObject(raw) || !isObject(raw.data) || !isObject(raw.data.repository)) {
+    return { headOid: null, latestReviews: [], reviewThreads: [], issueComments: [] }
+  }
+  const pr = raw.data.repository.pullRequest
+  if (!isObject(pr)) {
+    return { headOid: null, latestReviews: [], reviewThreads: [], issueComments: [] }
+  }
+  const headOid = text(pr.headRefOid) || null
+  const latestReviews: AutoFixReviewEntry[] = []
+  for (const node of nodeArray(pr.reviews)) {
+    if (!isObject(node)) continue
+    const id = text(node.id)
+    const state = text(node.state)
+    const body = clipBody(node.body)
+    if (!id || (!body && state !== 'CHANGES_REQUESTED')) continue
+    const author = isObject(node.author) ? text(node.author.login) || null : null
+    latestReviews.push({
+      id,
+      author,
+      state,
+      body,
+      submittedAt: timeOf(node.submittedAt),
+    })
+  }
+  const reviewThreads: AutoFixReviewThread[] = []
+  for (const node of nodeArray(pr.reviewThreads)) {
+    if (!isObject(node) || node.isResolved === true) continue
+    const id = text(node.id)
+    if (!id) continue
+    const comments = nodeArray(node.comments)
+      .map(mapCommentNode)
+      .filter((comment): comment is AutoFixReviewComment => comment !== null)
+    if (comments.length === 0) continue
+    reviewThreads.push({
+      id,
+      path: text(node.path) || null,
+      line: typeof node.line === 'number' ? node.line : null,
+      startLine: typeof node.startLine === 'number' ? node.startLine : null,
+      isOutdated: node.isOutdated === true,
+      comments,
+    })
+  }
+  const issueComments = nodeArray(pr.comments)
+    .map(mapCommentNode)
+    .filter((comment): comment is AutoFixReviewComment => comment !== null)
+
+  return { headOid, latestReviews, reviewThreads, issueComments }
 }

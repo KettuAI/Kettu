@@ -115,7 +115,17 @@
     "comments_one": "{{count}} comment",
     "comments_other": "{{count}} comments",
     "dragHint": "Click to open in browser · Drag to insert into composer or drop on Trash to detach",
-    "openExternal": "Open {{ref}} in browser"
+    "openExternal": "Open {{ref}} in browser",
+    "autofix": {
+      "enable": "Enable AutoFix watch for this PR",
+      "toggleOff": "Disable AutoFix watch",
+      "retry": "AutoFix halted; click to retry",
+      "phase": {
+        "fixing": "AutoFix running...",
+        "pushed": "AutoFix pushed",
+        "halted": "AutoFix halted"
+      }
+    }
   },
   "trash": {
     "title": "Drop to detach",

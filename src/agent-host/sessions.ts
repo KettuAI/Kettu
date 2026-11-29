@@ -1768,6 +1768,11 @@ export class SessionManager {
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
   /** Pending Bot Just-In-Time target authorization cards, indexed by entry id. */
   private readonly botTargetWaits = new Map<string, (answer: BotTargetAccessAnswer) => void>()
+  /** Turn completion waiters registered by automated PR AutoFix runs, indexed by session id. */
+  private readonly autoFixTurnWaits = new Map<
+    string,
+    (outcome: { ok: boolean; error: string | null }) => void
+  >()
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
   private readonly dirtyBotContextSessions = new Set<string>()
   /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
@@ -9775,6 +9780,7 @@ export class SessionManager {
           (turn
             ? this.reportRun(live, { stopReason: null, error: stopped, usage: null, turn })
             : false) || this.reportStep(live)
+        this.resolveAutoFixTurn(live.id, { ok: false, error: stopped.message })
         if (!routineTurn) {
           this.deps.events.attention(
             live.id,
@@ -13819,6 +13825,10 @@ export class SessionManager {
         usage: turnTokens ?? null,
         turn,
       }) || this.reportStep(live)
+    this.resolveAutoFixTurn(live.id, {
+      ok: stopReason === 'end_turn',
+      error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
+    })
     // A run's end notifies as the routine's, once, and a step's as its task's, so its session
     // sends nothing here.
     if (!routineTurn) {
@@ -13995,6 +14005,90 @@ export class SessionManager {
       changedFiles: result.turn ? this.turnChanges(live, result.turn) : [],
     })
     return true
+  }
+
+  private resolveAutoFixTurn(
+    sessionId: string,
+    outcome: { ok: boolean; error: string | null },
+  ): void {
+    const resolve = this.autoFixTurnWaits.get(sessionId)
+    if (!resolve) return
+    this.autoFixTurnWaits.delete(sessionId)
+    resolve(outcome)
+  }
+
+  hasActiveWritesInProject(projectPath: string): boolean {
+    const targetKey = pathKey(projectPath, this.deps.platform)
+    for (const live of this.live.values()) {
+      if (!live.turn) continue
+      if (pathKey(workDir(live.record), this.deps.platform) === targetKey) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Starts a headless workspace-scoped session for PR AutoFix and awaits its first turn outcome.
+   */
+  async runAutoFixTurn(params: {
+    agentId: AgentId
+    projectPath: string
+    title: string
+    prompt: string
+  }): Promise<{ ok: boolean; sessionId: string | null; error: string | null }> {
+    const { agents, projects } = this.deps
+    if (!agents.has(params.agentId)) {
+      return { ok: false, sessionId: null, error: t('agent.unknown', { agent: params.agentId }) }
+    }
+    agents.assertEnabled(params.agentId)
+    const projectPath = await projects.resolveDirectory(params.projectPath)
+    const now = this.now()
+    const record: SessionRecord = {
+      id: randomUUID(),
+      agentId: params.agentId,
+      acpSessionId: '',
+      projectPath,
+      title: params.title,
+      titleSource: 'given',
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      parentId: null,
+      origin: 'task',
+      description: null,
+      branch: null,
+    }
+    const live = this.makeLive(record, false, 'starting')
+    live.unread = false
+    live.used = true
+    live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+    const content: UserContent[] = [{ type: 'text', text: params.prompt }]
+    const entryId = this.addPrompt(live, content, now, undefined, undefined, undefined, true)
+    live.first = { content, entryId, kettu: true }
+    this.touch(live.id)
+
+    const waitTurn = new Promise<{ ok: boolean; error: string | null }>((resolve) => {
+      this.autoFixTurnWaits.set(live.id, resolve)
+    })
+
+    try {
+      await this.startNew(live)
+    } catch (error) {
+      this.autoFixTurnWaits.delete(live.id)
+      if (this.live.get(live.id) === live) {
+        this.dropLive(live)
+        this.forget(live.id)
+      }
+      return {
+        ok: false,
+        sessionId: live.id,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+
+    const outcome = await waitTurn
+    return { ...outcome, sessionId: live.id }
   }
 
   /** Tells the task engine a step's turn ended; true for a step's session, which stays quiet. */
@@ -14185,6 +14279,7 @@ export class SessionManager {
         usage: null,
         turn,
       }) || this.reportStep(live)
+    this.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
     if (!routineTurn) {
       this.deps.events.attention(
         live.id,
@@ -18465,6 +18560,7 @@ export class SessionManager {
     this.pullRequestsTold.delete(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
+    this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined
     if (known && !portIds && this.isListedOrigin(record?.origin)) {
       const projectKey = record?.projectPath
@@ -19005,12 +19101,17 @@ export class SessionManager {
     const told = this.pullRequestsTold.get(sessionId) ?? new Map<string, string>()
     this.pullRequestsTold.set(sessionId, told)
     const summary = this.summary(sessionId)
+    const git = this.deps.git()
     for (const pr of summary.prs ?? []) {
       const now = `${pr.state ?? ''} ${pr.failing}`
       const before = told.get(pr.url)
       told.set(pr.url, now)
       if (before === now || (before === undefined && !opened.includes(pr.url))) continue
       const [state = '', failing = 'false'] = before?.split(' ') ?? []
+      const cached = git?.cachedPullRequest?.(pr.url)
+      const failedRuns = cached?.checks.runs
+        .filter((run) => run.outcome === 'failed')
+        .map((run) => run.name)
       this.deps.plugins.emit('session.pullRequestChanged', summary, {
         pullRequest: {
           url: pr.url,
@@ -19019,6 +19120,8 @@ export class SessionManager {
           number: pr.number,
           state: pr.state,
           failing: pr.failing,
+          ...(cached?.headOid ? { headSha: cached.headOid } : {}),
+          ...(failedRuns && failedRuns.length > 0 ? { failedRuns } : {}),
         },
         previous:
           before === undefined

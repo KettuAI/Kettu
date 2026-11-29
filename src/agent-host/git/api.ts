@@ -1,5 +1,6 @@
 // The git service's interface, as the rest of the agent host uses it.
 
+import type { AutoFixContext } from '@shared/autofix'
 import type {
   BranchGraphPage,
   BranchList,
@@ -129,6 +130,15 @@ export interface GitServiceApi {
   ): Promise<RepositoryReferenceSearchResult>
   /** What is known of a session row's pull request without asking gh; asks in the background. */
   knownPullRequest(url: string): { state: PullRequestState; failing: boolean } | null
+  /** Last cached full PullRequest object for `url`, if available. */
+  cachedPullRequest(url: string): PullRequest | null
+  /** Collects failed CI logs and unresolved review context for PR AutoFix. */
+  fetchAutoFixContext(projectPath: string, pr: PullRequest): Promise<AutoFixContext>
+  /** Independent background poll pool for PRs with AutoFix enabled. */
+  watchAutoFixPullRequest(url: string, projectPath: string): void
+  unwatchAutoFixPullRequest(url: string): void
+  setAutoFixWatches(watches: ReadonlyArray<{ url: string; projectPath: string }>): void
+  onAutoFixPullRequest(listener: (pr: PullRequest, projectPath: string) => void): () => void
   /**
    * Replaces the pull request and issue URLs a subscriber shows. The open ones are read again
    * while watched, and a change is announced to onReferenceChanged.

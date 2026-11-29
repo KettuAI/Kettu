@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { FlashIcon } from '@hugeicons/core-free-icons'
+import { isAutoFixEligible } from '@shared/autofix'
 import { STATUS_PRIORITY_TIER } from '@shared/board'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { cn } from '@renderer/lib/utils'
+import {
+  autoFixHostKey,
+  retryAutoFix,
+  toggleAutoFix,
+  useAutoFixStore,
+} from '@renderer/stores/autofix'
 import {
   clearBoardClickSuppression,
   isBoardClickSuppressed,
@@ -15,6 +23,7 @@ import {
   useBoardStore,
 } from '@renderer/stores/board'
 import { loadReference, watchReference } from '@renderer/stores/git'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeSidePanel } from '@renderer/stores/view'
 import { Ago } from './row-parts'
 import type { BoardStatusEntry } from './status-model'
@@ -55,6 +64,13 @@ export function BoardStatusRow({
     (s) => s.desktopDrag?.url === reference.url && s.desktopDrag?.sessionId === sessionId,
   )
   const anyDragging = useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null)
+  const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath ?? '')
+  const watch = useAutoFixStore((s) => s.byHost[autoFixHostKey(hostId)]?.[reference.url] ?? null)
+  const activePhase = watch && watch.phase !== 'idle' ? watch.phase : null
+  const showAutoFix =
+    reference.kind === 'pull' &&
+    pr !== null &&
+    (isAutoFixEligible(pr) || (pr.state === 'open' && activePhase !== null))
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pressOrigin = useRef<{ x: number; y: number } | null>(null)
   const desktopArmCleanup = useRef<(() => void) | null>(null)
@@ -266,6 +282,42 @@ export function BoardStatusRow({
     }
   }
 
+  const autoFixTitle =
+    activePhase === 'halted'
+      ? t('status.autofix.retry')
+      : activePhase !== null
+        ? t('status.autofix.toggleOff')
+        : t('status.autofix.enable')
+
+  const autoFixTrailing = showAutoFix ? (
+    <button
+      type="button"
+      className={cn('kb-trail-btn kb-trail-btn--autofix', activePhase && `is-${activePhase}`)}
+      aria-label={autoFixTitle}
+      aria-pressed={activePhase !== null}
+      title={autoFixTitle}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (!pr) return
+        if (activePhase === 'halted') {
+          void retryAutoFix(hostId, pr.url)
+        } else if (projectPath) {
+          void toggleAutoFix(hostId, projectPath, pr, activePhase === null)
+        }
+      }}
+    >
+      <PaneIcon icon={FlashIcon} size={11} />
+      {activePhase === 'halted' && <span className="kb-af-dot" aria-hidden />}
+    </button>
+  ) : undefined
+
+  const autoFixSubother =
+    activePhase === 'fixing' || activePhase === 'pushed' || activePhase === 'halted' ? (
+      <span className={cn('kb-st-af-note', `is-${activePhase}`)}>
+        {watch?.summary ?? t(`status.autofix.phase.${activePhase}`)}
+      </span>
+    ) : undefined
+
   const rowElement = (
     <div
       className="kb-item kb-status-item"
@@ -312,7 +364,9 @@ export function BoardStatusRow({
         label={statusLabel}
         labelTone={classified.tone}
         subtitle={subtitle}
-        subother={entry.extension?.subother ?? undefined}
+        trailing={autoFixTrailing}
+        trailingOnHover={activePhase === null}
+        subother={entry.extension?.subother ?? autoFixSubother}
       />
     </div>
   )
