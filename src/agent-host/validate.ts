@@ -3311,6 +3311,9 @@ export function createValidators(platform: Platform): Validators {
         url: string(o, 'url', URL_CHARS),
       }
     },
+    'links.preview': (params) => ({
+      url: string(fields(params), 'url', URL_CHARS),
+    }),
     'plugins.resources': (params) => {
       const { kind } = fields(params)
       if (kind !== 'commands' && kind !== 'roles' && kind !== 'themes' && kind !== 'templates') {

@@ -3,6 +3,16 @@ import type { PluginLinkCard } from '@shared/plugin-refs'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionHost } from '@renderer/lib/host'
 import { useLinkCard, useLinkMatch, type LinkMatch } from '@renderer/stores/plugin-refs'
+import { useWebPreviewCard } from '@renderer/stores/web-previews'
+
+// The title after a bare address, cut so a reference never takes over its line.
+const TITLE_CHARS = 48
+
+/** Clips an inline bare-link title so one reference never dominates a line of prose. */
+export function clipLinkTitle(title: string): string {
+  const chars = [...title]
+  return chars.length > TITLE_CHARS ? chars.slice(0, TITLE_CHARS - 1).join('') + '…' : title
+}
 
 /** A link a plugin knows, once its card has come. Until then, and when it never does, it is plain. */
 export interface PluginLink {
@@ -24,22 +34,43 @@ export interface PluginLinkFailure {
 export function usePluginLink(
   url: string,
   anchor: RefObject<HTMLElement | null>,
-): { link: PluginLink | null; failure: PluginLinkFailure | null } {
+): { link: PluginLink | null; failure: PluginLinkFailure | null; matched: boolean } {
   const sessionId = useContext(SessionIdContext)
   const hostId = sessionId ? sessionHost(sessionId) : null
   const found = useLinkMatch(hostId, url)
   const seen = useOnScreen(anchor, found !== null)
   const state = useLinkCard(hostId, found, url, seen)
-  if (!found) return { link: null, failure: null }
-  if (state?.status === 'ready') return { link: { found, card: state.card }, failure: null }
+  if (!found) return { link: null, failure: null, matched: false }
+  if (state?.status === 'ready') {
+    return { link: { found, card: state.card }, failure: null, matched: true }
+  }
   // Only what the plugin itself said: a timeout or a dropped request has nothing of its own.
   const error = state?.status === 'failed' ? state.error : null
   const said = error?.code === 'failed' || error?.code === 'invalid' ? error.detail : undefined
-  return { link: null, failure: said ? { plugin: found.source.title, message: said } : null }
+  return {
+    link: null,
+    failure: said ? { plugin: found.source.title, message: said } : null,
+    matched: true,
+  }
+}
+
+/**
+ * Automatic metadata card for an ordinary public web link, fetched once the link scrolls into view.
+ * Returns null when disabled, still loading, or failed so the link stays plain.
+ */
+export function useWebPreview(
+  url: string,
+  anchor: RefObject<HTMLElement | null>,
+  enabled: boolean,
+): PluginLinkCard | null {
+  const sessionId = useContext(SessionIdContext)
+  const hostId = sessionId ? sessionHost(sessionId) : null
+  const seen = useOnScreen(anchor, enabled)
+  return useWebPreviewCard(hostId, url, enabled && seen)
 }
 
 /** Whether the element has been in view yet, which it stays once it has. */
-function useOnScreen(target: RefObject<HTMLElement | null>, enabled: boolean): boolean {
+export function useOnScreen(target: RefObject<HTMLElement | null>, enabled: boolean): boolean {
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     const el = target.current

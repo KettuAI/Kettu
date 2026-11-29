@@ -2,9 +2,18 @@
 // format's limits before any window or agent sees it. A shape that does not fit is refused with the
 // path of the field; a field this Kettu does not know is dropped.
 
-import { PLUGIN_REF_LIMITS as LIMITS } from '@shared/plugin-refs'
-import type { PluginLinkCard, PluginMentionContent, PluginMentionItem } from '@shared/plugin-refs'
-import type { PluginViewField } from '@shared/plugin-views'
+import {
+  isPluginLinkCardTemplate,
+  PLUGIN_REF_LIMITS as LIMITS,
+  type PluginLinkCard,
+  type PluginLinkCardField,
+  type PluginLinkCardFooter,
+  type PluginLinkCardMedia,
+  type PluginMentionContent,
+  type PluginMentionItem,
+} from '@shared/plugin-refs'
+import { PLUGIN_VIEW_TONES, type PluginViewTone } from '@shared/plugin-views'
+import { MAX_DATA_IMAGE_CHARS } from './card-images'
 import {
   bad,
   icon,
@@ -63,7 +72,13 @@ export function parseMentionContent(value: unknown): PluginMentionContent {
 export function parseLinkCard(value: unknown): PluginLinkCard {
   const o = record(value, 'The answer')
   const card: PluginLinkCard = { title: requiredText(o, 'title', '', LIMITS.cardTitle) }
+  if (o.template !== undefined && o.template !== null) {
+    if (typeof o.template !== 'string') return bad('template', 'must be text')
+    // Unknown template names fall back to the default layout for forward compatibility.
+    if (isPluginLinkCardTemplate(o.template)) card.template = o.template
+  }
   set(card, 'label', optionalText(o, 'label', '', LIMITS.cardLabel)?.trim() || undefined)
+  set(card, 'end', optionalText(o, 'end', '', LIMITS.cardEnd)?.trim() || undefined)
   set(card, 'subtitle', optionalText(o, 'subtitle', '', LIMITS.cardSubtitle))
   set(card, 'body', optionalText(o, 'body', '', LIMITS.cardBody))
   Object.assign(card, icon(o))
@@ -73,16 +88,56 @@ export function parseLinkCard(value: unknown): PluginLinkCard {
   }
   if (o.fields !== undefined && o.fields !== null) {
     if (!Array.isArray(o.fields)) return bad('fields', 'must be a list')
-    card.fields = o.fields.slice(0, LIMITS.cardFields).map((item, i): PluginViewField => {
+    card.fields = o.fields.slice(0, LIMITS.cardFields).map((item, i): PluginLinkCardField => {
       const path = `fields[${i}]`
       const field = record(item, path)
-      const out: PluginViewField = {
+      const out: PluginLinkCardField = {
         label: requiredText(field, 'label', path, LIMITS.fieldLabel),
         value: optionalText(field, 'value', path, LIMITS.fieldValue) ?? '',
       }
       if (field.mono === true) out.mono = true
+      if ((PLUGIN_VIEW_TONES as readonly unknown[]).includes(field.tone)) {
+        out.tone = field.tone as PluginViewTone
+      }
       return out
     })
+  }
+  if (o.media !== undefined && o.media !== null) {
+    const rawMedia = record(o.media, 'media')
+    if (typeof rawMedia.src !== 'string') return bad('media.src', 'must be text')
+    const src = rawMedia.src.trim()
+    if (src && src.length <= MAX_DATA_IMAGE_CHARS) {
+      const media: PluginLinkCardMedia = { src }
+      set(
+        media,
+        'alt',
+        optionalText(rawMedia, 'alt', 'media', LIMITS.cardMediaAlt)?.trim() || undefined,
+      )
+      card.media = media
+    }
+  }
+  if (o.footer !== undefined && o.footer !== null) {
+    const rawFooter = record(o.footer, 'footer')
+    const footer: PluginLinkCardFooter = {
+      text: requiredText(rawFooter, 'text', 'footer', LIMITS.cardFooterText),
+    }
+    set(
+      footer,
+      'secondary',
+      optionalText(rawFooter, 'secondary', 'footer', LIMITS.cardFooterSecondary)?.trim() ||
+        undefined,
+    )
+    set(
+      footer,
+      'tag',
+      optionalText(rawFooter, 'tag', 'footer', LIMITS.cardFooterTag)?.trim() || undefined,
+    )
+    if (rawFooter.image !== undefined && rawFooter.image !== null) {
+      if (typeof rawFooter.image !== 'string') return bad('footer.image', 'must be text')
+      const image = rawFooter.image.trim()
+      if (image && image.length <= MAX_DATA_IMAGE_CHARS) footer.image = image
+    }
+    card.footer = footer
   }
   return card
 }

@@ -470,6 +470,12 @@ export class PluginsService {
       })
   }
 
+  /** Granted permissions of the installed version of a plugin; empty when missing or off. */
+  permissionsOf(pluginId: string): readonly string[] {
+    const record = this.data?.plugins[pluginId]
+    return record?.enabled ? record.contents.permissions : []
+  }
+
   /** Normalized origins (`http(s)://host[:port]`) explicitly entered in `url` settings of a plugin. */
   customOrigins(pluginId: string): string[] {
     const record = this.data?.plugins[pluginId]

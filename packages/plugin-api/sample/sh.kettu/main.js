@@ -110,9 +110,13 @@ kettu.on('mention.content', async ({ item }) => {
 // Links: `link.card` gives the card an address of a declared pattern shows in a reply.
 kettu.on('link.card', async ({ match }) => {
   const byState = await exports.digest()
+  const count = byState[match.state ?? ''] ?? 0
   return {
+    template: 'summary',
     label: match.state,
+    end: 'now',
     title: `Sessions that are ${match.state}`,
-    badges: [{ text: String(byState[match.state ?? ''] ?? 0), tone: 'info' }],
+    badges: [{ text: String(count), tone: 'info' }],
+    fields: [{ label: 'Count', value: String(count), mono: true }],
   }
 })

@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { PLUGIN_REF_LIMITS, linkTrigger, mentionTrigger } from '@shared/plugin-refs'
 import type { PluginRefSource } from '@shared/plugin-refs'
 import { pluginClient } from '../testing/plugin-host'
+import { CardImageProxy } from './card-images'
 import { PluginRefs } from './refs'
+
+const PNG_1X1 = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+)
+const PNG_DATA_URL = `data:image/png;base64,${PNG_1X1.toString('base64')}`
 
 const SOURCE: PluginRefSource = {
   pluginId: 'tracker',
@@ -44,12 +51,44 @@ kettu.on('link.card', ({ link, url, match, locale }) => {
   console.log('CARD ' + JSON.stringify({ link, url, match, locale }))
   if (match.key === 'T-0') return { title: 42 }
   if (match.key === 'T-9') throw new Error('No such issue')
+  if (match.key === 'T-RICH') {
+    return {
+      template: 'reference',
+      label: 'org/repo #42',
+      end: '2h ago',
+      title: 'Fix structured card templates',
+      subtitle: 'feat/cards -> main',
+      badges: [
+        { text: 'Open', tone: 'success' },
+        { text: 'enhancement', tone: 'info' },
+      ],
+      fields: [
+        { label: 'Diff', value: '+84 -12', mono: true, tone: 'success' },
+        { label: 'Files', value: '5' },
+      ],
+      media: { src: 'https://tracker.example.com/thumb.png', alt: 'Preview' },
+      footer: {
+        text: 'Ada',
+        secondary: '@ada',
+        image: 'https://evil.example.net/avatar.png',
+        tag: 'Maintainer',
+      },
+    }
+  }
+  if (match.key === 'T-DATA') {
+    return {
+      template: 'media-row',
+      title: 'Inline data image',
+      media: { src: '${PNG_DATA_URL}' },
+      footer: { text: 'Bot', image: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+    }
+  }
   return {
     label: match.key,
     title: 'Sync drops',
     badges: [
       { text: 'open', tone: 'success' },
-      { text: 'a' }, { text: 'b' }, { text: 'c' },
+      { text: 'a' }, { text: 'b' }, { text: 'c' }, { text: 'd' },
     ],
     fields: [
       { label: 'Owner', value: 'Ada' }, { label: 'b', value: '1' }, { label: 'c', value: '2' },
@@ -76,10 +115,19 @@ function setup(options: { deadlineMs?: number; source?: PluginRefSource | null }
     scriptPath: '/tracker.js',
     activation: [mentionTrigger('issues'), linkTrigger('issue')],
   })
+  const images = new CardImageProxy({
+    transport: async () => ({
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+      body: PNG_1X1,
+    }),
+  })
   const refs = new PluginRefs({
     client,
     source: (id) =>
       id === 'tracker' ? (options.source === undefined ? SOURCE : options.source) : null,
+    permissions: (id) => (id === 'tracker' ? ['network:tracker.example.com'] : []),
+    images,
     locale: () => 'zh-CN',
     log: (level, message) => logs.push(`${level} ${message}`),
     ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
@@ -216,7 +264,7 @@ describe('asking for a link’s card', () => {
       card: {
         label: 'T-1',
         title: 'Sync drops',
-        badges: [{ text: 'open', tone: 'success' }, { text: 'a' }, { text: 'b' }],
+        badges: [{ text: 'open', tone: 'success' }, { text: 'a' }, { text: 'b' }, { text: 'c' }],
         fields: [
           { label: 'Owner', value: 'Ada' },
           { label: 'b', value: '1' },
@@ -259,6 +307,52 @@ describe('asking for a link’s card', () => {
     expect(await refs.card('tracker', 'issue', 'https://tracker.example.com/issues/T-0')).toEqual({
       ok: false,
       error: { code: 'invalid', detail: 'title must be text' },
+    })
+  })
+
+  it('supports structured template slots and validates/proxies card images safely', async () => {
+    const { refs } = setup()
+    const rich = await refs.card('tracker', 'issue', 'https://tracker.example.com/issues/T-RICH')
+    expect(rich).toEqual({
+      ok: true,
+      card: {
+        template: 'reference',
+        label: 'org/repo #42',
+        end: '2h ago',
+        title: 'Fix structured card templates',
+        subtitle: 'feat/cards -> main',
+        badges: [
+          { text: 'Open', tone: 'success' },
+          { text: 'enhancement', tone: 'info' },
+        ],
+        fields: [
+          { label: 'Diff', value: '+84 -12', mono: true, tone: 'success' },
+          { label: 'Files', value: '5' },
+        ],
+        media: { src: PNG_DATA_URL, alt: 'Preview' },
+        // Unauthorized footer image host was silently stripped while keeping footer text.
+        footer: {
+          text: 'Ada',
+          secondary: '@ada',
+          tag: 'Maintainer',
+        },
+      },
+    })
+
+    const dataCard = await refs.card(
+      'tracker',
+      'issue',
+      'https://tracker.example.com/issues/T-DATA',
+    )
+    expect(dataCard).toEqual({
+      ok: true,
+      card: {
+        template: 'media-row',
+        title: 'Inline data image',
+        media: { src: PNG_DATA_URL },
+        // SVG data URL in footer.image is stripped silently.
+        footer: { text: 'Bot' },
+      },
     })
   })
 })

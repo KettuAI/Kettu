@@ -252,6 +252,7 @@ import { completePath, listDrives } from './path-completion'
 import { folderName, pathKey, samePath } from './paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
+import { CardImageProxy } from './plugin-runtime/card-images'
 import { PluginHostClient } from './plugin-runtime/client'
 import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
 import { InstalledScripts } from './plugin-runtime/installed'
@@ -259,6 +260,8 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
+  createBinaryHttpsTransport,
+  createCustomBinaryTransport,
   createCustomHttpTransport,
   createHttpsTransport,
   type HttpTransport,
@@ -266,6 +269,7 @@ import {
 import { PluginStorage } from './plugin-runtime/storage'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
+import { WebPreviewService } from './web-preview'
 import { PreparedRecords, preparedFile, settingsTargets } from './prepared'
 import { processControl, type ProcessControl } from './process-tree'
 import { ProjectHooksAnswers } from './project-hooks'
@@ -802,6 +806,10 @@ export class AgentHost {
   private readonly pluginTransport: HttpTransport
   /** The transport behind `network.custom` origins explicitly entered in a plugin's URL settings. */
   private readonly pluginCustomTransport: HttpTransport
+  /** Safe image validator/proxy shared by plugin link cards and default web link previews. */
+  private readonly cardImages: CardImageProxy
+  /** Automatic Open Graph / meta preview service for ordinary public web links. */
+  private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
@@ -912,6 +920,9 @@ export class AgentHost {
   private readonly pluginRefs = new PluginRefs({
     client: this.readyPluginHost,
     source: (pluginId) => this.plugins.refSources().find((s) => s.pluginId === pluginId) ?? null,
+    permissions: (pluginId) => this.plugins.permissionsOf(pluginId),
+    customOrigins: (pluginId) => this.plugins.customOrigins(pluginId),
+    images: { resolve: (raw, auth) => this.cardImages.resolve(raw, auth) },
     locale: () => this.settings.locale,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
@@ -987,6 +998,29 @@ export class AgentHost {
     this.pluginCustomTransport = createCustomHttpTransport({
       env: () => this.env.agentEnv(),
       platform,
+    })
+    const pluginBinaryTransport = createBinaryHttpsTransport({
+      env: () => this.env.agentEnv(),
+      platform,
+    })
+    const pluginCustomBinaryTransport = createCustomBinaryTransport({
+      env: () => this.env.agentEnv(),
+      platform,
+    })
+    const publicWebTransport = createBinaryHttpsTransport({
+      env: () => this.env.agentEnv(),
+      platform,
+      allowHttp: true,
+    })
+    this.cardImages = new CardImageProxy({
+      transport: pluginBinaryTransport,
+      customTransport: pluginCustomBinaryTransport,
+      publicTransport: publicWebTransport,
+    })
+    this.webPreviews = new WebPreviewService({
+      transport: publicWebTransport,
+      images: this.cardImages,
+      log: (level, message) => writeLog(level, 'host', message),
     })
     this.pluginWebSockets = new PluginWebSockets({
       deliver: (pluginId, event, payload) => {
@@ -6044,6 +6078,7 @@ export class AgentHost {
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),
       'plugins.linkCard': ({ pluginId, link, url }) => this.pluginRefs.card(pluginId, link, url),
+      'links.preview': ({ url }) => this.webPreviews.preview(url),
       'plugins.resources': async ({ kind }) => ({ items: await this.plugins.resources(kind) }),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
