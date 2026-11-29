@@ -488,6 +488,7 @@ import { clearDraft, writeDraft } from './composer/drafts'
 import { Composer } from './composer/composer'
 import { QueueStack } from './queue-stack'
 import {
+  canSendQueuedPromptNow,
   firstSendableQueuedPrompt,
   inFlightQueuedSend,
   isQueuedPromptSendable,
@@ -936,6 +937,16 @@ describe('queue-send eligibility and shortcut helpers (#3005)', () => {
     expect(isQueuedPromptSendable(userB)).toBe(true)
     expect(isQueuedPromptSendable(commented)).toBe(true)
     expect(isQueuedPromptSendable(crossSession)).toBe(true)
+
+    // Explicit row-level Send now supports every non-empty queued item, including system/child items.
+    expect(canSendQueuedPromptNow(report)).toBe(true)
+    expect(canSendQueuedPromptNow(kettu)).toBe(true)
+    expect(canSendQueuedPromptNow(approval)).toBe(true)
+    expect(canSendQueuedPromptNow(userA)).toBe(true)
+    expect(canSendQueuedPromptNow(userB)).toBe(true)
+    expect(canSendQueuedPromptNow(commented)).toBe(true)
+    expect(canSendQueuedPromptNow(crossSession)).toBe(true)
+    expect(canSendQueuedPromptNow(empty)).toBe(false)
 
     expect(firstSendableQueuedPrompt([report, kettu, approval, empty, userA, userB])?.id).toBe(
       'q-a',
@@ -1607,19 +1618,20 @@ describe('Composer empty-box Cmd/Ctrl+Enter queue sendNow interaction (#3005)', 
   })
 })
 
-describe('QueueStack sendNow eligibility, shortcut tooltip, and editor routing (#3005)', () => {
-  it('hides Send now on non-sendable entries and shows the shortcut hint only on the first eligible entry', async () => {
+describe('QueueStack sendNow eligibility, shortcut tooltip, layout clearance, and editor routing (#3005, #3183)', () => {
+  it('shows Send now on all non-empty queued items including child reports, hides it on empty items, and places the shortcut hint only on the first shortcut-eligible entry', async () => {
     const { container } = installFakeDom()
     mountedRoot = createRoot(container as unknown as Element)
     const onError = vi.fn()
     const report = makeReportItem('rep-1')
     const userA = makePrompt('q-a', 'Message A')
     const userB = makePrompt('q-b', 'Message B')
+    const empty: QueuedPrompt = { id: 'emp-1', content: [], at: 4 }
 
     flushSync(() => {
       mountedRoot!.render(
         createElement(QueueStack, {
-          session: makeSession({ queue: [report, userA, userB] }),
+          session: makeSession({ queue: [report, userA, userB, empty] }),
           onError,
         }),
       )
@@ -1628,19 +1640,22 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, and editor routing (
     const sendNowButtons = container.findAll(
       (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'queue.sendNow',
     )
-    // Only userA and userB get Send now; the child session completion report does not.
-    expect(sendNowButtons).toHaveLength(2)
+    // report, userA, and userB all get an explicit Send now button; only the empty entry does not.
+    expect(sendNowButtons).toHaveLength(3)
 
     const sendNowTips = sendNowButtons.map(
       (btn) =>
         btn.parentNode?.find((el) => el.getAttribute('data-tooltip-content') !== null)?.textContent,
     )
     expect(sendNowTips[0]).toContain('queue.steer')
-    expect(sendNowTips[0]).toContain('⌘↩')
+    expect(sendNowTips[0]).not.toContain('⌘↩')
     expect(sendNowTips[1]).toContain('queue.steer')
-    expect(sendNowTips[1]).not.toContain('⌘↩')
+    expect(sendNowTips[1]).toContain('⌘↩')
+    expect(sendNowTips[2]).toContain('queue.steer')
+    expect(sendNowTips[2]).not.toContain('⌘↩')
 
-    // Clicking Send now on A shares the in-flight guard and ignores rapid duplicate clicks.
+    // Clicking Send now on the child completion report sends it directly via sessions.sendNow
+    // and shares the per-session in-flight lock to ignore rapid duplicate clicks.
     let resolveClick!: () => void
     hostMock.mockImplementationOnce(
       () =>
@@ -1655,10 +1670,124 @@ describe('QueueStack sendNow eligibility, shortcut tooltip, and editor routing (
     expect(hostMock).toHaveBeenCalledTimes(1)
     expect(hostMock).toHaveBeenCalledWith('sessions.sendNow', {
       sessionId: 'sess-1',
-      itemId: 'q-a',
+      itemId: 'rep-1',
     })
     resolveClick()
     await Promise.resolve()
+
+    // Clicking Send now on userA also dispatches sessions.sendNow once the lock releases.
+    flushSync(() => {
+      sendNowButtons[1]!.dispatchEvent({ type: 'click' })
+    })
+    await Promise.resolve()
+    expect(hostMock).toHaveBeenCalledTimes(2)
+    expect(hostMock).toHaveBeenLastCalledWith('sessions.sendNow', {
+      sessionId: 'sess-1',
+      itemId: 'q-a',
+    })
+  })
+
+  it('shows Send now on every row when the queue contains only child session completion reports (#3183)', async () => {
+    const { container } = installFakeDom()
+    mountedRoot = createRoot(container as unknown as Element)
+    const onError = vi.fn()
+    const reports = [makeReportItem('rep-1'), makeReportItem('rep-2'), makeReportItem('rep-3')]
+
+    flushSync(() => {
+      mountedRoot!.render(
+        createElement(QueueStack, {
+          session: makeSession({ queue: reports }),
+          onError,
+        }),
+      )
+    })
+
+    const sendNowButtons = container.findAll(
+      (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'queue.sendNow',
+    )
+    expect(sendNowButtons).toHaveLength(3)
+
+    flushSync(() => {
+      sendNowButtons[2]!.dispatchEvent({ type: 'click' })
+    })
+    await Promise.resolve()
+    expect(hostMock).toHaveBeenCalledWith('sessions.sendNow', {
+      sessionId: 'sess-1',
+      itemId: 'rep-3',
+    })
+  })
+
+  it('reserves --rise clearance in QueueStack across stack sizes so cards never protrude above its margin box into SessionLiveDock (#3183)', () => {
+    const cases = [
+      { count: 1, foldedRise: 0, openRise: 0 },
+      { count: 2, foldedRise: 6, openRise: 34 },
+      { count: 3, foldedRise: 12, openRise: 68 },
+      { count: 4, foldedRise: 12, openRise: 74 },
+      { count: 5, foldedRise: 12, openRise: 80 },
+      { count: 6, foldedRise: 12, openRise: 86 },
+      { count: 10, foldedRise: 12, openRise: 86 },
+    ]
+
+    for (const { count, foldedRise, openRise } of cases) {
+      const { container } = installFakeDom()
+      const root = createRoot(container as unknown as Element)
+      mountedRoot = root
+      const onError = vi.fn()
+      const queue = Array.from({ length: count }, (_, idx) => makeReportItem(`rep-${idx + 1}`))
+
+      flushSync(() => {
+        root.render(
+          createElement(QueueStack, {
+            session: makeSession({ queue }),
+            onError,
+          }),
+        )
+      })
+
+      const region = container.find((el) => el.getAttribute('role') === 'region')
+      expect(region).not.toBeNull()
+
+      const maxUpwardOffset = () => {
+        const cards = region!.findAll((el) =>
+          (el.getAttribute('class') ?? '').includes('kettu-queue__card'),
+        )
+        return Math.max(
+          ...cards.map((card) => {
+            const match = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(
+              String(card.style.transform ?? ''),
+            )
+            return match ? -Number(match[1]) || 0 : 0
+          }),
+        )
+      }
+
+      // Folded: --rise matches the highest peek card so it stays clear of siblings above.
+      expect(region!.style['--rise']).toBe(`${foldedRise}px`)
+      expect(maxUpwardOffset()).toBe(foldedRise)
+
+      // Opening the stack via keyboard focus increases --rise to match every fanned-open card and peek.
+      const firstCard = region!.find((el) =>
+        (el.getAttribute('class') ?? '').includes('kettu-queue__card'),
+      )
+      flushSync(() => {
+        firstCard!.dispatchEvent({ type: 'focusin' })
+      })
+      expect(region!.getAttribute('data-open')).toBe('true')
+      expect(region!.style['--rise']).toBe(`${openRise}px`)
+      expect(maxUpwardOffset()).toBe(openRise)
+
+      flushSync(() => root.unmount())
+      mountedRoot = null
+    }
+
+    // Verify CSS contract keeps .kettu-queue margin-top and open hit area bound to --rise.
+    const affectCss = readFileSync(join(import.meta.dirname, '../../styles/affect.css'), 'utf8')
+    const queueBlock = /\.kettu-queue\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
+    const openBeforeBlock =
+      /\.kettu-queue\[data-open\]::before\s*\{[^}]*\}/.exec(affectCss)?.[0] ?? ''
+    expect(queueBlock).toContain('margin: var(--rise, 0px) 14px -26px;')
+    expect(queueBlock).toContain('transition: margin-top 340ms cubic-bezier(0.22, 1, 0.36, 1);')
+    expect(openBeforeBlock).toContain('height: calc(100% + var(--rise, 0px));')
   })
 
   it('routes Mod+Enter through ComposerEditor domEventHandlers at Prec.highest before CodeMirror keymap', () => {

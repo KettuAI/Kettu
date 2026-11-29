@@ -32,7 +32,7 @@ import { restoreAttachments } from './composer/attachments'
 import { composerRunState } from './composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
-import { firstSendableQueuedPrompt, isQueuedPromptSendable, runQueuedSendNow } from './queue-send'
+import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } from './queue-send'
 
 function promptText(item: QueuedPrompt): string {
   return item.content
@@ -60,6 +60,19 @@ const EASE = 70 // ms; the list closes about 63% of the way to where it is heade
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+
+/**
+ * Vertical pixels the queue stack extends above its 58px base tab box so siblings above it
+ * (such as `SessionLiveDock` or above-editor extension widgets) stay clear of both folded peek
+ * cards and fanned-open rows.
+ */
+function queueStackRise(count: number, open: boolean): number {
+  if (count <= 1) return 0
+  if (!open) return Math.min(count - 1, 2) * PEEK
+  const shown = Math.min(count, SHOWN)
+  const foldedAbove = Math.min(Math.max(0, count - SHOWN), 3)
+  return (shown - 1) * STEP + foldedAbove * PEEK
+}
 
 /**
  * The prompts waiting for the running turn, tucked behind the composer: the next one in front, the
@@ -279,6 +292,8 @@ export function QueueStack({
     }
   }
 
+  const rise = queueStackRise(n, open)
+
   return (
     <div
       ref={root}
@@ -287,7 +302,7 @@ export function QueueStack({
       data-open={open || undefined}
       data-single={n === 1 || undefined}
       data-scrolling={scrolling || undefined}
-      style={{ '--shown': Math.min(n, SHOWN) } as CSSProperties}
+      style={{ '--shown': Math.min(n, SHOWN), '--rise': `${rise}px` } as CSSProperties}
       aria-label={t('queue.label', { count: n })}
       onPointerEnter={show}
       onPointerLeave={hide}
@@ -377,7 +392,7 @@ export function QueueStack({
               <Glyph icon={ArrowUp01Icon} size={12} />
             </span>
             <span className="kettu-queue__actions">
-              {running && isQueuedPromptSendable(item) && (
+              {running && canSendQueuedPromptNow(item) && (
                 <QueueAction
                   label={t('queue.sendNow')}
                   tip={t(steering ? 'queue.steer' : 'queue.stopAndSend')}
