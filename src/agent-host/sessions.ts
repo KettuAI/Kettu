@@ -380,6 +380,7 @@ import {
   type RenderedTurn,
 } from './carried-context'
 import {
+  MAX_DISMISSED_REFERENCES,
   MAX_SESSION_PULL_REQUESTS,
   type EarlierAgent,
   type JsonFile,
@@ -1685,17 +1686,36 @@ const CONNECTED: ReadonlySet<SessionStatus> = new Set([
 
 type FinishedTool = ToolEntry & { status: 'completed' | 'failed' }
 
+function githubReferenceKey(url: string): string | null {
+  const ref = githubReferenceOf(url)
+  if (!ref) return null
+  const scope = ref.kind === 'stack' ? 'stack:' : ''
+  return `${scope}${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()
+}
+
+function dismissedReferenceKeys(record: Pick<SessionRecord, 'dismissedReferences'>): Set<string> {
+  const keys = new Set<string>()
+  for (const url of record.dismissedReferences ?? []) {
+    const key = githubReferenceKey(url)
+    if (key) keys.add(key)
+  }
+  return keys
+}
+
 /** A row's pull requests: the ones it opened, newest first, then its branch's if not among them. */
 function sessionPullRequests(
   record: SessionRecord,
   branchUrl: string | null,
   git: GitServiceApi | null,
 ): SessionPullRequest[] {
+  const dismissed = dismissedReferenceKeys(record)
   const urls = [...(record.pullRequests ?? [])].reverse()
   if (branchUrl && !urls.includes(branchUrl)) urls.push(branchUrl)
   return urls.flatMap((url) => {
     const ref = githubReferenceOf(url)
     if (ref?.kind !== 'pull') return []
+    const key = githubReferenceKey(url)
+    if (key && dismissed.has(key)) return []
     const known = git?.knownPullRequest(url) ?? null
     return [
       {
@@ -2092,12 +2112,15 @@ export class SessionManager {
       attention = 'error'
     else if (live ? live.unread : this.persistedUnread(record)) attention = 'unread'
     const git = this.deps.git()
-    const pr =
+    const dismissed = dismissedReferenceKeys(record)
+    const rawPr =
       record.branch && git
         ? (git.branchPullRequests(workDir(record)).get(record.branch) ??
           git.branchPullRequests(record.projectPath).get(record.branch) ??
           null)
         : null
+    const rawPrKey = rawPr ? githubReferenceKey(rawPr.url) : null
+    const pr = rawPr && (!rawPrKey || !dismissed.has(rawPrKey)) ? rawPr : null
     return {
       id: record.id,
       agentId: record.agentId,
@@ -2121,6 +2144,9 @@ export class SessionManager {
       branch: record.branch,
       pr: pr ? { number: pr.number, state: pr.state, url: pr.url } : null,
       prs: sessionPullRequests(record, pr?.url ?? null, git),
+      ...(record.dismissedReferences && record.dismissedReferences.length > 0
+        ? { dismissedReferences: [...record.dismissedReferences] }
+        : {}),
       cache: record.cache ?? null,
       model: record.model ?? null,
       pinnedAt: record.pinnedAt ?? null,
@@ -5955,7 +5981,15 @@ export class SessionManager {
     try {
       const stored = await store.outputs(record.id, this.deps.artifactAccount?.() ?? null)
       if (!stored || !this.isCurrent(record, stored.head)) return none
-      return { ...stored.outputs, turnStartedAt: none.turnStartedAt }
+      const dismissed = dismissedReferenceKeys(record)
+      const references =
+        dismissed.size === 0
+          ? stored.outputs.references
+          : stored.outputs.references.filter((url) => {
+              const key = githubReferenceKey(url)
+              return !key || !dismissed.has(key)
+            })
+      return { ...stored.outputs, references, turnStartedAt: none.turnStartedAt }
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -16168,6 +16202,42 @@ export class SessionManager {
   }
 
   /**
+   * Detaches a GitHub PR, issue or stack reference from this session so neither the board nor the
+   * sidebar lists it again on future scans or branch polls.
+   */
+  dismissReference(sessionId: string, url: string): void {
+    const ref = githubReferenceOf(url)
+    if (!ref) return
+    const key = githubReferenceKey(ref.url)
+    if (!key) return
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.recordOf(sessionId)
+    let changed = false
+    const dismissed = dismissedReferenceKeys(record)
+    if (!dismissed.has(key)) {
+      record.dismissedReferences = [...(record.dismissedReferences ?? []), ref.url].slice(
+        -MAX_DISMISSED_REFERENCES,
+      )
+      changed = true
+    }
+    if (record.pullRequests) {
+      const kept = record.pullRequests.filter((item) => githubReferenceKey(item) !== key)
+      if (kept.length !== record.pullRequests.length) {
+        if (kept.length > 0) record.pullRequests = kept
+        else delete record.pullRequests
+        changed = true
+      }
+    }
+    if (!changed) return
+    if (live) {
+      this.persist(live)
+      this.touch(sessionId)
+    } else {
+      this.saveRecord(sessionId)
+    }
+  }
+
+  /**
    * Takes a top-level session off the list, closed, with its sub-sessions; the index keeps them.
    * Without them, its subagents still go with it, and the sub-sessions in the list leave its tree
    * to stay there as sessions of their own until it is restored.
@@ -18746,8 +18816,13 @@ export class SessionManager {
     const opened = drafts.flatMap((draft) =>
       draft.event === 'pull_request' && GITHUB_PULL_REQUEST_URL.test(draft.url) ? [draft.url] : [],
     )
+    const dismissed = dismissedReferenceKeys(live.record)
     const known = live.record.pullRequests ?? []
-    const added = opened.filter((url) => !known.includes(url))
+    const added = opened.filter((url) => {
+      if (known.includes(url)) return false
+      const key = githubReferenceKey(url)
+      return !key || !dismissed.has(key)
+    })
     if (added.length > 0) {
       live.record.pullRequests = [...known, ...added].slice(-MAX_SESSION_PULL_REQUESTS)
       this.persist(live)

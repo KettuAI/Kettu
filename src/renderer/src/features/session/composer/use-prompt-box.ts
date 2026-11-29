@@ -278,6 +278,33 @@ export function usePromptBox({
     [draft, source],
   )
 
+  /** Inserts `added` inline right after the current caret/selection with surrounding spacing. */
+  const insertAtCaret = useCallback(
+    (added: string) => {
+      const current = editor.current?.text() ?? source.text
+      const sel = editor.current?.selection() ?? { from: current.length, to: current.length }
+      const before = current.slice(0, sel.from)
+      const after = current.slice(sel.to)
+      const needLeadingSpace = before.length > 0 && !/\s$/.test(before)
+      const needTrailingSpace = after.length === 0 || !/^\s/.test(after)
+      const snippet = `${needLeadingSpace ? ' ' : ''}${added}${needTrailingSpace ? ' ' : ''}`
+      if (editor.current) {
+        editor.current.insert(snippet)
+        const next = editor.current.text()
+        const caret = editor.current.selection().to
+        source.set(next, caret)
+        writeDraft(draft, next)
+      } else {
+        const next = `${before}${snippet}${after}`
+        const caret = before.length + snippet.length
+        source.set(next, caret)
+        writeDraft(draft, next)
+      }
+      requestAnimationFrame(() => editor.current?.focus())
+    },
+    [draft, source],
+  )
+
   /** Puts a mention after what the box holds, in the same line, with a space after it. */
   const addMention = useCallback(
     (mention: string) => {
@@ -345,6 +372,13 @@ export function usePromptBox({
           closeHistory()
           addText(event.text)
         }
+        if (
+          event.kind === 'insert-at-caret' &&
+          (event.sessionId ? event.sessionId === sessionId : focused.current)
+        ) {
+          closeHistory()
+          insertAtCaret(event.text)
+        }
         if (event.kind === 'command-into-composer' && event.sessionId === sessionId) {
           closeHistory()
           addCommand(event.name, event.skill)
@@ -354,7 +388,17 @@ export function usePromptBox({
           addMention(event.mention)
         }
       }),
-    [draft, sessionId, paneId, source, closeHistory, addText, addCommand, addMention],
+    [
+      draft,
+      sessionId,
+      paneId,
+      source,
+      closeHistory,
+      addText,
+      insertAtCaret,
+      addCommand,
+      addMention,
+    ],
   )
 
   /** Typing changed the text: its state, its draft, and a slash list Esc closed. */

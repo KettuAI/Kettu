@@ -310,8 +310,10 @@ export function ComposerEditor({
               keydown: (event) => keyDown(event),
               paste: (event) => pasted(event),
               // Files dropped on the box are attachments, which the column's drop handler adds;
-              // CodeMirror would type their contents.
-              drop: (event) => !!event.dataTransfer?.types.includes('Files'),
+              // board references are inserted at the active caret by the composer's drop handler.
+              drop: (event) =>
+                !!event.dataTransfer?.types.includes('Files') ||
+                !!event.dataTransfer?.types.includes('application/x-kettu-board-ref'),
               focus: () => {
                 focused()
                 return false

@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { subagentRunning } from '@shared/session-groups'
 import type { BackgroundTaskView, ThreadState } from '@shared/thread'
 import { labelText, toolLabel } from '@renderer/features/session/entries/helpers'
@@ -175,6 +176,57 @@ export function threadArtifacts({
     .reverse()
   written.set(order, artifacts)
   return artifacts
+}
+
+const HTTPS_GITHUB_URL =
+  /https:\/\/(?:www\.)?github\.com\/[^\s<>"'`)\]}\u3000-\u303f\u4e00-\u9fff]+/g
+
+function extractGitHubReferences(text: string): string[] {
+  if (!text.includes('github.com/')) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (href: string) => {
+    const cleaned = href.replace(/[.,;:!?]+$/, '')
+    const ref = githubReferenceFromLink(cleaned)
+    if (!ref || seen.has(ref.url)) return
+    seen.add(ref.url)
+    out.push(ref.url)
+  }
+  for (const match of text.matchAll(HTTPS_GITHUB_URL)) push(match[0])
+  for (const link of schemelessGitHubLinks(text)) push(link.url)
+  return out
+}
+
+/**
+ * Canonical GitHub PR/issue/stack URLs mentioned in live thread replies and prompts, latest first.
+ * Keeps the board's Status section responsive in real time without waiting on SQLite output polling.
+ */
+export function threadReferences({ order, byId }: Pick<ThreadState, 'order' | 'byId'>): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (let i = order.length - 1; i >= 0; i--) {
+    const entry = byId[order[i]!]
+    if (!entry) continue
+    let text: string
+    if (entry.kind === 'agent') {
+      text = entry.markdown
+    } else if (entry.kind === 'user') {
+      text = entry.content
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .filter(Boolean)
+        .join('\n')
+    } else {
+      continue
+    }
+    const found = extractGitHubReferences(text)
+    for (let j = found.length - 1; j >= 0; j--) {
+      const url = found[j]!
+      if (seen.has(url)) continue
+      seen.add(url)
+      out.push(url)
+    }
+  }
+  return out
 }
 
 /** The counts in words, each null when zero: "3 running" and "1 needs you". */

@@ -1,6 +1,5 @@
-import { useId, useState, type ReactNode } from 'react'
-import { ArrowRight01Icon, Cancel01Icon, StopIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
+import { useId, useState } from 'react'
+import { Cancel01Icon, StopIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BackgroundTaskView } from '@shared/thread'
@@ -17,60 +16,7 @@ import { Fold } from './row-parts'
 import { TaskDetail } from './task-detail'
 import { useTaskOutput } from './use-task-output'
 
-/**
- * What ended, of one kind, behind a line that counts it and its failures. It opens in place to
- * one line each; the rows are made only once it has been opened.
- */
-export function EndedGroup({
-  icon,
-  name,
-  count,
-  failed,
-  open: initial = false,
-  children,
-}: {
-  icon: IconSvgElement
-  name: string
-  count: number
-  failed: number
-  /** Starts opened, as when nothing runs above it. */
-  open?: boolean
-  children: ReactNode
-}) {
-  const { t } = useTranslation('board')
-  const id = useId()
-  const [open, setOpen] = useState(initial)
-  const [made, setMade] = useState(initial)
-  return (
-    <div className="kb-group" data-open={open || undefined}>
-      <button
-        type="button"
-        className="kb-sum"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => {
-          setMade(true)
-          setOpen(!open)
-        }}
-      >
-        <span className="kb-sum__mark">
-          <PaneIcon icon={icon} size={15} />
-        </span>
-        <span className="kb-sum__name">{name}</span>
-        {failed > 0 && (
-          <span className="kb-sum__failed">{t('earlier.failed', { count: failed })}</span>
-        )}
-        <span className="kb-sum__n">{count}</span>
-        <PaneIcon icon={ArrowRight01Icon} size={13} className="kb-sum__chev" />
-      </button>
-      <Fold id={id} open={open}>
-        {made && <div className="kb-ended">{children}</div>}
-      </Fold>
-    </div>
-  )
-}
-
-/** A sub-agent that ended: how it ended, its name and how long it took. A click opens its page. */
+/** A sub-agent that ended, rendered inside the Agents section's `+N` history drawer. */
 export function EndedAgent({
   child,
   digest,
@@ -106,8 +52,8 @@ export function EndedAgent({
 const TASK_STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' } as const
 
 /**
- * A command that ended. A click opens what it ran and the end of its output in place; a command
- * that ran on in its tool call shows its output in that call instead.
+ * A command that ended, rendered inside the Terminals section's `+N` history drawer.
+ * Clicking opens its command and tail output in place.
  */
 export function EndedTask({ sessionId, task }: { sessionId: string; task: BackgroundTaskView }) {
   const { t } = useTranslation('board')

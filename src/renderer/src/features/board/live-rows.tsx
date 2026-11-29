@@ -1,5 +1,6 @@
 import { useId, useState } from 'react'
 import {
+  ArrowUpRight01Icon,
   Clock01Icon,
   ComputerTerminal01Icon,
   StopIcon,
@@ -10,16 +11,16 @@ import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BackgroundTaskView } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Button } from '@renderer/components/ui/button'
 import {
   useLoadSubagent,
   type SubagentDigestOf,
 } from '@renderer/features/session/subagent/progress'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openSession, toggleTerminal } from '@renderer/stores/view'
 import { askedStep, currentStep, lastLine, subagentWaiting } from './board-model'
 import { Clock, Countdown, Fold } from './row-parts'
+import { StatusRow } from './status-row'
 import { TaskDetail } from './task-detail'
 import { useStopTask } from './use-stop-task'
 import { useTaskOutput } from './use-task-output'
@@ -29,18 +30,18 @@ const GLANCE_MS = 5_000
 const OPEN_MS = 2_000
 
 /**
- * A sub-agent at work: its agent's mark, its name and clock, and under them its type and the
- * step it is on. One that waits for the user is tinted and says what it asks, with Review in
- * the clock's place. A click opens its page. `compact` keeps only the first line.
+ * A live sub-agent or child session rendered with the unified `StatusRow` grammar:
+ * - Row 1: agent mark (orange dot when waiting), title + type/role subinfo, elapsed clock + 2-char label
+ * - Row 2: current step (shimmer) or waiting question, with hover-revealed open trigger in `trailing`
  */
 export function AgentLive({
   child,
   digest,
-  compact,
+  compact = false,
 }: {
   child: SessionSummary
   digest: SubagentDigestOf['digest']
-  compact: boolean
+  compact?: boolean
 }) {
   const { t } = useTranslation('board')
   useLoadSubagent(child, true)
@@ -50,64 +51,77 @@ export function AgentLive({
   const one = compact && !waiting
   // A sub-agent that ran before keeps no start for this run unless turnStartedAt is reported.
   const startedAt = child.turnStartedAt ?? (digest?.durationMs == null ? child.createdAt : null)
+  const shortRole =
+    child.description && child.description.length <= 18 ? child.description : undefined
+  const longDescription =
+    child.description && child.description.length > 18 ? child.description : undefined
+  const subinfo = shortRole ?? (child.origin === 'subagent' ? 'subagent' : undefined)
+  const step = currentStep(digest, child.projectPath)
+
   return (
     <div className="kb-item" data-wait={waiting || undefined}>
-      <div className="kb-live" data-one={one || undefined}>
-        <button
-          type="button"
-          className="kb-hit"
-          aria-label={t('actions.openTitle', { title })}
-          onClick={open}
-        />
-        <span className="kb-mark">
+      <StatusRow
+        hitTarget={
+          <button
+            type="button"
+            className="kb-hit"
+            aria-label={t('actions.openTitle', { title })}
+            onClick={open}
+          />
+        }
+        icon={
           <AgentMark agent={child.agentId} hostId={hostOfSession(child)} size={14} dot={null} />
-          {waiting && <i className="kb-mark__badge" />}
-        </span>
-        <span className="kb-live__name">{title}</span>
-        {waiting ? (
-          <Button size="xs" className="kb-live__review kb-live__act" onClick={open}>
-            {t('actions.review')}
-          </Button>
-        ) : (
-          startedAt !== null && (
-            <span className="kb-live__end">
-              <Clock since={startedAt} />
+        }
+        iconTone={waiting ? 'reject' : 'info'}
+        badgeDot={waiting}
+        title={title}
+        subinfo={subinfo}
+        metric={startedAt !== null ? <Clock since={startedAt} /> : undefined}
+        label={waiting ? t('status.agent.waiting') : t('status.agent.running')}
+        labelTone={waiting ? 'reject' : 'info'}
+        subtitle={
+          one ? undefined : waiting ? (
+            <span className="kb-sub-seg kb-sub-seg--flex">
+              {askedStep(digest, child.projectPath) ?? t('step.waiting')}
+            </span>
+          ) : (
+            <span className="kb-sub-seg kb-sub-seg--flex shimmer">
+              {step ?? longDescription ?? t('step.starting')}
             </span>
           )
-        )}
-        {!one && (
-          <span className="kb-live__what">
-            {waiting ? (
-              (askedStep(digest, child.projectPath) ?? t('step.waiting'))
-            ) : (
-              <>
-                {child.description && <span className="kb-live__type">{child.description} · </span>}
-                <span className="shimmer">
-                  {currentStep(digest, child.projectPath) ?? t('step.starting')}
-                </span>
-              </>
-            )}
-          </span>
-        )}
-      </div>
+        }
+        trailing={
+          <button
+            type="button"
+            className="kb-trail-btn"
+            aria-label={waiting ? t('actions.review') : t('actions.openTitle', { title })}
+            title={waiting ? t('actions.review') : t('actions.openTitle', { title })}
+            onClick={(event) => {
+              event.stopPropagation()
+              open()
+            }}
+          >
+            <PaneIcon icon={ArrowUpRight01Icon} size={11} />
+          </button>
+        }
+        trailingOnHover
+      />
     </div>
   )
 }
 
 /**
- * A command or monitor the agent left running: its mark, name and clock, and under them the last
- * line it printed. A click opens it in place, where the second line is the command itself and
- * its output follows; Stop shows beside the clock on hover and stops this one task. A command
- * that runs on in its tool call has neither, so its row only names the command.
+ * A running command, monitor or schedule rendered with the unified `StatusRow` grammar.
+ * Clicking a background task opens its command and tail output in place via `Fold`.
  */
 export function TaskLive({
   sessionId,
   task,
-  compact,
+  compact = false,
 }: {
   sessionId: string
   task: BackgroundTaskView
-  compact: boolean
+  compact?: boolean
 }) {
   if (task.entryId !== undefined) return <CallLive task={task} compact={compact} />
   return <TaskRow sessionId={sessionId} task={task} compact={compact} />
@@ -120,26 +134,48 @@ function taskIcon(task: BackgroundTaskView) {
   return ComputerTerminal01Icon
 }
 
+function taskSubinfo(task: BackgroundTaskView): string | undefined {
+  if (task.schedule?.mode === 'timer') return 'timer'
+  if (task.schedule?.mode === 'cron') return 'cron'
+  if (task.kind === 'monitor') return 'watch'
+  return undefined
+}
+
 function CallLive({ task, compact }: { task: BackgroundTaskView; compact: boolean }) {
+  const { t } = useTranslation('board')
   const schedule = task.schedule
+  const isScheduled = schedule?.mode === 'timer' || schedule?.mode === 'cron'
+  const label = isScheduled
+    ? t('status.terminal.scheduled')
+    : task.kind === 'monitor'
+      ? t('status.terminal.watching')
+      : t('status.terminal.running')
+  const tone = isScheduled || task.kind === 'monitor' ? 'info' : 'success'
+
   return (
     <div className="kb-item">
-      <div className="kb-live" data-kind="task" data-one={compact || undefined}>
-        <span className="kb-mark">
-          <PaneIcon icon={taskIcon(task)} size={14} />
-        </span>
-        <span className="kb-live__name">{task.title}</span>
-        <span className="kb-live__end">
-          {schedule?.mode === 'timer' && schedule.fireAt !== undefined ? (
+      <StatusRow
+        icon={<PaneIcon icon={taskIcon(task)} size={13} />}
+        iconTone={tone}
+        title={task.title}
+        subinfo={taskSubinfo(task)}
+        metric={
+          schedule?.mode === 'timer' && schedule.fireAt !== undefined ? (
             <Countdown until={schedule.fireAt} />
           ) : (
             <Clock since={task.startedAt} />
-          )}
-        </span>
-        {!compact && (
-          <span className="kb-live__what kb-live__what--mono">{task.command ?? task.title}</span>
-        )}
-      </div>
+          )
+        }
+        label={label}
+        labelTone={tone}
+        subtitle={
+          compact ? undefined : (
+            <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">
+              {task.command ?? task.title}
+            </span>
+          )
+        }
+      />
     </div>
   )
 }
@@ -164,40 +200,67 @@ function TaskRow({
   const { stop, stopping, error } = useStopTask(sessionId, task.id)
   const command = task.command ?? task.title
   const one = compact && !open
+  const isMonitor = task.kind === 'monitor'
+  const tone = isMonitor ? 'info' : 'success'
+
   return (
     <div className="kb-item" data-open={open || undefined}>
-      <div className="kb-live" data-kind="task" data-one={one || undefined}>
-        <button
-          type="button"
-          className="kb-hit"
-          aria-label={task.title}
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={() => setOpen(!open)}
-        />
-        <span className="kb-mark">
-          <PaneIcon icon={task.kind === 'monitor' ? ViewIcon : ComputerTerminal01Icon} size={14} />
-        </span>
-        <span className="kb-live__name">{task.title}</span>
-        <span className="kb-live__end">
+      <StatusRow
+        hitTarget={
           <button
             type="button"
-            className="kb-stop kb-live__act"
-            aria-label={t('actions.stopTitle', { title: task.title })}
-            title={t('actions.stop')}
-            disabled={stopping}
-            onClick={stop}
-          >
-            <PaneIcon icon={StopIcon} size={13} />
-          </button>
-          <Clock since={task.startedAt} />
-        </span>
-        {!one && (
-          <span className="kb-live__what kb-live__what--mono">
-            {open ? command : ((output.text ? lastLine(output.text) : null) ?? command)}
-          </span>
-        )}
-      </div>
+            className="kb-hit"
+            aria-label={task.title}
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen(!open)}
+          />
+        }
+        icon={<PaneIcon icon={isMonitor ? ViewIcon : ComputerTerminal01Icon} size={13} />}
+        iconTone={tone}
+        title={task.title}
+        subinfo={taskSubinfo(task)}
+        metric={<Clock since={task.startedAt} />}
+        label={isMonitor ? t('status.terminal.watching') : t('status.terminal.running')}
+        labelTone={tone}
+        subtitle={
+          one ? undefined : (
+            <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">
+              {open ? command : ((output.text ? lastLine(output.text) : null) ?? command)}
+            </span>
+          )
+        }
+        trailing={
+          <>
+            <button
+              type="button"
+              className="kb-trail-btn"
+              aria-label={t('actions.openTerminal')}
+              title={t('actions.openTerminal')}
+              onClick={(event) => {
+                event.stopPropagation()
+                toggleTerminal(sessionId, true)
+              }}
+            >
+              <PaneIcon icon={ArrowUpRight01Icon} size={11} />
+            </button>
+            <button
+              type="button"
+              className="kb-trail-btn kb-trail-btn--danger"
+              aria-label={t('actions.stopTitle', { title: task.title })}
+              title={t('actions.stop')}
+              disabled={stopping}
+              onClick={(event) => {
+                event.stopPropagation()
+                stop()
+              }}
+            >
+              <PaneIcon icon={StopIcon} size={11} />
+            </button>
+          </>
+        }
+        trailingOnHover
+      />
       {error && (
         <p role="alert" className="kb-item__error">
           {error}

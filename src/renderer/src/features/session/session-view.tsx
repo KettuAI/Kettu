@@ -265,7 +265,7 @@ function SessionBody({
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <ProjectPathContext value={folder}>
               {/* The drop zone covers the thread and leaves the composer in view. */}
-              <div className="relative flex min-h-0 flex-1 flex-col">
+              <div className="relative flex min-h-0 flex-1 flex-col" data-thread-body={sessionId}>
                 {summary.task && <StepSentBack summary={summary} />}
                 {body}
                 <DropOverlay shown={drop.over} starting={status === 'starting'} agentName={name} />

@@ -177,6 +177,40 @@ describe('the session index', () => {
       expect((await index())?.sessions.map((record) => record.id)).toEqual([summary.id]),
     )
   })
+
+  it('persists dismissed GitHub references and keeps them out of summary.prs and future gitEvents', async () => {
+    const { sessions } = manager({}, { agents: lists(['acp-dismiss']) })
+    await sessions.load()
+    const created = await sessions.importSession({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      acpSessionId: 'acp-dismiss',
+    })
+    const prUrl = 'https://github.com/KettuAI/Kettu/pull/3059'
+    const issueUrl = 'https://github.com/KettuAI/Kettu/issues/3028'
+
+    // Seed an opened PR through the stored record, then dismiss both a PR and an issue.
+    let saved: SessionsFile | null = null
+    await vi.waitFor(async () => {
+      saved = await index()
+      expect(saved?.sessions).toHaveLength(1)
+    })
+    saved!.sessions[0]!.pullRequests = [prUrl]
+    const reload = manager({}, { agents: lists(['acp-dismiss']) })
+    reload.file.save(saved!)
+    await reload.file.flush()
+    await reload.sessions.load()
+    expect(reload.sessions.summary(created.id).prs?.map((pr) => pr.url)).toEqual([prUrl])
+
+    reload.sessions.dismissReference(created.id, prUrl)
+    reload.sessions.dismissReference(created.id, issueUrl)
+
+    expect(reload.sessions.summary(created.id).prs).toEqual([])
+    await reload.file.flush()
+    const next = (await index())!
+    expect(next.sessions[0]?.pullRequests).toBeUndefined()
+    expect(next.sessions[0]?.dismissedReferences).toEqual([prUrl, issueUrl])
+  })
 })
 
 describe('importing a session from a terminal', () => {

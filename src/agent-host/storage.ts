@@ -11,6 +11,7 @@ import type {
 } from '@shared/agent-host'
 import {
   GITHUB_PULL_REQUEST_URL,
+  githubReferenceOf,
   type ProjectWorktreeSettings,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
@@ -392,6 +393,7 @@ export interface ProjectsFile {
 
 /** How many opened pull requests a session keeps; the oldest go first. */
 export const MAX_SESSION_PULL_REQUESTS = 20
+export const MAX_DISMISSED_REFERENCES = 200
 
 /** A role a session started as; `name` is the role's own name, `title` what the user sees. */
 export interface SessionRole {
@@ -435,6 +437,7 @@ export interface SessionRecord {
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
   configDir?: string // the configuration folder picked for its agent when it was created
   pullRequests?: string[] // the pull requests it opened, oldest first, by their github.com URL
+  dismissedReferences?: string[] // GitHub PR/issue/stack URLs the user detached from this session
   /** The agents that had the session before its current one took over, oldest first. */
   earlier?: EarlierAgent[]
   /** A takeover whose first turn has not gone to its agent yet. */
@@ -1360,6 +1363,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...(isString(item.configDir) && item.configDir !== '' ? { configDir: item.configDir } : {}),
       ...pullRequestsOf(item.pullRequests),
+      ...dismissedReferencesOf(item.dismissedReferences),
       ...earlierOf(item.earlier),
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
@@ -1733,6 +1737,25 @@ function pullRequestsOf(value: unknown): { pullRequests?: string[] } {
     ),
   ].slice(-MAX_SESSION_PULL_REQUESTS)
   return urls.length > 0 ? { pullRequests: urls } : {}
+}
+
+/** GitHub references detached from a session; invalid URLs and repeats are dropped. */
+function dismissedReferencesOf(value: unknown): { dismissedReferences?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const seen = new Set<string>()
+  const urls: string[] = []
+  for (const raw of value) {
+    if (!isString(raw)) continue
+    const ref = githubReferenceOf(raw)
+    if (!ref) continue
+    const key =
+      `${ref.kind === 'stack' ? 'stack:' : ''}${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    urls.push(ref.url)
+  }
+  const kept = urls.slice(-MAX_DISMISSED_REFERENCES)
+  return kept.length > 0 ? { dismissedReferences: kept } : {}
 }
 
 function leftSubSessionsOf(value: unknown): { leftSubSessions?: string[] } {

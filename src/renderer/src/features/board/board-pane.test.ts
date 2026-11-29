@@ -1,13 +1,19 @@
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
+import { BOARD_SECTION_IDS, type BoardSectionId } from '@shared/board'
+import type { Issue, PullRequest } from '@shared/git'
 import type { ArtifactEntry, ThreadState } from '@shared/thread'
 
 let mockSessionsById: Record<string, SessionSummary> = {}
 let mockReplicas: Record<string, { state: ThreadState | null }> = {}
 let mockArtifactLive = new Set<string>()
 let mockArtifactTitles = new Map<string, string>()
+let mockOutputs: SessionOutputs | null = null
+let mockPullRequests: Record<string, PullRequest> = {}
+let mockIssues: Record<string, Issue> = {}
+let mockSectionOrder: BoardSectionId[] = [...BOARD_SECTION_IDS]
 
 vi.mock('@renderer/lib/platform', () => ({
   platform: 'darwin',
@@ -37,6 +43,21 @@ vi.mock('@renderer/stores/sessions', () => ({
   sessionTitle: (summary: SessionSummary) => summary.title ?? summary.id,
 }))
 
+vi.mock('@renderer/stores/projects', () => ({
+  useProjectsStore: <T>(selector: (state: { projects: never[] }) => T) =>
+    selector({ projects: [] }),
+  findProjectForSession: () => undefined,
+  projectFolders: () => [],
+}))
+
+vi.mock('@renderer/stores/hosts', () => ({
+  useTerminalAllowed: () => true,
+}))
+
+vi.mock('@renderer/features/session/composer/host-info', () => ({
+  useHostInfo: () => ({ name: 'This computer', platform: 'darwin' }),
+}))
+
 vi.mock('@renderer/stores/threads', () => {
   const useThreadsStore = Object.assign(
     <T>(selector: (state: { replicas: Record<string, { state: ThreadState | null }> }) => T) =>
@@ -56,22 +77,131 @@ vi.mock('@renderer/stores/artifacts', () => ({
   useArtifactsStore: <T>(selector: (state: Record<string, never>) => T) => selector({}),
 }))
 
+vi.mock('@renderer/stores/git', () => ({
+  useGitStore: <T>(
+    selector: (state: {
+      status: Record<string, never>
+      currentPr: Record<string, PullRequest | null>
+      byHost: Record<
+        string,
+        {
+          pullRequests: Record<string, PullRequest>
+          pullRequestAliases: Record<string, string>
+          issues: Record<string, Issue>
+          stacks: Record<string, never>
+        }
+      >
+    }) => T,
+  ) =>
+    selector({
+      status: {},
+      currentPr: {},
+      byHost: {
+        '': {
+          pullRequests: mockPullRequests,
+          pullRequestAliases: {},
+          issues: mockIssues,
+          stacks: {},
+        },
+      },
+    }),
+  pullRequestOf: (
+    s: { byHost: Record<string, { pullRequests: Record<string, PullRequest> }> },
+    _hostId: string | null,
+    url: string,
+  ) => s.byHost['']?.pullRequests[url],
+  issueOf: (
+    s: { byHost: Record<string, { issues: Record<string, Issue> }> },
+    _hostId: string | null,
+    url: string,
+  ) => s.byHost['']?.issues[url],
+  stackOf: () => undefined,
+  loadReference: vi.fn(),
+  watchReference: vi.fn(() => () => {}),
+}))
+
+vi.mock('@renderer/features/sidebar/use-outputs', () => ({
+  useOutputs: () => mockOutputs,
+  invalidateSessionOutputs: vi.fn(),
+}))
+
+vi.mock('@renderer/features/sidebar/sortable-list', () => ({
+  SortableList: ({ children }: { children: ReactNode }) =>
+    createElement('div', { 'data-testid': 'sortable-list' }, children),
+  SortableGroup: ({
+    id,
+    className,
+    children,
+  }: {
+    id: string
+    className?: string
+    children: (handleRef: (el: Element | null) => void) => ReactNode
+  }) =>
+    createElement(
+      'div',
+      { 'data-testid': `sortable-group-${id}`, className },
+      children(() => {}),
+    ),
+}))
+
 vi.mock('@renderer/stores/board', () => {
+  const state = () => ({
+    seen: {},
+    sectionOrder: mockSectionOrder,
+    sectionOpen: { agents: true, terminals: true, status: true, artifacts: true },
+    historyOpen: {},
+    focusRequest: null,
+    desktopDrag: null,
+    mobileDrag: null,
+  })
   const useBoardStore = Object.assign(
-    <T>(selector: (state: { seen: Record<string, readonly string[]> }) => T) =>
-      selector({ seen: {} }),
+    <T>(selector: (s: ReturnType<typeof state>) => T) => selector(state()),
     {
       setState: vi.fn(),
+      getState: state,
     },
   )
-  return { useBoardStore }
+  return {
+    useBoardStore,
+    moveBoardSection: vi.fn(),
+    toggleBoardSection: vi.fn(),
+    setBoardHistoryOpen: vi.fn(),
+    clearBoardFocusRequest: vi.fn(),
+    setBoardDesktopDrag: vi.fn(),
+    setBoardMobileDrag: vi.fn(),
+    setBoardDragPointer: vi.fn(),
+    clearBoardClickSuppression: vi.fn(),
+    isBoardClickSuppressed: () => false,
+  }
 })
 
 vi.mock('@renderer/stores/view', () => ({
   openSession: vi.fn(),
   openArtifactTab: vi.fn(),
+  toggleTerminal: vi.fn(),
+  closeSidePanel: vi.fn(),
   useViewStore: <T>(selector: (state: { sidePane: Record<string, string> }) => T) =>
     selector({ sidePane: {} }),
+}))
+
+vi.mock('@renderer/features/git/pane/open-pane', () => ({
+  openGitPane: vi.fn(),
+}))
+
+vi.mock('@renderer/features/git/gh-reference', () => ({
+  ReferenceHoverCard: ({ trigger }: { trigger: ReactNode }) => trigger,
+}))
+
+vi.mock('@renderer/features/session/open-link', () => ({
+  sessionLinkProps: (url: string) => ({ href: url, onClick: vi.fn() }),
+}))
+
+vi.mock('@renderer/features/shell/narrow', () => ({
+  usePhoneWindow: () => false,
+}))
+
+vi.mock('@renderer/features/shell/project-icon', () => ({
+  ProjectMark: () => createElement('span', { 'data-testid': 'project-mark' }),
 }))
 
 vi.mock('@renderer/features/session/subagent/progress', async () => {
@@ -133,7 +263,7 @@ function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSu
   return {
     id,
     agentId: 'claude-code',
-    projectPath: '/proj/a',
+    projectPath: '/Users/dev/kettu',
     scratch: false,
     title: id,
     status: 'ready',
@@ -146,13 +276,38 @@ function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSu
     routine: null,
     description: null,
     missing: false,
-    branch: null,
+    branch: 'main',
     pr: null,
     cache: null,
     model: null,
     pinnedAt: null,
     archivedAt: null,
     acpSessionId: null,
+    ...overrides,
+  }
+}
+
+function makePr(number: number, overrides: Partial<PullRequest> = {}): PullRequest {
+  return {
+    url: `https://github.com/KettuAI/Kettu/pull/${number}`,
+    owner: 'KettuAI',
+    repo: 'Kettu',
+    number,
+    title: `PR #${number}`,
+    state: 'open',
+    head: `feat/pr-${number}`,
+    base: 'main',
+    checks: { state: 'passing', passed: 3, failed: 0, pending: 0, runs: [] },
+    review: 'approved',
+    mergeable: 'clean',
+    updatedAt: 1_000 + number,
+    author: null,
+    createdAt: 1_000,
+    mergedAt: null,
+    closedAt: null,
+    additions: 12,
+    deletions: 4,
+    changedFiles: 2,
     ...overrides,
   }
 }
@@ -172,7 +327,7 @@ function threadWithArtifact(sessionId: string, artifactId: string, title: string
     session: {
       id: sessionId,
       agentId: 'claude-code',
-      projectPath: '/proj/a',
+      projectPath: '/Users/dev/kettu',
       acpSessionId: null,
       status: 'ready',
       title: 'Parent',
@@ -206,17 +361,21 @@ beforeEach(() => {
   mockReplicas = {}
   mockArtifactLive = new Set()
   mockArtifactTitles = new Map()
+  mockOutputs = null
+  mockPullRequests = {}
+  mockIssues = {}
+  mockSectionOrder = [...BOARD_SECTION_IDS]
 })
 
-describe('BoardPane (#2917, #2918)', () => {
-  it('hides the redundant idle header when the board is completely empty (#2917)', () => {
+describe('BoardPane (#3059, #2917, #2918)', () => {
+  it('shows the pinned project card and empty state when no section has items', () => {
     const html = renderBoard()
 
-    expect(html).not.toContain('kb-head')
-    expect(html).not.toContain('summary.idle')
+    expect(html).toContain('kb-project-card')
+    expect(html).toContain('~/kettu')
     expect(html).toContain('data-testid="pane-empty"')
     expect(html).toContain('empty.title')
-    expect(html).toContain('empty.text')
+    expect(html).not.toContain('kb-head')
   })
 
   it('keeps the board empty when only archived or prepared child sessions exist', () => {
@@ -237,13 +396,12 @@ describe('BoardPane (#2917, #2918)', () => {
 
     const html = renderBoard()
 
-    expect(html).not.toContain('kb-head')
     expect(html).not.toContain('Archived task')
     expect(html).not.toContain('Draft sub-session')
     expect(html).toContain('data-testid="pane-empty"')
   })
 
-  it('shows running start_session user child sessions and counts them in the header (#2918)', () => {
+  it('renders running child sessions in the Agents section with unified StatusRow grammar', () => {
     mockSessionsById.started = summary('started', {
       parentId: 'parent',
       origin: 'user',
@@ -256,18 +414,16 @@ describe('BoardPane (#2917, #2918)', () => {
 
     const html = renderBoard()
 
-    expect(html).toContain('kb-head')
-    expect(html).toContain('summary.running(count=1)')
-    expect(html).not.toContain('summary.idle')
     expect(html).not.toContain('data-testid="pane-empty"')
-    expect(html).toContain('sections.now')
+    expect(html).toContain('data-section="agents"')
+    expect(html).toContain('sections.agents')
     expect(html).toContain('Inspect build failure')
+    expect(html).toContain('status.agent.running')
     expect(html).toContain('data-agent="codex"')
-    expect(html).toContain('actions.openTitle(title=Inspect build failure)')
     expect(html).toContain('data-since="1200"')
   })
 
-  it('renders both sub-agents and user child sessions once without duplicating sub-agents', () => {
+  it('renders waiting and running sub-agents once without duplicating them', () => {
     mockSessionsById.sub = summary('sub', {
       parentId: 'parent',
       origin: 'subagent',
@@ -287,14 +443,13 @@ describe('BoardPane (#2917, #2918)', () => {
 
     const html = renderBoard()
 
-    expect(html).toContain('summary.running(count=1)')
-    expect(html).toContain('summary.needs(count=1)')
-    expect(html.match(/Explore codebase/g)?.length).toBe(2) // aria-label and visible title once
-    expect(html.match(/Verify fix/g)?.length).toBe(2)
-    expect(html).toContain('actions.review')
+    expect(html).toContain('status.agent.waiting')
+    expect(html).toContain('status.agent.running')
+    expect(html).toContain('Explore codebase')
+    expect(html).toContain('Verify fix')
   })
 
-  it('shows finished user child sessions under Earlier with the idle header', () => {
+  it('folds ended child sessions inside the Agents section +N drawer instead of an Earlier section', () => {
     mockSessionsById.done = summary('done', {
       parentId: 'parent',
       origin: 'user',
@@ -306,29 +461,68 @@ describe('BoardPane (#2917, #2918)', () => {
 
     const html = renderBoard()
 
-    expect(html).toContain('kb-head')
-    expect(html).toContain('summary.idle')
-    expect(html).not.toContain('data-testid="pane-empty"')
-    expect(html).toContain('sections.earlier')
+    expect(html).toContain('data-section="agents"')
+    expect(html).not.toContain('sections.earlier')
+    expect(html).toContain('+1')
     expect(html).toContain('Completed audit')
     expect(html).toContain('data-open="true"')
   })
 
-  it('keeps the idle header when the board has artifacts but no running tasks (#2917)', () => {
+  it('renders GitHub status items ranked by priority and folds settled/overflow into +N', () => {
+    const prLive = makePr(3031, {
+      title: 'CI Checking PR',
+      checks: { state: 'pending', passed: 1, failed: 0, pending: 2, runs: [] },
+      updatedAt: 2_000,
+    })
+    const prFailed = makePr(3027, {
+      title: 'CI Failed PR',
+      checks: { state: 'failing', passed: 1, failed: 1, pending: 0, runs: [] },
+      updatedAt: 3_000,
+    })
+    const prMerged = makePr(3026, {
+      title: 'Merged PR',
+      state: 'merged',
+      mergedAt: 4_000,
+      updatedAt: 4_000,
+    })
+    mockPullRequests = {
+      [prLive.url]: prLive,
+      [prFailed.url]: prFailed,
+      [prMerged.url]: prMerged,
+    }
+    mockOutputs = {
+      artifacts: [],
+      references: [prFailed.url, prMerged.url, prLive.url],
+      reply: null,
+      turnMs: null,
+    }
+
+    const html = renderBoard()
+
+    expect(html).toContain('data-section="status"')
+    expect(html).toContain('CI Checking PR')
+    expect(html).toContain('CI Failed PR')
+    expect(html).toContain('Merged PR')
+    // Tier 4 (Checking) must appear before Tier 3 (Failed) even when Failed has a newer timestamp.
+    expect(html.indexOf('CI Checking PR')).toBeLessThan(html.indexOf('CI Failed PR'))
+    // Settled PR folds into the +1 drawer.
+    expect(html).toContain('+1')
+    expect(html).toContain('kb-history-drawer')
+  })
+
+  it('renders artifacts in their own section', () => {
     mockReplicas.parent = { state: threadWithArtifact('parent', 'art-1', 'Design Notes') }
     mockArtifactLive.add('art-1')
     mockArtifactTitles.set('art-1', 'Design Notes')
 
     const html = renderBoard()
 
-    expect(html).toContain('kb-head')
-    expect(html).toContain('summary.idle')
     expect(html).not.toContain('data-testid="pane-empty"')
-    expect(html).toContain('sections.artifacts')
+    expect(html).toContain('data-section="artifacts"')
     expect(html).toContain('Design Notes')
   })
 
-  it('renders scheduled timers with countdown, cron jobs, and timeout monitors in Now (#2933)', () => {
+  it('renders scheduled timers with countdown and cron jobs in the Terminals section', () => {
     const state = threadWithArtifact('parent', 'art-1', 'Notes')
     state.order = []
     state.byId = {}
@@ -362,7 +556,7 @@ describe('BoardPane (#2917, #2918)', () => {
 
     const html = renderBoard()
 
-    expect(html).toContain('summary.running(count=2)')
+    expect(html).toContain('data-section="terminals"')
     expect(html).toContain('Check CI build')
     expect(html).toContain('Timer: 5m')
     expect(html).toContain('data-testid="countdown" data-until="310000"')

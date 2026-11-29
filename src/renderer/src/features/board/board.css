@@ -1,56 +1,540 @@
-/* The board: what a session has going, as a tab of its side panel. Colors and motion come from
-   the theme's tokens. */
+/* The board: pinned project context card + four flat reorderable sections aligned to a 14px left
+   spine, unified 3-row StatusRow grammar, and per-section `+N` history/overflow drawers.
+   Every color and timing comes from theme tokens in tokens.css and globals.css. */
 
+.kb-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ============================================================================
+   Pinned Expandable Project Location & Context Card
+   ============================================================================ */
+.kb-project-card {
+  flex: none;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 38%, var(--bg-app));
+}
+
+.kb-project-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kb-project-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.kb-project-trigger:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-proj-row1,
+.kb-proj-row2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+}
+
+.kb-proj__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.kb-proj__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-proj__scope {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-hover);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-proj__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kb-proj__chev {
+  color: var(--text-tertiary);
+  transition:
+    transform 180ms var(--ease-out-quint),
+    color var(--duration-fast) ease;
+}
+
+.kb-project-card[data-open='true'] .kb-proj__chev {
+  transform: rotate(180deg);
+  color: var(--text-primary);
+}
+
+.kb-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-ctx-pill[data-level='warn'] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.kb-ctx-pill[data-level='full'] {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kb-meter {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  width: 22px;
+  height: 8px;
+  padding: 1.5px;
+  border-radius: 999px;
+  background: var(--bg-selected);
+}
+
+.kb-meter__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-secondary);
+}
+
+.kb-ctx-pill[data-level='warn'] .kb-meter__fill {
+  background: var(--warning);
+}
+
+.kb-ctx-pill[data-level='full'] .kb-meter__fill {
+  background: var(--danger);
+}
+
+.kb-proj__branch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 140px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-hover);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.kb-proj__branch-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kb-proj__path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-proj__stat {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kb-proj__diff-add {
+  color: var(--code-success);
+}
+
+.kb-proj__diff-del {
+  color: var(--code-danger);
+}
+
+.kb-proj__diff-mod {
+  color: var(--attention);
+}
+
+.kb-project-detail {
+  padding: 8px 14px 11px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 20%, var(--bg-app));
+}
+
+.kb-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.kb-facts dt {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kb-facts dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-proj-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+/* ============================================================================
+   Scroll Body & Four Flat Reorderable Sections (14px Left Spine Alignment)
+   ============================================================================ */
 .kb-body {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
 }
+
 .kb-scroll {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
-  padding: 0 12px 24px;
+  padding: 4px 0 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
 
-/* The first line: what is going on, in words. */
-.kb-head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  min-width: 0;
-  height: 36px;
-  padding: 0 16px;
+.kb-rail-slot {
+  position: relative;
+  transition: opacity var(--duration-fast) ease;
 }
-.kb-head__sum {
+
+.kb-rail-slot[data-dragging] {
+  opacity: 0.45;
+}
+
+.kb-sec {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 9px 0 8px;
+}
+
+.kb-rail-slot:not(:first-child) .kb-sec::before {
+  position: absolute;
+  top: 0;
+  right: 14px;
+  left: 14px;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  content: '';
+}
+
+.kb-sec[data-open='false'] {
+  padding-bottom: 9px;
+}
+
+.kb-sec-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-  overflow: hidden;
+  min-height: 26px;
+  padding-inline: 14px 10px;
+}
+
+/* Drag grip floats inside 0..14px left gutter so section titles stay flush on the 14px spine. */
+.kb-sec-grip {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 22px;
+  border-radius: 4px;
+  color: var(--text-tertiary);
+  opacity: 0;
+  cursor: grab;
+  transform: translateY(-50%);
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-sec-grip:active {
+  cursor: grabbing;
+}
+
+.kb-sec-top:hover .kb-sec-grip,
+.kb-sec-top:focus-within .kb-sec-grip {
+  opacity: 1;
+}
+
+.kb-sec-grip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-sec-trigger {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 26px;
+  margin-left: -5px;
+  padding-inline: 5px;
+  border-radius: 6px;
+  text-align: left;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kb-sec-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.kb-sec-trigger:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-sec-title {
+  flex-shrink: 0;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  color: var(--text-tertiary);
+}
+
+.kb-sec[data-open='true'] .kb-sec-title {
+  color: var(--text-secondary);
+}
+
+.kb-sec-caret {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  transition:
+    transform 160ms var(--ease-out-quint),
+    opacity var(--duration-fast) ease;
+}
+
+.kb-sec[data-open='true'] .kb-sec-caret {
+  transform: rotate(90deg);
+  opacity: 0;
+}
+
+.kb-sec-top:hover .kb-sec-caret,
+.kb-sec-top:focus-within .kb-sec-caret {
+  opacity: 1;
+}
+
+.kb-rollup {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  padding-left: 8px;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 400;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-head__needs {
+
+.kb-rollup-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kb-rollup--warn {
   font-weight: 500;
   color: var(--attention);
 }
 
-.kb-label {
-  margin: 18px 4px 8px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  color: var(--text-tertiary);
-}
-.kb-scroll > section:first-child > .kb-label {
-  margin-top: 4px;
+.kb-sec[data-open='true'] .kb-rollup {
+  display: none;
 }
 
-/* A row's mark: the agent's logo, a command's terminal or an artifact's kind, on a small tile. */
+.kb-rollup-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.kb-rollup-dot--live {
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--attention-dot) 20%, transparent);
+}
+
+.kb-rollup-dot--green {
+  background: var(--code-success);
+}
+
+/* Header right `+N` history / overflow drawer trigger */
+.kb-sec-history-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-sec-history-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-sec-history-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-sec-history-btn[aria-expanded='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.kb-sec[data-open='false'] .kb-sec-history-btn {
+  display: none;
+}
+
+.kb-hist-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.kb-hist-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.kb-sec-history-btn[aria-expanded='true'] .kb-hist-count {
+  display: none;
+}
+
+.kb-hist-chev {
+  transition: transform 180ms var(--ease-out-quint);
+}
+
+.kb-sec-history-btn[aria-expanded='true'] .kb-hist-chev {
+  transform: rotate(180deg);
+}
+
+.kb-sec-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 240ms var(--ease-out-quint),
+    opacity 180ms ease;
+}
+
+.kb-sec[data-open='false'] .kb-sec-fold {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.kb-sec-fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kb-sec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px 0;
+}
+
+/* ============================================================================
+   Unified 3-Row StatusRow Grammar (Agents / Terminals / Status)
+   ============================================================================ */
 .kb-mark {
   position: relative;
   display: grid;
@@ -59,178 +543,470 @@
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--bg-hover) 50%, transparent);
   color: var(--text-tertiary);
 }
+
+/* Muted 50% tile wash so leading marks stay soft while keeping the foreground SVG crisp. */
+
+.kb-mark--info {
+  background: color-mix(in srgb, var(--kind-document-tint) 50%, transparent);
+  color: var(--kind-document);
+}
+
+.kb-mark--success {
+  background: color-mix(in srgb, var(--success-tint) 50%, transparent);
+  color: var(--success);
+}
+
+.kb-mark--warn {
+  background: color-mix(in srgb, var(--warning-tint) 50%, transparent);
+  color: var(--warning);
+}
+
+.kb-mark--danger {
+  background: color-mix(in srgb, var(--danger-tint) 50%, transparent);
+  color: var(--danger);
+}
+
+.kb-mark--reject {
+  background: color-mix(in srgb, var(--attention-dot) 6.5%, transparent);
+  color: var(--attention);
+}
+
+.kb-mark--verify {
+  background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
+  color: var(--kind-web);
+}
+
+.kb-mark--draft {
+  background: color-mix(in srgb, var(--bg-selected) 50%, transparent);
+  color: var(--text-tertiary);
+}
+
+.kb-mark--merged {
+  background: color-mix(in srgb, var(--merged) 6.5%, transparent);
+  color: var(--merged);
+}
+
 .kb-mark__badge {
   position: absolute;
-  top: -3px;
-  right: -3px;
-  width: 8px;
-  height: 8px;
+  top: -2.5px;
+  right: -2.5px;
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 50%;
   background: var(--attention-dot);
-  box-shadow: 0 0 0 2px var(--shell-card);
+  box-shadow: 0 0 0 2px var(--bg-app);
 }
+
+.kb-icon-spin {
+  animation: kb-spin 0.9s linear infinite;
+}
+
+@keyframes kb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .kb-clock {
   font-variant-numeric: tabular-nums;
 }
 
-/* Now: the one card on the board. Each live row is a line of the card, parted from the next by a
-   hairline that starts under the words. */
-.kb-now {
-  overflow: hidden;
-  border-radius: 12px;
-  background: var(--shell-card);
-  box-shadow:
-    0 0 0 0.5px var(--border-subtle),
-    var(--elevation-card);
-}
 .kb-item {
   position: relative;
+  border-radius: 8px;
 }
+
 .kb-item + .kb-item::before {
   position: absolute;
   top: 0;
-  right: 0;
-  left: 44px;
+  right: 8px;
+  left: 40px;
   height: var(--hairline);
   background: var(--border-subtle);
   content: '';
 }
+
 .kb-item[data-wait] {
-  background: color-mix(in srgb, var(--attention-dot) 7%, transparent);
+  background: color-mix(in srgb, var(--attention-dot) 6.5%, transparent);
 }
+
+.kb-item[data-wait]::after {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 0;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--attention-dot);
+  content: '';
+}
+
 .kb-item[data-wait] + .kb-item::before,
 .kb-item[data-wait]::before {
-  left: 0;
-  background: color-mix(in srgb, var(--attention-dot) 16%, var(--border-subtle));
+  display: none;
 }
-/* A button covers the row, so the whole row takes the click while the buttons of its own stay
-   above it; the row's words are not interactive. */
-.kb-live {
+
+.kb-status-item {
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.kb-status-item[data-dragging] {
+  opacity: 0.42;
+}
+
+.kb-status-row {
   position: relative;
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr) auto;
-  gap: 1px 10px;
-  align-items: center;
-  padding: 10px 12px;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 8px;
+  border-radius: 8px;
   transition: background-color var(--duration-fast) ease;
 }
-.kb-live:hover {
+
+.kb-status-row:hover {
   background: var(--bg-hover);
 }
-.kb-live[data-one] {
-  padding-block: 7px;
-}
+
 .kb-hit {
   position: absolute;
   inset: 0;
+  border-radius: 8px;
   outline: none;
+  -webkit-user-drag: none;
 }
+
 .kb-hit:focus-visible {
   outline: 1.5px solid var(--focus-ring-color);
   outline-offset: -1.5px;
 }
-.kb-live > :not(.kb-hit) {
+
+.kb-status-row > :not(.kb-hit) {
   pointer-events: none;
 }
-.kb-live .kb-live__act {
-  position: relative;
-  pointer-events: auto;
-}
-.kb-live .kb-mark {
+
+.kb-status-row .kb-mark {
   grid-row: 1 / span 2;
   align-self: start;
   margin-top: 1px;
 }
-.kb-live[data-one] .kb-mark {
-  grid-row: 1;
-  margin-top: 0;
-}
-.kb-live__name {
+
+/* Row 1 Left */
+.kb-st-head {
+  display: flex;
   grid-row: 1;
   grid-column: 2;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-st-title {
   overflow: hidden;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   line-height: 18px;
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-live__end {
-  display: flex;
-  grid-row: 1;
-  grid-column: 3;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
+
+.kb-st-subinfo {
+  flex: none;
+  max-width: 108px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
   line-height: 18px;
   color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-/* Review stands where the clock does; its own look is the button's. */
-.kb-live__review {
+
+/* Row 1 Right: metric + right-flush 2-char label */
+.kb-st-right {
+  display: inline-flex;
   grid-row: 1;
   grid-column: 3;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
+  gap: 5px;
+  text-align: right;
 }
-.kb-live__what {
+
+.kb-st-metric {
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-diff-add {
+  color: var(--code-success);
+}
+
+.kb-diff-del {
+  color: var(--code-danger);
+}
+
+.kb-st-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.kb-st-label--success {
+  background: var(--success-tint);
+  color: var(--success);
+}
+
+.kb-st-label--draft {
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+}
+
+.kb-st-label--warn {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.kb-st-label--info {
+  background: var(--kind-document-tint);
+  color: var(--kind-document);
+}
+
+.kb-st-label--danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kb-st-label--reject {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
+}
+
+.kb-st-label--verify {
+  background: var(--kind-web-tint);
+  color: var(--kind-web);
+}
+
+.kb-st-label--merged {
+  background: color-mix(in srgb, var(--merged) 13%, transparent);
+  color: var(--merged);
+}
+
+/* Row 2 Left: rich inline subtitle */
+.kb-st-subtitle {
+  display: flex;
   grid-row: 2;
-  grid-column: 2 / -1;
+  grid-column: 2;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 16px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* When no trailing action sits in column 3, let subtitle span columns 2..3 cleanly. */
+.kb-status-row:not(:has(.kb-st-trailing)) .kb-st-subtitle {
+  grid-column: 2 / -1;
+}
+
+.kb-sub-seg {
+  flex: none;
+  white-space: nowrap;
+}
+
+.kb-sub-seg--flex {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-sub-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-ligatures: none;
+  color: var(--text-tertiary);
+}
+
+.kb-sub-dot {
+  flex: none;
+  color: var(--text-disabled);
+}
+
+.kb-sub-code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-primary);
+}
+
+/* Three-segment branch pair: only head truncates, -> base is always preserved. */
+.kb-branch-pair {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kb-sub-code--head {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 142px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-sub-arrow {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-disabled);
+}
+
+.kb-sub-code--base {
+  flex: none;
+  white-space: nowrap;
+}
+
+.kb-sub-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.kb-sub-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Row 2 Right: icon-only trailing slot */
+.kb-st-trailing {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  grid-row: 2;
+  grid-column: 3;
+  align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
+  gap: 3px;
+  pointer-events: auto;
+}
+
+.kb-st-trailing--hover {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.kb-item:hover .kb-st-trailing--hover,
+.kb-item:focus-within .kb-st-trailing--hover {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.kb-trail-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.kb-trail-btn:hover {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.kb-trail-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-trail-btn--danger:hover {
+  border-color: var(--danger-border);
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+/* Row 3 Col 2 ONLY: optional plugin single-line summary */
+.kb-st-subother {
+  grid-row: 3;
+  grid-column: 2;
+  min-width: 0;
+  margin-top: 3px;
+  padding: 3px 7px;
+  overflow: hidden;
+  border-left: 2px solid var(--merged);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--merged) 8%, transparent);
+  font-size: 11px;
   color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-live__what--mono {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-variant-ligatures: none;
-  color: var(--text-tertiary);
-}
-.kb-live__type {
-  color: var(--text-tertiary);
-}
-.kb-stop {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  color: var(--text-tertiary);
-  opacity: 0;
-  transition:
-    opacity var(--duration-fast) ease,
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.kb-live:hover .kb-stop,
-.kb-live:focus-within .kb-stop {
-  opacity: 1;
-}
-.kb-stop:hover {
-  background: var(--bg-hover);
-  color: var(--danger);
-}
-.kb-stop:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
-}
+
 .kb-item__error {
   margin: 0;
-  padding: 0 12px 8px 44px;
+  padding: 0 12px 8px 40px;
   font-size: 12px;
   line-height: 16px;
   color: var(--danger);
 }
 
-/* A task opened: what it printed straight on the surface under it, no ground of its own. */
+/* ============================================================================
+   Task Detail (Inline Folded Output)
+   ============================================================================ */
 .kb-detail {
   display: grid;
   min-width: 0;
-  padding: 0 12px 12px 44px;
+  padding: 2px 10px 10px 40px;
 }
+
 .kb-detail__label {
   margin: 2px 0 3px;
   font-size: 11px;
@@ -238,6 +1014,7 @@
   line-height: 14px;
   color: var(--text-tertiary);
 }
+
 .kb-detail pre {
   margin: 0;
   font-family: var(--font-mono);
@@ -246,17 +1023,20 @@
   line-height: 17px;
   color: var(--text-secondary);
 }
+
 .kb-detail__command {
   margin-bottom: 8px !important;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
 .kb-detail__output {
   max-height: 170px;
   overflow: auto;
   white-space: pre;
   scrollbar-width: thin;
 }
+
 .kb-detail__none,
 .kb-detail__note {
   margin: 0;
@@ -264,24 +1044,51 @@
   line-height: 16px;
   color: var(--text-tertiary);
 }
+
 .kb-detail__note {
   margin-top: 6px;
   font-size: 11.5px;
 }
+
 .kb-detail__error {
   margin: 4px 0 0;
   font-size: 12px;
   line-height: 16px;
   color: var(--danger);
 }
+
 .kb-detail__acts {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
-/* Earlier and Artifacts: flat rows on the board itself, their marks in the card's column. */
-.kb-sum,
+/* ============================================================================
+   Per-Section History Drawer & Compact Artifacts
+   ============================================================================ */
+.kb-history-drawer {
+  position: relative;
+  margin-top: 3px;
+  padding-top: 3px;
+}
+
+.kb-history-drawer::before {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  left: 40px;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  content: '';
+}
+
+.kb-ended {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: 2px;
+}
+
 .kb-end,
 .kb-art {
   display: flex;
@@ -289,66 +1096,28 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 0 12px;
-  border-radius: 9px;
+  padding: 0 8px;
+  border-radius: 8px;
   text-align: left;
   outline: none;
   transition: background-color var(--duration-fast) ease;
 }
-.kb-sum:hover,
+
 .kb-end:hover,
 .kb-art:hover {
   background: var(--bg-hover);
 }
-.kb-sum:focus-visible,
+
 .kb-end:focus-visible,
 .kb-art:focus-visible {
   outline: 1.5px solid var(--focus-ring-color);
   outline-offset: -1.5px;
 }
-.kb-sum {
-  height: 34px;
-  padding-right: 9px;
-}
-.kb-sum__mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 22px;
-  color: var(--text-tertiary);
-}
-.kb-sum__name {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-.kb-sum__failed {
-  font-size: 12px;
-  color: var(--danger);
-}
-.kb-sum__n {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-.kb-sum__chev {
-  flex: none;
-  color: var(--text-tertiary);
-  transition: transform 260ms var(--ease-out-quint);
-}
-.kb-group[data-open] .kb-sum__chev {
-  transform: rotate(90deg);
-}
-.kb-ended {
-  display: grid;
-  /* A long failure note shortens instead of widening the row past the board. */
-  grid-template-columns: minmax(0, 1fr);
-  padding-bottom: 4px;
-}
+
 .kb-end {
-  height: 30px;
+  height: 28px;
 }
+
 .kb-end__mark {
   display: grid;
   flex: none;
@@ -356,55 +1125,66 @@
   width: 22px;
   color: var(--success);
 }
+
 .kb-end[data-state='failed'] .kb-end__mark,
 .kb-end[data-state='failed'] .kb-end__took {
   color: var(--danger);
 }
+
 .kb-end[data-state='stopped'] .kb-end__mark {
   color: var(--text-tertiary);
 }
+
 .kb-end__name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
-  color: var(--text-secondary);
+  font-size: 12px;
+  color: var(--text-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .kb-end__took {
   flex: none;
   max-width: 45%;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .kb-end-item .kb-detail {
   padding-top: 2px;
 }
+
 .kb-art {
   height: 36px;
 }
+
 /* An artifact's kind colors its mark here: utility classes lose to the unlayered .kb-mark. */
 .kb-mark[data-kind='document'] {
-  background: var(--kind-document-tint);
+  background: color-mix(in srgb, var(--kind-document-tint) 50%, transparent);
   color: var(--kind-document);
 }
+
 .kb-mark[data-kind='slides'] {
-  background: var(--kind-slides-tint);
+  background: color-mix(in srgb, var(--kind-slides-tint) 50%, transparent);
   color: var(--kind-slides);
 }
+
 .kb-mark[data-kind='web'] {
-  background: var(--kind-web-tint);
+  background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
   color: var(--kind-web);
 }
+
 .kb-mark[data-kind='canvas'] {
-  background: var(--kind-canvas-tint);
+  background: color-mix(in srgb, var(--kind-canvas-tint) 50%, transparent);
   color: var(--kind-canvas);
 }
+
 .kb-art__name {
   flex: 1;
   min-width: 0;
@@ -414,6 +1194,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .kb-art__meta {
   flex: none;
   font-size: 12px;
@@ -421,7 +1202,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A fold: its height first, the content rising out of a soft blur as the thread's folds do. */
+/* ============================================================================
+   Smooth Disclosure Fold
+   ============================================================================ */
 .kb-fold {
   display: grid;
   grid-template-rows: 1fr;
@@ -429,6 +1212,7 @@
     grid-template-rows 300ms var(--ease-standard),
     visibility 0s;
 }
+
 .kb-fold[data-open='false'] {
   grid-template-rows: 0fr;
   visibility: hidden;
@@ -436,16 +1220,19 @@
     grid-template-rows 300ms var(--ease-standard),
     visibility 0s 300ms;
 }
+
 .kb-fold > div {
   min-height: 0;
   overflow: hidden;
 }
+
 .kb-fold > div > div {
   transition:
     opacity 320ms ease,
     filter 320ms var(--ease-out-quint),
     transform 320ms var(--ease-out-quint);
 }
+
 .kb-fold[data-open='false'] > div > div {
   opacity: 0;
   filter: blur(4px);
@@ -455,14 +1242,25 @@
 @media (prefers-reduced-motion: reduce) {
   .kb-fold,
   .kb-fold > div > div,
-  .kb-sum__chev {
+  .kb-sec-fold,
+  .kb-sec-caret,
+  .kb-hist-chev,
+  .kb-proj__chev,
+  .kb-icon-spin {
+    animation: none;
     transition: none;
   }
 }
+
 :root[data-reduce-motion='always'] {
   & .kb-fold,
   & .kb-fold > div > div,
-  & .kb-sum__chev {
+  & .kb-sec-fold,
+  & .kb-sec-caret,
+  & .kb-hist-chev,
+  & .kb-proj__chev,
+  & .kb-icon-spin {
+    animation: none;
     transition: none;
   }
 }

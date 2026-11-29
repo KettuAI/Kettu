@@ -835,21 +835,23 @@ export function ReferenceHoverCard({
   align = 'start',
   sideOffset,
   anchor,
+  open,
   onOpenChange,
 }: {
   reference: GitHubReference
   hostId?: string | null
   sessionId?: string | null
   trigger: React.ReactElement
-  side?: 'bottom' | 'right' | 'top'
+  side?: 'bottom' | 'right' | 'top' | 'left'
   align?: 'start' | 'center'
   sideOffset?: number
   /** What the card lines up with, when not the trigger, such as the whole sidebar row. */
   anchor?: () => Element | null
+  open?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
   return (
-    <HoverCard onOpenChange={onOpenChange}>
+    <HoverCard open={open} onOpenChange={onOpenChange}>
       <HoverCardTrigger render={trigger} delay={400} />
       <HoverCardContent
         side={side}

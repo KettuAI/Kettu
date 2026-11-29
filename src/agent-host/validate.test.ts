@@ -111,6 +111,33 @@ describe('createValidators', () => {
     rejects(() => archive({ sessionId: 's', subSessions: 'false' }))
   })
 
+  it('validates canonical GitHub references for sessions.dismissReference', () => {
+    const dismiss = posix['sessions.dismissReference']
+    expect(
+      dismiss({
+        sessionId: 's',
+        url: 'https://github.com/KettuAI/Kettu/pull/3059',
+        extra: true,
+      }),
+    ).toEqual({
+      sessionId: 's',
+      url: 'https://github.com/KettuAI/Kettu/pull/3059',
+    })
+    expect(
+      dismiss({
+        sessionId: 's',
+        url: 'https://github.com/KettuAI/Kettu/issues/3028',
+      }),
+    ).toEqual({
+      sessionId: 's',
+      url: 'https://github.com/KettuAI/Kettu/issues/3028',
+    })
+    rejects(() => dismiss({ sessionId: 's', url: 'https://example.com/a/b/pull/1' }))
+    rejects(() => dismiss({ sessionId: 's', url: 'file:///etc/passwd' }))
+    rejects(() => dismiss({ sessionId: 's' }))
+    rejects(() => dismiss({ url: 'https://github.com/KettuAI/Kettu/pull/1' }))
+  })
+
   it('validates optional projectPath and non-negative integer since for sessions.list', () => {
     const list = posix['sessions.list']
     expect(list(undefined)).toEqual({})

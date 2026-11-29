@@ -6,6 +6,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { allowsTerminal } from '@renderer/stores/hosts'
+import { useBoardStore } from '@renderer/stores/board'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -110,6 +111,9 @@ function readActiveSidePanel(): ActiveSidePanel | null {
 function hasWorkbenchBlocker(): boolean {
   const view = useViewStore.getState()
   if (view.settings.open || view.searchOpen || view.shortcutsOpen || view.renamingIn !== null) {
+    return true
+  }
+  if (useBoardStore.getState().mobileDrag !== null) {
     return true
   }
   if (Object.keys(useOverlayStore.getState().dismissible).length > 0) {

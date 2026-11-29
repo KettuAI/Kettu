@@ -274,7 +274,9 @@
     "title_one": "{{count}} pull request",
     "title_other": "{{count}} pull requests",
     "more_one": "{{count}} more",
-    "more_other": "{{count}} more"
+    "more_other": "{{count}} more",
+    "moreInBoard_one": "{{count}} more · view all in Board",
+    "moreInBoard_other": "{{count}} more · view all in Board"
   },
   "row": {
     "collapse": "Collapse sub-sessions",
@@ -643,6 +645,8 @@
     "took": "took {{time}}",
     "moreReferences_one": "{{count}} more issue or pull request",
     "moreReferences_other": "{{count}} more issues and pull requests",
+    "moreReferencesInBoard_one": "{{count}} more · view all in Board",
+    "moreReferencesInBoard_other": "{{count}} more · view all in Board",
     "moreArtifacts_one": "{{count}} more artifact",
     "moreArtifacts_other": "{{count}} more artifacts",
     "artifactFacts": "v{{version}} · {{time}}",

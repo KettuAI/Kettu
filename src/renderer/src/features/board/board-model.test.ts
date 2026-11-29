@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import {
+  BOARD_SECTION_IDS,
+  STATUS_PRIORITY_TIER,
+  normalizeBoardSectionOrder,
+  partitionBoardStatusItems,
+} from '@shared/board'
+import type { Issue, PullRequest } from '@shared/git'
 
 vi.mock('@renderer/lib/platform', () => ({
   platform: 'darwin',
@@ -16,6 +23,7 @@ import {
   boardSubagents,
   isBoardChild,
 } from './board-model'
+import { classifyIssue, classifyPullRequest } from './status-model'
 
 function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -175,5 +183,150 @@ describe('board child selection and activity (#2918)', () => {
 
     const ordered = boardSubagents([finished, running, running, waiting, finished])
     expect(ordered.map((child) => child.id)).toEqual(['wait', 'run', 'done'])
+  })
+})
+
+describe('board status priority tiers and folding (#3059)', () => {
+  it('orders items by (priorityTier DESC, updatedAt DESC) and folds overflow + settled items', () => {
+    const items = [
+      { id: 'settled-new', priorityTier: STATUS_PRIORITY_TIER.SETTLED, updatedAt: 999 },
+      { id: 'backlog-1', priorityTier: STATUS_PRIORITY_TIER.OPEN_BACKLOG, updatedAt: 10 },
+      { id: 'backlog-2', priorityTier: STATUS_PRIORITY_TIER.OPEN_BACKLOG, updatedAt: 20 },
+      { id: 'backlog-3', priorityTier: STATUS_PRIORITY_TIER.OPEN_BACKLOG, updatedAt: 30 },
+      { id: 'backlog-4', priorityTier: STATUS_PRIORITY_TIER.OPEN_BACKLOG, updatedAt: 40 },
+      { id: 'attention-old', priorityTier: STATUS_PRIORITY_TIER.ATTENTION, updatedAt: 5 },
+      { id: 'attention-new', priorityTier: STATUS_PRIORITY_TIER.ATTENTION, updatedAt: 50 },
+      { id: 'live-1', priorityTier: STATUS_PRIORITY_TIER.LIVE_ACTION, updatedAt: 1 },
+      { id: 'live-2', priorityTier: STATUS_PRIORITY_TIER.LIVE_ACTION, updatedAt: 2 },
+      { id: 'live-3', priorityTier: STATUS_PRIORITY_TIER.LIVE_ACTION, updatedAt: 3 },
+    ]
+
+    const { visible, folded } = partitionBoardStatusItems(items, 8)
+    expect(visible.map((item) => item.id)).toEqual([
+      'live-3',
+      'live-2',
+      'live-1',
+      'attention-new',
+      'attention-old',
+      'backlog-4',
+      'backlog-3',
+      'backlog-2',
+    ])
+    expect(folded.map((item) => item.id)).toEqual(['backlog-1', 'settled-new'])
+  })
+
+  it('classifies PR and Issue states into their bounded priority tiers', () => {
+    const basePr: PullRequest = {
+      url: 'https://github.com/KettuAI/Kettu/pull/1',
+      owner: 'KettuAI',
+      repo: 'Kettu',
+      number: 1,
+      title: 'Test',
+      state: 'open',
+      head: 'feat/x',
+      base: 'main',
+      checks: { state: 'passing', passed: 2, failed: 0, pending: 0, runs: [] },
+      review: 'approved',
+      mergeable: 'clean',
+      updatedAt: 100,
+      author: null,
+      createdAt: 50,
+      mergedAt: null,
+      closedAt: null,
+      additions: 10,
+      deletions: 2,
+      changedFiles: 1,
+    }
+    expect(
+      classifyPullRequest({ ...basePr, checks: { ...basePr.checks, state: 'pending' } }),
+    ).toMatchObject({
+      stateKey: 'checking',
+      priorityTier: 4,
+    })
+    expect(classifyPullRequest(basePr)).toMatchObject({ stateKey: 'ready', priorityTier: 4 })
+    expect(
+      classifyPullRequest({ ...basePr, checks: { ...basePr.checks, state: 'failing' } }),
+    ).toMatchObject({
+      stateKey: 'failed',
+      priorityTier: 3,
+      badgeDot: true,
+    })
+    expect(classifyPullRequest({ ...basePr, review: 'changes_requested' })).toMatchObject({
+      stateKey: 'rejected',
+      priorityTier: 3,
+    })
+    expect(classifyPullRequest({ ...basePr, mergeable: 'conflicting' })).toMatchObject({
+      stateKey: 'conflict',
+      priorityTier: 3,
+    })
+    expect(classifyPullRequest({ ...basePr, state: 'draft' })).toMatchObject({
+      stateKey: 'draft',
+      priorityTier: 2,
+    })
+    expect(classifyPullRequest({ ...basePr, state: 'merged' })).toMatchObject({
+      stateKey: 'merged',
+      priorityTier: 1,
+    })
+
+    const baseIssue: Issue = {
+      url: 'https://github.com/KettuAI/Kettu/issues/2',
+      owner: 'KettuAI',
+      repo: 'Kettu',
+      number: 2,
+      title: 'Issue',
+      state: 'open',
+      author: null,
+      labels: [],
+      labelCount: 0,
+      comments: 0,
+      createdAt: 10,
+      closedAt: null,
+      closedBy: null,
+    }
+    expect(classifyIssue({ ...baseIssue, planningStatus: 'In progress' })).toMatchObject({
+      stateKey: 'in_progress',
+      priorityTier: 4,
+      markTone: 'success',
+    })
+    expect(classifyIssue({ ...baseIssue, planningStatus: 'In review' })).toMatchObject({
+      stateKey: 'in_review',
+      priorityTier: 4,
+      markTone: 'success',
+    })
+    expect(
+      classifyIssue({ ...baseIssue, labels: [{ name: 'blocked', color: 'ffffff' }] }),
+    ).toMatchObject({
+      stateKey: 'open',
+      priorityTier: 2,
+      markTone: 'success',
+    })
+    expect(classifyIssue(baseIssue)).toMatchObject({
+      stateKey: 'open',
+      priorityTier: 2,
+      markTone: 'success',
+    })
+    expect(classifyIssue({ ...baseIssue, state: 'completed' })).toMatchObject({
+      stateKey: 'completed',
+      priorityTier: 1,
+      tone: 'merged',
+      markTone: 'merged',
+    })
+    expect(
+      classifyIssue({ ...baseIssue, state: 'not_planned', stateReason: 'duplicate' }),
+    ).toMatchObject({
+      stateKey: 'duplicate',
+      priorityTier: 1,
+      markTone: 'draft',
+    })
+  })
+
+  it('normalizes persisted board section orders safely', () => {
+    expect(normalizeBoardSectionOrder(['status', 'agents', 'invalid', 'status'])).toEqual([
+      'status',
+      'agents',
+      'terminals',
+      'artifacts',
+    ])
+    expect(normalizeBoardSectionOrder(null)).toEqual([...BOARD_SECTION_IDS])
   })
 })

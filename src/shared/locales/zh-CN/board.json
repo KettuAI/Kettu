@@ -8,7 +8,47 @@
   "sections": {
     "now": "进行中",
     "earlier": "已结束",
+    "agents": "智能体",
+    "terminals": "终端",
+    "status": "状态",
     "artifacts": "产物"
+  },
+  "section": {
+    "reorder": "按住拖拽调整分区顺序",
+    "toggle": "折叠或展开{{section}}",
+    "drawerTitle_other": "还有 {{count}} 条未展开的{{section}}",
+    "drawerTitleFailed_other": "还有 {{count}} 条未展开的{{section}}（含失败项）",
+    "hasFailed": "包含失败项",
+    "rollupNeeds_other": "{{count}} 待答",
+    "rollupRunning_other": "{{count}} 运行中",
+    "rollupEnded_other": "{{count}} 条历史",
+    "rollupLive_other": "{{count}} 实时",
+    "rollupAttention_other": "{{count}} 告警",
+    "rollupBacklog_other": "{{count}} 待办",
+    "rollupSettled_other": "{{count}} 已结束",
+    "rollupArtifacts_other": "{{count}} 个产物"
+  },
+  "project": {
+    "local": "本机",
+    "mainWorkspace": "主工作区",
+    "worktree": "Worktree",
+    "noProject": "无项目",
+    "isolatedWorkspace": "Bot 独立工作区",
+    "contextTitle": "当前会话上下文窗口占比",
+    "changes_other": "{{count}} 改动",
+    "ahead": "↑{{count}}",
+    "behind": "↓{{count}}",
+    "fullPath": "完整路径",
+    "workspace": "工作区",
+    "gitStatus": "Git 状态",
+    "context": "上下文",
+    "clean": "工作区干净",
+    "gitChanges_other": "{{count}} 个未提交修改",
+    "contextDetail": "{{percent}}%（{{used}} / {{cap}}）",
+    "openGit": "打开 Git",
+    "openTerminal": "打开终端",
+    "copyPath": "复制路径",
+    "pathCopied": "已复制"
   },
   "earlier": {
     "subagents": "子智能体",
@@ -17,12 +57,56 @@
   },
   "empty": {
     "title": "这里还没有内容",
-    "text": "子智能体、后台命令和这个会话写下的产物会出现在这里。"
+    "text": "子智能体、后台命令、关联的 GitHub PR/Issue 和这个会话写下的产物会出现在这里。"
   },
   "status": {
     "failed": "失败",
     "stopped": "已停止",
-    "cancelled": "已取消"
+    "cancelled": "已取消",
+    "agent": {
+      "waiting": "待答",
+      "running": "运行"
+    },
+    "terminal": {
+      "running": "运行",
+      "watching": "监听",
+      "scheduled": "定时"
+    },
+    "pr": {
+      "draft": "草稿",
+      "checking": "检查",
+      "review": "审批",
+      "ready": "就绪",
+      "failed": "失败",
+      "rejected": "拒绝",
+      "conflict": "冲突",
+      "merged": "合并",
+      "closed": "关闭"
+    },
+    "issue": {
+      "open": "打开",
+      "todo": "待办",
+      "in_progress": "进行",
+      "in_review": "审阅",
+      "completed": "完成",
+      "not_planned": "搁置",
+      "duplicate": "重复"
+    },
+    "stack": {
+      "open": "栈",
+      "closed": "关闭"
+    },
+    "closedBy": "关联 #{{number}}",
+    "comments_other": "{{count}} 评论",
+    "dragHint": "点击在浏览器打开 · 拖拽至对话框光标后引用，或拖到垃圾桶解除关联",
+    "openExternal": "在浏览器打开 {{ref}}"
+  },
+  "trash": {
+    "title": "松手解除关联",
+    "subtitle": "仅从当前看板/会话移除，不影响 GitHub 远端 PR/Issue",
+    "mobileTitle": "松手解除关联",
+    "mobileHint": "仅解除当前会话绑定，不关闭远端",
+    "composerHint": "拖入对话框以插入到光标后"
   },
   "step": {
     "starting": "正在开始",
@@ -34,7 +118,8 @@
     "stopTitle": "停止 {{title}}",
     "copy": "复制",
     "copied": "已复制",
-    "openTitle": "打开 {{title}}"
+    "openTitle": "打开 {{title}}",
+    "openTerminal": "在终端面板打开"
   },
   "detail": {
     "command": "命令",

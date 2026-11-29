@@ -251,6 +251,8 @@ export interface IssueLabel {
   color: string // six hex digits, as GitHub keeps them
 }
 
+export type IssueStateReason = 'completed' | 'not_planned' | 'duplicate' | 'reopened'
+
 export interface Issue {
   url: string
   owner: string
@@ -258,6 +260,10 @@ export interface Issue {
   number: number
   title: string
   state: IssueState
+  /** Native GitHub close/reopen reason when available. */
+  stateReason?: IssueStateReason | null
+  /** Native GitHub issue planning status name (e.g. Backlog, Todo, In progress, In review). */
+  planningStatus?: string | null
   author: PullRequestAuthor | null
   labels: IssueLabel[] // the first few
   labelCount: number
