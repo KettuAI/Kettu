@@ -432,8 +432,10 @@
   height: 16px;
 }
 .ctl-app-icon img {
+  display: block;
   width: 16px;
   height: 16px;
+  object-fit: contain;
 }
 
 /* ---------- The pill on the surface ---------- */
