@@ -2,7 +2,7 @@
 // holds, the ids its items are kept by, and an update that waits for the user.
 
 import path from 'node:path'
-import { LISTING_ID } from '@shared/market-publish'
+import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
   PLUGIN_FOLDERS,
@@ -45,7 +45,8 @@ export const PLUGINS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 export const VERSION_DIR = /^v-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
 const MAX_TEXT = 4_096
-const MAX_ICON = 512 * 1024
+// Encoded data URL length for an icon up to MARKET_ICON_LIMITS.bytes (base64 expands 4/3 plus prefix).
+const MAX_ICON = Math.ceil(MARKET_ICON_LIMITS.bytes / 3) * 4 + 64
 const MAX_ITEMS = 500
 
 export interface PluginRecord {
