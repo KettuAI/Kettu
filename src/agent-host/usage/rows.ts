@@ -4,12 +4,13 @@ import { rowTotal, type UsageRow } from './model'
 
 /**
  * Whether `next` replaces `stored`: a message read half-written grows when a later scan finds
- * more of it, and nothing else changes a stored row.
+ * more of it, or gains its model/reported cost once later records provide them.
  */
 export function keepsNewer(stored: UsageRow, next: UsageRow): boolean {
   if (next.output !== stored.output) return next.output > stored.output
   const nextTotal = rowTotal(next)
   const storedTotal = rowTotal(stored)
   if (nextTotal !== storedTotal) return nextTotal > storedTotal
+  if (stored.model === '' && next.model !== '') return true
   return (stored.cost ?? null) === null && (next.cost ?? null) !== null
 }
