@@ -165,4 +165,24 @@ describe('WebPreviewService', () => {
     expect(await service.preview('https://example.com/missing')).toEqual({ ok: false })
     expect(await service.preview('http://localhost:3000')).toEqual({ ok: false })
   })
+
+  it('extracts metadata from truncated gzip streams of large pages', async () => {
+    const hugeBody = '<p>' + 'abcdefghij'.repeat(80_000) + '</p>'
+    const fullHtml = `<html><head><title>Large Page</title><meta property="og:title" content="Truncated Gzip Works" /></head><body>${hugeBody}</body></html>`
+    const gzipped = gzipSync(Buffer.from(fullHtml))
+    const prefix = gzipped.subarray(0, 1024)
+    const transport = vi.fn(async (): Promise<BinaryHttpResponse> => ({
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'content-encoding': 'gzip' },
+      body: prefix,
+      truncated: true,
+    }))
+    const images = new CardImageProxy({ transport, publicTransport: transport })
+    const service = new WebPreviewService({ transport, images, log: () => {} })
+    const res = await service.preview('https://example.com/large')
+    expect(res).toMatchObject({
+      ok: true,
+      card: { title: 'Truncated Gzip Works', label: 'example.com' },
+    })
+  })
 })

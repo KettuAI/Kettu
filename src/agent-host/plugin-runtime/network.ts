@@ -76,6 +76,8 @@ export interface BinaryHttpRequest {
   url: URL
   headers: Record<string, string>
   maxBytes: number
+  /** When true, resolves with the first `maxBytes` prefix instead of rejecting larger responses. */
+  truncate?: boolean
   signal: AbortSignal
 }
 
@@ -84,6 +86,7 @@ export interface BinaryHttpResponse {
   /** Lowercase names; a header sent more than once is joined with ", ". */
   headers: Record<string, string>
   body: Buffer
+  truncated?: boolean
 }
 
 export type BinaryHttpTransport = (request: BinaryHttpRequest) => Promise<BinaryHttpResponse>
@@ -438,6 +441,15 @@ export function createBinaryHttpsTransport(
       const handleResponse = (response: http.IncomingMessage): void => {
         const chunks: Buffer[] = []
         let size = 0
+        const headersMap = (): Record<string, string> => {
+          const headers: Record<string, string> = {}
+          for (const [name, value] of Object.entries(response.headers)) {
+            if (value !== undefined) {
+              headers[name] = Array.isArray(value) ? value.join(', ') : value
+            }
+          }
+          return headers
+        }
         const tooLarge = (): void => {
           response.destroy()
           finish(() =>
@@ -446,24 +458,37 @@ export function createBinaryHttpsTransport(
             ),
           )
         }
-        if (Number(response.headers['content-length']) > request.maxBytes) return tooLarge()
+        const finishPrefix = (): void => {
+          response.destroy()
+          finish(() =>
+            resolve({
+              status: response.statusCode ?? 0,
+              headers: headersMap(),
+              body: Buffer.concat(chunks).subarray(0, request.maxBytes),
+              truncated: true,
+            }),
+          )
+        }
+        if (!request.truncate && Number(response.headers['content-length']) > request.maxBytes) {
+          return tooLarge()
+        }
         response.on('data', (chunk: Buffer) => {
           size += chunk.length
-          if (size > request.maxBytes) return tooLarge()
+          if (size > request.maxBytes) {
+            if (request.truncate) {
+              chunks.push(chunk)
+              return finishPrefix()
+            }
+            return tooLarge()
+          }
           chunks.push(chunk)
         })
         response.on('error', (error) => finish(() => reject(error)))
         response.on('end', () => {
-          const headers: Record<string, string> = {}
-          for (const [name, value] of Object.entries(response.headers)) {
-            if (value !== undefined) {
-              headers[name] = Array.isArray(value) ? value.join(', ') : value
-            }
-          }
           finish(() =>
             resolve({
               status: response.statusCode ?? 0,
-              headers,
+              headers: headersMap(),
               body: Buffer.concat(chunks),
             }),
           )
@@ -536,6 +561,15 @@ export function createCustomBinaryTransport(
       const handleResponse = (response: http.IncomingMessage): void => {
         const chunks: Buffer[] = []
         let size = 0
+        const headersMap = (): Record<string, string> => {
+          const headers: Record<string, string> = {}
+          for (const [name, value] of Object.entries(response.headers)) {
+            if (value !== undefined) {
+              headers[name] = Array.isArray(value) ? value.join(', ') : value
+            }
+          }
+          return headers
+        }
         const tooLarge = (): void => {
           response.destroy()
           finish(() =>
@@ -544,24 +578,37 @@ export function createCustomBinaryTransport(
             ),
           )
         }
-        if (Number(response.headers['content-length']) > request.maxBytes) return tooLarge()
+        const finishPrefix = (): void => {
+          response.destroy()
+          finish(() =>
+            resolve({
+              status: response.statusCode ?? 0,
+              headers: headersMap(),
+              body: Buffer.concat(chunks).subarray(0, request.maxBytes),
+              truncated: true,
+            }),
+          )
+        }
+        if (!request.truncate && Number(response.headers['content-length']) > request.maxBytes) {
+          return tooLarge()
+        }
         response.on('data', (chunk: Buffer) => {
           size += chunk.length
-          if (size > request.maxBytes) return tooLarge()
+          if (size > request.maxBytes) {
+            if (request.truncate) {
+              chunks.push(chunk)
+              return finishPrefix()
+            }
+            return tooLarge()
+          }
           chunks.push(chunk)
         })
         response.on('error', (error) => finish(() => reject(error)))
         response.on('end', () => {
-          const headers: Record<string, string> = {}
-          for (const [name, value] of Object.entries(response.headers)) {
-            if (value !== undefined) {
-              headers[name] = Array.isArray(value) ? value.join(', ') : value
-            }
-          }
           finish(() =>
             resolve({
               status: response.statusCode ?? 0,
-              headers,
+              headers: headersMap(),
               body: Buffer.concat(chunks),
             }),
           )

@@ -4,7 +4,7 @@
 // through `publicLookup`, bounded HTML read, bounded zlib inflation, magic-byte image checks,
 // and silent fallback to `{ ok: false }` on any error or unusable page.
 
-import { inflateRawSync, inflateSync, gunzipSync } from 'node:zlib'
+import { constants as zlibConstants, gunzipSync, inflateRawSync, inflateSync } from 'node:zlib'
 import { parse as parseDomain } from 'tldts'
 import {
   PLUGIN_REF_LIMITS as LIMITS,
@@ -14,8 +14,9 @@ import {
 import { CardImageProxy } from './plugin-runtime/card-images'
 import { isPublicHost, type BinaryHttpTransport } from './plugin-runtime/network'
 
-export const WEB_PREVIEW_MAX_HTML_BYTES = 128 * 1024
-export const WEB_PREVIEW_TIMEOUT_MS = 4_000
+export const WEB_PREVIEW_MAX_HTML_BYTES = 256 * 1024
+export const WEB_PREVIEW_MAX_DECOMPRESSED_BYTES = 512 * 1024
+export const WEB_PREVIEW_TIMEOUT_MS = 5_000
 export const WEB_PREVIEW_MAX_REDIRECTS = 3
 export const WEB_PREVIEW_CACHE_MAX = 200
 export const WEB_PREVIEW_OK_TTL_MS = 30 * 60_000
@@ -224,21 +225,31 @@ function decodeHtmlBuffer(body: Buffer, contentType: string | undefined): string
 function decompressBody(body: Buffer, encoding: string | undefined): Buffer | null {
   const kind = encoding?.split(',')[0]?.trim().toLowerCase()
   if (!kind || kind === 'identity') return body
-  try {
-    if (kind === 'gzip' || kind === 'x-gzip') {
-      return gunzipSync(body, { maxOutputLength: WEB_PREVIEW_MAX_HTML_BYTES })
-    }
-    if (kind === 'deflate') {
-      try {
-        return inflateSync(body, { maxOutputLength: WEB_PREVIEW_MAX_HTML_BYTES })
-      } catch {
-        return inflateRawSync(body, { maxOutputLength: WEB_PREVIEW_MAX_HTML_BYTES })
-      }
-    }
-    return null
-  } catch {
-    return null
+  const opts = {
+    maxOutputLength: WEB_PREVIEW_MAX_DECOMPRESSED_BYTES,
+    finishFlush: zlibConstants.Z_SYNC_FLUSH,
   }
+  const run = (slice: Buffer): Buffer | null => {
+    try {
+      if (kind === 'gzip' || kind === 'x-gzip') return gunzipSync(slice, opts)
+      if (kind === 'deflate') {
+        try {
+          return inflateSync(slice, opts)
+        } catch {
+          return inflateRawSync(slice, opts)
+        }
+      }
+      return null
+    } catch {
+      return null
+    }
+  }
+  // If a truncated compressed prefix expands past the output cap, retry with a smaller head slice.
+  return (
+    run(body) ??
+    (body.length > 64 * 1024 ? run(body.subarray(0, 64 * 1024)) : null) ??
+    (body.length > 16 * 1024 ? run(body.subarray(0, 16 * 1024)) : null)
+  )
 }
 
 function shortTypeLabel(type: string | undefined): string | undefined {
@@ -339,6 +350,7 @@ export class WebPreviewService {
             'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
           },
           maxBytes: WEB_PREVIEW_MAX_HTML_BYTES,
+          truncate: true,
           signal,
         })
       } catch {
