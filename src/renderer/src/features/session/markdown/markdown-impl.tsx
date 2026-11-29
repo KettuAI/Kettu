@@ -390,11 +390,11 @@ function MarkdownImpl({
  */
 const REVEAL = {
   animation: 'blurIn',
-  duration: 420,
+  duration: 280,
   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
   sep: 'word',
-  stagger: 10,
-  maxBacklogMs: 200,
+  stagger: 6,
+  maxBacklogMs: 60,
 } as const
 
 /** Whether the chunk still shows the text it mounted with, which was there before it. */

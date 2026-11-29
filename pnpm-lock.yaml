@@ -27,7 +27,7 @@ patchedDependencies:
     hash: 1d56cfe7b75eafe26334d16367c8953e078180feeaa523eaf5f6b137e1b56093
     path: patches/pdfjs-dist@6.5.438.patch
   streamdown@2.7.1:
-    hash: 8f0984a9b6cf258f76d0beef150ece77691ac00182c8d35992196bf84ef3f168
+    hash: 9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd
     path: patches/streamdown@2.7.1.patch
 
 importers:
@@ -283,7 +283,7 @@ importers:
         version: 4.5.0
       streamdown:
         specifier: 2.7.1
-        version: 2.7.1(patch_hash=8f0984a9b6cf258f76d0beef150ece77691ac00182c8d35992196bf84ef3f168)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 2.7.1(patch_hash=9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tailwindcss:
         specifier: ^4.3.3
         version: 4.3.3
@@ -10045,7 +10045,7 @@ snapshots:
 
   stdin-discarder@0.2.2: {}
 
-  streamdown@2.7.1(patch_hash=8f0984a9b6cf258f76d0beef150ece77691ac00182c8d35992196bf84ef3f168)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  streamdown@2.7.1(patch_hash=9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       clsx: 2.1.1
       hast-util-to-jsx-runtime: 2.3.6

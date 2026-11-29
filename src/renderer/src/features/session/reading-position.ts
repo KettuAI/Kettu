@@ -78,6 +78,71 @@ export function distanceFromEnd(viewport: HTMLElement, content: HTMLElement): nu
   return contentHeight - viewport.scrollTop - viewport.clientHeight
 }
 
+export interface ViewportScrollFollowState {
+  followBottom: boolean
+  detached: boolean
+  userScrolled: boolean
+  returnPending: boolean
+  gapOpen: boolean
+}
+
+/**
+ * Whether `onViewportScroll` needs to read viewport geometry via `distanceFromEnd`. While actively
+ * following the bottom without user scroll input or detachment, every branch is a no-op, so
+ * skipping the read prevents forced synchronous layout on every streamed frame.
+ */
+export function shouldMeasureScrollDistance(state: ViewportScrollFollowState): boolean {
+  if (state.userScrolled) return true
+  return state.followBottom && state.detached && !state.returnPending && !state.gapOpen
+}
+
+/**
+ * Synchronizes bottom-follow scroll flags for a viewport scroll event, skipping synchronous layout
+ * reads (`scrollTop` / `clientHeight` / `scrollHeight`) when they cannot change state. Returns true
+ * when React `followBottom` state should flip back to true.
+ */
+export function syncViewportScrollFollow(
+  viewport: HTMLElement | null,
+  content: HTMLElement | null,
+  state: ViewportScrollFollowState,
+): boolean {
+  if (!viewport || !content || !shouldMeasureScrollDistance(state)) return false
+  const distance = distanceFromEnd(viewport, content)
+  if (distance === null) return false
+  if (distance <= STICK_TO_BOTTOM_THRESHOLD) {
+    if (!state.returnPending && !state.gapOpen && (state.followBottom || state.userScrolled)) {
+      state.detached = false
+      state.userScrolled = false
+      if (!state.followBottom) {
+        state.followBottom = true
+        return true
+      }
+    }
+  } else if (state.userScrolled) {
+    state.detached = true
+  }
+  return false
+}
+
+/**
+ * Determines whether the viewport is near the start and should render or fetch older history.
+ * Skips reading `scrollTop` and `clientHeight` whenever no older items exist or loading is held.
+ */
+export function nearStartAction(
+  viewport: Pick<HTMLElement, 'scrollTop' | 'clientHeight'> | null,
+  options: {
+    held: boolean
+    returnPending: boolean
+    shownFrom: number
+    hasOlder: boolean
+  },
+): 'none' | 'show-more' | 'load-older' {
+  if (options.held || options.returnPending) return 'none'
+  if (options.shownFrom <= 0 && !options.hasOlder) return 'none'
+  if (!viewport || viewport.scrollTop >= viewport.clientHeight) return 'none'
+  return options.shownFrom > 0 ? 'show-more' : 'load-older'
+}
+
 /**
  * Finds the top-most message item crossing the viewport's top edge via hit testing so leaving a
  * long thread never walks off-screen `content-visibility: auto` items with getBoundingClientRect.

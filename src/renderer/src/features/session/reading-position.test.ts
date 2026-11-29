@@ -7,8 +7,12 @@ import {
   itemAtTop,
   leaveThread,
   MAX_REMEMBERED_POSITIONS,
+  nearStartAction,
   readingPosition,
+  shouldMeasureScrollDistance,
   STICK_TO_BOTTOM_THRESHOLD,
+  syncViewportScrollFollow,
+  type ViewportScrollFollowState,
 } from './reading-position'
 
 class FakeItemElement {
@@ -609,5 +613,166 @@ describe('attachReturnAnchor session-switch restoration and async stability', ()
     expect(onFallbackEnd).toHaveBeenCalledTimes(1)
     expect(onPositioned).toHaveBeenCalledTimes(1)
     expect(onDone).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('streaming bottom-follow layout read skipping', () => {
+  beforeEach(() => {
+    vi.stubGlobal('HTMLElement', FakeItemElement)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function createInstrumentedViewport({
+    clientHeight = 600,
+    scrollHeight = 3000,
+    scrollTop = 2400,
+  } = {}) {
+    let reads = 0
+    const state = { clientHeight, scrollHeight, scrollTop }
+    const element = {
+      get clientHeight() {
+        reads += 1
+        return state.clientHeight
+      },
+      get scrollHeight() {
+        reads += 1
+        return state.scrollHeight
+      },
+      get scrollTop() {
+        reads += 1
+        return state.scrollTop
+      },
+      set scrollTop(value: number) {
+        state.scrollTop = value
+      },
+    }
+    return {
+      element: element as unknown as HTMLElement,
+      state,
+      get reads() {
+        return reads
+      },
+      resetReads() {
+        reads = 0
+      },
+    }
+  }
+
+  it('skips scrollTop, clientHeight, and scrollHeight reads while auto-following the bottom with no older history', () => {
+    const vp = createInstrumentedViewport({
+      scrollTop: 2400,
+      scrollHeight: 3000,
+      clientHeight: 600,
+    })
+    const content = createContent([])
+    const follow: ViewportScrollFollowState = {
+      followBottom: true,
+      detached: false,
+      userScrolled: false,
+      returnPending: false,
+      gapOpen: false,
+    }
+
+    expect(shouldMeasureScrollDistance(follow)).toBe(false)
+    expect(syncViewportScrollFollow(vp.element, content, follow)).toBe(false)
+    expect(
+      nearStartAction(vp.element, {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: false,
+      }),
+    ).toBe('none')
+    expect(vp.reads).toBe(0)
+  })
+
+  it('detaches cleanly on upward user scroll and re-locks followBottom when scrolled back to the end', () => {
+    const vp = createInstrumentedViewport({
+      scrollTop: 1800,
+      scrollHeight: 3000,
+      clientHeight: 600,
+    })
+    const content = createContent([])
+    const follow: ViewportScrollFollowState = {
+      followBottom: true,
+      detached: false,
+      userScrolled: true,
+      returnPending: false,
+      gapOpen: false,
+    }
+
+    // User scrolled upward away from bottom: reads geometry and detaches.
+    expect(syncViewportScrollFollow(vp.element, content, follow)).toBe(false)
+    expect(vp.reads).toBeGreaterThan(0)
+    expect(follow.detached).toBe(true)
+
+    // User scrolls back down within the stick-to-bottom threshold after a restored session.
+    vp.resetReads()
+    follow.followBottom = false
+    follow.userScrolled = true
+    vp.state.scrollTop = 3000 - 600 - STICK_TO_BOTTOM_THRESHOLD
+    expect(syncViewportScrollFollow(vp.element, content, follow)).toBe(true)
+    expect(follow.followBottom).toBe(true)
+    expect(follow.detached).toBe(false)
+    expect(follow.userScrolled).toBe(false)
+
+    // Subsequent programmatic streaming scrolls skip layout reads again.
+    vp.resetReads()
+    expect(syncViewportScrollFollow(vp.element, content, follow)).toBe(false)
+    expect(vp.reads).toBe(0)
+  })
+
+  it('loads or reveals older history when near the top and skips reads when held or restoring', () => {
+    const vp = createInstrumentedViewport({ scrollTop: 120, scrollHeight: 3000, clientHeight: 600 })
+
+    expect(
+      nearStartAction(vp.element, {
+        held: true,
+        returnPending: false,
+        shownFrom: 16,
+        hasOlder: true,
+      }),
+    ).toBe('none')
+    expect(
+      nearStartAction(vp.element, {
+        held: false,
+        returnPending: true,
+        shownFrom: 16,
+        hasOlder: true,
+      }),
+    ).toBe('none')
+    expect(vp.reads).toBe(0)
+
+    expect(
+      nearStartAction(vp.element, {
+        held: false,
+        returnPending: false,
+        shownFrom: 16,
+        hasOlder: true,
+      }),
+    ).toBe('show-more')
+
+    expect(
+      nearStartAction(vp.element, {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: true,
+      }),
+    ).toBe('load-older')
+
+    vp.state.scrollTop = 900
+    expect(
+      nearStartAction(vp.element, {
+        held: false,
+        returnPending: false,
+        shownFrom: 16,
+        hasOlder: true,
+      }),
+    ).toBe('none')
   })
 })

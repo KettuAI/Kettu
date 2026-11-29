@@ -14,6 +14,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 
 /*
  * Model Picker (clean style) – the model menu of an AI chat, in a single self-contained file.
@@ -597,6 +598,7 @@ export function ModelPicker({
   const isSearching = webSearch ?? innerSearch;
   const effortNow = effort ?? innerEffort;
   const isOpen = open ?? innerOpen;
+  useComposerMenuOpen(isOpen);
 
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
   const chosen = models.concat(more).find((m) => m.id === chosenId) ?? models[0];

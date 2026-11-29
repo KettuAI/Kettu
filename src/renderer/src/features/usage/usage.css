@@ -301,7 +301,7 @@
 }
 /* A chart's tooltip: its period on top, then a row per part. It never takes the pointer from the
    chart under it, which would close it at once. */
-:has(> .k-u-tip) {
+[data-slot='tooltip-positioner']:has(> .k-u-tip) {
   pointer-events: none;
 }
 .k-u-tip {
