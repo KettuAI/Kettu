@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -161,13 +160,12 @@ import {
   type SurfaceRowId,
 } from './surface-rows'
 import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
+import { useTabRowFit } from './tab-row-fit'
 import { CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
 // session has open there.
 
-/** Below this width the tabs not selected keep only their icon. */
-const MIN_TAB_PX = 72
 /** Only a start that takes a while shows its Starting tab, so a quick one shows its tab at once. */
 const SLOW_START_MS = 400
 
@@ -674,62 +672,6 @@ function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'k
   } else if (sessionId) selectDevice(sessionId, item.id)
 }
 
-/** Whether the row's measure of its tabs says only icons fit, and how wide the others may be. */
-function useRowFit(signature: string): {
-  stripRef: RefObject<HTMLDivElement | null>
-  tight: boolean
-} {
-  const stripRef = useRef<HTMLDivElement>(null)
-  const [tight, setTight] = useState(false)
-  useLayoutEffect(() => {
-    const row = stripRef.current
-    const head = row?.parentElement
-    if (!row || !head) return
-    const measure = (): void => {
-      // Every tab at its full width once, the selected one included, which always keeps it.
-      row.dataset.measuring = ''
-      const tabs = [...row.querySelectorAll<HTMLElement>(':scope > .kp-stab')]
-      const widths = tabs.map((tab) => tab.offsetWidth)
-      delete row.dataset.measuring
-      const selected = tabs.findIndex((tab) => tab.dataset.selected !== undefined)
-      // The count shows only while icons alone fit, so it must not keep the row that way.
-      const others = [...head.children].filter(
-        (child) => child !== row && !child.classList.contains('kp-tabcount'),
-      )
-      const othersWidth = others.reduce((sum, child) => sum + (child as HTMLElement).offsetWidth, 0)
-      const headGap = parseFloat(getComputedStyle(head).columnGap) || 0
-      const rowGap = parseFloat(getComputedStyle(row).columnGap) || 0
-      const room =
-        head.clientWidth -
-        othersWidth -
-        headGap * others.length -
-        rowGap * Math.max(0, tabs.length - 1) -
-        (selected >= 0 ? widths[selected]! : 0)
-      // Long names give way first: the others share what is left, each up to its own width.
-      const rest = widths.filter((_, index) => index !== selected).sort((a, b) => a - b)
-      let left = room
-      let cap = Number.POSITIVE_INFINITY
-      for (let index = 0; index < rest.length; index++) {
-        const count = rest.length - index
-        if (rest[index]! * count <= left) left -= rest[index]!
-        else {
-          cap = left / count
-          break
-        }
-      }
-      const narrow = cap < MIN_TAB_PX
-      if (narrow || cap === Number.POSITIVE_INFINITY) row.style.removeProperty('--stab-cap')
-      else row.style.setProperty('--stab-cap', `${Math.floor(cap)}px`)
-      setTight(narrow)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(head)
-    return () => observer.disconnect()
-  }, [signature])
-  return { stripRef, tight }
-}
-
 /** Whether closing the tab ends something that runs, which asks first. */
 function endsRun(item: SurfaceItem): boolean {
   const terminal = item.terminal
@@ -766,10 +708,10 @@ export function SurfaceTabs({
   const signature = items
     .map(
       (item) =>
-        `${item.key}|${item.name}|${item.note}|${item.selected}|${item.dot?.tone}|${item.code}|${item.needs}`,
+        `${item.key}|${item.name}|${item.note}|${item.preview}|${item.selected}|${item.control}|${item.dot?.tone}|${item.code}|${item.needs}`,
     )
     .join('\n')
-  const { stripRef, tight } = useRowFit(`${signature}|${starting}`)
+  const { stripRef, tight } = useTabRowFit(`${signature}|${starting}`)
   const shown = useViewStore((s) => s.sidePane[panel])
   const pages = items.filter((item) => item.kind === 'browser').length
   const devices = items.filter((item) => item.kind === 'devices').length

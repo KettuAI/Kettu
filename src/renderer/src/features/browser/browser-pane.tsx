@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -45,6 +46,7 @@ import {
 import { Kbd } from '@renderer/components/ui/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneBody, PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { isInGlidingSidePanel } from '@renderer/features/shell/side-panel-glide'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
@@ -54,6 +56,7 @@ import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { panelSession } from '@renderer/stores/view'
 import { AddressField } from './address-field'
+import { attachBrowserGlideController } from './browser-glide'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
 import { BringSignInsOffer, SignInChip } from './sign-in-offer'
@@ -77,6 +80,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const hasOpenOverlays = Object.keys(overlays).length > 0
   const showsPage = !!state && !!(state.url || state.page)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  // Root wrapper kept mounted across empty and active states so glide detection stays attached.
+  const body = useRef<HTMLDivElement>(null)
   // The frame the page fills.
   const page = useRef<HTMLDivElement>(null)
   const address = useRef<HTMLInputElement>(null)
@@ -122,7 +127,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // rounds the page's corners as the frame's are, since nothing in the renderer can clip a view.
   const report = useCallback(() => {
     const element = page.current
-    if (!element || !sessionId) return
+    if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
     // With no page there is no frame; the page keeps the last one until it comes back.
     if (rect.width === 0 || rect.height === 0) return
@@ -149,7 +154,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const coverCheck = useRef(0)
   const checkCover = useCallback(() => {
     cancelAnimationFrame(coverCheck.current)
-    if (!sessionId) return
+    if (!sessionId || isInGlidingSidePanel(body.current ?? page.current)) return
     const thaw = () => {
       const needsThaw =
         Boolean(useBrowserStore.getState().stills[sessionId]) ||
@@ -210,22 +215,36 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     })
   }, [sessionId])
 
-  // Main shows the session's page while the pane is open, and keeps it while the pane is hidden;
-  // the pill on the page names the session's agent.
+  const onReportBounds = useEffectEvent(() => report())
+  const onCheckCover = useEffectEvent(() => checkCover())
+
+  // Main shows the session's page while the pane is open and settled outside a side-panel glide,
+  // and keeps it hidden while gliding so the native view never floats over the compositor slide.
   useEffect(() => {
     if (!sessionId) return
-    freezeOp.current += 1
-    frozenSession.current = null
-    freezingSession.current = null
-    void window.kettu.browser.show(sessionId, agent)
-    checkCover()
+    const controller = attachBrowserGlideController({
+      element: body.current,
+      reportBounds: onReportBounds,
+      show: () => {
+        freezeOp.current += 1
+        frozenSession.current = null
+        freezingSession.current = null
+        void window.kettu.browser.show(sessionId, agent)
+      },
+      hide: () => {
+        cancelAnimationFrame(coverCheck.current)
+        freezeOp.current += 1
+        frozenSession.current = null
+        freezingSession.current = null
+        useBrowserStore.getState().setStill(sessionId, null)
+        void window.kettu.browser.hide(sessionId)
+      },
+      checkCover: onCheckCover,
+    })
     return () => {
-      freezeOp.current += 1
-      frozenSession.current = null
-      freezingSession.current = null
-      void window.kettu.browser.hide(sessionId)
+      controller.dispose()
     }
-  }, [sessionId, agent, checkCover])
+  }, [sessionId, agent])
 
   const frameChanged = useCallback(() => {
     report()
@@ -335,7 +354,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
 
   return (
     <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
-      <div className="kp-body">
+      <div ref={body} className="kp-body">
         {/* A page without an address, such as a popup still at about:blank, is on screen too. */}
         {state && (url || state.page) ? (
           <>

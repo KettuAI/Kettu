@@ -25,6 +25,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
+import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
 import { noteRange } from './code-note-mark'
 import { lineBreakOf, lineChange } from './editor-text'
 import { nameOf } from './paths'
@@ -347,33 +348,33 @@ export default function CodeEditor({
   const [first] = useState(() => editorTheme(codeTheme, isDark))
   const colors = useRef(use(first))
 
-  // A buffer kept from before shows as it was left; otherwise the file starts one.
-  const show = useEffectEvent((editor: EditorView) => {
-    const buffer = getBuffer(projectPath, file.path)
-    if (!buffer) {
-      startBuffer(
-        editor,
-        projectPath,
-        file.path,
-        content,
-        colors.current,
-        file.relativePath ?? file.path,
-      )
-      return
-    }
-    editor.setState(buffer.state)
-    const scroll = viewScroll.get(`${projectPath}\0${panel}\0${file.path}`)
-    editor.dispatch({
-      effects: [theme.reconfigure(colors.current), ...(scroll ? [scroll] : [])],
+  // Mount directly with the file's resolved buffer state; a cached buffer keeps its edits,
+  // history and scroll position without an intermediate empty EditorView or redundant reconfigure.
+  const mountEditor = useEffectEvent((parent: HTMLDivElement): EditorView => {
+    const { view: editor } = mountCodeEditorView({
+      existingBuffer: getBuffer(projectPath, file.path),
+      createBuffer: () =>
+        createBuffer(
+          projectPath,
+          file.path,
+          content,
+          colors.current,
+          file.relativePath ?? file.path,
+        ),
+      saveBuffer: (buffer) => putBuffer(projectPath, buffer),
+      themeCompartment: theme,
+      colors: colors.current,
+      scroll: viewScroll.get(`${projectPath}\0${panel}\0${file.path}`),
+      createView: (state) => new EditorView({ parent, state }),
     })
+    return editor
   })
 
   // One view per file shown; each file's state outlives it as a buffer, with its edits, history
   // and scroll position.
   useEffect(() => {
-    const editor = new EditorView({ parent: box.current! })
+    const editor = mountEditor(box.current!)
     view.current = editor
-    show(editor)
     // Taken as it scrolls: by the time this cleans up, the editor may be off the page and read 0.
     const remember = () => {
       const buffer = getBuffer(projectPath, file.path)
@@ -395,7 +396,7 @@ export default function CodeEditor({
     void editorTheme(codeTheme, isDark).then((extension) => {
       if (!latest) return
       colors.current = extension
-      view.current?.dispatch({ effects: theme.reconfigure(extension) })
+      reconfigureEditorThemeIfNeeded(view.current, theme, extension)
     })
     return () => {
       latest = false

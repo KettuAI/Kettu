@@ -1,4 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   useDefaultLayout,
   useGroupRef,
@@ -40,6 +49,15 @@ import {
 import { usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
+import {
+  clearPaneGlideDom,
+  finishPaneGlideState,
+  initialPaneGlideState,
+  nextPaneGlideState,
+  preparePaneGlideDom,
+  readTranslateX,
+  SIDE_PANEL_GLIDE_MS,
+} from './side-panel-glide'
 import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
 const FilesPanel = lazy(() => import('@renderer/features/files/files-panel'))
@@ -64,49 +82,38 @@ const MIN_WIDTH = 360
 // The panel keeps one width whatever tab it shows.
 const PANEL = { id: 'side-panel', defaultSize: '480px', minSize: MIN_WIDTH } as const
 
-// As long as App Shell's columns take to glide.
-const GLIDE_MS = 420
-
 /**
- * The pane the side panel holds and how it moves. Opening or closing glides the columns; a closed
- * pane stays until its glide ends. Switching panes or sessions, dragging and resizing the window
- * do not glide.
+ * The pane the side panel holds and how it moves. Opening or closing glides the pane on the
+ * compositor; a closed pane stays until its glide ends. Switching panes or sessions, dragging and
+ * resizing the window do not glide.
  */
 function usePaneGlide(
   panel: string | null,
   pane: SidePane | undefined,
   placement: TerminalPlacement,
+  maximized: boolean,
 ) {
-  const [held, setHeld] = useState(pane)
-  const [heldPanel, setHeldPanel] = useState(panel)
-  const [heldPlacement, setHeldPlacement] = useState(placement)
-  const [glide, setGlide] = useState<'open' | 'close' | null>(null)
-  const still = prefersReducedMotion()
-  // Switching terminal placement between side and bottom snaps immediately so the live xterm
-  // instance moves straight to its new dock without staying mounted in a closing side pane.
-  if (panel !== heldPanel || placement !== heldPlacement) {
-    setHeldPanel(panel)
-    setHeldPlacement(placement)
-    setHeld(pane)
-    setGlide(null)
-  } else if (pane && pane !== held) {
-    setHeld(pane)
-    setGlide(!still && (held === undefined || glide === 'close') ? 'open' : null)
-  } else if (pane && glide === 'close') {
-    setGlide('open')
-  } else if (!pane && held && glide !== 'close') {
-    if (still) setHeld(undefined)
-    else setGlide('close')
-  }
+  const [state, setState] = useState(() => initialPaneGlideState(panel, pane, placement, maximized))
+  const next = nextPaneGlideState(state, {
+    panel,
+    pane,
+    placement,
+    maximized,
+    reducedMotion: prefersReducedMotion(),
+  })
+  if (next !== state) setState(next)
+  const { held, glide, wasMaximized } = next
+  const cancelGlide = useCallback(() => {
+    setState((current) => finishPaneGlideState(current))
+  }, [])
   useEffect(() => {
     if (!glide) return
     const timer = setTimeout(() => {
-      setGlide(null)
-      if (glide === 'close') setHeld(undefined)
-    }, GLIDE_MS)
+      setState((current) => finishPaneGlideState(current))
+    }, SIDE_PANEL_GLIDE_MS)
     return () => clearTimeout(timer)
   }, [glide])
-  return { held, glide }
+  return { held, glide, wasMaximized, cancelGlide }
 }
 
 /**
@@ -147,7 +154,7 @@ export function SidePanelArea({
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
   const maximized = (useViewStore((s) => s.sidePaneMaximized) || phone) && !!pane
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
-  const { held, glide } = usePaneGlide(panel, pane, placement)
+  const { held, glide, wasMaximized, cancelGlide } = usePaneGlide(panel, pane, placement, maximized)
   const layout = useDefaultLayout({
     id: 'side-panel',
     panelIds: held ? ['content', PANEL.id] : ['content'],
@@ -155,8 +162,10 @@ export function SidePanelArea({
     onlySaveAfterUserInteractions: true,
   })
   const groupRef = useGroupRef()
+  const areaRef = useRef<HTMLDivElement>(null)
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
+  const sidePanelBox = useRef<HTMLDivElement>(null)
   const mainColRef = useRef<HTMLDivElement>(null)
   const [mainCol, setMainCol] = useState<HTMLDivElement | null>(null)
   const setMainColElement = useCallback((node: HTMLDivElement | null) => {
@@ -167,6 +176,37 @@ export function SidePanelArea({
   // The layout before the drag that folds the content, which Restore brings back.
   const settled = useRef<Layout | null>(null)
   const [folded, setFolded] = useState(false)
+  const overlayGlide = maximized || phone || folded || (glide === 'close' && wasMaximized)
+  const interruptedTx = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const area = areaRef.current
+    if (!area || !glide) {
+      interruptedTx.current = null
+      clearPaneGlideDom(area)
+      return
+    }
+    const sideEl = sidePanelBox.current
+    const gapPx = Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8
+    const previousTx = interruptedTx.current
+    interruptedTx.current = null
+    preparePaneGlideDom({
+      area,
+      content: contentBox.current,
+      sidePanel: sideEl,
+      glide,
+      overlay: overlayGlide,
+      gapPx,
+      previousTx,
+    })
+    return () => {
+      if (area.dataset.glideReady === 'split' && sideEl) {
+        interruptedTx.current = readTranslateX(getComputedStyle(sideEl).transform)
+      } else {
+        interruptedTx.current = null
+      }
+      clearPaneGlideDom(area)
+    }
+  }, [glide, overlayGlide])
   // Toasts centre over the content, clear of the pane's native page; once the pane covers the
   // area they centre over all of it.
   useToastArea('content', contentBox, !maximized && !folded)
@@ -282,6 +322,7 @@ export function SidePanelArea({
     <ResizablePanelGroup
       orientation="horizontal"
       groupRef={groupRef}
+      elementRef={areaRef}
       defaultLayout={layout.defaultLayout}
       onLayoutChanged={onLayoutChanged}
       className="kettu-pane-area relative"
@@ -313,11 +354,19 @@ export function SidePanelArea({
             <TerminalBottomDock panel={panel} projectPath={projectPath} containerRef={mainColRef} />
           )}
         </div>
+        {glide === 'open' && !overlayGlide && (
+          <span aria-hidden className="kp-glide-wing-clip">
+            <span className="kp-glide-wing" />
+          </span>
+        )}
       </ResizablePanel>
       {held && (
         <>
           {/* The desk between the two sheets, with a faint line along it while it is dragged. */}
           <ResizableHandle
+            onPointerDown={() => {
+              if (glide) cancelGlide()
+            }}
             className={cn(
               'kp-resizer app-region-no-drag w-(--sheet-gap)',
               maximized && 'pointer-events-none',
@@ -325,6 +374,7 @@ export function SidePanelArea({
           />
           <ResizablePanel
             panelRef={paneRef}
+            elementRef={sidePanelBox}
             {...PANEL}
             groupResizeBehavior="preserve-pixel-size"
             className="min-w-0"
@@ -335,7 +385,7 @@ export function SidePanelArea({
                 <div
                   data-side-panel={panel}
                   data-pane={held}
-                  data-maximized={maximized || undefined}
+                  data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
                   className={cn('kp-pane', SHEET)}
                 >
                   <SurfaceTabs panel={panel} projectPath={projectPath} maximized={maximized} />
