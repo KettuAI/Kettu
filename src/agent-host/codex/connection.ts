@@ -43,7 +43,12 @@ import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
 import { t } from '../i18n'
 import { planMarkdown } from '../plan-revision'
-import { mergeConfig, type MapperEffect, type MapperOutput } from '../session-updates'
+import {
+  mergeConfig,
+  titleWithoutAhead,
+  type MapperEffect,
+  type MapperOutput,
+} from '../session-updates'
 import { SIDE_INSTRUCTIONS, sideTurnText } from '../side-chat'
 import { projectRoots } from '../project-settings'
 import { mapAccount, mapRateLimits } from './account'
@@ -2481,7 +2486,8 @@ export class CodexConnection implements AgentConnection {
 
 function listedTitle(thread: Thread): string | null {
   for (const title of [thread.name, thread.preview]) {
-    const collapsed = title?.replace(/\s+/g, ' ').trim() ?? ''
+    if (!title) continue
+    const collapsed = titleWithoutAhead(title).replace(/\s+/g, ' ').trim()
     if (collapsed !== '') return collapsed
   }
   return null

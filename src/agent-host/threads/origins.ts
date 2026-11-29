@@ -1,7 +1,12 @@
 // Who sent a message other than the user at this computer, which the agent's own history never
 // says: Kettu keeps it apart from the thread, so a thread rebuilt from that history gets it back.
 
-import { parseFromSession, type ThreadEntry, type UserContent } from '@shared/thread'
+import {
+  parseFromSession,
+  stripLegacyBotContext,
+  type ThreadEntry,
+  type UserContent,
+} from '@shared/thread'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
@@ -44,7 +49,7 @@ export function restoredOrigins(
   entries: readonly ThreadEntry[],
   kept: readonly StoredOrigin[],
 ): Map<string, MessageOrigin> {
-  const wanted = kept.map((item) => cleaned(item.text))
+  const wanted = kept.map((item) => cleaned(stripLegacyBotContext(item.text)))
   const out = new Map<string, MessageOrigin>()
   let next = 0
   for (const entry of entries) {

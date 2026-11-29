@@ -18,6 +18,7 @@ import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools } from './session-tools'
 import {
+  fallbackTitle,
   SessionManager,
   type SessionEvents,
   type SessionManagerDeps,
@@ -5118,5 +5119,205 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     await plainSessions.queue(plainId, [{ type: 'text', text: 'follow up' }])
     await vi.waitFor(() => expect(plainPrompts).toHaveLength(2))
     expect(plainPrompts[1]).toEqual([{ type: 'text', text: 'follow up' }])
+  })
+
+  it('strips legacy persisted <kettu-bot-context> across snapshot, page, entry, outline, open, and titles for mobile and remote clients', async () => {
+    const longRole = 'Always coordinate through Kettu MCP tools. '.repeat(25)
+    const legacyPreamble = [
+      '<kettu-bot-context>',
+      'You are Kettu Bot "Dev Manager" (@dev, id=bot-legacy).',
+      '## Role instructions (ROLE.md)',
+      longRole,
+      '</kettu-bot-context>',
+    ].join('\n')
+    const botWorkspace = path.join(dir, 'bot-legacy-workspace')
+    await mkdir(botWorkspace, { recursive: true })
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log, () => 0)
+    const head = { agentId: 'claude-code' as const, acpSessionId: 'acp-bot-legacy' }
+    db.write('bot-legacy-session', {
+      head,
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          pos: 0,
+          entry: {
+            kind: 'user',
+            id: 'e:1',
+            content: [{ type: 'text', text: `${legacyPreamble}\n\nCheck mobile history` }],
+          },
+        },
+        {
+          pos: 1,
+          entry: {
+            kind: 'agent',
+            id: 'e:2',
+            markdown: 'Checking now.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          pos: 2,
+          entry: {
+            kind: 'user',
+            id: 'e:3',
+            content: [
+              { type: 'text', text: legacyPreamble },
+              {
+                type: 'ref',
+                ref: { kind: 'link', uri: 'file:///tmp/notes.md', name: 'notes.md' },
+              },
+            ],
+          },
+        },
+      ],
+    })
+    db.setOutlineTitles('bot-legacy-session', [
+      { pos: 0, title: '<kettu-bot-context> You are Kettu Bot…' },
+    ])
+
+    // Seed an existing legacy Bot main session whose persisted title was also polluted.
+    const seededFile: SessionsFile = {
+      version: 1,
+      sessions: [
+        {
+          id: 'bot-legacy-session',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-bot-legacy',
+          projectPath: botWorkspace,
+          title: '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager"…',
+          createdAt: 10,
+          updatedAt: 20,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'bot_main',
+          bot: {
+            botId: 'bot-legacy',
+            botName: 'Dev Manager',
+            botHandle: 'dev',
+            role: 'main',
+          },
+          description: null,
+          branch: null,
+        },
+      ],
+    }
+    const file = sessionsFile(dir, log)
+    file.save(seededFile)
+    await file.flush()
+
+    const threads: Partial<ThreadStore> = {
+      page: async (sid, before, reach, images) =>
+        db.page(sid, before ?? null, reach ?? null, images),
+      tail: async (sid, from, images) => db.tail(sid, from, images),
+      entry: async (sid, entryId, images) => db.entry(sid, entryId, images),
+      load: async (sid) => db.load(sid),
+      outline: async (sid) => db.outline(sid),
+      write: async (sid, change) => db.write(sid, change),
+    }
+
+    const { sessions } = manager({}, { threads })
+    await sessions.load()
+
+    expect(
+      fallbackTitle([{ type: 'text', text: `${legacyPreamble}\n\nCheck mobile history` }]),
+    ).toBe('Check mobile history')
+    expect(sessions.summary('bot-legacy-session').title).toBeNull()
+    expect(sessions.title('bot-legacy-session')).toBeNull()
+
+    // Closed-session reads (used by iOS/Android/Web clients before attaching an agent).
+    const storedSnap = await sessions.snapshot('bot-legacy-session')
+    expect(storedSnap.session.title).toBeNull()
+    expect(storedSnap.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
+      [{ type: 'text', text: 'Check mobile history' }],
+      [{ type: 'ref', ref: { kind: 'link', uri: 'file:///tmp/notes.md', name: 'notes.md' } }],
+    ])
+
+    const storedPage = await sessions.page('bot-legacy-session', 3)
+    expect(storedPage.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
+      [{ type: 'text', text: 'Check mobile history' }],
+      [{ type: 'ref', ref: { kind: 'link', uri: 'file:///tmp/notes.md', name: 'notes.md' } }],
+    ])
+
+    const singleEntry = await sessions.entry('bot-legacy-session', 'e:1')
+    expect(singleEntry).toEqual({
+      kind: 'user',
+      id: 'e:1',
+      content: [{ type: 'text', text: 'Check mobile history' }],
+    })
+
+    const storedOutline = await sessions.outline('bot-legacy-session')
+    expect(storedOutline.entries).toEqual([
+      { pos: 0, entryId: 'e:1', text: 'Check mobile history', title: null },
+      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null },
+    ])
+
+    // Live-revived session also serves sanitized entries and outline.
+    const opened = await sessions.open('bot-legacy-session')
+    expect(opened.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
+      [{ type: 'text', text: 'Check mobile history' }],
+      [{ type: 'ref', ref: { kind: 'link', uri: 'file:///tmp/notes.md', name: 'notes.md' } }],
+    ])
+    const liveOutline = await sessions.outline('bot-legacy-session')
+    expect(liveOutline.entries).toEqual([
+      { pos: 0, entryId: 'e:1', text: 'Check mobile history', title: null },
+      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null },
+    ])
+
+    // Even when a custom/mock ThreadStore returns raw unsanitized legacy entries, SessionManager strips them.
+    const rawPage = {
+      head,
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          kind: 'user' as const,
+          id: 'e:1',
+          content: [{ type: 'text' as const, text: `${legacyPreamble}\n\nFrom raw store` }],
+        },
+      ],
+      from: 0,
+      older: null,
+      plan: null,
+    }
+    const { sessions: rawSessions } = manager(
+      {},
+      {
+        threads: {
+          page: async () => rawPage,
+          tail: async () => rawPage,
+          entry: async () => ({ head, entry: rawPage.entries[0]! }),
+          load: async () => ({
+            head,
+            session: EMPTY_SESSION,
+            entries: [{ pos: 0, entry: rawPage.entries[0]! }],
+            setAside: [],
+          }),
+          outline: async () => ({
+            head,
+            session: EMPTY_SESSION,
+            entries: [
+              {
+                pos: 0,
+                entryId: 'e:1',
+                text: `${legacyPreamble}\n\nFrom raw store`,
+                title: '<kettu-bot-context> raw title',
+              },
+            ],
+          }),
+        },
+      },
+    )
+    await rawSessions.load()
+    const rawSnap = await rawSessions.snapshot('bot-legacy-session')
+    expect(rawSnap.entries).toEqual([
+      { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'From raw store' }] },
+    ])
+    const rawOutline = await rawSessions.outline('bot-legacy-session')
+    expect(rawOutline.entries).toEqual([
+      { pos: 0, entryId: 'e:1', text: 'From raw store', title: null },
+    ])
+
+    db.close()
   })
 })

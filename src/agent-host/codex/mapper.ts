@@ -30,8 +30,10 @@ import {
   messageEntryId,
   rawInputText,
   repeatsFirstMessage,
+  titleWithoutAhead,
   toLf,
   toolEffects,
+  withoutAhead,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -536,7 +538,9 @@ export class ThreadMapper {
   private userMessage(ctx: MapperContext, out: MapperOutput, item: Item<'userMessage'>): void {
     ctx.scope.planId = null
     const replies = parseReply(
-      item.content.flatMap((input) => (input.type === 'text' ? [input.text] : [])).join(''),
+      item.content
+        .flatMap((input) => (input.type === 'text' ? [withoutAhead(input.text)] : []))
+        .join(''),
     )
     if (replies) {
       this.answeredQuestions(ctx, out, replies)
@@ -546,6 +550,7 @@ export class ThreadMapper {
     let content: UserContent[] = []
     for (const input of item.content)
       content = [...content, ...replayedInput(input, id, content, out)]
+    if (content.length === 0 && item.content.length > 0) return
     addEntry(ctx, out, { kind: 'user', id, content })
   }
 
@@ -800,7 +805,11 @@ export class ThreadMapper {
     const entry = ctx.thread.byId[`t:${itemId}`]
     if (entry?.kind !== 'tool' || entry.toolKind === 'read') return
     // 仅下发本次增量片段，由新客户端本地维护 64 KiB 围栏尾窗，避免每块重发整段输出。
-    out.patches.push({ op: 'entry.appendOutput', id: entry.id, text: trimToolOutputDelta(normalized) })
+    out.patches.push({
+      op: 'entry.appendOutput',
+      id: entry.id,
+      text: trimToolOutputDelta(normalized),
+    })
   }
 
   /** Adds or updates the tool entry of item `itemId`; returns its entry id. */
@@ -966,10 +975,12 @@ export class ThreadMapper {
   }
 
   private title(ctx: MapperContext, out: MapperOutput, title: string | null): void {
+    const cleaned = title === null ? null : titleWithoutAhead(title)
+    if (cleaned === '') return
     // A repeat of the first message is no title: the cut first line stays until a real one comes.
-    if (title !== null && repeatsFirstMessage(title, firstUserMessage(ctx.thread))) return
-    out.patches.push({ op: 'session.update', changes: { title, updatedAt: ctx.now } })
-    out.effects.push({ kind: 'title', title })
+    if (cleaned !== null && repeatsFirstMessage(cleaned, firstUserMessage(ctx.thread))) return
+    out.patches.push({ op: 'session.update', changes: { title: cleaned, updatedAt: ctx.now } })
+    out.effects.push({ kind: 'title', title: cleaned })
   }
 }
 
@@ -988,12 +999,12 @@ function replayedInput(
   out: MapperOutput,
 ): UserContent[] {
   switch (input.type) {
-    case 'text':
-      return (
-        parseReplayedText(input.text, entryId, existing, out) ?? [
-          { type: 'text', text: input.text },
-        ]
-      )
+    case 'text': {
+      const text = withoutAhead(input.text)
+      // A text block holding only Kettu's wire-only preamble adds no user bubble content.
+      if (text === '' && input.text !== '') return []
+      return parseReplayedText(text, entryId, existing, out) ?? [{ type: 'text', text }]
+    }
     case 'image': {
       const data = 'url' in input ? DATA_URL.exec(input.url) : null
       if (data && data[1]!.startsWith('image/')) {

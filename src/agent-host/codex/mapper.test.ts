@@ -806,3 +806,91 @@ describe('other items', () => {
     })
   })
 })
+
+describe('replayed user messages and titles with Kettu preambles', () => {
+  const guide = '<kettu-guide>\nUse Kettu tools.\n</kettu-guide>'
+  const role = '<kettu-role name="Reviewer">\nReview carefully.\n</kettu-role>'
+  const workspace = '<kettu-workspace>\n- kettu (primary cwd): /repo\n</kettu-workspace>'
+  const botContext =
+    '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager" (@dev).\n## Role instructions (ROLE.md)\nLead.\n</kettu-bot-context>'
+
+  it('strips wire-only Bot context and internal preambles from replayed user messages', () => {
+    const splitWireUser = {
+      type: 'userMessage',
+      id: 'u-split',
+      content: [
+        { type: 'text', text: `${botContext}\n\n`, text_elements: [] },
+        { type: 'text', text: 'Check release status', text_elements: [] },
+      ],
+    }
+    const combinedUser = {
+      type: 'userMessage',
+      id: 'u-combined',
+      content: [
+        {
+          type: 'text',
+          text: `${guide}\n\n${role}\n\n${workspace}\n\n${botContext}\n\nShip v0.1.37`,
+          text_elements: [],
+        },
+      ],
+    }
+    const preambleOnly = {
+      type: 'userMessage',
+      id: 'u-empty',
+      content: [{ type: 'text', text: `${botContext}\n\n`, text_elements: [] }],
+    }
+    const inlineMention = {
+      type: 'userMessage',
+      id: 'u-inline',
+      content: [{ type: 'text', text: `Inspect ${botContext}`, text_elements: [] }],
+    }
+
+    const { entries } = run(
+      [
+        completed(splitWireUser),
+        completed(combinedUser),
+        completed(preambleOnly),
+        completed(inlineMention),
+      ],
+      { replaying: true },
+    )
+    expect(entries).toEqual([
+      {
+        kind: 'user',
+        id: 'm:u-split',
+        content: [{ type: 'text', text: 'Check release status' }],
+      },
+      {
+        kind: 'user',
+        id: 'm:u-combined',
+        content: [{ type: 'text', text: 'Ship v0.1.37' }],
+      },
+      {
+        kind: 'user',
+        id: 'm:u-inline',
+        content: [{ type: 'text', text: `Inspect ${botContext}` }],
+      },
+    ])
+  })
+
+  it('strips internal preambles from thread/name/updated titles and drops preamble-only titles', () => {
+    const dropped = run(
+      [['thread/name/updated', { threadId: 't1', threadName: '<kettu-bot-context> You are…' }]],
+      { replaying: true },
+    )
+    expect(dropped.thread.session.title).toBeNull()
+    expect(dropped.effects).toEqual([])
+
+    const cleaned = run(
+      [
+        [
+          'thread/name/updated',
+          { threadId: 't1', threadName: `${botContext}\n\nRelease checklist` },
+        ],
+      ],
+      { replaying: true },
+    )
+    expect(cleaned.thread.session.title).toBe('Release checklist')
+    expect(cleaned.effects).toEqual([{ kind: 'title', title: 'Release checklist' }])
+  })
+})

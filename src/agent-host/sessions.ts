@@ -63,7 +63,7 @@ import {
   turnsFrom,
   usedAtEnd,
 } from '@shared/rewind'
-import { firstLine, outlineText } from '@shared/outline'
+import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
 import { limitLevel, limitsForModel } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { longEnough, queryWords } from '@shared/search-fold'
@@ -119,6 +119,8 @@ import {
   entryMessageId,
   harnessOf,
   retryableTurn,
+  stripLegacyBotContext,
+  stripLegacyBotContextFromEntry,
   stripToolOutputMeta,
   threadEntries,
   threadFromSnapshot,
@@ -429,6 +431,7 @@ import {
   mergeConfig,
   newTurnScope,
   SYNTHETIC_MODE_ID,
+  titleWithoutAhead,
   type MapperEffect,
   type MapperOutput,
   type RequestCache,
@@ -1419,12 +1422,49 @@ async function isFolder(value: string): Promise<boolean> {
 export function fallbackTitle(content: readonly UserContent[]): string | null {
   for (const item of content) {
     if (item.type !== 'text') continue
-    const line = item.text.trim().split('\n')[0]?.trim() ?? ''
+    const line = stripLegacyBotContext(item.text).trim().split('\n')[0]?.trim() ?? ''
     if (line === '') continue
     const chars = Array.from(line)
     return chars.length > TITLE_LENGTH ? chars.slice(0, TITLE_LENGTH).join('').trimEnd() : line
   }
   return null
+}
+
+/** Strips any leading Kettu preamble tag from a stored or agent-supplied session title. */
+function sanitizedTitle(title: string | null): string | null {
+  if (title === null) return null
+  const cleaned = titleWithoutAhead(title)
+  return cleaned === '' ? null : cleaned
+}
+
+/** Strips legacy `<kettu-bot-context>` preambles from user entries, keeping the input array when unchanged. */
+function sanitizeEntries(entries: ThreadEntry[]): ThreadEntry[] {
+  let out: ThreadEntry[] | null = null
+  entries.forEach((entry, index) => {
+    const cleaned = stripLegacyBotContextFromEntry(entry)
+    if (cleaned !== entry) {
+      out ??= entries.slice(0, index)
+      out.push(cleaned)
+    } else if (out) {
+      out.push(entry)
+    }
+  })
+  return out ?? entries
+}
+
+/** Strips legacy `<kettu-bot-context>` preambles from positioned stored entries without extra copies. */
+function sanitizePositioned(entries: PositionedEntry[]): PositionedEntry[] {
+  let out: PositionedEntry[] | null = null
+  entries.forEach((item, index) => {
+    const cleaned = stripLegacyBotContextFromEntry(item.entry)
+    if (cleaned !== item.entry) {
+      out ??= entries.slice(0, index)
+      out.push({ ...item, entry: cleaned })
+    } else if (out) {
+      out.push(item)
+    }
+  })
+  return out ?? entries
 }
 
 /** The ids of the attachments a prompt's content names. */
@@ -1874,7 +1914,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return undefined
-    return record.customTitle ?? (live ? live.thread.session.title : record.title)
+    return record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title)
   }
 
   /**
@@ -1997,7 +2037,7 @@ export class SessionManager {
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
       scratch: this.deps.scratch.contains(record.projectPath),
-      title: record.customTitle ?? (session ? session.title : record.title),
+      title: record.customTitle ?? sanitizedTitle(session ? session.title : record.title),
       status,
       attention,
       permissionCount,
@@ -5331,9 +5371,10 @@ export class SessionManager {
     }
     if (!page || !this.isCurrent(record, page.head)) return null
     const split = splitLinks(page.entries)
+    const entries = sanitizeEntries(split ?? page.entries)
     return {
       ...page,
-      ...(split ? { entries: split } : {}),
+      ...(entries !== page.entries ? { entries } : {}),
       session: {
         ...page.session,
         config: this.deps.agents.restoreConfig(record.agentId, page.session.config, record),
@@ -5355,7 +5396,13 @@ export class SessionManager {
       return null
     }
     if (!thread || !this.isCurrent(record, thread.head)) return null
-    return await this.hydrateStoredThread(record.id, thread)
+    const entries = sanitizePositioned(thread.entries)
+    const setAside = sanitizePositioned(thread.setAside)
+    const sanitized =
+      entries === thread.entries && setAside === thread.setAside
+        ? thread
+        : { ...thread, entries, setAside }
+    return await this.hydrateStoredThread(record.id, sanitized)
   }
 
   /**
@@ -5475,7 +5522,7 @@ export class SessionManager {
       from === undefined ? pageStart(order, byId, order.length) : this.indexAt(live, from)
     return {
       session: live.thread.session,
-      entries: order.slice(start).map((id) => byId[id]!),
+      entries: order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
       seq: live.seq,
       older: start > 0 ? this.posAt(live, start) : null,
       plan: this.planBefore(live, start),
@@ -5554,7 +5601,7 @@ export class SessionManager {
           while (start > 0 && !opensTurn(byId[order[start]!]!, byId[order[start - 1]!]!)) start--
         }
         return {
-          entries: order.slice(start, end).map((id) => byId[id]!),
+          entries: order.slice(start, end).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
           older: start > 0 ? this.posAt(live, start) : null,
         }
       })
@@ -5584,7 +5631,7 @@ export class SessionManager {
         // Patches go out first, so the patches after the entry are the ones it does not hold.
         this.flushPatches(live)
         const entry = live.thread.byId[entryId]
-        return { entries: entry ? [entry] : [] }
+        return { entries: entry ? [stripLegacyBotContextFromEntry(entry)] : [] }
       })
       if (!entries[0]) throw notFound(t('session.noEntry'))
       return entries[0]
@@ -5816,7 +5863,15 @@ export class SessionManager {
     if (!store || !record.acpSessionId) return null
     try {
       const outline = await store.outline(record.id)
-      return outline && this.isCurrent(record, outline.head) ? outline : null
+      if (!outline || !this.isCurrent(record, outline.head)) return null
+      return {
+        ...outline,
+        entries: outline.entries.map((row) => ({
+          ...row,
+          text: stripLegacyBotContext(row.text).slice(0, OUTLINE_TEXT),
+          title: sanitizedTitle(row.title),
+        })),
+      }
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -5883,7 +5938,7 @@ export class SessionManager {
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
-      title: record.title,
+      title: sanitizedTitle(record.title),
       config: [],
       commands: [],
       usage: null,
@@ -9441,7 +9496,8 @@ export class SessionManager {
     return {
       sessionId: live.id,
       agentId: live.record.agentId,
-      title: live.record.customTitle ?? live.thread.session.title ?? live.record.title,
+      title:
+        live.record.customTitle ?? sanitizedTitle(live.thread.session.title ?? live.record.title),
       turn,
       waiting,
       commands: background?.commands ?? [],
@@ -15536,7 +15592,7 @@ export class SessionManager {
     const live = this.live.get(record.id)
     return {
       id: record.id,
-      title: record.customTitle ?? live?.thread.session.title ?? record.title,
+      title: record.customTitle ?? sanitizedTitle(live?.thread.session.title ?? record.title),
       agentId: record.agentId,
       status: live?.thread.session.status ?? 'closed',
       updatedAt: live?.thread.session.updatedAt ?? record.updatedAt,
@@ -15799,8 +15855,7 @@ export class SessionManager {
     if (!record) return t('session.untitled')
     return (
       record.customTitle ??
-      this.live.get(sessionId)?.thread.session.title ??
-      record.title ??
+      sanitizedTitle(this.live.get(sessionId)?.thread.session.title ?? record.title) ??
       t('session.untitled')
     )
   }
@@ -17437,7 +17492,7 @@ export class SessionManager {
         const earlier = existing === undefined && this.takenEarlier(agentId, item.sessionId)
         return {
           acpSessionId: item.sessionId,
-          title: item.title,
+          title: sanitizedTitle(item.title),
           updatedAt: item.updatedAt,
           imported: existing !== undefined || earlier,
           ...(item.cwd ? { cwd: item.cwd } : {}),

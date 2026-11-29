@@ -1919,8 +1919,22 @@ describe("the thread database's comments", () => {
     add(db, T1)
     db.markThreadsSent({ id: ID, threadIds: [T1], sessionId: 's2', at: 8 })
     db.replyThread({ id: ID, project: '/p', threadId: T1, author: agent, body: 'Done', at: 9 })
-    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Follow-up 1', at: 10 })
-    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Follow-up 2', at: 11 })
+    db.replyThread({
+      id: ID,
+      project: null,
+      threadId: T1,
+      author: owner,
+      body: 'Follow-up 1',
+      at: 10,
+    })
+    db.replyThread({
+      id: ID,
+      project: null,
+      threadId: T1,
+      author: owner,
+      body: 'Follow-up 2',
+      at: 11,
+    })
 
     const beforeDelete = db.artifactThreads({ id: ID, project: null })[0]!
     expect(isPending(beforeDelete)).toBe(true)
@@ -1992,7 +2006,14 @@ describe("the thread database's comments", () => {
   it('automatically deletes an unsent thread when its last remaining comment is deleted', () => {
     const db = withArtifact()
     add(db, T1)
-    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Second draft', at: 6 })
+    db.replyThread({
+      id: ID,
+      project: null,
+      threadId: T1,
+      author: owner,
+      body: 'Second draft',
+      at: 6,
+    })
 
     const oneLeft = db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 0 })
     expect(oneLeft).not.toBeNull()
@@ -2337,6 +2358,135 @@ describe("the thread database's token counts", () => {
       's-without': null,
       's-missing': null,
     })
+    db.close()
+  })
+
+  it('strips legacy <kettu-bot-context> preambles across page, tail, entry, load, outline, and search reads', () => {
+    const db = open()
+    const longRole = 'Role guidance line. '.repeat(40)
+    const legacyPreamble = [
+      '<kettu-bot-context>',
+      'You are Kettu Bot "Dev Manager" (@dev, id=bot-1).',
+      '## Role instructions (ROLE.md)',
+      longRole,
+      '</kettu-bot-context>',
+    ].join('\n')
+    expect(legacyPreamble.length).toBeGreaterThan(700)
+
+    const entries: PositionedEntry[] = [
+      {
+        pos: 0,
+        entry: {
+          kind: 'user',
+          id: 'u0',
+          content: [{ type: 'text', text: `${legacyPreamble}\n\nCheck iOS history bubbles` }],
+        },
+      },
+      { pos: 1, entry: agent('a0') },
+      {
+        pos: 2,
+        entry: {
+          kind: 'user',
+          id: 'u1',
+          content: [
+            { type: 'text', text: legacyPreamble },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'link',
+                uri: 'file:///tmp/screenshot.png',
+                name: 'screenshot.png',
+              },
+            },
+          ],
+        },
+      },
+      {
+        pos: 3,
+        entry: {
+          kind: 'user',
+          id: 'u2',
+          content: [{ type: 'text', text: `Inline mention ${legacyPreamble}` }],
+        },
+      },
+    ]
+    const setAside: PositionedEntry[] = [
+      {
+        pos: 4,
+        entry: {
+          kind: 'user',
+          id: 'u3',
+          content: [{ type: 'text', text: `${legacyPreamble}\n\nRewound prompt` }],
+        },
+      },
+    ]
+
+    db.write('bot-legacy', { head, session: EMPTY_SESSION, entries, setAside })
+    db.setOutlineTitles('bot-legacy', [
+      { pos: 0, title: '<kettu-bot-context> You are Kettu Bot…' },
+      { pos: 2, title: `${legacyPreamble}\n\nScreenshot check` },
+    ])
+
+    const page = db.page('bot-legacy', null)
+    expect(
+      page?.entries.map((entry) => (entry.kind === 'user' ? entry.content : entry.id)),
+    ).toEqual([
+      [{ type: 'text', text: 'Check iOS history bubbles' }],
+      'a0',
+      [
+        {
+          type: 'ref',
+          ref: { kind: 'link', uri: 'file:///tmp/screenshot.png', name: 'screenshot.png' },
+        },
+      ],
+      [{ type: 'text', text: `Inline mention ${legacyPreamble}` }],
+    ])
+
+    const tail = db.tail('bot-legacy', 0)
+    expect(tail?.entries[0]).toEqual({
+      kind: 'user',
+      id: 'u0',
+      content: [{ type: 'text', text: 'Check iOS history bubbles' }],
+    })
+
+    const single = db.entry('bot-legacy', 'u0')
+    expect(single?.entry).toEqual({
+      kind: 'user',
+      id: 'u0',
+      content: [{ type: 'text', text: 'Check iOS history bubbles' }],
+    })
+
+    const loaded = db.load('bot-legacy')
+    expect(loaded?.entries[0]?.entry).toEqual({
+      kind: 'user',
+      id: 'u0',
+      content: [{ type: 'text', text: 'Check iOS history bubbles' }],
+    })
+    expect(loaded?.setAside[0]?.entry).toEqual({
+      kind: 'user',
+      id: 'u3',
+      content: [{ type: 'text', text: 'Rewound prompt' }],
+    })
+
+    const outline = db.outline('bot-legacy')
+    expect(outline?.entries).toEqual([
+      { pos: 0, entryId: 'u0', text: 'Check iOS history bubbles', title: null },
+      { pos: 2, entryId: 'u1', text: 'screenshot.png', title: 'Screenshot check' },
+      {
+        pos: 3,
+        entryId: 'u2',
+        text: `Inline mention ${legacyPreamble}`.slice(0, 500),
+        title: null,
+      },
+    ])
+
+    const indexed = db.messagesIn('bot-legacy', 0, 10)
+    expect(indexed).toEqual([
+      { pos: 0, entryId: 'u0', role: 'user', text: 'Check iOS history bubbles' },
+      { pos: 1, entryId: 'a0', role: 'agent', text: 'a0' },
+      { pos: 3, entryId: 'u2', role: 'user', text: `Inline mention ${legacyPreamble}` },
+    ])
+
     db.close()
   })
 })
