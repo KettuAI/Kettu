@@ -62,13 +62,21 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
 /**
- * Vertical pixels the queue stack extends above its 58px base tab box so siblings above it
- * (such as `SessionLiveDock` or above-editor extension widgets) stay clear of both folded peek
- * cards and fanned-open rows.
+ * Vertical pixels the folded peek cards extend above the 58px base tab box so siblings above it
+ * (such as `SessionLiveDock` or above-editor extension widgets) stay clear of resting peek edges
+ * without shifting layout height on hover or focus.
  */
-function queueStackRise(count: number, open: boolean): number {
+function queueStackFoldedRise(count: number): number {
   if (count <= 1) return 0
-  if (!open) return Math.min(count - 1, 2) * PEEK
+  return Math.min(count - 1, 2) * PEEK
+}
+
+/**
+ * Vertical pixels the fanned-open overlay extends above the 58px base tab box so the hover/focus
+ * hit area covers every open row and folded peek card without altering document flow height.
+ */
+function queueStackOpenRise(count: number): number {
+  if (count <= 1) return 0
   const shown = Math.min(count, SHOWN)
   const foldedAbove = Math.min(Math.max(0, count - SHOWN), 3)
   return (shown - 1) * STEP + foldedAbove * PEEK
@@ -292,7 +300,8 @@ export function QueueStack({
     }
   }
 
-  const rise = queueStackRise(n, open)
+  const foldedRise = queueStackFoldedRise(n)
+  const openRise = queueStackOpenRise(n)
 
   return (
     <div
@@ -302,7 +311,13 @@ export function QueueStack({
       data-open={open || undefined}
       data-single={n === 1 || undefined}
       data-scrolling={scrolling || undefined}
-      style={{ '--shown': Math.min(n, SHOWN), '--rise': `${rise}px` } as CSSProperties}
+      style={
+        {
+          '--shown': Math.min(n, SHOWN),
+          '--folded-rise': `${foldedRise}px`,
+          '--open-rise': `${openRise}px`,
+        } as CSSProperties
+      }
       aria-label={t('queue.label', { count: n })}
       onPointerEnter={show}
       onPointerLeave={hide}
