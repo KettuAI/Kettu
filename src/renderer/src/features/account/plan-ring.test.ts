@@ -1,7 +1,7 @@
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import enSidebar from '@shared/locales/en/sidebar.json'
 import enUsage from '@shared/locales/en/usage.json'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -469,7 +469,7 @@ describe('PlanRing limit view sync (#3017)', () => {
   })
 })
 
-describe('PlanRing stability across agents and views (#3188)', () => {
+describe('PlanRing strict per-agent visibility and stability (#3188)', () => {
   function seedAgents(agents: AgentStatus[], main: MainView): void {
     useAgentsStore.setState({
       byId: Object.fromEntries(agents.map((a) => [a.id, a])),
@@ -484,6 +484,31 @@ describe('PlanRing stability across agents and views (#3188)', () => {
       hostOrder: [],
     })
   }
+
+  const sessionOf = (id: string, agentId: SessionSummary['agentId']): SessionSummary => ({
+    id,
+    agentId,
+    projectPath: '/tmp/project',
+    acpSessionId: null,
+    status: 'ready',
+    title: id,
+    createdAt: NOW - HOUR,
+    updatedAt: NOW,
+    parentId: null,
+    origin: 'user',
+    description: null,
+    routine: null,
+    scratch: false,
+    pinnedAt: null,
+    archivedAt: null,
+    attention: 'none',
+    permissionCount: 0,
+    missing: false,
+    branch: null,
+    pr: null,
+    cache: null,
+    model: null,
+  })
 
   const codexAgent = () =>
     makeAgent({
@@ -529,25 +554,38 @@ describe('PlanRing stability across agents and views (#3188)', () => {
       limits: [],
     })
 
-  it('stays visible with Codex limits when focusing an agent without limits (Google Antigravity or OpenCode)', () => {
+  it('hides the ring when focusing an agent without limits (Google Antigravity or OpenCode) even if Codex has limits', () => {
     const agents = [codexAgent(), antigravityWithoutLimits(), openCodeWithoutLimits()]
 
     seedAgents(agents, { kind: 'new', agentId: 'antigravity', noProject: true })
-    const onAntigravityHtml = renderToStaticMarkup(createElement(PlanRing))
-    expect(onAntigravityHtml).toContain('Codex')
-    expect(onAntigravityHtml).toContain('42% used')
-    expect(parseRenderedRings(onAntigravityHtml)).toEqual([
-      { levelClass: 'text-limit-ok', percent: 42, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 18, lineCap: 'round' },
-    ])
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
 
     seedAgents(agents, { kind: 'new', agentId: 'opencode', noProject: true })
-    const onOpenCodeHtml = renderToStaticMarkup(createElement(PlanRing))
-    expect(onOpenCodeHtml).toContain('Codex')
-    expect(onOpenCodeHtml).toContain('42% used')
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
+
+    useSessionsStore.setState({
+      byId: {
+        's-agy': sessionOf('s-agy', 'antigravity'),
+        's-codex': sessionOf('s-codex', 'codex'),
+      },
+      loaded: true,
+      error: null,
+    })
+
+    seedAgents(agents, { kind: 'session', sessionId: 's-agy' })
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
+
+    // A session whose summary is not loaded yet shows nothing, not another agent's limits.
+    seedAgents(agents, { kind: 'session', sessionId: 's-unloaded' })
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
+
+    seedAgents(agents, { kind: 'session', sessionId: 's-codex' })
+    const sessionCodexHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(sessionCodexHtml).toContain('Codex')
+    expect(sessionCodexHtml).toContain('42% used')
   })
 
-  it('renders on non-agent pages (Launch, Overview, Usage) whenever any account has limits', () => {
+  it('renders nothing on non-agent pages (Launch, Overview, Usage) when no card was previously selected', () => {
     const agents = [codexAgent(), antigravityWithoutLimits()]
     for (const main of [
       { kind: 'launch' as const },
@@ -555,13 +593,24 @@ describe('PlanRing stability across agents and views (#3188)', () => {
       { kind: 'usage' as const },
     ]) {
       seedAgents(agents, main)
-      const html = renderToStaticMarkup(createElement(PlanRing))
-      expect(html).toContain('Codex')
-      expect(html).toContain('42% used')
+      expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
     }
   })
 
-  it('keeps rendering when all windows have passed resetsAt and when OpenCode only has persisted limits', () => {
+  it('shows Codex limits only when Codex itself is focused, and OpenCode when persisted limits exist', () => {
+    seedAgents([codexAgent(), antigravityWithoutLimits()], {
+      kind: 'new',
+      agentId: 'codex',
+      noProject: true,
+    })
+    const codexHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(codexHtml).toContain('Codex')
+    expect(codexHtml).toContain('42% used')
+    expect(parseRenderedRings(codexHtml)).toEqual([
+      { levelClass: 'text-limit-ok', percent: 42, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 18, lineCap: 'round' },
+    ])
+
     const expiredCodex = makeAgent({
       id: 'codex',
       harnessId: 'codex',
@@ -606,7 +655,7 @@ describe('PlanRing stability across agents and views (#3188)', () => {
     expect(openCodeHtml).toContain('31% used')
   })
 
-  it('renders nothing only when no configured account has limits or balances', () => {
+  it('renders nothing when no configured account has limits or balances', () => {
     seedAgents([antigravityWithoutLimits(), openCodeWithoutLimits()], {
       kind: 'new',
       agentId: 'antigravity',
