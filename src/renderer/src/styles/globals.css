@@ -1292,6 +1292,19 @@
   transition: flex-grow var(--duration-slow) var(--ease-out-quart);
 }
 
+/* Override Streamdown's sd-blurIn end frame to filter: none so Chromium releases the filter effect
+   layer immediately once a streamed token finishes revealing instead of retaining blur(0). */
+@keyframes sd-blurIn {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    filter: none;
+  }
+}
+
 /* Agent prose, rendered by Streamdown, set to the thread's measurements. These rules are not in a layer, so they win over the utility
    classes Streamdown puts on each element. Sizes are in em of the prose size, so Text size
    scales them; the spec's pixel values are those of the default 15 px. */

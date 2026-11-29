@@ -6147,8 +6147,9 @@ li[data-row-exit='dust'] > * {
   animation: none;
 }
 /* The model and permission menus open inside the main area, which sits under the toast layer, so
-   the toasts step aside while one is open. */
-body:has(.ui-mdpc[data-open], .ui-ccc__menu[data-open='true']) .kettu-toasts {
+   the toasts step aside while one is open. Maintained via a reference-counted attribute on body
+   rather than a body-level :has() selector to avoid full-document style invalidation. */
+body[data-composer-menu-open] .kettu-toasts {
   opacity: 0;
   visibility: hidden;
 }

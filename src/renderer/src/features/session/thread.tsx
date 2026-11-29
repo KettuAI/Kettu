@@ -41,13 +41,15 @@ import { ReplyToSelection } from './reply-selection'
 import { SubSessionStart } from './subagent/sub-session-start'
 import {
   attachReturnAnchor,
-  distanceFromEnd,
   itemAtTop,
   leaveThread,
+  nearStartAction,
   readingPosition,
   SCROLL_INTENT_KEYS,
   STICK_TO_BOTTOM_THRESHOLD,
+  syncViewportScrollFollow,
   type ReadingPosition,
+  type ViewportScrollFollowState,
 } from './reading-position'
 import { playEntrance } from './thread-entrance'
 import { TurnStatus } from './turn-status'
@@ -863,20 +865,38 @@ export const Thread = memo(function Thread({
     scheduleIdleEvict,
   ])
 
-  const checkNearStart = useCallback(() => {
-    const el = viewport.current
-    if (!el || held || returnTo || el.scrollTop >= el.clientHeight) return
-    if (shownFrom > 0) startTransition(() => showFrom(shownFrom - MORE_ITEMS))
-    else if (hasOlder) loadOlder(sessionId)
-  }, [sessionId, held, returnTo, hasOlder, shownFrom, showFrom])
+  const hasMoreHistory = shownFrom > 0 || hasOlder
+  const canCheckNearStart = hasMoreHistory && !held && !returnPending
+  const needsWindowSync =
+    items.length - shownFrom > windowConfig.windowThreshold || windowState !== null
+  const pendingCheckStart = useRef(false)
 
-  const scheduleScrollSync = useCallback(() => {
-    if (windowFrame.current !== 0) return
-    windowFrame.current = requestAnimationFrame(() => {
-      syncWindowActive()
-      checkNearStart()
+  const checkNearStart = useCallback(() => {
+    const action = nearStartAction(viewport.current, {
+      held,
+      returnPending,
+      shownFrom,
+      hasOlder,
     })
-  }, [syncWindowActive, checkNearStart])
+    if (action === 'show-more') startTransition(() => showFrom(shownFrom - MORE_ITEMS))
+    else if (action === 'load-older') loadOlder(sessionId)
+  }, [sessionId, held, returnPending, hasOlder, shownFrom, showFrom])
+
+  const scheduleScrollSync = useCallback(
+    (options?: { checkStart?: boolean }) => {
+      const wantStart = options?.checkStart !== false && canCheckNearStart
+      if (wantStart) pendingCheckStart.current = true
+      if (!wantStart && !needsWindowSync) return
+      if (windowFrame.current !== 0) return
+      windowFrame.current = requestAnimationFrame(() => {
+        const shouldCheckStart = pendingCheckStart.current
+        pendingCheckStart.current = false
+        syncWindowActive()
+        if (shouldCheckStart) checkNearStart()
+      })
+    },
+    [canCheckNearStart, needsWindowSync, syncWindowActive, checkNearStart],
+  )
 
   const markUserScroll = useCallback(() => {
     userScrolledRef.current = true
@@ -893,31 +913,28 @@ export const Thread = memo(function Thread({
   }, [])
 
   const onViewportScroll = useCallback(() => {
-    const view = viewport.current
-    const column = content.current
-    if (view && column) {
-      const distance = distanceFromEnd(view, column)
-      if (distance !== null) {
-        if (distance <= STICK_TO_BOTTOM_THRESHOLD) {
-          if (
-            !returnToRef.current &&
-            !gapOpenRef.current &&
-            (followBottomRef.current || userScrolledRef.current)
-          ) {
-            detachedRef.current = false
-            userScrolledRef.current = false
-            if (!followBottomRef.current) {
-              followBottomRef.current = true
-              setFollowBottom(true)
-            }
-          }
-        } else if (userScrolledRef.current) {
-          detachedRef.current = true
-        }
-      }
+    const state: ViewportScrollFollowState = {
+      followBottom: followBottomRef.current,
+      detached: detachedRef.current,
+      userScrolled: userScrolledRef.current,
+      returnPending: returnToRef.current !== null,
+      gapOpen: gapOpenRef.current,
+    }
+    const reattach = syncViewportScrollFollow(viewport.current, content.current, state)
+    detachedRef.current = state.detached
+    userScrolledRef.current = state.userScrolled
+    if (reattach) {
+      followBottomRef.current = true
+      setFollowBottom(true)
+    }
+    // Auto-following scroll at the bottom only moves downward; skip near-start layout reads until
+    // the user scrolls or detaches from the bottom.
+    if (state.followBottom && !state.detached && !state.userScrolled) {
+      if (needsWindowSync) scheduleScrollSync({ checkStart: false })
+      return
     }
     scheduleScrollSync()
-  }, [scheduleScrollSync])
+  }, [needsWindowSync, scheduleScrollSync])
 
   useEffect(() => {
     scheduleScrollSync()
@@ -925,6 +942,7 @@ export const Thread = memo(function Thread({
 
   useEffect(
     () => () => {
+      pendingCheckStart.current = false
       if (windowFrame.current !== 0) {
         cancelAnimationFrame(windowFrame.current)
         windowFrame.current = 0

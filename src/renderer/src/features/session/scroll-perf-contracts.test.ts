@@ -49,4 +49,17 @@ describe('long-session scroll performance contracts', () => {
     expect(thread).toContain('attachReturnAnchor(')
     expect(thread).toContain('computeReturnGap(')
   })
+
+  it('avoids body:has() invalidation and skips bottom-follow layout reads during streaming', () => {
+    const affectCss = read('src/styles/affect.css')
+    const thread = read('src/features/session/thread.tsx')
+    const globals = read('src/styles/globals.css')
+
+    expect(affectCss).not.toContain('body:has(')
+    expect(affectCss).toContain('body[data-composer-menu-open] .kettu-toasts')
+    expect(thread).toContain('syncViewportScrollFollow(')
+    expect(thread).toContain('nearStartAction(')
+    expect(globals).toContain('@keyframes sd-blurIn')
+    expect(globals).toContain('filter: none;')
+  })
 })

@@ -47,6 +47,7 @@ function TooltipContent({
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Positioner
+        data-slot="tooltip-positioner"
         align={align}
         alignOffset={alignOffset}
         anchor={anchor}
