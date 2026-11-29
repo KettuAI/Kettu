@@ -1,5 +1,5 @@
 name: Bug report · 报告问题
-description: Something doesn't work as it should. · 有东西不正常。
+description: Something doesn't work as it should in Desktop, Web, or Daemon. · 桌面端、网页端或守护进程有东西不正常。
 type: Bug
 # Report a Problem in the app opens this form with version, os and logs filled in, so keep
 # the file name and those ids.
@@ -7,6 +7,9 @@ body:
   - type: markdown
     attributes:
       value: |
+        For mobile-only issues, please file directly in [KettuAI/ios](https://github.com/KettuAI/ios/issues/new/choose), [KettuAI/android](https://github.com/KettuAI/android/issues/new/choose), or [KettuAI/harmonyos](https://github.com/KettuAI/harmonyos/issues/new/choose).
+        仅限移动端的问题，请直接前往 [KettuAI/ios](https://github.com/KettuAI/ios/issues/new/choose)、[KettuAI/android](https://github.com/KettuAI/android/issues/new/choose) 或 [KettuAI/harmonyos](https://github.com/KettuAI/harmonyos/issues/new/choose) 提交。
+
         In Kettu, **Report a Problem…** fills in this form for you.
         在 Kettu 里用「报告问题…」，会自动帮你填好这张表。
 
@@ -25,13 +28,11 @@ body:
     id: platform
     attributes:
       label: Which app did it happen in? · 在哪个应用里出的问题
-      description: Pick every app where you saw it. · 在哪些应用里遇到，就选哪些。
+      description: Pick every app where you saw it. For iOS / Android-only bugs, use KettuAI/ios or KettuAI/android instead. · 在哪些应用里遇到，就选哪些。仅限 iOS / Android 端的问题请前往对应仓库提交。
       multiple: true
       options:
         - Desktop app · 桌面应用
         - Web client · 网页客户端
-        - iPhone / iPad app · iPhone / iPad 应用
-        - Android app · Android 应用
         - Daemon or Docker · 守护进程或 Docker
         - Not sure · 不确定
     validations:
@@ -41,14 +42,14 @@ body:
     attributes:
       label: Kettu version · 版本
       description: Settings › About, in the app you used · 在出问题的应用里看 设置 › 关于
-      placeholder: 0.1.13
+      placeholder: 0.1.38
     validations:
       required: true
   - type: input
     id: os
     attributes:
       label: System · 系统
-      placeholder: macOS 26.1 / Windows 11 / iOS 26.1
+      placeholder: macOS 26.1 / Windows 11 / Ubuntu 24.04
     validations:
       required: true
   - type: textarea
