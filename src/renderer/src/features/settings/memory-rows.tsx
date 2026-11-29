@@ -163,15 +163,22 @@ export function NoMatches({ query }: { query: string }) {
 /** A layer with nothing in it yet: agents note things as they work, and the user can add some. */
 export function EmptyLayer({ scope, projectName }: { scope: MemoryScope; projectName: string }) {
   const { t } = useTranslation('settings')
-  const global = scope.layer === 'global'
+  const title =
+    scope.layer === 'global'
+      ? t('memory.empty.globalTitle')
+      : scope.layer === 'bot'
+        ? t('memory.empty.botTitle')
+        : t('memory.empty.projectTitle', { project: projectName })
+  const hint =
+    scope.layer === 'global'
+      ? t('memory.empty.globalHint')
+      : scope.layer === 'bot'
+        ? t('memory.empty.botHint')
+        : t('memory.empty.projectHint')
   return (
     <EmptyRow
-      title={
-        global
-          ? t('memory.empty.globalTitle')
-          : t('memory.empty.projectTitle', { project: projectName })
-      }
-      hint={global ? t('memory.empty.globalHint') : t('memory.empty.projectHint')}
+      title={title}
+      hint={hint}
       action={
         <SetButton
           variant="primary"

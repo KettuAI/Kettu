@@ -1,4 +1,10 @@
-import { diffPathOf, toolContentItems, type ThreadEntry, type ThreadState } from '@shared/thread'
+import {
+  diffPathOf,
+  isMemoryStep,
+  toolContentItems,
+  type ThreadEntry,
+  type ThreadState,
+} from '@shared/thread'
 import { isArtifactWrite } from './entries/artifact-writes'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
@@ -31,9 +37,9 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // p compaction, n plan, which the thread leaves out for the top bar, v a message Kettu sent as a
 // card's answer, which the thread leaves out as the card shows it, x a finished write to an
 // artifact, which the thread leaves out as its artifact's card stands for it, e normal turn end,
-// E abnormal turn end (cancelled, token limit, refusal), m an agent's write to project memory,
-// which folds as work, o anything else, which a new site's request, an agent's question and a
-// proposed write to global memory are: of their own, never folded into a run.
+// E abnormal turn end (cancelled, token limit, refusal), m an agent's direct write to project or
+// Bot memory, which folds as work, o anything else, which a new site's request, an agent's
+// question and a proposed write to global or Bot memory are: of their own, never folded into a run.
 export function signatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
   const slot = stateSlots.get(state)
@@ -81,7 +87,7 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (entry.kind === 'thought') return 'h'
   if (entry.kind === 'plan') return 'n'
   if (entry.kind === 'compaction') return 'p'
-  if (entry.kind === 'memory') return entry.layer === 'project' ? 'm' : 'o'
+  if (entry.kind === 'memory') return isMemoryStep(entry) ? 'm' : 'o'
   // A question, a plan and an MCP server's request are the user's to answer, never folded work.
   if (
     entry.kind !== 'tool' ||
@@ -120,9 +126,9 @@ const isWork = (char: string | undefined): boolean =>
   char === 'm'
 
 /**
- * Tool calls, thoughts and project memory writes fold into a run. A request for permission ends
- * it, since it waits for the user below the work before it, and keeps standing apart once
- * answered; so does a compaction, which divides the thread.
+ * Tool calls, thoughts and direct project or Bot memory writes fold into a run. A request for
+ * permission ends it, since it waits for the user below the work before it, and keeps standing
+ * apart once answered; so does a compaction, which divides the thread.
  */
 const foldsIntoRun = (char: string | undefined): boolean =>
   char === 'h' || char === 'g' || char === 't' || char === 'm'

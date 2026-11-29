@@ -18,7 +18,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { hasToolDigest, type ThreadEntry, type ToolEntry, type ToolKind } from '@shared/thread'
+import {
+  hasToolDigest,
+  isMemoryStep,
+  type ThreadEntry,
+  type ToolEntry,
+  type ToolKind,
+} from '@shared/thread'
 import type { ToolCallLabels, ToolCallStatus } from '@renderer/components/affect/tool-call-card'
 import { toolMedia } from '../media/named'
 import { toolTime } from '../tool-times'
@@ -80,8 +86,8 @@ export function stepFacts(sessionId: string, entry: ThreadEntry): StepFacts | nu
       time: entry.durationMs !== undefined,
     }
   }
-  // A project write is done as it shows; an undone one reads as cancelled, its word "Undone".
-  if (entry.kind === 'memory' && entry.layer === 'project') {
+  // A direct project or Bot memory write is done as it shows; an undone one reads as cancelled, its word "Undone".
+  if (entry.kind === 'memory' && isMemoryStep(entry)) {
     return {
       glyph: MEMORY_GLYPH,
       status: entry.status === 'undone' ? 'cancelled' : 'success',

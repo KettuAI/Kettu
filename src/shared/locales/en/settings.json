@@ -2795,6 +2795,8 @@
     "empty": {
       "globalTitle": "Nothing in global memory yet",
       "globalHint": "Agents note what they learn about you as they work, and ask you before keeping it. You can add things yourself too.",
+      "botTitle": "Nothing in Bot memory yet",
+      "botHint": "Facts and preferences learned by this Bot appear here. You can add things yourself too.",
       "projectTitle": "Nothing remembered for {{project}} yet",
       "projectHint": "Agents note how to run it, its pitfalls and decisions as they work. You can add things yourself too.",
       "noProjectsTitle": "No projects yet",
@@ -2846,6 +2848,7 @@
       },
       "more": "More",
       "globalTag": "Global",
+      "botTag": "Bot",
       "written": "Written {{when}}",
       "changed": "Changed {{when}}",
       "openSession": "Go to the session that wrote it: {{title}}"

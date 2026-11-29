@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 import { Undo02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { MemoryWriteEntry } from '@shared/thread'
+import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   ToolCallCard,
@@ -24,8 +24,9 @@ import { AccessCard, type AccessDecision } from './access-card'
 import { MEMORY_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 
 /**
- * An agent's write to Kettu's memory: a project write as a step of the work around it, a proposed
- * global write as the permission card, which neither holds the turn nor marks the session waiting.
+ * An agent's write to Kettu's memory: a direct project or Bot write as a step of the work around
+ * it, and a proposed global or confirmation-gated Bot write as the permission card, which neither
+ * holds the turn nor marks the session waiting.
  */
 export const MemoryEntry = memo(function MemoryEntry({
   sessionId,
@@ -40,7 +41,7 @@ export const MemoryEntry = memo(function MemoryEntry({
   const animation = useEntryAnimation(sessionId, entryId)
   const labels = useToolCallLabels()
   if (!entry) return null
-  if (entry.layer === 'global') {
+  if (isMemoryProposal(entry)) {
     return (
       <MemoryProposal
         sessionId={sessionId}
@@ -50,15 +51,17 @@ export const MemoryEntry = memo(function MemoryEntry({
       />
     )
   }
-  // A project write the thread did not fold into a run, which a run of one would draw the same.
-  const { glyph, ...facts } = stepFacts(sessionId, entry)!
+  // A direct write the thread did not fold into a run, which a run of one would draw the same.
+  const facts = stepFacts(sessionId, entry)
+  if (!facts) return null
+  const { glyph, ...rest } = facts
   return (
     <div className={cn('min-w-0', animation)}>
       <MemoryStep
         sessionId={sessionId}
         entry={entry}
         card={{
-          ...facts,
+          ...rest,
           icon: <Icon icon={glyph} size={14} />,
           labels,
           chevron: 'before',
@@ -106,9 +109,11 @@ export function MemoryStep({
   const memoryId = entry.memoryId
   const botId = session?.bot?.botId ?? null
   const open =
-    exists && entry.layer === 'bot' && botId !== null
-      ? () => openBot(botId)
-      : exists && memoryId !== null && projectPath !== null
+    exists && entry.layer === 'bot'
+      ? botId !== null
+        ? () => openBot(botId)
+        : undefined
+      : exists && entry.layer === 'project' && memoryId !== null && projectPath !== null
         ? () =>
             openMemoryItem(
               hostOfPath(projectPath),
@@ -171,8 +176,8 @@ function shown(entry: MemoryWriteEntry): string | null {
 }
 
 /**
- * A proposed write to global memory, on the permission card: what the agent wants to remember
- * about the user, change or forget, with the entry's title and text; Skip and Remember. Nothing is
+ * A proposed write to global or Bot memory, on the permission card: what the agent wants to
+ * remember, change or forget, with the entry's title and text; Skip and Remember. Nothing is
  * written before the user answers, and the agent carries on meanwhile.
  */
 function MemoryProposal({
@@ -188,6 +193,7 @@ function MemoryProposal({
 }) {
   const { t } = useTranslation('session')
   const action = entry.action
+  const copy = entry.layer === 'bot' ? 'memory.botProposal' : 'memory.proposal'
   const body = entry.draft?.body ?? ''
   const request = async (decision: AccessDecision): Promise<void> => {
     try {
@@ -208,19 +214,17 @@ function MemoryProposal({
       entryId={entry.id}
       agentName={agentName}
       className={className}
-      action={t(`memory.proposal.${action}.action`)}
+      action={t(`${copy}.${action}.action`)}
       target={entry.draft?.title ?? entry.title}
       glyph={MEMORY_GLYPH}
       reason={body ? <MemoryText markdown={body} /> : undefined}
       answer={shown(entry)}
       device={entry.device}
       words={{
-        allow: { session: t(`memory.proposal.${action}.allow`), always: '' },
-        deny: t(`memory.proposal.${action}.deny`),
+        allow: { session: t(`${copy}.${action}.allow`), always: '' },
+        deny: t(`${copy}.${action}.deny`),
         answer: (answer) =>
-          answer === 'deny'
-            ? t(`memory.proposal.${action}.declined`)
-            : t(`memory.proposal.${action}.accepted`),
+          answer === 'deny' ? t(`${copy}.${action}.declined`) : t(`${copy}.${action}.accepted`),
       }}
       request={request}
       trailing={null}

@@ -2756,6 +2756,8 @@
     "empty": {
       "globalTitle": "全局记忆里还没有内容",
       "globalHint": "智能体会在工作中记下关于你的事，记之前会先问你。你也可以自己添加。",
+      "botTitle": "Bot 记忆里还没有内容",
+      "botHint": "这个 Bot 在协作中记下的经验与偏好会出现在这里。你也可以自己添加。",
       "projectTitle": "还没有记下 {{project}} 的事",
       "projectHint": "智能体会在工作中记下怎么运行它、踩过的坑和做过的决定。你也可以自己添加。",
       "noProjectsTitle": "还没有项目",
@@ -2801,6 +2803,7 @@
       },
       "more": "更多",
       "globalTag": "全局",
+      "botTag": "Bot",
       "written": "{{when}}写下",
       "changed": "{{when}}改过",
       "openSession": "回到写它的会话：{{title}}"
