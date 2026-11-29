@@ -242,6 +242,14 @@ export function readTerminalPlacement(value: unknown): TerminalPlacement {
   return value === 'bottom' ? 'bottom' : 'side'
 }
 
+/** Where the session board sits relative to the thread: floating cards or side panel tab. */
+export type BoardPlacement = 'floating' | 'side'
+
+/** Validates a persisted board placement, defaulting existing and invalid values to `'floating'`. */
+export function readBoardPlacement(value: unknown): BoardPlacement {
+  return value === 'side' ? 'side' : 'floating'
+}
+
 /** Fallback tab when moving the terminal out of a side panel that may still hold other tabs. */
 export type SidePanelFallback = SidePane | { docKey: string } | null
 
@@ -326,6 +334,12 @@ interface ViewStore {
   terminalPlacement: TerminalPlacement
   /** Panels whose bottom terminal dock is open while `terminalPlacement === 'bottom'`. */
   bottomTerminalOpen: Record<string, true>
+  /** Where the board renders: floating cards beside the thread, or docked in the side panel. */
+  boardPlacement: BoardPlacement
+  /** Sessions whose floating board rail was explicitly closed while `boardPlacement === 'floating'`. */
+  floatingBoardClosed: Record<string, true>
+  /** Session panels currently too narrow to show floating board cards beside the thread (not persisted). */
+  narrowBoardPanels: Record<string, true>
   /** How the Artifacts page groups and sorts, for the whole app. */
   artifactsView: { arrange: ArtifactArrange }
 }
@@ -350,6 +364,8 @@ interface Persisted {
   sideArtifact?: Record<string, string>
   terminalPlacement?: TerminalPlacement
   bottomTerminals?: Record<string, true>
+  boardPlacement?: BoardPlacement
+  floatingBoardClosed?: Record<string, true>
   /** One pane per column, the pane in focus; read back as the split a restart opens. */
   layout?: unknown
   /** Under a new name since the page went flat: every run saved the old grouping as it was. */
@@ -389,6 +405,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   showFinishedSubagents: saved.showFinishedSubagents === true,
   renamingIn: null,
   ...savedPanels(saved),
+  narrowBoardPanels: {},
   sideArtifactPage: {},
   sidePaneMaximized: false,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
@@ -404,15 +421,18 @@ type SidePanels = Pick<
   | 'sideDoc'
   | 'terminalPlacement'
   | 'bottomTerminalOpen'
+  | 'boardPlacement'
+  | 'floatingBoardClosed'
 >
 
-/** Picks the nearest non-terminal tab already open in `panel`, or null when none remains. */
-function defaultNonTerminalFallback(
+/** Picks the nearest tab in `panel` other than `exclude`, or null when none remains. */
+function defaultFallbackExcluding(
   s: Pick<ViewStore, 'sideOrder' | 'sideTabs' | 'sideDocs'>,
   panel: string,
+  exclude: 'terminal' | 'board',
 ): SidePanelFallback {
   const order = s.sideOrder[panel] ?? []
-  const lastTerminal = order.findLastIndex((key) => key.startsWith('terminal:'))
+  const lastExcluded = order.findLastIndex((key) => key.startsWith(`${exclude}:`))
   const singleTabs = new Set<string>(s.sideTabs[panel] ?? [])
   const docKeys = new Set((s.sideDocs[panel] ?? []).map(docKey))
   const others = order
@@ -422,16 +442,49 @@ function defaultNonTerminalFallback(
       index,
     }))
     .filter((other) => {
-      if (other.kind === 'terminal') return false
+      if (other.kind === exclude) return false
       if (isDocKind(other.kind)) return docKeys.has(other.key)
       if (other.kind === 'browser' || other.kind === 'devices') return true
       return singleTabs.has(other.kind)
     })
-  const next = others.find((other) => other.index > lastTerminal) ?? others.at(-1)
+  const next = others.find((other) => other.index > lastExcluded) ?? others.at(-1)
   if (next) return isDocKind(next.kind) ? { docKey: next.key } : next.kind
   if (s.sideDocs[panel]?.[0]) return { docKey: docKey(s.sideDocs[panel][0]) }
-  if (s.sideTabs[panel]?.[0]) return s.sideTabs[panel][0]
+  const firstTab = (s.sideTabs[panel] ?? []).find((tab) => tab !== exclude)
+  if (firstTab) return firstTab
   return null
+}
+
+/** Moves any active `paneKind` tab in `sidePane`/`sideLast` out when undocking it from the side panel. */
+function undockKindFromSaved(
+  panels: {
+    sidePane: Record<string, SidePane>
+    sideLast: Record<string, SidePane>
+    sideTabs: Record<string, SingleTab[]>
+    sideOrder: Record<string, string[]>
+    sideDocs: Record<string, DocTab[]>
+    sideDoc: Record<string, string>
+  },
+  kind: 'terminal' | 'board',
+  onShown?: (panel: string) => void,
+): void {
+  for (const [panel, pane] of Object.entries(panels.sidePane)) {
+    if (pane !== kind) continue
+    onShown?.(panel)
+    const fallback = defaultFallbackExcluding(panels, panel, kind)
+    if (!fallback) {
+      delete panels.sidePane[panel]
+    } else if (typeof fallback === 'object') {
+      const fallbackKind = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
+      panels.sidePane[panel] = fallbackKind
+      panels.sideDoc[panel] = fallback.docKey
+    } else {
+      panels.sidePane[panel] = fallback
+    }
+  }
+  for (const [panel, pane] of Object.entries(panels.sideLast)) {
+    if (pane === kind) delete panels.sideLast[panel]
+  }
 }
 
 /**
@@ -483,27 +536,27 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
       if (open === true) bottomTerminalOpen[panel] = true
     }
   }
+  const boardPlacement = readBoardPlacement(from.boardPlacement)
+  const floatingBoardClosed: Record<string, true> = {}
+  if (from.floatingBoardClosed && typeof from.floatingBoardClosed === 'object') {
+    for (const [panel, closed] of Object.entries(from.floatingBoardClosed)) {
+      if (closed === true) floatingBoardClosed[panel] = true
+    }
+  }
+  const panels = { sidePane, sideLast, sideTabs, sideOrder, sideDocs, sideDoc }
   // Keep side and bottom terminal state consistent if persisted state mixed them.
   if (terminalPlacement === 'bottom') {
-    for (const [panel, pane] of Object.entries(sidePane)) {
-      if (pane !== 'terminal') continue
+    undockKindFromSaved(panels, 'terminal', (panel) => {
       bottomTerminalOpen[panel] = true
-      const fallback = defaultNonTerminalFallback({ sideOrder, sideTabs, sideDocs }, panel)
-      if (!fallback) {
-        delete sidePane[panel]
-      } else if (typeof fallback === 'object') {
-        const kind = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
-        sidePane[panel] = kind
-        sideDoc[panel] = fallback.docKey
-      } else {
-        sidePane[panel] = fallback
-      }
-    }
-    for (const [panel, pane] of Object.entries(sideLast)) {
-      if (pane === 'terminal') delete sideLast[panel]
-    }
+    })
   } else {
     for (const panel of Object.keys(bottomTerminalOpen)) delete bottomTerminalOpen[panel]
+  }
+  // Keep side and floating board state consistent if persisted state mixed them.
+  if (boardPlacement === 'floating') {
+    undockKindFromSaved(panels, 'board', (panel) => {
+      delete floatingBoardClosed[panel]
+    })
   }
   return {
     sidePane,
@@ -514,6 +567,8 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
     sideDoc,
     terminalPlacement,
     bottomTerminalOpen,
+    boardPlacement,
+    floatingBoardClosed,
   }
 }
 
@@ -561,6 +616,8 @@ useViewStore.subscribe((state) => {
       sideDoc: remembered(state.sideDoc),
       terminalPlacement: state.terminalPlacement,
       bottomTerminals: remembered(state.bottomTerminalOpen),
+      boardPlacement: state.boardPlacement,
+      floatingBoardClosed: remembered(state.floatingBoardClosed),
       layout: saveLayout(state.layout),
       artifactsDisplay: state.artifactsView,
     }
@@ -866,7 +923,11 @@ export function showCreatedSession(
 }
 
 /** New session's side panel, given to the session it created and closed for the next one. */
-function handPanel(s: ViewStore, from: string, to: string): Omit<SidePanels, 'terminalPlacement'> {
+function handPanel(
+  s: ViewStore,
+  from: string,
+  to: string,
+): Omit<SidePanels, 'terminalPlacement' | 'boardPlacement'> {
   return {
     sidePane: handed(s.sidePane, from, to),
     sideLast: handed(s.sideLast, from, to),
@@ -875,6 +936,7 @@ function handPanel(s: ViewStore, from: string, to: string): Omit<SidePanels, 'te
     sideDocs: handed(s.sideDocs, from, to),
     sideDoc: handed(s.sideDoc, from, to),
     bottomTerminalOpen: handed(s.bottomTerminalOpen, from, to),
+    floatingBoardClosed: handed(s.floatingBoardClosed, from, to),
   }
 }
 
@@ -1508,8 +1570,20 @@ export function removeSideTab(panel: string, tab: SingleTab): void {
   })
 }
 
-/** Selects a session's board tab, or closes the panel when it shows the board. */
+/** Selects a session's board tab or toggles its floating board rail when floating is active. */
 export function toggleBoard(sessionId: string, open?: boolean): void {
+  if (isBoardFloatingNow(useViewStore.getState(), sessionId)) {
+    useViewStore.setState((s) => {
+      const currentlyOpen = s.floatingBoardClosed[sessionId] !== true
+      const next = open ?? !currentlyOpen
+      if (next === currentlyOpen) return s
+      const floatingBoardClosed = { ...s.floatingBoardClosed }
+      if (next) delete floatingBoardClosed[sessionId]
+      else floatingBoardClosed[sessionId] = true
+      return { floatingBoardClosed }
+    })
+    return
+  }
   toggleSidePane(sessionId, 'board', open)
 }
 
@@ -1813,6 +1887,51 @@ export function closeBottomTerminal(panel: string): void {
   )
 }
 
+/** Moves any active `kind` tab out of `sidePane`/`sideLast` onto a fallback tab and reports those panels. */
+function undockSidePaneKind(
+  s: ViewStore,
+  kind: 'terminal' | 'board',
+  options?: { fallbackPane?: (panel: string) => SidePanelFallback },
+): {
+  sidePane: Record<string, SidePane>
+  sideLast: Record<string, SidePane>
+  sideDoc: Record<string, string>
+  sidePaneMaximized: boolean
+  undockedPanels: string[]
+} {
+  const focused = shownPanel(s)
+  let sidePane = { ...s.sidePane }
+  let sideLast = { ...s.sideLast }
+  const sideDoc = { ...s.sideDoc }
+  let sidePaneMaximized = s.sidePaneMaximized
+  const undockedPanels: string[] = []
+
+  for (const [panel, pane] of Object.entries(s.sidePane)) {
+    if (pane !== kind) continue
+    undockedPanels.push(panel)
+    const fallback = options?.fallbackPane
+      ? options.fallbackPane(panel)
+      : defaultFallbackExcluding(s, panel, kind)
+    if (!fallback) {
+      sidePane = withPane(sidePane, panel, null)
+      if (sideLast[panel] === kind) sideLast = withPane(sideLast, panel, null)
+    } else if (typeof fallback === 'object') {
+      const fallbackKind = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
+      sidePane = withPane(sidePane, panel, fallbackKind)
+      sideDoc[panel] = fallback.docKey
+    } else {
+      sidePane = withPane(sidePane, panel, fallback)
+    }
+    if (focused === panel) sidePaneMaximized = false
+  }
+
+  for (const [panel, last] of Object.entries(sideLast)) {
+    if (last === kind) sideLast = withPane(sideLast, panel, null)
+  }
+
+  return { sidePane, sideLast, sideDoc, sidePaneMaximized, undockedPanels }
+}
+
 /**
  * Switches terminal placement between `'side'` and `'bottom'` and remembers the user's choice.
  * Moving to `'bottom'` opens the bottom dock while keeping any non-terminal tabs open in the side
@@ -1838,45 +1957,22 @@ export function setTerminalPlacement(
     const focused = shownPanel(s)
 
     if (placement === 'bottom') {
-      let sidePane = { ...s.sidePane }
-      let sideLast = { ...s.sideLast }
-      const sideDoc = { ...s.sideDoc }
+      const undocked = undockSidePaneKind(s, 'terminal', options)
       let bottomTerminalOpen = { ...s.bottomTerminalOpen }
-      let sidePaneMaximized = s.sidePaneMaximized
-
-      for (const [panel, pane] of Object.entries(s.sidePane)) {
-        if (pane !== 'terminal') continue
+      let { sidePaneMaximized } = undocked
+      for (const panel of undocked.undockedPanels) {
         bottomTerminalOpen = withBottomOpen(bottomTerminalOpen, panel, true)
-        const fallback = options?.fallbackPane
-          ? options.fallbackPane(panel)
-          : defaultNonTerminalFallback(s, panel)
-        if (!fallback) {
-          sidePane = withPane(sidePane, panel, null)
-          if (sideLast[panel] === 'terminal') sideLast = withPane(sideLast, panel, null)
-        } else if (typeof fallback === 'object') {
-          const kind = fallback.docKey.slice(0, fallback.docKey.indexOf(':')) as SidePane
-          sidePane = withPane(sidePane, panel, kind)
-          sideDoc[panel] = fallback.docKey
-        } else {
-          sidePane = withPane(sidePane, panel, fallback)
-        }
-        if (focused === panel) sidePaneMaximized = false
       }
-
       if (activePanel) {
         bottomTerminalOpen = withBottomOpen(bottomTerminalOpen, activePanel, true)
         if (focused === activePanel) sidePaneMaximized = false
       }
 
-      for (const [panel, last] of Object.entries(sideLast)) {
-        if (last === 'terminal') sideLast = withPane(sideLast, panel, null)
-      }
-
       return {
         terminalPlacement: 'bottom',
-        sidePane,
-        sideLast,
-        sideDoc,
+        sidePane: undocked.sidePane,
+        sideLast: undocked.sideLast,
+        sideDoc: undocked.sideDoc,
         bottomTerminalOpen,
         sidePaneMaximized,
       }
@@ -1898,6 +1994,122 @@ export function setTerminalPlacement(
       terminalPlacement: 'side',
       sidePane,
       bottomTerminalOpen: {},
+      sidePaneMaximized,
+    }
+  })
+}
+
+/** Minimum session stage width (px) required to show floating board cards beside the thread. */
+export const MIN_FLOATING_BOARD_STAGE_PX = 720
+
+/**
+ * Whether `panel` currently uses floating board layout (`boardPlacement === 'floating'`, non-phone
+ * viewport, and stage wide enough to host floating cards beside the thread).
+ */
+export function isBoardFloatingNow(
+  state: Pick<ViewStore, 'boardPlacement' | 'narrowBoardPanels'>,
+  panel: string | null | undefined,
+  phone = isPhoneViewport(),
+): boolean {
+  return (
+    state.boardPlacement === 'floating' &&
+    !phone &&
+    (!panel || state.narrowBoardPanels[panel] !== true)
+  )
+}
+
+/** Whether the floating board rail is currently open for `panel`. */
+export function isFloatingBoardOpen(
+  state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardClosed' | 'narrowBoardPanels'>,
+  panel: string | null | undefined,
+  phone = isPhoneViewport(),
+): boolean {
+  return (
+    isBoardFloatingNow(state, panel, phone) && !!panel && state.floatingBoardClosed[panel] !== true
+  )
+}
+
+/**
+ * Records whether `panel`'s session stage is narrower than `MIN_FLOATING_BOARD_STAGE_PX`.
+ * When widening back into floating mode while the side panel holds `'board'`, restores the side
+ * panel to its fallback tab and keeps the floating board open.
+ */
+export function setPanelBoardNarrow(panel: string, narrow: boolean): void {
+  useViewStore.setState((s) => {
+    const wasNarrow = s.narrowBoardPanels[panel] === true
+    if (narrow === wasNarrow) return s
+    const narrowBoardPanels = { ...s.narrowBoardPanels }
+    if (narrow) narrowBoardPanels[panel] = true
+    else delete narrowBoardPanels[panel]
+
+    if (
+      !narrow &&
+      s.boardPlacement === 'floating' &&
+      !isPhoneViewport() &&
+      s.sidePane[panel] === 'board'
+    ) {
+      const undocked = undockSidePaneKind(s, 'board')
+      const floatingBoardClosed = { ...s.floatingBoardClosed }
+      delete floatingBoardClosed[panel]
+      return {
+        narrowBoardPanels,
+        sidePane: undocked.sidePane,
+        sideLast: undocked.sideLast,
+        sideDoc: undocked.sideDoc,
+        floatingBoardClosed,
+        sidePaneMaximized: undocked.sidePaneMaximized,
+      }
+    }
+
+    return { narrowBoardPanels }
+  })
+}
+
+/**
+ * Switches board placement between `'floating'` (independent cards beside the thread) and `'side'`
+ * (docked as a tab in the side panel), preserving non-board tabs when moving back to floating.
+ */
+export function setBoardPlacement(
+  placement: BoardPlacement,
+  options?: {
+    panel?: string | null
+    fallbackPane?: (panel: string) => SidePanelFallback
+  },
+): void {
+  useViewStore.setState((s) => {
+    const focused = shownPanel(s)
+    const activePanel =
+      options?.panel ?? (focused && focused !== NEW_SESSION_PANEL ? focused : null)
+    if (s.boardPlacement === placement) return s
+
+    if (placement === 'floating') {
+      const undocked = undockSidePaneKind(s, 'board', options)
+      const floatingBoardClosed = { ...s.floatingBoardClosed }
+      for (const panel of undocked.undockedPanels) delete floatingBoardClosed[panel]
+      if (activePanel) delete floatingBoardClosed[activePanel]
+      return {
+        boardPlacement: 'floating',
+        sidePane: undocked.sidePane,
+        sideLast: undocked.sideLast,
+        sideDoc: undocked.sideDoc,
+        floatingBoardClosed,
+        sidePaneMaximized: undocked.sidePaneMaximized,
+      }
+    }
+
+    let sidePane = { ...s.sidePane }
+    let sideTabs = { ...s.sideTabs }
+    let sidePaneMaximized = s.sidePaneMaximized
+    if (activePanel && s.floatingBoardClosed[activePanel] !== true && !sidePane[activePanel]) {
+      sidePane = withPane(sidePane, activePanel, 'board')
+      sideTabs = withTab(sideTabs, activePanel, 'board')
+      if (focused === activePanel) sidePaneMaximized = false
+    }
+
+    return {
+      boardPlacement: 'side',
+      sidePane,
+      sideTabs,
       sidePaneMaximized,
     }
   })

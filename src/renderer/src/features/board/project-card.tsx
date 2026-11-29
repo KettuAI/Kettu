@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { ArrowDown01Icon, Copy01Icon, GitBranchIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -42,6 +42,16 @@ export function ProjectCard({
   const foldId = useId()
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [rowLayout, setRowLayout] = useState<{ wrapTags: boolean; overflowPx: number }>({
+    wrapTags: false,
+    overflowPx: 0,
+  })
+  const row1Ref = useRef<HTMLDivElement>(null)
+  const markRef = useRef<HTMLSpanElement>(null)
+  const nameRef = useRef<HTMLSpanElement>(null)
+  const nameTrackRef = useRef<HTMLSpanElement>(null)
+  const tagsRef = useRef<HTMLSpanElement>(null)
+  const endRef = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
     if (!copied) return
@@ -108,8 +118,60 @@ export function ProjectCard({
         ? t('project.clean')
         : null
 
+  useLayoutEffect(() => {
+    const row1 = row1Ref.current
+    const mark = markRef.current
+    const name = nameRef.current
+    const nameTrack = nameTrackRef.current
+    const tags = tagsRef.current
+    const end = endRef.current
+    if (!row1 || !mark || !name || !nameTrack || !tags || !end) return
+
+    const measure = (): void => {
+      const rowWidth = row1.clientWidth
+      if (rowWidth <= 0) return
+      const markWidth = mark.offsetWidth
+      const endWidth = end.offsetWidth
+      const nameNatural = nameTrack.scrollWidth
+      const tagsWidth = tags.scrollWidth
+      // 4 inline items (mark, name, tags, end) take 3 * 7px flex gaps; wrapped Row 1 (3 items) takes 2 * 7px.
+      const fitsInline = markWidth + nameNatural + tagsWidth + endWidth + 21 <= rowWidth
+      const wrapTags = !fitsInline
+      const availableForName = wrapTags
+        ? Math.max(0, rowWidth - markWidth - endWidth - 14)
+        : Math.max(0, rowWidth - markWidth - tagsWidth - endWidth - 21)
+      const overflowPx = Math.max(0, Math.ceil(nameNatural - availableForName))
+      setRowLayout((current) =>
+        current.wrapTags === wrapTags && current.overflowPx === overflowPx
+          ? current
+          : { wrapTags, overflowPx },
+      )
+    }
+
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(row1)
+    observer.observe(nameTrack)
+    observer.observe(tags)
+    observer.observe(end)
+    return () => observer.disconnect()
+  }, [projectName, scopeText, branch, ctx?.percent])
+
+  const nameStyle =
+    rowLayout.overflowPx > 0
+      ? ({
+          '--kb-name-overflow': `${rowLayout.overflowPx}px`,
+          '--kb-name-pan-dur': `${Math.max(3.2, Math.min(8, 2 + rowLayout.overflowPx / 28)).toFixed(2)}s`,
+        } as CSSProperties)
+      : undefined
+
   return (
-    <div className="kb-project-card" data-open={open}>
+    <div
+      className="kb-project-card"
+      data-open={open}
+      data-wrap-tags={rowLayout.wrapTags ? 'true' : undefined}
+    >
       <button
         type="button"
         className="kb-project-trigger"
@@ -117,8 +179,8 @@ export function ProjectCard({
         aria-controls={foldId}
         onClick={() => setOpen((current) => !current)}
       >
-        <div className="kb-proj-row1">
-          <span className="kb-proj__mark">
+        <div ref={row1Ref} className="kb-proj-row1">
+          <span ref={markRef} className="kb-proj__mark">
             {summary.worktree ? (
               <PaneIcon icon={WORKTREE_ICON} size={13} />
             ) : summary.scratch ? (
@@ -127,15 +189,27 @@ export function ProjectCard({
               <ProjectMark icon={project?.icon} open />
             )}
           </span>
-          <span className="kb-proj__name">{projectName}</span>
-          <span className="kb-proj__scope">{scopeText}</span>
-          {branch && (
-            <span className="kb-proj__branch" title={branch}>
-              <PaneIcon icon={GitBranchIcon} size={11} />
-              <span className="kb-proj__branch-text">{branch}</span>
+          <span
+            ref={nameRef}
+            className="kb-proj__name"
+            title={projectName}
+            data-overflow={rowLayout.overflowPx > 0 ? 'true' : undefined}
+            style={nameStyle}
+          >
+            <span ref={nameTrackRef} className="kb-proj__name-track">
+              {projectName}
             </span>
-          )}
-          <span className="kb-proj__end">
+          </span>
+          <span ref={tagsRef} className="kb-proj__tags">
+            <span className="kb-proj__scope">{scopeText}</span>
+            {branch && (
+              <span className="kb-proj__branch" title={branch}>
+                <PaneIcon icon={GitBranchIcon} size={11} />
+                <span className="kb-proj__branch-text">{branch}</span>
+              </span>
+            )}
+          </span>
+          <span ref={endRef} className="kb-proj__end">
             {ctx && clampedPercent !== null && (
               <span
                 className="kb-ctx-pill"

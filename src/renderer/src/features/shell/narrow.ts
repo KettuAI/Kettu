@@ -23,7 +23,9 @@ export const PHONE_WINDOW = '(max-width: 719px)'
 
 /** Whether the window is a phone's width now, for code outside rendering. */
 export function isPhoneWindow(): boolean {
-  return window.matchMedia(PHONE_WINDOW).matches
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(PHONE_WINDOW).matches
+    : false
 }
 
 function subscribePhone(onChange: () => void): () => void {

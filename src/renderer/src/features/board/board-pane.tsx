@@ -43,14 +43,20 @@ const NO_TASKS: BackgroundTaskView[] = []
 // Past this many live rows, those that do not wait for the user keep one line.
 const ROOMY = 6
 
+export type BoardLayoutMode = 'side' | 'floating'
+
 /**
- * The session's Board tab in the side panel:
- * - Pinned expandable Project Location & Context Card at top.
- * - Four flat, drag-reorderable sections aligned to a 14px left spine:
- *   Agents -> Terminals -> Status -> Artifacts.
- * - Ended/overflow items tuck into each section's top-right `+N` drawer (no separate Earlier block).
+ * The session's Board content, shared identically across two shells:
+ * - `'side'`: Pinned project card + flat divider-separated sections inside the side panel.
+ * - `'floating'`: Transparent outer rail with independent elevated cards beside the thread.
  */
-export default function BoardPane({ sessionId }: { sessionId: string }) {
+export function BoardContent({
+  sessionId,
+  layout = 'side',
+}: {
+  sessionId: string
+  layout?: BoardLayoutMode
+}) {
   const { t } = useTranslation('board')
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const tasks = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS)
@@ -361,6 +367,22 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
     if (fullFrom >= 0 && fullTo >= 0) moveBoardSection(fullFrom, fullTo)
   }
 
+  if (layout === 'floating') {
+    if (!summary && empty) return null
+    return (
+      <aside className="kb-floating-rail" aria-label={t('title')}>
+        <div className="kb-float-stack">
+          {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+          {!empty && (
+            <SortableList className="kb-float-sections" onMove={handleMove}>
+              {visibleSections.map((id, index) => renderSection(id, index))}
+            </SortableList>
+          )}
+        </div>
+      </aside>
+    )
+  }
+
   return (
     <PaneBody className="kb-pane" aria-label={t('title')}>
       {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
@@ -381,6 +403,16 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
       </div>
     </PaneBody>
   )
+}
+
+/** Side-panel lazy entrypoint preserved for `SidePanelArea` and `board-pane.test.ts`. */
+export default function BoardPane({ sessionId }: { sessionId: string }) {
+  return <BoardContent sessionId={sessionId} layout="side" />
+}
+
+/** Independent multi-card rail mounted beside the thread when `boardPlacement === 'floating'`. */
+export function FloatingBoardRail({ sessionId }: { sessionId: string }) {
+  return <BoardContent sessionId={sessionId} layout="floating" />
 }
 
 function joinRollup(parts: ReactNode[]): ReactNode {

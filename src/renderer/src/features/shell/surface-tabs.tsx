@@ -138,6 +138,7 @@ import {
   leaveEmptySidePanel,
   noteSelectedTab,
   panelSession,
+  isBoardFloatingNow,
   removeSideTab,
   selectDoc,
   toggleSidePane,
@@ -381,7 +382,11 @@ function useDocItems(panel: string, projectPath: string, hostId: string | null):
 }
 
 /** The tabs of the kinds a session has one of, in the order they opened. */
-function useSingleItems(panel: string, hostId: string | null): SurfaceItem[] {
+function useSingleItems(
+  panel: string,
+  hostId: string | null,
+  includeBoard: boolean,
+): SurfaceItem[] {
   const { t } = useTranslation(['shell', 'board', 'browser'])
   const { t: tb } = useTranslation('browser')
   const sessionId = panelSession(panel)
@@ -395,44 +400,58 @@ function useSingleItems(panel: string, hostId: string | null): SurfaceItem[] {
 
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
-    return (tabs ?? []).map((kind): SurfaceItem => {
-      const selected = shown === kind
-      const name = t(`shell:surfaces.list.${kind}`)
-      const dot: SurfaceItem['dot'] =
-        kind === 'board' && boardNews === 'news' && activity.needs === 0
-          ? { tone: 'fox', label: t('shell:surfaces.news') }
-          : kind === 'sideChat' && chatNews
-            ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
-            : null
-      const control: SurfaceItem['control'] =
-        kind === 'computer' && computer ? (computer === 'you' ? 'you' : 'agent') : null
-      const needs = kind === 'board' && !selected ? activity.needs : 0
-      return {
-        key: surfaceKey(kind),
-        kind,
-        id: '',
-        name,
-        ...NOT_A_DOC,
-        title: [
+    return (tabs ?? [])
+      .filter((kind) => includeBoard || kind !== 'board')
+      .map((kind): SurfaceItem => {
+        const selected = shown === kind
+        const name = t(`shell:surfaces.list.${kind}`)
+        const dot: SurfaceItem['dot'] =
+          kind === 'board' && boardNews === 'news' && activity.needs === 0
+            ? { tone: 'fox', label: t('shell:surfaces.news') }
+            : kind === 'sideChat' && chatNews
+              ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
+              : null
+        const control: SurfaceItem['control'] =
+          kind === 'computer' && computer ? (computer === 'you' ? 'you' : 'agent') : null
+        const needs = kind === 'board' && !selected ? activity.needs : 0
+        return {
+          key: surfaceKey(kind),
+          kind,
+          id: '',
           name,
-          control ? tb(CONTROL_NOTE[control], { agent }) : dot?.label,
-          needs > 0 ? t('board:summary.needs', { count: needs }) : null,
-        ]
-          .filter(Boolean)
-          .join(' \u00b7 '),
-        selected,
-        control,
-        icon: <PaneIcon icon={SURFACE_ICON[kind]} size={14} />,
-        dot,
-        code: null,
-        needs,
-        dim: false,
-        terminal: null,
-        agent,
-        shared: false,
-      }
-    })
-  }, [t, tb, tabs, shown, activity.needs, boardNews, chatNews, computer, sessionAgent, hostId])
+          ...NOT_A_DOC,
+          title: [
+            name,
+            control ? tb(CONTROL_NOTE[control], { agent }) : dot?.label,
+            needs > 0 ? t('board:summary.needs', { count: needs }) : null,
+          ]
+            .filter(Boolean)
+            .join(' \u00b7 '),
+          selected,
+          control,
+          icon: <PaneIcon icon={SURFACE_ICON[kind]} size={14} />,
+          dot,
+          code: null,
+          needs,
+          dim: false,
+          terminal: null,
+          agent,
+          shared: false,
+        }
+      })
+  }, [
+    t,
+    tb,
+    tabs,
+    includeBoard,
+    shown,
+    activity.needs,
+    boardNews,
+    chatNews,
+    computer,
+    sessionAgent,
+    hostId,
+  ])
 }
 
 /** The panel's tabs in the row's order, with what each shows and who uses it. */
@@ -441,6 +460,7 @@ function useSurfaceItems(
   projectPath: string,
   kinds: SurfaceKinds,
   includeTerminals: boolean,
+  includeBoard: boolean,
 ): SurfaceItem[] {
   const { t } = useTranslation(['terminal', 'browser', 'devices', 'shell'])
   const { t: td } = useTranslation('devices')
@@ -468,7 +488,7 @@ function useSurfaceItems(
   // Read on each thread change from the end only, where a card that waits sits.
   const askingTabs = useThreadsStore(() => askedTabs(sessionId))
   const order = useViewStore((s) => s.sideOrder[panel])
-  const singles = useSingleItems(panel, hostId)
+  const singles = useSingleItems(panel, hostId, includeBoard)
   const docs = useDocItems(panel, projectPath, hostId)
 
   const items = useMemo(() => {
@@ -697,8 +717,9 @@ export function SurfaceTabs({
   const phone = usePhoneWindow()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
+  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
   const kinds = useSurfaceKinds(panel, projectPath)
-  const items = useSurfaceItems(panel, projectPath, kinds, !terminalInBottom)
+  const items = useSurfaceItems(panel, projectPath, kinds, !terminalInBottom, !boardFloating)
   useGonePluginPanes(panel, hostOfPath(projectPath))
   const browserTabs = useBrowserStore((s) => (sessionId ? s.bySession[sessionId]?.tabs.length : 0))
   // Tabs whose close waits for the user's answer, the first one asked about.

@@ -39,6 +39,7 @@ import {
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
+  isBoardFloatingNow,
   panelSession,
   shownDoc,
   toggleTerminal,
@@ -143,6 +144,7 @@ export function SidePanelArea({
   const pane = useViewStore((s) => {
     const shown = panel ? s.sidePane[panel] : undefined
     if (shown === 'terminal' && placement === 'bottom') return undefined
+    if (shown === 'board' && isBoardFloatingNow(s, panel, phone)) return undefined
     if (!remote) return shown
     if (shown === 'devices' || shown === 'computer') return undefined
     return shown === 'terminal' && !terminal ? undefined : shown

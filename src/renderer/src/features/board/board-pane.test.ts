@@ -126,8 +126,8 @@ vi.mock('@renderer/features/sidebar/use-outputs', () => ({
 }))
 
 vi.mock('@renderer/features/sidebar/sortable-list', () => ({
-  SortableList: ({ children }: { children: ReactNode }) =>
-    createElement('div', { 'data-testid': 'sortable-list' }, children),
+  SortableList: ({ className, children }: { className?: string; children: ReactNode }) =>
+    createElement('div', { 'data-testid': 'sortable-list', className }, children),
   SortableGroup: ({
     id,
     className,
@@ -257,7 +257,7 @@ vi.mock('./row-parts', () => ({
 
 vi.mock('./board.css', () => ({}))
 
-import BoardPane from './board-pane'
+import BoardPane, { FloatingBoardRail } from './board-pane'
 
 function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -563,5 +563,33 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).toContain('Patrol issues')
     expect(html).toContain('Cron: */30 * * * *')
     expect(html).toContain('data-testid="clock" data-since="20000"')
+  })
+})
+
+describe('FloatingBoardRail (#3094)', () => {
+  it('renders only the floating project card and omits empty placeholder when no section has items', () => {
+    const html = renderToStaticMarkup(createElement(FloatingBoardRail, { sessionId: 'parent' }))
+
+    expect(html).toContain('kb-floating-rail')
+    expect(html).toContain('kb-float-stack')
+    expect(html).toContain('kb-project-card')
+    expect(html).not.toContain('data-testid="pane-empty"')
+    expect(html).not.toContain('kb-float-sections')
+  })
+
+  it('mounts populated section cards in the floating sections container while sharing section order', () => {
+    mockReplicas.parent = { state: threadWithArtifact('parent', 'art-1', 'Design Notes') }
+    mockArtifactLive.add('art-1')
+    mockArtifactTitles.set('art-1', 'Design Notes')
+
+    const html = renderToStaticMarkup(createElement(FloatingBoardRail, { sessionId: 'parent' }))
+
+    expect(html).toContain('kb-floating-rail')
+    expect(html).toContain('kb-float-sections')
+    expect(html).toContain('data-section="artifacts"')
+    expect(html).not.toContain('data-section="agents"')
+    expect(html).not.toContain('data-section="terminals"')
+    expect(html).not.toContain('data-section="status"')
+    expect(html).toContain('Design Notes')
   })
 })
