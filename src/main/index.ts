@@ -422,6 +422,7 @@ async function start(): Promise<void> {
     themes: () => themes.state(),
     systemLocale,
     created: (tabId, contents) => browserTools?.watch(tabId, contents),
+    reattached: (tabId, contents) => browserTools?.reattached(tabId, contents),
     closed: (tabId) => browserTools?.forgetTab(tabId),
     ended: (sessionId) => {
       browserTools?.forget(sessionId)

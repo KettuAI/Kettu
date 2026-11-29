@@ -61,7 +61,7 @@ export const DEFAULT_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 1280, height: 
 export const NAVIGATION_TIMEOUT_MS = 30_000
 
 /** How long a screenshot for a message may take before it gives up. */
-const CAPTURE_MS = 10_000
+export const CAPTURE_TIMEOUT_MS = 10_000
 
 /** How long the overlay stays after the turn ended, while its light and pill leave. */
 const OVERLAY_LEAVE_MS = 480
@@ -101,6 +101,14 @@ export interface AgentTabInfo {
   usable: boolean
 }
 
+/** Controls timeout and cancellation for a screenshot run through `BrowserViews.steady`. */
+export interface SteadyOptions {
+  /** Bounded time limit for the capture; when exceeded, cover and stalled CDP state are recovered. */
+  timeoutMs?: number
+  /** Aborts the capture immediately when the caller's tool call times out or is cancelled. */
+  signal?: AbortSignal
+}
+
 /** The viewport mode chosen for a tab: native pane fill, responsive desktop, or a fixed device size. */
 type TabSizeChoice = { kind: 'fit' } | { kind: 'desktop' } | { kind: 'fixed'; size: PageSize }
 
@@ -135,6 +143,8 @@ interface Tab {
   told: { size: PageSize; scale: number } | null
   /** The latest size or scale its page was told and has not confirmed yet. */
   sizing: Promise<void> | null
+  /** Active frame-subscription listeners shared by thaw warmup and hidden-view screenshots. */
+  frameSubscribers: Set<() => void>
   /** Whether element annotation mode is active on this tab. */
   annotating: boolean
   /** Random token validating CDP binding messages from the active annotation overlay. */
@@ -156,6 +166,10 @@ interface Cover {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function abortReason(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new Error('aborted')
 }
 
 /** What a page's view shows now, or null when it cannot be read in time. */
@@ -245,6 +259,8 @@ export interface BrowserViewsDeps {
   systemLocale?: string
   /** A tab's web contents is ready, before its first navigation starts. */
   created?(tabId: string, contents: WebContents): void
+  /** A tab's debugger was detached and reattached to recover a stalled CDP command; re-enable domains without re-binding listeners. */
+  reattached?(tabId: string, contents: WebContents): void
   /** A tab's web contents is gone: its next one starts afresh. */
   closed?(tabId: string): void
   /** The agent's tab crashed or stopped responding: a call waiting on it fails with `message`. */
@@ -410,8 +426,11 @@ export class BrowserViews {
     callId: number,
     waiting: ((waiting: boolean) => void) | null,
   ): void {
-    if (!waiting) this.originWaits.delete(sessionId)
-    else this.originWaits.set(sessionId, { callId, waiting })
+    if (!waiting) {
+      if (this.originWaits.get(sessionId)?.callId === callId) this.originWaits.delete(sessionId)
+    } else {
+      this.originWaits.set(sessionId, { callId, waiting })
+    }
   }
 
   /** The pane's or the card's answer to a new origin; both show the one request. */
@@ -780,20 +799,121 @@ export class BrowserViews {
   }
 
   /**
-   * Runs a screenshot of a tab's page. Chromium draws a page of a fixed size unscaled for a moment
-   * to capture it, so while the page's overlay covers it, the overlay draws a still of it
-   * meanwhile. Only another page's view draws over a page's view, and the overlay is one.
+   * Runs a screenshot of a tab's page with bounded timeout/cancellation and compositor recovery.
+   * Hidden views subscribe to frames temporarily so Chromium's compositor produces a surface frame
+   * instead of stalling `Page.captureScreenshot`, and emulated visible views are masked with a
+   * still on the overlay while Chromium briefly draws unscaled.
    */
-  async steady<T>(tabId: string, capture: () => Promise<T>): Promise<T> {
+  async steady<T>(tabId: string, capture: () => Promise<T>, options?: SteadyOptions): Promise<T> {
     const tab = this.tabs.get(tabId)
-    if (!tab || !tab.told) return capture()
-    await this.coverPage(tab)
+    if (!tab) return capture()
+    const signal = options?.signal
+    if (signal?.aborted) throw abortReason(signal)
+
+    const timeoutMs = options?.timeoutMs
+    const startedAt = timeoutMs !== undefined ? Date.now() : 0
+    // Hidden views (sidebar closed, another tab/session shown, frozen, or hidden window) do not
+    // pump compositor frames on macOS Chromium unless a frame subscription holds a capturer ref.
+    let releaseFrames: (() => void) | null = null
+    if (!this.isShown(tab) || !this.isWindowVisible()) {
+      releaseFrames = this.subscribeFrames(tab)
+      this.invalidateTab(tab)
+    }
+
+    let covered = false
+    let cleaned = false
+    const cleanup = (kind: 'ok' | 'error' | 'stalled'): void => {
+      if (cleaned) return
+      cleaned = true
+      releaseFrames?.()
+      releaseFrames = null
+      if (kind === 'ok') {
+        // The capture ends by putting back the scale it began with, which a resize may have changed.
+        if (tab.told) this.size(tab, true)
+        if (covered) void this.uncover(tab)
+        return
+      }
+      // On failure, timeout, or abort, drop the still cover immediately instead of polling capturePage.
+      if (covered) this.dropCover(tab.id)
+      if (kind === 'stalled') {
+        this.recoverStalledDebugger(tab)
+      } else {
+        if (tab.told) this.size(tab, 'afresh')
+        this.invalidateTab(tab)
+      }
+    }
+
     try {
-      return await capture()
-    } finally {
-      // The capture ends by putting back the scale it began with, which a resize may have changed.
-      this.size(tab, true)
-      void this.uncover(tab)
+      if (tab.told) covered = await this.coverPage(tab)
+      if (signal?.aborted) {
+        cleanup('error')
+        throw abortReason(signal)
+      }
+      const remainingMs =
+        timeoutMs !== undefined ? Math.max(0, timeoutMs - (Date.now() - startedAt)) : undefined
+      if (remainingMs !== undefined && remainingMs === 0) {
+        cleanup('error')
+        throw new Error('timed out')
+      }
+
+      let captureSettled = false
+      const pending = Promise.resolve().then(capture)
+      // Suppress unhandled rejections if the underlying CDP command rejects after abort/timeout.
+      void pending.catch(() => {})
+
+      return await new Promise<T>((resolve, reject) => {
+        let done = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const detach = (): void => {
+          if (timer) clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+        }
+        const onAbort = (): void => {
+          if (done) return
+          done = true
+          detach()
+          // Run recovery synchronously before rejecting so follow-up calls see a healthy debugger.
+          cleanup(captureSettled ? 'error' : 'stalled')
+          reject(abortReason(signal))
+        }
+        if (signal) {
+          if (signal.aborted) {
+            onAbort()
+            return
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+        if (remainingMs !== undefined) {
+          timer = setTimeout(() => {
+            if (done) return
+            done = true
+            detach()
+            cleanup('stalled')
+            reject(new Error('timed out'))
+          }, remainingMs)
+        }
+        pending.then(
+          (value) => {
+            captureSettled = true
+            if (done) return
+            done = true
+            detach()
+            cleanup('ok')
+            resolve(value)
+          },
+          (error) => {
+            captureSettled = true
+            if (done) return
+            done = true
+            detach()
+            cleanup('error')
+            reject(error)
+          },
+        )
+      })
+    } catch (error) {
+      cleanup('error')
+      throw error
     }
   }
 
@@ -1049,22 +1169,20 @@ export class BrowserViews {
     const contents = this.contentsOf(tab)
     if (!browser?.shown || browser.frozen || !tab || !contents) return null
     if (contents.isCrashed() || !contents.getURL() || !contents.debugger.isAttached()) return null
-    let timer: NodeJS.Timeout | undefined
     try {
-      const shot = (await Promise.race([
-        this.steady(tab.id, () =>
-          contents.debugger.sendCommand('Page.captureScreenshot', { format: 'png' }),
-        ),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('timed out')), CAPTURE_MS)
-        }),
-      ])) as { data: string }
+      const shot = (await this.steady(
+        tab.id,
+        () =>
+          contents.debugger.sendCommand('Page.captureScreenshot', {
+            format: 'png',
+            fromSurface: true,
+          }),
+        { timeoutMs: CAPTURE_TIMEOUT_MS },
+      )) as { data: string }
       return Buffer.from(shot.data, 'base64')
     } catch (error) {
       log.warn(`Could not capture a page: ${(error as Error).message}`)
       return null
-    } finally {
-      clearTimeout(timer)
     }
   }
 
@@ -1096,22 +1214,16 @@ export class BrowserViews {
       return
     }
 
-    let subscribed = false
+    let releaseFrames: (() => void) | null = null
     const endSubscription = (): void => {
-      if (!subscribed) return
-      subscribed = false
-      if (!contents.isDestroyed()) {
-        try {
-          contents.endFrameSubscription()
-        } catch {
-          // 忽略视图已销毁或订阅已结束时的异常。
-        }
-      }
+      const release = releaseFrames
+      releaseFrames = null
+      release?.()
     }
 
     try {
-      // 在视图仍保持隐藏（主窗口 DOM 的 .kp-view__still 继续兜底显示）期间，
-      // 通过帧订阅持有 capturer 引用促使 Chromium 提前合成有效 GPU 帧，避免直接 setVisible(true) 闪现黑屏。
+      // Hold a shared frame subscription while the view stays hidden under the renderer still
+      // so Chromium composites a fresh GPU frame before `setVisible(true)`.
       await new Promise<void>((resolve) => {
         let settled = false
         const finish = (): void => {
@@ -1125,23 +1237,10 @@ export class BrowserViews {
         browser.abortThaw = finish
 
         let hasSignal = false
-        if (typeof contents.beginFrameSubscription === 'function') {
-          try {
-            contents.beginFrameSubscription(true, () => finish())
-            subscribed = true
-            hasSignal = true
-          } catch {
-            // 降级依赖后续采样或超时。
-          }
-        }
-        if (typeof contents.invalidate === 'function') {
-          try {
-            contents.invalidate()
-          } catch {
-            // 忽略不支持主动重绘时的异常。
-          }
-        }
-        // 对静止页面，帧订阅可能不会立即产生新帧；用 1x1 像素微采样强制触发一次 CopyOutputRequest 确认表面就绪。
+        releaseFrames = this.subscribeFrames(tab, finish)
+        if (releaseFrames) hasSignal = true
+        this.invalidateTab(tab)
+        // Static pages may not emit a new frame immediately; sample 1x1 to confirm surface readiness.
         if (typeof contents.capturePage === 'function') {
           hasSignal = true
           void contents
@@ -1154,10 +1253,10 @@ export class BrowserViews {
         if (!hasSignal) finish()
       })
 
-      // 等待期间若被再次 freeze / hide / close / tab 切换打断，放弃恢复显示。
+      // Abort reveal if freeze / hide / close / tab switch intervened during warmup.
       if (browser.freezeOp !== op) return
 
-      // 先在 capturer 仍锁定 GPU Surface 时恢复视图可见，再在 finally 中解除帧订阅，实现无缝交接。
+      // Show the view before releasing the frame subscription so the GPU surface hands off cleanly.
       browser.frozen = false
       browser.frozenStill = null
       this.syncThrottling(browser)
@@ -1332,6 +1431,7 @@ export class BrowserViews {
       frozenDesktop: null,
       told: null,
       sizing: null,
+      frameSubscribers: new Set(),
       annotating: false,
       annotateToken: null,
       annotateContextId: null,
@@ -1764,21 +1864,123 @@ export class BrowserViews {
     tab.sizing = sent
   }
 
+  /** Whether the host window can currently present native browser views. */
+  private isWindowVisible(): boolean {
+    const window = this.deps.window()
+    if (!window || window.isDestroyed()) return false
+    if (typeof window.isVisible === 'function' && !window.isVisible()) return false
+    if (typeof window.isMinimized === 'function' && window.isMinimized()) return false
+    return true
+  }
+
+  /** Requests a repaint from Chromium's compositor when supported by the tab's webContents. */
+  private invalidateTab(tab: Tab): void {
+    const contents = this.contentsOf(tab)
+    if (!contents || typeof contents.invalidate !== 'function') return
+    try {
+      contents.invalidate()
+    } catch {
+      // Ignore views that do not support explicit invalidation or are tearing down.
+    }
+  }
+
+  /**
+   * Acquires a reference-counted frame subscription on `tab` so concurrent thaw warmups and
+   * hidden-view screenshots share one `beginFrameSubscription` without clobbering each other.
+   * Returns a release callback, or null when the tab cannot subscribe.
+   */
+  private subscribeFrames(tab: Tab, onFrame?: () => void): (() => void) | null {
+    const contents = this.contentsOf(tab)
+    if (!contents || typeof contents.beginFrameSubscription !== 'function') return null
+    const listener = onFrame ?? (() => {})
+    const first = tab.frameSubscribers.size === 0
+    tab.frameSubscribers.add(listener)
+    if (first) {
+      try {
+        contents.beginFrameSubscription(true, () => {
+          for (const subscriber of [...tab.frameSubscribers]) subscriber()
+        })
+      } catch {
+        tab.frameSubscribers.delete(listener)
+        return null
+      }
+    }
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      tab.frameSubscribers.delete(listener)
+      if (tab.frameSubscribers.size === 0 && !contents.isDestroyed()) {
+        try {
+          contents.endFrameSubscription()
+        } catch {
+          // Ignore teardown errors when the view is already destroyed or unsubscribed.
+        }
+      }
+    }
+  }
+
+  /**
+   * Recovers a tab whose `Page.captureScreenshot` stalled past its timeout: detaching and
+   * reattaching the debugger cancels Chromium's in-flight `PageHandler::CaptureScreenshot`
+   * callback and compositor/emulation lock, then re-enables CDP domains and re-applies metrics
+   * afresh without duplicating `debugger.on('message')` listeners.
+   */
+  private recoverStalledDebugger(tab: Tab): void {
+    const contents = this.contentsOf(tab)
+    if (!contents || contents.isCrashed()) return
+    const debuggerSession = contents.debugger
+    if (debuggerSession.isAttached() && typeof debuggerSession.detach === 'function') {
+      if (tab.annotating || tab.annotateToken !== null) void this.disableAnnotate(tab, false)
+      try {
+        debuggerSession.detach()
+      } catch (error) {
+        log.warn(`Could not detach stalled page debugger: ${(error as Error).message}`)
+      }
+      if (!debuggerSession.isAttached()) {
+        try {
+          debuggerSession.attach('1.3')
+        } catch (error) {
+          log.warn(`Could not reattach page debugger: ${(error as Error).message}`)
+          this.invalidateTab(tab)
+          return
+        }
+      }
+      // Electron preserves existing `message` listeners across detach/attach; only re-enable domains.
+      void debuggerSession.sendCommand('Page.enable').catch(() => {})
+      this.deps.reattached?.(tab.id, contents)
+      // Detach clears Chromium-side device metrics, touch, and mobile UA overrides.
+      tab.told = null
+      this.size(tab, 'afresh')
+    } else if (tab.told) {
+      this.size(tab, 'afresh')
+    }
+    this.invalidateTab(tab)
+  }
+
   /** Has the tab's overlay draw a still of its page over it, while the overlay covers the page. */
-  private async coverPage(tab: Tab): Promise<void> {
+  private async coverPage(tab: Tab): Promise<boolean> {
     const reuse = (): boolean => {
       if (!this.cover) return false
-      if (this.cover.tabId === tab.id) this.cover.uses += 1
-      return true
+      if (this.cover.tabId === tab.id) {
+        this.cover.uses += 1
+        return true
+      }
+      return false
     }
     const contents = this.contentsOf(tab)
-    if (reuse() || !contents || !this.overlay.covers(contents)) return
+    if (reuse()) return true
+    if (this.cover || !contents || !this.overlay.covers(contents)) return false
     const image = await stillOf(contents)
     // The page may have gone, or the overlay left it, while it was captured.
-    if (!image || image.isEmpty() || reuse()) return
-    if (this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) return
+    if (!image || image.isEmpty()) return false
+    if (reuse()) return true
+    if (this.cover || this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) {
+      return false
+    }
     this.cover = { tabId: tab.id, bitmap: image.toBitmap(), uses: 1 }
     await this.overlay.showStill(image.toDataURL())
+    return this.cover?.tabId === tab.id
   }
 
   /**
@@ -1818,6 +2020,7 @@ export class BrowserViews {
       this.overlayTab = null
     }
     this.dropCover(tab.id)
+    tab.frameSubscribers.clear()
     const view = tab.view
     tab.view = null
     tab.loading = false
@@ -2063,6 +2266,7 @@ export class BrowserViews {
         this.overlayTab = null
       }
       this.dropCover(tab.id)
+      tab.frameSubscribers.clear()
       tab.view = null
       tab.loading = false
       tab.asking = false
