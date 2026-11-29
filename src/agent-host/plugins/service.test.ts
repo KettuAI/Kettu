@@ -14,7 +14,7 @@ import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
 import { convertFolder } from './convert'
-import { addedAccess, PluginsService } from './service'
+import { addedAccess, PluginsService, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -171,7 +171,9 @@ async function host(data: PluginsFile = emptyPluginsFile()) {
     count: (id, version, reason) => counted.push(`${reason} ${id} ${version}`),
     secretsSet: () => told.secrets,
     removed: (id) => told.removed.push(id),
-    settingChanged: (id, key) => told.settings.push(`${id}:${key}`),
+    settingChanged: (id, key) => {
+      told.settings.push(`${id}:${key}`)
+    },
     changed: () => {},
   })
   await plugins.load()
@@ -998,5 +1000,88 @@ describe("a plugin's tools, settings and storage", () => {
     expect(h.plugins.declaresSecret(plugin.id, 'token')).toBe(true)
     expect(h.plugins.declaresSecret(plugin.id, 'name')).toBe(false)
     expect(() => h.plugins.settingValue(plugin.id, 'token')).toThrow()
+  })
+
+  it('advances updatedAt and refSources revision on setting, secret, enable and reload changes without restarting scripts on setting edits', async () => {
+    const fixedNow = 1_700_000_000_000
+    const order: string[] = []
+    const settings: PluginSettings = { skills: [], servers: [] }
+    let saved = emptyPluginsFile()
+    const plugins = new PluginsService({
+      userDataPath: root,
+      file: {
+        load: async () => structuredClone(saved),
+        save: (file) => (saved = structuredClone(file)),
+        flush: async () => {},
+      },
+      log: () => {},
+      appVersion: '0.1.36',
+      settings: async () => settings,
+      editSettings: async () => {},
+      keepSkill: async () => {},
+      workflows: {
+        install: async () => 'w1',
+        remove: async () => {},
+        changed: () => {},
+      },
+      kettu: async () => {
+        throw new Error('unused')
+      },
+      listing: async () => {
+        throw new Error('unused')
+      },
+      settingChanged: async (_id, key) => {
+        await Promise.resolve()
+        order.push(`setting:${key}`)
+      },
+      changed: () => {
+        order.push('changed')
+      },
+      now: () => fixedNow,
+    })
+    await plugins.load()
+    const folder = path.join(root, 'source-hot')
+    await writeTree(folder, files)
+    const plan = await plugins.inspect({ kind: 'local', path: folder })
+    const installed = await plugins.install(plan.token)
+    const scriptRev0 = plugins.scripts()[0]!.revision
+    const refRev0 = plugins.refSources()[0]!.revision
+    expect(refRev0).toContain(`:${installed.updatedAt}`)
+
+    // Changing a setting awaits settingChanged before saving/broadcasting, bumps updatedAt and
+    // refSources revision, and keeps the script package revision unchanged.
+    order.length = 0
+    const afterSetting = await plugins.setSetting(installed.id, 'mode', 'deep')
+    expect(order).toEqual(['setting:mode', 'changed'])
+    expect(afterSetting.updatedAt).toBeGreaterThan(installed.updatedAt)
+    expect(plugins.refSources()[0]!.revision).not.toBe(refRev0)
+    expect(plugins.scripts()[0]!.revision).toBe(scriptRev0)
+
+    // Setting the same value again is a no-op.
+    order.length = 0
+    const sameSetting = await plugins.setSetting(installed.id, 'mode', 'deep')
+    expect(order).toEqual([])
+    expect(sameSetting.updatedAt).toBe(afterSetting.updatedAt)
+
+    // Secret changes advance updatedAt and refSources revision without changing script revision.
+    order.length = 0
+    const refBeforeSecret = plugins.refSources()[0]!.revision
+    const afterSecret = await plugins.secretChanged(installed.id)
+    expect(order).toEqual(['changed'])
+    expect(afterSecret!.updatedAt).toBeGreaterThan(afterSetting.updatedAt)
+    expect(plugins.refSources()[0]!.revision).not.toBe(refBeforeSecret)
+    expect(plugins.scripts()[0]!.revision).toBe(scriptRev0)
+    expect(await plugins.secretChanged('p000000000000')).toBeNull()
+
+    // Reloading in the same millisecond still advances updatedAt, refSources revision, and script revision.
+    const reloaded = await plugins.reload(installed.id)
+    expect(reloaded.updatedAt).toBeGreaterThan(afterSecret!.updatedAt)
+    expect(plugins.scripts()[0]!.revision).not.toBe(scriptRev0)
+
+    // Disabling and re-enabling advances updatedAt even at a frozen clock.
+    const off = await plugins.setEnabled(installed.id, false)
+    expect(off.updatedAt).toBeGreaterThan(reloaded.updatedAt)
+    const on = await plugins.setEnabled(installed.id, true)
+    expect(on.updatedAt).toBeGreaterThan(off.updatedAt)
   })
 })

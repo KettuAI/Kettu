@@ -1,6 +1,7 @@
 // The artifacts service: the `kettu` MCP server on 127.0.0.1, which each attached session
 // reaches with a token of its own, or for OpenCode with its process and folder's token. Streamable
-// HTTP in plain JSON, one stateless transport per request.
+// HTTP with JSON responses, stateful sessions for push notifications, and a stateless fallback for
+// direct requests without a session id.
 
 import {
   DEVICE_AUTO_MODE_TOOLS,
@@ -28,10 +29,11 @@ import {
   type TerminalToolDeps,
 } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { BrowserCallAnswer, BrowserCallRequest } from '@shared/browser'
 import { isComputerToolName } from '@shared/computer-use'
@@ -178,6 +180,8 @@ export const SERVICE_PATH = '/mcp'
 /** A call may carry several files of up to 5 MiB of text each, escaped as JSON. */
 export const BODY_BYTES = 16 * 1024 * 1024
 const TOKEN_BYTES = 32
+/** Most stateful MCP sessions kept per grant before evicting the oldest one. */
+const SESSIONS_PER_GRANT = 8
 /** A tool's description in Settings: its first sentence, at most this many characters. */
 const SUMMARY_CHARS = 200
 /** Where OpenCode names the calling session on each `tools/call`, a subagent's own included. */
@@ -382,6 +386,33 @@ interface FolderGrant {
 
 type Grant = SessionGrant | FolderGrant
 
+interface McpHttpSession {
+  grantKey: string
+  server: Server
+  transport: StreamableHTTPServerTransport
+  at: number
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isJsonContentType(header: string | undefined): boolean {
+  const mediaType = header?.split(';')[0]?.trim().toLowerCase()
+  return mediaType === 'application/json'
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > BODY_BYTES) throw new RangeError('The request is too large')
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
 function newToken(): string {
   const token = randomBytes(TOKEN_BYTES).toString('base64url')
   addLogSecret(token)
@@ -466,6 +497,8 @@ export class ArtifactService {
   private readonly sessions = new Map<string, string>()
   /** Each agent process's folder tokens by folder, kept until the process exits. */
   private readonly folders = new Map<AgentProcess, Map<string, string>>()
+  /** Live stateful MCP sessions by `mcp-session-id`, for server-initiated notifications. */
+  private readonly mcpSessions = new Map<string, McpHttpSession>()
   private readonly tools: ArtifactTools
   private readonly sessionTools: SessionTools
   private readonly planTools: PlanTools
@@ -581,12 +614,41 @@ export class ArtifactService {
     const server = this.server
     this.server = null
     this.port = null
+    const live = [...this.mcpSessions.values()]
+    this.mcpSessions.clear()
+    await Promise.allSettled(
+      live.map(async (session) => {
+        await session.transport.close()
+        await session.server.close()
+      }),
+    )
     this.grants.clear()
     this.sessions.clear()
     this.folders.clear()
     if (!server) return
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+
+  /**
+   * Notifies every live stateful MCP session that the tool list changed, without interrupting
+   * running sessions or failing if a client did not open an SSE stream.
+   */
+  async notifyToolsChanged(): Promise<void> {
+    const live = [...this.mcpSessions.values()]
+    if (live.length === 0) return
+    await Promise.allSettled(
+      live.map(async (session) => {
+        try {
+          await session.server.sendToolListChanged()
+        } catch (error) {
+          this.deps.log(
+            'warn',
+            `Could not notify an MCP session of tool list changes: ${(error as Error).message}`,
+          )
+        }
+      }),
+    )
   }
 
   get url(): string | null {
@@ -843,12 +905,14 @@ export class ArtifactService {
     if (!grant) return
     if ('sessionId' in grant) {
       this.grants.delete(key)
+      this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       return
     }
     grant.sessions.delete(sessionId)
     if (grant.sessions.size > 0) return
     this.grants.delete(key)
+    this.closeGrantSessions(key)
     this.deps.router?.forget(key)
     const byFolder = this.folders.get(grant.process)
     if (byFolder?.get(grant.project) === key) byFolder.delete(grant.project)
@@ -862,11 +926,22 @@ export class ArtifactService {
     for (const key of byFolder.values()) {
       const grant = this.grants.get(key)
       this.grants.delete(key)
+      this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       if (!grant || 'sessionId' in grant) continue
       for (const sessionId of grant.sessions) {
         if (this.sessions.get(sessionId) === key) this.sessions.delete(sessionId)
       }
+    }
+  }
+
+  /** Closes and removes every stateful MCP session bound to `grantKey`. */
+  private closeGrantSessions(grantKey: string): void {
+    for (const [id, session] of [...this.mcpSessions]) {
+      if (session.grantKey !== grantKey) continue
+      this.mcpSessions.delete(id)
+      void session.transport.close()
+      void session.server.close()
     }
   }
 
@@ -896,15 +971,20 @@ export class ArtifactService {
     return timingSafeEqual(given, createHash('sha256').update(key).digest())
   }
 
-  private grantOf(header: string | undefined): Grant | null {
+  private grantEntryOf(header: string | undefined): { key: string; grant: Grant } | null {
     const match = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(header ?? '')
     if (!match) return null
     const token = match[1]!
-    const grant = this.grants.get(digest(token))
+    const key = digest(token)
+    const grant = this.grants.get(key)
     if (!grant) return null
     const given = Buffer.from(token)
     const known = Buffer.from(grant.token)
-    return given.length === known.length && timingSafeEqual(given, known) ? grant : null
+    return given.length === known.length && timingSafeEqual(given, known) ? { key, grant } : null
+  }
+
+  private grantOf(header: string | undefined): Grant | null {
+    return this.grantEntryOf(header)?.grant ?? null
   }
 
   /** Who a router request is from, by its token; null for a token Kettu does not have. */
@@ -992,21 +1072,46 @@ export class ArtifactService {
       return this.deps.router.handle(req, res, caller, path)
     }
     if (req.url !== SERVICE_PATH) return refuse(res, 404, 'Not found')
-    if (req.method !== 'POST') {
-      // Plain JSON only: no event stream to open, and no session to end.
-      return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
-    }
-    const grant = this.grantOf(req.headers.authorization)
-    if (!grant) {
+    const entry = this.grantEntryOf(req.headers.authorization)
+    if (!entry) {
       return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
     }
+    const { key: grantKey, grant } = entry
     if (!grant.own) return refuse(res, 403, "Kettu's own server is off for this agent")
+    const sessionId = req.headers['mcp-session-id']
+    if (typeof sessionId === 'string') {
+      const held = this.mcpSessions.get(sessionId)
+      if (!held || held.grantKey !== grantKey) {
+        return refuse(res, 404, 'Session not found')
+      }
+      held.at = Date.now()
+      await held.transport.handleRequest(req, res)
+      return
+    }
+    if (req.method !== 'POST') {
+      return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
+    }
     // A failed load is tried again with the next request rather than kept.
     this.sdk ??= loadSdk().catch((error: unknown) => {
       this.sdk = null
       throw error
     })
     const sdk = await this.sdk
+    let parsed: unknown = undefined
+    if (isJsonContentType(req.headers['content-type'])) {
+      try {
+        parsed = await readJsonBody(req)
+      } catch (error) {
+        if (error instanceof RangeError) return refuse(res, 413, error.message)
+        return refuse(res, 400, 'Parse error: Invalid JSON')
+      }
+    }
+    const messages = Array.isArray(parsed) ? parsed : parsed === undefined ? [] : [parsed]
+    const opens = messages.some((item) => isRecord(item) && item.method === 'initialize')
+    if (opens) {
+      await this.openMcpSession(sdk, req, res, grantKey, grant, parsed)
+      return
+    }
     const server = this.mcpServer(sdk, grant)
     const transport = new sdk.StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -1018,7 +1123,49 @@ export class ArtifactService {
       void server.close()
     })
     await server.connect(transport)
-    await transport.handleRequest(req, res)
+    await transport.handleRequest(req, res, parsed)
+  }
+
+  private async openMcpSession(
+    sdk: Sdk,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    grantKey: string,
+    grant: Grant,
+    parsed: unknown,
+  ): Promise<void> {
+    const mine = [...this.mcpSessions.entries()]
+      .filter(([, held]) => held.grantKey === grantKey)
+      .sort(([, a], [, b]) => a.at - b.at)
+    for (const [id, held] of mine.slice(0, Math.max(0, mine.length - SESSIONS_PER_GRANT + 1))) {
+      this.mcpSessions.delete(id)
+      void held.transport.close()
+      void held.server.close()
+    }
+    let opened: string | null = null
+    const server = this.mcpServer(sdk, grant)
+    const transport = new sdk.StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      enableJsonResponse: true,
+      maxRequestBodySize: BODY_BYTES,
+      onsessioninitialized: (id) => {
+        opened = id
+        this.mcpSessions.set(id, { grantKey, server, transport, at: Date.now() })
+      },
+      onsessionclosed: (id) => {
+        this.mcpSessions.delete(id)
+      },
+    })
+    transport.onclose = () => {
+      if (opened !== null) this.mcpSessions.delete(opened)
+      void server.close()
+    }
+    await server.connect(transport)
+    await transport.handleRequest(req, res, parsed)
+    if (opened === null) {
+      void transport.close()
+      void server.close()
+    }
   }
 
   /** Hands the calling session's thread what a call wrote; a failure only costs the thread its entry. */
@@ -1043,19 +1190,19 @@ export class ArtifactService {
     }
   }
 
-  /** A server for one request with the token, as a stateless transport needs. */
+  /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
-    const flags = this.guideFlags
-    const instructions = serviceInstructions(flags)
+    const instructions = serviceInstructions(this.guideFlags)
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
-      { capabilities: { tools: {} }, instructions },
+      { capabilities: { tools: { listChanged: true } }, instructions },
     )
     server.setRequestHandler(ListToolsRequestSchema, () => ({
       tools: this.listedTools(grant),
     }))
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      const flags = this.guideFlags
       const { name, arguments: input, _meta: meta } = request.params
       const caller = this.callerOf(grant, meta)
       if (!caller) {

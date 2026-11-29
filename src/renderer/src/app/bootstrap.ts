@@ -82,7 +82,7 @@ import {
 } from '@renderer/stores/marketplace'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
-import { pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
@@ -151,6 +151,20 @@ import {
   handleCrossHostSessionRemoved,
   initCrossHostDelegationTracker,
 } from '@renderer/features/session/cross-host-delegation-tracker'
+
+/** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
+export function refreshHostPlugins(
+  hostId: string | null,
+  options: { loadSurfaces?: boolean } = {},
+): void {
+  void loadKettuCommands(hostId)
+  void loadKettuRoles(hostId)
+  if (options.loadSurfaces) void loadPluginSurfaces(hostId)
+  else pluginSurfacesChanged(hostId)
+  void loadPluginRefs(hostId, { retryFailed: true })
+  // A plugin uninstalled while off takes its chosen theme with it, though no theme changed.
+  if (hostId === null) void leaveUninstalledPluginTheme()
+}
 
 /** An event of this computer's agent host, or with `hostId` of another host's. */
 export function onHostEvent(event: HostEvent, hostId: string | null = null): void {
@@ -287,14 +301,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveArtifactEvent(event, hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'memory.changed') memoryChanged(hostId)
-  if (event.type === 'plugins.changed') {
-    void loadKettuCommands(hostId)
-    void loadKettuRoles(hostId)
-    pluginSurfacesChanged(hostId)
-    void loadPluginRefs(hostId)
-    // A plugin uninstalled while off takes its chosen theme with it, though no theme changed.
-    if (hostId === null) void leaveUninstalledPluginTheme()
-  }
+  if (event.type === 'plugins.changed') refreshHostPlugins(hostId)
   // The rest is each host's own: another host's goes to its Settings, if they have shown it.
   if (hostId !== null && event.type === 'usage.changed') usageChanged(hostId)
   // Only this window's own host is asked to star, as the prompts show its record.
@@ -510,6 +517,8 @@ export function bootstrap(): Promise<unknown> {
     void removeEmptySessions()
     void loadHostState()
     artifactsChanged()
+    refreshHostPlugins(null, { loadSurfaces: true })
+    marketPluginsChanged()
     suggestionsHostOpened(null)
     hostRestarted(null)
     rewatchAll((sessionId) => sessionHost(sessionId) === null)
@@ -574,6 +583,7 @@ export function bootstrap(): Promise<unknown> {
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
         hostLoadOpened(hostId)
+        refreshHostPlugins(hostId, { loadSurfaces: true })
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)

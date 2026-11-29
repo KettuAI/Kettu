@@ -48,6 +48,8 @@ export interface PluginViewProps {
   /** The view to open first; an action that opens another goes forward from it, and Back returns. */
   viewId: string
   params?: PluginViewParams
+  /** Changes when the plugin's package or settings change, refreshing the view in place. */
+  revision?: string
   /** Draws the context bar of a pane: what the view shows, Back and Refresh. On by default. */
   bar?: boolean
   /** More tools at the end of the context bar, after Refresh. */
@@ -67,12 +69,13 @@ function OpenView({
   pluginId,
   viewId,
   params,
+  revision,
   bar = true,
   tools,
   className,
 }: PluginViewProps & { params: PluginViewParams }) {
   const { t } = useTranslation(['plugin-views', 'common'])
-  const view = usePluginView(request, pluginId, { view: viewId, params })
+  const view = usePluginView(request, pluginId, { view: viewId, params }, revision)
   const [confirming, setConfirming] = useState<{ action: PluginViewAction; extra: ActionExtra }>()
   const [asking, setAsking] = useState(false)
   const { execute } = view

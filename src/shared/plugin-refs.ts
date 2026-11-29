@@ -111,6 +111,8 @@ export interface PluginRefSource {
   links: PluginLinkDecl[]
   /** The names the plugin's tools have on Kettu's MCP service; absent from an older host. */
   tools?: string[]
+  /** Changes when the plugin's package, enabled state or settings change; absent from an older host. */
+  revision?: string
 }
 
 /** One item a mention source found. */

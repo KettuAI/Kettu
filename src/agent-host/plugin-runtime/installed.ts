@@ -19,15 +19,33 @@ interface ScriptRegistry {
 export class InstalledScripts {
   private readonly registered = new Map<string, string>()
   private queue: Promise<void> = Promise.resolve()
+  private pending = 0
 
   constructor(
     private readonly client: ScriptRegistry,
     private readonly failed: (pluginId: string, error: unknown) => void,
   ) {}
 
+  /** Whether a script unload or registration pass is currently running. */
+  get syncing(): boolean {
+    return this.pending > 0
+  }
+
+  /** Settles once every queued script sync has finished. */
+  whenReady(): Promise<void> {
+    return this.queue
+  }
+
   /** Takes the scripts of the plugins that are on now; one sync runs at a time, in order. */
-  sync(scripts: InstalledScript[]): void {
-    this.queue = this.queue.then(() => this.apply(scripts))
+  sync(scripts: InstalledScript[]): Promise<void> {
+    this.pending++
+    const next = this.queue
+      .then(() => this.apply(scripts))
+      .finally(() => {
+        this.pending--
+      })
+    this.queue = next.catch(() => undefined)
+    return next
   }
 
   private async apply(scripts: InstalledScript[]): Promise<void> {
