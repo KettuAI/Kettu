@@ -93,21 +93,52 @@ export function isFixedFrameViewport(viewport: PageSize | null): viewport is Pag
 }
 
 /**
+ * Minimum reported pane side (in window pixels) considered a settled browser frame rather than a
+ * transient mount or collapse layout strip.
+ */
+export const MIN_BROWSER_FRAME_SIDE = 120
+
+/**
+ * Maximum desktop logical viewport height for narrow panes (4:1 relative to 1280px desktop width),
+ * preventing extreme aspect ratios from collapsing the scaled page into a sliver.
+ */
+export const MAX_DESKTOP_VIEWPORT_HEIGHT = PAGE_SIZES.desktop.width * 4
+
+/** Whether `frame` is large enough to represent a settled browser pane rather than a transient strip. */
+export function isUsableBrowserFrame(frame: Pick<BrowserBounds, 'width' | 'height'>): boolean {
+  return (
+    Number.isFinite(frame.width) &&
+    Number.isFinite(frame.height) &&
+    frame.width >= MIN_BROWSER_FRAME_SIDE &&
+    frame.height >= MIN_BROWSER_FRAME_SIDE
+  )
+}
+
+/**
  * The logical desktop viewport that fills `frame` with zero empty space: native `frame` dimensions
  * when the pane is at least desktop-wide, otherwise 1280px wide scaled to fit `frame.width` with
- * its height expanded to cover `frame.height`.
+ * its height expanded to cover `frame.height`. Degenerate frames fall back to the default desktop
+ * viewport and extreme aspect ratios are clamped so the page never collapses into a narrow strip.
  */
 export function desktopViewportFor(frame: BrowserBounds): PageSize {
-  const width = Math.max(1, Math.round(frame.width))
-  const height = Math.max(1, Math.round(frame.height))
+  if (!isUsableBrowserFrame(frame)) {
+    return { ...PAGE_SIZES.desktop }
+  }
+  const width = Math.round(frame.width)
+  const height = Math.round(frame.height)
   if (width >= PAGE_SIZES.desktop.width) {
-    return { name: 'desktop', width, height, mobile: false }
+    return {
+      name: 'desktop',
+      width,
+      height: Math.min(height, Math.max(MAX_DESKTOP_VIEWPORT_HEIGHT, width * 4)),
+      mobile: false,
+    }
   }
   const scale = width / PAGE_SIZES.desktop.width
   return {
     name: 'desktop',
     width: PAGE_SIZES.desktop.width,
-    height: Math.max(1, Math.round(height / scale)),
+    height: Math.min(MAX_DESKTOP_VIEWPORT_HEIGHT, Math.max(1, Math.round(height / scale))),
     mobile: false,
   }
 }

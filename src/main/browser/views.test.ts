@@ -568,6 +568,77 @@ describe('BrowserViews desktop full-height layout & viewport modes (#2764)', () 
     })
   })
 
+  it('ignores transient narrow first frames during agent control and freezes once the pane settles (#3255)', async () => {
+    const { views, latestState, setControl } = makeHarness()
+
+    // Agent starts driving before the browser side panel settles.
+    setControl({ kind: 'agent', acting: true })
+    await views.load('s1', 'http://localhost:3000/')
+    const view = createdViews.at(-1)!
+    const tabId = views.agentTab('s1')!
+
+    // Side panel mounts and reports degenerate transient strip bounds (e.g. 8x800, 780x8).
+    views.show('s1')
+    views.setBounds('s1', { x: 400, y: 64, width: 8, height: 800, radius: 10 })
+    views.setBounds('s1', { x: 400, y: 64, width: 780, height: 8, radius: 10 })
+
+    // Must not mark framed, reveal the view, or freeze an exploded 1280x128000 viewport.
+    expect(view.visible).toBe(false)
+    expect(latestState()?.viewport).toEqual(PAGE_SIZES.desktop)
+
+    // Once the pane settles to its real width (800x800), it freezes cleanly and fills the pane.
+    const settled: BrowserBounds = { x: 400, y: 64, width: 800, height: 800, radius: 10 }
+    views.setBounds('s1', settled)
+
+    expect(view.visible).toBe(true)
+    expect(view.bounds).toEqual({ x: 400, y: 64, width: 800, height: 800 })
+    expect(latestState()?.viewport).toEqual({
+      name: 'desktop',
+      width: 1280,
+      height: 1280,
+      mobile: false,
+    })
+    expect(await views.pointScale(tabId)).toBeCloseTo(800 / 1280, 6)
+
+    // Subsequent mid-turn resize still keeps the settled 1280x1280 viewport frozen.
+    views.setBounds('s1', { x: 400, y: 64, width: 640, height: 800, radius: 10 })
+    expect(latestState()?.viewport).toEqual({
+      name: 'desktop',
+      width: 1280,
+      height: 1280,
+      mobile: false,
+    })
+    expect(view.bounds).toEqual({ x: 400, y: 64, width: 640, height: 640 })
+    expect(await views.pointScale(tabId)).toBeCloseTo(640 / 1280, 6)
+  })
+
+  it('ignores transient degenerate bounds after framing without corrupting agent freeze or lastBounds (#3255)', async () => {
+    const { views, latestState, setControl } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', TALL_PANE)
+    await views.load('s1', 'http://localhost:3000/')
+    const view = createdViews.at(-1)!
+    const tabId = views.agentTab('s1')!
+
+    // A transient collapsed frame arrives right before the agent takes control.
+    views.setBounds('s1', { x: 400, y: 64, width: 8, height: 920, radius: 10 })
+    expect(view.bounds).toEqual({ x: 400, y: 64, width: 780, height: 920 })
+
+    setControl({ kind: 'agent', acting: true })
+    expect(latestState()?.viewport).toEqual({
+      name: 'desktop',
+      width: 1280,
+      height: 1510,
+      mobile: false,
+    })
+    expect(await views.pointScale(tabId)).toBeCloseTo(780 / 1280, 6)
+
+    // A second session opening before framing inherits the healthy lastBounds, never the 8px strip.
+    await views.load('s2', 'http://localhost:3000/')
+    const s2View = createdViews.at(-1)!
+    expect(s2View.bounds).toEqual({ x: 400, y: 64, width: 780, height: 920 })
+  })
+
   it('preserves exact fixed dimensions and centered framing for tablet, phone, and custom browser_resize', async () => {
     const { views, latestState } = makeHarness()
     views.show('s1')

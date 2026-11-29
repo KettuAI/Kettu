@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import {
   fitPageViewport,
   isAnnotatableBrowserUrl,
+  isUsableBrowserFrame,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
   SIZE_LINE_ROOM,
@@ -129,11 +130,12 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     const element = page.current
     if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
-    // With no page there is no frame; the page keeps the last one until it comes back.
+    // With no page or a transient mount/collapse strip there is no settled frame; keep the last one.
     if (rect.width === 0 || rect.height === 0) return
     const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
     const width = Math.round(rect.width * zoom)
     const height = Math.round(rect.height * zoom)
+    if (!isUsableBrowserFrame({ width, height })) return
     setFrameSize((last) =>
       last && last.width === width && last.height === height ? last : { width, height },
     )

@@ -5,6 +5,9 @@ import {
   fitPageViewport,
   fitViewport,
   isFixedFrameViewport,
+  isUsableBrowserFrame,
+  MAX_DESKTOP_VIEWPORT_HEIGHT,
+  MIN_BROWSER_FRAME_SIDE,
   PAGE_SIZES,
   pageSizeOf,
   parseSessionBrowserTabs,
@@ -58,6 +61,42 @@ describe('desktopViewportFor', () => {
       name: 'desktop',
       width: 1280,
       height: Math.round(300 / (780 / 1280)),
+      mobile: false,
+    })
+  })
+
+  it('falls back to default desktop dimensions for transient degenerate frames (#3255)', () => {
+    expect(isUsableBrowserFrame(frameOf(8, 800))).toBe(false)
+    expect(isUsableBrowserFrame(frameOf(MIN_BROWSER_FRAME_SIDE - 1, 800))).toBe(false)
+    expect(isUsableBrowserFrame(frameOf(800, MIN_BROWSER_FRAME_SIDE - 1))).toBe(false)
+    expect(isUsableBrowserFrame(frameOf(0, 0))).toBe(false)
+    expect(isUsableBrowserFrame(frameOf(Number.NaN, 800))).toBe(false)
+    expect(isUsableBrowserFrame(frameOf(MIN_BROWSER_FRAME_SIDE, MIN_BROWSER_FRAME_SIDE))).toBe(true)
+
+    for (const degenerate of [
+      frameOf(8, 800),
+      frameOf(1, 900),
+      frameOf(800, 8),
+      frameOf(1440, 12),
+      frameOf(0, 800),
+      frameOf(Number.NaN, 800),
+    ]) {
+      const viewport = desktopViewportFor(degenerate)
+      expect(viewport).toEqual(PAGE_SIZES.desktop)
+
+      // Even if fitted into a settled pane later, the viewport never collapses to a ~1% strip.
+      const fitted = fitPageViewport(frameOf(800, 800), viewport, SIZE_LINE_ROOM)
+      expect(fitted.bounds.width).toBe(800)
+      expect(fitted.scale).toBeCloseTo(800 / 1280, 6)
+    }
+  })
+
+  it('clamps extreme aspect ratios on narrow usable frames to MAX_DESKTOP_VIEWPORT_HEIGHT (#3255)', () => {
+    const viewport = desktopViewportFor(frameOf(MIN_BROWSER_FRAME_SIDE, 1200))
+    expect(viewport).toEqual({
+      name: 'desktop',
+      width: PAGE_SIZES.desktop.width,
+      height: MAX_DESKTOP_VIEWPORT_HEIGHT,
       mobile: false,
     })
   })
