@@ -84,6 +84,7 @@ import {
   registerTrayIpc,
 } from './ipc'
 import { configurePageRecovery } from './page-recovery'
+import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
@@ -1308,6 +1309,7 @@ async function start(): Promise<void> {
     cancelPendingUpdateConfirmation: (requestId, code) =>
       quit?.cancelPendingUpdate(requestId, code) ?? false,
     flushRemoteEvents: () => remoteHost.flushEvents(1500),
+    releaseNotesCachePath: join(userDataPath, RELEASE_NOTES_CACHE_FILE),
     fetchReleaseNotes: async (url, init) => {
       await releaseNotesProxy
       return releaseNotesSession.fetch(url, init) as unknown as Promise<Response>
@@ -1364,6 +1366,7 @@ async function start(): Promise<void> {
         settings.flush(),
         windowState.flush(),
         appState.flush(),
+        updater.flush(),
         sharing.flush(),
         marketKeys.flush(),
         browserOrigins.flush(),
