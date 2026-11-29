@@ -7,6 +7,7 @@ import type { HostError } from './errors'
 const PHRASES = [
   'insufficient balance', // DeepSeek
   'credit balance is too low', // Anthropic
+  'ai credits balance is too low', // Antigravity
   'insufficient_quota', // OpenAI
   'exceeded your current quota', // OpenAI
 ]

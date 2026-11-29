@@ -13878,36 +13878,49 @@ export class SessionManager {
       : mapped.message
     live.record.lastTurn = this.failedTurn(live, failureText, now)
     this.planContinue(live.record)
-    const noticeId = this.nextId(live)
+    const existingNoticeId = error instanceof AgentRequestError ? error.noticeId : null
+    const reuseNotice =
+      existingNoticeId !== null && live.thread.byId[existingNoticeId]?.kind === 'notice'
+    const noticeId = reuseNotice ? existingNoticeId : this.nextId(live)
     if (authRequired) live.signInNotices.push(noticeId)
     live.cutNoticeId = closed ? noticeId : null
+    const noticeDetails = authRequired
+      ? {
+          title: t('notice.signInNeeded', {
+            agent: agentName,
+          }),
+          description: mapped.message,
+        }
+      : cutNotice
+        ? cutNotice
+        : isOutOfCredit(mapped)
+          ? outOfCreditNotice(agentName, live.thread.session.config, mapped.message)
+          : {
+              title: t('notice.turnFailed'),
+              description: mapped.message,
+              // A turn of a message has Retry, which sends it again; the agent's own has none.
+              ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+            }
     this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: noticeId,
-          severity: 'error',
-          ...(authRequired
-            ? {
-                title: t('notice.signInNeeded', {
-                  agent: agentName,
-                }),
-                description: mapped.message,
-              }
-            : cutNotice
-              ? cutNotice
-              : isOutOfCredit(mapped)
-                ? outOfCreditNotice(agentName, live.thread.session.config, mapped.message)
-                : {
-                    title: t('notice.turnFailed'),
-                    description: mapped.message,
-                    // A turn of a message has Retry, which sends it again; the agent's own has none.
-                    ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
-                  }),
-          after: agentEntryBefore(live.thread),
-        },
-      },
+      reuseNotice
+        ? {
+            op: 'entry.update',
+            id: noticeId,
+            changes: {
+              severity: 'error',
+              ...noticeDetails,
+            },
+          }
+        : {
+            op: 'entry.add',
+            entry: {
+              kind: 'notice',
+              id: noticeId,
+              severity: 'error',
+              ...noticeDetails,
+              after: agentEntryBefore(live.thread),
+            },
+          },
     ])
     if (authRequired) {
       // A turn the agent started has no message to send again; Retry reopens the session.

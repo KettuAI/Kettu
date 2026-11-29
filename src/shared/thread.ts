@@ -1764,6 +1764,18 @@ export interface PlanItem {
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 
+const AGY_INLINE_WARNING = /^\n\u26a0 ([^\n]+)\n$/
+
+/**
+ * Extracts the error message from an Antigravity (`agy`) inline runtime warning sent as an
+ * ordinary `agent_message_chunk` (`"\n⚠ <message>\n"` without an emoji variation selector).
+ */
+export function parseAgyInlineWarning(text: string): string | null {
+  const match = AGY_INLINE_WARNING.exec(text)
+  const message = match?.[1]?.trim()
+  return message ? message : null
+}
+
 /** Fields an `entry.update` may change; `kind` and `id` never change. */
 export type EntryChanges = Partial<DistributiveOmit<ThreadEntry, 'kind' | 'id'>>
 

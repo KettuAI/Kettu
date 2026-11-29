@@ -5923,3 +5923,103 @@ describe('missing-session recovery boundaries', () => {
     expect(newSession).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('in-place failure notice upgrade', () => {
+  it('upgrades a live inline error notice in place to turn_failed or out_of_credit without duplicating cards', async () => {
+    const repo = path.join(dir, 'repo-inline-notice')
+    await mkdir(repo, { recursive: true })
+
+    let registeredTarget: {
+      apply: (out: { patches: unknown[]; effects: unknown[] }) => void
+      context: () => { nextId: () => string }
+    } | null = null
+    let nextMessage = 'There was a network issue connecting to the server, please try again.'
+
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: typeof registeredTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-inline', config: [] }),
+      prompt: async () => {
+        const id = registeredTarget!.context().nextId()
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: { kind: 'notice', id, severity: 'error', title: nextMessage },
+            },
+          ],
+          effects: [],
+        })
+        throw new AgentRequestError('agent_error', nextMessage, null, undefined, id)
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'first try' }],
+    })
+    const sid = created.id
+
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(sid)
+      expect(snap.session.status).toBe('ready')
+      const notices = snap.entries.filter((e) => e.kind === 'notice')
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        kind: 'notice',
+        severity: 'error',
+        cause: 'turn_failed',
+        description: 'There was a network issue connecting to the server, please try again.',
+      })
+    })
+
+    nextMessage = 'Your AI credits balance is too low to continue.'
+    await sessions.prompt(sid, [{ type: 'text', text: 'second try' }])
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(sid)
+      expect(snap.session.status).toBe('ready')
+      const notices = snap.entries.filter((e) => e.kind === 'notice')
+      expect(notices).toHaveLength(2)
+      expect(notices[1]).toMatchObject({
+        kind: 'notice',
+        severity: 'warning',
+        cause: 'out_of_credit',
+        description: 'Your AI credits balance is too low to continue.',
+      })
+    })
+  })
+})

@@ -18,12 +18,14 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import {
+  AgentRequestError,
   optionAnswer,
   type ConnectionHooks,
   type PermissionAnswer,
   type PermissionRequest,
   type SessionTarget,
 } from '../connection'
+import { isOutOfCredit } from '../out-of-credit'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import { AcpConnection, inProcessTransport } from './connection'
 import { AgyContextEstimator } from './agy-context'
@@ -3322,6 +3324,199 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
     await vi.waitFor(() => expect(agentMarkdowns(child)).toEqual(['Subagent findings.']))
     agy.end()
     await turn
+    agy.connection.close()
+  })
+})
+
+describe('agy inline runtime warning interception', () => {
+  function warningAgy(onLoad?: (sessionId: string, client: AgentContext) => Promise<void>) {
+    let activeClient: AgentContext | null = null
+    let running: {
+      resolve: (reason: 'end_turn' | 'cancelled') => void
+      reject: (error: Error) => void
+    } | null = null
+    const prompts: string[] = []
+    const app = agent({ name: 'agy-warning' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-1' }))
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        activeClient = ctx.client
+        await onLoad?.(ctx.params.sessionId, ctx.client)
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const [block] = ctx.params.prompt
+        prompts.push(block?.type === 'text' ? block.text : '')
+        activeClient = ctx.client
+        const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve, reject) => {
+          running = { resolve, reject }
+        })
+        return { stopReason }
+      })
+      .onNotification(methods.agent.session.cancel, () => {
+        running?.resolve('cancelled')
+        running = null
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyTailReader: null,
+    })
+
+    const notify = async (update: Record<string, unknown>, sessionId = 's-1') => {
+      await activeClient!.notify(methods.client.session.update, {
+        sessionId,
+        update: update as never,
+      })
+    }
+    const end = (reason: 'end_turn' | 'cancelled' = 'end_turn') => {
+      running?.resolve(reason)
+      running = null
+    }
+    return { connection, prompts, notify, end }
+  }
+
+  it('converts trailing inline network warning into an error notice immediately and rejects the turn for failTurn upgrade', async () => {
+    const agy = warningAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('deploy site'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['deploy site']))
+
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: '\n⚠ There was a network issue connecting to the server, please try again.\n',
+      },
+    })
+
+    // Visible immediately as a red error notice before the turn settles, never as plain agent text.
+    const notices = base
+      .entries()
+      .filter((entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice')
+    expect(notices).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'error',
+        title: 'There was a network issue connecting to the server, please try again.',
+      }),
+    ])
+    expect(base.entries().filter((entry) => entry.kind === 'agent')).toEqual([])
+
+    agy.end('end_turn')
+    await expect(turn).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: 'There was a network issue connecting to the server, please try again.',
+      noticeId: notices[0]!.id,
+    })
+    agy.connection.close()
+  })
+
+  it('keeps an inline error notice in place without failing the turn when agy resumes work afterward', async () => {
+    const agy = warningAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('keep going'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['keep going']))
+
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: '\n⚠ There was a network issue connecting to the server, please try again.\n',
+      },
+    })
+    await agy.notify({
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text: 'Retrying after transient drop.' },
+    })
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'All done.' },
+    })
+
+    agy.end('end_turn')
+    const result = await turn
+    expect(result.stopReason).toBe('end_turn')
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+    expect(
+      base
+        .entries()
+        .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+        .map((entry) => entry.markdown),
+    ).toEqual(['All done.'])
+    agy.connection.close()
+  })
+
+  it('converts replayed inline warnings to error notices and recognizes low AI credits as out-of-credit', async () => {
+    const agy = warningAgy(async (sessionId, client) => {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: '\n⚠ Your AI credits balance is too low to continue.\n',
+          },
+        },
+      })
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '\n⚠️ Regular markdown warning.\n' },
+        },
+      })
+    })
+    await agy.connection.initialize('1.0.0')
+    const replay = threadTarget()
+    const replayTarget: SessionTarget = {
+      ...replay.target,
+      context: () => ({ ...replay.target.context(), replaying: true }),
+    }
+    agy.connection.register('s-replay', replayTarget)
+    await agy.connection.loadSession('s-replay', '/repo')
+
+    expect(replay.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'error',
+        title: 'Your AI credits balance is too low to continue.',
+      }),
+    ])
+    expect(
+      replay
+        .entries()
+        .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+        .map((entry) => entry.markdown),
+    ).toEqual(['\n⚠️ Regular markdown warning.\n'])
+    expect(
+      isOutOfCredit({
+        code: 'agent_error',
+        message: 'Your AI credits balance is too low to continue.',
+      }),
+    ).toBe(true)
+    expect(new AgentRequestError('agent_error', 'boom', null, undefined, 'e:1').noticeId).toBe(
+      'e:1',
+    )
     agy.connection.close()
   })
 })
