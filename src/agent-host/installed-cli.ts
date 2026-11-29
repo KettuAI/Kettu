@@ -54,6 +54,11 @@ export interface AdapterCli {
   /** The command the user's CLI answers to on PATH. */
   command: string
   /**
+   * The harness manifest key for this CLI when the harness's catalog id holds a separately
+   * versioned package Kettu installs (such as `claude-cli` beside `claude-code`'s SDK).
+   */
+  manifestId?: string
+  /**
    * The variable that names the program, which the user's environment may set to decide alone;
    * none for a CLI whose vendor has no such variable.
    */
@@ -149,6 +154,7 @@ function localBin(env: Env, platform: Platform, command: string): string {
 // Its install script puts `claude` in `~/.local/bin`, or `%USERPROFILE%\.local\bin` on Windows.
 export const CLAUDE_CLI: AdapterCli = {
   command: 'claude',
+  manifestId: 'claude-cli',
   variable: 'CLAUDE_CODE_EXECUTABLE',
   pinsVersion: true,
   installedAt: (env, platform) => {

@@ -2322,14 +2322,17 @@ export class AgentManager {
 
   /**
    * The rule for the user's own program: a harness that runs it as its program, whose versions the
-   * manifest names, or one whose own program runs in place of Kettu's install of it. A harness with
-   * a package of Kettu's, such as Claude Code's SDK beside the user's `claude`, has the package's
-   * versions there instead.
+   * manifest names, one whose own program runs in place of Kettu's install of it, or a harness
+   * whose user CLI carries its own manifest key beside Kettu's package (such as `claude-cli`
+   * beside `claude-code`'s SDK).
    */
   private programRule(h: Harness): HarnessRule | null {
     const detection = h.detection
     const own = detection?.state === 'available' && !!detection.release
     if (h.def.launch.kind === 'binary') return own ? null : this.rule(h)
+    if (h.def.cli?.manifestId) {
+      return ruleFor(this.manifest(), h.def.cli.manifestId, this.deps.appVersion)
+    }
     return this.replacesInstall(h) ? this.rule(h) : null
   }
 
