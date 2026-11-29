@@ -1,5 +1,14 @@
 blank_issues_enabled: false
 contact_links:
+  - name: iPhone / iPad app · iPhone / iPad 应用
+    url: https://github.com/KettuAI/ios/issues/new/choose
+    about: Report a bug or request a feature for the iOS / iPadOS app in KettuAI/ios. · iOS / iPadOS 端问题反馈与功能建议，请前往 KettuAI/ios 提交。
+  - name: Android app · Android 应用
+    url: https://github.com/KettuAI/android/issues/new/choose
+    about: Report a bug or request a feature for the Android app in KettuAI/android. · Android 端问题反馈与功能建议，请前往 KettuAI/android 提交。
+  - name: HarmonyOS NEXT app · 鸿蒙应用
+    url: https://github.com/KettuAI/harmonyos/issues/new/choose
+    about: Report a bug or request a feature for the HarmonyOS NEXT app in KettuAI/harmonyos. · 鸿蒙端问题反馈与功能建议，请前往 KettuAI/harmonyos 提交。
   - name: Security problem · 安全问题
     url: https://github.com/KettuAI/Kettu/security/advisories/new
     about: Report it privately, never in a public issue. · 请私下报告，不要公开提。
