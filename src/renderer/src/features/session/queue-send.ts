@@ -41,14 +41,25 @@ export interface EmptyComposerQueueSendInput extends QueueSendNowShortcutSetting
 }
 
 /**
- * Whether a queued entry is a sendable prompt eligible for immediate Send now / steer.
- * Child session completion reports (`from.ended`), Kettu internal reminders (`kettu`),
- * card approval answers (`approval`), and empty entries are excluded.
+ * Whether a queued entry can be sent immediately via its explicit row-level Send now button.
+ * Any non-empty queued item — including child session completion reports (`from.ended`), Kettu
+ * internal reminders (`kettu`), and card approval answers (`approval`) — is supported by
+ * `sessions.sendNow`.
+ */
+export function canSendQueuedPromptNow(item: QueuedPrompt): boolean {
+  return item.content.length > 0
+}
+
+/**
+ * Whether a queued entry is eligible for automatic selection by the empty-composer Send now
+ * shortcut (`Mod+Enter`). Child session completion reports (`from.ended`), Kettu internal
+ * reminders (`kettu`), card approval answers (`approval`), and empty entries are skipped so the
+ * shortcut targets user/peer prompts rather than system notifications.
  */
 export function isQueuedPromptSendable(item: QueuedPrompt): boolean {
   if (item.from?.ended) return false
   if (item.kettu || item.approval) return false
-  return item.content.length > 0
+  return canSendQueuedPromptNow(item)
 }
 
 /** Returns the first queued entry eligible for immediate Send now / steer, or null. */
