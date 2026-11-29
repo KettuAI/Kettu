@@ -628,9 +628,12 @@ describe('the sample plugin and the published types', () => {
       }),
     ).toEqual([
       {
+        template: 'summary',
         label: 'running',
+        end: 'now',
         title: 'Sessions that are running',
         badges: [{ text: '1', tone: 'info' }],
+        fields: [{ label: 'Count', value: '1', mono: true }],
       },
     ])
   })
