@@ -33,8 +33,8 @@ import {
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { copyPath } from '@renderer/lib/copy-path'
-import { receiveWebDiagnostics } from '@renderer/stores/diagnostics'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
+import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
 import { closeFrame, exportFiles, openFrame } from './frames'
 import { folderOf, homeStart } from './host-path'
@@ -82,16 +82,54 @@ async function saveProgress(name: string, cancel: () => void): Promise<SaveProgr
   }
 }
 
+export { devicePlatform, pageAddress }
+
+type ReceiveWebDiagnostics = (status: DiagnosticsStatus | null) => void
+
+/**
+ * Lazily loads `@renderer/stores/diagnostics` on first use so evaluating `web/api.ts` before
+ * `window.kettu` is initialized never imports `@renderer/lib/platform`. Applies snapshots with a
+ * monotonic sequence guard so slower async imports never overwrite newer snapshots or `null`
+ * resets, and runs synchronously once the store module has loaded.
+ */
+export function createWebDiagnosticsSync(
+  load: () => Promise<ReceiveWebDiagnostics> = () =>
+    import('@renderer/stores/diagnostics').then((mod) => mod.receiveWebDiagnostics),
+): (status: DiagnosticsStatus | null) => Promise<void> {
+  let receive: ReceiveWebDiagnostics | null = null
+  let loading: Promise<ReceiveWebDiagnostics> | null = null
+  let seq = 0
+
+  return (status: DiagnosticsStatus | null): Promise<void> => {
+    const current = ++seq
+    if (receive) {
+      receive(status)
+      return Promise.resolve()
+    }
+    loading ??= load()
+      .then((fn) => {
+        receive = fn
+        return fn
+      })
+      .catch((error: unknown) => {
+        loading = null
+        throw error
+      })
+    return loading
+      .then((fn) => {
+        if (current === seq) fn(status)
+      })
+      .catch((error: unknown) => {
+        console.warn('Could not update web diagnostics state', error)
+      })
+  }
+}
+
+const syncWebDiagnostics = createWebDiagnosticsSync()
+
 /** A call whose answer means nothing beyond having come. */
 async function done(call: Promise<unknown>): Promise<void> {
   await call
-}
-
-/** The device's own system, which picks the shortcuts' modifier. */
-export function devicePlatform(agent: Pick<Navigator, 'userAgent'>): Platform {
-  if (/Macintosh|Mac OS X|iPhone|iPad|iPod/.test(agent.userAgent)) return 'darwin'
-  if (/Windows/.test(agent.userAgent)) return 'win32'
-  return 'linux'
 }
 
 /** A host's connection state as a window's port reports it. */
@@ -116,16 +154,6 @@ export interface WebHostContext {
   storage: Pick<Storage, 'getItem' | 'setItem'> | null
   /** The host's Web Push to this browser, absent in tests. */
   push?: WebPush
-}
-
-/** The page's address as a direct one, with the port its scheme implies when it names none. */
-export function pageAddress(
-  location: Pick<Location, 'hostname' | 'port' | 'protocol'>,
-): DirectAddress {
-  return {
-    host: location.hostname.replace(/^\[(.*)\]$/, '$1'),
-    port: Number(location.port) || (location.protocol === 'https:' ? 443 : 80),
-  }
 }
 
 /** The host as Settings shows it, once the link's state changed to `state` at `now`. */
@@ -192,17 +220,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   const readDiagnostics = (known?: HostInfo | null): Promise<DiagnosticsStatus | null> => {
     const current = known ?? useWebHostStore.getState().info
     if (current && !current.diagnostics) {
-      receiveWebDiagnostics(null)
-      return Promise.resolve(null)
+      return syncWebDiagnostics(null).then(() => null)
     }
     return (diagnostics ??= (current ? Promise.resolve(current) : hostInfo())
       .then(async (resolved) => {
         if (!resolved.diagnostics) {
-          receiveWebDiagnostics(null)
+          await syncWebDiagnostics(null)
           return null
         }
         const status = await admin('diagnostics.status')
-        receiveWebDiagnostics(status)
+        await syncWebDiagnostics(status)
         return status
       })
       .catch((error: unknown) => {
@@ -217,7 +244,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         useWebHostStore.setState({ info: read })
         diagnostics = null
         if (read.diagnostics) void readDiagnostics(read)
-        else receiveWebDiagnostics(null)
+        else void syncWebDiagnostics(null)
         return read
       },
       (error: unknown) => {
@@ -274,7 +301,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     window.focus()
     for (const listener of commands) listener(command)
   }
-  adminEvent('diagnostics.changed', ({ status }) => receiveWebDiagnostics(status))
+  adminEvent('diagnostics.changed', ({ status }) => {
+    void syncWebDiagnostics(status)
+  })
   adminEvent('attention', ({ attention }) => {
     noteTabAttention(attention, { settings: () => settings.current(), inFront })
     notifyAttention(attention, {
@@ -536,7 +565,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       diagnosticsStatus: () => readDiagnostics(),
       onDiagnosticsChanged: (listener) =>
         adminEvent('diagnostics.changed', (event) => listener(event.status)),
-      onDiagnosticsUpdate: receiveWebDiagnostics,
+      onDiagnosticsUpdate: syncWebDiagnostics,
       onRecorded: (span) => open({ kind: 'report-problem', span }),
     }),
     diagnostics: {

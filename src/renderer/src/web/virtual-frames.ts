@@ -9,8 +9,8 @@ import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import type { ArtifactContent } from '@shared/artifacts'
 import type { ArtifactOpenResult } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
+import { portErrorCode } from '@shared/port-rpc'
 import type { HostLink } from '@shared/remote/link'
-import { errorCode } from '@renderer/lib/host'
 import { assembleHtml, assembleViewerHtml, MAX_INLINE_ASSET_BYTES, toDataUrl } from './sandbox-html'
 
 const FRAME_PATH = '/frame/'
@@ -201,7 +201,7 @@ export function createVirtualFrames(link: HostLink): {
       path = ((await link.request('artifacts.openFrame', { id })) as { path?: unknown } | null)
         ?.path
     } catch (error) {
-      if (errorCode(error) === 'not_found') return { failed: 'not_found' }
+      if (portErrorCode(error) === 'not_found') return { failed: 'not_found' }
       throw error
     }
     if (typeof path !== 'string' || !path.startsWith(FRAME_PATH) || !path.endsWith('/')) {

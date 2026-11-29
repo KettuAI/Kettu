@@ -7,7 +7,7 @@ import type { ArtifactContent } from '@shared/artifacts'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { canvasOverview } from '@shared/canvas-overview'
 import type { ArtifactOpenResult } from '@shared/ipc'
-import { errorCode } from '@renderer/lib/host'
+import { portErrorCode } from '@shared/port-rpc'
 import type { HostLink } from '@shared/remote/link'
 
 const FRAME_PATH = '/frame/'
@@ -18,7 +18,7 @@ export async function openFrame(link: HostLink, id: string): Promise<ArtifactOpe
   try {
     path = ((await link.request('artifacts.openFrame', { id })) as { path?: unknown } | null)?.path
   } catch (error) {
-    if (errorCode(error) === 'not_found') return { failed: 'not_found' }
+    if (portErrorCode(error) === 'not_found') return { failed: 'not_found' }
     throw error
   }
   if (typeof path !== 'string' || !path.startsWith(FRAME_PATH) || !path.endsWith('/')) {

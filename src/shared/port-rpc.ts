@@ -62,3 +62,12 @@ export function isPortError(value: unknown): value is PortError {
     typeof (value as PortError).message === 'string'
   )
 }
+
+/** The code of a host or port error, if it has one. */
+export function portErrorCode(error: unknown): string | null {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code: unknown }).code
+    return typeof code === 'string' ? code : null
+  }
+  return null
+}

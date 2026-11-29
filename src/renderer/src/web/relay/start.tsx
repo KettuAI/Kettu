@@ -18,7 +18,6 @@ import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
-import { launchApp } from '../launch'
 import type { PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
@@ -183,6 +182,7 @@ async function showApp(
     keep({ ...kept, current: id })
     location.replace('/')
   }
+  const { launchApp } = await import('../launch')
   await launchApp(
     {
       dial: dialHere(shown.relay),

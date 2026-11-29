@@ -16,7 +16,6 @@ import type { Hello } from '@shared/remote/protocol'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
-import { launchApp } from '../launch'
 import type { HostLink, LinkRoute } from '@shared/remote/link'
 import type { Paired, PairFailure, PairProgress } from '@shared/remote/pair'
 import type { DiscoveryPairController, PairingNotice } from '../pairing-page'
@@ -469,6 +468,7 @@ async function showApp(
   const syncRelayNodes = (): void => {
     useWebHostStore.setState({ relayNodes: relays.snapshot(currentRelayUrl()) })
   }
+  const { launchApp } = await import('../launch')
   await launchApp(
     {
       dial: relayDial(shown.relay, () => relays.token(), missed, relays),
