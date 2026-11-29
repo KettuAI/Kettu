@@ -3,6 +3,7 @@ import type { FitAddon } from '@xterm/addon-fit'
 import { TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
+import { createCssColorResolver } from '@renderer/lib/css-color'
 import { terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -58,42 +59,43 @@ export interface Instance {
 const instances = new Map<string, Promise<Instance>>()
 const ready = new Map<string, Instance>()
 
-let colorContext: CanvasRenderingContext2D | null | undefined
-
-/** xterm.js reads only hex and comma rgb(), so the canvas rewrites any color, keeping alpha. */
-function xtermColor(value: string): string {
-  if (!value || !CSS.supports('color', value)) return value
-  colorContext ??= document.createElement('canvas').getContext('2d')
-  if (!colorContext) return value
-  colorContext.fillStyle = value
-  return colorContext.fillStyle
-}
-
+/** xterm.js parses hex and comma rgb()/rgba() cleanly, so normalize modern CSS theme colors. */
 function readTheme(): ITheme {
   const css = getComputedStyle(document.documentElement)
-  const v = (name: string) => css.getPropertyValue(name).trim()
-  return {
-    background: v('--terminal-background'),
-    foreground: v('--terminal-foreground'),
-    cursor: v('--terminal-cursor'),
-    cursorAccent: v('--terminal-background'),
-    selectionBackground: xtermColor(v('--terminal-selection')),
-    black: v('--ansi-black'),
-    red: v('--ansi-red'),
-    green: v('--ansi-green'),
-    yellow: v('--ansi-yellow'),
-    blue: v('--ansi-blue'),
-    magenta: v('--ansi-magenta'),
-    cyan: v('--ansi-cyan'),
-    white: v('--ansi-white'),
-    brightBlack: v('--ansi-bright-black'),
-    brightRed: v('--ansi-bright-red'),
-    brightGreen: v('--ansi-bright-green'),
-    brightYellow: v('--ansi-bright-yellow'),
-    brightBlue: v('--ansi-bright-blue'),
-    brightMagenta: v('--ansi-bright-magenta'),
-    brightCyan: v('--ansi-bright-cyan'),
-    brightWhite: v('--ansi-bright-white'),
+  const resolver = createCssColorResolver({
+    root: document.documentElement,
+    resolveVar: (name) => css.getPropertyValue(name).trim(),
+  })
+  try {
+    const v = (name: string) => {
+      const raw = css.getPropertyValue(name).trim()
+      return raw ? (resolver.resolve(raw) ?? raw) : ''
+    }
+    return {
+      background: v('--terminal-background'),
+      foreground: v('--terminal-foreground'),
+      cursor: v('--terminal-cursor'),
+      cursorAccent: v('--terminal-background'),
+      selectionBackground: v('--terminal-selection'),
+      black: v('--ansi-black'),
+      red: v('--ansi-red'),
+      green: v('--ansi-green'),
+      yellow: v('--ansi-yellow'),
+      blue: v('--ansi-blue'),
+      magenta: v('--ansi-magenta'),
+      cyan: v('--ansi-cyan'),
+      white: v('--ansi-white'),
+      brightBlack: v('--ansi-bright-black'),
+      brightRed: v('--ansi-bright-red'),
+      brightGreen: v('--ansi-bright-green'),
+      brightYellow: v('--ansi-bright-yellow'),
+      brightBlue: v('--ansi-bright-blue'),
+      brightMagenta: v('--ansi-bright-magenta'),
+      brightCyan: v('--ansi-bright-cyan'),
+      brightWhite: v('--ansi-bright-white'),
+    }
+  } finally {
+    resolver.dispose()
   }
 }
 
