@@ -84,12 +84,12 @@ import {
   type TerminalState,
 } from '@renderer/stores/terminals'
 import { closeBottomTerminal, panelSession } from '@renderer/stores/view'
+import { useTabRowFit } from '@renderer/features/shell/tab-row-fit'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
 import { TerminalFolderPicker } from './terminal-folder-menu'
 import { openTerminalForFolder, type TerminalFolderOption } from './terminal-folders'
 import { TerminalPanel } from './terminal-panel'
 
-const MIN_TAB_PX = 72
 const SLOW_START_MS = 400
 
 type Tone = 'fox' | 'live'
@@ -288,58 +288,6 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
   }, [t, tb, hostId, sessionAgent, terminals, activeId, rightId, controls])
 }
 
-function useDockRowFit(signature: string): {
-  stripRef: RefObject<HTMLDivElement | null>
-  tight: boolean
-} {
-  const stripRef = useRef<HTMLDivElement>(null)
-  const [tight, setTight] = useState(false)
-  useLayoutEffect(() => {
-    const row = stripRef.current
-    const head = row?.parentElement
-    if (!row || !head) return
-    const measure = (): void => {
-      row.dataset.measuring = ''
-      const tabs = [...row.querySelectorAll<HTMLElement>(':scope > .kp-stab')]
-      const widths = tabs.map((tab) => tab.offsetWidth)
-      delete row.dataset.measuring
-      const selected = tabs.findIndex((tab) => tab.dataset.selected !== undefined)
-      const others = [...head.children].filter(
-        (child) => child !== row && !child.classList.contains('kp-tabcount'),
-      )
-      const othersWidth = others.reduce((sum, child) => sum + (child as HTMLElement).offsetWidth, 0)
-      const headGap = parseFloat(getComputedStyle(head).columnGap) || 0
-      const rowGap = parseFloat(getComputedStyle(row).columnGap) || 0
-      const room =
-        head.clientWidth -
-        othersWidth -
-        headGap * others.length -
-        rowGap * Math.max(0, tabs.length - 1) -
-        (selected >= 0 ? widths[selected]! : 0)
-      const rest = widths.filter((_, index) => index !== selected).sort((a, b) => a - b)
-      let left = room
-      let cap = Number.POSITIVE_INFINITY
-      for (let index = 0; index < rest.length; index++) {
-        const count = rest.length - index
-        if (rest[index]! * count <= left) left -= rest[index]!
-        else {
-          cap = left / count
-          break
-        }
-      }
-      const narrow = cap < MIN_TAB_PX
-      if (narrow || cap === Number.POSITIVE_INFINITY) row.style.removeProperty('--stab-cap')
-      else row.style.setProperty('--stab-cap', `${Math.floor(cap)}px`)
-      setTight(narrow)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(head)
-    return () => observer.disconnect()
-  }, [signature])
-  return { stripRef, tight }
-}
-
 function TerminalBottomHeader({
   panel,
   projectPath,
@@ -355,9 +303,12 @@ function TerminalBottomHeader({
   const [closing, setClosing] = useState<TerminalTabItem[]>([])
   const [starting, setStarting] = useState(false)
   const signature = items
-    .map((item) => `${item.id}|${item.name}|${item.selected}|${item.dot?.tone}|${item.code}`)
+    .map(
+      (item) =>
+        `${item.id}|${item.name}|${item.selected}|${item.control}|${item.dot?.tone}|${item.code}`,
+    )
     .join('\n')
-  const { stripRef, tight } = useDockRowFit(`${signature}|${starting}`)
+  const { stripRef, tight } = useTabRowFit(`${signature}|${starting}`)
 
   const drop = useCallback((item: TerminalTabItem) => {
     if (item.terminal.stale) forgetTerminal(item.id)

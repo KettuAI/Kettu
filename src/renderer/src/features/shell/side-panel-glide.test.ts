@@ -1,0 +1,360 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+  clearPaneGlideDom,
+  finishPaneGlideState,
+  initialPaneGlideState,
+  nextPaneGlideState,
+  preparePaneGlideDom,
+  readTranslateX,
+  type GlideDomElement,
+} from './side-panel-glide'
+
+const RENDERER_ROOT = path.resolve(import.meta.dirname, '../../..')
+const readRenderer = (rel: string): string => readFileSync(path.join(RENDERER_ROOT, rel), 'utf8')
+
+function makeAreaDom(): {
+  area: GlideDomElement
+  props: Map<string, string>
+} {
+  const props = new Map<string, string>()
+  const area: GlideDomElement = {
+    dataset: {},
+    style: {
+      setProperty(name: string, value: string) {
+        props.set(name, value)
+      },
+      removeProperty(name: string) {
+        props.delete(name)
+      },
+    },
+  }
+  return { area, props }
+}
+
+describe('side-panel glide state machine', () => {
+  it('glides open and settles without losing the held pane', () => {
+    const start = initialPaneGlideState('s1', undefined, 'side', false)
+    const opening = nextPaneGlideState(start, {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(opening.held).toBe('files')
+    expect(opening.glide).toBe('open')
+
+    const settled = finishPaneGlideState(opening)
+    expect(settled.held).toBe('files')
+    expect(settled.glide).toBeNull()
+  })
+
+  it('keeps the pane mounted while gliding closed, then unmounts on completion', () => {
+    const open = initialPaneGlideState('s1', 'files', 'side', false)
+    const closing = nextPaneGlideState(open, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(closing.held).toBe('files')
+    expect(closing.glide).toBe('close')
+
+    const closed = finishPaneGlideState(closing)
+    expect(closed.held).toBeUndefined()
+    expect(closed.glide).toBeNull()
+    expect(closed.wasMaximized).toBe(false)
+  })
+
+  it('handles rapid double-toggle interruptions consistently in both directions', () => {
+    let state = initialPaneGlideState('s1', undefined, 'side', false)
+
+    // Open -> interrupt mid-open with close
+    state = nextPaneGlideState(state, {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(state).toMatchObject({ held: 'files', glide: 'open' })
+
+    state = nextPaneGlideState(state, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(state).toMatchObject({ held: 'files', glide: 'close' })
+
+    // Interrupt mid-close with reopening the same pane
+    state = nextPaneGlideState(state, {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(state).toMatchObject({ held: 'files', glide: 'open' })
+
+    // Interrupt again with close, then reopen a different pane
+    state = nextPaneGlideState(state, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(state).toMatchObject({ held: 'files', glide: 'close' })
+
+    state = nextPaneGlideState(state, {
+      panel: 's1',
+      pane: 'git',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(state).toMatchObject({ held: 'git', glide: 'open' })
+
+    // Final close settles cleanly with no stuck pane or glide
+    state = nextPaneGlideState(state, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    state = finishPaneGlideState(state)
+    expect(state).toMatchObject({ held: undefined, glide: null })
+  })
+
+  it('snaps immediately on tab switches, session switches, and terminal placement changes', () => {
+    const open = initialPaneGlideState('s1', 'files', 'side', false)
+
+    const switchedTab = nextPaneGlideState(open, {
+      panel: 's1',
+      pane: 'browser',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(switchedTab).toMatchObject({ held: 'browser', glide: null })
+
+    const closing = nextPaneGlideState(switchedTab, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(closing.glide).toBe('close')
+
+    const switchedSession = nextPaneGlideState(closing, {
+      panel: 's2',
+      pane: 'git',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(switchedSession).toMatchObject({ heldPanel: 's2', held: 'git', glide: null })
+
+    const movedPlacement = nextPaneGlideState(switchedSession, {
+      panel: 's2',
+      pane: undefined,
+      placement: 'bottom',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(movedPlacement).toMatchObject({
+      heldPlacement: 'bottom',
+      held: undefined,
+      glide: null,
+    })
+  })
+
+  it('skips all glide animations when reduced motion is active', () => {
+    const start = initialPaneGlideState('s1', undefined, 'side', false)
+
+    const opened = nextPaneGlideState(start, {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: true,
+    })
+    expect(opened).toMatchObject({ held: 'files', glide: null })
+
+    const closed = nextPaneGlideState(opened, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: true,
+    })
+    expect(closed).toMatchObject({ held: undefined, glide: null })
+
+    // If reduced-motion turns on mid-close and the user reopens, snap straight to open.
+    const midClose = nextPaneGlideState(opened, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(midClose.glide).toBe('close')
+
+    const reopenedStill = nextPaneGlideState(midClose, {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: true,
+    })
+    expect(reopenedStill).toMatchObject({ held: 'files', glide: null })
+  })
+
+  it('preserves maximized state while closing from maximized and cancels open glide on maximize', () => {
+    const maximizedOpen = initialPaneGlideState('s1', 'files', 'side', true)
+    const closingFromMax = nextPaneGlideState(maximizedOpen, {
+      panel: 's1',
+      pane: undefined,
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    expect(closingFromMax).toMatchObject({
+      held: 'files',
+      glide: 'close',
+      wasMaximized: true,
+    })
+
+    const opening = nextPaneGlideState(initialPaneGlideState('s1', undefined, 'side', false), {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: false,
+      reducedMotion: false,
+    })
+    const maximizedMidOpen = nextPaneGlideState(opening, {
+      panel: 's1',
+      pane: 'files',
+      placement: 'side',
+      maximized: true,
+      reducedMotion: false,
+    })
+    expect(maximizedMidOpen).toMatchObject({
+      held: 'files',
+      glide: null,
+      wasMaximized: true,
+    })
+  })
+})
+
+describe('side-panel glide DOM geometry and compositor contract', () => {
+  it('parses horizontal translation from 2d and 3d transform matrices', () => {
+    expect(readTranslateX('none')).toBe(0)
+    expect(readTranslateX(null)).toBe(0)
+    expect(readTranslateX('matrix(1, 0, 0, 1, 214.5, 0)')).toBe(214.5)
+    expect(readTranslateX('matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 312, 0, 0, 1)')).toBe(312)
+    expect(readTranslateX('invalid')).toBe(0)
+  })
+
+  it('sets exact pixel variables for split open, split close, interrupted reversals, and overlay mode', () => {
+    const { area, props } = makeAreaDom()
+
+    const openMode = preparePaneGlideDom({
+      area,
+      content: { offsetWidth: 712 },
+      sidePanel: { offsetWidth: 480 },
+      glide: 'open',
+      overlay: false,
+      gapPx: 8,
+      previousTx: null,
+    })
+    expect(openMode).toBe('split')
+    expect(area.dataset.glideReady).toBe('split')
+    expect(props.get('--kp-glide-w')).toBe('480px')
+    expect(props.get('--kp-glide-open-x')).toBe('488px')
+    expect(props.has('--kp-glide-from-x')).toBe(false)
+
+    // Interruption from open at tx=180px into close preserves current pixel position
+    const interruptedClose = preparePaneGlideDom({
+      area,
+      content: { offsetWidth: 712 },
+      sidePanel: { offsetWidth: 480 },
+      glide: 'close',
+      overlay: false,
+      gapPx: 8,
+      previousTx: 180,
+    })
+    expect(interruptedClose).toBe('split')
+    expect(props.get('--kp-glide-w')).toBe('480px')
+    expect(props.get('--kp-glide-from-x')).toBe('180px')
+    expect(props.has('--kp-glide-open-x')).toBe(false)
+
+    // Interruption from close at tx=260px back into open resumes from 260px
+    const interruptedOpen = preparePaneGlideDom({
+      area,
+      content: { offsetWidth: 712 },
+      sidePanel: { offsetWidth: 480 },
+      glide: 'open',
+      overlay: false,
+      gapPx: 8,
+      previousTx: 260,
+    })
+    expect(interruptedOpen).toBe('split')
+    expect(props.get('--kp-glide-open-x')).toBe('260px')
+
+    // Clamps out-of-range interrupted tx safely
+    preparePaneGlideDom({
+      area,
+      content: { offsetWidth: 712 },
+      sidePanel: { offsetWidth: 480 },
+      glide: 'open',
+      overlay: false,
+      gapPx: 8,
+      previousTx: 9999,
+    })
+    expect(props.get('--kp-glide-open-x')).toBe('488px')
+
+    // Overlay / phone / folded mode clears split variables and uses overlay mode
+    const overlayMode = preparePaneGlideDom({
+      area,
+      content: { offsetWidth: 0 },
+      sidePanel: { offsetWidth: 480 },
+      glide: 'close',
+      overlay: false,
+      gapPx: 8,
+      previousTx: null,
+    })
+    expect(overlayMode).toBe('overlay')
+    expect(area.dataset.glideReady).toBe('overlay')
+    expect(props.size).toBe(0)
+
+    clearPaneGlideDom(area)
+    expect(area.dataset.glideReady).toBeUndefined()
+    expect(props.size).toBe(0)
+  })
+
+  it('animates the side panel via compositor properties without transitioning flex-grow or width', () => {
+    const css = readRenderer('src/styles/affect.css')
+    const areaTsx = readRenderer('src/features/shell/side-panel-area.tsx')
+
+    expect(css).not.toMatch(/\.kettu-pane-area\[data-glide\][^{]*\{[^}]*flex-grow\s+420ms/)
+    expect(css).not.toMatch(/\.kettu-pane-area\[data-glide\][^{]*\{[^}]*width\s+420ms/)
+    expect(css).toContain('@keyframes kp-glide-open-panel')
+    expect(css).toContain('@keyframes kp-glide-open-wing')
+    expect(css).toContain('@keyframes kp-glide-close-content')
+    expect(css).toContain('@keyframes kp-glide-close-panel')
+    expect(css).toContain('translate3d(')
+    expect(css).toContain('clip-path: inset(')
+    expect(css).toContain(":root[data-reduce-motion='always']")
+    expect(css).toContain('@media (prefers-reduced-motion: reduce)')
+    expect(areaTsx).toContain('kp-glide-wing-clip')
+    expect(areaTsx).toContain('cancelGlide()')
+  })
+})

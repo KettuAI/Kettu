@@ -1209,41 +1209,220 @@ li[data-row-exit='dust'] > * {
     opacity: 0;
   }
 }
-/* Opening or closing the side panel glides the columns as App Shell's work area does: the pane
-   grows from nothing, fading in and sliding 16px from the right, and closing runs it back. Only
-   while it glides, so dragging the edge and resizing the window still follow at once. */
-.kettu-pane-area[data-glide] > :is([data-panel], .kp-resizer) {
-  transition:
-    flex-grow 420ms var(--ease),
-    width 420ms var(--ease);
+/* Opening or closing the side panel lays out both columns at their target width once and animates
+   purely on compositor properties (transform, clip-path, opacity). During open, a lightweight wing
+   behind #content bridges the 8px sheet gap as the side panel slides in; during close, #content
+   immediately claims full width while clip-path reveals it in lockstep with the sliding panel. */
+.kettu-pane-area[data-glide][data-glide-ready] {
+  overflow: clip !important;
 }
-.kettu-pane-area[data-glide] > [data-panel]:not(#content) .kp-pane {
-  transition:
-    opacity 260ms ease,
-    translate 420ms var(--ease);
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] > #content {
+  position: relative;
+  z-index: 1;
 }
-@starting-style {
-  .kettu-pane-area[data-glide='open'] > [data-panel]:not(#content) {
-    flex-grow: 0 !important;
-  }
-  .kettu-pane-area[data-glide='open'] > .kp-resizer {
-    width: 0 !important;
-  }
-  .kettu-pane-area[data-glide='open'] > [data-panel]:not(#content) .kp-pane {
-    opacity: 0;
-    translate: 16px 0;
-  }
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] > #content > .kp-main-col {
+  position: relative;
+  z-index: 1;
 }
-.kettu-pane-area[data-glide='close'] > [data-panel]:not(#content) {
-  flex-grow: 0 !important;
+.kp-glide-wing-clip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(100% - var(--radius-card));
+  z-index: 0;
+  width: calc(var(--kp-glide-w, 0px) + var(--sheet-gap) + var(--radius-card));
+  overflow: clip;
+  pointer-events: none;
 }
-.kettu-pane-area[data-glide='close'] > .kp-resizer {
-  width: 0 !important;
+.kp-glide-wing {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--border-subtle);
+  border-left: 0;
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--bg-app);
+  will-change: transform;
 }
-.kettu-pane-area[data-glide='close'] > [data-panel]:not(#content) .kp-pane {
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] .kp-glide-wing {
+  animation: kp-glide-open-wing 420ms var(--ease) both;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] > [data-panel]:not(#content) {
+  position: relative;
+  z-index: 2;
+  will-change: transform;
+  animation: kp-glide-open-panel 420ms var(--ease) both;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='split']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: opacity;
+  animation: kp-glide-open-fade 260ms ease both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > #content {
+  flex: 1 1 0% !important;
+  will-change: clip-path;
+  animation: kp-glide-close-content 420ms var(--ease) both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > .kp-resizer {
+  position: absolute;
+  inset: 0 var(--kp-glide-w, 0px) 0 auto;
   opacity: 0;
-  translate: 16px 0;
-  transition-duration: 200ms, 420ms;
+  pointer-events: none;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > [data-panel]:not(#content) {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 2;
+  flex: none !important;
+  width: var(--kp-glide-w, 0px);
+  pointer-events: none;
+  will-change: transform;
+  animation: kp-glide-close-panel 420ms var(--ease) both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: opacity;
+  animation: kp-glide-close-fade 200ms ease both;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='overlay']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: transform, opacity;
+  animation:
+    kp-glide-overlay-in 260ms var(--ease) both,
+    kp-glide-open-fade 220ms ease both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay'] > #content {
+  flex: 1 1 0% !important;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay'] > .kp-resizer {
+  position: absolute;
+  inset: 0 0 0 auto;
+  opacity: 0;
+  pointer-events: none;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay'] > [data-panel]:not(#content) {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  flex: none !important;
+  pointer-events: none;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: transform, opacity;
+  animation:
+    kp-glide-overlay-out 260ms var(--ease) both,
+    kp-glide-close-fade 200ms ease both;
+}
+@keyframes kp-glide-open-wing {
+  from {
+    transform: translate3d(
+      calc(var(--kp-glide-open-x, 0px) - var(--kp-glide-w, 0px) - var(--sheet-gap)),
+      0,
+      0
+    );
+  }
+  to {
+    transform: translate3d(calc(-1 * (var(--kp-glide-w, 0px) + var(--sheet-gap))), 0, 0);
+  }
+}
+@keyframes kp-glide-open-panel {
+  from {
+    transform: translate3d(var(--kp-glide-open-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kp-glide-open-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes kp-glide-close-content {
+  from {
+    clip-path: inset(
+      0 calc(var(--kp-glide-w, 0px) + var(--sheet-gap) - var(--kp-glide-from-x, 0px)) 0 0 round
+        var(--radius-card)
+    );
+  }
+  to {
+    clip-path: inset(0 0 0 0 round var(--radius-card));
+  }
+}
+@keyframes kp-glide-close-panel {
+  from {
+    transform: translate3d(var(--kp-glide-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(calc(100% + var(--sheet-gap)), 0, 0);
+  }
+}
+@keyframes kp-glide-close-fade {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes kp-glide-overlay-in {
+  from {
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kp-glide-overlay-out {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(16px, 0, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-pane-area[data-glide],
+  .kettu-pane-area[data-glide] > #content,
+  .kettu-pane-area[data-glide] > [data-panel]:not(#content),
+  .kettu-pane-area[data-glide] > [data-panel]:not(#content) .kp-pane,
+  .kettu-pane-area[data-glide] .kp-glide-wing {
+    animation: none !important;
+    transition: none !important;
+    clip-path: none !important;
+    transform: none !important;
+  }
+  .kettu-pane-area[data-glide] .kp-glide-wing-clip {
+    display: none !important;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(
+    .kettu-pane-area[data-glide],
+    .kettu-pane-area[data-glide] > #content,
+    .kettu-pane-area[data-glide] > [data-panel]:not(#content),
+    .kettu-pane-area[data-glide] > [data-panel]:not(#content) .kp-pane,
+    .kettu-pane-area[data-glide] .kp-glide-wing
+  ) {
+  animation: none !important;
+  transition: none !important;
+  clip-path: none !important;
+  transform: none !important;
+}
+:root[data-reduce-motion='always'] .kettu-pane-area[data-glide] .kp-glide-wing-clip {
+  display: none !important;
 }
 /* The row: as tall as a session's top bar, whose line it continues, and padded as that bar is on
    the right so the side panel's button sits where the bar's does. */
