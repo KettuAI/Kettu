@@ -59,6 +59,7 @@ Kettu is free and open source. Everything on your own computers and local networ
 | **Linux**         | x64 & Arm64 · `.AppImage` _(requires `libfuse2`, or `libfuse2t64` on Ubuntu 24.04+)_ | [**x64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64 `.AppImage`**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
 | **iPhone & iPad** | Native SwiftUI app · Requires iOS 18+ and Kettu on a computer                        | [**Join Public Beta on TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [Source](https://github.com/KettuAI/ios)                                                                                                                     |
 | **Android**       | Native Kotlin app with in-app updates · Android 8.0+                                 | [**Download `Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [GitHub Releases](https://github.com/KettuAI/android/releases/latest)                                                                                 |
+| **HarmonyOS**     | Community-driven native ArkTS & ArkUI app · HarmonyOS NEXT (API 12+)                 | [**Source & Contribute (`KettuAI/harmonyos`)**](https://github.com/KettuAI/harmonyos)                                                                                                                                                           |
 | **Web**           | Any modern browser · Reach your computers from any network                           | [**Open `app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                                                 |
 
 <details>
@@ -184,6 +185,7 @@ Missing an agent you use? [Request it in an issue](https://github.com/KettuAI/Ke
 | [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)         | Desktop workbench (macOS, Windows, Linux), headless daemon, and web client                     |
 | [**KettuAI/ios**](https://github.com/KettuAI/ios)             | Native SwiftUI app for iPhone and iPad (iOS 18+)                                               |
 | [**KettuAI/android**](https://github.com/KettuAI/android)     | Native Kotlin & Jetpack Compose app for Android (Android 8.0+)                                 |
+| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | Community-driven native ArkTS & ArkUI app for HarmonyOS NEXT (API 12+)                         |
 | [**KettuAI/relay**](https://github.com/KettuAI/relay)         | Lightweight Go self-hosted relay server (`kettu-relay`) for end-to-end encrypted remote access |
 | [**KettuAI/plugins**](https://github.com/KettuAI/plugins)     | Official sandboxed plugins published to the Kettu Marketplace (`@kettu-labs`)                  |
 | [**KettuAI/workflows**](https://github.com/KettuAI/workflows) | Official multi-agent workflow definitions for the Kettu Marketplace                            |
