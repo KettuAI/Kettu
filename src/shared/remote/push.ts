@@ -562,6 +562,9 @@ export type PushRequest = {
 /** Allowed APNs alert expiration TTL bounds (seconds) accepted by the push gateway. */
 export const MIN_ALERT_TTL_S = 60
 export const MAX_ALERT_TTL_S = 24 * 60 * 60
+/** Allowed Live Activity stale-date offset bounds (seconds) accepted by the push gateway. */
+export const MIN_ACTIVITY_STALE_S = 60
+export const MAX_ACTIVITY_STALE_S = 8 * 60 * 60
 
 export type GatewayPush =
   /** A notification the device shows; `collapse` replaces an earlier one of the same tag. */
@@ -569,8 +572,15 @@ export type GatewayPush =
   /** A silent update for the app, as to withdraw a notification. */
   | { type: 'background'; sealed: string }
   /** Starts a Live Activity, its state and its fixed attributes each sealed. */
-  | { type: 'liveactivity'; event: 'start'; sealed: string; attributes: string }
-  | { type: 'liveactivity'; event: 'update' | 'end'; sealed: string }
+  | {
+      type: 'liveactivity'
+      event: 'start'
+      sealed: string
+      attributes: string
+      staleAfter?: number
+    }
+  | { type: 'liveactivity'; event: 'update'; sealed: string; staleAfter?: number }
+  | { type: 'liveactivity'; event: 'end'; sealed: string }
 
 /** Why the gateway refused a push, in the body of its answer: `{ "error": <reason> }`. */
 export type PushRefusal =
@@ -604,9 +614,18 @@ const isAlertTtl = (value: unknown): value is number =>
   value >= MIN_ALERT_TTL_S &&
   value <= MAX_ALERT_TTL_S
 
+const isActivityStaleAfter = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isSafeInteger(value) &&
+  value >= MIN_ACTIVITY_STALE_S &&
+  value <= MAX_ACTIVITY_STALE_S
+
 function parseGatewayPush(value: unknown): GatewayPush | null {
   if (typeof value !== 'object' || value === null) return null
-  const { type, sealed, collapse, ttl, event, attributes } = value as Record<string, unknown>
+  const { type, sealed, collapse, ttl, event, attributes, staleAfter } = value as Record<
+    string,
+    unknown
+  >
   if (!isSealed(sealed)) return null
   switch (type) {
     case 'alert':
@@ -616,9 +635,20 @@ function parseGatewayPush(value: unknown): GatewayPush | null {
     case 'background':
       return { type, sealed }
     case 'liveactivity':
-      if (event === 'start')
-        return isSealed(attributes) ? { type, event, sealed, attributes } : null
-      return event === 'update' || event === 'end' ? { type, event, sealed } : null
+      if (event === 'start') {
+        if (!isSealed(attributes)) return null
+        if (staleAfter !== undefined && !isActivityStaleAfter(staleAfter)) return null
+        return staleAfter === undefined
+          ? { type, event, sealed, attributes }
+          : { type, event, sealed, attributes, staleAfter }
+      }
+      if (event === 'update') {
+        if (staleAfter !== undefined && !isActivityStaleAfter(staleAfter)) return null
+        return staleAfter === undefined
+          ? { type, event, sealed }
+          : { type, event, sealed, staleAfter }
+      }
+      return event === 'end' ? { type, event, sealed } : null
     default:
       return null
   }

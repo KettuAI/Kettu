@@ -595,6 +595,10 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
   it('respects liveActivityProgress opt-out on v2 devices and resumes when re-enabled', () => {
     vi.useFakeTimers()
     const device = makeDevice({
+      target: {
+        apns: { token: TOKEN, environment: 'sandbox' },
+        activity: { start: START_TOKEN, update: UPDATE_TOKEN, version: LIVE_ACTIVITY_V2 },
+      },
       choices: { ...DEFAULT_CHOICES, onlyAway: false, liveActivityProgress: false },
     })
     const jobs: PushJob[] = []
@@ -619,15 +623,18 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
       ],
     })
     vi.advanceTimersByTime(20)
-    expect(jobs).toEqual([])
+    // Opted out of progress: an existing active update token ends rather than receiving running updates.
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
 
+    // Re-enabling progress resumes running updates once the device reports an active update token.
     device.push.choices = { ...device.push.choices, liveActivityProgress: true }
     notifier.deviceChanged()
     vi.advanceTimersByTime(20)
-    expect(jobs).toHaveLength(1)
-    expect(jobs[0]).toMatchObject({
+    expect(jobs).toHaveLength(2)
+    expect(jobs[1]).toMatchObject({
       type: 'activity',
-      action: 'start',
+      action: 'update',
       payload: { kind: 'running', sessionId: 's-run' },
     })
 
@@ -646,38 +653,18 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
       mergeMs: 10,
     })
 
-    const now = Date.now()
-    notifier.setActivity({
-      ...EMPTY_ACTIVITY,
-      running: [
-        {
-          sessionId: 's-1',
-          agentId: 'claude-code',
-          title: 'Step 1',
-          turnStartedAt: now,
-          plan: { done: 1, total: 3, current: 'Step 1' },
-          parentId: null,
-        },
-      ],
-    })
+    notifier.setWaiting({ 's-1': ['req-1'] })
     vi.advanceTimersByTime(20)
     expect(jobs).toHaveLength(1)
+    expect(jobs[0]).toMatchObject({
+      type: 'activity',
+      action: 'start',
+      payload: { kind: 'waiting', count: 1, sessionId: 's-1' },
+    })
 
-    // Subsequent updates while still awaiting the update token must not fire extra push-to-start bursts.
+    // Subsequent waiting updates while still awaiting the update token must not fire extra push-to-start bursts.
     for (let step = 2; step <= 4; step++) {
-      notifier.setActivity({
-        ...EMPTY_ACTIVITY,
-        running: [
-          {
-            sessionId: 's-1',
-            agentId: 'claude-code',
-            title: `Step ${step}`,
-            turnStartedAt: now,
-            plan: { done: step, total: 4, current: `Step ${step}` },
-            parentId: null,
-          },
-        ],
-      })
+      notifier.setWaiting({ 's-1': Array.from({ length: step }, (_, idx) => `req-${idx + 1}`) })
       vi.advanceTimersByTime(20)
     }
     expect(jobs).toHaveLength(1)

@@ -19,7 +19,14 @@ import {
   verifyRelaySignature,
 } from '@shared/remote/relay'
 import type { PushJob } from './notifier'
-import { IMPORTANT_ALERT_TTL_S, PushSender, TURN_ALERT_TTL_S } from './push-sender'
+import {
+  ACTIVE_ACTIVITY_STALE_S,
+  ENDED_ACTIVITY_STALE_S,
+  ERROR_ACTIVITY_STALE_S,
+  IMPORTANT_ALERT_TTL_S,
+  PushSender,
+  TURN_ALERT_TTL_S,
+} from './push-sender'
 
 const URL = 'https://push.example.test'
 const DEVICE_TOKEN = 'a1'.repeat(32)
@@ -1009,5 +1016,98 @@ describe('sending a push', () => {
     const openedTurn = await openPush(decodeSealed(turnReq.push.sealed)!, device)
     const contentTurn = JSON.parse(new TextDecoder().decode(openedTurn!.body)) as PushContent
     expect(contentTurn.at).toBe(occurredAt)
+  })
+
+  it('attaches per-state staleAfter bounds on Live Activity start and update pushes', async () => {
+    const now = 1_762_560_000_000
+    const startToken = 'b2'.repeat(32)
+    const updateToken = 'c3'.repeat(32)
+    const t = await setup([200, 200, 200, 200, 200], {
+      target: {
+        apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+        activity: { start: startToken, update: updateToken, version: LIVE_ACTIVITY_V2 },
+      },
+    })
+
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'start',
+      count: 1,
+      sessionId: 's-1',
+      title: 'Waiting',
+      payload: { kind: 'waiting', count: 1, sessionId: 's-1', title: 'Waiting' },
+    })
+    await expect.poll(() => t.requests.length).toBe(1)
+
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 0,
+      sessionId: 's-1',
+      title: 'Error',
+      payload: { kind: 'error', sessionId: 's-1', title: 'Error', body: 'boom' },
+    })
+    await expect.poll(() => t.requests.length).toBe(2)
+
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 0,
+      sessionId: 's-1',
+      title: 'Done',
+      payload: { kind: 'turn-ended', sessionId: 's-1', title: 'Done' },
+    })
+    await expect.poll(() => t.requests.length).toBe(3)
+
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 0,
+      sessionId: null,
+      title: null,
+      payload: { kind: 'limit', agentId: 'claude-code', resetsAt: now + 90_000 },
+    })
+    await expect.poll(() => t.requests.length).toBe(4)
+
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+    })
+    await expect.poll(() => t.requests.length).toBe(5)
+    t.sender.stop()
+
+    expect(parsePushRequest(t.requests[0]!.body)?.push).toMatchObject({
+      type: 'liveactivity',
+      event: 'start',
+      staleAfter: ACTIVE_ACTIVITY_STALE_S,
+    })
+    expect(parsePushRequest(t.requests[1]!.body)?.push).toMatchObject({
+      type: 'liveactivity',
+      event: 'update',
+      staleAfter: ERROR_ACTIVITY_STALE_S,
+    })
+    expect(parsePushRequest(t.requests[2]!.body)?.push).toMatchObject({
+      type: 'liveactivity',
+      event: 'update',
+      staleAfter: ENDED_ACTIVITY_STALE_S,
+    })
+    expect(parsePushRequest(t.requests[3]!.body)?.push).toMatchObject({
+      type: 'liveactivity',
+      event: 'update',
+    })
+    expect(parsePushRequest(t.requests[4]!.body)?.push).not.toHaveProperty('staleAfter')
   })
 })

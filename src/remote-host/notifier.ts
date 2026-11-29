@@ -141,6 +141,12 @@ export interface NotifierOptions {
   cancel?(deviceId: string, key: string): void
   /** How long a device's notifications of one subject wait to merge into one. */
   mergeMs?: number
+  /**
+   * Minimum interval between minor in-flight `running` Live Activity updates (such as tool `body`,
+   * `phase`, or `activityKind` churn). High-priority transitions (`kind`, `sessionId`, `plan`,
+   * `runningCount`, `waiting`, `error`, `turn-ended`, `limit`, `end`) bypass this cooldown.
+   */
+  runningUpdateMinIntervalMs?: number
   /** Clock used for expiry and catch-up age checks; defaults to `Date.now`. */
   now?: () => number
 }
@@ -160,6 +166,8 @@ export interface DeviceNotice {
 }
 
 const MERGE_MS = 1000
+/** Minimum interval between minor running Live Activity refreshes (`body`/`phase`/`activityKind`). */
+export const RUNNING_UPDATE_MIN_INTERVAL_MS = 20_000
 const ERROR_ACTIVITY_MS = 15 * 60_000
 const ENDED_ACTIVITY_MS = 2 * 60_000
 /** Maximum age for non-blocking terminal notices (`turn-ended`, `error`, `routine-ended`) when catching up on away transition. */
@@ -172,12 +180,33 @@ const PENDING_END_TTL_MS = 5 * 60_000
 const MAX_ACTIVITY_TIMER_MS = 2_147_483_647
 
 /**
- * Only active in-flight states may push-to-start a new Live Activity.
- * Settled states (`turn-ended`, `error`, `limit`) only update an already-active
- * Live Activity until it expires or is dismissed.
+ * Only actionable `waiting` requests may remotely push-to-start a new Live Activity when the device
+ * has not reported an active update token. Starting a `running` activity via push-to-start while
+ * the iOS app is suspended does not wake the app to report an update token, leaving the host
+ * unable to remotely end the activity when work finishes or the user returns to the desktop.
+ * Foreground-created local activities report an update token and receive all multi-state updates
+ * (`running`, `waiting`, `error`, `turn-ended`, `limit`, and `end`) in the background.
  */
 function canStartActivity(payload: LiveActivityPayload): boolean {
-  return payload.kind === 'waiting' || payload.kind === 'running'
+  return payload.kind === 'waiting'
+}
+
+/**
+ * Computes the high-priority semantic key for a Live Activity payload. Changes to this key always
+ * flush immediately (after `mergeMs`), while minor `running` text/phase churn (`body`, `phase`,
+ * `activityKind`) is throttled to prevent repeated Dynamic Island icon bounce.
+ */
+function activityUrgentKey(payload: LiveActivityPayload): string {
+  if (payload.kind !== 'running') return JSON.stringify(payload)
+  return JSON.stringify({
+    kind: payload.kind,
+    sessionId: payload.sessionId,
+    agentId: payload.agentId ?? null,
+    title: payload.title,
+    project: payload.project ?? null,
+    runningCount: payload.runningCount ?? null,
+    plan: payload.plan ?? null,
+  })
 }
 
 /** What a device's notification of a subject is about now. */
@@ -190,6 +219,10 @@ interface Activity {
   running: boolean
   /** Last fingerprint sent to the gateway, used to decide whether an update is needed once a token arrives. */
   fingerprint: string
+  /** High-priority semantic key of the last sent Live Activity payload. */
+  urgentKey?: string
+  /** Timestamp (ms) when the last remote Live Activity start/update was sent. */
+  lastSentAt?: number
   /** Update token targeted by the last remote update so token rotation always triggers a fresh sync. */
   token?: string
   /** A push-to-start was issued and the device has not reported an update token yet. */
@@ -292,6 +325,8 @@ export class Notifier {
   >()
   private readonly activities = new Map<string, Activity>()
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
+  /** Deferred trailing-edge timers for throttled minor `running` updates. */
+  private readonly activityThrottleTimers = new Map<string, NodeJS.Timeout>()
   /** Re-evaluates Live Activities when the earliest timed state (error / ended / limit) expires. */
   private activityExpiryTimer: NodeJS.Timeout | null = null
   /** Per device, the subjects of the device notices it was sent. */
@@ -299,10 +334,13 @@ export class Notifier {
   /** Latest host session, error, completion, and limit snapshot driving Live Activities. */
   private hostActivity: HostActivitySnapshot | null = null
   private readonly mergeMs: number
+  private readonly runningUpdateMinIntervalMs: number
   private readonly now: () => number
 
   constructor(private readonly options: NotifierOptions) {
     this.mergeMs = options.mergeMs ?? MERGE_MS
+    this.runningUpdateMinIntervalMs =
+      options.runningUpdateMinIntervalMs ?? RUNNING_UPDATE_MIN_INTERVAL_MS
     this.now = options.now ?? (() => Date.now())
   }
 
@@ -438,6 +476,10 @@ export class Notifier {
     if (!allowRich && job.payload && job.payload.kind !== 'waiting') return false
     const current = this.pickActivityPayload(choices, allowRich)
     if (!current) return false
+    if (job.action === 'start') {
+      if (!canStartActivity(current)) return false
+      if (job.payload && !canStartActivity(job.payload)) return false
+    }
     const isWaitingJob = job.payload ? job.payload.kind === 'waiting' : job.count > 0
     if (isWaitingJob && current.kind !== 'waiting') return false
     return true
@@ -511,6 +553,7 @@ export class Notifier {
     const timer = this.activityTimers.get(deviceId)
     if (timer) clearTimeout(timer)
     this.activityTimers.delete(deviceId)
+    this.clearActivityThrottle(deviceId)
     for (const [key, queued] of this.queued) {
       if (key.startsWith(`${deviceId}\n`)) {
         clearTimeout(queued.timer)
@@ -524,7 +567,16 @@ export class Notifier {
     this.queued.clear()
     for (const timer of this.activityTimers.values()) clearTimeout(timer)
     this.activityTimers.clear()
+    for (const timer of this.activityThrottleTimers.values()) clearTimeout(timer)
+    this.activityThrottleTimers.clear()
     this.clearActivityExpiry()
+  }
+
+  private clearActivityThrottle(deviceId: string): void {
+    const timer = this.activityThrottleTimers.get(deviceId)
+    if (!timer) return
+    clearTimeout(timer)
+    this.activityThrottleTimers.delete(deviceId)
   }
 
   private held(choices: NotificationChoices): boolean {
@@ -642,13 +694,13 @@ export class Notifier {
   /** Schedules a single timer for the earliest upcoming expiry so idle hosts still end activities. */
   private scheduleActivityExpiry(): void {
     this.clearActivityExpiry()
-    const now = Date.now()
+    const now = this.now()
     const earliest = this.nextActivityExpiry(now)
     if (earliest === null) return
     const delay = Math.min(earliest - now, MAX_ACTIVITY_TIMER_MS)
     const timer = setTimeout(() => {
       this.activityExpiryTimer = null
-      if (Date.now() < earliest) {
+      if (this.now() < earliest) {
         this.scheduleActivityExpiry()
         return
       }
@@ -662,6 +714,7 @@ export class Notifier {
   /** Each device's Live Activity catches up after a moment, so a burst sends one update. */
   private activitiesChanged(): void {
     for (const device of this.options.devices()) {
+      this.clearActivityThrottle(device.id)
       if (this.activityTimers.has(device.id)) continue
       const timer = setTimeout(() => {
         this.activityTimers.delete(device.id)
@@ -677,7 +730,7 @@ export class Notifier {
     allowRich: boolean,
   ): LiveActivityPayload | null {
     const snap = this.hostActivity
-    const now = Date.now()
+    const now = this.now()
     const isMuted = (sessionId: string): boolean => choices.muted.includes(sessionId)
 
     // P1: waiting permission / question requests (highest priority; supported by all iOS versions).
@@ -790,12 +843,14 @@ export class Notifier {
   }
 
   private updateActivity(deviceId: string): void {
+    this.clearActivityThrottle(deviceId)
+    const now = this.now()
     const device = this.options.devices().find((entry) => entry.id === deviceId)
     let state = this.activities.get(deviceId)
     if (
       state?.pendingEnd &&
       state.pendingEndAt !== undefined &&
-      Date.now() - state.pendingEndAt > PENDING_END_TTL_MS
+      now - state.pendingEndAt > PENDING_END_TTL_MS
     ) {
       this.activities.delete(deviceId)
       state = undefined
@@ -821,7 +876,7 @@ export class Notifier {
           awaitingToken: true,
           ...(state.startJob ? { startJob: state.startJob } : {}),
           pendingEnd: !payload,
-          ...(payload ? {} : { pendingEndAt: state.pendingEndAt ?? Date.now() }),
+          ...(payload ? {} : { pendingEndAt: state.pendingEndAt ?? now }),
         })
         this.options.cancel?.(deviceId, ACTIVITY_SUBJECT)
         return
@@ -852,6 +907,7 @@ export class Notifier {
 
     if (payload) {
       const fingerprint = JSON.stringify(payload)
+      const urgentKey = activityUrgentKey(payload)
       if (!hasLiveActivity) {
         if (!tokens?.start || !canStartActivity(payload)) {
           return
@@ -861,6 +917,8 @@ export class Notifier {
         this.activities.set(deviceId, {
           running: true,
           fingerprint,
+          urgentKey,
+          lastSentAt: now,
           awaitingToken: true,
           startJob: job,
           pendingEnd: false,
@@ -873,6 +931,8 @@ export class Notifier {
         this.activities.set(deviceId, {
           running: true,
           fingerprint: state?.fingerprint ?? fingerprint,
+          ...(state?.urgentKey !== undefined ? { urgentKey: state.urgentKey } : {}),
+          ...(state?.lastSentAt !== undefined ? { lastSentAt: state.lastSentAt } : {}),
           awaitingToken: true,
           ...(state?.startJob ? { startJob: state.startJob } : {}),
           pendingEnd: false,
@@ -886,12 +946,47 @@ export class Notifier {
         (state.awaitingToken || state.token === tokens.update)
       ) {
         if (state.awaitingToken) {
-          this.activities.set(deviceId, { running: true, fingerprint, token: tokens.update })
+          this.activities.set(deviceId, {
+            running: true,
+            fingerprint,
+            urgentKey,
+            lastSentAt: state.lastSentAt ?? now,
+            token: tokens.update,
+          })
         }
         return
       }
+      // Throttle minor in-flight `running` churn (e.g. tool `body`/`phase`/`activityKind` changes)
+      // so APNs does not repeatedly bounce the Dynamic Island icon every 1-2 seconds.
+      const minorRunningChurn =
+        payload.kind === 'running' &&
+        Boolean(state?.running) &&
+        !state?.pendingEnd &&
+        !state?.awaitingToken &&
+        state?.token === tokens.update &&
+        state?.urgentKey === urgentKey &&
+        state?.lastSentAt !== undefined
+      if (minorRunningChurn && this.runningUpdateMinIntervalMs > 0) {
+        const elapsed = now - state!.lastSentAt!
+        if (elapsed < this.runningUpdateMinIntervalMs) {
+          const waitMs = this.runningUpdateMinIntervalMs - elapsed
+          const timer = setTimeout(() => {
+            this.activityThrottleTimers.delete(deviceId)
+            this.updateActivity(deviceId)
+          }, waitMs)
+          timer.unref?.()
+          this.activityThrottleTimers.set(deviceId, timer)
+          return
+        }
+      }
       this.options.send(buildJob('update', payload))
-      this.activities.set(deviceId, { running: true, fingerprint, token: tokens.update })
+      this.activities.set(deviceId, {
+        running: true,
+        fingerprint,
+        urgentKey,
+        lastSentAt: now,
+        token: tokens.update,
+      })
       return
     }
 
@@ -910,7 +1005,7 @@ export class Notifier {
       awaitingToken: true,
       ...(state?.startJob ? { startJob: state.startJob } : {}),
       pendingEnd: true,
-      pendingEndAt: state?.pendingEndAt ?? Date.now(),
+      pendingEndAt: state?.pendingEndAt ?? now,
     })
     this.options.cancel?.(deviceId, ACTIVITY_SUBJECT)
   }
