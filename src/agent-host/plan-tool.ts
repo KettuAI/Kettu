@@ -3,19 +3,32 @@
 // call, so every agent that takes the service shows its plan the same way.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { harnessOf } from '@shared/agents'
 import { longer } from '@shared/artifacts'
-import type { PlanItem } from '@shared/thread'
+import type { AgentId, PlanItem } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
 import { FORGET_MEMORY_TOOL, REMEMBER_TOOL, UPDATE_MEMORY_TOOL } from './memory/tools'
 import { SUGGEST_TOOL } from './next-message'
 import { REPORT_TOOL } from './report-tool'
 import { SERVICE_NAME } from './service-name'
+import { versionAtLeast } from './versions'
 
 export const PLAN_TOOL = 'set_plan'
+/** First agy version whose built-in `update_steps` tool replaces Kettu's `set_plan` MCP tool. */
+export const AGY_BUILTIN_PLAN_VERSION = '1.5.18'
 export const MAX_STEPS = 20
 export const STEP_CHARS = 60
 export const PLAN_CALLS_PER_MINUTE = 60
 const MINUTE_MS = 60_000
+
+/**
+ * Whether the agent updates Kettu's plan through a built-in step tool (agy's `update_steps` since
+ * 1.5.18) rather than Kettu's `set_plan` MCP tool. Falls back to `set_plan` for older or unknown
+ * versions and for all other harnesses.
+ */
+export function usesBuiltInPlan(agentId: AgentId, version: string | null | undefined): boolean {
+  return harnessOf(agentId) === 'antigravity' && versionAtLeast(version, AGY_BUILTIN_PLAN_VERSION)
+}
 
 const STATUSES: readonly PlanItem['status'][] = ['pending', 'in_progress', 'completed']
 

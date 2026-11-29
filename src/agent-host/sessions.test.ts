@@ -70,6 +70,8 @@ function manager(
     timings?: Partial<SessionTimings>
     settingsTargets?: SessionManagerDeps['settingsTargets']
     botMainContext?: SessionManagerDeps['botMainContext']
+    mcp?: SessionManagerDeps['mcp']
+    diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
   } = {},
@@ -105,7 +107,7 @@ function manager(
     portOpen: () => false,
     threads: (extra.threads ?? null) as ThreadStore | null,
     reportsDir: path.join(dir, 'reports'),
-    diagnostics: new Diagnostics(),
+    diagnostics: extra.diagnostics ?? new Diagnostics(),
     git: () => null,
     events: new Proxy(extra.events ?? {}, {
       get: (target, prop) => Reflect.get(target, prop) ?? (() => {}),
@@ -118,10 +120,11 @@ function manager(
     ...(extra.timings ? { timings: extra.timings } : {}),
     ...(extra.settingsTargets ? { settingsTargets: extra.settingsTargets } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
+    ...(extra.mcp ? { mcp: extra.mcp } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
   managers.push(sessions)
-  return { sessions, added, agents: deps.agents }
+  return { sessions, added, agents: deps.agents, file: deps.file }
 }
 
 /** An agent that lists `pages` of session ids for any folder, one page per call. */
@@ -5319,5 +5322,376 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     ])
 
     db.close()
+  })
+})
+
+describe('Antigravity built-in plan and hidden-marker next-message route (#3185)', () => {
+  const savedEnv = process.env.KETTU_AGY_SUGGEST
+
+  afterEach(() => {
+    if (savedEnv === undefined) delete process.env.KETTU_AGY_SUGGEST
+    else process.env.KETTU_AGY_SUGGEST = savedEnv
+  })
+
+  function agyHarness(options: {
+    version: string | null
+    agentId?: 'antigravity' | 'claude-code'
+    promptSuggestions?: boolean
+    mode?: string
+    promptResults?: Array<{
+      stopReason?: StopReason
+      markerSuggestion?: { text: string | null; status: 'hit' | 'miss' | 'malformed' }
+    }>
+  }) {
+    const agentId = options.agentId ?? 'antigravity'
+    const mcpCalls: { kind: 'servers' | 'guide'; suggests: unknown; plan: unknown }[] = []
+    const diagLogs: string[] = []
+    const newSessionOptions: SessionOptions[] = []
+    let nextAcp = 0
+    let promptIndex = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      allowsKettuTools: agentId === 'antigravity',
+      systemPromptAppend: agentId === 'antigravity',
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async (_cwd: string, opts: SessionOptions = {}) => {
+        newSessionOptions.push(opts)
+        const config = options.mode
+          ? [
+              {
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode' as const,
+                type: 'select' as const,
+                value: options.mode,
+                choices: [
+                  { value: 'default', name: 'Default' },
+                  { value: 'plan', name: 'Plan' },
+                ],
+              },
+            ]
+          : []
+        return { sessionId: `acp-${++nextAcp}`, config }
+      },
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      prompt: async () => {
+        const next = options.promptResults?.[promptIndex++] ?? {}
+        return {
+          stopReason: next.stopReason ?? ('end_turn' as StopReason),
+          tokens: null,
+          models: [],
+          ...(next.markerSuggestion ? { markerSuggestion: next.markerSuggestion } : {}),
+        }
+      },
+      cancel: async () => {},
+    }
+    const runtime = {
+      agentId,
+      kettu: true,
+      init: {
+        version: options.version,
+        capabilities: {
+          mcpHttp: true,
+          resumeSession: true,
+          loadSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => (agentId === 'antigravity' ? 'Google Antigravity' : 'Claude Code'),
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const mcp = {
+      servers: (
+        _sid: string,
+        _rec: SessionRecord,
+        _conn: unknown,
+        suggests: unknown,
+        plan?: boolean,
+      ) => {
+        mcpCalls.push({ kind: 'servers', suggests, plan })
+        return [
+          {
+            type: 'http' as const,
+            name: 'kettu',
+            url: 'http://127.0.0.1:9999/mcp',
+            headers: [],
+            prompt: `prompt:${String(suggests)}:${String(plan)}`,
+          },
+        ]
+      },
+      library: async () => [],
+      detached: () => {},
+      turnEnded: () => {},
+      guide: (_id: string, suggests: unknown, plan?: boolean) => {
+        mcpCalls.push({ kind: 'guide', suggests, plan })
+        return `guide:${String(suggests)}:${String(plan)}`
+      },
+    }
+    const diag = new Diagnostics()
+    const origLog = diag.log.bind(diag)
+    diag.log = (level, message) => {
+      diagLogs.push(message)
+      origLog(level, message)
+    }
+    const { sessions, file } = manager(
+      {},
+      {
+        agents,
+        mcp,
+        settings: { promptSuggestions: options.promptSuggestions ?? true },
+        diagnostics: diag,
+      },
+    )
+    return {
+      sessions,
+      file,
+      mcpCalls,
+      diagLogs,
+      newSessionOptions,
+      promptCount: () => promptIndex,
+    }
+  }
+
+  it('hides set_plan for agy >= 1.5.18 while keeping fallback for agy < 1.5.18, unknown version, and other agents', async () => {
+    delete process.env.KETTU_AGY_SUGGEST
+    const repo = path.join(dir, 'repo-plan')
+    await mkdir(repo, { recursive: true })
+
+    // agy 1.5.18 -> plan=false, suggests='marker'
+    const modern = agyHarness({ version: '1.5.18' })
+    await modern.sessions.load()
+    await modern.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await vi.waitFor(() => expect(modern.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    expect(modern.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: false })
+    expect(modern.mcpCalls).toContainEqual({ kind: 'guide', suggests: 'marker', plan: false })
+
+    // agy 1.5.17 -> fallback plan=true, still uses marker route
+    const older = agyHarness({ version: '1.5.17' })
+    await older.sessions.load()
+    await older.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await vi.waitFor(() => expect(older.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    expect(older.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: true })
+    expect(older.mcpCalls).toContainEqual({ kind: 'guide', suggests: 'marker', plan: true })
+
+    // agy unknown version -> fallback plan=true
+    const unknown = agyHarness({ version: null })
+    await unknown.sessions.load()
+    await unknown.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await vi.waitFor(() => expect(unknown.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    expect(unknown.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: true })
+
+    // Non-Antigravity agent -> plan=true regardless of version
+    const claude = agyHarness({ version: '2.0.0', agentId: 'claude-code' })
+    await claude.sessions.load()
+    await claude.sessions.create({ agentId: 'claude-code', projectPath: repo })
+    await vi.waitFor(() => expect(claude.mcpCalls.length).toBeGreaterThanOrEqual(1))
+    expect(claude.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: true })
+  })
+
+  it('honors KETTU_AGY_SUGGEST=marker|tool|off and pins the chosen route on the session record across resumes', async () => {
+    const repo = path.join(dir, 'repo-env')
+    await mkdir(repo, { recursive: true })
+
+    // KETTU_AGY_SUGGEST=tool pins 'tool' on session/new.
+    process.env.KETTU_AGY_SUGGEST = 'tool'
+    const toolRun = agyHarness({ version: '1.5.18' })
+    await toolRun.sessions.load()
+    const toolSession = await toolRun.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await vi.waitFor(async () =>
+      expect((await toolRun.sessions.snapshot(toolSession.id)).session.status).toBe('ready'),
+    )
+    expect(toolRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'tool', plan: false })
+    await toolRun.file.flush()
+    const savedTool = (await toolRun.file.load()).sessions.find(
+      (item) => item.id === toolSession.id,
+    )
+    expect(savedTool?.suggestRoute).toBe('tool')
+
+    // Changing KETTU_AGY_SUGGEST to 'marker' and resuming the existing 'tool' session keeps 'tool'.
+    process.env.KETTU_AGY_SUGGEST = 'marker'
+    await (
+      toolRun.sessions as unknown as {
+        closeAll(records: SessionRecord[], keep: boolean): Promise<void>
+      }
+    ).closeAll([savedTool!], true)
+    toolRun.mcpCalls.length = 0
+    await toolRun.sessions.queue(toolSession.id, [{ type: 'text', text: 'Continue' }])
+    await vi.waitFor(() => expect(toolRun.mcpCalls.length).toBeGreaterThanOrEqual(1))
+    expect(toolRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'tool', plan: false })
+
+    // KETTU_AGY_SUGGEST=off pins 'off' and requests no suggestions.
+    process.env.KETTU_AGY_SUGGEST = 'off'
+    const offRun = agyHarness({ version: '1.5.18' })
+    await offRun.sessions.load()
+    const offSession = await offRun.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await vi.waitFor(async () =>
+      expect((await offRun.sessions.snapshot(offSession.id)).session.status).toBe('ready'),
+    )
+    expect(offRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: false })
+    await offRun.file.flush()
+    expect(
+      (await offRun.file.load()).sessions.find((item) => item.id === offSession.id)?.suggestRoute,
+    ).toBe('off')
+  })
+
+  it('delivers marker suggestions via the normal session pipeline and logs content-free hit/miss/malformed metrics', async () => {
+    delete process.env.KETTU_AGY_SUGGEST
+    const repo = path.join(dir, 'repo-metrics')
+    await mkdir(repo, { recursive: true })
+    const secretSuggestion = 'Run secret-project-alpha deployment script'
+    const run = agyHarness({
+      version: '1.5.18',
+      promptResults: [
+        { markerSuggestion: { text: secretSuggestion, status: 'hit' } },
+        { markerSuggestion: { text: null, status: 'miss' } },
+        { markerSuggestion: { text: null, status: 'malformed' } },
+        { stopReason: 'cancelled', markerSuggestion: { text: 'Should never show', status: 'hit' } },
+      ],
+    })
+    await run.sessions.load()
+    const created = await run.sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Turn 1 secret user prompt' }],
+    })
+    await vi.waitFor(async () =>
+      expect((await run.sessions.snapshot(created.id)).session.suggestion).toBe(secretSuggestion),
+    )
+    expect(run.sessions.markerSuggestionCounts).toEqual({ hit: 1, miss: 0, malformed: 0 })
+
+    // Turn 2: miss
+    await run.sessions.queue(created.id, [{ type: 'text', text: 'Turn 2' }])
+    await vi.waitFor(() => expect(run.sessions.markerSuggestionCounts.miss).toBe(1))
+    expect((await run.sessions.snapshot(created.id)).session.suggestion).toBeNull()
+
+    // Turn 3: malformed
+    await run.sessions.queue(created.id, [{ type: 'text', text: 'Turn 3' }])
+    await vi.waitFor(() => expect(run.sessions.markerSuggestionCounts.malformed).toBe(1))
+    expect((await run.sessions.snapshot(created.id)).session.suggestion).toBeNull()
+
+    // Turn 4: cancelled turn neither sets suggestion nor increments counters.
+    await run.sessions.queue(created.id, [{ type: 'text', text: 'Turn 4' }])
+    await vi.waitFor(() => expect(run.promptCount()).toBe(4))
+    await vi.waitFor(async () =>
+      expect((await run.sessions.snapshot(created.id)).session.status).toBe('ready'),
+    )
+    expect((await run.sessions.snapshot(created.id)).session.suggestion).toBeNull()
+    expect(run.sessions.markerSuggestionCounts).toEqual({ hit: 1, miss: 1, malformed: 1 })
+
+    // Diagnostic logs must never include user prompt or suggestion text.
+    const joined = run.diagLogs.join('\n')
+    expect(joined).toContain('Next-message marker hit')
+    expect(joined).toContain('Next-message marker miss')
+    expect(joined).toContain('Next-message marker malformed')
+    expect(joined).not.toContain(secretSuggestion)
+    expect(joined).not.toContain('secret user prompt')
+  })
+
+  it('suppresses marker suggestions in plan mode and sanitizes persisted agent entries with stray markers', async () => {
+    delete process.env.KETTU_AGY_SUGGEST
+    const repo = path.join(dir, 'repo-plan-mode')
+    await mkdir(repo, { recursive: true })
+
+    // Plan mode suppresses marker suggestion delivery and metrics.
+    const planRun = agyHarness({
+      version: '1.5.18',
+      mode: 'plan',
+      promptResults: [{ markerSuggestion: { text: 'Ignored in plan mode', status: 'hit' } }],
+    })
+    await planRun.sessions.load()
+    const created = await planRun.sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Draft a plan' }],
+    })
+    await vi.waitFor(() => expect(planRun.promptCount()).toBe(1))
+    await vi.waitFor(async () =>
+      expect((await planRun.sessions.snapshot(created.id)).session.status).toBe('ready'),
+    )
+    expect((await planRun.sessions.snapshot(created.id)).session.suggestion).toBeNull()
+    expect(planRun.sessions.markerSuggestionCounts).toEqual({ hit: 0, miss: 0, malformed: 0 })
+
+    // Persisted thread entries with a stray trailing marker are sanitized on read.
+    const head = { agentId: 'antigravity' as const, acpSessionId: 'agy-stored-1' }
+    const storedPage = {
+      head,
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          kind: 'agent' as const,
+          id: 'e:2',
+          markdown: 'Stored reply.\n<!--kettu-next: Leaked marker-->',
+          attachments: [],
+          streaming: false,
+        },
+      ],
+      from: 0,
+      older: null,
+      plan: null,
+    }
+    const storedFile = sessionsFile(dir, log)
+    storedFile.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'stored-agy',
+          agentId: 'antigravity',
+          acpSessionId: 'agy-stored-1',
+          projectPath: repo,
+          title: 'Stored',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    await storedFile.flush()
+    const { sessions: storedSessions } = manager(
+      {},
+      {
+        threads: {
+          page: async () => storedPage,
+          tail: async () => storedPage,
+          entry: async () => ({ head, entry: storedPage.entries[0]! }),
+          load: async () => ({
+            head,
+            session: EMPTY_SESSION,
+            entries: [{ pos: 0, entry: storedPage.entries[0]! }],
+            setAside: [],
+          }),
+        },
+      },
+    )
+    await storedSessions.load()
+    const snap = await storedSessions.snapshot('stored-agy')
+    expect(snap.entries).toEqual([
+      {
+        kind: 'agent',
+        id: 'e:2',
+        markdown: 'Stored reply.',
+        attachments: [],
+        streaming: false,
+      },
+    ])
   })
 })

@@ -10,16 +10,32 @@ import type { Caller } from './artifacts/tools'
 import { SERVICE_NAME } from './service-name'
 
 export const SUGGEST_TOOL = 'suggest_next_message'
+/** Environment variable overriding Antigravity's next-message suggestion route (`marker` | `tool` | `off`). */
+export const AGY_SUGGEST_ENV = 'KETTU_AGY_SUGGEST'
 /** A suggestion's characters at most: the composer shows one line of it. */
 export const SUGGESTION_CHARS = 300
 /** How long a fork may take to suggest before it is given up. */
 export const SUGGEST_TIMEOUT_MS = 60_000
 
+/** Antigravity's configurable next-message suggestion mode. */
+export type AgySuggestMode = 'marker' | 'tool' | 'off'
+
 /**
  * How an agent suggests: Claude Code's own prompt suggestions, Codex's ephemeral fork, a fork the
- * agent makes and Kettu removes, or the tool; null when it gives none.
+ * agent makes and Kettu removes, a hidden reply-tail HTML comment marker, or the MCP tool; null
+ * when it gives none.
  */
-export type SuggestionRoute = 'claude' | 'codex' | 'fork' | 'tool'
+export type SuggestionRoute = 'claude' | 'codex' | 'fork' | 'tool' | 'marker'
+
+/** Resolves Antigravity's suggestion mode from `KETTU_AGY_SUGGEST` (`marker` by default). */
+export function agySuggestMode(
+  raw: string | undefined = process.env[AGY_SUGGEST_ENV],
+): AgySuggestMode {
+  const value = raw?.trim().toLowerCase()
+  if (value === 'tool') return 'tool'
+  if (value === 'off') return 'off'
+  return 'marker'
+}
 
 /**
  * The way the agent suggests, from what it can do: `allowsKettuTools`, its connection runs the
@@ -30,10 +46,16 @@ export function suggestionRoute(
   agentId: AgentId,
   capabilities: { forkSession: boolean } | null,
   allowsKettuTools: boolean,
+  agyMode: AgySuggestMode = agySuggestMode(),
 ): SuggestionRoute | null {
   const harness = harnessOf(agentId)
   if (harness === 'claude-code') return 'claude'
   if (harness === 'codex') return 'codex'
+  if (harness === 'antigravity') {
+    if (agyMode === 'off') return null
+    if (agyMode === 'tool') return allowsKettuTools ? 'tool' : null
+    return 'marker'
+  }
   if (removesHiddenSessions(harness) && capabilities?.forkSession) return 'fork'
   return allowsKettuTools ? 'tool' : null
 }
@@ -57,6 +79,17 @@ export const SUGGEST_PROMPT =
   `In every turn, call \`${SUGGEST_TOOL}\` of the \`${SERVICE_NAME}\` MCP server right before ` +
   'your final reply, with the message the user is most likely to send after reading it, in ' +
   "the user's language."
+
+/**
+ * The instruction given to agents that emit the next-message suggestion as a hidden trailing HTML
+ * comment instead of making an extra MCP tool call.
+ */
+export const SUGGEST_MARKER_PROMPT =
+  'At the very end of your final reply in each turn, append a single trailing line ' +
+  "`<!--kettu-next: MESSAGE-->` where MESSAGE is one short line in the user's language, written " +
+  'as they would type their most likely next message, with no quotes, label, or explanation. ' +
+  'Place it outside any code block. Omit it if nothing likely comes next or while in plan mode. ' +
+  'Subagents must not emit it.'
 
 export const SUGGEST_TOOLS: Tool[] = [
   {

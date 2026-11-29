@@ -2019,7 +2019,7 @@ export class AgentHost {
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       attachments: this.attachments,
       mcp: {
-        servers: (sessionId, record, connection, suggests) => {
+        servers: (sessionId, record, connection, suggests, plan = true) => {
           const gateway = this.agents.toolGateway(record.agentId)
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
@@ -2028,8 +2028,9 @@ export class AgentHost {
                 sessionId,
                 gateway,
                 suggests,
+                plan,
               )
-            : this.artifactService.servers(sessionId, record.projectPath, gateway, suggests)
+            : this.artifactService.servers(sessionId, record.projectPath, gateway, suggests, plan)
         },
         library: async (sessionId, record, connection, transports, taken, project = []) => {
           const handed = new Map<string, McpHanded>()
@@ -2124,11 +2125,12 @@ export class AgentHost {
           this.computer?.forget(sessionId)
           this.browserSites.delete(sessionId)
         },
-        guide: (agentId, suggests) =>
+        guide: (agentId, suggests, plan = true) =>
           this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
             this.agents.toolGateway(agentId),
             suggests,
+            plan,
           ),
         turnEnded: (sessionId) => {
           this.artifacts.stopUsing(sessionId)

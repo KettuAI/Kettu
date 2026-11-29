@@ -62,6 +62,11 @@ import type { AgentTransport, MessageTransport } from '../driver'
 import type { Env } from '../find-command'
 import { withHome } from '../shell-env'
 import { t } from '../i18n'
+import {
+  AgySuggestionStripper,
+  type MarkerOutcome,
+  type MarkerSuggestStatus,
+} from '../next-message-marker'
 import { planRevision } from '../plan-revision'
 import {
   addEntry,
@@ -430,6 +435,32 @@ interface AgyPlan {
   options: PermissionOption[]
 }
 
+/** Per-session streaming marker stripper and turn tracking for Antigravity next-message suggestions. */
+interface AgySuggestionState {
+  stripper: AgySuggestionStripper
+  messageId: string | null
+  pendingMarker: MarkerOutcome | null
+  hadReplyText: boolean
+  isCompact: boolean
+}
+
+/** Updates that end or interrupt a contiguous agent text message block. */
+const AGENT_MESSAGE_BOUNDARIES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Set([
+  'agent_message_chunk',
+  'agent_thought_chunk',
+  'user_message_chunk',
+  'tool_call',
+  'tool_call_update',
+  'plan',
+  'plan_update',
+  'plan_removed',
+  'notice',
+  'compaction_update',
+  'compaction_summary_chunk',
+  'session_message',
+  'session_message_chunk',
+])
+
 /** Kettu's prompt blocks as ACP content blocks. */
 function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
   return prompt.map((block): ContentBlock => {
@@ -560,6 +591,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyMetrics: AgyMetrics | null = null
   /** Detects when agy finished replying and is idle waiting on background work. */
   private agyWait: AgyBackgroundWait | null = null
+  /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
+  private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** 仅在 Antigravity 连接上挂载：从本地轨迹库只读获取官方精确上下文分类构成。 */
   readonly readContext?: (
     sessionId: string,
@@ -913,6 +946,116 @@ export class AcpConnection implements AgentConnection {
     return call ? mapSessionUpdate(call, ctx) : { patches: [], effects: [] }
   }
 
+  private agySuggestionOf(sessionId: string): AgySuggestionState {
+    let state = this.agySuggestions.get(sessionId)
+    if (!state) {
+      state = {
+        stripper: new AgySuggestionStripper(),
+        messageId: null,
+        pendingMarker: null,
+        hadReplyText: false,
+        isCompact: false,
+      }
+      this.agySuggestions.set(sessionId, state)
+    }
+    return state
+  }
+
+  private emitStrippedAgentText(
+    sessionId: string,
+    target: SessionTarget,
+    text: string,
+    messageId: string | null,
+  ): void {
+    if (text === '') return
+    const chunk: SessionUpdate = {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text },
+      ...(messageId !== null ? { messageId } : {}),
+    }
+    target.apply(this.withAccess(sessionId, this.map(sessionId, chunk, target.context())))
+  }
+
+  /** Flushes held text before a non-text update or turn boundary without leaking markers. */
+  private flushAgySuggestionBoundary(
+    sessionId: string,
+    target: SessionTarget | undefined,
+    keepPending: boolean,
+  ): void {
+    if (!this.agy) return
+    const state = this.agySuggestions.get(sessionId)
+    if (!state) return
+    const messageId = state.messageId
+    const { text, marker } = state.stripper.flushBoundary()
+    state.messageId = null
+    if (text !== '' && target) this.emitStrippedAgentText(sessionId, target, text, messageId)
+    if (!keepPending) {
+      state.pendingMarker = null
+    } else if (marker !== null && !target?.context().replaying) {
+      state.pendingMarker = marker
+    }
+  }
+
+  /** Finalizes held text at turn end, cancellation/error, or replay/subagent completion. */
+  private finishAgySuggestion(
+    sessionId: string,
+    target: SessionTarget | undefined,
+    mode: 'end' | 'abort' | 'replay',
+  ): { text: string | null; status: MarkerSuggestStatus } | undefined {
+    if (!this.agy) return undefined
+    const state = this.agySuggestions.get(sessionId)
+    if (!state) return undefined
+    const messageId = state.messageId
+    const result = state.stripper.finish(mode)
+    state.messageId = null
+    if (result.text !== '' && target) {
+      this.emitStrippedAgentText(sessionId, target, result.text, messageId)
+    }
+    const pending = state.pendingMarker
+    const hadReplyText = state.hadReplyText
+    const isCompact = state.isCompact
+    state.pendingMarker = null
+    state.hadReplyText = false
+    state.isCompact = false
+    if (mode !== 'end' || this.subagentParents.has(sessionId)) return undefined
+    if (isCompact || !hadReplyText) return undefined
+    if (result.status === 'hit') return { text: result.suggestion, status: 'hit' }
+    if (result.status === 'malformed') return { text: null, status: 'malformed' }
+    if (pending !== null) return { text: pending.suggestion, status: pending.status }
+    return { text: null, status: 'miss' }
+  }
+
+  /** Maps and applies one session update, streaming agy text through the marker stripper first. */
+  private applyUpdate(sessionId: string, update: SessionUpdate, target: SessionTarget): void {
+    if (!this.agy) {
+      target.apply(this.withAccess(sessionId, this.map(sessionId, update, target.context())))
+      return
+    }
+    if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+      const state = this.agySuggestionOf(sessionId)
+      const replaying = target.context().replaying
+      const nextMessageId = update.messageId ?? null
+      if (state.messageId !== null && nextMessageId !== null && state.messageId !== nextMessageId) {
+        this.flushAgySuggestionBoundary(sessionId, target, !replaying)
+      }
+      if (nextMessageId !== null) state.messageId = nextMessageId
+      if (!replaying && update.content.text !== '') state.hadReplyText = true
+      const clean = state.stripper.push(update.content.text)
+      if (clean === '') return
+      if (!replaying && clean.trim() !== '') state.pendingMarker = null
+      const filtered: SessionUpdate = {
+        ...update,
+        content: { ...update.content, text: clean },
+      }
+      target.apply(this.withAccess(sessionId, this.map(sessionId, filtered, target.context())))
+      return
+    }
+    if (AGENT_MESSAGE_BOUNDARIES.has(update.sessionUpdate)) {
+      this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
+    }
+    target.apply(this.withAccess(sessionId, this.map(sessionId, update, target.context())))
+  }
+
   private deliver(sessionId: string, update: SessionUpdate): void {
     if (this.muted.has(sessionId)) return
     this.learnChild(sessionId, update)
@@ -922,7 +1065,7 @@ export class AcpConnection implements AgentConnection {
       this.notePlanWrite(sessionId, update)
       const replaying = target.context().replaying
       this.agyWait?.onUpdate(sessionId, update, replaying)
-      target.apply(this.withAccess(sessionId, this.map(sessionId, update, target.context())))
+      this.applyUpdate(sessionId, update, target)
       this.noteCommand(sessionId, update, target)
       this.subagents?.noted(sessionId, update, replaying)
       this.agyMetrics?.onUpdate(sessionId, update, replaying)
@@ -1009,7 +1152,7 @@ export class AcpConnection implements AgentConnection {
     if (!early) return
     this.pending.delete(sessionId)
     for (const update of early.updates) {
-      target.apply(this.withAccess(sessionId, this.map(sessionId, update, target.context())))
+      this.applyUpdate(sessionId, update, target)
     }
   }
 
@@ -1023,6 +1166,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.delete(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
+    this.agySuggestions.delete(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -1052,6 +1196,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.clear()
     this.agyMetrics?.stop()
     this.agyWait?.stop()
+    this.agySuggestions.clear()
     this.connection.close()
     this.transport.close()
   }
@@ -1184,6 +1329,7 @@ export class AcpConnection implements AgentConnection {
               load: (childId, parentId, quiet) => this.loadSubagent(childId, parentId, quiet),
               settled: (id) => void this.switchPending(id),
               childEnded: (parentId, childId) => {
+                this.finishAgySuggestion(childId, this.targets.get(childId), 'replay')
                 const commands = this.agyCommands.get(parentId)
                 const target = this.targets.get(parentId)
                 if (commands && target && commands.onSenderEvent(childId, Date.now())) {
@@ -1215,6 +1361,7 @@ export class AcpConnection implements AgentConnection {
             onWaitingChange: (sessionId, waiting, reason) => {
               const target = this.targets.get(sessionId)
               if (!target) return
+              if (waiting) this.flushAgySuggestionBoundary(sessionId, target, true)
               const commands = this.agyCommands.get(sessionId)
               if (commands) {
                 const now = Date.now()
@@ -1265,6 +1412,7 @@ export class AcpConnection implements AgentConnection {
         }),
       )
     } finally {
+      this.finishAgySuggestion(childId, this.targets.get(childId), 'replay')
       this.muted.delete(childId)
     }
   }
@@ -1388,15 +1536,20 @@ export class AcpConnection implements AgentConnection {
     const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
     // The replay shows its sub-agents again, below.
     this.subagents?.forget(sessionId)
-    const response = await this.call(() =>
-      this.connection.agent.request(methods.agent.session.load, {
-        sessionId,
-        cwd,
-        ...this.extraDirectories(options),
-        mcpServers: mcpServers(options.mcpServers),
-        ...(meta ? { _meta: meta } : {}),
-      }),
-    )
+    let response
+    try {
+      response = await this.call(() =>
+        this.connection.agent.request(methods.agent.session.load, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          mcpServers: mcpServers(options.mcpServers),
+          ...(meta ? { _meta: meta } : {}),
+        }),
+      )
+    } finally {
+      this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
+    }
     this.readPlan(response._meta)
     this.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
@@ -1536,6 +1689,7 @@ export class AcpConnection implements AgentConnection {
     this.subagents?.forget(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
+    this.agySuggestions.delete(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
   }
@@ -1574,6 +1728,14 @@ export class AcpConnection implements AgentConnection {
       const plans = this.agyPlans.get(sessionId)
       this.agyPlans.set(sessionId, { calls: new Map(), written: null, last: plans?.last ?? null })
     }
+    if (this.agy) {
+      const state = this.agySuggestionOf(sessionId)
+      state.stripper.reset()
+      state.messageId = null
+      state.pendingMarker = null
+      state.hadReplyText = false
+      state.isCompact = sentCompact(prompt)
+    }
     this.prompting.add(sessionId)
     this.agyWait?.onPromptStart(
       sessionId,
@@ -1582,6 +1744,7 @@ export class AcpConnection implements AgentConnection {
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
     let answer: ChainAnswer | null = null
+    let markerSuggestion: PromptResult['markerSuggestion']
     let chunked: TokenTotals | null
     let called: TokenTotals | null
     let failed = false
@@ -1604,8 +1767,17 @@ export class AcpConnection implements AgentConnection {
           models: mapModelUsage(response._meta),
         }
       }
+      const resolvedStop = isStopReason(answer.response.stopReason)
+        ? answer.response.stopReason
+        : 'end_turn'
+      if (resolvedStop === 'end_turn') {
+        markerSuggestion = this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'end')
+      } else {
+        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+      }
     } catch (error) {
       failed = true
+      this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
       throw error
     } finally {
       this.prompting.delete(sessionId)
@@ -1626,6 +1798,7 @@ export class AcpConnection implements AgentConnection {
       // holds only its latest call, so the sum of its calls wins there.
       tokens: (this.goose ? called : null) ?? tokens ?? (models.length === 0 ? chunked : null),
       models,
+      ...(markerSuggestion ? { markerSuggestion } : {}),
     }
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)
@@ -1867,9 +2040,14 @@ export class AcpConnection implements AgentConnection {
       // agy takes the message as a prompt of its own, which ends the one before it.
       const chain = this.chains.get(sessionId)
       if (!chain) return 'promptRequired'
+      this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       const before = this.agyWait?.generationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
-      if (outcome === 'injected') this.agyWait?.onSteered(sessionId, before)
+      if (outcome === 'injected') {
+        this.agyWait?.onSteered(sessionId, before)
+        const state = this.agySuggestions.get(sessionId)
+        if (state && !sentCompact(prompt)) state.isCompact = false
+      }
       return outcome
     }
     const response = await this.call(() =>
@@ -1889,6 +2067,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    if (this.agy) this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
     await this.call(() => this.connection.agent.notify(methods.agent.session.cancel, { sessionId }))
   }
 

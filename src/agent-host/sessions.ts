@@ -408,13 +408,18 @@ import {
   sideRouteWith,
 } from './side-chat'
 import {
+  agySuggestMode,
   planModeOn,
   SUGGEST_QUESTION,
   SUGGEST_TIMEOUT_MS,
   suggestionRoute,
   suggestionText,
+  type AgySuggestMode,
   type SuggestionRoute,
 } from './next-message'
+import { stripSuggestionMarker, type MarkerSuggestStatus } from './next-message-marker'
+import { usesBuiltInPlan } from './plan-tool'
+import type { ServiceSuggestMode } from './artifacts/service'
 import { SIDE_ENTRIES, type StoredSideChat } from './threads/side-chat'
 import {
   resolveSessionWorkspace,
@@ -568,14 +573,16 @@ export interface SessionEvents {
 /** The artifacts service and the Marketplace's servers, as the sessions pass them to their agents. */
 export interface SessionMcp {
   /**
-   * What an attach of the session through `connection` passes in `mcpServers`; `suggests` lists
-   * the next-message tool and asks for it in the service's prompt.
+   * What an attach of the session through `connection` passes in `mcpServers`; `suggests` selects
+   * tool, marker, or disabled next-message suggestions, and `plan` controls whether Kettu's
+   * `set_plan` tool and prompt are exposed.
    */
   servers(
     sessionId: string,
     record: SessionRecord,
     connection: AgentConnection,
-    suggests: boolean,
+    suggests: ServiceSuggestMode,
+    plan?: boolean,
   ): McpServer[]
   /**
    * The Marketplace's servers an attach of the agent's session passes beside those, over the
@@ -600,10 +607,10 @@ export interface SessionMcp {
   turnEnded(sessionId: string): void
   /**
    * The paragraph on where Kettu's tools are and when to use them, for an agent that takes it
-   * ahead of its prompt rather than in instructions of its own; `suggests` asks for the
-   * next-message tool.
+   * ahead of its prompt rather than in instructions of its own; `suggests` selects tool, marker,
+   * or disabled next-message suggestions, and `plan` controls whether `PLAN_PROMPT` is included.
    */
-  guide(agentId: AgentId, suggests: boolean): string
+  guide(agentId: AgentId, suggests: ServiceSuggestMode, plan?: boolean): string
 }
 
 /** Kettu's own slash commands, as sessions use them. */
@@ -856,6 +863,8 @@ interface Turn {
   ends: (() => void)[]
   /** The next message the agent's tool suggested in the turn, shown once it ends normally. */
   suggestion: string | null
+  /** Next-message suggestion outcome extracted from a hidden reply-tail marker. */
+  markerSuggestion: { text: string | null; status: MarkerSuggestStatus } | null
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
 }
@@ -1438,10 +1447,19 @@ function sanitizedTitle(title: string | null): string | null {
 }
 
 /** Strips legacy `<kettu-bot-context>` preambles from user entries, keeping the input array when unchanged. */
+/** Strips legacy `<kettu-bot-context>` preambles and any stray reply-tail suggestion markers. */
+function sanitizeEntry(entry: ThreadEntry): ThreadEntry {
+  const withoutBot = stripLegacyBotContextFromEntry(entry)
+  if (withoutBot.kind !== 'agent' || !withoutBot.markdown.includes('<!--')) return withoutBot
+  const stripped = stripSuggestionMarker(withoutBot.markdown)
+  if (stripped.text === withoutBot.markdown) return withoutBot
+  return { ...withoutBot, markdown: stripped.text }
+}
+
 function sanitizeEntries(entries: ThreadEntry[]): ThreadEntry[] {
   let out: ThreadEntry[] | null = null
   entries.forEach((entry, index) => {
-    const cleaned = stripLegacyBotContextFromEntry(entry)
+    const cleaned = sanitizeEntry(entry)
     if (cleaned !== entry) {
       out ??= entries.slice(0, index)
       out.push(cleaned)
@@ -1452,11 +1470,11 @@ function sanitizeEntries(entries: ThreadEntry[]): ThreadEntry[] {
   return out ?? entries
 }
 
-/** Strips legacy `<kettu-bot-context>` preambles from positioned stored entries without extra copies. */
+/** Strips legacy preambles and stray suggestion markers from positioned stored entries without extra copies. */
 function sanitizePositioned(entries: PositionedEntry[]): PositionedEntry[] {
   let out: PositionedEntry[] | null = null
   entries.forEach((item, index) => {
-    const cleaned = stripLegacyBotContextFromEntry(item.entry)
+    const cleaned = sanitizeEntry(item.entry)
     if (cleaned !== item.entry) {
       out ??= entries.slice(0, index)
       out.push({ ...item, entry: cleaned })
@@ -1727,6 +1745,12 @@ export class SessionManager {
   private readonly sideRuns = new Map<string, AbortController>()
   /** The forks asked for a session's next-message suggestion, one at a time. */
   private readonly suggestRuns = new Map<string, AbortController>()
+  /** Content-free counters for Antigravity hidden-marker next-message suggestions. */
+  private readonly markerSuggestCounts: Record<MarkerSuggestStatus, number> = {
+    hit: 0,
+    miss: 0,
+    malformed: 0,
+  }
   /** What the last clear of each session's side chat emptied, for its undo. */
   private readonly sideCleared = new Map<string, SideChatEntry[]>()
   /** Sessions whose outline titles are being written, and when the last failed for others. */
@@ -5655,7 +5679,9 @@ export class SessionManager {
     // A tool entry stored with an artifact link comes as the page gives it, without the link.
     const entry =
       stored && this.isCurrent(record, stored.head)
-        ? (splitLinks([stored.entry]) ?? [stored.entry]).find(({ id }) => id === entryId)
+        ? sanitizeEntries(splitLinks([stored.entry]) ?? [stored.entry]).find(
+            ({ id }) => id === entryId,
+          )
         : undefined
     if (!entry) throw notFound(t('session.noEntry'))
     return settled(entry)
@@ -6152,11 +6178,12 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = await this.botMainContextFor(sessionId, record)
+    const suggestMode = this.suggestModeFor(record, runtime)
+    const planTool = this.usesPlanTool(record, runtime)
+    const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime)
     const append = runtime?.connection.systemPromptAppend
       ? kettuAhead(
-          reached
-            ? (this.deps.mcp?.guide(record.agentId, this.suggestsByTool(record, runtime)) ?? null)
-            : null,
+          reached ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool) ?? null) : null,
           memory?.text ?? null,
           role,
           workspacePrompt,
@@ -6180,6 +6207,7 @@ export class SessionManager {
       ...(workspace.extraRoots.length > 0 ? { additionalDirectories: workspace.extraRoots } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.deps.settings().promptSuggestions ? { suggestions: true } : {}),
+      ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
       ...(record.customTitle !== undefined || record.titleSource === 'given'
         ? { titled: true }
         : {}),
@@ -6484,9 +6512,45 @@ export class SessionManager {
           sessionId,
           record,
           runtime.connection,
-          this.suggestsByTool(record, runtime),
+          this.suggestModeFor(record, runtime),
+          this.usesPlanTool(record, runtime),
         )
       : []
+  }
+
+  /** Whether Kettu's `set_plan` MCP tool and prompt are exposed for this session. */
+  private usesPlanTool(record: SessionRecord, runtime: AgentRuntime | null | undefined): boolean {
+    return !usesBuiltInPlan(record.agentId, runtime?.init.version)
+  }
+
+  /**
+   * The Antigravity suggestion mode for `record`: uses the route pinned at creation, falls back to
+   * `'tool'` for legacy sessions that already received instructions before route persistence, and
+   * reads `KETTU_AGY_SUGGEST` for fresh sessions.
+   */
+  private resolvedAgySuggestMode(record: SessionRecord): AgySuggestMode {
+    if (record.suggestRoute !== undefined) return record.suggestRoute
+    if (
+      record.acpSessionId !== '' &&
+      (record.systemPromptSentTo === record.acpSessionId ||
+        record.memorySentTo === record.acpSessionId)
+    ) {
+      return 'tool'
+    }
+    return agySuggestMode()
+  }
+
+  /** The Antigravity suggestion route to persist when `session/new` creates this session. */
+  private pinnedAgySuggestRoute(
+    record: SessionRecord,
+    runtime: AgentRuntime | null | undefined,
+  ): AgySuggestMode | undefined {
+    if (harnessOf(record.agentId) !== 'antigravity' || record.origin === 'subagent') {
+      return undefined
+    }
+    if (record.suggestRoute !== undefined) return record.suggestRoute
+    if (this.deps.settings().promptSuggestions) return this.resolvedAgySuggestMode(record)
+    return runtime?.connection.systemPromptAppend ? 'off' : undefined
   }
 
   /** How the session's agent suggests the next message; null when it gives none. */
@@ -6495,6 +6559,14 @@ export class SessionManager {
     runtime: AgentRuntime | null | undefined,
   ): SuggestionRoute | null {
     if (!runtime || record.origin === 'subagent') return null
+    if (harnessOf(record.agentId) === 'antigravity') {
+      return suggestionRoute(
+        record.agentId,
+        runtime.init.capabilities,
+        runtime.connection.allowsKettuTools === true,
+        this.resolvedAgySuggestMode(record),
+      )
+    }
     return suggestionRoute(
       record.agentId,
       runtime.init.capabilities,
@@ -6502,11 +6574,14 @@ export class SessionManager {
     )
   }
 
-  /** Whether the session is given the next-message tool: its agent suggests by it, and it is on. */
-  private suggestsByTool(record: SessionRecord, runtime: AgentRuntime | null | undefined): boolean {
-    return (
-      this.deps.settings().promptSuggestions && this.suggestionRouteOf(record, runtime) === 'tool'
-    )
+  /** How the session's MCP server and guide should ask for next-message suggestions. */
+  private suggestModeFor(
+    record: SessionRecord,
+    runtime: AgentRuntime | null | undefined,
+  ): 'none' | 'tool' | 'marker' {
+    if (!this.deps.settings().promptSuggestions) return 'none'
+    const route = this.suggestionRouteOf(record, runtime)
+    return route === 'tool' || route === 'marker' ? route : 'none'
   }
 
   private async libraryServers(
@@ -10252,6 +10327,13 @@ export class SessionManager {
   /** Notes that the agent's new session got Kettu's guide and memory in its system prompt. */
   private noteSystemPrompt(record: SessionRecord, attach: SessionOptions, sessionId: string): void {
     if (attach.systemPromptAppend) record.systemPromptSentTo = sessionId
+    if (
+      harnessOf(record.agentId) === 'antigravity' &&
+      record.origin !== 'subagent' &&
+      attach.agySuggestRoute !== undefined
+    ) {
+      record.suggestRoute = attach.agySuggestRoute
+    }
   }
 
   /** Notes the configuration folder picked for the agent a session was just made in. */
@@ -10816,6 +10898,7 @@ export class SessionManager {
       delete record.configDir
     }
     record.agentId = agentId
+    delete record.suggestRoute
     if (earlier.length > 0) record.earlier = earlier
     record.carry = {
       entryId,
@@ -10994,7 +11077,11 @@ export class SessionManager {
       ? servers
           .flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? [])))
           .join('\n\n')
-      : (this.deps.mcp?.guide(record.agentId, this.suggestsByTool(record, runtime)) ?? '')
+      : (this.deps.mcp?.guide(
+          record.agentId,
+          this.suggestModeFor(record, runtime),
+          this.usesPlanTool(record, runtime),
+        ) ?? '')
     const memory = (await this.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
     const workspacePrompt = this.workspacePromptFor(record, runtime)
@@ -11703,6 +11790,7 @@ export class SessionManager {
       hadOutput: false,
       ends: [],
       suggestion: null,
+      markerSuggestion: null,
       cacheCheck: {
         knownExpiredBeforeSend,
         knownTtlBeforeSend: prevExpiry?.ttl ?? null,
@@ -11771,6 +11859,7 @@ export class SessionManager {
       return
     }
     const { stopReason, tokens, models } = effect.result
+    turn.markerSuggestion = effect.result.markerSuggestion ?? null
     this.endTurn(live, turn, stopReason, tokens, models)
   }
 
@@ -12147,6 +12236,7 @@ export class SessionManager {
       'configDir',
       'cache',
       'model',
+      'suggestRoute',
     ] as const) {
       delete record[key]
     }
@@ -12253,6 +12343,15 @@ export class SessionManager {
       let wire = carried
       if (ahead) {
         live.record.memorySentTo = live.record.acpSessionId
+        if (
+          harnessOf(live.record.agentId) === 'antigravity' &&
+          live.record.origin !== 'subagent' &&
+          live.record.suggestRoute === undefined
+        ) {
+          live.record.suggestRoute = this.deps.settings().promptSuggestions
+            ? agySuggestMode()
+            : 'off'
+        }
         if (turn.entryId) live.record.memorySentAt = turn.entryId
         else delete live.record.memorySentAt
         this.dirtyBotContextSessions.delete(live.id)
@@ -12285,6 +12384,7 @@ export class SessionManager {
       turn.content = resolved.shown
       const result = await sending
       if (turn.ended) return
+      turn.markerSuggestion = result.markerSuggestion ?? null
       this.deps.agents.signedIn(live.record.agentId)
       this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
     } catch (error) {
@@ -13862,6 +13962,7 @@ export class SessionManager {
       if (cut.sessionId === '') {
         delete record.systemPromptSentTo
         delete record.memorySentTo
+        delete record.suggestRoute
       } else {
         if (record.systemPromptSentTo === from) record.systemPromptSentTo = cut.sessionId
         if (record.memorySentTo === from) record.memorySentTo = cut.sessionId
@@ -14217,9 +14318,24 @@ export class SessionManager {
     return true
   }
 
+  /** Content-free counters for Antigravity hidden-marker suggestion outcomes. */
+  get markerSuggestionCounts(): Readonly<Record<MarkerSuggestStatus, number>> {
+    return { ...this.markerSuggestCounts }
+  }
+
+  /** Records a content-free marker suggestion diagnostic outcome (`hit` / `miss` / `malformed`). */
+  private recordMarkerSuggestMetric(live: Live, status: MarkerSuggestStatus): void {
+    this.markerSuggestCounts[status]++
+    const { hit, miss, malformed } = this.markerSuggestCounts
+    this.deps.diagnostics.log(
+      'info',
+      `Next-message marker ${status} for ${live.id} (hit=${hit} miss=${miss} malformed=${malformed})`,
+    )
+  }
+
   /**
    * Gives the next-message suggestion once a turn ended normally, for an agent without prompt
-   * suggestions of its own: the one its tool kept, or one asked of a fork of the session.
+   * suggestions of its own: the one its tool or hidden marker kept, or one asked of a fork.
    */
   private suggestNext(live: Live, turn: Turn, stopReason: StopReason): void {
     // A queued message that went on is the next one already.
@@ -14228,6 +14344,14 @@ export class SessionManager {
     const route = this.suggestionRouteOf(live.record, this.deps.agents.runtime(live.record.agentId))
     if (route === 'tool') {
       if (turn.suggestion !== null) this.update(live, { suggestion: turn.suggestion })
+      return
+    }
+    if (route === 'marker') {
+      const outcome = turn.markerSuggestion
+      if (outcome) {
+        this.recordMarkerSuggestMetric(live, outcome.status)
+        if (outcome.text !== null) this.update(live, { suggestion: outcome.text })
+      }
       return
     }
     // A fork is a request of its own, which a plan near its limit is better kept for.

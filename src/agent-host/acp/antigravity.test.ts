@@ -27,6 +27,7 @@ import {
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import { AcpConnection, inProcessTransport } from './connection'
 import { AgyContextEstimator } from './agy-context'
+import type { AgyStore } from './agy-subagents'
 import { mapConfig } from './mapper'
 import edit from './fixtures/agy-edit-request.json'
 import requests from './fixtures/agy-permissions.json'
@@ -2975,5 +2976,352 @@ describe('agy per-session app_data_dir routing', () => {
     await connection.loadSession('ide-1', '/repo')
     expect(requests.at(-1)).toMatchObject({ method: 'load', sessionId: 'ide-1', meta: undefined })
     connection.close()
+  })
+})
+
+describe('hidden reply-tail next-message marker stripping (#3185)', () => {
+  function markerAgy(
+    options: {
+      version?: string
+      onLoad?: (
+        sessionId: string,
+        client: AgentContext,
+        meta: Record<string, unknown> | undefined,
+      ) => Promise<void>
+      agyStore?: AgyStore
+    } = {},
+  ) {
+    let activeClient: AgentContext | null = null
+    let running: {
+      resolve: (reason: 'end_turn' | 'cancelled') => void
+      reject: (error: Error) => void
+    } | null = null
+    const prompts: string[] = []
+    const app = agent({ name: 'agy-marker' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: options.version ?? '1.5.18' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-1' }))
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        activeClient = ctx.client
+        await options.onLoad?.(
+          ctx.params.sessionId,
+          ctx.client,
+          ctx.params._meta as Record<string, unknown> | undefined,
+        )
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const [block] = ctx.params.prompt
+        prompts.push(block?.type === 'text' ? block.text : '')
+        activeClient = ctx.client
+        const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve, reject) => {
+          running = { resolve, reject }
+        })
+        return { stopReason }
+      })
+      .onNotification(methods.agent.session.cancel, () => {
+        running?.resolve('cancelled')
+        running = null
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyTailReader: null,
+      ...(options.agyStore ? { agyStore: options.agyStore } : {}),
+    })
+
+    const notify = async (update: Record<string, unknown>, sessionId = 's-1') => {
+      await activeClient!.notify(methods.client.session.update, {
+        sessionId,
+        update: update as never,
+      })
+    }
+    const end = (reason: 'end_turn' | 'cancelled' = 'end_turn') => {
+      running?.resolve(reason)
+      running = null
+    }
+    const fail = (message: string) => {
+      running?.reject(new Error(message))
+      running = null
+    }
+    return { connection, prompts, notify, end, fail }
+  }
+
+  function agentMarkdowns(base: ReturnType<typeof threadTarget>): string[] {
+    return base
+      .entries()
+      .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+      .map((entry) => entry.markdown)
+  }
+
+  it('strips markers split across chunks without leaking to thread entries and returns hit', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('fix the bug'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['fix the bug']))
+
+    for (const part of [
+      'Fixed the issue.',
+      '\n\n<!--ke',
+      'ttu-next: ',
+      'Run the full test suite',
+      '-->\n',
+    ]) {
+      await agy.notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: part },
+      })
+      // Never leak any part of the marker mid-stream.
+      for (const md of agentMarkdowns(base)) {
+        expect(md).not.toContain('<!--')
+        expect(md).not.toContain('kettu-next')
+      }
+    }
+
+    agy.end()
+    const result = await turn
+    expect(agentMarkdowns(base)).toEqual(['Fixed the issue.'])
+    expect(result.markerSuggestion).toEqual({ text: 'Run the full test suite', status: 'hit' })
+    agy.connection.close()
+  })
+
+  it('keeps comments inside fenced code blocks while stripping trailing outside markers', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('show syntax'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+
+    const payload = [
+      'Use this syntax:',
+      '```markdown',
+      '<!--kettu-next: Inside backtick-->',
+      '```',
+      '~~~html',
+      '<!--kettu-next: Inside tilde-->',
+      '~~~',
+      '<!--kettu-next: Try it on a real session-->',
+    ].join('\n')
+    for (let i = 0; i < payload.length; i += 5) {
+      await agy.notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: payload.slice(i, i + 5) },
+      })
+    }
+
+    agy.end()
+    const result = await turn
+    expect(agentMarkdowns(base)).toEqual([
+      [
+        'Use this syntax:',
+        '```markdown',
+        '<!--kettu-next: Inside backtick-->',
+        '```',
+        '~~~html',
+        '<!--kettu-next: Inside tilde-->',
+        '~~~',
+      ].join('\n'),
+    ])
+    expect(result.markerSuggestion).toEqual({
+      text: 'Try it on a real session',
+      status: 'hit',
+    })
+    agy.connection.close()
+  })
+
+  it('flushes held prose before mid-turn tool calls and preserves markers followed by update_steps', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('inspect and fix'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Checking file.\n' },
+    })
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'read-1',
+      name: 'read_file',
+      kind: 'read',
+      status: 'completed',
+      title: 'Read file',
+    })
+    // Held newline from the first segment was flushed before the tool call.
+    expect(agentMarkdowns(base)).toEqual(['Checking file.\n'])
+
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'All fixed.\n<!--kettu-next: Push the branch-->' },
+    })
+    // A trailing update_steps plan completion after the final reply keeps the extracted suggestion.
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'steps-final',
+      name: 'update_steps',
+      kind: 'other',
+      status: 'completed',
+      title: 'Run update_steps',
+      rawInput: { steps: [{ title: 'Fix issue', status: 'done' }] },
+    })
+
+    agy.end()
+    const result = await turn
+    expect(agentMarkdowns(base)).toEqual(['Checking file.\n', 'All fixed.'])
+    expect(result.markerSuggestion).toEqual({ text: 'Push the branch', status: 'hit' })
+    agy.connection.close()
+  })
+
+  it('flushes non-marker held text and discards partial markers without suggestions on cancel or error', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    // Turn 1: cancelled while holding a partial marker.
+    const turn1 = agy.connection.prompt(sessionId, text('cancel me'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'm1',
+      content: { type: 'text', text: 'Halfway done.\n<!--ke' },
+    })
+    await agy.connection.cancel(sessionId)
+    const res1 = await turn1
+    expect(res1.stopReason).toBe('cancelled')
+    expect(res1.markerSuggestion).toBeUndefined()
+    expect(agentMarkdowns(base)).toEqual(['Halfway done.'])
+
+    // Turn 2: failed mid-turn while holding an ordinary trailing newline.
+    const turn2 = agy.connection.prompt(sessionId, text('fail me'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(2))
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'm2',
+      content: { type: 'text', text: 'Working...\n' },
+    })
+    agy.fail('transport dropped')
+    await expect(turn2).rejects.toThrow()
+    expect(agentMarkdowns(base)).toEqual(['Halfway done.', 'Working...\n'])
+    agy.connection.close()
+  })
+
+  it('excludes empty /compact turns from marker suggestion diagnostics', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('/compact'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['/compact']))
+    agy.end()
+    const result = await turn
+    expect(result.markerSuggestion).toBeUndefined()
+    agy.connection.close()
+  })
+
+  it('strips markers during session/load history replay and subagent streams without suggesting', async () => {
+    const agy = markerAgy({
+      onLoad: async (sessionId, client) => {
+        if (sessionId === 's-replay') {
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'user_message_chunk',
+              content: { type: 'text', text: 'Earlier question' },
+            },
+          })
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: {
+                type: 'text',
+                text: 'Earlier answer.\n<!--kettu-next: Replayed marker-->',
+              },
+            },
+          })
+        } else if (sessionId === 'child-1') {
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: {
+                type: 'text',
+                text: 'Subagent findings.\n<!--kettu-next: Stray child marker-->',
+              },
+            },
+          })
+        }
+      },
+      agyStore: async (parents) =>
+        parents.includes('s-1')
+          ? [
+              {
+                id: 'child-1',
+                parentId: 's-1',
+                status: 'CASCADE_RUN_STATUS_IDLE',
+                killed: false,
+                agent: 'research',
+                title: 'Inspect',
+              },
+            ]
+          : [],
+    })
+    await agy.connection.initialize('1.0.0')
+
+    // History replay on loadSession.
+    const replay = threadTarget()
+    const replayTarget: SessionTarget = {
+      ...replay.target,
+      context: () => ({ ...replay.target.context(), replaying: true }),
+    }
+    agy.connection.register('s-replay', replayTarget)
+    await agy.connection.loadSession('s-replay', '/repo')
+    expect(agentMarkdowns(replay)).toEqual(['Earlier answer.'])
+
+    // Subagent replay strips stray markers and never leaks them.
+    const parent = threadTarget()
+    const child = threadTarget()
+    await agy.connection.newSession('/repo')
+    agy.connection.register('s-1', parent.target)
+    agy.connection.register('child-1', child.target)
+    const turn = agy.connection.prompt('s-1', text('delegate'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'sub-1',
+      name: 'invoke_subagent',
+      kind: 'other',
+      status: 'completed',
+      title: 'Invoke subagent',
+      rawInput: { role: 'Researcher', prompt: 'Check files' },
+    })
+    await vi.waitFor(() => expect(agentMarkdowns(child)).toEqual(['Subagent findings.']))
+    agy.end()
+    await turn
+    agy.connection.close()
   })
 })
