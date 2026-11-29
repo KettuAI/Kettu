@@ -3,6 +3,7 @@ import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu
 import { cn } from 'cn'
 import { ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 
@@ -12,12 +13,12 @@ function ContextMenu({
   onOpenChange,
   ...props
 }: ContextMenuPrimitive.Root.Props) {
-  const change = useOverlayRoot(open, defaultOpen, onOpenChange, { dismissible: true })
+  const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
+  const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { dismissible: true })
   return (
     <ContextMenuPrimitive.Root
       data-slot="context-menu"
-      open={open}
-      defaultOpen={defaultOpen}
+      open={ctrl.open}
       onOpenChange={change}
       {...props}
     />

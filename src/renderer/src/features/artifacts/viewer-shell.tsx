@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { cardIn, cardOut } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import {
   EDGE,
   LABELLED_PX,
@@ -105,6 +106,8 @@ export function ArtifactShell({
   const leftWanted = left ? (left.open ?? (narrow ? false : left.byDefault)) : false
   const leftShown = leftWanted && (tier === 'wide' || !right)
   const rightShown = right !== null
+  useBackLayer(narrow && leftShown && Boolean(left), () => left?.onOpenChange(false))
+  useBackLayer(narrow && Boolean(right), () => right?.onClose())
 
   const leftRoom = leftShown ? LEFT_W + EDGE : 0
   const rightRoom = rightShown && !narrow ? RIGHT_W + EDGE : 0

@@ -88,7 +88,11 @@ export function MediaViewer() {
   const request = useViewerStore((s) => s.request)
   const closing = useViewerStore((s) => s.closing)
   return (
-    <Dialog open={request !== null} onOpenChange={(open) => !open && closeViewer()}>
+    <Dialog
+      open={request !== null}
+      trackHistory={false}
+      onOpenChange={(open) => !open && closeViewer()}
+    >
       {request && <ViewerLayer key={request.item.key} request={request} closing={closing} />}
     </Dialog>
   )

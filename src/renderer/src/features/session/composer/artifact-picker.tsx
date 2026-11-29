@@ -21,6 +21,7 @@ import { basename, mediumAgo } from '@renderer/lib/format'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { openArtifact, openArtifactTab } from '@renderer/stores/view'
@@ -182,6 +183,7 @@ export function ArtifactPickerPopover({
   const listId = useId()
 
   useOverlayPresence(open, { dismissible: true })
+  useBackLayer(open, () => onOpenChange(false))
 
   // Keep artifact lists fresh while the picker is open (for both local and remote hosts).
   useEffect(() => {

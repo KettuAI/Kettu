@@ -40,6 +40,7 @@ import { useClock, useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
 import { HostScopeContext, useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { openReport } from '@renderer/stores/report'
 import {
@@ -455,6 +456,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
   const { t } = useTranslation('usage')
   const [calendarOpen, setCalendarOpen] = useState(false)
   useOverlayPresence(calendarOpen, { dismissible: true })
+  useBackLayer(calendarOpen, () => setCalendarOpen(false))
   const range = useUsageStore((s) => s.filters.range)
   const clockDay = useClock(dayOf)
   const today = page?.today ?? clockDay
@@ -497,6 +499,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
         align="end"
         compare={false}
+        open={calendarOpen}
         onOpenChange={setCalendarOpen}
         locale={currentLocale()}
         weekStartsOn={firstDay === 0 ? 0 : 1}

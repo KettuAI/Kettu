@@ -6,18 +6,23 @@ import { Button } from '@renderer/components/ui/button'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 
-function Dialog({ open, defaultOpen, onOpenChange, ...props }: DialogPrimitive.Root.Props) {
-  const change = useOverlayRoot(open, defaultOpen, onOpenChange)
+function Dialog({
+  open,
+  defaultOpen,
+  onOpenChange,
+  trackHistory = true,
+  ...props
+}: DialogPrimitive.Root.Props & {
+  /** Whether mobile browser back navigation tracks and dismisses this dialog automatically. */
+  trackHistory?: boolean
+}) {
+  const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
+  const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: trackHistory })
   return (
-    <DialogPrimitive.Root
-      data-slot="dialog"
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={change}
-      {...props}
-    />
+    <DialogPrimitive.Root data-slot="dialog" open={ctrl.open} onOpenChange={change} {...props} />
   )
 }
 

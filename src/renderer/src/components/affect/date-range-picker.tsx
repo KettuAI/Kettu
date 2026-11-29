@@ -42,6 +42,8 @@ export type DateRangePickerProps = {
   /** Days after this can't be picked – defaults to today */
   max?: Date;
   min?: Date;
+  /** Kettu: controlled open state for dismissing the calendar popover externally */
+  open?: boolean;
   /** Open the panel right away – nice for previews */
   defaultOpen?: boolean;
   /** "Today" for the presets – defaults to the real today */
@@ -195,6 +197,7 @@ export function DateRangePicker({
   weekStartsOn = 1,
   max,
   min,
+  open: openProp,
   defaultOpen = false,
   today: todayProp,
   align = "start",
@@ -222,14 +225,16 @@ export function DateRangePicker({
   const [appliedMode, setAppliedMode] = useState<CompareMode>(compare && COMPARE.some((c) => c.id === defaultCompare) ? defaultCompare : "off");
   const appliedCompare = compare && appliedMode !== "off" ? compareRange(applied, appliedMode) : null;
 
-  const [open, setOpen] = useState(defaultOpen);
+  const [selfOpen, setSelfOpen] = useState(defaultOpen);
+  const open = openProp ?? selfOpen;
+  const setOpen = (next: boolean) => {
+    setSelfOpen(next);
+    if (next !== open) onOpenChange?.(next);
+  };
   const [place, setPlace] = useState<{ side: "bottom" | "top"; align: "start" | "end" }>({
     side: "bottom",
     align,
   });
-  useEffect(() => {
-    onOpenChange?.(open);
-  }, [open, onOpenChange]);
   // The draft while the panel is open: end is null between the first and second click
   const [draft, setDraft] = useState<{ start: Date; end: Date | null }>(applied);
   const [hover, setHover] = useState<Date | null>(null);

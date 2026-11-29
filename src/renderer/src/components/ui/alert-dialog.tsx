@@ -5,6 +5,7 @@ import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog
 import { cn } from 'cn'
 
 import { Button } from '@renderer/components/ui/button'
+import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 
 function AlertDialog({
@@ -13,12 +14,12 @@ function AlertDialog({
   onOpenChange,
   ...props
 }: AlertDialogPrimitive.Root.Props) {
-  const change = useOverlayRoot(open, defaultOpen, onOpenChange)
+  const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
+  const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: true })
   return (
     <AlertDialogPrimitive.Root
       data-slot="alert-dialog"
-      open={open}
-      defaultOpen={defaultOpen}
+      open={ctrl.open}
       onOpenChange={change}
       {...props}
     />

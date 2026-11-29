@@ -21,6 +21,7 @@ import { FAVORITE_MODELS_ROW, openHostSettingsRow } from '@renderer/features/set
 import { Glyph } from '@renderer/features/shell/glyph'
 import { formatShortcut } from '@renderer/lib/platform'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { EffortDial } from './effort-dial'
@@ -134,6 +135,7 @@ export function ModelMenu({
     setInnerOpen(next)
     onOpenChange?.(next)
   }
+  useBackLayer(isOpen, () => changeOpen(false))
 
   const row = (read: ModelRead): PickerModel => {
     const uses = read.isDefault ? defaultUses(read, lists.all) : null

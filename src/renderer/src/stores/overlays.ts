@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { create } from 'zustand'
+import { setBackLayer } from './back-layers'
 
 // App menus, popovers, dialogs and tooltips float above the page. Their content is a native layer
 // in the side panel's browser, so the pane shows a still of the page while one would cover it; these
@@ -12,6 +13,11 @@ export interface OverlayOptions {
    * DOM and dismisses the overlay instead of starting a native window drag.
    */
   dismissible?: boolean
+  /**
+   * Marks modal dialogs so mobile browser back navigation can dismiss them even though they do not
+   * suspend Electron window drag regions like `dismissible` menus and popovers.
+   */
+  modal?: boolean
 }
 
 interface OverlayStore {
@@ -77,6 +83,34 @@ export function useOverlayPresence(shown: boolean, options?: OverlayOptions): vo
   }, [id, shown, dismissible])
 }
 
+function createEscapeDetails(): {
+  reason: 'escape-key'
+  event: Event
+  cancel: () => void
+  allowPropagation: () => void
+  isCanceled: boolean
+  isPropagationAllowed: boolean
+  trigger: undefined
+} {
+  const event =
+    typeof KeyboardEvent === 'function'
+      ? new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+      : ({} as Event)
+  return {
+    reason: 'escape-key',
+    event,
+    cancel() {
+      this.isCanceled = true
+    },
+    allowPropagation() {
+      this.isPropagationAllowed = true
+    },
+    isCanceled: false,
+    isPropagationAllowed: false,
+    trigger: undefined,
+  }
+}
+
 /** Reports a root's open state to the store, and hands Base UI a change handler of its own. */
 export function useOverlayRoot<Details>(
   open: boolean | undefined,
@@ -84,10 +118,11 @@ export function useOverlayRoot<Details>(
   onOpenChange?: (open: boolean, details: Details) => void,
   options?: OverlayOptions,
 ): (open: boolean, details: Details) => void {
+  const id = useId()
   const [self, setSelf] = useState(open ?? defaultOpen ?? false)
   const shown = open ?? self
   useOverlayPresence(shown, options)
-  return useCallback(
+  const change = useCallback(
     (next: boolean, details: Details) => {
       onOpenChange?.(next, details)
       if (!(details as { isCanceled?: boolean } | undefined)?.isCanceled) {
@@ -96,4 +131,16 @@ export function useOverlayRoot<Details>(
     },
     [onOpenChange],
   )
+  const changeRef = useRef(change)
+  useEffect(() => {
+    changeRef.current = change
+  }, [change])
+  const trackBack = Boolean(options?.dismissible || options?.modal)
+  useEffect(() => {
+    setBackLayer(id, shown && trackBack, () => {
+      changeRef.current(false, createEscapeDetails() as Details)
+    })
+    return () => setBackLayer(id, false)
+  }, [id, shown, trackBack])
+  return change
 }

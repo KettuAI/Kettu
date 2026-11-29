@@ -23,6 +23,7 @@ import {
 import type { VersionSummary } from '@shared/artifacts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -92,6 +93,7 @@ export function ToolPop({
   const ref = useRef<HTMLDivElement>(null)
   const offscreen = usePopPlace(ref, at, width, !inline, { clip, live: liveAnchor })
   const reduce = useReducedMotionConfig()
+  useBackLayer(!inline, onClose)
   return (
     <motion.div
       ref={ref}
