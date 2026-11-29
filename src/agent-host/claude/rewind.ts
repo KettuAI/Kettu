@@ -107,12 +107,27 @@ function findPrompt(
   return same[point.occurrence - 1] ?? null
 }
 
-/** A fork's uuids by the ones they were copied from, which `forkedFrom` names. */
-export function forkedUuids(records: readonly TranscriptRecord[]): Record<string, string> {
+/**
+ * A fork's uuids by the ones they were copied from, which `forkedFrom` names.
+ * When `source` is also a fork, its copied ids are chained through to the new fork's uuids so
+ * entries still holding the earlier session's ids remap in one step.
+ */
+export function forkedUuids(
+  records: readonly TranscriptRecord[],
+  source?: readonly TranscriptRecord[],
+): Record<string, string> {
   const out: Record<string, string> = {}
   for (const record of records) {
     const from = (record.forkedFrom as { messageUuid?: unknown } | undefined)?.messageUuid
     if (typeof from === 'string' && typeof record.uuid === 'string') out[from] = record.uuid
+  }
+  if (source) {
+    for (const record of source) {
+      const from = (record.forkedFrom as { messageUuid?: unknown } | undefined)?.messageUuid
+      if (typeof from !== 'string' || typeof record.uuid !== 'string') continue
+      const mapped = out[record.uuid]
+      if (mapped && !(from in out)) out[from] = mapped
+    }
   }
   return out
 }

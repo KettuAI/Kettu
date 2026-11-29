@@ -10166,10 +10166,16 @@ export class SessionManager {
    */
   private neverAnswered(live: Live, error: unknown): boolean {
     if (!(error instanceof AgentRequestError) || !unknownSession(error)) return false
-    return !live.thread.order.some((id) => {
-      const kind = live.thread.byId[id]?.kind
-      return kind === 'agent' || kind === 'thought' || kind === 'tool' || kind === 'turn_end'
-    })
+    const answered = (entry: ThreadEntry | undefined): boolean =>
+      entry !== undefined &&
+      (entry.kind === 'agent' ||
+        entry.kind === 'thought' ||
+        entry.kind === 'tool' ||
+        (entry.kind === 'turn_end' && entry.stopReason !== 'cancelled'))
+    return (
+      !live.thread.order.some((id) => answered(live.thread.byId[id])) &&
+      !(live.setAside ?? []).some(({ entry }) => answered(entry))
+    )
   }
 
   /**
@@ -11969,10 +11975,19 @@ export class SessionManager {
     live.unread = false
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
-    for (const entry of entries) live.counter = Math.max(live.counter, idNumber(entry.id))
+    const forkRefs = setup.refs ? new Map(Object.entries(setup.refs)) : null
+    const forkedEntries =
+      forkRefs && forkRefs.size > 0
+        ? entries.map((entry) => {
+            if (entry.kind !== 'user' || !entry.agentRef) return entry
+            const ref = forkRefs.get(entry.agentRef)
+            return ref ? { ...entry, agentRef: ref } : entry
+          })
+        : entries
+    for (const entry of forkedEntries) live.counter = Math.max(live.counter, idNumber(entry.id))
     this.emit(
       live,
-      entries.map((entry) => ({ op: 'entry.add', entry })),
+      forkedEntries.map((entry) => ({ op: 'entry.add', entry })),
     )
     // Until its values are set, the fork shows and stores the source's, so one closed or stopped
     // meanwhile gets them from its next attach. It takes its connection only then, as an attach
@@ -15288,7 +15303,7 @@ export class SessionManager {
       this.assertRegistered(sessionId)
       let live = await this.revive(sessionId)
       const status = live.thread.session.status
-      if (!live.connection && status !== 'closed') throw busyError(status)
+      if ((!live.connection && status !== 'closed') || live.rewinding) throw busyError(status)
       const option = live.thread.session.config.find((o) => o.id === optionId)
       if (!option) throw invalidParams(t('session.noConfigOption', { option: optionId }))
       if (!isValueOf(option, value)) {

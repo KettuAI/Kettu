@@ -206,6 +206,8 @@ export interface SessionSetup {
 /** A session the agent opened, with its own id for it. */
 export interface OpenedSession extends SessionSetup {
   sessionId: string
+  /** The ids of the prompts copied into a fork, by the ids they had, where the fork gave them new ones. */
+  refs?: Record<string, string>
 }
 
 export interface ListedSession {
