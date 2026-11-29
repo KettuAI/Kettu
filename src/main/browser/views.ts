@@ -12,6 +12,7 @@ import {
   desktopViewportFor,
   fitPageViewport,
   isAnnotatableBrowserUrl,
+  isUsableBrowserFrame,
   MAX_SESSION_TABS,
   PAGE_SIZES,
   samePageSize,
@@ -574,6 +575,9 @@ export class BrowserViews {
   }
 
   setBounds(sessionId: string, bounds: BrowserBounds): void {
+    // Ignore transient degenerate frames (e.g. a narrow mount/collapse strip) so they never mark
+    // the browser framed, poison `lastBounds`, or freeze an agent tab at an extreme aspect ratio.
+    if (!isUsableBrowserFrame(bounds)) return
     const browser = this.browser(sessionId)
     const first = !browser.framed
     const selectedBefore = this.selectedTab(browser)
@@ -582,8 +586,10 @@ export class BrowserViews {
     browser.framed = true
     this.lastBounds = bounds
     for (const tab of this.tabsOf(browser)) {
-      // Lock the first real pane frame for an agent turn that started before the pane mounted.
-      if (first) this.freezeDesktopIfNeeded(tab)
+      // Lock the first real pane frame for an agent turn that started before the pane mounted,
+      // clearing any stale pre-frame freeze so the tab recovers cleanly once settled.
+      if (first) tab.frozenDesktop = null
+      this.freezeDesktopIfNeeded(tab)
       this.place(tab)
     }
     if (first) {
@@ -1722,8 +1728,9 @@ export class BrowserViews {
   /** The pane frame used to lay out `tab`: its browser's real frame once reported, else the last known frame. */
   private frameFor(tab: Tab): BrowserBounds {
     const browser = this.browsers.get(tab.sessionId)
-    if (browser?.framed) return browser.bounds
-    return this.lastBounds ?? DEFAULT_BOUNDS
+    if (browser?.framed && isUsableBrowserFrame(browser.bounds)) return browser.bounds
+    if (this.lastBounds && isUsableBrowserFrame(this.lastBounds)) return this.lastBounds
+    return DEFAULT_BOUNDS
   }
 
   /** Whether `tab`'s desktop viewport should stay frozen against panel resizes right now. */
@@ -1733,11 +1740,11 @@ export class BrowserViews {
     return this.browsers.get(tab.sessionId)?.strip.agent === tab.id
   }
 
-  /** Freezes `tab`'s resolved desktop dimensions once its browser has a real frame. */
+  /** Freezes `tab`'s resolved desktop dimensions once its browser has a usable real frame. */
   private freezeDesktopIfNeeded(tab: Tab): boolean {
     if (!this.shouldFreezeDesktop(tab) || tab.frozenDesktop !== null) return false
     const browser = this.browsers.get(tab.sessionId)
-    if (!browser?.framed) return false
+    if (!browser?.framed || !isUsableBrowserFrame(browser.bounds)) return false
     tab.frozenDesktop = desktopViewportFor(browser.bounds)
     return true
   }
