@@ -453,6 +453,11 @@ export interface SessionRecord {
    */
   systemPromptSentTo?: string
   /**
+   * The next-message suggestion route pinned when this Antigravity session received its prompt
+   * instructions, so resumed sessions stay aligned with what the agent was told at start.
+   */
+  suggestRoute?: 'marker' | 'tool' | 'off'
+  /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
    * takes the same values, so the prompt cache that run left still matches; cleared once taken.
    */
@@ -1350,6 +1355,11 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(isString(item.systemPromptSentTo) && item.systemPromptSentTo !== ''
         ? { systemPromptSentTo: item.systemPromptSentTo }
+        : {}),
+      ...(item.suggestRoute === 'marker' ||
+      item.suggestRoute === 'tool' ||
+      item.suggestRoute === 'off'
+        ? { suggestRoute: item.suggestRoute }
         : {}),
       ...outsideOf(item.outside),
       ...(isString(item.outsideTail) && item.outsideTail !== ''

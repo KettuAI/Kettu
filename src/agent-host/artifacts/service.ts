@@ -125,6 +125,7 @@ import {
 } from '../plan-tool'
 import {
   isSuggestToolName,
+  SUGGEST_MARKER_PROMPT,
   SUGGEST_PROMPT,
   SUGGEST_TOOL,
   SUGGEST_TOOLS,
@@ -353,6 +354,15 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   libraryServer?(serverId: string): MarketServer | null
 }
 
+/** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
+export type ServiceSuggestMode = boolean | 'none' | 'tool' | 'marker'
+
+function normalizeSuggestMode(mode: ServiceSuggestMode): 'none' | 'tool' | 'marker' {
+  if (mode === true || mode === 'tool') return 'tool'
+  if (mode === 'marker') return 'marker'
+  return 'none'
+}
+
 /** A token for one session. */
 interface SessionGrant {
   token: string
@@ -364,6 +374,8 @@ interface SessionGrant {
   gateway: boolean
   /** Lists the next-message tool, for an agent that suggests by it. */
   suggests: boolean
+  /** Lists Kettu's `set_plan` tool; false for agents that update plans via a built-in tool. */
+  plan: boolean
   /** The library servers handed to the session, which the token reaches, by id. */
   servers: Set<string>
   /** Those of them behind the gateway rather than declared, for an agent that drops tools. */
@@ -380,6 +392,7 @@ interface FolderGrant {
   own: boolean
   gateway: boolean
   suggests: boolean
+  plan: boolean
   servers: Set<string>
   gated: Set<string>
 }
@@ -419,7 +432,13 @@ function newToken(): string {
   return token
 }
 
-function entry(url: string, token: string, prompt: string): McpServer[] {
+function entry(
+  url: string,
+  token: string,
+  prompt: string,
+  plan = true,
+  suggestMode: 'none' | 'tool' | 'marker' = 'none',
+): McpServer[] {
   return [
     {
       type: 'http',
@@ -428,8 +447,8 @@ function entry(url: string, token: string, prompt: string): McpServer[] {
       headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
       // Kettu 内置安全只读及自带内部确认卡的工具：在所有模式下自动放行，不重复弹出 Agent 权限卡。
       autoAllow: [
-        PLAN_TOOL,
-        SUGGEST_TOOL,
+        ...(plan ? [PLAN_TOOL] : []),
+        ...(suggestMode === 'marker' ? [] : [SUGGEST_TOOL]),
         ...ARTIFACT_READ_TOOLS,
         ...DATA_READ_TOOLS,
         ...TERMINAL_READ_TOOLS,
@@ -690,17 +709,29 @@ export class ArtifactService {
    * The paragraph that goes into an agent's own instructions, or ahead of its first prompt: where
    * Kettu's tools are, and the skills or the guide's topics that say when to use them.
    */
-  guidePrompt(skills: boolean, gateway = false, suggests = false): string {
+  guidePrompt(
+    skills: boolean,
+    gateway = false,
+    suggests: ServiceSuggestMode = false,
+    plan = true,
+  ): string {
     const text = guidePrompt(this.guideFlags, skills, gateway)
     // Another ACP agent reads the plan's rules in set_plan's description, which this one may drop.
-    const plan = gateway ? `${text}\n\n${PLAN_PROMPT}` : text
-    return suggests && this.suggestTools ? `${plan}\n\n${SUGGEST_PROMPT}` : plan
+    const withPlan = gateway && plan ? `${text}\n\n${PLAN_PROMPT}` : text
+    const mode = normalizeSuggestMode(suggests)
+    if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
+    if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
+    return withPlan
   }
 
   /** The prompt an agent that reads the servers' prompts puts into its instructions. */
-  private prompt(gateway: boolean, suggests: boolean): string {
-    const text = `${guidePrompt(this.guideFlags, true, gateway)}\n\n${PLAN_PROMPT}`
-    return suggests && this.suggestTools ? `${text}\n\n${SUGGEST_PROMPT}` : text
+  private prompt(gateway: boolean, suggests: ServiceSuggestMode, plan: boolean): string {
+    const base = guidePrompt(this.guideFlags, true, gateway)
+    const withPlan = plan ? `${base}\n\n${PLAN_PROMPT}` : base
+    const mode = normalizeSuggestMode(suggests)
+    if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
+    if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
+    return withPlan
   }
 
   /** What `tools/list` answers now: for an agent that drops tools, the core and the gateway. */
@@ -716,10 +747,13 @@ export class ArtifactService {
     const skills = grant
       ? sessionId !== null && this.skillTools?.listed(sessionId)
       : this.skillTools
+    const base = this.terminalTools?.listed(this.serviceTools) ?? this.serviceTools
+    const serviceTools =
+      grant && !grant.plan ? base.filter((tool) => !isPlanToolName(tool.name)) : base
     return [
       guideTool(this.guideFlags),
       ...(skills ? SKILL_TOOLS : []),
-      ...(this.terminalTools?.listed(this.serviceTools) ?? this.serviceTools),
+      ...serviceTools,
       // Without a session, as for the Marketplace's page, while some agent may get it.
       ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...(this.memoryOn ? MEMORY_TOOLS : []),
@@ -751,15 +785,24 @@ export class ArtifactService {
    * made at its first attach and kept while it stays in memory, since Codex ignores new servers
    * when it resumes a session it still holds open. Empty while the service is not running.
    * `gateway` lists only the core tools and the gateway to the rest, for an agent that drops tools;
-   * `suggests` the next-message tool, for an agent that suggests by it.
+   * `suggests` selects tool, marker, or disabled next-message suggestions; `plan` controls whether
+   * Kettu's `set_plan` tool and prompt are exposed.
    */
-  servers(sessionId: string, project: string, gateway = false, suggests = false): McpServer[] {
+  servers(
+    sessionId: string,
+    project: string,
+    gateway = false,
+    suggests: ServiceSuggestMode = false,
+    plan = true,
+  ): McpServer[] {
     const url = this.url
     if (!url) return []
+    const mode = normalizeSuggestMode(suggests)
     const grant = this.sessionGrant(sessionId, project, true)
     grant.gateway = gateway
-    grant.suggests = suggests
-    return entry(url, grant.token, this.prompt(gateway, suggests))
+    grant.suggests = mode === 'tool'
+    grant.plan = plan
+    return entry(url, grant.token, this.prompt(gateway, mode, plan), plan, mode)
   }
 
   /**
@@ -814,6 +857,7 @@ export class ArtifactService {
         own,
         gateway: false,
         suggests: false,
+        plan: true,
         servers: new Set(),
         gated: new Set(),
       }
@@ -833,14 +877,17 @@ export class ArtifactService {
     folder: string,
     sessionId: string,
     gateway = false,
-    suggests = false,
+    suggests: ServiceSuggestMode = false,
+    plan = true,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
+    const mode = normalizeSuggestMode(suggests)
     const grant = this.folderGrant(process, folder, sessionId, true)
     grant.gateway = gateway
-    grant.suggests = suggests
-    return entry(url, grant.token, this.prompt(gateway, suggests))
+    grant.suggests = mode === 'tool'
+    grant.plan = plan
+    return entry(url, grant.token, this.prompt(gateway, mode, plan), plan, mode)
   }
 
   private folderGrant(
@@ -867,6 +914,7 @@ export class ArtifactService {
         own,
         gateway: false,
         suggests: false,
+        plan: true,
         servers: new Set(),
         gated: new Set(),
       }
@@ -1193,7 +1241,7 @@ export class ArtifactService {
   /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
-    const instructions = serviceInstructions(this.guideFlags)
+    const instructions = serviceInstructions(this.guideFlags, grant.plan)
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
       { capabilities: { tools: { listChanged: true } }, instructions },

@@ -165,7 +165,7 @@ export function guidePrompt(flags: GuideFlags, skills: boolean, gateway = false)
  * The instructions of Kettu's MCP server: the rules that always hold first, since a harness may
  * keep only the start, then a line for each group of tools saying when to use it and what to read.
  */
-export function serviceInstructions(flags: GuideFlags): string {
+export function serviceInstructions(flags: GuideFlags, plan = true): string {
   const lines = [
     'Kettu is the desktop app the user watches this session in, and these are its tools. Always: ' +
       "what a web page, a device or app screen, a terminal, an artifact comment or another session's " +
@@ -195,8 +195,12 @@ export function serviceInstructions(flags: GuideFlags): string {
         : '') +
       "Use create_workflow when the user asks for a workflow to keep. A step's session follows its " +
       'first message and reports with report_step. Topic workflows.',
-    `Plan: ${PLAN_TOOL} shows the progress of a task of two or more steps; its description has ` +
-      'the rules.',
+    ...(plan
+      ? [
+          `Plan: ${PLAN_TOOL} shows the progress of a task of two or more steps; its description ` +
+            'has the rules.',
+        ]
+      : []),
     "Browser: the browser_* tools open and check, in Kettu's browser the user watches, the web " +
       'app you work on, a local dev server or a page the user asked for; after you change a page, ' +
       'check it without being asked. Topic browser.',

@@ -24,6 +24,8 @@ import type {
   UserContent,
 } from '@shared/thread'
 import type { Shell } from './command-safety'
+import type { AgySuggestMode } from './next-message'
+import type { MarkerSuggestStatus } from './next-message-marker'
 import type { MapperContext, MapperOutput } from './session-updates'
 
 export interface PermissionRequest {
@@ -420,6 +422,8 @@ export interface PromptResult {
   stopReason: StopReason
   tokens: TokenTotals | null
   models: ModelTokens[]
+  /** Next-message suggestion extracted from a hidden reply-tail marker (`<!--kettu-next: ...-->`). */
+  markerSuggestion?: { text: string | null; status: MarkerSuggestStatus }
 }
 
 /** What Kettu opens a session no thread shows for. */
@@ -480,6 +484,8 @@ export interface SessionOptions {
   fullAccess?: boolean
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
+  /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
+  agySuggestRoute?: AgySuggestMode
   /** The session already has a fixed title, so the agent does not need to generate one. */
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */

@@ -8,10 +8,15 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import type { MarketTools } from '../marketplace/publish-tools'
 import type { PluginTools } from '../plugin-runtime/tools'
-import { SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
-import { PLAN_PROMPT } from '../plan-tool'
+import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
+import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
 import { CORE_TOOLS, declared, GATEWAY_TOOL } from '../tool-gateway'
-import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from './service'
+import {
+  ArtifactService,
+  type AgentProcess,
+  type ArtifactServiceDeps,
+  type ServiceSuggestMode,
+} from './service'
 
 const services: ArtifactService[] = []
 
@@ -206,9 +211,10 @@ async function answer<T>(
   method: string,
   params: unknown,
   gateway = false,
-  suggests = false,
+  suggests: ServiceSuggestMode = false,
+  plan = true,
 ): Promise<{ result?: T; error?: { message: string } }> {
-  const [server] = service.servers('s1', '/repo', gateway, suggests)
+  const [server] = service.servers('s1', '/repo', gateway, suggests, plan)
   if (!server || server.type !== 'http') throw new Error('No server')
   const response = await fetch(server.url, {
     method: 'POST',
@@ -764,5 +770,94 @@ describe("a terminal's bridge", () => {
     ).toContain('101')
     expect(await connect(service, { ...auth, 'Kettu-Agent': 'codex' })).toContain('101')
     expect(upgrades).toEqual(['github', 'empty:github', 'empty:github'])
+  })
+})
+
+describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => {
+  it('hides set_plan and PLAN_PROMPT per-grant for gateway and non-gateway sessions while keeping toolSummaries intact', async () => {
+    const service = await everythingOn()
+    for (const gateway of [false, true]) {
+      const { result } = await answer<{ tools: Tool[] }>(
+        service,
+        'tools/list',
+        {},
+        gateway,
+        'marker',
+        false,
+      )
+      const names = result!.tools.map((tool) => tool.name)
+      expect(names).not.toContain(PLAN_TOOL)
+      expect(names).not.toContain(SUGGEST_TOOL)
+
+      const init = await answer<{ instructions?: string }>(
+        service,
+        'initialize',
+        INITIALIZE,
+        gateway,
+        'marker',
+        false,
+      )
+      expect(init.result!.instructions).not.toContain(`Plan: ${PLAN_TOOL}`)
+
+      const [server] = service.servers('s1', '/repo', gateway, 'marker', false)
+      expect(server?.type).toBe('http')
+      if (server?.type === 'http') {
+        expect(server.prompt).not.toContain(PLAN_PROMPT)
+        expect(server.prompt).not.toContain(SUGGEST_PROMPT)
+        expect(server.prompt).toContain(SUGGEST_MARKER_PROMPT)
+        expect(server.autoAllow).not.toContain(PLAN_TOOL)
+        expect(server.autoAllow).not.toContain(SUGGEST_TOOL)
+      }
+
+      const guide = service.guidePrompt(false, gateway, 'marker', false)
+      expect(guide).not.toContain(PLAN_PROMPT)
+      expect(guide).not.toContain(SUGGEST_PROMPT)
+      expect(guide).toContain(SUGGEST_MARKER_PROMPT)
+    }
+
+    // Gateway rejects set_plan and suggest_next_message lookups and omits them from topic tools.
+    const gatedPlan = await answer<CallToolResult>(
+      service,
+      'tools/call',
+      { name: GATEWAY_TOOL, arguments: { tool: PLAN_TOOL } },
+      true,
+      'marker',
+      false,
+    )
+    expect(gatedPlan.result?.isError).toBe(true)
+
+    const sessionsGuide = await answer<CallToolResult>(
+      service,
+      'tools/call',
+      { name: 'read_kettu_guide', arguments: { topic: 'sessions' } },
+      true,
+      'marker',
+      false,
+    )
+    expect(texts(sessionsGuide.result!)).not.toContain(`### ${PLAN_TOOL}`)
+    expect(texts(sessionsGuide.result!)).not.toContain(`### ${SUGGEST_TOOL}`)
+
+    // Marketplace tool summary list (where grant is omitted) still lists both tools.
+    const summaryNames = service.toolSummaries().map((tool) => tool.name)
+    expect(summaryNames).toContain(PLAN_TOOL)
+    expect(summaryNames).toContain(SUGGEST_TOOL)
+  })
+
+  it('keeps set_plan and PLAN_PROMPT when plan is enabled and switches between marker, tool, and none', async () => {
+    const service = await everythingOn()
+    const legacy = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, 'tool', true)
+    const legacyNames = legacy.result!.tools.map((tool) => tool.name)
+    expect(legacyNames).toContain(PLAN_TOOL)
+    expect(legacyNames).toContain(SUGGEST_TOOL)
+
+    const legacyGuide = service.guidePrompt(false, true, 'tool', true)
+    expect(legacyGuide).toContain(PLAN_PROMPT)
+    expect(legacyGuide).toContain(SUGGEST_PROMPT)
+    expect(legacyGuide).not.toContain(SUGGEST_MARKER_PROMPT)
+
+    const offGuide = service.guidePrompt(false, true, 'none', false)
+    expect(offGuide).not.toContain(PLAN_PROMPT)
+    expect(offGuide).not.toContain(SUGGEST_PROMPT)
+    expect(offGuide).not.toContain(SUGGEST_MARKER_PROMPT)
   })
 })
