@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { StopReason, ThreadEntry, ThreadState } from '@shared/thread'
 import { completedTurnDuration } from './entries/turn-end'
-import { buildItems, signatureOf, withoutHidden, type Item } from './thread-items'
+import {
+  buildItems,
+  shareSignatureSlot,
+  signatureOf,
+  withoutHidden,
+  type Item,
+} from './thread-items'
 
 function user(id: string, text = 'Hello'): ThreadEntry {
   return { kind: 'user', id, content: [{ type: 'text', text }] }
@@ -59,6 +65,39 @@ describe('signatureOf turn_end classification', () => {
       turnEnd('e5', 5_000, 'refusal'),
     ])
     expect(signatureOf(thread)).toBe('uaeEEEE')
+  })
+
+  it('reuses cached signatures in O(1) across shared slots without re-scanning state.order', () => {
+    const base = threadOf([user('u1'), agent('a1', 'Hello')])
+    expect(signatureOf(base)).toBe('ua')
+
+    let orderReads = 0
+    const next: ThreadState = {
+      session: base.session,
+      byId: { ...base.byId, a1: agent('a1', 'Hello world') },
+      get order(): string[] {
+        orderReads++
+        return base.order
+      },
+    }
+    shareSignatureSlot(base, next)
+    expect(signatureOf(next)).toBe('ua')
+    expect(orderReads).toBe(0)
+
+    // Sharing before the first computation also populates the shared slot on demand.
+    const uncomputed = threadOf([user('u2'), tool('t1')])
+    const chained: ThreadState = {
+      session: uncomputed.session,
+      byId: { ...uncomputed.byId },
+      get order(): string[] {
+        orderReads++
+        return uncomputed.order
+      },
+    }
+    shareSignatureSlot(uncomputed, chained)
+    expect(signatureOf(uncomputed)).toBe('ut')
+    expect(signatureOf(chained)).toBe('ut')
+    expect(orderReads).toBe(0)
   })
 })
 

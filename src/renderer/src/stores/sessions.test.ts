@@ -62,6 +62,70 @@ describe('sessions store indexing and deduplication', () => {
     expect(useSessionsStore.getState().byId).not.toBe(before)
   })
 
+  it('deduplicates summaries with structurally identical nested fields and detects nested changes', () => {
+    const rich = makeSummary('s-rich', {
+      status: 'running',
+      folders: ['/proj/a', '/proj/b'],
+      cache: { lastRequestAt: 1000, ttl: 300_000 },
+      activity: {
+        entryId: 't1',
+        toolKind: 'execute',
+        title: 'Run tests',
+        detail: 'pnpm test',
+        startedAt: 900,
+      },
+      plan: {
+        done: 1,
+        total: 3,
+        current: { index: 1, text: 'Optimize renderer' },
+        lastCompleted: { index: 0, text: 'Profile traces' },
+      },
+      task: { taskId: 'task-1', stepId: 'step-1', roundId: 'round-1' },
+      bot: { botId: 'bot-1', role: 'work', botName: 'Builder', botHandle: 'builder' },
+      pr: { number: 42, state: 'open', url: 'https://github.com/a/b/pull/42' },
+      prs: [
+        {
+          url: 'https://github.com/a/b/pull/42',
+          owner: 'a',
+          repo: 'b',
+          number: 42,
+          state: 'open',
+          failing: false,
+        },
+      ],
+      worktree: {
+        path: '/wt/a',
+        branch: 'feat/x',
+        base: 'main',
+        baseOid: 'a'.repeat(40),
+        state: 'ready',
+      },
+      agentWorktree: { path: '/wt/sub', branch: 'sub' },
+      lastTurn: { reason: 'end_turn', endedAt: 500 },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+
+    useSessionsStore.getState().upsert(rich)
+    const before = useSessionsStore.getState().byId
+
+    // Deep-cloned summary (as arrives over JSON RPC) must keep `byId` stable.
+    useSessionsStore.getState().upsert(structuredClone(rich))
+    expect(useSessionsStore.getState().byId).toBe(before)
+
+    // Changing a single nested field must update the store.
+    const nextPlan = structuredClone(rich)
+    nextPlan.plan!.done = 2
+    useSessionsStore.getState().upsert(nextPlan)
+    const afterPlan = useSessionsStore.getState().byId
+    expect(afterPlan).not.toBe(before)
+    expect(afterPlan['s-rich']?.plan?.done).toBe(2)
+
+    const nextCache = structuredClone(nextPlan)
+    nextCache.cache!.lastRequestAt = 2000
+    useSessionsStore.getState().upsert(nextCache)
+    expect(useSessionsStore.getState().byId).not.toBe(afterPlan)
+  })
+
   it('indexes projects, scratch hosts, pinned trees, needs-you trees, and harness counts', () => {
     const byId: Record<string, SessionSummary> = {
       p1: makeSummary('p1', { projectPath: '/proj/a', updatedAt: 10 }),

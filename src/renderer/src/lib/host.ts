@@ -312,8 +312,30 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
 
 /** A host's event as the window names folders, with the sessions it names learned. */
 export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
+  if (event.type === 'session.patches') {
+    sessionHosts.set(event.batch.sessionId, hostId)
+    for (const patch of event.batch.patches) {
+      switch (patch.op) {
+        case 'entry.appendText':
+        case 'entry.appendOutput':
+        case 'thread.reset':
+        case 'thread.truncate':
+          break
+        case 'entry.add':
+          qualify(hostId, patch.entry, 0)
+          break
+        case 'entry.update':
+        case 'session.update':
+          qualify(hostId, patch.changes, 0)
+          break
+        default:
+          qualify(hostId, patch, 0)
+          break
+      }
+    }
+    return event
+  }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
-  if (event.type === 'session.patches') sessionHosts.set(event.batch.sessionId, hostId)
   if (event.type.startsWith('artifacts.')) {
     const { id, artifactId } = event as { id?: unknown; artifactId?: unknown }
     const named = typeof id === 'string' ? id : artifactId
@@ -490,10 +512,11 @@ function qualify(hostId: string, value: unknown, depth: number): void {
     record.importedProjectPath = onHost(hostId, record.importedProjectPath)
   }
   // A session's worktrees are folders of its host too, which its panels open.
-  for (const key of ['worktree', 'agentWorktree']) {
-    qualifyWorktree(hostId, record[key])
-  }
-  for (const item of Object.values(record)) {
+  if (record.worktree !== undefined) qualifyWorktree(hostId, record.worktree)
+  if (record.agentWorktree !== undefined) qualifyWorktree(hostId, record.agentWorktree)
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    const item = record[key]
     if (typeof item === 'object' && item !== null) qualify(hostId, item, depth + 1)
   }
 }

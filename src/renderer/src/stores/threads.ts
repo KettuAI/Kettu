@@ -21,6 +21,7 @@ import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
+import { shareSignatureSlot } from '@renderer/features/session/thread-items'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -210,6 +211,22 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot): void {
   }
 }
 
+/**
+ * Whether applying `patches` to `state` is guaranteed not to change entry order or any entry's
+ * structural signature character, so the cached signature slot can be reused in O(1).
+ */
+function preservesSignature(state: ThreadState, patches: readonly Patch[]): boolean {
+  for (const patch of patches) {
+    if (patch.op === 'entry.appendText' || patch.op === 'session.update') continue
+    if (patch.op === 'entry.appendOutput') {
+      const entry = state.byId[patch.id]
+      if (!entry || (entry.kind === 'tool' && entry.status !== 'completed')) continue
+    }
+    return false
+  }
+  return true
+}
+
 function flush(): void {
   frame = 0
   const batches = queue
@@ -242,24 +259,31 @@ function flush(): void {
       continue
     }
     try {
-      const live = replica.state.session.status !== 'starting'
+      const prevState = replica.state
+      const live = prevState.session.status !== 'starting'
       const resets = batch.patches.some((patch) => patch.op === 'thread.reset')
       if (sending.has(batch.sessionId) || suggestionHolds.has(batch.sessionId)) {
         markSupersededFromPatches(batch.sessionId, batch.patches)
       }
-      let state = applyPatches(replica.state, batch.patches, {
+      const hadSending = sending.has(batch.sessionId)
+      let state = applyPatches(prevState, batch.patches, {
         partial: replica.older !== null,
       })
       if (resets) {
-        if (sending.has(batch.sessionId)) state = settleSnapshot(batch.sessionId, state)
+        if (hadSending) state = settleSnapshot(batch.sessionId, state)
         if (suggestionHolds.has(batch.sessionId)) state = withClearedSuggestion(state)
       } else {
         const matched = matchBatchEchoes(batch)
         if (live) markFresh(batch, matched.entries)
-        if (sending.has(batch.sessionId)) {
+        if (hadSending) {
           state = applySettledSending(batch.sessionId, state, matched, batch.patches)
-        } else if (suggestionHolds.has(batch.sessionId)) {
-          state = withClearedSuggestion(state)
+        } else {
+          if (preservesSignature(prevState, batch.patches)) {
+            shareSignatureSlot(prevState, state)
+          }
+          if (suggestionHolds.has(batch.sessionId)) {
+            state = withClearedSuggestion(state)
+          }
         }
       }
       next ??= { ...replicas }
@@ -632,7 +656,9 @@ function hasPendingSend(sessionId: string): boolean {
 
 function withClearedSuggestion(state: ThreadState): ThreadState {
   if (state.session.suggestion == null) return state
-  return { ...state, session: { ...state.session, suggestion: null } }
+  const next = { ...state, session: { ...state.session, suggestion: null } }
+  shareSignatureSlot(state, next)
+  return next
 }
 
 function withRestoredSuggestion(
@@ -650,7 +676,9 @@ function withRestoredSuggestion(
   ) {
     return state
   }
-  return { ...state, session: { ...state.session, suggestion: previous } }
+  const next = { ...state, session: { ...state.session, suggestion: previous } }
+  shareSignatureSlot(state, next)
+  return next
 }
 
 function markSupersededFromPatches(sessionId: string, patches: readonly Patch[]): void {

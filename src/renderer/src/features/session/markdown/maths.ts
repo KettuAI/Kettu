@@ -204,25 +204,61 @@ function indentOf(line: string): number {
   return width
 }
 
-/**
- * Writes each `\[...\]` that starts a line and ends one as a `$$` block, the form the renderer
- * splits and parses as one formula: Markdown would take `\[` as an escaped bracket and the lines
- * between as text, and a line in it starting with `+` or `-` as a list. Code blocks and lines
- * indented as code stay as written. While `live`, a `\[` that has not closed yet becomes an open
- * block, which shows its source until it does.
- */
-export function fenceBracketMath(markdown: string, live: boolean): string {
-  if (!markdown.includes('\\[')) return markdown
-  const lines = markdown.split(/(?<=\n)/)
-  let out = ''
-  let fence: string | null = null
-  let inList = false
-  let blankBefore = true
+/** Incremental scan state up to the last settled newline boundary. */
+export interface BracketMathState {
+  input: string
+  live: boolean
+  output: string
+  /** True once `\[` has appeared and the scanner tracks fences/lists/blanks across chunks. */
+  active: boolean
+  settledInput: string
+  settledOutput: string
+  fence: string | null
+  inList: boolean
+  blankBefore: boolean
+}
+
+function scanBracketMath(
+  tail: string,
+  live: boolean,
+  initialFence: string | null,
+  initialInList: boolean,
+  initialBlankBefore: boolean,
+): {
+  tailOut: string
+  settledEnd: number
+  settledTailOut: string
+  settledFence: string | null
+  settledInList: boolean
+  settledBlankBefore: boolean
+} {
+  const lines = tail.split(/(?<=\n)/)
+  let tailOut = ''
+  let fence = initialFence
+  let inList = initialInList
+  let blankBefore = initialBlankBefore
+  let consumed = 0
+  let canSettle = true
+  let settledEnd = 0
+  let settledTailOut = ''
+  let settledFence = initialFence
+  let settledInList = initialInList
+  let settledBlankBefore = initialBlankBefore
+
+  const settle = () => {
+    settledEnd = consumed
+    settledTailOut = tailOut
+    settledFence = fence
+    settledInList = inList
+    settledBlankBefore = blankBefore
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const body = line.replace(/\r?\n$/, '')
     if (fence !== null) {
-      out += line
+      tailOut += line
+      consumed += line.length
       const close = FENCE.exec(body)
       if (
         close &&
@@ -232,13 +268,16 @@ export function fenceBracketMath(markdown: string, live: boolean): string {
       ) {
         fence = null
       }
+      if (canSettle && line.endsWith('\n')) settle()
       continue
     }
     const fenceOpen = FENCE.exec(body)
     if (fenceOpen) {
       fence = fenceOpen[1]!
-      out += line
+      tailOut += line
+      consumed += line.length
       blankBefore = false
+      if (canSettle && line.endsWith('\n')) settle()
       continue
     }
     const blank = body.trim() === ''
@@ -250,20 +289,148 @@ export function fenceBracketMath(markdown: string, live: boolean): string {
     const indentedCode = blankBefore && !inList && indentOf(body) >= 4
     blankBefore = blank
     if (!open || indentedCode) {
-      out += line
+      tailOut += line
+      consumed += line.length
+      if (canSettle && line.endsWith('\n')) settle()
       continue
     }
     const block = bracketBlock(lines, i, open)
-    if (block === null || (!block.closed && !live)) {
-      out += line
+    if (block === null) {
+      tailOut += line
+      consumed += line.length
+      if (canSettle && line.endsWith('\n')) settle()
       continue
     }
-    out += block.text
+    if (!block.closed) {
+      canSettle = false
+      if (!live) {
+        tailOut += line
+        consumed += line.length
+        continue
+      }
+      tailOut += block.text
+      break
+    }
+    tailOut += block.text
+    for (let j = i; j <= block.end; j++) consumed += lines[j]!.length
+    const endLine = lines[block.end]!
     i = block.end
     blankBefore = false
-    if (!block.closed) break
+    // Only settle a closed block once its closing line ends with `\n`, otherwise trailing non-space
+    // characters appended on the next chunk could invalidate the block.
+    if (canSettle && endLine.endsWith('\n')) settle()
   }
-  return out
+
+  return {
+    tailOut,
+    settledEnd,
+    settledTailOut,
+    settledFence,
+    settledInList,
+    settledBlankBefore,
+  }
+}
+
+/**
+ * Incremental version of `fenceBracketMath`: reuses the settled prefix from `previous` while
+ * `markdown` only grows, scanning only the unsettled tail on each streaming frame.
+ */
+export function fenceBracketMathIncremental(
+  markdown: string,
+  live: boolean,
+  previous?: BracketMathState,
+): BracketMathState {
+  if (previous && previous.input === markdown && previous.live === live) return previous
+
+  if (
+    previous &&
+    !previous.active &&
+    markdown.length >= previous.input.length &&
+    markdown.startsWith(previous.input)
+  ) {
+    // Rewind 1 char so `\[` split across chunk boundaries (`\` + `[`) is still caught.
+    const probeStart = Math.max(0, previous.input.length - 1)
+    if (markdown.indexOf('\\[', probeStart) === -1) {
+      return {
+        input: markdown,
+        live,
+        output: markdown,
+        active: false,
+        settledInput: '',
+        settledOutput: '',
+        fence: null,
+        inList: false,
+        blankBefore: true,
+      }
+    }
+  }
+
+  if (
+    previous &&
+    previous.active &&
+    markdown.length >= previous.settledInput.length &&
+    markdown.startsWith(previous.settledInput)
+  ) {
+    const baseOffset = previous.settledInput.length
+    const tail = markdown.slice(baseOffset)
+    const { tailOut, settledEnd, settledTailOut, settledFence, settledInList, settledBlankBefore } =
+      scanBracketMath(tail, live, previous.fence, previous.inList, previous.blankBefore)
+    const output = previous.settledOutput + tailOut
+    const settledInput =
+      settledEnd > 0 ? markdown.slice(0, baseOffset + settledEnd) : previous.settledInput
+    const settledOutput =
+      settledEnd > 0 ? previous.settledOutput + settledTailOut : previous.settledOutput
+    return {
+      input: markdown,
+      live,
+      output,
+      active: true,
+      settledInput,
+      settledOutput,
+      fence: settledEnd > 0 ? settledFence : previous.fence,
+      inList: settledEnd > 0 ? settledInList : previous.inList,
+      blankBefore: settledEnd > 0 ? settledBlankBefore : previous.blankBefore,
+    }
+  }
+
+  if (!markdown.includes('\\[')) {
+    return {
+      input: markdown,
+      live,
+      output: markdown,
+      active: false,
+      settledInput: '',
+      settledOutput: '',
+      fence: null,
+      inList: false,
+      blankBefore: true,
+    }
+  }
+
+  const { tailOut, settledEnd, settledTailOut, settledFence, settledInList, settledBlankBefore } =
+    scanBracketMath(markdown, live, null, false, true)
+  return {
+    input: markdown,
+    live,
+    output: tailOut,
+    active: true,
+    settledInput: settledEnd > 0 ? markdown.slice(0, settledEnd) : '',
+    settledOutput: settledEnd > 0 ? settledTailOut : '',
+    fence: settledEnd > 0 ? settledFence : null,
+    inList: settledEnd > 0 ? settledInList : false,
+    blankBefore: settledEnd > 0 ? settledBlankBefore : true,
+  }
+}
+
+/**
+ * Writes each `\[...\]` that starts a line and ends one as a `$$` block, the form the renderer
+ * splits and parses as one formula: Markdown would take `\[` as an escaped bracket and the lines
+ * between as text, and a line in it starting with `+` or `-` as a list. Code blocks and lines
+ * indented as code stay as written. While `live`, a `\[` that has not closed yet becomes an open
+ * block, which shows its source until it does.
+ */
+export function fenceBracketMath(markdown: string, live: boolean): string {
+  return fenceBracketMathIncremental(markdown, live).output
 }
 
 /** The `$$` block for the `\[` on `lines[start]`, or null when its first `\]` ends no line. */

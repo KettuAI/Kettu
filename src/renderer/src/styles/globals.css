@@ -1036,8 +1036,16 @@
 }
 
 /* The running turn's dots (features/session/turn-dots.tsx): each runs one of these on its own
-   delay into the phase's loop, so phases differ only in which dot lights when. */
-[data-turn-dots] circle {
+   delay into the phase's loop, so phases differ only in which dot lights when. `contain: strict`
+   isolates the 3x3 grid and keeps the opacity keyframes on the compositor thread. */
+[data-turn-dots] {
+  contain: strict;
+}
+[data-turn-dots] > span {
+  width: 70%;
+  height: 70%;
+  border-radius: 9999px;
+  background: currentColor;
   opacity: 0.22;
 }
 @keyframes turn-dot-trail {
@@ -1158,7 +1166,7 @@
     animation: none !important;
   }
   /* Held, not removed: each dot keeps the frame its delay starts it on. */
-  [data-turn-dots] circle {
+  [data-turn-dots] > span {
     animation-play-state: paused !important;
   }
   /* The jump button's dots hold their frame and change at once; it neither nudges nor shakes. */
@@ -1198,7 +1206,7 @@
   & [data-sd-animate-marker]::marker {
     animation: none !important;
   }
-  & [data-turn-dots] circle {
+  & [data-turn-dots] > span {
     animation-play-state: paused !important;
   }
   & [data-jump-dots] circle {
@@ -1223,10 +1231,21 @@
   & .animate-breathe,
   & .shimmer,
   & [data-caret],
-  & [data-turn-dots] circle,
+  & [data-turn-dots] > span,
   & [data-jump-dots] circle,
   & .ks-status__glint,
   & .ks-status__glint::after,
+  &
+    .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  &
+    .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(ul, ol):last-child
+    > li:last-child::after,
   & .ui-ansc__glint,
   & .ui-ansc__glint::after,
   & .ui-ansc__mark-big,
@@ -1235,8 +1254,19 @@
   & .ui-tcc__glint,
   & .ui-tcc__glint > span,
   & .ui-tcc__spinner,
-  & .ui-shm,
-  & .ui-shm-text {
+  & .ui-thinkc__glint,
+  & .ui-thinkc__glint::after,
+  & .ui-thinkc__mark i,
+  & .ui-thinkc__dot,
+  & .ui-stc__glint,
+  & .ui-stc__glint::after,
+  & .ui-stc__step-icon[data-status='active'] svg,
+  & .ui-cwc__glint,
+  & .ui-cwc__glint::after,
+  & .ui-shm::after,
+  & .ui-shm-text__glint,
+  & .ui-shm-text__glint::after,
+  & .ui-shm-text__glint > span {
     animation-play-state: paused !important;
   }
 }
@@ -1982,7 +2012,6 @@
   width: 12px;
   height: 12px;
   flex: none;
-  fill: currentColor;
   color: var(--thread-fox);
 }
 .block-drawing-toggle {

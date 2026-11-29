@@ -62,8 +62,7 @@ import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { githubAlerts } from './github-alerts'
 import { bareReferenceNumber } from './github-refs'
-import { fenceInlineSvg } from './inline-svg'
-import { fenceBracketMath } from './maths'
+import { preprocessMarkdown } from './preprocess'
 import { cjkPlugin, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
@@ -325,6 +324,15 @@ const linkSafety = { enabled: false }
 // The blocks and tables draw their own actions (code-frame.tsx, markdown-table.tsx).
 const controls = false
 
+/** Preprocessed markdown (`fenceInlineSvg` + `fenceBracketMath`), reusing settled prefixes while streaming. */
+function usePreprocessedMarkdown(markdown: string, live: boolean): string {
+  const [state, setState] = useState(() => preprocessMarkdown(markdown, live))
+  if (state.markdown === markdown && state.live === live) return state.output
+  const next = preprocessMarkdown(markdown, live, state)
+  setState(next)
+  return next.output
+}
+
 /** The text's chunks, kept from the previous render while the text only grows. */
 function useChunks(markdown: string): string[] {
   const [split, setSplit] = useState(() => ({ markdown, ...splitIntoChunks(markdown) }))
@@ -353,9 +361,7 @@ function MarkdownImpl({
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(streaming)
-  const chunks = useChunks(
-    useMemo(() => fenceBracketMath(fenceInlineSvg(markdown, live), live), [markdown, live]),
-  )
+  const chunks = useChunks(usePreprocessedMarkdown(markdown, live))
   const [named] = useState(() => new NamedMedia())
   return (
     <div className={cn('markdown', className)}>

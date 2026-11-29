@@ -422,6 +422,9 @@ export function AgentSteering({
                   <StepIcon status={st} />
                   <span className="ui-stc__step-title" dir="auto" title={s.title}>
                     {s.title}
+                    {status === "running" && st === "active" && (
+                      <span className="ui-stc__glint" aria-hidden="true" data-text={s.title} />
+                    )}
                   </span>
                   <span className="ui-stc__step-time">
                     {st === "done" && s.duration !== undefined ? (
@@ -621,19 +624,30 @@ const css = /* css */ `
 .ui-stc__step-icon[data-status="done"] { color: var(--ui-stc-accent); animation: ui-stc-pop 360ms var(--ui-stc-ease) both; }
 .ui-stc__step-icon[data-status="active"] { color: var(--ui-stc-accent); }
 .ui-stc__step-icon[data-status="active"] svg { animation: ui-stc-spin 900ms linear infinite; }
-.ui-stc__step-title { flex: 1; min-width: 0; text-align: start; overflow: hidden; color: var(--ui-stc-ink); white-space: nowrap; text-overflow: ellipsis; transition: color 240ms ease; }
+.ui-stc__step-title { position: relative; flex: 1; min-width: 0; text-align: start; overflow: hidden; color: var(--ui-stc-ink); white-space: nowrap; text-overflow: ellipsis; transition: color 240ms ease; }
 .ui-stc__step[data-status="done"] .ui-stc__step-title { color: var(--ui-stc-text); }
 .ui-stc__step[data-status="pending"] .ui-stc__step-title { color: var(--ui-stc-muted); }
-/* The active step shimmers while it runs */
-.ui-stc[data-status="running"] .ui-stc__step[data-status="active"] .ui-stc__step-title {
-  font-weight: 500;
-  background: linear-gradient(90deg, var(--ui-stc-ink) 0%, var(--ui-stc-ink) 40%, var(--ui-stc-faint) 50%, var(--ui-stc-ink) 60%, var(--ui-stc-ink) 100%) 0 0 / 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: ui-stc-shimmer 2200ms linear infinite;
-}
+/* The active step shimmers while it runs via a composited transform-only masked sweep */
 .ui-stc__step[data-status="active"] .ui-stc__step-title { font-weight: 500; }
+.ui-stc__glint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 300% 100% no-repeat;
+  animation: ui-stc-glint 2200ms linear infinite;
+}
+.ui-stc__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ui-stc-card);
+  opacity: 0.69;
+  animation: ui-stc-glint-back 2200ms linear infinite;
+}
 .ui-stc__step-time { flex: none; font-size: 12px; color: var(--ui-stc-faint); font-variant-numeric: tabular-nums; }
 
 /* A note the agent took in – attached to its step */
@@ -674,7 +688,8 @@ const css = /* css */ `
 @keyframes ui-stc-spin { to { transform: rotate(360deg); } }
 @keyframes ui-stc-pop { from { opacity: 0; transform: scale(0.6); } }
 @keyframes ui-stc-pulse { from { opacity: 0.45; transform: scale(0.6); } to { opacity: 0; transform: scale(1.8); } }
-@keyframes ui-stc-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes ui-stc-glint { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes ui-stc-glint-back { from { transform: translateX(100%); } to { transform: translateX(-100%); } }
 @keyframes ui-stc-land { 0%, 30% { background-color: var(--ui-stc-accent-bg); box-shadow: inset 0 0 0 0.5px var(--ui-stc-focus); } }
 
 /* Narrow containers: tighter padding */
@@ -695,7 +710,7 @@ const css = /* css */ `
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-stc *, .ui-stc *::before, .ui-stc *::after { animation: none !important; transition: none !important; }
-  .ui-stc[data-status="running"] .ui-stc__step[data-status="active"] .ui-stc__step-title { background: none; color: var(--ui-stc-ink); }
+  .ui-stc__glint { display: none; }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

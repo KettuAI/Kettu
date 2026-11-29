@@ -1289,4 +1289,81 @@ describe('threads store performance and digests', () => {
       'Fresh after switch',
     )
   })
+
+  it('reuses thread signature in O(1) across appendText, appendOutput, and session.update patches', async () => {
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u1', content: [{ type: 'text', text: 'Run' }] },
+      {
+        kind: 'tool',
+        id: 't1',
+        title: 'Run command',
+        toolKind: 'execute',
+        status: 'in_progress',
+        content: [],
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      },
+      { kind: 'agent', id: 'a1', markdown: 'Hi', attachments: [], streaming: true },
+    ]
+    hostMock.mockImplementation((method: string) => {
+      if (method === 'sessions.watch') return Promise.resolve()
+      if (method === 'sessions.open') return Promise.resolve(snapshot('s1', entries, 1))
+      return Promise.resolve()
+    })
+
+    const { focusSession, receiveBatch, useThreadsStore } = await import('./threads')
+    const { signatureOf } = await import('@renderer/features/session/thread-items')
+    await focusSession('s1')
+
+    const initial = useThreadsStore.getState().replicas.s1!.state!
+    expect(signatureOf(initial)).toBe('uta')
+
+    // Replace `order` with a tracked Proxy so any linear scan during append batches is caught.
+    let orderIterated = 0
+    const trackedOrder = new Proxy(initial.order, {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator) orderIterated++
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        s1: { ...s.replicas.s1!, state: { ...initial, order: trackedOrder } },
+      },
+    }))
+    const trackedState = useThreadsStore.getState().replicas.s1!.state!
+    expect(signatureOf(trackedState)).toBe('uta')
+    expect(orderIterated).toBe(1)
+
+    // Streaming appendText, appendOutput, and session.update must reuse the cached signature.
+    receiveBatch({
+      sessionId: 's1',
+      seq: 2,
+      patches: [
+        { op: 'entry.appendText', id: 'a1', text: ' there' },
+        { op: 'entry.appendOutput', id: 't1', text: 'line 1\n' },
+        { op: 'session.update', changes: { title: 'Streaming' } },
+      ],
+    })
+    for (const cb of rafQueue.splice(0)) cb(performance.now())
+    const afterAppend = useThreadsStore.getState().replicas.s1!.state!
+    expect(afterAppend).not.toBe(trackedState)
+    expect(signatureOf(afterAppend)).toBe('uta')
+    expect(orderIterated).toBe(1)
+
+    // Structural patches (entry.update changing tool kind/status or entry.add) recompute signature.
+    receiveBatch({
+      sessionId: 's1',
+      seq: 3,
+      patches: [
+        { op: 'entry.update', id: 't1', changes: { toolKind: 'read', status: 'completed' } },
+      ],
+    })
+    for (const cb of rafQueue.splice(0)) cb(performance.now())
+    const afterUpdate = useThreadsStore.getState().replicas.s1!.state!
+    expect(signatureOf(afterUpdate)).toBe('uga')
+    expect(orderIterated).toBe(2)
+  })
 })

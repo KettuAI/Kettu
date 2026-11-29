@@ -59,6 +59,7 @@ export function Skeleton({ width, height, radius, circle, className, style }: Sk
 }
 
 export function ShimmerText({ children, duration = 2, className }: ShimmerTextProps) {
+  const text = typeof children === "string" ? children : null;
   return (
     <>
       <Style />
@@ -67,6 +68,13 @@ export function ShimmerText({ children, duration = 2, className }: ShimmerTextPr
         style={{ "--ui-shm-text-dur": `${duration}s` } as CSSProperties}
       >
         {children}
+        {text !== null ? (
+          <span className="ui-shm-text__glint" aria-hidden="true" data-text={text} />
+        ) : (
+          <span className="ui-shm-text__glint" aria-hidden="true">
+            <span>{children}</span>
+          </span>
+        )}
       </span>
     </>
   );
@@ -84,9 +92,11 @@ const css = /* css */ `
   --ui-shm-dur: 2.2s;
 }
 
-/* Skeleton: one fixed gradient for the whole viewport, so all blocks sweep together */
+/* Skeleton: transform-only sheen sweep so placeholder blocks stay on the compositor thread */
 .ui-shm {
+  position: relative;
   display: block;
+  overflow: hidden;
   /* Fixed sizes keep their size in a row; a % width shrinks to the room that's left */
   flex: 0 1 auto;
   min-width: 0;
@@ -95,6 +105,11 @@ const css = /* css */ `
   max-width: 100%;
   border-radius: 6px;
   background-color: var(--ui-shm-base);
+}
+.ui-shm::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background-image: linear-gradient(
     100deg,
     transparent 0%,
@@ -103,43 +118,56 @@ const css = /* css */ `
     transparent 70%,
     transparent 100%
   );
-  background-size: 150vw 100%;
-  background-repeat: repeat-x;
-  background-attachment: fixed;
   animation: ui-shm-sweep var(--ui-shm-dur) linear infinite;
+  pointer-events: none;
 }
 @keyframes ui-shm-sweep {
-  from { background-position: -50vw 0; }
-  to { background-position: 100vw 0; }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
 
-/* Text: a highlight band runs through the letters */
+/* Text: transform-only masked sweep through the letters so it stays on the compositor thread */
 .ui-shm-text {
+  position: relative;
   display: inline-block;
   color: var(--ui-shm-text);
-  background-image: linear-gradient(
-    90deg,
-    var(--ui-shm-text) 0%,
-    var(--ui-shm-text) 40%,
-    var(--ui-shm-text-glow) 50%,
-    var(--ui-shm-text) 60%,
-    var(--ui-shm-text) 100%
-  );
-  background-size: 300% 100%;
-  background-position: 100% 0;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+}
+.ui-shm-text__glint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 300% 100% no-repeat;
   animation: ui-shm-text var(--ui-shm-text-dur, 2s) linear infinite;
 }
+.ui-shm-text__glint[data-text]::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  display: block;
+  white-space: inherit;
+  color: var(--ui-shm-text-glow);
+  animation: ui-shm-text-back var(--ui-shm-text-dur, 2s) linear infinite;
+}
+.ui-shm-text__glint > span {
+  display: block;
+  white-space: inherit;
+  color: var(--ui-shm-text-glow);
+  animation: ui-shm-text-back var(--ui-shm-text-dur, 2s) linear infinite;
+}
 @keyframes ui-shm-text {
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes ui-shm-text-back {
+  from { transform: translateX(100%); }
+  to { transform: translateX(-100%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-shm { animation: none; background-image: none; }
-  .ui-shm-text { animation: none; background-image: none; -webkit-text-fill-color: currentColor; }
+  .ui-shm::after,
+  .ui-shm-text__glint {
+    display: none;
+  }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

@@ -16,14 +16,14 @@ import {
   learnSessionHosts,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { readJson, writeJson } from '@renderer/lib/storage'
+import { readJson, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
 import { forgetHostAgents, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
 import { forgetHostGit } from '@renderer/stores/git'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearHostSessionBrowserTabs } from '@renderer/stores/session-browser-tabs'
-import { listedOrigin, useSessionsStore } from '@renderer/stores/sessions'
+import { listedOrigin, sameSummary, useSessionsStore } from '@renderer/stores/sessions'
 import { endTerminals, reattachTerminals, takeTerminalEvent } from '@renderer/stores/terminals'
 
 const CACHE_KEY = 'hosts.sessions'
@@ -124,16 +124,101 @@ function readAgents(hostId: string): void {
   )
 }
 
+function isPersistedRemoteSession(summary: SessionSummary): boolean {
+  return hostOfPath(summary.projectPath) !== null && listedOrigin(summary) && !summary.prepared
+}
+
+/**
+ * Strips live-only turn activity fields before caching a remote session for offline listing so
+ * transient tool/phase/plan updates do not churn `localStorage` every 2 s.
+ */
+export function persistedSummary(summary: SessionSummary): SessionSummary {
+  if (
+    summary.activity === undefined &&
+    summary.phase === undefined &&
+    summary.plan === undefined &&
+    summary.turnStartedAt === undefined &&
+    summary.stillRunning === undefined
+  ) {
+    return summary
+  }
+  const rest: SessionSummary = { ...summary }
+  delete rest.activity
+  delete rest.phase
+  delete rest.plan
+  delete rest.turnStartedAt
+  delete rest.stillRunning
+  return rest
+}
+
+/** Each other host's sessions and projects in the stores, with live-only fields stripped for storage. */
+export function persistedHostLists(
+  byId: Record<string, SessionSummary>,
+  projects: readonly Project[],
+): HostLists {
+  const lists: HostLists = {}
+  const of = (hostId: string) => (lists[hostId] ??= { sessions: [], projects: [] })
+  for (const summary of Object.values(byId)) {
+    const hostId = hostOfPath(summary.projectPath)
+    if (hostId !== null && listedOrigin(summary) && !summary.prepared) {
+      of(hostId).sessions.push(persistedSummary(summary))
+    }
+  }
+  for (const project of projects) {
+    const hostId = hostOfPath(project.path)
+    if (hostId !== null) of(hostId).projects.push(project)
+  }
+  return lists
+}
+
+function hasRemotePersistedSessionChange(
+  prevById: Record<string, SessionSummary>,
+  nextById: Record<string, SessionSummary>,
+): boolean {
+  for (const id in nextById) {
+    if (!Object.hasOwn(nextById, id)) continue
+    const next = nextById[id]!
+    if (!isPersistedRemoteSession(next)) continue
+    const prev = prevById[id]
+    if (prev === next) continue
+    if (!prev || !isPersistedRemoteSession(prev)) return true
+    if (!sameSummary(persistedSummary(prev), persistedSummary(next))) return true
+  }
+  for (const id in prevById) {
+    if (!Object.hasOwn(prevById, id)) continue
+    const prev = prevById[id]!
+    if (!isPersistedRemoteSession(prev)) continue
+    const next = nextById[id]
+    if (!next || !isPersistedRemoteSession(next)) return true
+  }
+  return false
+}
+
+function hasRemoteProjectChange(
+  prevProjects: readonly Project[],
+  nextProjects: readonly Project[],
+): boolean {
+  const prevRemote = prevProjects.filter((project) => hostOfPath(project.path) !== null)
+  const nextRemote = nextProjects.filter((project) => hostOfPath(project.path) !== null)
+  if (prevRemote.length !== nextRemote.length) return true
+  for (let i = 0; i < prevRemote.length; i++) {
+    if (prevRemote[i] !== nextRemote[i]) return true
+  }
+  return false
+}
+
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let saved = ''
 
 function save(): void {
   saveTimer = null
-  const lists = hostLists(useSessionsStore.getState().byId, useProjectsStore.getState().projects)
+  const lists = persistedHostLists(
+    useSessionsStore.getState().byId,
+    useProjectsStore.getState().projects,
+  )
   const text = JSON.stringify(lists)
   if (text === saved) return
-  saved = text
-  writeJson(CACHE_KEY, lists)
+  if (writeRaw(CACHE_KEY, text)) saved = text
 }
 
 function scheduleSave(): void {
@@ -152,7 +237,9 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
     useSessionsStore.getState().setAll(lists.sessions, hostId)
     useProjectsStore.getState().setAll(lists.projects, hostId)
   }
-  saved = JSON.stringify(kept)
+  saved = JSON.stringify(
+    persistedHostLists(useSessionsStore.getState().byId, useProjectsStore.getState().projects),
+  )
 
   window.kettu.hosts.onSession((hostId, change) => {
     switch (change.kind) {
@@ -195,9 +282,19 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
     }
   })
   useSessionsStore.subscribe((state, previous) => {
-    if (state.byId !== previous.byId) scheduleSave()
+    if (
+      state.byId !== previous.byId &&
+      hasRemotePersistedSessionChange(previous.byId, state.byId)
+    ) {
+      scheduleSave()
+    }
   })
   useProjectsStore.subscribe((state, previous) => {
-    if (state.projects !== previous.projects) scheduleSave()
+    if (
+      state.projects !== previous.projects &&
+      hasRemoteProjectChange(previous.projects, state.projects)
+    ) {
+      scheduleSave()
+    }
   })
 }
