@@ -65,6 +65,7 @@ import {
   useHarnessesSection,
   useAppearanceSection,
   useBrowserSection,
+  useConversationSection,
   useGeneralSection,
   useGitSection,
   useHostsSection,
@@ -128,6 +129,7 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
   const account = useAccountSection()
   const client = [
     useGeneralSection(),
+    useConversationSection(),
     useAppearanceSection(),
     useNotificationsSection(),
     ...(cloudOff ? [] : [account]),

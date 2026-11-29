@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   AiBrain01Icon,
   Archive01Icon,
+  BubbleChatIcon,
   ComputerTerminal01Icon,
   DashboardSquare02Icon,
   GitBranchIcon,
@@ -136,6 +137,7 @@ import {
   AllowedSiteRow,
   AllowedSitesState,
   BackgroundFetch,
+  BoardPlacement,
   ClearBrowsingData,
   CloseSidePanelWithLastTab,
   CodeSize,
@@ -341,6 +343,24 @@ export function useGeneralSection(): SectionDef {
         group: cloud,
         layout: 'block',
         render: (text) => <OtherConnections text={text} />,
+      },
+    ],
+  }
+}
+
+export function useConversationSection(): SectionDef {
+  const { t } = useTranslation('settings')
+  return {
+    id: 'conversation',
+    title: t('sections.conversation'),
+    description: t('pages.conversation'),
+    icon: BubbleChatIcon,
+    rows: [
+      {
+        id: 'board-placement',
+        setting: 'conversation.board-placement',
+        group: group('board', t('conversation.groups.board')),
+        render: () => <BoardPlacement />,
       },
     ],
   }

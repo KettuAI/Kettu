@@ -45,7 +45,7 @@ export function ColumnScroller({
   return (
     <div
       className={cn(
-        'min-h-0 flex-1 overflow-y-auto scrollbar-thin scrollbar-gutter-stable',
+        'ks-column-scroller min-h-0 flex-1 overflow-y-auto scrollbar-thin scrollbar-gutter-stable',
         className,
       )}
     >

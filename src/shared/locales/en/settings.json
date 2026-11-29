@@ -1,6 +1,7 @@
 {
   "sections": {
     "general": "General",
+    "conversation": "Conversation",
     "appearance": "Appearance",
     "agents": "Agents",
     "terminal": "Terminal",
@@ -183,6 +184,18 @@
       "thread": "Thread",
       "startup": "Startup",
       "cloud": "Kettu cloud"
+    }
+  },
+  "conversation": {
+    "groups": {
+      "board": "Board"
+    },
+    "boardPlacement": {
+      "name": "Board placement",
+      "description": "Show independent floating cards beside the conversation, or dock the board inside the right side panel. Narrow windows automatically use the side drawer.",
+      "keywords": "board floating rail card placement side panel layout dock",
+      "floating": "Floating cards",
+      "side": "Side panel"
     }
   },
   "appearance": {
@@ -1517,6 +1530,7 @@
   },
   "pages": {
     "general": "Language, how you type, and what new sessions and launches do.",
+    "conversation": "Board layout and conversation workspace preferences.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
     "notifications": "How Kettu reaches you when an agent needs you or finishes.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",

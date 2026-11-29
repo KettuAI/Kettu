@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
@@ -12,6 +20,8 @@ import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { HarnessPageButton } from '@renderer/features/agents/fix-button'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
+import { FloatingBoardRail } from '@renderer/features/board/board-pane'
+import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
@@ -31,9 +41,12 @@ import {
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
 import {
+  isFloatingBoardOpen,
+  MIN_FLOATING_BOARD_STAGE_PX,
   openAgentSettings,
   openHarnessSettings,
   addSideTab,
+  setPanelBoardNarrow,
   shownPanel,
   useViewStore,
 } from '@renderer/stores/view'
@@ -257,11 +270,38 @@ function SessionBody({
     )
   }
 
+  const stageRef = useRef<HTMLDivElement>(null)
+  const phone = usePhoneWindow()
+  const boardHost = !hideHeader && summary.origin !== 'subagent'
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage || !boardHost) return
+    const check = (): void => {
+      const width = stage.clientWidth
+      if (width <= 0) return
+      setPanelBoardNarrow(sessionId, width < MIN_FLOATING_BOARD_STAGE_PX)
+    }
+    check()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(check)
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [boardHost, sessionId])
+
+  const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))
+  const showFloatingBoard = boardHost && floatingBoardOpen
+
   return (
     <LinkSessionContext value={sessionId}>
       <div className="ks-session relative flex h-full min-h-0 flex-col" {...drop.handlers}>
         {!hideHeader && <SessionHeader summary={summary} session={session} />}
-        <div className="relative flex min-h-0 flex-1">
+        <div
+          ref={stageRef}
+          className="ks-session-stage relative flex min-h-0 flex-1"
+          data-floating-board={showFloatingBoard ? 'true' : undefined}
+          style={{ '--kb-scrollbar-gutter': `${gutter}px` } as CSSProperties}
+        >
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <ProjectPathContext value={folder}>
               {/* The drop zone covers the thread and leaves the composer in view. */}
@@ -271,8 +311,11 @@ function SessionBody({
                 <DropOverlay shown={drop.over} starting={status === 'starting'} agentName={name} />
               </div>
             </ProjectPathContext>
-            {/* Leaves the width the column's scrollbar takes, so the composer centres on the column. */}
-            <div style={{ paddingRight: gutter }}>
+            {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
+            <div
+              className="ks-composer-gutter"
+              style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
+            >
               <div className="px-8 pb-6">
                 <div className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
                   {session &&
@@ -431,6 +474,7 @@ function SessionBody({
               </div>
             </div>
           </div>
+          {showFloatingBoard && <FloatingBoardRail sessionId={sessionId} />}
         </div>
         <AnimatePresence>
           {lit && (

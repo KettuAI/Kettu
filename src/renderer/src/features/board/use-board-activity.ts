@@ -1,10 +1,11 @@
 import { useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { BackgroundTaskView } from '@shared/thread'
+import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useBoardStore } from '@renderer/stores/board'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { useViewStore } from '@renderer/stores/view'
+import { isFloatingBoardOpen, useViewStore } from '@renderer/stores/view'
 import { boardChildActivity, boardChildKeys, type BoardActivity } from './board-model'
 
 const NONE: BoardActivity = { running: 0, needs: 0 }
@@ -55,7 +56,10 @@ export function useBoardNews(sessionId: string | null): 'needs' | 'news' | undef
   )
   const agents = useSessionsStore(useShallow((s) => (key ? boardChildKeys(s.byId, key) : NO_KEYS)))
   const seen = useBoardStore((s) => s.seen[key])
-  const open = useViewStore((s) => s.sidePane[key] === 'board')
+  const phone = usePhoneWindow()
+  const open = useViewStore((s) =>
+    isFloatingBoardOpen(s, key, phone) ? true : s.sidePane[key] === 'board',
+  )
   const keys = useMemo(() => [...tasks, ...agents], [tasks, agents])
   useEffect(() => {
     if (key === '' || !loaded || !(open || seen === undefined) || sameKeys(seen, keys)) return

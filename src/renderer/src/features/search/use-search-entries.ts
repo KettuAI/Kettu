@@ -45,6 +45,7 @@ import { haystackOf, SEARCH_ACTIONS, type SearchAction, type SearchEntry } from 
 /** Settings sections in the order the page lists them. */
 const SECTIONS: readonly SettingsSection[] = [
   'general',
+  'conversation',
   'appearance',
   'notifications',
   'account',

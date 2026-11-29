@@ -1035,51 +1035,58 @@ export const Thread = memo(function Thread({
             !returnPositioned && 'invisible',
           )}
         >
-          <MessageScrollerContent
-            ref={content}
-            className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
-            onPointerOver={onContentPointerOver}
-            onPointerLeave={onContentPointerLeave}
-          >
-            {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
-            {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
-            {items.slice(shownFrom).map((item, shownIndex) => {
-              const index = shownFrom + shownIndex
-              const estimate = estimateOf(item, byId)
-              const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
-              const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
-              const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
-              const virtualizedHeight =
-                !gapPlaceholder &&
-                canVirtualize &&
-                measured !== undefined &&
-                index < tailCutoff &&
-                item.key !== pinnedKey &&
-                (index < windowState.start || index > windowState.end)
-                  ? measured
-                  : null
-              const isTail =
-                index === items.length - 1 || (statusLast && index === items.length - 2)
-              const isLatestRun = statusLast && index === items.length - 2
-              return (
-                <ThreadItem
-                  key={item.key}
-                  item={item}
-                  sessionId={sessionId}
-                  projectPath={projectPath}
-                  agentName={agentName}
-                  spacingClass={spacingClass}
-                  replyKey={replies[index] ?? null}
-                  estimate={estimate}
-                  gapPlaceholder={gapPlaceholder}
-                  virtualizedHeight={virtualizedHeight}
-                  isTail={isTail}
-                  isLatestRun={isLatestRun}
-                />
-              )
-            })}
-            <ReplyMarks sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
-          </MessageScrollerContent>
+          <div className="ks-thread__slot min-h-full w-full">
+            <MessageScrollerContent
+              ref={content}
+              className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
+              onPointerOver={onContentPointerOver}
+              onPointerLeave={onContentPointerLeave}
+            >
+              {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
+              {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
+              {items.slice(shownFrom).map((item, shownIndex) => {
+                const index = shownFrom + shownIndex
+                const estimate = estimateOf(item, byId)
+                const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
+                const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
+                const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
+                const virtualizedHeight =
+                  !gapPlaceholder &&
+                  canVirtualize &&
+                  measured !== undefined &&
+                  index < tailCutoff &&
+                  item.key !== pinnedKey &&
+                  (index < windowState.start || index > windowState.end)
+                    ? measured
+                    : null
+                const isTail =
+                  index === items.length - 1 || (statusLast && index === items.length - 2)
+                const isLatestRun = statusLast && index === items.length - 2
+                return (
+                  <ThreadItem
+                    key={item.key}
+                    item={item}
+                    sessionId={sessionId}
+                    projectPath={projectPath}
+                    agentName={agentName}
+                    spacingClass={spacingClass}
+                    replyKey={replies[index] ?? null}
+                    estimate={estimate}
+                    gapPlaceholder={gapPlaceholder}
+                    virtualizedHeight={virtualizedHeight}
+                    isTail={isTail}
+                    isLatestRun={isLatestRun}
+                  />
+                )
+              })}
+              <ReplyMarks
+                sessionId={sessionId}
+                viewport={viewport}
+                content={content}
+                jumps={jumps}
+              />
+            </MessageScrollerContent>
+          </div>
         </MessageScrollerViewport>
         <ReplyToSelection
           key={`reply-${sessionId}`}

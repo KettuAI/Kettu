@@ -2,6 +2,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
   type RefObject,
@@ -63,8 +64,8 @@ export function ThreadWidthGrips({ gutter }: { gutter: number }) {
     // Leaves the width the thread's scrollbar takes, so the box lies where the column does.
     <div
       ref={outer}
-      className="pointer-events-none absolute inset-y-0 left-0 z-5"
-      style={{ right: gutter }}
+      className="ks-width-grips pointer-events-none absolute inset-y-0 left-0 z-5"
+      style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
     >
       <div ref={box} className="ks-thread__column relative mx-auto h-full w-full px-8">
         {size && size.most > MIN_WIDTH && (

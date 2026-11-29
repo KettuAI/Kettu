@@ -29,6 +29,7 @@ import { WORKING_STEP_LIMITS } from './workflow'
 
 export const SETTINGS_SECTIONS = [
   'general',
+  'conversation',
   'appearance',
   'agents',
   'harnesses',
@@ -571,6 +572,18 @@ const ENTRIES = {
     name: 'general.others.name',
     description: 'general.others.description',
     keywords: 'general.others.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
+
+  // ---- Conversation
+  'conversation.board-placement': {
+    section: 'conversation',
+    row: 'board-placement',
+    group: 'conversation.groups.board',
+    name: 'conversation.boardPlacement.name',
+    description: 'conversation.boardPlacement.description',
+    keywords: 'conversation.boardPlacement.keywords',
     part: 'desktop',
     kind: 'info',
   },

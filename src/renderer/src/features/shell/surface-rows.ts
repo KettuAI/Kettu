@@ -33,15 +33,19 @@ import { openSideChat } from '@renderer/stores/side-chat'
 import { createTerminal } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
+  isBoardFloatingNow,
+  isFloatingBoardOpen,
   panelSession,
   openArtifactTab,
   openPluginPane,
   pluginPaneId,
+  toggleBoard,
   toggleSidePane,
   toggleTerminal,
   useViewStore,
   type SingleTab,
 } from '@renderer/stores/view'
+import { usePhoneWindow } from './narrow'
 
 export type SurfaceRowId =
   | 'terminal'
@@ -134,6 +138,9 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   )
   const computer = !isWeb && !!session?.computer && !!summary && hostOfSession(summary) === null
   const tabs = useViewStore((s) => s.sideTabs[panel])
+  const phone = usePhoneWindow()
+  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
+  const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, panel, phone))
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
 
@@ -166,7 +173,10 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
       shortcut: row.id === 'sideChat' ? formatShortcut('Mod+J') : null,
       off: reasons[row.id] ? t(OFF_TEXT[reasons[row.id]!]) : null,
       live: row.id === 'computer' && computer,
-      open: !!tabs?.some((tab) => tab === row.id),
+      open:
+        row.id === 'board' && boardFloating
+          ? floatingBoardOpen
+          : !!tabs?.some((tab) => tab === row.id),
     }),
   )
 }
@@ -272,6 +282,8 @@ export function startSurface(panel: string, projectPath: string, id: SurfaceRowI
       .catch((error: unknown) => console.error('Could not open a tab', error))
   } else if (id === 'sideChat') {
     if (sessionId) openSideChat(sessionId)
+  } else if (id === 'board') {
+    toggleBoard(panel, true)
   } else toggleSidePane(panel, id, true)
 }
 

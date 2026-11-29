@@ -76,6 +76,8 @@ import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agen
 import { agentName, isInstalled, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
+import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
+import { useViewStore } from '@renderer/stores/view'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -698,6 +700,22 @@ export function ConversationWidth() {
         onChange={(v) => apply({ appearance: { conversationWidth: v } })}
       />
     </>
+  )
+}
+
+export function BoardPlacement() {
+  const { t } = useTranslation('settings')
+  const value = useViewStore((s) => s.boardPlacement)
+  return (
+    <Segmented
+      label={t('conversation.boardPlacement.name')}
+      value={value}
+      options={[
+        { value: 'floating', label: t('conversation.boardPlacement.floating') },
+        { value: 'side', label: t('conversation.boardPlacement.side') },
+      ]}
+      onChange={(v) => moveBoardPlacement(v)}
+    />
   )
 }
 
