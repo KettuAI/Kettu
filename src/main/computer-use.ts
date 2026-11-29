@@ -2,15 +2,60 @@
 // about Kettu's own processes, and the macOS permissions Kettu holds for the driver, which
 // Settings shows and asks for. The driver is Kettu's child, so its grants are Kettu's.
 
-import { app, desktopCapturer, shell, systemPreferences, type Session } from 'electron'
-import { access, constants } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { access, constants, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { promisify } from 'node:util'
+import { app, desktopCapturer, nativeImage, shell, systemPreferences, type Session } from 'electron'
 import type {
   ComputerHold,
   ComputerPermission,
   ComputerPermissionKind,
   ComputerUseStatus,
 } from '@shared/computer-use'
+
+const execFileAsync = promisify(execFile)
+
+/** Pixel size for rendered app icons: crisp on 2x/3x displays while keeping IPC payloads small. */
+const APP_ICON_PX = 64
+const ICONS_KEPT = 64
+const ICON_TIMEOUT_MS = 4_000
+const JXA_MAX_BUFFER = 2 * 1024 * 1024
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+// AppKit fallback for macOS when QuickLook thumbnails are unavailable: renders NSWorkspace's icon
+// for argv[0] into a square PNG at argv[1] pixels and returns base64. The path is always passed
+// via argv rather than interpolated into script source.
+const MAC_WORKSPACE_ICON_JXA = [
+  "ObjC.import('AppKit');",
+  'function run(argv) {',
+  '  var filePath = argv[0];',
+  '  var px = Number(argv[1]) || 64;',
+  "  if (!filePath) return '';",
+  '  var icon = $.NSWorkspace.sharedWorkspace.iconForFile(filePath);',
+  "  if (!icon || icon.isNil()) return '';",
+  '  var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(',
+  '    null, px, px, 8, 4, true, false, $.NSCalibratedRGBColorSpace, 0, 0',
+  '  );',
+  "  if (!rep || rep.isNil()) return '';",
+  '  rep.setSize($.NSMakeSize(px, px));',
+  '  $.NSGraphicsContext.saveGraphicsState;',
+  '  var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);',
+  "  if (!ctx || ctx.isNil()) { $.NSGraphicsContext.restoreGraphicsState; return ''; }",
+  '  $.NSGraphicsContext.setCurrentContext(ctx);',
+  '  ctx.imageInterpolation = $.NSImageInterpolationHigh;',
+  '  icon.drawInRectFromRectOperationFraction(',
+  '    $.NSMakeRect(0, 0, px, px),',
+  '    $.NSZeroRect,',
+  '    $.NSCompositingOperationCopy,',
+  '    1.0',
+  '  );',
+  '  $.NSGraphicsContext.restoreGraphicsState;',
+  '  var data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));',
+  "  if (!data || data.isNil()) return '';",
+  '  return ObjC.unwrap(data.base64EncodedStringWithOptions(0));',
+  '}',
+].join('\n')
 
 const PRIVACY_PANES: Record<ComputerPermissionKind, string> = {
   accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
@@ -93,22 +138,245 @@ export async function requestComputerPermission(kind: ComputerPermissionKind): P
   await shell.openExternal(PRIVACY_PANES[kind])
 }
 
-/** Icons already read, by path: a session's label asks again on every app it moves to. */
-const icons = new Map<string, Promise<string | null>>()
-const ICONS_KEPT = 64
+/** Minimal subset of Electron's NativeImage needed to turn an icon into a data URL. */
+export interface ComputerIconImage {
+  isEmpty(): boolean
+  toDataURL(): string
+  getSize?(): { width: number; height: number }
+  resize?(options: {
+    width?: number
+    height?: number
+    quality?: 'good' | 'better' | 'best'
+  }): ComputerIconImage
+}
+
+export interface ComputerAppIconDeps {
+  platform?: NodeJS.Platform
+  realpath?: (path: string) => Promise<string>
+  createThumbnail?: (
+    path: string,
+    size: { width: number; height: number },
+  ) => Promise<ComputerIconImage>
+  readMacFallback?: (path: string) => Promise<string | null>
+  getFileIcon?: (path: string, options: { size: 'normal' }) => Promise<ComputerIconImage>
+  timeoutMs?: number
+  maxCached?: number
+}
+
+export interface MacWorkspaceIconDeps {
+  execFile?: (
+    file: string,
+    args: readonly string[],
+    options: { timeout: number; maxBuffer: number; killSignal: NodeJS.Signals },
+  ) => Promise<{ stdout: string }>
+  size?: number
+  timeoutMs?: number
+}
+
+/**
+ * Normalizes a macOS path inside an `.app` bundle (such as `.../App.app/Contents/MacOS/App` or a
+ * nested helper bundle) back to the outermost `.app` bundle directory and trims trailing slashes.
+ */
+export function normalizeMacAppPath(path: string): string {
+  const trimmed = path.replace(/\/+$/, '') || path
+  const match = /^((?:.*?\/)?[^/]+\.app)(?:\/|$)/i.exec(trimmed)
+  return match ? match[1]! : trimmed
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms)
+    timer.unref?.()
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error: unknown) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
+function toPngDataUrl(base64: string): string | null {
+  const clean = base64.trim()
+  if (!clean) return null
+  const bytes = Buffer.from(clean, 'base64')
+  if (bytes.length < PNG_MAGIC.length || !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+    return null
+  }
+  return `data:image/png;base64,${bytes.toString('base64')}`
+}
+
+function encodeIconImage(image: ComputerIconImage, maxPx?: number): string | null {
+  if (image.isEmpty()) return null
+  if (maxPx !== undefined && image.getSize && image.resize) {
+    const { width, height } = image.getSize()
+    if (width > 0 && height > 0) {
+      // QuickLook thumbnails on Retina displays carry high-DPI representations even for a 64x64
+      // request; resize to a 1x pixel buffer bounded by maxPx so IPC payloads stay compact.
+      const resized =
+        width >= height
+          ? image.resize({ width: Math.min(width, maxPx), quality: 'best' })
+          : image.resize({ height: Math.min(height, maxPx), quality: 'best' })
+      return resized.isEmpty() ? null : resized.toDataURL()
+    }
+  }
+  return image.toDataURL()
+}
+
+async function resolveMacIconPath(
+  rawPath: string,
+  resolvePath: (path: string) => Promise<string>,
+): Promise<string | null> {
+  const normalized = normalizeMacAppPath(rawPath)
+  if (!normalized) return null
+  let resolved: string
+  try {
+    resolved = await resolvePath(normalized)
+  } catch {
+    return null
+  }
+  // A symlink outside a bundle (e.g. /usr/local/bin/tool -> .../Foo.app/Contents/...) resolves
+  // inside the bundle; fold back to the outermost .app so macOS returns the bundle's own icon.
+  const outer = normalizeMacAppPath(resolved)
+  if (outer !== resolved) {
+    try {
+      return await resolvePath(outer)
+    } catch {
+      return outer
+    }
+  }
+  return resolved
+}
+
+async function runOsascript(
+  file: string,
+  args: readonly string[],
+  options: { timeout: number; maxBuffer: number; killSignal: NodeJS.Signals },
+): Promise<{ stdout: string }> {
+  const { stdout } = await execFileAsync(file, [...args], {
+    ...options,
+    encoding: 'utf8',
+  })
+  return { stdout }
+}
+
+/**
+ * Reads a macOS file or app bundle icon via AppKit's `NSWorkspace.iconForFile` in a short-lived
+ * JXA subprocess, returning a PNG data URL or null on failure.
+ */
+export async function readMacWorkspaceIcon(
+  filePath: string,
+  deps: MacWorkspaceIconDeps = {},
+): Promise<string | null> {
+  if (!filePath) return null
+  const exec = deps.execFile ?? runOsascript
+  const size = deps.size ?? APP_ICON_PX
+  const timeout = deps.timeoutMs ?? ICON_TIMEOUT_MS
+  try {
+    const { stdout } = await exec(
+      '/usr/bin/osascript',
+      ['-l', 'JavaScript', '-e', MAC_WORKSPACE_ICON_JXA, '--', filePath, String(size)],
+      { timeout, maxBuffer: JXA_MAX_BUFFER, killSignal: 'SIGKILL' },
+    )
+    return toPngDataUrl(stdout)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Builds a cached, concurrency-deduplicated app icon reader. Successful icons are kept in an LRU
+ * cache; failures are never cached so transient errors recover on the next request.
+ */
+export function createComputerAppIconReader(
+  deps: ComputerAppIconDeps = {},
+): (path: string) => Promise<string | null> {
+  const platform = deps.platform ?? process.platform
+  const resolvePath = deps.realpath ?? ((file: string) => realpath(file))
+  const createThumbnail =
+    deps.createThumbnail ??
+    ((file: string, size: { width: number; height: number }) =>
+      nativeImage.createThumbnailFromPath(file, size))
+  const timeoutMs = deps.timeoutMs ?? ICON_TIMEOUT_MS
+  const readMacFallback =
+    deps.readMacFallback ?? ((file: string) => readMacWorkspaceIcon(file, { timeoutMs }))
+  const getFileIcon =
+    deps.getFileIcon ??
+    ((file: string, options: { size: 'normal' }) => app.getFileIcon(file, options))
+  const maxCached = deps.maxCached ?? ICONS_KEPT
+
+  const cache = new Map<string, string>()
+  const pending = new Map<string, Promise<string | null>>()
+
+  const load = async (path: string): Promise<string | null> => {
+    if (platform === 'darwin') {
+      // On macOS, app.getFileIcon returns the generic .app blueprint icon for every bundle (and
+      // size:'large' crashes Electron 44 with SIGTRAP). Resolve symlinks first so QuickLook never
+      // treats symlinked system apps like Safari.app as plain files, and fall back to NSWorkspace.
+      const resolved = await resolveMacIconPath(path, resolvePath)
+      if (!resolved) return null
+      try {
+        const thumbnail = await withTimeout(
+          createThumbnail(resolved, { width: APP_ICON_PX, height: APP_ICON_PX }),
+          timeoutMs,
+        )
+        const encoded = encodeIconImage(thumbnail, APP_ICON_PX)
+        if (encoded) return encoded
+      } catch {
+        // Fall through to AppKit NSWorkspace when QuickLook fails or times out.
+      }
+      return readMacFallback(resolved).catch(() => null)
+    }
+
+    try {
+      const image = await withTimeout(getFileIcon(path, { size: 'normal' }), timeoutMs)
+      return encodeIconImage(image)
+    } catch {
+      return null
+    }
+  }
+
+  return (path: string): Promise<string | null> => {
+    if (!path) return Promise.resolve(null)
+    const key = platform === 'darwin' ? normalizeMacAppPath(path) : path
+    const cached = cache.get(key)
+    if (cached !== undefined) {
+      cache.delete(key)
+      cache.set(key, cached)
+      return Promise.resolve(cached)
+    }
+    const existing = pending.get(key)
+    if (existing) return existing
+
+    const request = load(path).then(
+      (url) => {
+        pending.delete(key)
+        if (url) {
+          cache.delete(key)
+          cache.set(key, url)
+          if (cache.size > maxCached) cache.delete(cache.keys().next().value!)
+        }
+        return url
+      },
+      () => {
+        pending.delete(key)
+        return null
+      },
+    )
+    pending.set(key, request)
+    return request
+  }
+}
+
+const defaultAppIconReader = createComputerAppIconReader()
 
 /** The icon of the app at `path` as a data URL, for a session's label; null when there is none. */
 export function computerAppIcon(path: string): Promise<string | null> {
-  let icon = icons.get(path)
-  if (!icon) {
-    icon = app.getFileIcon(path, { size: 'normal' }).then(
-      (image) => (image.isEmpty() ? null : image.toDataURL()),
-      () => null,
-    )
-    icons.set(path, icon)
-    if (icons.size > ICONS_KEPT) icons.delete(icons.keys().next().value!)
-  }
-  return icon
+  return defaultAppIconReader(path)
 }
 
 /**

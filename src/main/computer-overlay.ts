@@ -42,6 +42,7 @@ const LABEL_TOP = 6
 /** A window this close to its screen's work area fills it, and takes the light inside. */
 const FILL_SLACK = 2
 const MAX_LABEL = { width: 960, height: 120 }
+const ICONS_KEPT = 64
 
 export interface ComputerOverlayDeps {
   control(sessionId: string, action: ComputerOverlayAction): void
@@ -82,7 +83,8 @@ export class ComputerOverlay {
   private labelSize: { width: number; height: number } | null = null
   private follow: ReturnType<typeof setTimeout> | null = null
   private reading = false
-  private icons = new Map<string, string | null>()
+  private icons = new Map<string, string>()
+  private iconLoads = new Set<string>()
   private shortcut: string | null = null
   private syncing: ReturnType<typeof setTimeout> | null = null
 
@@ -119,13 +121,26 @@ export class ComputerOverlay {
     if (before?.window?.id !== hold.window?.id || before?.window?.pid !== hold.window?.pid) {
       this.frame = null
     }
-    if (hold.appPath && !this.icons.has(hold.appPath)) {
+    if (hold.appPath) {
       const path = hold.appPath
-      this.icons.set(path, null)
-      void this.deps.appIcon(path).then((icon) => {
-        this.icons.set(path, icon)
-        this.send()
-      })
+      const cached = this.icons.get(path)
+      if (cached !== undefined) {
+        this.icons.delete(path)
+        this.icons.set(path, cached)
+      } else if (!this.iconLoads.has(path)) {
+        this.iconLoads.add(path)
+        void this.deps
+          .appIcon(path)
+          .catch(() => null)
+          .then((icon) => {
+            this.iconLoads.delete(path)
+            if (!icon) return
+            this.icons.delete(path)
+            this.icons.set(path, icon)
+            if (this.icons.size > ICONS_KEPT) this.icons.delete(this.icons.keys().next().value!)
+            if (this.hold?.appPath === path) this.send()
+          })
+      }
     }
     this.syncShortcut()
     this.sync()

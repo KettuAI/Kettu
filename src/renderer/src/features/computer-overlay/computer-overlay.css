@@ -46,9 +46,11 @@ html[data-overlay] body {
   animation: kco-blur-rise 280ms var(--ease-out-quint) both;
 }
 .kco-float__icon {
-  width: 16px;
-  height: 16px;
+  display: block;
+  width: 18px;
+  height: 18px;
   flex: none;
+  object-fit: contain;
 }
 .kco-float__text i {
   margin: 0 6px;

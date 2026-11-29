@@ -24,8 +24,10 @@
   color: var(--text-primary);
 }
 .kp-cph__icon {
-  width: 15px;
-  height: 15px;
+  display: block;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
 }
 .kp-cph__live {
   display: inline-flex;
