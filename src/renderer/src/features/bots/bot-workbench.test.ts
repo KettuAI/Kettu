@@ -63,7 +63,9 @@ describe('BotWorkbench native shell & design system alignment', () => {
   })
 
   it('uses native kp-pane, kp-head, kp-stabs with 5 compact tabs (Work/Files/Role/Memory/Channels), PaneContext, PaneEmpty, and FilesTab', () => {
-    expect(panel).toContain("export type BotPanelTab = 'work' | 'files' | 'role' | 'memory' | 'channels'")
+    expect(panel).toContain(
+      "export type BotPanelTab = 'work' | 'files' | 'role' | 'memory' | 'channels'",
+    )
     expect(panel).toContain('kp-pane')
     expect(panel).toContain('kp-head')
     expect(panel).toContain('kp-stabs')
@@ -75,6 +77,19 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(panel).toContain("t('files.cleanAll')")
     expect(panel).not.toContain('border-dashed')
     expect(panel).not.toContain('tabs.channelsSettings')
+  })
+
+  it('keeps BotWorkPanel tab icons visible on hover and focus because those tabs have no close button', () => {
+    const affectCss = readFileSync(join(import.meta.dirname, '../../styles/affect.css'), 'utf8')
+    expect(panel).toContain('kp-stab__icon')
+    expect(panel).not.toContain('kp-stab__x')
+    expect(affectCss).toMatch(
+      /\.kp-stab:has\(\.kp-stab__x\):is\(:hover,\s*:has\(:focus-visible\)\):not\(\[data-editing\]\)\s+\.kp-stab__icon\s+>\s+:first-child\s*\{/,
+    )
+    expect(affectCss).not.toMatch(
+      /\.kp-stab:is\(:hover,\s*:has\(:focus-visible\)\):not\(\[data-editing\]\)\s+\.kp-stab__icon\s+>\s+:first-child\s*\{/,
+    )
+    expect(affectCss).toContain('.kp-stab:is([data-selected], :hover) .kp-stab__icon')
   })
 
   it('keeps sidebar Bot rows flat with native ui-as-side__item instead of elevated white cards', () => {
