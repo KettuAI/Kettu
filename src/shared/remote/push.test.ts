@@ -243,4 +243,44 @@ describe("a device's notifications", () => {
       }),
     ).toBe(false)
   })
+
+  it('validates optional staleAfter bounds on liveactivity start and update requests', () => {
+    const base = {
+      time: 1_762_560_000_000,
+      token: 'a1'.repeat(32),
+      environment: 'production',
+    }
+    expect(
+      parsePushRequest(
+        JSON.stringify({
+          ...base,
+          push: {
+            type: 'liveactivity',
+            event: 'start',
+            sealed: 'abc',
+            attributes: 'def',
+            staleAfter: 1800,
+          },
+        }),
+      ),
+    ).toMatchObject({ push: { type: 'liveactivity', event: 'start', staleAfter: 1800 } })
+    expect(
+      parsePushRequest(
+        JSON.stringify({
+          ...base,
+          push: { type: 'liveactivity', event: 'update', sealed: 'abc', staleAfter: 120 },
+        }),
+      ),
+    ).toMatchObject({ push: { type: 'liveactivity', event: 'update', staleAfter: 120 } })
+    for (const bad of [0, -1, 59, 28_801, 120.5, '120', null]) {
+      expect(
+        parsePushRequest(
+          JSON.stringify({
+            ...base,
+            push: { type: 'liveactivity', event: 'update', sealed: 'abc', staleAfter: bad },
+          }),
+        ),
+      ).toBeNull()
+    }
+  })
 })

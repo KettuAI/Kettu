@@ -146,19 +146,8 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
       version: LIVE_ACTIVITY_V2,
     })
 
-    // A new running session starts while `end` is still in flight.
-    env.notifications.setActivity({
-      ...EMPTY_ACTIVITY,
-      running: [
-        {
-          sessionId: 's-next',
-          agentId: 'claude-code',
-          title: 'Next task',
-          turnStartedAt: Date.now(),
-          parentId: null,
-        },
-      ],
-    })
+    // A new waiting permission request arrives while `end` is still in flight.
+    env.notifications.setWaiting({ 's-next': ['req-1'] })
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(delivered).toEqual([])
 
@@ -168,7 +157,7 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
 
     expect(delivered).toEqual([
       { token: OLD_UPDATE_TOKEN, event: 'end', kind: 'waiting', aborted: false },
-      { token: START_TOKEN, event: 'start', kind: 'running', aborted: false },
+      { token: START_TOKEN, event: 'start', kind: 'waiting', aborted: false },
     ])
   })
 

@@ -5,9 +5,11 @@
 // which device and why, never the content, the tokens or the target.
 
 import {
+  MAX_ACTIVITY_STALE_S,
   MAX_PUSH_BODY_TEXT,
   MAX_PUSH_TITLE,
   MAX_SEALED,
+  MIN_ACTIVITY_STALE_S,
   PUSH_PATH,
   encodeSealed,
   pushRequestHeaders,
@@ -25,7 +27,7 @@ import { logDevicePush } from '@shared/log/requests'
 import type { RelayKey } from '@shared/remote/relay'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
-import { ACTIVITY_SUBJECT, type PushJob } from './notifier'
+import { ACTIVITY_SUBJECT, type LiveActivityPayload, type PushJob } from './notifier'
 
 export interface PushRetry {
   /** The first wait after a failure, doubling up to `maxMs`. */
@@ -45,6 +47,12 @@ const MAX_TRANSIENT_ACTIVITY_AGE_MS = 45_000
 export const TURN_ALERT_TTL_S = 10 * 60
 /** APNs expiration TTL (seconds) for high-priority alerts (approvals, errors, limits, device requests). */
 export const IMPORTANT_ALERT_TTL_S = 60 * 60
+/** Default Live Activity stale-date horizon (seconds) for waiting/running states. */
+export const ACTIVE_ACTIVITY_STALE_S = 30 * 60
+/** Live Activity stale-date horizon (seconds) for error states (matches host 15m window). */
+export const ERROR_ACTIVITY_STALE_S = 15 * 60
+/** Live Activity stale-date horizon (seconds) for turn-ended states (matches host 2m window). */
+export const ENDED_ACTIVITY_STALE_S = 2 * 60
 
 /** Chooses the APNs expiration window in seconds for an alert event. */
 export function alertTtlSeconds(event: PushEvent): number {
@@ -55,6 +63,28 @@ export function alertTtlSeconds(event: PushEvent): number {
       return TURN_ALERT_TTL_S
     default:
       return IMPORTANT_ALERT_TTL_S
+  }
+}
+
+/** Chooses the APNs Live Activity `stale-date` offset in seconds so stale cards never linger indefinitely. */
+export function activityStaleSeconds(
+  payload: LiveActivityPayload | undefined,
+  nowMs: number,
+): number {
+  if (!payload) return ACTIVE_ACTIVITY_STALE_S
+  switch (payload.kind) {
+    case 'turn-ended':
+      return ENDED_ACTIVITY_STALE_S
+    case 'error':
+      return ERROR_ACTIVITY_STALE_S
+    case 'limit': {
+      if (payload.resetsAt === undefined) return ACTIVE_ACTIVITY_STALE_S
+      const remaining = Math.ceil((payload.resetsAt - nowMs) / 1000)
+      return Math.min(MAX_ACTIVITY_STALE_S, Math.max(MIN_ACTIVITY_STALE_S, remaining))
+    }
+    case 'waiting':
+    case 'running':
+      return ACTIVE_ACTIVITY_STALE_S
   }
 }
 
@@ -560,12 +590,17 @@ export class PushSender {
               }
           }
         }
-        // 先封装完整状态；若密文超限自动降级裁剪次要文本，保证实时活动必达。
+        // Seal the full payload first; fall back to compact fields if the envelope exceeds MAX_SEALED.
         const sealed = (await seal(buildState(false))) ?? (await seal(buildState(true)))
         if (!sealed) return null
-        if (job.action !== 'start') return { type: 'liveactivity', event: job.action, sealed }
+        const staleAfter = activityStaleSeconds(job.payload, at)
+        if (job.action !== 'start') {
+          return { type: 'liveactivity', event: job.action, sealed, staleAfter }
+        }
         const attributes = await seal({ ...base, kind: 'activity' })
-        return attributes ? { type: 'liveactivity', event: 'start', sealed, attributes } : null
+        return attributes
+          ? { type: 'liveactivity', event: 'start', sealed, attributes, staleAfter }
+          : null
       }
     }
   }

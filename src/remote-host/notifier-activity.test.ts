@@ -26,7 +26,7 @@ function makeDevice(
 }
 
 describe('Notifier Live Activity 全状态调度', () => {
-  it('按 waiting > error > running > limit > turn-ended 优先级推进并在空闲时自动结束', async () => {
+  it('follows waiting > error > running > limit > turn-ended priority with an update token and ends when idle', async () => {
     vi.useFakeTimers()
     try {
       const device = makeDevice({
@@ -51,9 +51,7 @@ describe('Notifier Live Activity 全状态调度', () => {
         limit: null,
         waitingMeta: {},
       }
-
-      // 1. 仅有运行中会话时主动 start，优先顶层主会话
-      notifier.setActivity({
+      const runningSnap: HostActivitySnapshot = {
         ...empty,
         running: [
           {
@@ -73,12 +71,26 @@ describe('Notifier Live Activity 全状态调度', () => {
             parentId: null,
           },
         ],
-      })
+      }
+
+      // 1. Running without an active update token must NOT issue an orphan remote push-to-start.
+      notifier.setActivity(runningSnap)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toEqual([])
+
+      // 2. Once the foreground app reports an update token, running updates take over smoothly,
+      // preferring the top-level session over subagents.
+      device.push.target!.activity = {
+        start: START_TOKEN,
+        update: UPDATE_TOKEN,
+        version: LIVE_ACTIVITY_V2,
+      }
+      notifier.deviceChanged()
       vi.advanceTimersByTime(20)
       expect(jobs).toHaveLength(1)
       expect(jobs[0]).toMatchObject({
         type: 'activity',
-        action: 'start',
+        action: 'update',
         payload: {
           kind: 'running',
           sessionId: 'main-1',
@@ -88,12 +100,7 @@ describe('Notifier Live Activity 全状态调度', () => {
         },
       })
 
-      // 模拟设备回传 activityUpdate token 后，更高优先级的 waiting 覆盖 running
-      device.push.target!.activity = {
-        start: START_TOKEN,
-        update: UPDATE_TOKEN,
-        version: LIVE_ACTIVITY_V2,
-      }
+      // 3. Higher-priority waiting request overrides running immediately.
       notifier.attention({
         kind: 'permission',
         sessionId: 'main-1',
@@ -122,7 +129,7 @@ describe('Notifier Live Activity 全状态调度', () => {
         },
       })
 
-      // 3. 审批解除且无运行中会话，但有最近报错 -> 切到 error
+      // 4. Waiting clears with no running session, recent error takes over.
       notifier.setWaiting({})
       notifier.setActivity({
         ...empty,
@@ -145,7 +152,7 @@ describe('Notifier Live Activity 全状态调度', () => {
         payload: { kind: 'error', sessionId: 'main-1', body: 'Command exited with code 1' },
       })
 
-      // 4. 全部空闲后自动发送 end 关闭灵动岛
+      // 5. All work settles -> host sends end automatically.
       notifier.setActivity(empty)
       vi.advanceTimersByTime(20)
       expect(jobs.at(-1)).toMatchObject({ type: 'activity', action: 'end' })
@@ -617,35 +624,18 @@ describe('Notifier Live Activity 全状态调度', () => {
         mergeMs: 10,
       })
 
-      const now = Date.now()
-      const empty: HostActivitySnapshot = {
-        running: [],
-        error: [],
-        ended: [],
-        limit: null,
-        waitingMeta: {},
-      }
-      const runningSnap: HostActivitySnapshot = {
-        ...empty,
-        running: [
-          {
-            sessionId: 's-await',
-            agentId: 'codex',
-            title: 'Awaiting token',
-            turnStartedAt: now,
-            parentId: null,
-          },
-        ],
-      }
-
-      // Case A: unsent start cancelled when entering foreground clears awaitingToken via callback.
-      notifier.setActivity(runningSnap)
+      // Case A: unsent waiting start cancelled when entering foreground clears awaitingToken via callback.
+      notifier.setWaiting({ 's-await': ['req-1'] })
       vi.advanceTimersByTime(20)
       expect(jobs).toHaveLength(1)
-      expect(jobs[0]).toMatchObject({ type: 'activity', action: 'start' })
+      expect(jobs[0]).toMatchObject({
+        type: 'activity',
+        action: 'start',
+        payload: { kind: 'waiting', sessionId: 's-await' },
+      })
 
       inForeground = true
-      notifier.setActivity(runningSnap)
+      notifier.deviceChanged()
       vi.advanceTimersByTime(20)
       expect(cancelled).toContainEqual({ deviceId: 'phone', key: 'activity' })
       // Simulate PushSender confirming the queued start was never sent to APNs.
@@ -660,9 +650,9 @@ describe('Notifier Live Activity 全状态调度', () => {
 
       // Case B: already-sent start (no activityStartNotSent) enters foreground while active,
       // then backgrounds and finally reports its update token -> invalidated fingerprint ensures
-      // an authoritative handover update is sent even for the same running snapshot.
+      // an authoritative handover update is sent even for the same waiting state.
       inForeground = true
-      notifier.setActivity(runningSnap)
+      notifier.deviceChanged()
       vi.advanceTimersByTime(20)
       expect(jobs).toHaveLength(2)
 
@@ -678,25 +668,25 @@ describe('Notifier Live Activity 全状态调度', () => {
       expect(jobs[2]).toMatchObject({
         type: 'activity',
         action: 'update',
-        payload: { kind: 'running', sessionId: 's-await' },
+        payload: { kind: 'waiting', sessionId: 's-await' },
       })
 
       // Case C: already-sent start clears while foregrounded before token arrives -> pendingEnd
       // survives returning to background and fires end once the late token arrives.
-      notifier.setActivity(empty)
+      notifier.setWaiting({})
       vi.advanceTimersByTime(20)
       expect(jobs).toHaveLength(4)
       expect(jobs[3]).toMatchObject({ type: 'activity', action: 'end' })
 
       device.push.target!.activity = { start: START_TOKEN, version: LIVE_ACTIVITY_V2 }
-      notifier.setActivity(runningSnap)
+      notifier.setWaiting({ 's-await': ['req-2'] })
       vi.advanceTimersByTime(20)
       expect(jobs).toHaveLength(5)
       expect(jobs[4]).toMatchObject({ type: 'activity', action: 'start' })
 
-      // Foregrounded and work clears before update token arrives (start already in flight).
+      // Foregrounded and waiting clears before update token arrives (start already in flight).
       inForeground = true
-      notifier.setActivity(empty)
+      notifier.setWaiting({})
       vi.advanceTimersByTime(20)
       expect(jobs).toHaveLength(5)
 
@@ -717,6 +707,131 @@ describe('Notifier Live Activity 全状态调度', () => {
       expect(jobs[5]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
 
       notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('throttles minor running body/phase churn while flushing urgent transitions immediately', () => {
+    vi.useFakeTimers()
+    try {
+      const device = makeDevice()
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+        runningUpdateMinIntervalMs: 20_000,
+      })
+
+      const started = Date.now()
+      const empty: HostActivitySnapshot = {
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+      }
+      const running = (
+        overrides: Partial<HostActivitySnapshot['running'][number]> = {},
+      ): HostActivitySnapshot => ({
+        ...empty,
+        running: [
+          {
+            sessionId: 's-1',
+            agentId: 'claude-code',
+            title: 'Refactor push pipeline',
+            turnStartedAt: started,
+            phase: 'execute',
+            activityKind: 'execute',
+            body: 'step 1',
+            plan: { done: 1, total: 4, current: 'Inspect logs' },
+            parentId: null,
+            ...overrides,
+          },
+        ],
+      })
+
+      // 1. Initial running handover sends immediately.
+      notifier.setActivity(running({ body: 'cmd 1', phase: 'execute' }))
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(1)
+      expect(jobs[0]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: { kind: 'running', body: 'cmd 1' },
+      })
+
+      // 2. Rapid body/phase/activityKind churn every 2s stays throttled during the 20s cooldown.
+      for (let i = 2; i <= 8; i++) {
+        vi.advanceTimersByTime(2_000)
+        notifier.setActivity(
+          running({
+            body: `cmd ${i}`,
+            phase: i % 2 === 0 ? 'read' : 'execute',
+            activityKind: i % 2 === 0 ? 'read' : 'execute',
+          }),
+        )
+        vi.advanceTimersByTime(20)
+      }
+      expect(jobs).toHaveLength(1)
+
+      // 3. Once the 20s cooldown completes, the trailing-edge timer flushes the latest body once.
+      vi.advanceTimersByTime(7_000)
+      expect(jobs).toHaveLength(2)
+      expect(jobs[1]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: { kind: 'running', body: 'cmd 8' },
+      })
+
+      // 4. Plan step transition bypasses cooldown and flushes immediately.
+      vi.advanceTimersByTime(1_000)
+      notifier.setActivity(
+        running({
+          body: 'cmd 9',
+          plan: { done: 2, total: 4, current: 'Apply fix', lastCompleted: 'Inspect logs' },
+        }),
+      )
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(3)
+      expect(jobs[2]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: { kind: 'running', plan: { done: 2, total: 4, current: 'Apply fix' } },
+      })
+
+      // 5. Minor body churn followed by a waiting request breaks the throttle and sends waiting immediately.
+      vi.advanceTimersByTime(1_000)
+      notifier.setActivity(
+        running({
+          body: 'cmd 10',
+          plan: { done: 2, total: 4, current: 'Apply fix', lastCompleted: 'Inspect logs' },
+        }),
+      )
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(3)
+
+      notifier.setWaiting({ 's-1': ['req-1'] })
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(4)
+      expect(jobs[3]).toMatchObject({
+        type: 'activity',
+        action: 'update',
+        payload: { kind: 'waiting', count: 1, sessionId: 's-1' },
+      })
+
+      // 6. Clearing everything sends end immediately with no dangling throttle timers.
+      notifier.setWaiting({})
+      notifier.setActivity(empty)
+      vi.advanceTimersByTime(20)
+      expect(jobs).toHaveLength(5)
+      expect(jobs[4]).toMatchObject({ type: 'activity', action: 'end' })
+
+      notifier.stop()
+      expect(vi.getTimerCount()).toBe(0)
     } finally {
       vi.useRealTimers()
     }
