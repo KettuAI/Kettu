@@ -235,6 +235,13 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 - **Community**: Join [Discord (`kettu.sh/discord`)](https://kettu.sh/discord), the [Telegram group (`@KettuAI`)](https://t.me/KettuAI), or get the latest WeChat group QR code at [kettu.sh/community](https://www.kettu.sh/community/).
 - **Development & security**: See [CONTRIBUTING.md](./CONTRIBUTING.md) to build from source, and [SECURITY.md](./SECURITY.md) to report vulnerabilities privately.
 
+## Support & Sponsors
+
+Kettu’s desktop app, mobile apps, and self-hosted relay are free and open source. If Kettu helps your daily workflow, you can support ongoing development and official relay infrastructure:
+
+- **Voluntary tip (WeChat Reward)**: Visit [kettu.sh/sponsor](https://www.kettu.sh/sponsor/) for the reward QR code, thank-you perks, and the supporter wall.
+- **Relay nodes & corporate sponsorship**: Reach out at [hello@kettu.sh](mailto:hello@kettu.sh).
+
 ## License
 
 [AGPL-3.0](./LICENSE) (with the affectUI exception in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)). The plugin API types and examples in [`packages/plugin-api`](./packages/plugin-api) are licensed under [MIT](./packages/plugin-api/LICENSE).
