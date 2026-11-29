@@ -133,7 +133,8 @@ function connect(version: string, again = false) {
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: 'Reported B to the caller.' },
     })
-    rows[0]!.status = IDLE
+    const current = rows.find((row) => row.id === CHILD)
+    if (current) current.status = IDLE
     reported?.()
   }
 
@@ -178,8 +179,13 @@ function connect(version: string, again = false) {
       await send({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' })
       await send({ sessionUpdate: 'tool_call_update', ...call, status: 'completed' })
       const done = new Promise<void>((resolve) => (reported = resolve))
-      if (again) rows[0]!.status = RUNNING
-      else rows.push(child(CHILD, PARENT, RUNNING))
+      if (again) {
+        const existing = rows.find((row) => row.id === CHILD) ?? rows[0]!
+        existing.status = RUNNING
+        existing.killed = false
+      } else {
+        rows.push(child(CHILD, PARENT, RUNNING))
+      }
       // agy holds the turn until the child reports back.
       await done
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'B' } })
@@ -351,7 +357,7 @@ describe("agy's sub-agents", () => {
     connection.close()
   })
 
-  it("show a session's children and theirs again as it is replayed, before its load answers", async () => {
+  it("registers a session's children metadata on replay without loading finished children into the parent process", async () => {
     const { connection, rows, loads } = connect('1.5.15')
     rows.push(child(CHILD, PARENT, IDLE), child(GRANDCHILD, CHILD, IDLE, 'teamwork_interviewer'))
     await connection.initialize('1.0.0')
@@ -360,11 +366,8 @@ describe("agy's sub-agents", () => {
     parent.replaying = true
     await connection.loadSession(PARENT, CWD, { mcpServers: SERVERS })
 
-    expect(loads.map((load) => [load.sessionId, load._meta])).toEqual([
-      [PARENT, undefined],
-      [CHILD, { 'sh.kettu/parent-session': PARENT }],
-      [GRANDCHILD, { 'sh.kettu/parent-session': CHILD }],
-    ])
+    // 全量回放只加载父会话本身，不再把早已完成的历史子代理与孙代理灌入父 agy 进程。
+    expect(loads.map((load) => [load.sessionId, load._meta])).toEqual([[PARENT, undefined]])
     expect(subagentEffects(parent)).toEqual([
       {
         kind: 'subagent',
@@ -376,7 +379,7 @@ describe("agy's sub-agents", () => {
       },
     ])
     const sub = shown.get(CHILD)!
-    // A child started without a call Kettu saw is named by its type, with no task.
+    // 孙代理同样保留元数据树与卡片信息，但不触发向父进程发 session/load。
     expect(subagentEffects(sub)).toEqual([
       {
         kind: 'subagent',
@@ -386,17 +389,101 @@ describe("agy's sub-agents", () => {
         state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
       },
     ])
-    expect(sub.entries().map((entry) => entry.kind)).toEqual([
-      'session_message',
-      'thought',
-      'agent',
+    expect(sub.entries()).toEqual([])
+    expect(shown.get(GRANDCHILD)!.entries()).toEqual([])
+
+    // 点开未缓存历史子代理时，走独立临时进程单条懒加载：不带 parent-session 路由，且不级联回放孙代理。
+    await connection.loadStandaloneSubagent(CHILD, CWD, { mcpServers: SERVERS })
+    expect(loads.map((load) => [load.sessionId, load._meta])).toEqual([
+      [PARENT, undefined],
+      [CHILD, undefined],
     ])
-    expect(
-      shown
-        .get(GRANDCHILD)!
-        .entries()
-        .map((entry) => entry.kind),
-    ).toEqual(['thought', 'agent'])
+    expect(sub.entries().map((entry) => entry.kind)).toEqual(['thought', 'agent'])
+    expect(shown.get(GRANDCHILD)!.entries()).toEqual([])
+    connection.close()
+  })
+
+  it('skips loading finished stored historical children when a resumed session starts a new sub-agent', async () => {
+    const { connection, rows, loads } = connect('1.5.15')
+    const oldIds = ['old-1', 'old-2', 'old-3', 'old-4', 'old-5']
+    for (const oldId of oldIds) {
+      rows.push({ ...child(oldId, PARENT, IDLE), killed: true })
+    }
+    await connection.initialize('1.0.0')
+    await connection.resumeSession(PARENT, CWD, { mcpServers: SERVERS })
+    const shown = sessions(connection)
+    const parent = shown.open(PARENT)
+    const stored = new Set(oldIds)
+    parent.target.hasSubagent = (id) => stored.has(id)
+
+    await connection.prompt(PARENT, [{ type: 'text', text: 'start one fresh sub-agent' }])
+
+    // 5 个历史已结束子代理 0 次触发 session/load，只有本轮新启动的 RUNNING 子代理被加载且正确匹配 Role/Prompt。
+    expect(loads.map((load) => load.sessionId)).toEqual([CHILD])
+    await vi.waitFor(
+      () => expect(subagentEffects(parent).map((e) => e.sessionId)).toEqual([CHILD, CHILD]),
+      { timeout: 3_000 },
+    )
+    expect(subagentEffects(parent)[0]).toMatchObject({
+      sessionId: CHILD,
+      title: 'Asker',
+      description: PROMPT,
+      state: { kind: 'running' },
+    })
+    connection.close()
+  })
+
+  it('prepares an unloaded historical child before loading it when woken up again', async () => {
+    const { connection, rows, loads } = connect('1.5.15', true)
+    rows.push({ ...child(CHILD, PARENT, IDLE), killed: true })
+    await connection.initialize('1.0.0')
+    await connection.resumeSession(PARENT, CWD, { mcpServers: SERVERS })
+    const shown = sessions(connection)
+    const parent = shown.open(PARENT)
+    const prepared: string[] = []
+    parent.target.hasSubagent = (id) => id === CHILD
+    parent.target.prepareSubagent = async (id) => {
+      prepared.push(id)
+      const restored = shown.open(id)
+      restored.target.apply({
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'agent',
+              id: 'm:restored',
+              markdown: 'Earlier stored output.',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+        effects: [],
+      })
+    }
+
+    await connection.prompt(PARENT, [{ type: 'text', text: 'wake up historical child' }])
+
+    expect(prepared).toEqual([CHILD])
+    expect(loads.map((load) => load.sessionId)).toEqual([CHILD])
+    const sub = shown.get(CHILD)!
+    const texts = sub
+      .entries()
+      .map((entry) =>
+        entry.kind === 'agent' || entry.kind === 'thought'
+          ? entry.markdown
+          : entry.kind === 'tool'
+            ? entry.title
+            : entry.kind,
+      )
+    // 从磁盘恢复历史后以 quiet 方式接入父进程，既有历史保留、历史回放不重复、新增更新正常追加。
+    expect(texts).not.toContain('Asking for a letter.')
+    expect(texts).toEqual([
+      'Earlier stored output.',
+      'Pick a letter',
+      'Run send_message',
+      'Reported B to the caller.',
+    ])
     connection.close()
   })
 

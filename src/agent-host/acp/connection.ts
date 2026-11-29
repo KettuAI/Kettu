@@ -1326,6 +1326,11 @@ export class AcpConnection implements AgentConnection {
             {
               target: (id) => this.targets.get(id),
               prompting: (id) => this.prompting.has(id),
+              hasStored: (childId, parentId) =>
+                this.targets.get(parentId)?.hasSubagent?.(childId) === true,
+              prepareLive: async (childId, parentId) => {
+                await this.targets.get(parentId)?.prepareSubagent?.(childId)
+              },
               load: (childId, parentId, quiet) => this.loadSubagent(childId, parentId, quiet),
               settled: (id) => void this.switchPending(id),
               childEnded: (parentId, childId) => {
@@ -1562,6 +1567,35 @@ export class AcpConnection implements AgentConnection {
         options,
         this.config(response.configOptions, response.modes),
       ),
+    }
+  }
+
+  /**
+   * 在独立临时子进程中单条回放已结束的历史子代理（不附带父会话路由标记、不递归回放子孙），
+   * 避免为了查看历史记录而把老子代理灌入父会话常驻的 agy 进程。
+   */
+  async loadStandaloneSubagent(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions = {},
+  ): Promise<SessionSetup> {
+    const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
+    let response
+    try {
+      response = await this.call(() =>
+        this.connection.agent.request(methods.agent.session.load, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          mcpServers: mcpServers(options.mcpServers),
+          ...(meta ? { _meta: meta } : {}),
+        }),
+      )
+    } finally {
+      this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
+    }
+    return {
+      config: this.config(response.configOptions, response.modes),
     }
   }
 
