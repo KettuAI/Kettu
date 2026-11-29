@@ -73,7 +73,10 @@ export function hostTransport(
     },
     onReset: (listener) => {
       ipcRenderer.on(resetChannel, (_, event: PreloadEventContract[typeof resetChannel]) => {
-        listener({ failed: event?.failed === true })
+        listener({
+          failed: event?.failed === true,
+          ...(event?.revoked === true ? { revoked: true } : {}),
+        })
       })
     },
   }

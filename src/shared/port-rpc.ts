@@ -15,6 +15,7 @@ export type PortErrorCode =
   | 'git_error'
   | 'conflict'
   | 'host_restarted'
+  | 'window_revoked' // main revoked this window's IPC access until it reloads
   | 'unavailable' // the host has no such service, as the daemon publishes nothing, or not now
   | 'host_offline' // another host this computer connects to is not connected now
   | 'timeout' // the window stopped waiting for an answer; never sent by a host
@@ -38,9 +39,10 @@ export type FromPort<Event> =
 /**
  * `reconnecting`: the host restarted, or its session is lost, so what the window shows is read
  * again once connected. `resuming`: a remote client's connection dropped while the host keeps its
- * session, which goes on where it was once connected.
+ * session, which goes on where it was once connected. `revoked`: main revoked this window's IPC
+ * access (e.g. after an unauthorized subframe) until the window reloads.
  */
-export type PortConnectionState = 'connected' | 'reconnecting' | 'resuming' | 'failed'
+export type PortConnectionState = 'connected' | 'reconnecting' | 'resuming' | 'failed' | 'revoked'
 
 /** A port error as it reaches the renderer: an `Error` that keeps its code. */
 export class PortRequestError extends Error {

@@ -379,6 +379,10 @@ export interface IpcInvokeContract {
   }
   'artifact:open': { args: [id: string]; result: ArtifactOpenResult }
   'artifact:close': { args: [url: string]; result: void }
+  /** Registers an isolated Tier-2 GenUI HTML document bound to the calling window and returns its URL. */
+  'genui:open-frame': { args: [html: string]; result: string }
+  /** Releases and revokes an isolated Tier-2 GenUI frame URL previously opened by the calling window. */
+  'genui:close-frame': { args: [url: string]; result: void }
   'artifact:thumbnail': {
     args: [id: string, version: number, layout: ThumbnailPage[] | null]
     result: string | null
@@ -693,10 +697,12 @@ export interface IpcSendContract {
   'tray:resize': [height: number]
 }
 
-/** Payload of `agent-host:reset` and `terminal-host:reset`. */
+/** Payload of `agent-host:reset`, `terminal-host:reset`, and `device-host:reset`. */
 export interface HostResetEvent {
   /** The host crashed too often and stays down until the renderer calls `restart()`. */
   failed: boolean
+  /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
+  revoked?: boolean
 }
 
 /** Messages main sends to the preload alone; they are never forwarded to the page. */
@@ -803,6 +809,13 @@ export interface KettuApi {
       page: ArtifactPngPage['page'],
       size: { width: number; height: number },
     ): Promise<string | null>
+  }
+  /** Desktop isolated frames for Tier-2 GenUI HTML micro-apps; absent in the web client. */
+  genui?: {
+    /** Registers an isolated HTML document bound to this window and returns its `kettu-genui://` URL. */
+    openFrame(html: string): Promise<string>
+    /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
+    closeFrame(url: string): Promise<void>
   }
   /** The Kettu account; main holds its tokens and makes every request. */
   account: {

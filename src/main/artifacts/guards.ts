@@ -9,6 +9,7 @@ import type {
   ForwardedKey,
 } from '@shared/ipc'
 import { ARTIFACT_SCHEME, artifactHost } from './origins'
+import { frameGenUi, genUiHost } from '../genui/frames'
 import { refuseRequests } from '../request-filter'
 import { mayRequest } from './policy'
 
@@ -187,7 +188,15 @@ export function guardArtifactFrames(contents: WebContents, deps: ArtifactFrameDe
   })
 }
 
-/** Whether a window may open `url`: never while a page's frame has focus, nor an artifact's URL. */
+/**
+ * Whether a window may open `url`: never while an artifact or GenUI frame has focus, nor an
+ * artifact or GenUI URL.
+ */
 export function mayOpenWindow(contents: WebContents, url: string): boolean {
-  return artifactHost(url) === null && frameArtifact(contents.focusedFrame) === null
+  return (
+    artifactHost(url) === null &&
+    genUiHost(url) === null &&
+    frameArtifact(contents.focusedFrame) === null &&
+    frameGenUi(contents.focusedFrame) === null
+  )
 }

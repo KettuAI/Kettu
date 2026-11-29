@@ -29,6 +29,7 @@ export function HostBanner() {
   const [error, setError] = useState<string | null>(null)
   const said = useHostAwaySaid()
   const waiting = state === 'reconnecting' || state === 'resuming'
+  const revoked = state === 'revoked'
 
   const restart = async () => {
     setBusy(true)
@@ -69,6 +70,20 @@ export function HostBanner() {
                 <span className="pr-2">
                   {t(state === 'resuming' ? 'hostBanner.reconnecting' : 'hostBanner.restarting')}
                 </span>
+              </>
+            ) : revoked ? (
+              <>
+                <Glyph icon={Alert02Icon} size={14} className="text-danger" />
+                <span>{t('hostBanner.windowRevoked')}</span>
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  className="rounded-full"
+                  onClick={() => window.location.reload()}
+                >
+                  <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
+                  {t('hostBanner.reloadWindow')}
+                </Button>
               </>
             ) : (
               <>
