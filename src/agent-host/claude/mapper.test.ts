@@ -270,3 +270,45 @@ describe('replayed user messages with Kettu preambles', () => {
     ])
   })
 })
+
+describe('holdsIdleBack', () => {
+  it('treats running non-shell background tasks as holding idle back, but not shell tasks', () => {
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    expect(mapper.holdsIdleBack()).toBe(false)
+
+    mapper.live({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'sh-1',
+      task_type: 'local_bash',
+      description: 'Dev server',
+    } as unknown as SdkMessage)
+    expect(mapper.holdsIdleBack()).toBe(false)
+
+    mapper.live({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'mon-1',
+      task_type: 'monitor_mcp',
+      description: 'Watch logs',
+    } as unknown as SdkMessage)
+    expect(mapper.holdsIdleBack()).toBe(true)
+
+    mapper.live({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'mon-1',
+      status: 'completed',
+    } as unknown as SdkMessage)
+    expect(mapper.holdsIdleBack()).toBe(false)
+
+    mapper.live({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'rem-1',
+      task_type: 'remote_agent',
+      description: 'Remote worker',
+    } as unknown as SdkMessage)
+    expect(mapper.holdsIdleBack()).toBe(true)
+  })
+})

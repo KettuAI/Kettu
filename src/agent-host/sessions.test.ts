@@ -2,14 +2,19 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConfigOption, StopReason } from '@shared/thread'
+import type { ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager } from './agents'
 import { CLAUDE_CODE } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
-import type { OwnTitles, SessionOptions, SessionTarget } from './connection'
+import {
+  AgentRequestError,
+  type OwnTitles,
+  type SessionOptions,
+  type SessionTarget,
+} from './connection'
 import { Diagnostics } from './diagnostics'
 import type { LastRequest, OutsideReader } from './outside-sessions'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
@@ -5693,5 +5698,228 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         streaming: false,
       },
     ])
+  })
+})
+
+describe('missing-session recovery boundaries', () => {
+  it('still fails with otherConfigFolder instead of renewing when the agent moved to another config dir', async () => {
+    const repo = path.join(dir, 'repo-other-config')
+    await mkdir(repo, { recursive: true })
+
+    const newSession = vi.fn(async () => ({ sessionId: 'fresh-id', config: [] }))
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      resumeSession: async () => {
+        throw new AgentRequestError(
+          'agent_error',
+          'No conversation found with session ID: s1',
+          -32002,
+        )
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+      },
+      connection,
+    }
+    const storedEntry: ThreadEntry = {
+      kind: 'agent',
+      id: 'e:2',
+      markdown: 'Earlier answer.',
+      attachments: [],
+      streaming: false,
+    }
+    const head = { agentId: 'claude-code' as const, acpSessionId: 's1' }
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'moved-config',
+          agentId: 'claude-code',
+          acpSessionId: 's1',
+          configDir: '/home/ada/.claude-work',
+          projectPath: repo,
+          title: 'Work session',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    await file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({
+            folder: '/home/ada/.claude-personal',
+            chosen: '/home/ada/.claude-personal',
+          }),
+          environmentConfig: () => '/home/ada/.claude',
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+        threads: {
+          page: async () => ({
+            head,
+            session: EMPTY_SESSION,
+            entries: [storedEntry],
+            from: 0,
+            older: null,
+            plan: null,
+          }),
+          tail: async () => ({
+            head,
+            session: EMPTY_SESSION,
+            entries: [storedEntry],
+            from: 0,
+            older: null,
+            plan: null,
+          }),
+          entry: async () => ({ head, entry: storedEntry }),
+          load: async () => ({
+            head,
+            session: EMPTY_SESSION,
+            entries: [{ pos: 0, entry: storedEntry }],
+            setAside: [],
+          }),
+          write: async () => {},
+        },
+      },
+    )
+    await sessions.load()
+    await sessions.queue('moved-config', [{ type: 'text', text: 'Continue' }])
+    await vi.waitFor(async () =>
+      expect((await sessions.snapshot('moved-config')).session.status).toBe('failed'),
+    )
+    expect(newSession).not.toHaveBeenCalled()
+    expect((await sessions.snapshot('moved-config')).session.error?.message).toContain(
+      '/home/ada/.claude-work',
+    )
+  })
+
+  it('renews an empty Kettu session on reconnect RESOURCE_NOT_FOUND while keeping imported sessions failed', async () => {
+    const repo = path.join(dir, 'repo-reconnect-empty')
+    await mkdir(repo, { recursive: true })
+
+    let nextId = 0
+    const newSession = vi.fn(async () => ({ sessionId: `renewed-${++nextId}`, config: [] }))
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      loadSession: async (id: string) => {
+        throw new AgentRequestError('agent_error', `No session ${id}`, -32002)
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+      },
+      connection,
+    }
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'empty-own',
+          agentId: 'claude-code',
+          acpSessionId: 'missing-own',
+          projectPath: repo,
+          title: null,
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'missing-imported',
+          agentId: 'claude-code',
+          acpSessionId: 'missing-ext',
+          projectPath: repo,
+          title: 'Imported outside',
+          imported: true,
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    await file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: '/home/ada/.claude', chosen: null }),
+          environmentConfig: () => '/home/ada/.claude',
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+        threads: {
+          page: async () => null,
+          tail: async () => null,
+          entry: async () => null,
+          load: async () => null,
+          write: async () => {},
+        },
+      },
+    )
+    await sessions.load()
+
+    const own = await sessions.open('empty-own')
+    expect(own.session.status).toBe('ready')
+    expect(own.session.acpSessionId).toBe('renewed-1')
+    expect(newSession).toHaveBeenCalledTimes(1)
+
+    const imported = await sessions.open('missing-imported')
+    expect(imported.session.status).toBe('failed')
+    expect(imported.session.acpSessionId).toBe('missing-ext')
+    expect(newSession).toHaveBeenCalledTimes(1)
   })
 })

@@ -2344,6 +2344,124 @@ describe('a turn', () => {
     await settle()
     expect(turns().at(-1)).toMatchObject({ kind: 'agentTurn', phase: 'failed' })
   })
+
+  it('settles a result arriving while already idle without waiting for another idle state', async () => {
+    // Turn 1 establishes session.states = true and leaves session.busy = false.
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'First' }])
+    // Turn 2 emits a result directly without a running -> idle transition (e.g. fast failure or
+    // synthetic response). It must settle instead of hanging forever waiting for idle.
+    s.sdk.script = (query) => {
+      query.emit({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: ['Rate limit reached'],
+        stop_reason: null,
+        total_cost_usd: 0,
+        usage: {},
+        modelUsage: {},
+        session_id: query.sessionId,
+      } as SdkMessage)
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Second' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Rate limit reached' })
+    // Even if idle precedes result without running, the result still settles cleanly.
+    s.sdk.script = (query) => {
+      query.emit(
+        {
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'idle',
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: '',
+          stop_reason: 'end_turn',
+          total_cost_usd: 0,
+          usage: { input_tokens: 5, output_tokens: 2 },
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage,
+      )
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Third' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('settles a turn at its result when a non-shell background task holds idle back', async () => {
+    const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+      ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        system(query, {
+          subtype: 'task_started',
+          task_id: 'mon-1',
+          description: 'Watch deployment logs',
+          task_type: 'monitor_mcp',
+        }),
+        assistant(query, 'msg_mon', [{ type: 'text', text: 'Monitoring in the background.' }]),
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: '',
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+          total_cost_usd: 0,
+          usage: { input_tokens: 10, output_tokens: 5 },
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage,
+      )
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Watch logs' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('rejects a second concurrent prompt without pushing input or invoking sent', async () => {
+    s.sdk.script = (query) => query.running()
+    const first = s.connection.prompt(sessionId, [{ type: 'text', text: 'First' }])
+    await settle()
+    const query = s.sdk.last
+    expect(query.inputs).toHaveLength(1)
+    const sent = vi.fn()
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Second while running' }], sent),
+    ).rejects.toMatchObject({ kind: 'agent_error' })
+    expect(query.inputs).toHaveLength(1)
+    expect(sent).not.toHaveBeenCalled()
+    query.finish()
+    await expect(first).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('tags missing-session errors returned in a result frame with RESOURCE_NOT_FOUND and marks stale', async () => {
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: [`No conversation found with session ID: ${query.sessionId}`],
+      })
+    }
+    const queriesBefore = s.sdk.queries.length
+    const error = await s.connection
+      .prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+      .catch((e: unknown) => e)
+    expect(error).toMatchObject({ kind: 'agent_error', code: -32002 })
+    // Because the session was marked stale, the next prompt reopens a fresh query.
+    s.sdk.script = new FakeClaudeSdk().script
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Retry' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(s.sdk.queries.length).toBeGreaterThan(queriesBefore)
+  })
 })
 
 describe('terminal-only commands', () => {
@@ -3350,6 +3468,21 @@ describe('sessions', () => {
     s.sdk.initError = () => new Error('No conversation found with session ID: gone')
     const error = await s.connection.resumeSession('gone', '/repo').catch((e: unknown) => e)
     expect(error).toMatchObject({ kind: 'agent_error', code: -32002 })
+  })
+
+  it('detects missing-session stderr when initialization fails with a generic exit error', async () => {
+    const s = await setup()
+    s.sdk.initError = (query) => {
+      const child = query.process as FakeChild
+      child.stderr.write('No conversation found with session ID: gone-stderr\n')
+      return new Error('Claude Code process exited with code 1')
+    }
+    const error = await s.connection.resumeSession('gone-stderr', '/repo').catch((e: unknown) => e)
+    expect(error).toMatchObject({
+      kind: 'agent_error',
+      code: -32002,
+      message: expect.stringContaining('No conversation found with session ID: gone-stderr'),
+    })
   })
 
   it('forks from a reply by its message, as this connection or the history knows it', async () => {

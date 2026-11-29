@@ -167,7 +167,7 @@ export class FakeQuery implements Query {
 
   async interrupt(): Promise<void> {
     this.record('interrupt')
-    this.sdk.onInterrupt(this)
+    await this.sdk.onInterrupt(this)
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -344,7 +344,7 @@ export class FakeClaudeSdk implements ClaudeSdk {
     })
     query.finish()
   }
-  onInterrupt: (query: FakeQuery) => void = () => {}
+  onInterrupt: (query: FakeQuery) => void | Promise<void> = () => {}
 
   query(params: { prompt: AsyncIterable<UserInput>; options: QueryOptions }): Query {
     const query = new FakeQuery(this, params.options, params.prompt)
