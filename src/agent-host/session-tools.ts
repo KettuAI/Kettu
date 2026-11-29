@@ -1614,6 +1614,18 @@ export function reportText(
   )
 }
 
+/**
+ * Combines multiple child-session completion reports into one prompt delivered in a single
+ * turn or steering injection instead of serializing N separate model round-trips.
+ */
+export function combineReportTexts(texts: readonly string[]): string {
+  if (texts.length <= 1) return texts[0] ?? ''
+  return [
+    `Kettu: ${texts.length} sessions you started have finished. Read their replies with get_session:`,
+    ...texts.map((text, index) => `${index + 1}. ${text}`),
+  ].join('\n')
+}
+
 export interface ReplySlice {
   text: string
   offset: number

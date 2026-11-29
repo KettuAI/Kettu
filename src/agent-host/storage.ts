@@ -422,6 +422,8 @@ export interface SessionRecord {
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
+  /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
+  pendingInterSession?: QueuedPrompt[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
@@ -906,21 +908,32 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
+function queuedItemsOf(value: unknown): QueuedPrompt[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter(
+      (item): item is QueuedPrompt =>
+        isRecord(item) &&
+        isString(item.id) &&
+        isTime(item.at) &&
+        Array.isArray(item.content) &&
+        item.content.every(
+          (c) =>
+            isRecord(c) &&
+            ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
+        ),
+    )
+    .map(withFrom)
+}
+
 function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
-  if (!Array.isArray(value)) return {}
-  const queue = value.filter(
-    (item): item is QueuedPrompt =>
-      isRecord(item) &&
-      isString(item.id) &&
-      isTime(item.at) &&
-      Array.isArray(item.content) &&
-      item.content.every(
-        (c) =>
-          isRecord(c) &&
-          ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
-      ),
-  )
-  return queue.length > 0 ? { queue: queue.map(withFrom) } : {}
+  const queue = queuedItemsOf(value)
+  return queue.length > 0 ? { queue } : {}
+}
+
+function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPrompt[] } {
+  const pendingInterSession = queuedItemsOf(value)
+  return pendingInterSession.length > 0 ? { pendingInterSession } : {}
 }
 
 /**
@@ -1336,6 +1349,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),
+      ...pendingInterSessionOf(item.pendingInterSession),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
