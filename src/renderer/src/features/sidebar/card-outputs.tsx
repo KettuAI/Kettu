@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import type { ArtifactSummary } from '@shared/artifacts'
@@ -18,6 +19,7 @@ import { mediumAgo } from '@renderer/lib/format'
 import { learnArtifactHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import { openBoardSection } from '@renderer/stores/board'
 import { loadReference } from '@renderer/stores/git'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { openArtifact } from '@renderer/stores/view'
@@ -162,9 +164,20 @@ function Made({
             />
           ))}
           {refs.length > rows.length && (
-            <span className="flex h-[22px] items-center pl-[22px] text-small text-tertiary">
-              {t('card.moreReferences', { count: refs.length - rows.length })}
-            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => {
+                onOpen?.()
+                openBoardSection(summary.id, summary.projectPath, 'status', { expandDrawer: true })
+              }}
+              className="-mx-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 pl-[22px] text-left text-small text-tertiary transition-colors duration-(--duration-fast) hover:bg-hover hover:text-primary focus-ring"
+            >
+              <span className="truncate">
+                {t('card.moreReferencesInBoard', { count: refs.length - rows.length })}
+              </span>
+              <Glyph icon={ArrowRight01Icon} size={12} className="shrink-0" />
+            </button>
           )}
         </div>
       )}

@@ -1,0 +1,361 @@
+/* Global drag-and-drop overlays for board status references (desktop Trash + mobile 3-zone +
+   spring-pendulum floating ghost). Every color comes from theme tokens in tokens.css. */
+
+body.kb-drag-active,
+body.kb-drag-active * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.kb-desktop-trash {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 400px;
+  padding: 14px 22px;
+  border: var(--hairline) solid color-mix(in srgb, var(--danger-border) 78%, var(--border-default));
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--bg-raised) 66%, transparent);
+  color: var(--danger);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--bg-raised) 60%, transparent),
+    var(--elevation-dialog);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition:
+    transform var(--duration-fast) var(--ease-out-quint),
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+  animation: kb-trash-in var(--duration-fast) var(--ease-out-quint) both;
+}
+
+.kb-desktop-trash[data-over] {
+  transform: translateX(-50%) scale(1.04) translateY(2px);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger-tint) 76%, transparent);
+  box-shadow:
+    0 0 0 2px var(--destructive-ring-color),
+    inset 0 1px 0 color-mix(in srgb, var(--bg-raised) 50%, transparent),
+    var(--elevation-dialog);
+}
+
+.kb-trash__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--danger-tint) 85%, transparent);
+  color: var(--danger);
+  transition:
+    transform var(--duration-fast) var(--ease-out-quint),
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-trash__icon--lg {
+  width: 56px;
+  height: 56px;
+  border-radius: 15px;
+}
+
+.kb-desktop-trash[data-over] .kb-trash__icon,
+.kb-mobile-trash[data-over] .kb-trash__icon,
+.kb-desktop-trash[data-dropped] .kb-trash__icon,
+.kb-mobile-trash[data-dropped] .kb-trash__icon {
+  transform: scale(1.08);
+  background: var(--danger);
+  color: var(--destructive-foreground);
+  animation: kb-trash-wobble 420ms var(--ease-out-quint) both;
+}
+
+.kb-desktop-trash[data-dropped],
+.kb-mobile-trash[data-dropped] {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger-tint) 82%, transparent);
+  box-shadow:
+    0 0 0 2px var(--destructive-ring-color),
+    var(--elevation-dialog);
+  animation: kb-trash-discard-out 300ms var(--ease-out-quint) forwards;
+}
+
+.kb-desktop-trash[data-dropped] .kb-trash__icon,
+.kb-mobile-trash[data-dropped] .kb-trash__icon {
+  animation: kb-trash-pop 280ms var(--ease-out-quint) both;
+}
+
+.kb-trash__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kb-trash__copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--danger);
+}
+
+.kb-trash__copy span {
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--text-secondary);
+}
+
+/* Physics-driven swaying floating card (shared by desktop HTML5 drag and mobile long-press drag) */
+.kb-drag-ghost {
+  position: fixed;
+  top: -16px;
+  left: -136px;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 272px;
+  height: 44px;
+  padding: 0 10px;
+  border: var(--hairline) solid color-mix(in srgb, var(--border-strong) 85%, var(--border-default));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
+  color: var(--text-primary);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--bg-raised) 65%, transparent),
+    var(--elevation-dialog);
+  backdrop-filter: blur(16px) saturate(155%);
+  -webkit-backdrop-filter: blur(16px) saturate(155%);
+  pointer-events: none;
+  transform-origin: 50% 14%;
+  will-change: transform;
+  transition:
+    border-color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.kb-drag-ghost[data-over-trash] {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger-tint) 84%, transparent);
+  box-shadow:
+    0 0 0 1.5px var(--destructive-ring-color),
+    var(--elevation-dialog);
+}
+
+.kb-drag-ghost[data-over-composer] {
+  border-color: var(--focus);
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--focus) 28%, transparent),
+    var(--elevation-dialog);
+}
+
+.kb-drag-ghost--settling {
+  top: -22px;
+  left: -136px;
+  transform-origin: 50% 50%;
+}
+
+.kb-drag-ghost__main {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-drag-ghost__title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-drag-ghost__num {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+
+.kb-drag-ghost[data-over-trash] .kb-drag-ghost__title,
+.kb-drag-ghost[data-over-trash] .kb-drag-ghost__num {
+  color: var(--danger);
+}
+
+/* Mobile 3-zone long-press drag overlay */
+.kb-mobile-drag-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.kb-mobile-trash {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(320px, calc(100vw - 24px));
+  padding: 10px 14px;
+  border: var(--hairline) solid var(--danger-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-raised) 76%, transparent);
+  color: var(--danger);
+  box-shadow: var(--elevation-dialog);
+  backdrop-filter: blur(16px) saturate(155%);
+  -webkit-backdrop-filter: blur(16px) saturate(155%);
+  transition:
+    transform var(--duration-fast) var(--ease-out-quint),
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.kb-mobile-trash[data-over] {
+  transform: translateX(-50%) scale(1.04);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger-tint) 82%, transparent);
+  box-shadow:
+    0 0 0 2px var(--destructive-ring-color),
+    var(--elevation-dialog);
+}
+
+.kb-mobile-composer-ring {
+  position: fixed;
+  z-index: 65;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--focus) 5%, transparent);
+  pointer-events: none;
+  transition:
+    border-color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
+}
+
+.kb-desktop-composer-ring {
+  border-radius: 18px;
+}
+
+.kb-mobile-composer-ring[data-over] {
+  border-style: solid;
+  border-color: var(--focus);
+  background: color-mix(in srgb, var(--focus) 12%, transparent);
+}
+
+.kb-mobile-composer-ring__badge {
+  margin-top: -12px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  border: var(--hairline) solid var(--border-default);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  box-shadow: var(--elevation-card);
+}
+
+.kb-mobile-composer-ring[data-over] .kb-mobile-composer-ring__badge {
+  border-color: var(--focus);
+  color: var(--text-primary);
+}
+
+@keyframes kb-trash-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes kb-trash-wobble {
+  0% {
+    transform: scale(1.08) rotate(0deg);
+  }
+  28% {
+    transform: scale(1.12) rotate(-9deg);
+  }
+  58% {
+    transform: scale(1.1) rotate(6deg);
+  }
+  82% {
+    transform: scale(1.08) rotate(-3deg);
+  }
+  100% {
+    transform: scale(1.08) rotate(0deg);
+  }
+}
+
+@keyframes kb-trash-pop {
+  0% {
+    transform: scale(1.08);
+  }
+  38% {
+    transform: scale(1.22) rotate(-8deg);
+  }
+  70% {
+    transform: scale(0.98) rotate(3deg);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes kb-trash-discard-out {
+  0% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.04) translateY(2px);
+  }
+  42% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.92) translateY(-8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-desktop-trash,
+  .kb-trash__icon,
+  .kb-drag-ghost,
+  .kb-mobile-trash,
+  .kb-mobile-composer-ring {
+    animation: none;
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion='always'] {
+  & .kb-desktop-trash,
+  & .kb-trash__icon,
+  & .kb-drag-ghost,
+  & .kb-mobile-trash,
+  & .kb-mobile-composer-ring {
+    animation: none;
+    transition: none;
+  }
+}

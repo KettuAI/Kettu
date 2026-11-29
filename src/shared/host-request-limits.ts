@@ -212,6 +212,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.archive': AGENT_MS,
   'sessions.unarchive': HOST_MS,
   'sessions.markUnread': HOST_MS,
+  'sessions.dismissReference': HOST_MS,
   'sessions.delete': AGENT_MS,
   'sessions.removeEmpty': AGENT_MS,
   'sessions.takeReturned': HOST_MS,

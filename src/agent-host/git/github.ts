@@ -238,7 +238,7 @@ const ISSUE_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
     issueOrPullRequest(number: $number) {
       __typename
       ... on Issue {
-        url number title state stateReason createdAt closedAt
+        url number title state stateReason status { name } createdAt closedAt
         author { __typename login ... on User { name } }
         labels(first: 3) { totalCount nodes { name color } }
         comments { totalCount }
@@ -318,6 +318,17 @@ export function mapIssue(raw: unknown, url: string): Issue | { pullRequestUrl: s
   if (item.__typename !== 'Issue') throw new LocalizedError({ key: 'git.unexpected.issue' })
   const closed = text(item.state).toUpperCase() === 'CLOSED'
   const reason = text(item.stateReason).toUpperCase()
+  const stateReason =
+    reason === 'COMPLETED'
+      ? 'completed'
+      : reason === 'NOT_PLANNED'
+        ? 'not_planned'
+        : reason === 'DUPLICATE'
+          ? 'duplicate'
+          : reason === 'REOPENED'
+            ? 'reopened'
+            : null
+  const planningStatus = isObject(item.status) ? text(item.status.name) || null : null
   return {
     url,
     owner: parts[1]!,
@@ -329,6 +340,8 @@ export function mapIssue(raw: unknown, url: string): Issue | { pullRequestUrl: s
       : reason === 'NOT_PLANNED' || reason === 'DUPLICATE'
         ? 'not_planned'
         : 'completed',
+    stateReason,
+    planningStatus,
     author: graphAuthor(item.author),
     ...labelsOf(item.labels),
     comments: isObject(item.comments) ? count(item.comments.totalCount) : 0,

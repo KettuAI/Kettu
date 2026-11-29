@@ -1046,6 +1046,7 @@ export interface SessionSummary {
   branch: string | null // the branch checked out when its last turn ended
   pr: { number: number; state: PullRequestState; url: string } | null
   prs?: SessionPullRequest[] // opened in it, then its branch's; absent from older hosts
+  dismissedReferences?: string[] // GitHub PR/issue/stack URLs manually detached from this session
   cache: PromptCache | null // the main thread's prompt cache as its last turn or request left it
   model: string | null // the model option then, for an estimate of the cache's lifetime
   pinnedAt: number | null // when the user pinned it; a top-level session only
@@ -2318,6 +2319,8 @@ export interface HostContract {
   'sessions.unarchive': { params: { sessionId: string }; result: void }
   // unread false: seen, as showing it would mark it.
   'sessions.markUnread': { params: { sessionId: string; unread: boolean }; result: void }
+  // Detaches a GitHub PR, issue or stack URL from the session's board and sidebar references.
+  'sessions.dismissReference': { params: { sessionId: string; url: string }; result: void }
   'sessions.delete': { params: { sessionId: string }; result: void }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
@@ -3055,6 +3058,7 @@ export const HOST_METHODS = [
   'sessions.archive',
   'sessions.unarchive',
   'sessions.markUnread',
+  'sessions.dismissReference',
   'sessions.delete',
   'sessions.removeEmpty',
   'sessions.takeReturned',

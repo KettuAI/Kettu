@@ -2934,6 +2934,13 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), unread: flag(o, 'unread') }
     },
+    'sessions.dismissReference': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', 500)
+      const ref = githubReferenceOf(url)
+      if (!ref) throw invalidParams('url is not a GitHub reference')
+      return { sessionId: sessionId(o), url: ref.url }
+    },
     'sessions.delete': session,
     'sessions.takeReturned': (params) => {
       const o = fields(params)

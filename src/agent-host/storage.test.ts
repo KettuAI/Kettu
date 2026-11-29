@@ -399,6 +399,41 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps dismissed GitHub references and drops invalid or duplicate entries', () => {
+    const dismissedReferences = [
+      'https://github.com/KettuAI/Kettu/pull/3059',
+      'https://github.com/KettuAI/Kettu/issues/3028',
+      'https://github.com/KettuAI/Kettu/stacks/12',
+    ]
+    expect(parseSessionsFile({ sessions: [{ ...session, dismissedReferences }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, dismissedReferences }],
+    })
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            dismissedReferences: [
+              dismissedReferences[0],
+              'https://github.com/kettuai/kettu/issues/3059',
+              'https://example.com/KettuAI/Kettu/pull/1',
+              'file:///etc/passwd',
+              42,
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, dismissedReferences: [dismissedReferences[0]] }],
+    })
+    expect(parseSessionsFile({ sessions: [{ ...session, dismissedReferences: 'x' }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+  })
+
   it('keeps the sub-sessions a session archived alone left in the list', () => {
     const archived: SessionRecord = { ...session, archivedAt: 3, leftSubSessions: ['c1', 'c2'] }
     expect(parseSessionsFile({ sessions: [archived] })).toEqual({

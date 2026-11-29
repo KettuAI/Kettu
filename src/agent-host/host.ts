@@ -5911,6 +5911,8 @@ export class AgentHost {
         sessions.archive(sessionId, subSessions ?? true),
       'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
       'sessions.markUnread': ({ sessionId, unread }) => sessions.markUnread(sessionId, unread),
+      'sessions.dismissReference': ({ sessionId, url }) =>
+        sessions.dismissReference(sessionId, url),
       'sessions.delete': async ({ sessionId }) => {
         await sessions.delete(sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })

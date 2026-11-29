@@ -1,0 +1,236 @@
+import { useEffect, useId, useState } from 'react'
+import { ArrowDown01Icon, Copy01Icon, GitBranchIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { SessionSummary } from '@shared/agent-host'
+import { Button } from '@renderer/components/ui/button'
+import { openGitPane } from '@renderer/features/git/pane/open-pane'
+import { contextSummary, shownUsage } from '@renderer/features/session/composer/context-bar'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
+import { WORKTREE_ICON } from '@renderer/features/session/worktree/worktree-icon'
+import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
+import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { basename, tokens } from '@renderer/lib/format'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { sessionFolder } from '@renderer/lib/session-folder'
+import { useGitStore } from '@renderer/stores/git'
+import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { useThreadsStore } from '@renderer/stores/threads'
+import { toggleTerminal } from '@renderer/stores/view'
+import { Fold } from './row-parts'
+
+/** Shortens `/Users/<name>/...` or `/home/<name>/...` prefixes to `~/...` for compact display. */
+function shortenDisplayPath(raw: string): string {
+  return raw.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+}
+
+/**
+ * Expandable project location and context card pinned at the top of the Board pane:
+ * - Row 1: project mark, name, host/workspace scope, active git branch, context meter, chevron
+ * - Row 2: shortened path, ahead/behind & uncommitted change count
+ * - Drawer: full path, workspace details, git status, context breakdown and quick actions
+ */
+export function ProjectCard({
+  sessionId,
+  summary,
+}: {
+  sessionId: string
+  summary: SessionSummary
+}) {
+  const { t } = useTranslation('board')
+  const foldId = useId()
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  const project = useProjectsStore((s) => findProjectForSession(s.projects, summary))
+  const workFolder = sessionFolder(summary)
+  const hostId = hostOfPath(workFolder)
+  const hostInfo = useHostInfo(hostId)
+  const terminalAllowed = useTerminalAllowed(workFolder)
+  const gitStatus = useGitStore((s) => s.status[workFolder] ?? s.status[summary.projectPath])
+  const usage = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.usage ?? null)
+  const context = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.context ?? null)
+
+  const rawPath = hostPath(workFolder)
+  const shortPath = shortenDisplayPath(rawPath)
+  const folderName = basename(rawPath)
+  const showFolder =
+    !summary.scratch &&
+    !!project &&
+    (projectFolders(project).length > 1 || project.path !== summary.projectPath)
+
+  const projectName =
+    summary.origin === 'bot_main'
+      ? t('project.isolatedWorkspace')
+      : summary.scratch
+        ? t('project.noProject')
+        : project
+          ? showFolder && folderName !== project.name
+            ? `${project.name} · ${folderName}`
+            : project.name
+          : folderName || rawPath
+
+  const hostScope = hostId === null ? t('project.local') : hostInfo.name || hostId
+  const workspaceKind = summary.worktree ? t('project.worktree') : t('project.mainWorkspace')
+  const scopeText = `${hostScope} · ${workspaceKind}`
+
+  const branch = gitStatus?.head.branch ?? summary.worktree?.branch ?? summary.branch
+  const ahead = gitStatus?.upstream?.ahead ?? gitStatus?.base?.ahead ?? 0
+  const behind = gitStatus?.upstream?.behind ?? gitStatus?.base?.behind ?? 0
+  const changes = gitStatus
+    ? gitStatus.changes.staged +
+      gitStatus.changes.unstaged +
+      gitStatus.changes.untracked +
+      gitStatus.changes.conflicted
+    : 0
+
+  const effectiveUsage = shownUsage(usage, context?.breakdown ?? null)
+  const ctx =
+    effectiveUsage && effectiveUsage.size > 0 ? contextSummary(effectiveUsage, null) : null
+  const clampedPercent = ctx ? Math.min(100, Math.max(0, ctx.percent)) : null
+
+  const gitDetailParts: string[] = []
+  if (branch) gitDetailParts.push(branch)
+  if (ahead > 0) gitDetailParts.push(t('project.ahead', { count: ahead }))
+  if (behind > 0) gitDetailParts.push(t('project.behind', { count: behind }))
+  if (changes > 0) gitDetailParts.push(t('project.gitChanges', { count: changes }))
+  const gitDetail =
+    gitDetailParts.length > 0
+      ? gitDetailParts.join(' · ')
+      : gitStatus?.repo
+        ? t('project.clean')
+        : null
+
+  return (
+    <div className="kb-project-card" data-open={open}>
+      <button
+        type="button"
+        className="kb-project-trigger"
+        aria-expanded={open}
+        aria-controls={foldId}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <div className="kb-proj-row1">
+          <span className="kb-proj__mark">
+            {summary.worktree ? (
+              <PaneIcon icon={WORKTREE_ICON} size={13} />
+            ) : summary.scratch ? (
+              <PaneIcon icon={NO_PROJECT_ICON} size={13} />
+            ) : (
+              <ProjectMark icon={project?.icon} open />
+            )}
+          </span>
+          <span className="kb-proj__name">{projectName}</span>
+          <span className="kb-proj__scope">{scopeText}</span>
+          {branch && (
+            <span className="kb-proj__branch" title={branch}>
+              <PaneIcon icon={GitBranchIcon} size={11} />
+              <span className="kb-proj__branch-text">{branch}</span>
+            </span>
+          )}
+          <span className="kb-proj__end">
+            {ctx && clampedPercent !== null && (
+              <span
+                className="kb-ctx-pill"
+                data-level={ctx.level}
+                title={t('project.contextTitle')}
+              >
+                <span>{ctx.percent}%</span>
+                <span className="kb-meter" aria-hidden>
+                  <span className="kb-meter__fill" style={{ width: `${clampedPercent}%` }} />
+                </span>
+              </span>
+            )}
+            <PaneIcon icon={ArrowDown01Icon} size={12} className="kb-proj__chev" />
+          </span>
+        </div>
+
+        <div className="kb-proj-row2">
+          <span className="kb-proj__path" title={rawPath}>
+            {shortPath}
+          </span>
+          {(ahead > 0 || behind > 0 || changes > 0) && (
+            <span className="kb-proj__stat">
+              {ahead > 0 && (
+                <span className="kb-proj__diff-add">{t('project.ahead', { count: ahead })}</span>
+              )}
+              {behind > 0 && (
+                <span className="kb-proj__diff-del">{t('project.behind', { count: behind })}</span>
+              )}
+              {changes > 0 && (
+                <span className="kb-proj__diff-mod">
+                  {(ahead > 0 || behind > 0) && '· '}
+                  {t('project.changes', { count: changes })}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+      </button>
+
+      <Fold id={foldId} open={open}>
+        <div className="kb-project-detail">
+          <dl className="kb-facts kb-proj-facts">
+            <dt>{t('project.fullPath')}</dt>
+            <dd className="kb-proj-mono" title={rawPath}>
+              {rawPath}
+            </dd>
+            <dt>{t('project.workspace')}</dt>
+            <dd>{scopeText}</dd>
+            {gitDetail && (
+              <>
+                <dt>{t('project.gitStatus')}</dt>
+                <dd>{gitDetail}</dd>
+              </>
+            )}
+            {ctx && (
+              <>
+                <dt>{t('project.context')}</dt>
+                <dd>
+                  {t('project.contextDetail', {
+                    percent: ctx.percent,
+                    used: tokens(ctx.used),
+                    cap: tokens(ctx.cap),
+                  })}
+                </dd>
+              </>
+            )}
+          </dl>
+          <div className="kb-detail__acts">
+            {gitStatus?.repo && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => openGitPane(workFolder, { tab: 'changes', panel: sessionId })}
+              >
+                {t('project.openGit')}
+              </Button>
+            )}
+            {terminalAllowed && (
+              <Button variant="outline" size="xs" onClick={() => toggleTerminal(sessionId, true)}>
+                {t('project.openTerminal')}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                void navigator.clipboard.writeText(rawPath).then(() => setCopied(true))
+              }}
+            >
+              <PaneIcon icon={copied ? Tick02Icon : Copy01Icon} size={12} />
+              {t(copied ? 'project.pathCopied' : 'project.copyPath')}
+            </Button>
+          </div>
+        </div>
+      </Fold>
+    </div>
+  )
+}

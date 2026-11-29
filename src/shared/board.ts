@@ -1,0 +1,117 @@
+// Board section layout, bounded status priority tiers and extension slot contracts shared by
+// the renderer and plugin integrations.
+
+/** The four flat sections of a session's board, in their default display order. */
+export const BOARD_SECTION_IDS = ['agents', 'terminals', 'status', 'artifacts'] as const
+
+export type BoardSectionId = (typeof BOARD_SECTION_IDS)[number]
+
+/**
+ * Closed 4-tier priority enum for the board's Status section so built-in GitHub states and
+ * future plugins compete on a bounded scale rather than arbitrary scores.
+ *
+ * - 4 (`LIVE_ACTION`): live checks, review, ready to merge, in-progress/verifying issues, active plugins.
+ * - 3 (`ATTENTION`): failing checks, changes requested, merge conflicts, blocked issues, alerts.
+ * - 2 (`OPEN_BACKLOG`): open issues, draft pull requests, regular backlog items.
+ * - 1 (`SETTLED`): merged, completed, closed, on-hold, duplicate items (always folded to `+N`).
+ */
+export const STATUS_PRIORITY_TIER = {
+  LIVE_ACTION: 4,
+  ATTENTION: 3,
+  OPEN_BACKLOG: 2,
+  SETTLED: 1,
+} as const
+
+export type StatusPriorityTier = (typeof STATUS_PRIORITY_TIER)[keyof typeof STATUS_PRIORITY_TIER]
+
+export const BOARD_STATUS_DEFAULT_LIMIT = 8
+export const BOARD_STATUS_MIN_LIMIT = 8
+export const BOARD_STATUS_MAX_LIMIT = 10
+
+export function isStatusPriorityTier(value: unknown): value is StatusPriorityTier {
+  return value === 4 || value === 3 || value === 2 || value === 1
+}
+
+export function isBoardSectionId(value: unknown): value is BoardSectionId {
+  return (BOARD_SECTION_IDS as readonly unknown[]).includes(value)
+}
+
+export function clampBoardStatusLimit(limit?: number): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) return BOARD_STATUS_DEFAULT_LIMIT
+  return Math.min(BOARD_STATUS_MAX_LIMIT, Math.max(BOARD_STATUS_MIN_LIMIT, Math.trunc(limit)))
+}
+
+/** Semantic tone for a status row's icon tile and right-aligned label. */
+export type BoardStatusTone =
+  'info' | 'success' | 'warn' | 'danger' | 'reject' | 'verify' | 'draft' | 'merged'
+
+/** Icon-only quick trigger placed in Row 2's `trailing` slot (AutoFix or plugin actions). */
+export interface BoardStatusTrailingAction {
+  id: string
+  label: string
+  active?: boolean
+  kind?: 'autofix' | 'plugin'
+}
+
+/** Optional extension contract for Row 2 `trailing` icons and Row 3 `subother` summary. */
+export interface BoardStatusExtension {
+  trailing?: readonly BoardStatusTrailingAction[]
+  subother?: string | null
+}
+
+export interface RankedBoardStatusItem {
+  priorityTier: StatusPriorityTier
+  updatedAt: number
+}
+
+/** Orders status items by `(priorityTier DESC, updatedAt DESC)`. */
+export function compareBoardStatusItems(
+  a: RankedBoardStatusItem,
+  b: RankedBoardStatusItem,
+): number {
+  if (a.priorityTier !== b.priorityTier) return b.priorityTier - a.priorityTier
+  return b.updatedAt - a.updatedAt
+}
+
+/**
+ * Splits status items into top-level visible rows and `+N` folded rows.
+ * Non-settled items fill up to `limit` slots first; overflow items and all `SETTLED` items fold
+ * into the `+N` drawer.
+ */
+export function partitionBoardStatusItems<T extends RankedBoardStatusItem>(
+  items: readonly T[],
+  limit = BOARD_STATUS_DEFAULT_LIMIT,
+): { visible: T[]; folded: T[] } {
+  const cap = clampBoardStatusLimit(limit)
+  const ordered = [...items].sort(compareBoardStatusItems)
+  const visible: T[] = []
+  const folded: T[] = []
+  for (const item of ordered) {
+    if (item.priorityTier === STATUS_PRIORITY_TIER.SETTLED) {
+      folded.push(item)
+    } else if (visible.length < cap) {
+      visible.push(item)
+    } else {
+      folded.push(item)
+    }
+  }
+  return { visible, folded }
+}
+
+/** Normalizes a persisted section order to hold each valid section id once. */
+export function normalizeBoardSectionOrder(order: unknown): BoardSectionId[] {
+  const seen = new Set<BoardSectionId>()
+  const out: BoardSectionId[] = []
+  if (Array.isArray(order)) {
+    for (const item of order) {
+      if (isBoardSectionId(item) && !seen.has(item)) {
+        seen.add(item)
+        out.push(item)
+      }
+    }
+  }
+  for (const id of BOARD_SECTION_IDS) {
+    if (!seen.has(id)) out.push(id)
+  }
+  return out
+}

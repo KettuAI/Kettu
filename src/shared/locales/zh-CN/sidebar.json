@@ -265,7 +265,9 @@
     "title_one": "{{count}} 个 PR",
     "title_other": "{{count}} 个 PR",
     "more_one": "还有 {{count}} 个",
-    "more_other": "还有 {{count}} 个"
+    "more_other": "还有 {{count}} 个",
+    "moreInBoard_one": "还有 {{count}} 个，在看板查看全部",
+    "moreInBoard_other": "还有 {{count}} 个，在看板查看全部"
   },
   "row": {
     "collapse": "收起子会话",
@@ -591,6 +593,7 @@
     "done": "已完成",
     "took": "用时 {{time}}",
     "moreReferences_other": "还有 {{count}} 个 issue 和 PR",
+    "moreReferencesInBoard_other": "还有 {{count}} 个，在看板查看全部",
     "moreArtifacts_other": "还有 {{count}} 个产物",
     "artifactFacts": "v{{version}} · {{time}}",
     "background": "后台在跑",

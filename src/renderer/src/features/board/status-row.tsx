@@ -1,0 +1,109 @@
+import type { ReactNode } from 'react'
+import type { BoardStatusTone } from '@shared/board'
+import { cn } from '@renderer/lib/utils'
+
+export interface StatusRowProps {
+  /** Left 22x22 icon tile content (agent mark, terminal icon, or GitHub state icon). */
+  icon: ReactNode
+  /** Visual tone applied to the icon tile (`kb-mark--<tone>`). */
+  iconTone?: BoardStatusTone | 'neutral'
+  /** Shows a small status indicator dot at the top-right corner of the icon tile. */
+  badgeDot?: boolean
+  /** Primary single-line title (Row 1 Left). */
+  title: ReactNode
+  /** Optional short monospace metadata right after the title, e.g. `#3029`, `subagent`, `watch`. */
+  subinfo?: ReactNode
+  /** Optional numeric metric before the right-aligned label, e.g. `+184 -42` or a live clock. */
+  metric?: ReactNode
+  /** Strictly right-aligned short semantic status label (Row 1 Right). */
+  label?: ReactNode
+  /** Visual tone applied to the right-aligned label. */
+  labelTone?: BoardStatusTone
+  /** Row 2 Left: rich inline segments (branch pair, issue labels, current step, command output). */
+  subtitle?: ReactNode
+  /** Row 2 Right: icon-only action buttons (hidden/omitted when undefined). */
+  trailing?: ReactNode
+  /** Reveals `trailing` only on hover/focus (used by native agent/terminal quick icons). */
+  trailingOnHover?: boolean
+  /** Row 3 Col 2 ONLY: optional plugin single-line summary; never rendered when empty. */
+  subother?: ReactNode
+  /** Optional overlay hit target button/link placed underneath interactive trailing actions. */
+  hitTarget?: ReactNode
+  className?: string
+}
+
+/**
+ * Unified 3-row visual grammar shared by Agents, Terminals, and Status rows on the board:
+ * - Row 1: 22x22 icon tile + title + subinfo | metric + right-flush status label
+ * - Row 2: subtitle (smart branch pair / tags / step) | icon-only trailing slot (optional)
+ * - Row 3: subother plugin summary strictly bounded to column 2 (omitted when empty)
+ */
+export function StatusRow({
+  icon,
+  iconTone = 'neutral',
+  badgeDot = false,
+  title,
+  subinfo,
+  metric,
+  label,
+  labelTone = 'info',
+  subtitle,
+  trailing,
+  trailingOnHover = false,
+  subother,
+  hitTarget,
+  className,
+}: StatusRowProps) {
+  return (
+    <div className={cn('kb-status-row', className)}>
+      {hitTarget}
+      <span className={cn('kb-mark', iconTone !== 'neutral' && `kb-mark--${iconTone}`)}>
+        {icon}
+        {badgeDot && <i className="kb-mark__badge" aria-hidden />}
+      </span>
+      <div className="kb-st-head">
+        <span className="kb-st-title">{title}</span>
+        {subinfo !== undefined && subinfo !== null && subinfo !== '' && (
+          <span className="kb-st-subinfo">{subinfo}</span>
+        )}
+      </div>
+      {(metric !== undefined && metric !== null) || (label !== undefined && label !== null) ? (
+        <div className="kb-st-right">
+          {metric !== undefined && metric !== null && (
+            <span className="kb-st-metric">{metric}</span>
+          )}
+          {label !== undefined && label !== null && (
+            <span className={cn('kb-st-label', `kb-st-label--${labelTone}`)}>{label}</span>
+          )}
+        </div>
+      ) : null}
+      {subtitle !== undefined && subtitle !== null && (
+        <div className="kb-st-subtitle">{subtitle}</div>
+      )}
+      {trailing !== undefined && trailing !== null && (
+        <div className={cn('kb-st-trailing', trailingOnHover && 'kb-st-trailing--hover')}>
+          {trailing}
+        </div>
+      )}
+      {subother !== undefined && subother !== null && subother !== '' && (
+        <div className="kb-st-subother">{subother}</div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Three-segment PR branch pair that only truncates the source branch (`head`) while always
+ * keeping the arrow and target branch (`-> base`) fully readable.
+ */
+export function BranchPair({ head, base }: { head: string; base: string }) {
+  return (
+    <span className="kb-branch-pair" title={`${head} → ${base}`}>
+      <code className="kb-sub-code kb-sub-code--head">{head}</code>
+      <span className="kb-sub-arrow" aria-hidden>
+        →
+      </span>
+      <code className="kb-sub-code kb-sub-code--base">{base}</code>
+    </span>
+  )
+}

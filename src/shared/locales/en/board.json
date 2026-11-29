@@ -10,7 +10,59 @@
   "sections": {
     "now": "Now",
     "earlier": "Earlier",
+    "agents": "Agents",
+    "terminals": "Terminals",
+    "status": "Status",
     "artifacts": "Artifacts"
+  },
+  "section": {
+    "reorder": "Drag to reorder section",
+    "toggle": "Toggle {{section}}",
+    "drawerTitle_one": "{{count}} more item in {{section}}",
+    "drawerTitle_other": "{{count}} more items in {{section}}",
+    "drawerTitleFailed_one": "{{count}} more item in {{section}} (includes failed)",
+    "drawerTitleFailed_other": "{{count}} more items in {{section}} (includes failed)",
+    "hasFailed": "Contains failed items",
+    "rollupNeeds_one": "{{count}} waiting",
+    "rollupNeeds_other": "{{count}} waiting",
+    "rollupRunning_one": "{{count}} running",
+    "rollupRunning_other": "{{count}} running",
+    "rollupEnded_one": "{{count}} ended",
+    "rollupEnded_other": "{{count}} ended",
+    "rollupLive_one": "{{count}} live",
+    "rollupLive_other": "{{count}} live",
+    "rollupAttention_one": "{{count}} alert",
+    "rollupAttention_other": "{{count}} alerts",
+    "rollupBacklog_one": "{{count}} open",
+    "rollupBacklog_other": "{{count}} open",
+    "rollupSettled_one": "{{count}} settled",
+    "rollupSettled_other": "{{count}} settled",
+    "rollupArtifacts_one": "{{count}} artifact",
+    "rollupArtifacts_other": "{{count}} artifacts"
+  },
+  "project": {
+    "local": "Local",
+    "mainWorkspace": "Main workspace",
+    "worktree": "Worktree",
+    "noProject": "No project",
+    "isolatedWorkspace": "Bot workspace",
+    "contextTitle": "Session context window usage",
+    "changes_one": "{{count}} change",
+    "changes_other": "{{count}} changes",
+    "ahead": "↑{{count}}",
+    "behind": "↓{{count}}",
+    "fullPath": "Path",
+    "workspace": "Workspace",
+    "gitStatus": "Git",
+    "context": "Context",
+    "clean": "Clean working tree",
+    "gitChanges_one": "{{count}} uncommitted change",
+    "gitChanges_other": "{{count}} uncommitted changes",
+    "contextDetail": "{{percent}}% ({{used}} / {{cap}})",
+    "openGit": "Open Git",
+    "openTerminal": "Terminal",
+    "copyPath": "Copy path",
+    "pathCopied": "Copied"
   },
   "earlier": {
     "subagents": "Sub-agents",
@@ -20,12 +72,57 @@
   },
   "empty": {
     "title": "Nothing here yet",
-    "text": "Sub-agents, background commands and the artifacts this session writes show up here."
+    "text": "Sub-agents, background commands, GitHub references and artifacts for this session show up here."
   },
   "status": {
     "failed": "Failed",
     "stopped": "Stopped",
-    "cancelled": "Cancelled"
+    "cancelled": "Cancelled",
+    "agent": {
+      "waiting": "Wait",
+      "running": "Live"
+    },
+    "terminal": {
+      "running": "Run",
+      "watching": "Watch",
+      "scheduled": "Timer"
+    },
+    "pr": {
+      "draft": "Draft",
+      "checking": "Checks",
+      "review": "Review",
+      "ready": "Ready",
+      "failed": "Failed",
+      "rejected": "Denied",
+      "conflict": "Conflict",
+      "merged": "Merged",
+      "closed": "Closed"
+    },
+    "issue": {
+      "open": "Open",
+      "todo": "Todo",
+      "in_progress": "Active",
+      "in_review": "Review",
+      "completed": "Done",
+      "not_planned": "Skipped",
+      "duplicate": "Dupe"
+    },
+    "stack": {
+      "open": "Stack",
+      "closed": "Closed"
+    },
+    "closedBy": "Linked #{{number}}",
+    "comments_one": "{{count}} comment",
+    "comments_other": "{{count}} comments",
+    "dragHint": "Click to open in browser · Drag to insert into composer or drop on Trash to detach",
+    "openExternal": "Open {{ref}} in browser"
+  },
+  "trash": {
+    "title": "Drop to detach",
+    "subtitle": "Removes from this board and session only; GitHub PR/Issue stays intact",
+    "mobileTitle": "Release to detach",
+    "mobileHint": "Only unlinks from this session",
+    "composerHint": "Drop into composer to insert reference at caret"
   },
   "step": {
     "starting": "Starting",
@@ -37,7 +134,8 @@
     "stopTitle": "Stop {{title}}",
     "copy": "Copy",
     "copied": "Copied",
-    "openTitle": "Open {{title}}"
+    "openTitle": "Open {{title}}",
+    "openTerminal": "Open in Terminal"
   },
   "detail": {
     "command": "Command",

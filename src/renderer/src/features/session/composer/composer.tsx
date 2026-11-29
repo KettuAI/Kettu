@@ -19,7 +19,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { BranchTrayLink } from '@renderer/features/git/git-status'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
-import { onAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { errorMessage, host } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
@@ -1001,8 +1001,21 @@ export function Composer({
     <div
       ref={root}
       data-composer=""
+      data-composer-session={sessionId}
       className="kettu-composer"
       data-starting={starting || undefined}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('application/x-kettu-board-ref')) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+      }}
+      onDrop={(event) => {
+        const ref = event.dataTransfer.getData('application/x-kettu-board-ref')
+        if (!ref) return
+        event.preventDefault()
+        event.stopPropagation()
+        emitAppEvent({ kind: 'insert-at-caret', sessionId, text: ref })
+      }}
       data-editing-workflow={editingSuggestion ? '' : undefined}
     >
       <AnimatePresence initial={false}>

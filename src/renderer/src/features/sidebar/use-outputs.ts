@@ -1,25 +1,50 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import { host } from '@renderer/lib/host'
 
 const NONE: SessionOutputs = { artifacts: [], references: [], reply: null, turnMs: null }
 
-// The last answer per session, read again only once the session has changed, so hovering a row
-// twice shows its card at once.
-const kept = new Map<string, { updatedAt: number; outputs: SessionOutputs }>()
+// The last answer per session, read again only once the session has changed or been invalidated,
+// so hovering a row twice shows its card at once.
+const kept = new Map<string, { updatedAt: number; revision: number; outputs: SessionOutputs }>()
 const inFlight = new Map<string, Promise<SessionOutputs>>()
+const revisionBySession = new Map<string, number>()
+const listeners = new Set<() => void>()
 let cacheEpoch = 0
+
+function notify(): void {
+  for (const listener of listeners) listener()
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
 
 /** Clears cached session output summaries (e.g. after switching accounts). */
 export function clearSessionOutputsCache(): void {
   cacheEpoch += 1
   kept.clear()
   inFlight.clear()
+  revisionBySession.clear()
+  notify()
+}
+
+/** Drops one session's cached outputs and triggers mounted readers (board & sidebar) to refresh. */
+export function invalidateSessionOutputs(sessionId: string): void {
+  if (!sessionId) return
+  kept.delete(sessionId)
+  const prefix = `${sessionId}:`
+  for (const key of inFlight.keys()) {
+    if (key.startsWith(prefix)) inFlight.delete(key)
+  }
+  revisionBySession.set(sessionId, (revisionBySession.get(sessionId) ?? 0) + 1)
+  notify()
 }
 
 /**
  * Preloads a session's outputs before its hover card opens. Idempotent and deduplicates concurrent
- * requests for the same session version (`id:updatedAt`).
+ * requests for the same session version (`id:updatedAt:revision`).
  */
 export function prefetchOutputs(
   summary: Pick<SessionSummary, 'id' | 'updatedAt'>,
@@ -27,10 +52,13 @@ export function prefetchOutputs(
   const { id, updatedAt } = summary
   if (!id) return Promise.resolve(NONE)
 
+  const rev = revisionBySession.get(id) ?? 0
   const stored = kept.get(id)
-  if (stored?.updatedAt === updatedAt) return Promise.resolve(stored.outputs)
+  if (stored && stored.updatedAt === updatedAt && stored.revision === rev) {
+    return Promise.resolve(stored.outputs)
+  }
 
-  const key = `${id}:${updatedAt}`
+  const key = `${id}:${updatedAt}:${rev}`
   const existing = inFlight.get(key)
   if (existing) return existing
 
@@ -38,10 +66,14 @@ export function prefetchOutputs(
   const pending = host('sessions.outputs', { sessionId: id }).then(
     (outputs) => {
       if (inFlight.get(key) === pending) inFlight.delete(key)
-      if (cacheEpoch === epoch) {
+      if (cacheEpoch === epoch && (revisionBySession.get(id) ?? 0) === rev) {
         const current = kept.get(id)
-        if (!current || updatedAt >= current.updatedAt) {
-          kept.set(id, { updatedAt, outputs })
+        if (
+          !current ||
+          rev > current.revision ||
+          (rev === current.revision && updatedAt >= current.updatedAt)
+        ) {
+          kept.set(id, { updatedAt, revision: rev, outputs })
         }
       }
       return outputs
@@ -57,12 +89,19 @@ export function prefetchOutputs(
 }
 
 /** What the session made, from its host; null while it is read. */
-export function useOutputs(summary: SessionSummary): SessionOutputs | null {
-  const { id, updatedAt } = summary
+export function useOutputs(summary: SessionSummary | null | undefined): SessionOutputs | null {
+  const id = summary?.id ?? ''
+  const updatedAt = summary?.updatedAt ?? 0
+  const revision = useSyncExternalStore(
+    subscribe,
+    () => (id ? (revisionBySession.get(id) ?? 0) : 0),
+    () => 0,
+  )
   const [read, setRead] = useState<{ key: string; outputs: SessionOutputs } | null>(null)
-  const key = `${id}:${updatedAt}`
-  const stored = kept.get(id)
-  const cached = stored?.updatedAt === updatedAt ? stored.outputs : null
+  const key = `${id}:${updatedAt}:${revision}`
+  const stored = id ? kept.get(id) : undefined
+  const cached =
+    stored && stored.updatedAt === updatedAt && stored.revision === revision ? stored.outputs : null
 
   useEffect(() => {
     if (!id || cached !== null) return
@@ -77,6 +116,7 @@ export function useOutputs(summary: SessionSummary): SessionOutputs | null {
     }
   }, [id, updatedAt, key, cached])
 
+  if (!id) return null
   if (cached !== null) return cached
   return read?.key === key ? read.outputs : null
 }
