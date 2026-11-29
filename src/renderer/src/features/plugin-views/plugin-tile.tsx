@@ -4,6 +4,7 @@
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { kettuPluginSubject, tileArt } from '@renderer/features/marketplace/tile-art'
 import { Glyph } from '@renderer/features/shell/glyph'
+import './plugin-views.css'
 
 export function PluginTile({
   name,
