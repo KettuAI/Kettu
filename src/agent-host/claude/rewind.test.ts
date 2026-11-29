@@ -58,4 +58,22 @@ describe('forkedUuids', () => {
     ]
     expect(forkedUuids(fork)).toEqual({ u1: 'f1', a1: 'f2' })
   })
+
+  it('chains earlier forkedFrom ids through a second fork when given the source transcript', () => {
+    const firstFork: TranscriptRecord[] = [
+      { ...prompt('f1', null, 'Fix'), forkedFrom: { sessionId: 's', messageUuid: 'u1' } },
+      { ...reply('f2', 'f1'), forkedFrom: { sessionId: 's', messageUuid: 'a1' } },
+      prompt('f3', 'f2', 'Second'),
+    ]
+    const secondFork: TranscriptRecord[] = [
+      { ...prompt('g1', null, 'Fix'), forkedFrom: { sessionId: 'fork-1', messageUuid: 'f1' } },
+      { ...reply('g2', 'g1'), forkedFrom: { sessionId: 'fork-1', messageUuid: 'f2' } },
+    ]
+    expect(forkedUuids(secondFork, firstFork)).toEqual({
+      f1: 'g1',
+      f2: 'g2',
+      u1: 'g1',
+      a1: 'g2',
+    })
+  })
 })

@@ -3586,6 +3586,82 @@ describe('sessions', () => {
     await expect(
       s.connection.rewindSession!('no-transcript-yet', '/repo', missing, null),
     ).rejects.toBeInstanceOf(RewindPointMissingError)
+
+    // A second fork chains earlier forkedFrom ids through so stale refs still remap cleanly.
+    await writeFile(
+      path.join(folder, 'fork-of-s1.jsonl'),
+      lines([
+        { ...said('f1', null, 'One'), forkedFrom: { sessionId: 's1', messageUuid: 'u1' } },
+        { ...done('f2', 'f1'), forkedFrom: { sessionId: 's1', messageUuid: 'a1' } },
+        said('f3', 'f2', 'Two v2'),
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-fork-of-s1.jsonl'),
+      lines([
+        { ...said('g1', null, 'One'), forkedFrom: { sessionId: 'fork-of-s1', messageUuid: 'f1' } },
+        { ...done('g2', 'g1'), forkedFrom: { sessionId: 'fork-of-s1', messageUuid: 'f2' } },
+      ]),
+    )
+    expect(
+      await s.connection.rewindSession!(
+        'fork-of-s1',
+        '/repo',
+        { ref: 'f3', text: 'Two v2', occurrence: 1 },
+        null,
+      ),
+    ).toEqual({
+      sessionId: 'fork-of-fork-of-s1',
+      refs: { f1: 'g1', f2: 'g2', u1: 'g1', a1: 'g2' },
+    })
+  })
+
+  it('returns forked prompt ref mappings from forkSession when transcripts exist', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-fork-refs-'))
+    dirs.push(config)
+    const s = await setup({ CLAUDE_CONFIG_DIR: config })
+    const folder = path.join(config, 'projects', '-repo')
+    await mkdir(folder, { recursive: true })
+    const lines = (records: unknown[]) => records.map((r) => JSON.stringify(r)).join('\n')
+    await writeFile(
+      path.join(folder, 's1.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          message: { role: 'user', content: [{ type: 'text', text: 'One' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a1',
+          parentUuid: 'u1',
+          message: { content: [{ type: 'text', text: 'Done.' }] },
+        },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-s1.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'f1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's1', messageUuid: 'u1' },
+          message: { role: 'user', content: [{ type: 'text', text: 'One' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'f2',
+          parentUuid: 'f1',
+          forkedFrom: { sessionId: 's1', messageUuid: 'a1' },
+          message: { content: [{ type: 'text', text: 'Done.' }] },
+        },
+      ]),
+    )
+    const forked = await s.connection.forkSession('s1', '/repo')
+    expect(forked.sessionId).toBe('fork-of-s1')
+    expect(forked.refs).toEqual({ u1: 'f1', a1: 'f2' })
   })
 
   it('copies a session under a new id without opening it', async () => {

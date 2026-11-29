@@ -6,6 +6,8 @@ import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
+import { ClaudeConnection } from './claude/connection'
+import type { TranscriptRecord } from './claude/rewind'
 import { ClineConnection } from './cline/connection'
 import { METHOD as CLINE_METHOD } from './cline/protocol'
 import type { HostedDriver, HostedSpawnOptions } from './driver'
@@ -18,6 +20,7 @@ import { readJsonLines } from './pi/jsonl'
 import type { PiEntry } from './pi/protocol'
 import { folderName } from './pi/session-files'
 import { FakeAppServer, FakeRpcError, threadResponse, turn } from './testing/fake-app-server'
+import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
 import { tempFolder } from './testing/temp'
 
@@ -26,11 +29,15 @@ vi.setConfig({ testTimeout: 60_000 })
 
 const hosts: TestHost[] = []
 let dir: string | null = null
+const extraDirs: string[] = []
 
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.stop()
   if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   dir = null
+  for (const extra of extraDirs.splice(0)) {
+    await rm(extra, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })
 
 const textOf = (entry: ThreadEntry): string | null =>
@@ -1170,4 +1177,699 @@ it('skips staging and committing an unsent trailing failed turn in OpenCode', as
   await send('fixed upload')
   expect(said(window.entries(id))).toEqual(['one', 'fixed upload'])
   expect(window.thread(id).session.rewound).toBeNull()
+})
+
+it('skips staging and committing a zero-output cancelled turn in OpenCode', async () => {
+  const { server, prompts, driver } = openCode()
+  server.on('GET', /\/message\?/, () => ({
+    data: prompts.map((prompt) => ({
+      id: prompt.id,
+      type: 'user',
+      text: prompt.text,
+      content: [{ type: 'text', text: prompt.text }],
+    })),
+    cursor: {},
+  }))
+  let cancelledSession: string | null = null
+  server.on('POST', /\/prompt$/, ({ path: reqPath, body }) => {
+    const text = (body as { text: string }).text
+    const sessionId = reqPath.split('/')[3]!
+    if (text.includes('cancel me')) {
+      // Prompt is accepted on the wire before OpenCode persists it, and cancelled with no output.
+      cancelledSession = sessionId
+      return { data: { id: 'msg_cancelled_missing', sessionID: sessionId, type: 'user' } }
+    }
+    const message = { id: `msg_u${prompts.length + 1}`, text }
+    prompts.push(message)
+    const events = recorded('turn')
+    const turnEvents = JSON.parse(
+      JSON.stringify(events).replaceAll(rootOf(events), sessionId),
+    ) as ServerEvent[]
+    queueMicrotask(() => server.push(...turnEvents))
+    return { data: { id: message.id, sessionID: sessionId, type: 'user' } }
+  })
+  server.on('POST', /\/interrupt$/, ({ path: reqPath }) => {
+    const sessionId = reqPath.split('/')[3]!
+    queueMicrotask(() =>
+      server.push({
+        type: 'session.execution.interrupted',
+        data: { sessionID: sessionId },
+      }),
+    )
+    return { data: true }
+  })
+
+  const host = await startTestHost({
+    fakeAs: ['opencode'],
+    programVersions: { opencode: '2.3.2' },
+    drivers: { 'opencode-server': driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'opencode',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+  await send('one')
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'cancel me' }],
+  })
+  await vi.waitFor(() => expect(cancelledSession).not.toBeNull())
+  await window.request('sessions.cancel', { sessionId: id })
+  await window.until(
+    () =>
+      window.summary(id)?.status === 'ready' &&
+      window
+        .entries(id)
+        .some((entry) => entry.kind === 'turn_end' && entry.stopReason === 'cancelled'),
+  )
+
+  const cancelled = entryOf(window, id, 'cancel me')
+  await window.request('sessions.rewind', { sessionId: id, entryId: cancelled.id, draft: [] })
+  await window.until(() => !said(window.entries(id)).includes('cancel me'))
+  expect(said(window.entries(id))).toEqual(['one'])
+
+  await send('two fixed')
+  expect(said(window.entries(id))).toEqual(['one', 'two fixed'])
+  expect(window.thread(id).session.rewound).toBeNull()
+})
+
+/**
+ * Scripted Claude Code SDK backed by real JSONL transcript files on disk, supporting
+ * zero-output cancellation, partial-output cancellation, and real `forkSession` UUID remapping.
+ */
+async function scriptedClaude(
+  options: {
+    configDir?: string
+    onPrompt?: (
+      query: FakeClaudeSdk['queries'][number],
+      input: Parameters<FakeClaudeSdk['script']>[1],
+      helpers: {
+        writeTranscript: (sessionId: string) => Promise<void>
+        recordTurn: (
+          sessionId: string,
+          userUuid: string,
+          text: string,
+          replyText: string,
+        ) => Promise<string>
+      },
+    ) => void
+  } = {},
+) {
+  const configDir = options.configDir ?? (await tempFolder('kettu-claude-rewind-'))
+  if (!options.configDir) extraDirs.push(configDir)
+  const projectsDir = path.join(configDir, 'projects', 'test-project')
+  const sdkDir = path.join(configDir, 'sdk')
+  await mkdir(projectsDir, { recursive: true })
+  await mkdir(sdkDir, { recursive: true })
+  await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+  const sdkEntry = path.join(sdkDir, 'sdk.mjs')
+
+  const sdk = new FakeClaudeSdk()
+  const transcripts = new Map<string, TranscriptRecord[]>()
+  const forks: { from: string; into: string; upToMessageId?: string }[] = []
+  let nextReply = 0
+  let nextFork = 0
+  let nextCopyUuid = 0
+
+  const writeTranscript = async (sessionId: string): Promise<void> => {
+    const records = transcripts.get(sessionId) ?? []
+    await writeFile(
+      path.join(projectsDir, `${sessionId}.jsonl`),
+      records.map((record) => JSON.stringify(record)).join('\n'),
+    )
+  }
+
+  const recordTurn = async (
+    sessionId: string,
+    userUuid: string,
+    text: string,
+    replyText: string,
+  ): Promise<string> => {
+    const list = transcripts.get(sessionId) ?? []
+    const lastUuid = (list.at(-1)?.uuid as string | undefined) ?? null
+    const replyUuid = `a-${++nextReply}`
+    list.push(
+      {
+        type: 'user',
+        uuid: userUuid,
+        parentUuid: lastUuid,
+        message: { role: 'user', content: [{ type: 'text', text }] },
+      },
+      {
+        type: 'assistant',
+        uuid: replyUuid,
+        parentUuid: userUuid,
+        message: { role: 'assistant', content: [{ type: 'text', text: replyText }] },
+      },
+    )
+    transcripts.set(sessionId, list)
+    await writeTranscript(sessionId)
+    return replyUuid
+  }
+
+  // Real Claude Code rejects resuming a session whose transcript file was never created.
+  const origQuery = sdk.query.bind(sdk)
+  sdk.query = (params) => {
+    const q = origQuery(params)
+    const orig = q.initializationResult.bind(q)
+    q.initializationResult = async () => {
+      if (params.options.resume && !transcripts.has(params.options.resume)) {
+        throw new Error(`No conversation found with session ID: ${params.options.resume}`)
+      }
+      return orig()
+    }
+    return q
+  }
+
+  sdk.forkSession = async (sessionId, forkOptions) => {
+    sdk.calls.push({ method: 'forkSession', args: [sessionId, forkOptions] })
+    const source = transcripts.get(sessionId) ?? []
+    const cutIndex = forkOptions.upToMessageId
+      ? source.findIndex((record) => record.uuid === forkOptions.upToMessageId)
+      : source.length - 1
+    const kept = cutIndex >= 0 ? source.slice(0, cutIndex + 1) : []
+    const forkedId = `claude-fork-${++nextFork}`
+    const uuidMap = new Map<string, string>()
+    const copied: TranscriptRecord[] = kept.map((record) => {
+      const oldUuid = String(record.uuid)
+      const newUuid = `f${nextFork}-${++nextCopyUuid}`
+      uuidMap.set(oldUuid, newUuid)
+      const oldParent = typeof record.parentUuid === 'string' ? record.parentUuid : null
+      return {
+        ...record,
+        uuid: newUuid,
+        parentUuid: oldParent ? (uuidMap.get(oldParent) ?? null) : null,
+        forkedFrom: { sessionId, messageUuid: oldUuid },
+      }
+    })
+    transcripts.set(forkedId, copied)
+    await writeTranscript(forkedId)
+    forks.push({ from: sessionId, into: forkedId, upToMessageId: forkOptions.upToMessageId })
+    return { sessionId: forkedId }
+  }
+
+  sdk.script = (query, input) => {
+    if (options.onPrompt) {
+      options.onPrompt(query, input, { writeTranscript, recordTurn })
+      return
+    }
+    const text = promptTextOf(input)
+    const replyText = `reply:${text}`
+    query.running()
+    void recordTurn(query.sessionId, input.uuid, text, replyText).then((replyUuid) => {
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: `msg_${replyUuid}`,
+          model: 'claude-opus-5',
+          content: [{ type: 'text', text: replyText }],
+        },
+        parent_tool_use_id: null,
+        uuid: replyUuid,
+        session_id: query.sessionId,
+      })
+      query.finish()
+    })
+  }
+
+  const driver: HostedDriver = {
+    kind: 'hosted',
+    connect: (context) =>
+      new ClaudeConnection(
+        {
+          ...context,
+          spec: { ...context.spec, command: sdkEntry },
+          env: {
+            ...context.env,
+            CLAUDE_CONFIG_DIR: configDir,
+            CLAUDE_CODE_EXECUTABLE: process.execPath,
+          },
+          claudeSettingsDir: path.join(configDir, 'settings'),
+          spawn: () => new FakeChild() as never,
+        },
+        async () => sdk,
+      ),
+  }
+
+  return { configDir, sdk, transcripts, forks, driver, recordTurn, writeTranscript }
+}
+
+const promptTextOf = (input: Parameters<FakeClaudeSdk['script']>[1]): string => {
+  const content = input.message.content
+  const full =
+    typeof content === 'string'
+      ? content
+      : content
+          .flatMap((block) =>
+            block.type === 'text' && 'text' in block && typeof block.text === 'string'
+              ? [block.text]
+              : [],
+          )
+          .join('\n')
+  return full.split('\n').at(-1) ?? ''
+}
+
+it('recovers cleanly when editing a zero-output cancelled turn and changing model before resending', async () => {
+  let heldCancelQuery: FakeClaudeSdk['queries'][number] | null = null
+  const claude = await scriptedClaude({
+    onPrompt: (query, input, helpers) => {
+      const text = promptTextOf(input)
+      if (text === 'two cancelled') {
+        // Turn starts running but is cancelled before Claude Code emits output or writes a transcript entry.
+        query.running()
+        heldCancelQuery = query
+        return
+      }
+      query.running()
+      void helpers
+        .recordTurn(query.sessionId, input.uuid, text, `reply:${text}`)
+        .then((replyUuid) => {
+          query.emit({
+            type: 'assistant',
+            message: {
+              id: `msg_${replyUuid}`,
+              model: 'claude-opus-5',
+              content: [{ type: 'text', text: `reply:${text}` }],
+            },
+            parent_tool_use_id: null,
+            uuid: replyUuid,
+            session_id: query.sessionId,
+          })
+          query.finish()
+        })
+    },
+  })
+  claude.sdk.onInterrupt = (query) => {
+    query.finish({ terminal_reason: 'aborted_streaming', usage: {} })
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('one')
+  const originalAcpId = window.thread(id).session.acpSessionId!
+
+  // Send a second turn and cancel it before any output or transcript record exists.
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'two cancelled' }],
+  })
+  await vi.waitFor(() => expect(heldCancelQuery).not.toBeNull())
+  await window.request('sessions.cancel', { sessionId: id })
+  await window.until(
+    () =>
+      window.summary(id)?.status === 'ready' &&
+      window
+        .entries(id)
+        .some((entry) => entry.kind === 'turn_end' && entry.stopReason === 'cancelled'),
+  )
+
+  const cancelled = entryOf(window, id, 'two cancelled')
+  await window.request('sessions.rewind', { sessionId: id, entryId: cancelled.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+  expect(said(window.entries(id))).toEqual(['one'])
+
+  // Changing model while rewound must not break recovery on the next send.
+  await window.request('sessions.setConfigOption', {
+    sessionId: id,
+    optionId: 'model',
+    value: 'haiku',
+  })
+  await window.until(
+    () =>
+      window.thread(id).session.config.find((option) => option.id === 'model')?.value === 'haiku',
+  )
+
+  await send('two fixed')
+  expect(claude.forks).toEqual([])
+  expect(window.thread(id).session.acpSessionId).toBe(originalAcpId)
+  expect(window.thread(id).session.rewound).toBeNull()
+  expect(said(window.entries(id))).toEqual(['one', 'two fixed'])
+  expect(window.thread(id).session.config.find((option) => option.id === 'model')?.value).toBe(
+    'haiku',
+  )
+  expect(
+    claude.sdk.last.calls.some((call) => call.method === 'setModel' && call.args[0] === 'haiku'),
+  ).toBe(true)
+})
+
+it('recovers when editing or putting back a zero-output cancelled first turn without a transcript', async () => {
+  let heldCancelQuery: FakeClaudeSdk['queries'][number] | null = null
+  const claude = await scriptedClaude({
+    onPrompt: (query, input, helpers) => {
+      const text = promptTextOf(input)
+      if (text === 'first cancelled') {
+        query.running()
+        heldCancelQuery = query
+        return
+      }
+      query.running()
+      void helpers
+        .recordTurn(query.sessionId, input.uuid, text, `reply:${text}`)
+        .then((replyUuid) => {
+          query.emit({
+            type: 'assistant',
+            message: {
+              id: `msg_${replyUuid}`,
+              model: 'claude-opus-5',
+              content: [{ type: 'text', text: `reply:${text}` }],
+            },
+            parent_tool_use_id: null,
+            uuid: replyUuid,
+            session_id: query.sessionId,
+          })
+          query.finish()
+        })
+    },
+  })
+  claude.sdk.onInterrupt = (query) => {
+    query.finish({ terminal_reason: 'aborted_streaming', usage: {} })
+  }
+
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'first cancelled' }],
+  })
+  await vi.waitFor(() => expect(heldCancelQuery).not.toBeNull())
+  await window.request('sessions.cancel', { sessionId: id })
+  await window.until(
+    () =>
+      window.summary(id)?.status === 'ready' &&
+      window
+        .entries(id)
+        .some((entry) => entry.kind === 'turn_end' && entry.stopReason === 'cancelled'),
+  )
+
+  // Rewind and putBack leaves the session closed with only [user, turn_end(cancelled)] and no transcript.
+  const first = entryOf(window, id, 'first cancelled')
+  await window.request('sessions.rewind', { sessionId: id, entryId: first.id, draft: [] })
+  await window.request('sessions.putBack', { sessionId: id })
+  await window.untilStatus(id, 'closed')
+
+  // Changing model renews cleanly instead of failing with "No conversation found".
+  await window.request('sessions.setConfigOption', {
+    sessionId: id,
+    optionId: 'model',
+    value: 'haiku',
+  })
+  await window.untilStatus(id, 'ready')
+
+  // Editing the cancelled first prompt and resending also succeeds without deadlocking.
+  await window.request('sessions.rewind', { sessionId: id, entryId: first.id, draft: [] })
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'first fixed' }],
+  })
+  await window.until(
+    () =>
+      said(window.entries(id)).includes('first fixed') && window.summary(id)?.status === 'ready',
+  )
+  expect(said(window.entries(id))).toEqual(['first fixed'])
+  expect(window.thread(id).session.rewound).toBeNull()
+})
+
+it('still fails with rewind.noPoint when a cancelled turn already recorded partial agent or tool output', async () => {
+  const modes = ['agent', 'tool'] as const
+  for (const mode of modes) {
+    let heldQuery: FakeClaudeSdk['queries'][number] | null = null
+    const claude = await scriptedClaude({
+      onPrompt: (query, input, helpers) => {
+        const text = promptTextOf(input)
+        if (text === 'two partial') {
+          query.running()
+          heldQuery = query
+          if (mode === 'agent') {
+            query.emit({
+              type: 'assistant',
+              message: {
+                id: 'msg_partial_agent',
+                model: 'claude-opus-5',
+                content: [{ type: 'text', text: 'partial reply before stop' }],
+              },
+              parent_tool_use_id: null,
+              uuid: 'a-partial',
+              session_id: query.sessionId,
+            })
+          } else {
+            query.emit({
+              type: 'assistant',
+              message: {
+                id: 'msg_partial_tool',
+                model: 'claude-opus-5',
+                content: [
+                  {
+                    type: 'tool_use',
+                    id: 'toolu_partial',
+                    name: 'Read',
+                    input: { file_path: '/repo/README.md' },
+                  },
+                ],
+              },
+              parent_tool_use_id: null,
+              uuid: 'a-partial-tool',
+              session_id: query.sessionId,
+            })
+          }
+          return
+        }
+        query.running()
+        void helpers
+          .recordTurn(query.sessionId, input.uuid, text, `reply:${text}`)
+          .then((replyUuid) => {
+            query.emit({
+              type: 'assistant',
+              message: {
+                id: `msg_${replyUuid}`,
+                model: 'claude-opus-5',
+                content: [{ type: 'text', text: `reply:${text}` }],
+              },
+              parent_tool_use_id: null,
+              uuid: replyUuid,
+              session_id: query.sessionId,
+            })
+            query.finish()
+          })
+      },
+    })
+    claude.sdk.onInterrupt = (query) => {
+      query.finish({ terminal_reason: 'aborted_streaming', usage: {} })
+    }
+
+    const host = await startTestHost({
+      fakeAs: ['claude-code'],
+      protocols: { 'claude-code': 'claude-sdk' },
+      drivers: { 'claude-sdk': claude.driver },
+      sessionTimings: { checkpointMs: 10 },
+    })
+    hosts.push(host)
+    const window = host.connect()
+    const { id } = await window.request('sessions.create', {
+      agentId: 'claude-code',
+      projectPath: host.project,
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+
+    await window.request('sessions.queue', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'one' }],
+    })
+    await window.until(
+      () => said(window.entries(id)).includes('one') && window.summary(id)?.status === 'ready',
+    )
+
+    await window.request('sessions.queue', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'two partial' }],
+    })
+    await vi.waitFor(() => expect(heldQuery).not.toBeNull())
+    await window.untilEntry(id, (entry) => entry.kind === mode)
+    await window.request('sessions.cancel', { sessionId: id })
+    await window.until(
+      () =>
+        window.summary(id)?.status === 'ready' &&
+        window
+          .entries(id)
+          .some((entry) => entry.kind === 'turn_end' && entry.stopReason === 'cancelled'),
+    )
+
+    const partial = entryOf(window, id, 'two partial')
+    await window.request('sessions.rewind', { sessionId: id, entryId: partial.id, draft: [] })
+    await window.request('sessions.queue', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'two replacement' }],
+    })
+    await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+    const notice = window.entries(id).find((entry) => entry.kind === 'notice')
+    expect(notice).toMatchObject({
+      description: expect.stringMatching(/no longer has this message/i),
+    })
+    expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+
+    // Recorded partial work stays intact for putBack.
+    await window.request('sessions.putBack', { sessionId: id })
+    await window.until(() => said(window.entries(id)).includes('two partial'))
+  }
+})
+
+it('preserves remapped Claude Code agentRefs across consecutive rewinds, restarts, and session forks', async () => {
+  dir = await tempFolder('kettu-claude-chained-')
+  const claude = await scriptedClaude()
+
+  const startClaudeHost = async () => {
+    const host = await startTestHost({
+      userDataPath: dir!,
+      fakeAs: ['claude-code'],
+      programVersions: { 'claude-code': '0.3.314' },
+      protocols: { 'claude-code': 'claude-sdk' },
+      drivers: { 'claude-sdk': claude.driver },
+      sessionTimings: { checkpointMs: 10 },
+    })
+    hosts.push(host)
+    return host
+  }
+
+  const host1 = await startClaudeHost()
+  const window1 = host1.connect()
+  const { id } = await window1.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host1.project,
+  })
+  await window1.open(id)
+  await window1.untilStatus(id, 'ready')
+
+  const sendOn = async (win: TestPort, sessionId: string, text: string) => {
+    await win.request('sessions.queue', { sessionId, content: [{ type: 'text', text }] })
+    await win.until(
+      () =>
+        said(win.entries(sessionId)).includes(text) && win.summary(sessionId)?.status === 'ready',
+    )
+  }
+
+  await sendOn(window1, id, 'one')
+  await sendOn(window1, id, 'two')
+  await sendOn(window1, id, 'three')
+
+  const oneRef0 = (entryOf(window1, id, 'one') as Extract<ThreadEntry, { kind: 'user' }>).agentRef!
+  const twoRef0 = (entryOf(window1, id, 'two') as Extract<ThreadEntry, { kind: 'user' }>).agentRef!
+
+  // 1) First rewind cuts before 'three' into claude-fork-1 and remaps earlier user agentRefs.
+  const three = entryOf(window1, id, 'three')
+  await window1.request('sessions.rewind', { sessionId: id, entryId: three.id, draft: [] })
+  await sendOn(window1, id, 'three v2')
+  expect(claude.forks).toHaveLength(1)
+  expect(window1.thread(id).session.acpSessionId).toBe('claude-fork-1')
+  const oneRef1 = (entryOf(window1, id, 'one') as Extract<ThreadEntry, { kind: 'user' }>).agentRef!
+  const twoRef1 = (entryOf(window1, id, 'two') as Extract<ThreadEntry, { kind: 'user' }>).agentRef!
+  expect(oneRef1).not.toBe(oneRef0)
+  expect(twoRef1).not.toBe(twoRef0)
+
+  // Wait for checkpoint to persist remapped refs to SQLite, then restart the host.
+  await host1.stop()
+  hosts.splice(0)
+
+  const host2 = await startClaudeHost()
+  const window2 = host2.connect()
+  await window2.request('agents.list', undefined)
+  const reopened = await window2.open(id)
+  expect(
+    (
+      reopened.entries.find((entry) => textOf(entry) === 'one') as Extract<
+        ThreadEntry,
+        { kind: 'user' }
+      >
+    ).agentRef,
+  ).toBe(oneRef1)
+  expect(
+    (
+      reopened.entries.find((entry) => textOf(entry) === 'two') as Extract<
+        ThreadEntry,
+        { kind: 'user' }
+      >
+    ).agentRef,
+  ).toBe(twoRef1)
+
+  // 2) Second consecutive rewind cuts before 'two' into claude-fork-2 using the persisted remapped ref.
+  const twoAfterRestart = entryOf(window2, id, 'two')
+  await window2.request('sessions.rewind', {
+    sessionId: id,
+    entryId: twoAfterRestart.id,
+    draft: [],
+  })
+  await sendOn(window2, id, 'two v2')
+  expect(claude.forks).toHaveLength(2)
+  expect(window2.thread(id).session.acpSessionId).toBe('claude-fork-2')
+  expect(said(window2.entries(id))).toEqual(['one', 'two v2'])
+  const oneRef2 = (entryOf(window2, id, 'one') as Extract<ThreadEntry, { kind: 'user' }>).agentRef!
+  expect(oneRef2).not.toBe(oneRef1)
+
+  // 3) Forking the session also remaps copied user agentRefs so subsequent rewinds in the fork succeed.
+  const forked = await window2.request('sessions.fork', { sessionId: id })
+  const openedFork = await window2.open(forked.id)
+  const forkOneRef = (
+    openedFork.entries.find((entry) => textOf(entry) === 'one') as Extract<
+      ThreadEntry,
+      { kind: 'user' }
+    >
+  ).agentRef!
+  const forkTwo = openedFork.entries.find((entry) => textOf(entry) === 'two v2') as Extract<
+    ThreadEntry,
+    { kind: 'user' }
+  >
+  expect(forkOneRef).not.toBe(oneRef2)
+  expect(forkTwo.agentRef).toBeTruthy()
+  expect(forkTwo.agentRef).not.toBe(
+    (entryOf(window2, id, 'two v2') as Extract<ThreadEntry, { kind: 'user' }>).agentRef,
+  )
+
+  await window2.request('sessions.rewind', { sessionId: forked.id, entryId: forkTwo.id, draft: [] })
+  await sendOn(window2, forked.id, 'two v3 in fork')
+  expect(said(window2.entries(forked.id))).toEqual(['one', 'two v3 in fork'])
+  expect(window2.thread(forked.id).session.rewound).toBeNull()
 })

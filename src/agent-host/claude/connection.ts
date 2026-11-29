@@ -878,7 +878,14 @@ export class ClaudeConnection implements AgentConnection {
       sdk.forkSession(sessionId, { dir: cwd, ...(upTo ? { upToMessageId: upTo } : {}) }),
     )
     const session = await this.open(forked.sessionId, cwd, options, { resume: true })
-    return { sessionId: forked.sessionId, ...setupOf(session) }
+    const refs = await this.transcript(forked.sessionId, cwd)
+      .then(async (records) => {
+        const source = await this.transcript(sessionId, cwd).catch(() => undefined)
+        const mapped = forkedUuids(records, source)
+        return Object.keys(mapped).length > 0 ? mapped : undefined
+      })
+      .catch(() => undefined)
+    return { sessionId: forked.sessionId, ...(refs ? { refs } : {}), ...setupOf(session) }
   }
 
   /**
@@ -964,9 +971,11 @@ export class ClaudeConnection implements AgentConnection {
     title: string | null,
   ): Promise<RewoundSession> {
     const sdk = this.requireSdk()
+    let source: ReturnType<typeof transcriptRecords>
     let upTo: string | null
     try {
-      upTo = rewindCut(await this.transcript(sessionId, cwd, true), point)
+      source = await this.transcript(sessionId, cwd, true)
+      upTo = rewindCut(source, point)
     } catch (error) {
       if (!(error instanceof RewindPointMissing)) throw error
       throw new RewindPointMissingError(t('rewind.noPoint'))
@@ -979,7 +988,7 @@ export class ClaudeConnection implements AgentConnection {
         ...(title ? { title } : {}),
       }),
     )
-    const refs = forkedUuids(await this.transcript(forked.sessionId, cwd))
+    const refs = forkedUuids(await this.transcript(forked.sessionId, cwd), source)
     return { sessionId: forked.sessionId, refs }
   }
 
