@@ -1,6 +1,7 @@
 import { createMermaidPlugin, type MermaidConfig } from '@streamdown/mermaid'
 import type { SettingsFile } from '@shared/settings'
 import type { Theme } from '@shared/themes'
+import { createCssColorResolver, normalizeCssColor } from '@renderer/lib/css-color'
 
 export interface MermaidPicture {
   url: string
@@ -64,51 +65,94 @@ export function mermaidCacheKey(code: string, themeKey: string): string {
   return `${themeKey}\0${code}`
 }
 
+const NON_COLOR_THEME_VARS = new Set(['fontFamily', 'fontSize'])
+
 /**
- * The diagram's colors from the theme's tokens, read as values: Mermaid derives shades from them,
- * which a `var()` would defeat. Uses soft blue primary nodes and crisp neutral secondary/cluster
- * surfaces so diagrams read cleanly without heavy monochrome boxes.
+ * Normalizes every color entry in Mermaid's `themeVariables` to `#rrggbb` or comma-separated
+ * `rgba(r, g, b, a)`, and omits empty or unparseable color values so Mermaid's internal `khroma`
+ * color library never throws `Unsupported color format`.
+ */
+export function sanitizeMermaidThemeVariables(
+  variables: Record<string, string>,
+): Record<string, string> {
+  const resolver = createCssColorResolver()
+  try {
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(variables)) {
+      const trimmed = value.trim()
+      if (!trimmed) continue
+      if (NON_COLOR_THEME_VARS.has(key)) {
+        out[key] = trimmed
+        continue
+      }
+      const normalized = resolver.resolve(trimmed)
+      if (normalized) {
+        out[key] = normalized
+      }
+    }
+    return out
+  } finally {
+    resolver.dispose()
+  }
+}
+
+/**
+ * The diagram's colors from the theme's tokens, read as normalized sRGB values: Mermaid derives
+ * shades via `khroma`, which rejects `var()` and modern CSS color functions such as `color-mix()`
+ * or `oklch()`. Uses soft blue primary nodes and crisp neutral secondary/cluster surfaces so
+ * diagrams read cleanly without heavy monochrome boxes.
  */
 export function readMermaidThemeVariables(): Record<string, string> {
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
     return { fontFamily: 'sans-serif', fontSize: '12px' }
   }
   const style = getComputedStyle(document.documentElement)
-  const token = (name: string) => style.getPropertyValue(name).trim()
-  const surface = token('--bg-surface')
-  const subtle = token('--bg-subtle')
-  const text = token('--text-primary')
-  const line = token('--border-default')
-  const strongLine = token('--border-strong')
-  const nodeBg = token('--diagram-node-bg') || surface
-  const nodeBorder = token('--diagram-node-border') || line
-  const primaryBg = token('--diagram-primary-bg') || surface
-  const primaryBorder = token('--diagram-primary-border') || nodeBorder
-  const primaryInk = token('--diagram-primary-ink') || text
-  const clusterBg = token('--diagram-cluster-bg') || subtle
-  const edge = token('--diagram-edge') || strongLine
-  const labelBg = token('--diagram-label-bg') || token('--bg-app') || surface
-  return {
-    background: labelBg,
-    mainBkg: primaryBg,
-    primaryColor: primaryBg,
-    secondaryColor: nodeBg,
-    tertiaryColor: clusterBg,
-    primaryBorderColor: primaryBorder,
-    secondaryBorderColor: nodeBorder,
-    tertiaryBorderColor: nodeBorder,
-    nodeBorder: primaryBorder,
-    clusterBkg: clusterBg,
-    clusterBorder: nodeBorder,
-    primaryTextColor: primaryInk,
-    secondaryTextColor: text,
-    tertiaryTextColor: text,
-    textColor: text,
-    titleColor: text,
-    edgeLabelBackground: labelBg,
-    lineColor: edge,
-    fontFamily: (document.body && getComputedStyle(document.body).fontFamily) || 'sans-serif',
-    fontSize: '12px',
+  const resolver = createCssColorResolver({
+    root: document.documentElement,
+    resolveVar: (name) => style.getPropertyValue(name).trim(),
+  })
+  try {
+    const token = (name: string) => {
+      const raw = style.getPropertyValue(name).trim()
+      return raw ? (resolver.resolve(raw) ?? '') : ''
+    }
+    const surface = token('--bg-surface')
+    const subtle = token('--bg-subtle')
+    const text = token('--text-primary')
+    const line = token('--border-default')
+    const strongLine = token('--border-strong')
+    const nodeBg = token('--diagram-node-bg') || surface
+    const nodeBorder = token('--diagram-node-border') || line
+    const primaryBg = token('--diagram-primary-bg') || surface
+    const primaryBorder = token('--diagram-primary-border') || nodeBorder
+    const primaryInk = token('--diagram-primary-ink') || text
+    const clusterBg = token('--diagram-cluster-bg') || subtle
+    const edge = token('--diagram-edge') || strongLine
+    const labelBg = token('--diagram-label-bg') || token('--bg-app') || surface
+    return {
+      background: labelBg,
+      mainBkg: primaryBg,
+      primaryColor: primaryBg,
+      secondaryColor: nodeBg,
+      tertiaryColor: clusterBg,
+      primaryBorderColor: primaryBorder,
+      secondaryBorderColor: nodeBorder,
+      tertiaryBorderColor: nodeBorder,
+      nodeBorder: primaryBorder,
+      clusterBkg: clusterBg,
+      clusterBorder: nodeBorder,
+      primaryTextColor: primaryInk,
+      secondaryTextColor: text,
+      tertiaryTextColor: text,
+      textColor: text,
+      titleColor: text,
+      edgeLabelBackground: labelBg,
+      lineColor: edge,
+      fontFamily: (document.body && getComputedStyle(document.body).fontFamily) || 'sans-serif',
+      fontSize: '12px',
+    }
+  } finally {
+    resolver.dispose()
   }
 }
 
@@ -352,7 +396,7 @@ export function buildMermaidConfig(variables: Record<string, string>): MermaidCo
     startOnLoad: false,
     securityLevel: 'strict',
     theme: 'base',
-    themeVariables: variables,
+    themeVariables: sanitizeMermaidThemeVariables(variables),
     themeCSS:
       '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
     flowchart: { htmlLabels: false, padding: 14 },
@@ -399,7 +443,9 @@ export function createMermaidRenderer(deps: MermaidRendererDeps) {
     let result: MermaidRenderResult
     try {
       const { svg } = await deps.renderSvg(renderId, job.code, job.variables, job.themeKey)
-      result = toPicture(svg, job.variables.background ?? '')
+      const rawBackground = job.variables.background ?? ''
+      const background = rawBackground ? (normalizeCssColor(rawBackground) ?? rawBackground) : ''
+      result = toPicture(svg, background)
       if (!('error' in result)) {
         cache.set(job.key, result)
       }

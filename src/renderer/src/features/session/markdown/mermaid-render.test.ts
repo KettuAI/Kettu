@@ -622,4 +622,82 @@ describe('default renderer plugin config reuse & MermaidBlock synchronous cache 
     expect(cachedDarkHtml).not.toContain(lightPicture.url)
     expect(mermaidCacheKey(code, lightThemeKey)).not.toBe(mermaidCacheKey(code, darkThemeKey))
   })
+
+  it('normalizes color-mix() and oklch() themeVariables before passing config to Mermaid', async () => {
+    mockState.render.mockResolvedValue({ svg: '<svg viewBox="0 0 100 50"></svg>' })
+    const rects: Array<Record<string, string>> = []
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+      queueMicrotask(cb)
+      return 1
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString() {
+          return {
+            body: {
+              querySelector: () => ({
+                getAttribute: (name: string) => (name === 'viewBox' ? '0 0 100 50' : null),
+                setAttribute: () => {},
+                removeAttribute: () => {},
+                prepend: () => {},
+                ownerDocument: {
+                  createElementNS: () => {
+                    const attrs: Record<string, string> = {}
+                    rects.push(attrs)
+                    return {
+                      setAttribute: (k: string, v: string) => {
+                        attrs[k] = v
+                      },
+                    }
+                  },
+                },
+              }),
+            },
+          }
+        }
+      },
+    )
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString() {
+          return '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"></svg>'
+        }
+      },
+    )
+
+    const rawVars: Record<string, string> = {
+      background: 'color-mix(in srgb, #a3441c 12%, #ffffff)',
+      mainBkg: 'color-mix(in srgb, #a3441c 12%, #ffffff)',
+      primaryColor: 'color-mix(in srgb, #a3441c 12%, #ffffff)',
+      primaryBorderColor: 'color-mix(in srgb, #a3441c 38%, #ffffff)',
+      lineColor: 'oklch(0.65 0.18 45 / 0.5)',
+      fontFamily: 'Inter, sans-serif',
+      fontSize: '12px',
+    }
+    const themeKey = mermaidThemeKey(rawVars)
+
+    const result = await requestMermaidPicture({
+      code: 'flowchart LR; A-->B',
+      themeKey,
+      variables: rawVars,
+    }).promise
+
+    expect('error' in result).toBe(false)
+    const passedConfig = mockState.getMermaid.mock.calls[0]?.[0] as {
+      themeVariables?: Record<string, string>
+    }
+    expect(passedConfig?.themeVariables).toEqual({
+      background: '#f4e9e4',
+      mainBkg: '#f4e9e4',
+      primaryColor: '#f4e9e4',
+      primaryBorderColor: '#dcb8a9',
+      lineColor: 'rgba(228, 98, 18, 0.5)',
+      fontFamily: 'Inter, sans-serif',
+      fontSize: '12px',
+    })
+    expect(rects[0]?.fill).toBe('#f4e9e4')
+  })
 })
