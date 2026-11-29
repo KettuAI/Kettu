@@ -39,8 +39,23 @@ import {
   useWindowHost,
 } from '@renderer/stores/window-host'
 import { closeAccountMenu } from './menu-close'
-import { balanceTotal, currentCard, planCards, popoverCards, type PlanCard } from './model'
+import {
+  balanceTotal,
+  planCards,
+  popoverCards,
+  ringCard,
+  ringCardRef,
+  type PlanCard,
+  type RingCardRef,
+} from './model'
 import { PlanLimitCard } from './plan-limit-card'
+
+const PLAN_CARD_ORDER = 'plan-card-order'
+
+function readCardOrder(): string[] {
+  const stored = readJson<unknown>(PLAN_CARD_ORDER, [])
+  return Array.isArray(stored) ? stored.filter((key): key is string => typeof key === 'string') : []
+}
 
 /**
  * Reads the plan limits the popover lists again, each account once through one of its hosts; the
@@ -61,6 +76,37 @@ function readLimits(): void {
 }
 
 /**
+ * Refreshes a card's limits once its reset window passes, only through already-running agents so
+ * idle processes are never spawned in the background. Returns true when a refresh was started.
+ */
+function refreshExpiredRunningCard(cardKey: string): boolean {
+  const state = useAgentsStore.getState()
+  for (const [wayKey, ways] of planLimitWays()) {
+    if (wayKey !== cardKey && !cardKey.startsWith(`${wayKey}:`)) continue
+    const running = ways.filter(
+      (way) => agentsOn(state, way.hostId).byId[way.agentId]?.state === 'ready',
+    )
+    if (running.length === 0) continue
+    readLimitsThrough(running).catch((error: unknown) =>
+      console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+    )
+    return true
+  }
+  return false
+}
+
+function expiredWindowKey(card: PlanCard | null, now: number): string | null {
+  if (!card) return null
+  const expired = card.limits
+    .filter(
+      (limit) =>
+        limit.resetsAt !== null && limit.resetsAt <= now && limit.observedAt < limit.resetsAt,
+    )
+    .map((limit) => `${limit.window}@${limit.resetsAt}`)
+  return expired.length > 0 ? `${card.key}\n${expired.join(',')}` : null
+}
+
+/**
  * The window's hosts' accounts with plan limits, an account once however many hosts it is on.
  * Unidentified multi-host harnesses focus onto the active host in compact surfaces.
  */
@@ -70,7 +116,10 @@ function useAccountsWithLimits(): AccountAgent[] {
   const activeHost = useActiveHostId()
   return useMemo(() => {
     const withLimits = accountAgents(shown, readings).filter(
-      (a) => a.limits.length > 0 || (a.agent.balances?.length ?? 0) > 0,
+      (a) =>
+        a.limits.length > 0 ||
+        (a.agent.balances?.length ?? 0) > 0 ||
+        (a.agent.providers?.some((p) => (p.usage?.limits.length ?? 0) > 0) ?? false),
     )
     return focusUnidentifiedAccounts(withLimits, activeHost)
   }, [shown, readings, activeHost])
@@ -97,19 +146,16 @@ function useShownAgent(): { hostId: string | null; agentId: AgentId } | null {
   }, [main, projectPath, summary])
 }
 
-/** The last account stays selected on pages with no agent of their own. */
-function useCurrentAccountKey(): string | null {
+/** Card key of the currently focused session or New session agent; null on pages without one. */
+function useShownAccountKey(): string | null {
   const agent = useShownAgent()
-  const key = useAgentsStore((s) => {
+  return useAgentsStore((s) => {
     if (!agent) return null
     const status = agentsOn(s, agent.hostId).byId[agent.agentId]
     if (!status) return null
     const account = accountKey(status)
     return account === null ? ownKey(agent.hostId, agent.agentId) : accountCardKey(account)
   })
-  const [kept, setKept] = useState(key)
-  if (key !== null && key !== kept) setKept(key)
-  return key ?? kept
 }
 
 /** Rings that fit 20 px, by how many there are. */
@@ -129,18 +175,56 @@ function balanceText(
   return planBalance(balance.amount, balance.currency, units[balance.currency] ?? balance.currency)
 }
 
+function sameRingCardRef(a: RingCardRef | null, b: RingCardRef): boolean {
+  return (
+    a !== null &&
+    a.key === b.key &&
+    a.hostId === b.hostId &&
+    a.agentId === b.agentId &&
+    a.email === b.email
+  )
+}
+
 /** The current account's plan windows or balance, with a popover for all accounts. */
 export function PlanRing() {
   const { t } = useTranslation(['sidebar', 'composer', 'usage'])
-  const cards = planCards(useAccountsWithLimits(), useNow())
-  const currentKey = useCurrentAccountKey()
+  const now = useNow()
+  const cards = planCards(useAccountsWithLimits(), now)
+  const shownKey = useShownAccountKey()
   const windowHost = useWindowHost()
   const hostName = useHostName()
   const view = useLimitView()
   const [open, setOpen] = useState(false)
+  const [order, setOrder] = useState(readCardOrder)
+  const [kept, setKept] = useState<RingCardRef | null>(() => {
+    const initial = ringCard(cards, shownKey, null, order)
+    return initial ? ringCardRef(initial) : null
+  })
   useOverlayPresence(open, { dismissible: true })
 
-  const card = currentKey ? currentCard(cards, currentKey) : null
+  const card = ringCard(cards, shownKey, kept, order)
+  const nextKept = card ? ringCardRef(card) : null
+  if (nextKept && !sameRingCardRef(kept, nextKept)) setKept(nextKept)
+  const keptKey = card?.key ?? null
+
+  const expiredKey = expiredWindowKey(card, now)
+  const cardReady = useAgentsStore((s) =>
+    card
+      ? card.hostIds.some((hostId) => agentsOn(s, hostId).byId[card.agentId]?.state === 'ready')
+      : false,
+  )
+  const lastExpiredRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!expiredKey || !keptKey) {
+      lastExpiredRef.current = null
+      return
+    }
+    if (!cardReady || lastExpiredRef.current === expiredKey) return
+    if (refreshExpiredRunningCard(keptKey)) {
+      lastExpiredRef.current = expiredKey
+    }
+  }, [expiredKey, keptKey, cardReady])
+
   const windows = card?.windows ?? []
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   if (!card || (windows.length === 0 && !balance)) return null
@@ -229,7 +313,14 @@ export function PlanRing() {
         side="top"
         className="ui-as-user-pop kettu-plan-ring__pop"
       >
-        {open && <PlanPopover currentKey={card.key} close={() => setOpen(false)} />}
+        {open && (
+          <PlanPopover
+            currentKey={card.key}
+            order={order}
+            onOrderChange={setOrder}
+            close={() => setOpen(false)}
+          />
+        )}
       </Popover>
     </span>
   )
@@ -237,20 +328,23 @@ export function PlanRing() {
 
 /** The popover's buttons that arrow keys step through: the cards and Open Usage. */
 const NAVIGABLE = 'button:not([role="radio"])'
-const PLAN_CARD_ORDER = 'plan-card-order'
 const PLAN_CARD_SENSORS = [PointerSensor]
 
 /** Every account's plan cards on an inset panel, then Open Usage. */
-function PlanPopover({ currentKey, close }: { currentKey: string | null; close: () => void }) {
+function PlanPopover({
+  currentKey,
+  order,
+  onOrderChange,
+  close,
+}: {
+  currentKey: string | null
+  order: readonly string[]
+  onOrderChange: (next: string[]) => void
+  close: () => void
+}) {
   const { t } = useTranslation('sidebar')
   const cards = planCards(useAccountsWithLimits(), useNow())
   const current = cards.find((card) => card.key === currentKey) ?? null
-  const [order, setOrder] = useState(() => {
-    const stored = readJson<unknown>(PLAN_CARD_ORDER, [])
-    return Array.isArray(stored)
-      ? stored.filter((key): key is string => typeof key === 'string')
-      : []
-  })
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
   const sortable = shown.length > 1
@@ -281,7 +375,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
     const next = [...new Set([...order, ...visible])].map((key) =>
       visibleKeys.has(key) ? (nextVisible.next().value ?? key) : key,
     )
-    setOrder(next)
+    onOrderChange(next)
     writeJson(PLAN_CARD_ORDER, next)
     setAnnouncement(t('account.cardMoved', { name: shown[from].name, position: to + 1 }))
   }

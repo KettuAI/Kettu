@@ -142,60 +142,104 @@ export function planTier(account: AgentAccount | null): string | null {
 }
 
 /**
+ * Rebuilds OpenCode provider cards from persisted `providerId:window` limits before the live
+ * provider list has been refreshed after a restart.
+ */
+function persistedOpenCodeCards(entry: AccountAgent, now: number): PlanCard[] {
+  const grouped = new Map<string, { name: string; limits: PlanLimit[] }>()
+  for (const limit of entry.limits) {
+    const colon = limit.window.indexOf(':')
+    if (colon <= 0) continue
+    const providerId = limit.window.slice(0, colon)
+    const rawWindow = limit.window.slice(colon + 1)
+    if (!rawWindow) continue
+    const sep = limit.label.indexOf(' · ')
+    const providerName = sep > 0 ? limit.label.slice(0, sep) : providerId
+    const rawLabel = sep > 0 ? limit.label.slice(sep + 3) : limit.label
+    const existing = grouped.get(providerId)
+    const stripped: PlanLimit = { ...limit, window: rawWindow, label: rawLabel }
+    if (existing) existing.limits.push(stripped)
+    else grouped.set(providerId, { name: providerName, limits: [stripped] })
+  }
+  const cards: PlanCard[] = []
+  for (const [providerId, { name, limits }] of grouped) {
+    const windows = cardWindows(limits, now)
+    if (windows.length === 0) continue
+    cards.push({
+      key: `${entry.key}:${providerId}`,
+      hostId: entry.hostId,
+      hostIds: entry.hostIds,
+      agentId: entry.agent.id,
+      agentName: entry.agent.name,
+      name: planName(entry.agent.harnessName, name),
+      tier: null,
+      windows,
+      limits,
+      balances: [],
+      account: { kind: 'external', label: name, email: null },
+      resets: null,
+      hostScoped: entry.hostScoped === true,
+    })
+  }
+  return cards
+}
+
+/**
  * A card per account that reports plan windows, in the accounts' order, at the account's newest
  * reading. OpenCode gets one per provider, named without a leading "OpenCode", which its mark shows.
  */
 export function planCards(accounts: readonly AccountAgent[], now: number): PlanCard[] {
-  return accounts.flatMap(
-    ({ key, hostId, hostIds, agent, limits, resets, name, hostScoped }): PlanCard[] => {
-      if (agent.harnessId === 'opencode') {
-        return (agent.providers ?? []).flatMap((provider) => {
-          const limits = provider.usage?.limits ?? []
-          const windows = cardWindows(limits, now)
-          // A provider with only a balance, such as DeepSeek's, shows it in Settings, not as a card.
-          if (windows.length === 0) return []
-          const balances = provider.usage?.balances ?? []
-          return [
-            {
-              key: `${key}:${provider.id}`,
-              hostId,
-              hostIds,
-              agentId: agent.id,
-              agentName: agent.name,
-              name: planName(agent.harnessName, provider.name),
-              tier: null,
-              windows,
-              limits,
-              balances,
-              account: { kind: 'external', label: provider.name, email: null },
-              resets: null,
-              hostScoped: hostScoped === true,
-            },
-          ]
-        })
-      }
-      const windows = cardWindows(limits, now)
-      const balances = agent.balances ?? []
-      if (windows.length === 0 && balances.length === 0) return []
-      return [
-        {
-          key,
-          hostId,
-          hostIds,
-          agentId: agent.id,
-          agentName: agent.name,
-          name,
-          tier: planTier(agent.account),
-          windows,
-          limits,
-          balances,
-          account: agent.account,
-          resets: resets && resets.count > 0 ? resets : null,
-          hostScoped: hostScoped === true,
-        },
-      ]
-    },
-  )
+  return accounts.flatMap((entry): PlanCard[] => {
+    const { key, hostId, hostIds, agent, limits, resets, name, hostScoped } = entry
+    if (agent.harnessId === 'opencode') {
+      const providers = agent.providers ?? []
+      if (providers.length === 0) return persistedOpenCodeCards(entry, now)
+      return providers.flatMap((provider) => {
+        const providerLimits = provider.usage?.limits ?? []
+        const windows = cardWindows(providerLimits, now)
+        // A provider with only a balance, such as DeepSeek's, shows it in Settings, not as a card.
+        if (windows.length === 0) return []
+        const balances = provider.usage?.balances ?? []
+        return [
+          {
+            key: `${key}:${provider.id}`,
+            hostId,
+            hostIds,
+            agentId: agent.id,
+            agentName: agent.name,
+            name: planName(agent.harnessName, provider.name),
+            tier: null,
+            windows,
+            limits: providerLimits,
+            balances,
+            account: { kind: 'external', label: provider.name, email: null },
+            resets: null,
+            hostScoped: hostScoped === true,
+          },
+        ]
+      })
+    }
+    const windows = cardWindows(limits, now)
+    const balances = agent.balances ?? []
+    if (windows.length === 0 && balances.length === 0) return []
+    return [
+      {
+        key,
+        hostId,
+        hostIds,
+        agentId: agent.id,
+        agentName: agent.name,
+        name,
+        tier: planTier(agent.account),
+        windows,
+        limits,
+        balances,
+        account: agent.account,
+        resets: resets && resets.count > 0 ? resets : null,
+        hostScoped: hostScoped === true,
+      },
+    ]
+  })
 }
 
 const LEVEL_RANK: Record<LimitLevel, number> = { ok: 0, warn: 1, bad: 2 }
@@ -246,6 +290,73 @@ export function currentCard(cards: readonly PlanCard[], key: string): PlanCard |
     if (!found || cardRank(card) > cardRank(found)) found = card
   }
   return found
+}
+
+/** Reference to the last plan card shown by the sidebar ring, across key enrichments. */
+export interface RingCardRef {
+  key: string
+  hostId: string | null
+  agentId: AgentId
+  email: string | null
+}
+
+/** Whether a card has at least one ring window or balance to display in the sidebar ring. */
+export function hasRingDisplay(card: PlanCard): boolean {
+  return card.windows.length > 0 || balanceTotal(card.balances) !== null
+}
+
+function normalizedEmail(account: AgentAccount | null): string | null {
+  if (account?.kind !== 'account') return null
+  const email = account.email?.trim().toLowerCase()
+  return email || null
+}
+
+export function ringCardRef(card: PlanCard): RingCardRef {
+  return {
+    key: card.key,
+    hostId: card.hostId,
+    agentId: card.agentId,
+    email: normalizedEmail(card.account),
+  }
+}
+
+/**
+ * Picks the card for the compact sidebar PlanRing:
+ * 1. The focused session/agent's own card when it reports limits or a balance.
+ * 2. Otherwise the last displayed card (matching by key, or by same host and agent when account
+ *    metadata such as email/plan/tier fills in and shifts the card key).
+ * 3. Otherwise the first card in the popover order so the ring stays visible whenever any shown
+ *    account has limits.
+ */
+export function ringCard(
+  cards: readonly PlanCard[],
+  currentKey: string | null,
+  kept: RingCardRef | null = null,
+  order: readonly string[] = [],
+): PlanCard | null {
+  const displayable = cards.filter(hasRingDisplay)
+  if (displayable.length === 0) return null
+
+  if (currentKey !== null) {
+    const matched = currentCard(displayable, currentKey)
+    if (matched) return matched
+  }
+
+  if (kept !== null) {
+    const keptByKey = currentCard(displayable, kept.key)
+    if (keptByKey) return keptByKey
+
+    let enriched: PlanCard | null = null
+    for (const card of displayable) {
+      if (card.agentId !== kept.agentId || !card.hostIds.includes(kept.hostId)) continue
+      const email = normalizedEmail(card.account)
+      if (kept.email !== null && email !== null && email !== kept.email) continue
+      if (!enriched || cardRank(card) > cardRank(enriched)) enriched = card
+    }
+    if (enriched) return enriched
+  }
+
+  return popoverCards(displayable, null, order)[0] ?? null
 }
 
 /**
