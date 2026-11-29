@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
-import type { MarketListing } from '@shared/market-publish'
+import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
 import { applyListEdit } from '@shared/settings'
@@ -1083,5 +1083,82 @@ describe("a plugin's tools, settings and storage", () => {
     expect(off.updatedAt).toBeGreaterThan(reloaded.updatedAt)
     const on = await plugins.setEnabled(installed.id, true)
     expect(on.updatedAt).toBeGreaterThan(off.updatedAt)
+  })
+
+  it('keeps icons up to MARKET_ICON_LIMITS.bytes after base64 data URL expansion in plugins.json', () => {
+    const maxDataUrl = `data:image/png;base64,${Buffer.alloc(MARKET_ICON_LIMITS.bytes, 1).toString('base64')}`
+    const oversizedDataUrl = `data:image/png;base64,${Buffer.alloc(MARKET_ICON_LIMITS.bytes + 1024, 1).toString('base64')}`
+    const baseRecord = {
+      id: 'p123456789abc',
+      source: { kind: 'kettu', id: LISTING },
+      development: false,
+      enabled: true,
+      installedAt: 1,
+      updatedAt: 1,
+      revision: '1.0.0',
+      origin: '@kettu-labs/demo',
+      dir: 'v-0123456789ab',
+      contents: {
+        name: 'demo',
+        title: 'Demo',
+        description: '',
+        version: '1.0.0',
+        author: null,
+        homepage: null,
+        repository: null,
+        license: null,
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: maxDataUrl,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        actions: [],
+        mentions: [],
+        links: [],
+        channels: [],
+        botChannels: [],
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      skipped: [],
+      wasOn: [],
+      previous: null,
+      held: null,
+      declined: null,
+      updateError: null,
+      values: {},
+      channelKinds: {},
+      status: null,
+      toolAgents: 'all',
+    }
+    const parsedMax = parsePluginsFile({ version: 1, plugins: { p123456789abc: baseRecord } })
+    expect(typeof parsedMax).not.toBe('string')
+    if (typeof parsedMax === 'string') throw new Error(parsedMax)
+    expect(parsedMax.plugins.p123456789abc?.contents.icon).toBe(maxDataUrl)
+
+    const parsedOver = parsePluginsFile({
+      version: 1,
+      plugins: {
+        p123456789abc: {
+          ...baseRecord,
+          contents: { ...baseRecord.contents, icon: oversizedDataUrl },
+        },
+      },
+    })
+    expect(typeof parsedOver).not.toBe('string')
+    if (typeof parsedOver === 'string') throw new Error(parsedOver)
+    expect(parsedOver.plugins.p123456789abc?.contents.icon).toBeNull()
   })
 })
