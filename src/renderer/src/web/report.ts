@@ -23,7 +23,7 @@ export interface WebReportOptions {
   /** Subscribes to live diagnostics state updates from the host. */
   onDiagnosticsChanged?: (listener: (status: DiagnosticsStatus) => void) => () => void
   /** Applies an updated diagnostics snapshot returned by a start/stop RPC. */
-  onDiagnosticsUpdate?: (status: DiagnosticsStatus) => void
+  onDiagnosticsUpdate?: (status: DiagnosticsStatus) => Promise<void> | void
   /** Opens the report dialog for the span a stopped recording covered. */
   onRecorded?: (span: RecordedSpan) => void
 }
@@ -83,11 +83,11 @@ export function webReports(admin: AdminCall, options?: WebReportOptions): KettuA
     record: async (on) => {
       if (on) {
         const status = await admin('diagnostics.startRecording')
-        options?.onDiagnosticsUpdate?.(status)
+        await options?.onDiagnosticsUpdate?.(status)
         return status.recording
       }
       const result = await admin('diagnostics.stopRecording')
-      options?.onDiagnosticsUpdate?.(result.status)
+      await options?.onDiagnosticsUpdate?.(result.status)
       if (result.span) options?.onRecorded?.(result.span)
       return null
     },

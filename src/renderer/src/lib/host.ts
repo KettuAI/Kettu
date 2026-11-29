@@ -1,5 +1,6 @@
 import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
+import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type {
   TerminalEvent,
@@ -569,13 +570,7 @@ function learnTerminals(hostId: string, value: unknown): void {
 }
 
 /** The code of a host or port error, if it has one. */
-export function errorCode(error: unknown): string | null {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = (error as { code: unknown }).code
-    return typeof code === 'string' ? code : null
-  }
-  return null
-}
+export const errorCode = portErrorCode
 
 /** What to show for a failed request: the host's own words, or the port's in the user's language. */
 export function errorMessage(error: unknown): string {

@@ -14,10 +14,9 @@ import {
   type PairingPayload,
 } from '@shared/remote/pairing'
 import { loadPlatformPrimitives } from '@shared/remote/primitives'
-import { devicePlatform, pageAddress } from './api'
+import { devicePlatform, pageAddress } from './browser-env'
 import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
 import { browserDevice, deviceName } from './device-name'
-import { launchApp } from './launch'
 import { channelUrl, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from './pairing-page'
@@ -103,6 +102,7 @@ async function showPairing(
 }
 
 async function showApp(device: WebDevice, paired: Paired | null): Promise<void> {
+  const { launchApp } = await import('./launch')
   let host = device.host!
   await launchApp(
     {
