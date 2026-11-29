@@ -36,6 +36,7 @@ const AFTER_END = new Set([
   'routine_change',
   'mcp_change',
   'bot_change',
+  'bot_target_access',
   'bot_dispatch',
   'bot_handoff',
   'task_delivery',

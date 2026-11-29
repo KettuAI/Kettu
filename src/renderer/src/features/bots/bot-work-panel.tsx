@@ -37,6 +37,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   BOT_TERMINAL_STATUSES,
+  effectiveAuthorizedHosts,
   filterAuthorizedTargets,
   formatChannelHowToAsk,
   type BotChannelView,
@@ -83,12 +84,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { isBotBoundToChannel, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import {
-  openBotEditor,
-  openMarketplace,
-  openRoutine,
-  openSession,
-} from '@renderer/stores/view'
+import { openBotEditor, openMarketplace, openRoutine, openSession } from '@renderer/stores/view'
 
 export type BotPanelTab = 'work' | 'files' | 'role' | 'memory' | 'channels'
 
@@ -135,10 +131,7 @@ export function BotWorkPanel({
   ]
 
   return (
-    <aside
-      data-maximized={maximized || undefined}
-      className={cn('kp-pane', SHEET)}
-    >
+    <aside data-maximized={maximized || undefined} className={cn('kp-pane', SHEET)}>
       <div className="kp-head app-region-drag">
         <div className="kp-head__main">
           <div className="kp-stabs gap-0.5" role="tablist" aria-label={bot.name}>
@@ -202,15 +195,7 @@ export function BotWorkPanel({
   )
 }
 
-function SectionHead({
-  title,
-  count,
-  end,
-}: {
-  title: string
-  count?: number
-  end?: ReactNode
-}) {
+function SectionHead({ title, count, end }: { title: string; count?: number; end?: ReactNode }) {
   return (
     <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
       <h3 className="inline-flex items-center gap-1.5 text-[12px] font-medium text-tertiary">
@@ -286,6 +271,10 @@ function WorkTab({
   const [archiving, setArchiving] = useState(false)
 
   const visibleTargets = useMemo(() => filterAuthorizedTargets(bot, targets), [bot, targets])
+  const hostModeById = useMemo(
+    () => new Map(effectiveAuthorizedHosts(bot).map((h) => [h.hostId, h.projectMode])),
+    [bot],
+  )
 
   const all = useMemo(() => requestsOfBot(requestsById, bot.id), [requestsById, bot.id])
   const active = all.filter(
@@ -300,7 +289,10 @@ function WorkTab({
   const completed = all.filter((r) => r.archivedAt === null && BOT_TERMINAL_STATUSES.has(r.status))
 
   const onlineCount = visibleTargets.filter((item) => item.online).length
-  const totalWorking = visibleTargets.reduce((sum, item) => sum + (item.load?.workingSessions ?? 0), 0)
+  const totalWorking = visibleTargets.reduce(
+    (sum, item) => sum + (item.load?.workingSessions ?? 0),
+    0,
+  )
   const singleTarget = visibleTargets.length === 1 ? visibleTargets[0] : null
   const isEmpty = active.length === 0 && pendingHost.length === 0 && completed.length === 0
 
@@ -389,11 +381,15 @@ function WorkTab({
           ) : (
             <>
               <Glyph icon={LaptopIcon} size={13} className="shrink-0 text-tertiary" />
-              <b>{t('work.onlineSummary', { online: onlineCount, total: visibleTargets.length })}</b>
+              <b>
+                {t('work.onlineSummary', { online: onlineCount, total: visibleTargets.length })}
+              </b>
               <span aria-hidden className="text-(--text-disabled)">
                 ·
               </span>
-              <span className="tabular-nums">{t('work.workingCount', { count: totalWorking })}</span>
+              <span className="tabular-nums">
+                {t('work.workingCount', { count: totalWorking })}
+              </span>
             </>
           )}
         </div>
@@ -449,6 +445,7 @@ function WorkTab({
                       .slice(0, 4)
                       .map((p) => p.name)
                       .join(', ')
+                    const hostMode = hostModeById.get(target.hostId) ?? 'selected_projects'
                     return (
                       <div
                         key={target.hostId ?? 'local'}
@@ -476,6 +473,13 @@ function WorkTab({
                                 {t('thisComputer')}
                               </span>
                             )}
+                            <span className="shrink-0 rounded bg-(--bg-subtle) px-1.5 py-0.5 text-[10px] font-medium text-tertiary">
+                              {hostMode === 'all_projects'
+                                ? t('work.scopeAllProjects')
+                                : t('work.scopeSelectedProjects', {
+                                    count: target.projects.length,
+                                  })}
+                            </span>
                           </div>
                           {projectSummary && (
                             <div className="mt-0.5 truncate text-[12px] text-tertiary">
@@ -1048,12 +1052,7 @@ function FilesTab({ bot }: { bot: BotView }) {
           text={error}
         >
           <div className="mt-3">
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => triggerReload()}
-            >
+            <Button type="button" size="sm" variant="secondary" onClick={() => triggerReload()}>
               {t('files.refresh')}
             </Button>
           </div>
@@ -1264,10 +1263,21 @@ function RoleTab({ bot }: { bot: BotView }) {
         tools={
           editing ? (
             <div className="flex items-center gap-1">
-              <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={cancelEdit}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={saving}
+                onClick={cancelEdit}
+              >
                 {t('work.cancel')}
               </Button>
-              <Button type="button" size="xs" disabled={!dirty || saving} onClick={() => void save()}>
+              <Button
+                type="button"
+                size="xs"
+                disabled={!dirty || saving}
+                onClick={() => void save()}
+              >
                 {t('saveChanges')}
               </Button>
             </div>
@@ -1523,7 +1533,11 @@ function MemoryTab({ bot }: { bot: BotView }) {
             )}
 
             {filtered.length === 0 ? (
-              <PaneEmpty className="py-10" title={t('memory.emptyTitle')} text={t('memory.empty')} />
+              <PaneEmpty
+                className="py-10"
+                title={t('memory.emptyTitle')}
+                text={t('memory.empty')}
+              />
             ) : (
               <div className={GROUP_BOX}>
                 {filtered.map((entry) => {
@@ -1533,7 +1547,9 @@ function MemoryTab({ bot }: { bot: BotView }) {
                       <div className="flex items-center gap-2 px-3 py-2.5 transition-colors hover:bg-(--bg-hover)/60">
                         <button
                           type="button"
-                          onClick={() => setExpandedId((cur) => (cur === entry.id ? null : entry.id))}
+                          onClick={() =>
+                            setExpandedId((cur) => (cur === entry.id ? null : entry.id))
+                          }
                           className="min-w-0 flex-1 text-left"
                         >
                           <div className="truncate text-[13px] font-medium text-primary">
@@ -1992,15 +2008,31 @@ function ChannelsTab({ bot }: { bot: BotView }) {
     })
   }
 
+  const authorizedHosts = useMemo(() => effectiveAuthorizedHosts(bot), [bot])
+  const allTargets = useBotsStore((s) => s.targets)
+  const authorizedSummary = useMemo(() => {
+    if (authorizedHosts.length === 0) return t('changeCard.targetsNone')
+    if (
+      authorizedHosts.length === 1 &&
+      authorizedHosts[0]!.hostId === null &&
+      authorizedHosts[0]!.projectMode === 'all_projects'
+    ) {
+      return t('changeCard.targetsLocal')
+    }
+    const visible = filterAuthorizedTargets(bot, allTargets)
+    const projectCount =
+      visible.length > 0
+        ? visible.reduce((sum, h) => sum + h.projects.length, 0)
+        : authorizedHosts.reduce((sum, h) => sum + h.projects.length, 0)
+    return t('changeCard.targetsHostsCount', {
+      hosts: authorizedHosts.length,
+      projects: projectCount,
+    })
+  }, [authorizedHosts, allTargets, bot, t])
+
   const configSummary = [
     bot.model || agentName(bot.agentId, null),
-    bot.targetMode === 'all'
-      ? t('changeCard.targetsAll')
-      : bot.targetMode === 'local'
-        ? t('changeCard.targetsLocal')
-        : bot.targets.length > 0
-          ? t('channels.configProjectsCount', { count: bot.targets.length })
-          : t('changeCard.targetsNone'),
+    authorizedSummary,
     t('channels.configMaxConcurrent', { count: bot.limits.maxConcurrent }),
   ].join(' · ')
 

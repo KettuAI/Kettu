@@ -25,14 +25,18 @@ import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
+  BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
+  isBotAuthorizedHost,
   isBotAvatar,
   isBotHandle,
+  isBotHostProjectMode,
   isBotSessionRef,
   isBotTargetMode,
   isBotTargetRef,
+  isBotUnassignedTargetPolicy,
   normalizeBotChannelConfig,
   normalizeBotChannels,
   normalizeBotLimits,
@@ -41,6 +45,8 @@ import {
   type BotChannelConfig,
   type BotChanges,
   type BotDraft,
+  type BotHostProjectMode,
+  type BotTargetAccessDecision,
 } from '@shared/bots'
 import {
   parseSessionBrowserTabs,
@@ -988,6 +994,20 @@ function botDraft(value: unknown): BotDraft {
   if (o.avatar !== undefined && !isBotAvatar(o.avatar)) {
     throw invalidParams('avatar is invalid')
   }
+  if (
+    o.authorizedHosts !== undefined &&
+    (!Array.isArray(o.authorizedHosts) ||
+      o.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
+      !o.authorizedHosts.every(isBotAuthorizedHost))
+  ) {
+    throw invalidParams('authorizedHosts must be a list of valid computer/project permissions')
+  }
+  if (
+    o.unassignedTargetPolicy !== undefined &&
+    !isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)
+  ) {
+    throw invalidParams('unassignedTargetPolicy must be ask or deny')
+  }
   if (o.targetMode !== undefined && !isBotTargetMode(o.targetMode)) {
     throw invalidParams('targetMode must be local, selected, or all')
   }
@@ -1018,6 +1038,10 @@ function botDraft(value: unknown): BotDraft {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
+    ...(o.unassignedTargetPolicy === undefined
+      ? {}
+      : { unassignedTargetPolicy: o.unassignedTargetPolicy }),
     ...(o.targetMode === undefined ? {} : { targetMode: o.targetMode }),
     ...(o.targets === undefined ? {} : { targets: o.targets }),
     ...(o.scope === undefined ? {} : { scope: o.scope }),
@@ -1037,6 +1061,8 @@ function botChanges(value: unknown): BotChanges {
     'agentId',
     'model',
     'effort',
+    'authorizedHosts',
+    'unassignedTargetPolicy',
     'targetMode',
     'targets',
     'scope',
@@ -1069,6 +1095,22 @@ function botChanges(value: unknown): BotChanges {
   }
   if (o.effort !== undefined) {
     changes.effort = o.effort === null ? null : string(o, 'effort', 200)
+  }
+  if (o.authorizedHosts !== undefined) {
+    if (
+      !Array.isArray(o.authorizedHosts) ||
+      o.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
+      !o.authorizedHosts.every(isBotAuthorizedHost)
+    ) {
+      throw invalidParams('authorizedHosts must be a list of valid computer/project permissions')
+    }
+    changes.authorizedHosts = o.authorizedHosts
+  }
+  if (o.unassignedTargetPolicy !== undefined) {
+    if (!isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) {
+      throw invalidParams('unassignedTargetPolicy must be ask or deny')
+    }
+    changes.unassignedTargetPolicy = o.unassignedTargetPolicy
   }
   if (o.targetMode !== undefined) {
     if (!isBotTargetMode(o.targetMode)) {
@@ -4092,6 +4134,51 @@ export function createValidators(platform: Platform): Validators {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
         decision: o.decision,
+      }
+    },
+    'sessions.answerBotTargetAccess': (params) => {
+      const o = fields(params)
+      if (
+        o.decision !== 'allow_once' &&
+        o.decision !== 'allow_permanent' &&
+        o.decision !== 'decline'
+      ) {
+        throw invalidParams('decision must be allow_once, allow_permanent, or decline')
+      }
+      const decision: BotTargetAccessDecision = o.decision
+      let projectMode: BotHostProjectMode | undefined
+      if (o.projectMode !== undefined) {
+        if (!isBotHostProjectMode(o.projectMode)) {
+          throw invalidParams('projectMode must be all_projects or selected_projects')
+        }
+        projectMode = o.projectMode
+      }
+      let projectPaths: string[] | undefined
+      if (o.projectPaths !== undefined) {
+        if (!Array.isArray(o.projectPaths) || o.projectPaths.length > BOT_MAX_TARGETS) {
+          throw invalidParams(`projectPaths must be an array of at most ${BOT_MAX_TARGETS} paths`)
+        }
+        projectPaths = []
+        for (const item of o.projectPaths) {
+          if (typeof item !== 'string' || item.trim().length === 0 || item.length > PATH_CHARS) {
+            throw invalidParams('projectPaths entries must be non-empty path strings')
+          }
+          projectPaths.push(item.trim())
+        }
+      }
+      if (
+        decision !== 'decline' &&
+        (projectMode ?? 'selected_projects') === 'selected_projects' &&
+        (!projectPaths || projectPaths.length === 0)
+      ) {
+        throw invalidParams('Select at least one project when authorizing selected_projects')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision,
+        ...(projectMode === undefined ? {} : { projectMode }),
+        ...(projectPaths === undefined ? {} : { projectPaths }),
       }
     },
     'sessions.undoMemory': (params) => {

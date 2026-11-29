@@ -94,7 +94,15 @@ import type { Platform } from '@shared/platform'
 import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/plugins'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
-import type { Bot, BotChangeAction, BotSessionRef } from '@shared/bots'
+import {
+  normalizeBotProjectPath,
+  type Bot,
+  type BotChangeAction,
+  type BotHostProjectMode,
+  type BotSessionRef,
+  type BotTargetAccessDecision,
+  type BotTargetAccessOutcome,
+} from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
 import {
@@ -172,6 +180,7 @@ import {
   type McpChangeOutcome,
   type BotChangeEntry,
   type BotChangeOutcome,
+  type BotTargetAccessEntry,
   type BotDispatchEntry,
   type BotHandoffDispatchRef,
   type BotHandoffEntry,
@@ -214,7 +223,7 @@ import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
 import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
-import type { BotAnswer, BotAsk } from './bots/tools'
+import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { parseContextReport } from './acp/claude-reports'
 import {
@@ -1757,6 +1766,8 @@ export class SessionManager {
   private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
+  /** Pending Bot Just-In-Time target authorization cards, indexed by entry id. */
+  private readonly botTargetWaits = new Map<string, (answer: BotTargetAccessAnswer) => void>()
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
   private readonly dirtyBotContextSessions = new Set<string>()
   /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
@@ -4315,6 +4326,146 @@ export class SessionManager {
         } else if (device) {
           this.emit(live, [{ op: 'entry.update', id: entryId, changes: { device } }])
         }
+      }
+      this.stopWaiting(live)
+      this.touch(live.id)
+      this.updateBadge()
+    }
+    resolve?.(answer)
+  }
+
+  /** Prompts a Just-In-Time target authorization card for a Bot accessing an unassigned host/project. */
+  botTargetAccessAsked(
+    sessionId: string,
+    ask: BotTargetAccessAsk,
+    waitMs: number,
+  ): { entryId: string; answer: Promise<BotTargetAccessAnswer> } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: BotTargetAccessEntry = {
+      kind: 'bot_target_access',
+      id: this.nextId(live),
+      ...ask,
+      expiresAt: Date.now() + waitMs,
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    live.origins.set(`bot-target:${entry.id}`, entry.id)
+    this.emit(live, [{ op: 'entry.add', entry }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    const body = t('attention.botTargetAccess', { bot: ask.botName, host: ask.hostName })
+    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const answer = new Promise<BotTargetAccessAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleBotTargetAccess(sessionId, entry.id, { decision: 'expired' }),
+        waitMs,
+      )
+      this.botTargetWaits.set(entry.id, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+    return { entryId: entry.id, answer }
+  }
+
+  /** Handles a user's allow_once / allow_permanent / decline decision on a Bot target card. */
+  answerBotTargetAccess(
+    sessionId: string,
+    entryId: string,
+    decision: BotTargetAccessDecision,
+    projectMode?: BotHostProjectMode,
+    projectPaths?: string[],
+    device?: FromDevice,
+  ): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'bot_target_access') {
+      throw notFound(t('session.waiting.botTarget.gone'))
+    }
+    if (entry.outcome !== null || !this.botTargetWaits.has(entryId)) {
+      throw new HostError('not_found', t('session.waiting.botTarget.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (decision === 'decline') {
+      this.settleBotTargetAccess(sessionId, entryId, { decision: 'decline' }, device)
+      return
+    }
+    const resolvedMode: BotHostProjectMode = projectMode ?? 'selected_projects'
+    let resolvedPaths: string[] = []
+    if (resolvedMode === 'selected_projects') {
+      const wantKeys = new Set(
+        (projectPaths ?? [])
+          .map((p) => normalizeBotProjectPath(p, entry.platform))
+          .filter((k) => k.length > 0),
+      )
+      resolvedPaths = entry.availableProjects
+        .filter((proj) => wantKeys.has(normalizeBotProjectPath(proj.path, entry.platform)))
+        .map((proj) => proj.path)
+      if (resolvedPaths.length === 0) {
+        throw invalidParams('Select at least one registered project to authorize.')
+      }
+    }
+    this.settleBotTargetAccess(
+      sessionId,
+      entryId,
+      { decision, projectMode: resolvedMode, projectPaths: resolvedPaths },
+      device,
+    )
+  }
+
+  /** Records an explicit settled outcome on a Bot target authorization card entry. */
+  botTargetAccessSettled(
+    sessionId: string,
+    entryId: string,
+    outcome: BotTargetAccessOutcome,
+  ): void {
+    const live = this.live.get(sessionId)
+    if (live?.thread.byId[entryId]?.kind !== 'bot_target_access') return
+    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
+  }
+
+  /** Whether a live local session is currently waiting on any user permission or confirmation card. */
+  isSessionWaiting(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    return live ? waitingCount(live) > 0 : false
+  }
+
+  private settleBotTargetAccess(
+    sessionId: string,
+    entryId: string,
+    answer: BotTargetAccessAnswer,
+    device?: FromDevice,
+  ): void {
+    const resolve = this.botTargetWaits.get(entryId)
+    this.botTargetWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`bot-target:${entryId}`)
+      const entry = live.thread.byId[entryId]
+      if (entry?.kind === 'bot_target_access' && entry.outcome === null) {
+        const outcome: BotTargetAccessOutcome =
+          answer.decision === 'allow_once' || answer.decision === 'allow_permanent'
+            ? {
+                decision: answer.decision,
+                projectMode: answer.projectMode,
+                projectPaths: answer.projectPaths,
+              }
+            : { decision: answer.decision }
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: entryId,
+            changes: { outcome, ...(device ? { device } : {}) },
+          },
+        ])
       }
       this.stopWaiting(live)
       this.touch(live.id)
@@ -15745,6 +15896,11 @@ export class SessionManager {
       // End unanswered Bot confirmation cards when the turn finishes.
       if (requestId.startsWith('bot:')) {
         this.settleBot(live.id, entryId, { decision: 'ended' })
+        continue
+      }
+      // End unanswered Bot target authorization cards when the turn finishes.
+      if (requestId.startsWith('bot-target:')) {
+        this.settleBotTargetAccess(live.id, entryId, { decision: 'ended' })
         continue
       }
       // End unanswered blocking GenUI cards when the turn finishes.

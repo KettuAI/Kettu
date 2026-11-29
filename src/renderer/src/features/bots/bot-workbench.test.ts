@@ -53,13 +53,13 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(composer).toMatch(/\{!isBotMain && \(\s*<span className="kettu-tray__group">/)
   })
 
-  it('implements reusable BotProjectsChip with native Popover, Switch, Checkbox, and live bots store update', () => {
+  it('implements reusable BotProjectsChip with explicit computer+project allowlist, Popover, Checkbox, and Manage link without global all-paired switch', () => {
     expect(projectsChip).toContain('<Popover')
-    expect(projectsChip).toContain('<Switch')
     expect(projectsChip).toContain('<Checkbox')
-    expect(projectsChip).toContain('useBotsStore.getState().update(bot.id, {')
-    expect(projectsChip).toContain('targetMode: nextMode')
-    expect(projectsChip).toContain('targets: nextTargets')
+    expect(projectsChip).toContain('useBotsStore.getState().update(bot.id, { authorizedHosts:')
+    expect(projectsChip).toContain('openBotEditor(bot.id)')
+    expect(projectsChip).not.toContain('<Switch')
+    expect(projectsChip).not.toContain("targetMode: 'all'")
   })
 
   it('uses native kp-pane, kp-head, kp-stabs with 5 compact tabs (Work/Files/Role/Memory/Channels), PaneContext, PaneEmpty, and FilesTab', () => {

@@ -30,6 +30,7 @@ type OwnEntry = Extract<
       | 'routine_change'
       | 'mcp_change'
       | 'bot_change'
+      | 'bot_target_access'
       | 'bot_dispatch'
       | 'bot_handoff'
       | 'task_delivery'
@@ -172,6 +173,7 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'routine_change':
     case 'mcp_change':
     case 'bot_change':
+    case 'bot_target_access':
     case 'bot_dispatch':
     case 'bot_handoff':
     case 'task_delivery':

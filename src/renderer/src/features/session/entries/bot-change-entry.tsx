@@ -90,6 +90,21 @@ function BotChangeCard({
   const scopeLabel = t(`bots:editor.scope.${entry.bot.scope.level}`)
   const limitsLabel = `${entry.bot.limits.maxConcurrent} / ${entry.bot.limits.maxDaily} / ${entry.bot.limits.timeLimitMinutes}m`
   const formatTargets = (fields: Entry['bot']) => {
+    if (Array.isArray(fields.authorizedHosts)) {
+      if (fields.authorizedHosts.length === 0) return t('bots:changeCard.targetsNone')
+      if (
+        fields.authorizedHosts.length === 1 &&
+        fields.authorizedHosts[0]!.hostId === null &&
+        fields.authorizedHosts[0]!.projectMode === 'all_projects'
+      ) {
+        return t('bots:changeCard.targetsLocal')
+      }
+      const projects = fields.authorizedHosts.reduce((sum, h) => sum + h.projects.length, 0)
+      return t('bots:changeCard.targetsHostsCount', {
+        hosts: fields.authorizedHosts.length,
+        projects,
+      })
+    }
     const mode = fields.targetMode ?? (fields.targets.length > 0 ? 'selected' : 'local')
     if (mode === 'local') return t('bots:changeCard.targetsLocal')
     if (mode === 'all') return t('bots:changeCard.targetsAll')

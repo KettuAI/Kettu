@@ -4,11 +4,13 @@
 import { isAgentId, type AgentId } from './agents'
 import {
   isBotCardFields,
+  isBotTargetAccessOutcome,
   type BotCardFields,
   type BotChangeAction,
   type BotChangeOutcome,
   type BotRequestStatus,
   type BotSessionRef,
+  type BotTargetAccessOutcome,
 } from './bots'
 import type { Platform } from './platform'
 import type { LastRequest } from './model-requests'
@@ -671,6 +673,7 @@ export type ThreadEntry =
   | RoutineChangeEntry // Kettu's own record of an agent's change to a Routine, and its answer
   | McpChangeEntry // Kettu's own record of an agent adding or switching an MCP server, and its answer
   | BotChangeEntry // Confirmation card for an agent proposing to create, update or delete a Bot
+  | BotTargetAccessEntry // Just-in-time target computer/project authorization card for a Bot
   | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
   | BotHandoffEntry // Inline event row for a normal session handing work off to a Bot via @handle
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
@@ -1433,7 +1436,40 @@ export interface BotChangeEntry {
   after: string | null
 }
 
-export type { BotChangeAction, BotChangeOutcome, BotCardFields, BotSessionRef } from './bots'
+/** Just-in-time authorization card when a Bot asks to access an unassigned computer or project. */
+export interface BotTargetAccessEntry {
+  kind: 'bot_target_access'
+  id: string
+  botId: string
+  botName: string
+  botHandle: string
+  hostId: string | null
+  hostName: string
+  platform: Platform
+  online: boolean
+  /** True when adding a project on a computer already authorized in selected_projects mode. */
+  alreadyAuthorizedHost: boolean
+  requestedProjectPath: string | null
+  requestedProjectName: string | null
+  /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
+  availableProjects: { path: string; name: string }[]
+  /** Project paths already authorized on this computer prior to this request. */
+  existingProjects: string[]
+  reason: string
+  expiresAt: number
+  outcome: BotTargetAccessOutcome | null
+  device?: FromDevice
+  after: string | null
+}
+
+export type {
+  BotChangeAction,
+  BotChangeOutcome,
+  BotCardFields,
+  BotSessionRef,
+  BotTargetAccessDecision,
+  BotTargetAccessOutcome,
+} from './bots'
 
 /** Dispatch card inside a Bot's main conversation tracking a local or cross-computer session. */
 export interface BotDispatchEntry {
@@ -2640,6 +2676,30 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.sessions === null || typeof value.sessions === 'number') &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isBotChangeOutcome(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_target_access':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.botName === 'string' &&
+        typeof value.botHandle === 'string' &&
+        (value.hostId === null || typeof value.hostId === 'string') &&
+        typeof value.hostName === 'string' &&
+        (value.platform === 'darwin' || value.platform === 'win32' || value.platform === 'linux') &&
+        typeof value.online === 'boolean' &&
+        typeof value.alreadyAuthorizedHost === 'boolean' &&
+        (value.requestedProjectPath === null || typeof value.requestedProjectPath === 'string') &&
+        (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
+        Array.isArray(value.availableProjects) &&
+        value.availableProjects.every(
+          (item) =>
+            isRecord(item) && typeof item.path === 'string' && typeof item.name === 'string',
+        ) &&
+        Array.isArray(value.existingProjects) &&
+        value.existingProjects.every((item) => typeof item === 'string') &&
+        typeof value.reason === 'string' &&
+        typeof value.expiresAt === 'number' &&
+        (value.outcome === null || isBotTargetAccessOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'bot_dispatch':

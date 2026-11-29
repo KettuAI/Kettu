@@ -4790,6 +4790,8 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
         agentId: 'claude-code',
         model: null,
         effort: null,
+        authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
+        unassignedTargetPolicy: 'ask',
         targetMode: 'local',
         targets: [],
         scope: { level: 'edit', web: true },
@@ -4841,6 +4843,56 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(sessions.isBotMainNonEmpty(sessionId)).toBe(true)
     expect(sessions.summary(sessionId).empty).toBeUndefined()
     expect(sessions.countBotSessions('bot-live')).toBe(1)
+
+    // Just-In-Time bot_target_access card marks the session waiting, filters unregistered paths,
+    // settles outcome once, and rejects duplicate answers.
+    const asked = sessions.botTargetAccessAsked(
+      sessionId,
+      {
+        botId: 'bot-live',
+        botName: 'Live Bot',
+        botHandle: 'livebot',
+        hostId: 'host-linux',
+        hostName: 'Linux Box',
+        platform: 'linux',
+        online: true,
+        alreadyAuthorizedHost: false,
+        requestedProjectPath: '/srv/api',
+        requestedProjectName: 'api',
+        availableProjects: [{ path: '/srv/api', name: 'api' }],
+        existingProjects: [],
+        reason: 'Inspect Linux API',
+      },
+      60_000,
+    )
+    expect(asked).not.toBeNull()
+    expect(sessions.isSessionWaiting(sessionId)).toBe(true)
+    expect(sessions.summary(sessionId).status).toBe('awaiting_permission')
+
+    // Forged path outside availableProjects is rejected.
+    expect(() =>
+      sessions.answerBotTargetAccess(sessionId, asked!.entryId, 'allow_once', 'selected_projects', [
+        '/etc/passwd',
+      ]),
+    ).toThrow(/registered project/i)
+
+    // Valid approval filters to canonical registered path and settles waiting state.
+    sessions.answerBotTargetAccess(
+      sessionId,
+      asked!.entryId,
+      'allow_permanent',
+      'selected_projects',
+      ['/srv/api/', '/etc/passwd'],
+    )
+    await expect(asked!.answer).resolves.toEqual({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/srv/api'],
+    })
+    expect(sessions.isSessionWaiting(sessionId)).toBe(false)
+    expect(() => sessions.answerBotTargetAccess(sessionId, asked!.entryId, 'decline')).toThrow(
+      /already answered/i,
+    )
 
     // Detaching closes the live session and re-homes it into scratch storage.
     const detached = await sessions.detachBotSessions('bot-live')
@@ -4990,6 +5042,8 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
       avatar: { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const },
       model: null,
       effort: null,
+      authorizedHosts: [{ hostId: null, projectMode: 'all_projects' as const, projects: [] }],
+      unassignedTargetPolicy: 'ask' as const,
       targetMode: 'local' as const,
       targets: [],
       scope: { level: 'edit' as const, web: true },

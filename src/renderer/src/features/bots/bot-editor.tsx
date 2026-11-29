@@ -6,10 +6,12 @@
 
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
 import {
+  Add01Icon,
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ComputerIcon,
+  Delete02Icon,
   File01Icon,
   LaptopIcon,
   Tick02Icon,
@@ -25,16 +27,20 @@ import {
   BOT_MAX_ROUNDS_MAX,
   BOT_MAX_ROUNDS_MIN,
   BOT_ROLE_CHARS,
-  BOT_TARGET_MODES,
+  BOT_UNASSIGNED_TARGET_POLICIES,
   DEFAULT_BOT_LIMITS,
-  DEFAULT_BOT_TARGET_MODE,
+  DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
+  defaultBotAuthorizedHosts,
+  effectiveAuthorizedHosts,
   normalizeBotProjectPath,
   slugifyBotHandle,
+  type BotAuthorizedHost,
+  type BotAuthorizedProject,
   type BotAvatar as BotAvatarSpec,
   type BotExampleId,
+  type BotHostProjectMode,
   type BotHostTarget,
-  type BotTargetMode,
-  type BotTargetRef,
+  type BotUnassignedTargetPolicy,
 } from '@shared/bots'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
@@ -78,8 +84,10 @@ import './bot-editor.css'
 const FORM_ID = 'kettu-bot-editor-form'
 const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
 
-function targetKey(t: Pick<BotTargetRef, 'hostId' | 'projectPath'>, platform: Platform): string {
-  return `${t.hostId ?? 'local'}::${normalizeBotProjectPath(t.projectPath, platform)}`
+function platformBadgeLabel(platform: Platform): string {
+  if (platform === 'darwin') return 'macOS'
+  if (platform === 'win32') return 'Windows'
+  return 'Linux'
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -195,10 +203,12 @@ export default function BotEditorPage({
       : defaultAgentId
   const [model, setModel] = useState(existing?.model ?? '')
   const [customModelMode, setCustomModelMode] = useState(false)
-  const [targetMode, setTargetMode] = useState<BotTargetMode>(
-    existing?.targetMode ?? DEFAULT_BOT_TARGET_MODE,
+  const [authorizedHosts, setAuthorizedHosts] = useState<BotAuthorizedHost[]>(() =>
+    existing ? effectiveAuthorizedHosts(existing) : defaultBotAuthorizedHosts(),
   )
-  const [selectedTargets, setSelectedTargets] = useState<BotTargetRef[]>(existing?.targets ?? [])
+  const [unassignedTargetPolicy, setUnassignedTargetPolicy] = useState<BotUnassignedTargetPolicy>(
+    existing?.unassignedTargetPolicy ?? DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
+  )
   const [scope, setScope] = useState<PermissionScope>(
     existing?.scope ?? initialExample?.scope ?? { level: 'edit', web: true },
   )
@@ -294,56 +304,94 @@ export default function BotEditorPage({
     setRoleMarkdown('')
   }
 
-  const platformByHost = useMemo(() => {
-    const map = new Map<string | null, Platform>()
-    for (const host of targets) map.set(host.hostId, host.platform)
+  const targetsByHostId = useMemo(() => {
+    const map = new Map<string | null, BotHostTarget>()
+    for (const host of targets) map.set(host.hostId, host)
     return map
   }, [targets])
 
-  const selectedKeys = useMemo(
-    () =>
-      new Set(
-        selectedTargets.map((item) => targetKey(item, platformByHost.get(item.hostId) ?? 'darwin')),
-      ),
-    [selectedTargets, platformByHost],
-  )
+  const remainingTargets = useMemo(() => {
+    const chosen = new Set(authorizedHosts.map((h) => h.hostId))
+    return targets.filter((t) => !chosen.has(t.hostId))
+  }, [authorizedHosts, targets])
 
-  const keyOfRef = (ref: Pick<BotTargetRef, 'hostId' | 'projectPath'>): string =>
-    targetKey(ref, platformByHost.get(ref.hostId) ?? 'darwin')
+  const addAuthorizedHost = (target: BotHostTarget) => {
+    setAuthorizedHosts((prev) => {
+      if (prev.some((h) => h.hostId === target.hostId)) return prev
+      return [
+        ...prev,
+        {
+          hostId: target.hostId,
+          hostName: target.name,
+          projectMode: 'selected_projects',
+          projects: [],
+        },
+      ]
+    })
+  }
 
-  const toggleTarget = (ref: BotTargetRef, platform: Platform) => {
-    const key = targetKey(ref, platform)
-    setSelectedTargets((prev) =>
-      prev.some((item) => keyOfRef(item) === key)
-        ? prev.filter((item) => keyOfRef(item) !== key)
-        : [...prev, ref],
+  const removeAuthorizedHost = (hostId: string | null) => {
+    setAuthorizedHosts((prev) => prev.filter((h) => h.hostId !== hostId))
+  }
+
+  const setHostProjectMode = (hostId: string | null, nextMode: BotHostProjectMode) => {
+    const live = targetsByHostId.get(hostId)
+    setAuthorizedHosts((prev) =>
+      prev.map((entry) => {
+        if (entry.hostId !== hostId) return entry
+        if (entry.projectMode === nextMode) return entry
+        if (nextMode === 'all_projects') {
+          return { ...entry, projectMode: 'all_projects', projects: [] }
+        }
+        const initialProjects: BotAuthorizedProject[] =
+          entry.projects.length > 0
+            ? entry.projects
+            : (live?.projects ?? []).map((p) => ({ path: p.path, name: p.name }))
+        return { ...entry, projectMode: 'selected_projects', projects: initialProjects }
+      }),
+    )
+  }
+
+  const toggleHostProject = (
+    hostId: string | null,
+    proj: { path: string; name: string },
+    platform: Platform,
+  ) => {
+    const wantKey = normalizeBotProjectPath(proj.path, platform)
+    setAuthorizedHosts((prev) =>
+      prev.map((entry) => {
+        if (entry.hostId !== hostId) return entry
+        const exists = entry.projects.some(
+          (p) => normalizeBotProjectPath(p.path, platform) === wantKey,
+        )
+        const nextProjects = exists
+          ? entry.projects.filter((p) => normalizeBotProjectPath(p.path, platform) !== wantKey)
+          : [...entry.projects, { path: proj.path, name: proj.name }]
+        return { ...entry, projectMode: 'selected_projects', projects: nextProjects }
+      }),
     )
   }
 
   const toggleAllForHost = (hostTarget: BotHostTarget) => {
     if (hostTarget.projects.length === 0) return
-    const hostKeys = new Set(
-      hostTarget.projects.map((proj) =>
-        targetKey({ hostId: hostTarget.hostId, projectPath: proj.path }, hostTarget.platform),
-      ),
+    setAuthorizedHosts((prev) =>
+      prev.map((entry) => {
+        if (entry.hostId !== hostTarget.hostId) return entry
+        const selectedKeys = new Set(
+          entry.projects.map((p) => normalizeBotProjectPath(p.path, hostTarget.platform)),
+        )
+        const allSelected = hostTarget.projects.every((p) =>
+          selectedKeys.has(normalizeBotProjectPath(p.path, hostTarget.platform)),
+        )
+        return {
+          ...entry,
+          projectMode: 'selected_projects',
+          projects: allSelected
+            ? []
+            : hostTarget.projects.map((p) => ({ path: p.path, name: p.name })),
+        }
+      }),
     )
-    const allSelected = hostTarget.projects.every((proj) =>
-      selectedKeys.has(
-        targetKey({ hostId: hostTarget.hostId, projectPath: proj.path }, hostTarget.platform),
-      ),
-    )
-    setSelectedTargets((prev) => {
-      const kept = prev.filter((item) => !hostKeys.has(keyOfRef(item)))
-      if (allSelected) return kept
-      return [
-        ...kept,
-        ...hostTarget.projects.map((proj) => ({
-          hostId: hostTarget.hostId,
-          projectPath: proj.path,
-          projectName: proj.name,
-        })),
-      ]
-    })
   }
 
   const handleSubmit = async (event: FormEvent) => {
@@ -354,7 +402,6 @@ export default function BotEditorPage({
       avatar.kind === 'image' && pendingUpload
         ? { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
         : avatar
-    const payloadTargets = targetMode === 'selected' ? selectedTargets : []
     setSaving(true)
     try {
       let savedBot = existing
@@ -365,8 +412,8 @@ export default function BotEditorPage({
             avatar: payloadAvatar,
             agentId,
             model: model.trim() || null,
-            targetMode,
-            targets: payloadTargets,
+            authorizedHosts,
+            unassignedTargetPolicy,
             scope,
             limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
             roleMarkdown,
@@ -378,8 +425,8 @@ export default function BotEditorPage({
             avatar: payloadAvatar,
             agentId,
             model: model.trim() || null,
-            targetMode,
-            targets: payloadTargets,
+            authorizedHosts,
+            unassignedTargetPolicy,
             scope,
             limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
             roleMarkdown,
@@ -411,15 +458,17 @@ export default function BotEditorPage({
 
   const localHost = useMemo(() => targets.find((item) => item.self), [targets])
   const hasRemoteHosts = targets.some((item) => !item.self)
-  const localProjectCount = localHost?.projects.length ?? 0
-  const allProjectCount = useMemo(
-    () => targets.reduce((sum, item) => sum + item.projects.length, 0),
-    [targets],
-  )
-  const selectedHostCount = useMemo(() => {
-    const ids = new Set(selectedTargets.map((item) => item.hostId ?? 'local'))
-    return ids.size
-  }, [selectedTargets])
+  const authorizedProjectCount = useMemo(() => {
+    let total = 0
+    for (const entry of authorizedHosts) {
+      if (entry.projectMode === 'all_projects') {
+        total += targetsByHostId.get(entry.hostId)?.projects.length ?? 0
+      } else {
+        total += entry.projects.length
+      }
+    }
+    return total
+  }, [authorizedHosts, targetsByHostId])
   const sessionCount = useMemo(
     () => (existing ? countBotHistoricalSessions(existing.id, sessionsById, requestsById) : 0),
     [existing, sessionsById, requestsById],
@@ -435,9 +484,7 @@ export default function BotEditorPage({
     : t('editor.modelDefault')
 
   const missingName = !name.trim() ? t('editor.missingName') : null
-  const validationProblem =
-    missingName ??
-    (targetMode === 'selected' && selectedTargets.length === 0 ? t('editor.missingTargets') : null)
+  const validationProblem = missingName
 
   const tokenApprox = roleMarkdown.trim() ? Math.ceil(roleMarkdown.trim().length / 3.5) : 0
   const homeHostLabel = localHost?.name ?? t('thisComputer')
@@ -449,22 +496,12 @@ export default function BotEditorPage({
       : t('editor.draftState')
 
   const targetsSummaryText =
-    targetMode === 'local'
-      ? t(
-          localProjectCount === 1 ? 'editor.previewTargetsLocalOne' : 'editor.previewTargetsLocal',
-          { count: localProjectCount },
-        )
-      : targetMode === 'all'
-        ? t('editor.previewTargetsAll', {
-            hosts: Math.max(1, targets.length),
-            projects: allProjectCount,
-          })
-        : selectedTargets.length === 0
-          ? t('editor.previewTargetsNone')
-          : t('editor.previewTargetsSelected', {
-              hosts: selectedHostCount,
-              projects: selectedTargets.length,
-            })
+    authorizedHosts.length === 0
+      ? t('editor.previewTargetsNone')
+      : t('editor.previewTargetsHosts', {
+          hosts: authorizedHosts.length,
+          projects: authorizedProjectCount,
+        })
 
   const copyMention = () => {
     const text = `@${displayHandle}`
@@ -887,167 +924,254 @@ export default function BotEditorPage({
                 </div>
               </header>
               <section className="kbe-card" aria-label={t('editor.sectionTargets')}>
-                <div className="kbe-row">
-                  <span className="kbe-label">
-                    <b>{t('editor.targetModeLabel')}</b>
-                    <small>{t(`editor.targetMode.${targetMode}Desc`)}</small>
-                  </span>
-                  <div
-                    className="kbe-seg kbe-seg--lg"
-                    role="radiogroup"
-                    aria-label={t('editor.targetModeLabel')}
-                  >
-                    {BOT_TARGET_MODES.map((mode) => {
-                      const active = targetMode === mode
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          data-active={active ? 'true' : undefined}
-                          onClick={() => setTargetMode(mode)}
-                          className="kbe-seg__opt"
-                        >
-                          {t(`editor.targetMode.${mode}`)}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                {targetMode === 'local' && (
+                {authorizedHosts.length === 0 ? (
                   <div className="kbe-subblock">
-                    <div className="kbe-host-head">
-                      <span className="kbe-host-id">
-                        <Glyph
-                          icon={localHost?.platform === 'darwin' ? LaptopIcon : ComputerIcon}
-                          size={14}
-                        />
-                        <b>{homeHostLabel}</b>
-                        <span className="kbe-chip kbe-chip--ok">
-                          <span className="kbe-online-dot" />
-                          {t('thisComputer')} · {t('work.online')}
-                        </span>
-                      </span>
-                      <span className="text-[11.5px] text-tertiary">
-                        {t('editor.targetModeLocalSummary', { count: localProjectCount })}
-                      </span>
+                    <div role="alert" className="kbe-alert kbe-alert--inline">
+                      <Glyph icon={Alert02Icon} size={15} className="kbe-alert__icon" />
+                      <span>{t('editor.authorizedHostsEmpty')}</span>
                     </div>
-                    {localHost && localHost.projects.length > 0 && (
-                      <div className="kbe-proj-chips">
-                        {localHost.projects.map((proj) => (
-                          <span key={proj.path} className="kbe-chip kbe-chip--md">
-                            {proj.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
                   </div>
-                )}
-
-                {targetMode === 'all' && (
-                  <div role="alert" className="kbe-alert">
-                    <Glyph icon={Alert02Icon} size={15} className="kbe-alert__icon" />
-                    <span>{t('editor.targetModeAllWarning')}</span>
-                  </div>
-                )}
-
-                {targetMode === 'selected' && (
-                  <div className="kbe-host-list">
-                    {targets.map((hostTarget) => {
-                      const hasProjects = hostTarget.projects.length > 0
+                ) : (
+                  <div className="kbe-host-list kbe-host-list--flush">
+                    {authorizedHosts.map((entry) => {
+                      const live = targetsByHostId.get(entry.hostId)
+                      const platform: Platform = live?.platform ?? 'darwin'
+                      const hostName =
+                        live?.name ??
+                        entry.hostName ??
+                        (entry.hostId === null ? homeHostLabel : entry.hostId)
+                      const isSelf = entry.hostId === null
+                      const isOnline = live ? live.online : isSelf
+                      const liveProjects = live?.projects ?? []
+                      const selectedKeys = new Set(
+                        entry.projects.map((p) => normalizeBotProjectPath(p.path, platform)),
+                      )
                       const allSelected =
-                        hasProjects &&
-                        hostTarget.projects.every((proj) =>
-                          selectedKeys.has(
-                            targetKey(
-                              { hostId: hostTarget.hostId, projectPath: proj.path },
-                              hostTarget.platform,
-                            ),
-                          ),
+                        liveProjects.length > 0 &&
+                        liveProjects.every((p) =>
+                          selectedKeys.has(normalizeBotProjectPath(p.path, platform)),
                         )
                       return (
-                        <div key={hostTarget.hostId ?? 'local'} className="kbe-host-group">
+                        <div key={entry.hostId ?? 'local'} className="kbe-host-group">
                           <div className="kbe-host-head">
                             <span className="kbe-host-id">
-                              {hostTarget.self ? (
+                              {isSelf ? (
                                 <Glyph
-                                  icon={
-                                    hostTarget.platform === 'darwin' ? LaptopIcon : ComputerIcon
-                                  }
+                                  icon={platform === 'darwin' ? LaptopIcon : ComputerIcon}
                                   size={14}
                                 />
                               ) : (
-                                <HostIcon platform={hostTarget.platform} className="size-3.5" />
+                                <HostIcon platform={platform} className="size-3.5" />
                               )}
-                              <b>{hostTarget.name}</b>
-                              {hostTarget.self && (
-                                <span className="kbe-chip">{t('thisComputer')}</span>
-                              )}
-                              <span
-                                className={hostTarget.online ? 'kbe-chip kbe-chip--ok' : 'kbe-chip'}
-                              >
+                              <b>{hostName}</b>
+                              {isSelf && <span className="kbe-chip">{t('thisComputer')}</span>}
+                              <span className="kbe-chip">{platformBadgeLabel(platform)}</span>
+                              <span className={isOnline ? 'kbe-chip kbe-chip--ok' : 'kbe-chip'}>
                                 <span
                                   className="kbe-online-dot"
-                                  data-online={hostTarget.online ? 'true' : 'false'}
+                                  data-online={isOnline ? 'true' : 'false'}
                                 />
-                                {hostTarget.online ? t('work.online') : t('work.offline')}
+                                {isOnline ? t('work.online') : t('work.offline')}
                               </span>
                             </span>
-                            {hasProjects && (
+                            <div className="kbe-host-actions">
+                              <div
+                                className="kbe-seg kbe-seg--xs"
+                                role="radiogroup"
+                                aria-label={hostName}
+                              >
+                                {(
+                                  [
+                                    ['selected_projects', t('editor.hostModeSelected')],
+                                    ['all_projects', t('editor.hostModeAll')],
+                                  ] as const
+                                ).map(([mode, label]) => {
+                                  const active = entry.projectMode === mode
+                                  return (
+                                    <button
+                                      key={mode}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={active}
+                                      data-active={active ? 'true' : undefined}
+                                      onClick={() => setHostProjectMode(entry.hostId, mode)}
+                                      className="kbe-seg__opt"
+                                    >
+                                      {label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
                               <button
                                 type="button"
-                                onClick={() => toggleAllForHost(hostTarget)}
-                                className="kbe-link-btn"
+                                onClick={() => removeAuthorizedHost(entry.hostId)}
+                                className="kbe-remove-btn"
+                                aria-label={`${t('editor.removeHost')} ${hostName}`}
                               >
-                                {allSelected ? t('editor.clearAll') : t('editor.selectAll')}
+                                <Glyph icon={Delete02Icon} size={13} />
+                                <span>{t('editor.removeHost')}</span>
                               </button>
-                            )}
+                            </div>
                           </div>
-                          {!hasProjects ? (
-                            <p className="text-caption text-tertiary">—</p>
-                          ) : (
-                            <div className="kbe-proj-chips">
-                              {hostTarget.projects.map((proj) => {
-                                const ref: BotTargetRef = {
-                                  hostId: hostTarget.hostId,
-                                  projectPath: proj.path,
-                                  projectName: proj.name,
-                                }
-                                const checked = selectedKeys.has(
-                                  targetKey(ref, hostTarget.platform),
-                                )
-                                return (
-                                  <button
-                                    key={proj.path}
-                                    type="button"
-                                    aria-pressed={checked}
-                                    data-checked={checked ? 'true' : undefined}
-                                    onClick={() => toggleTarget(ref, hostTarget.platform)}
-                                    className="kbe-proj-btn"
-                                  >
-                                    <span className="kbe-chk" aria-hidden>
-                                      {checked && <Glyph icon={Tick02Icon} size={10} />}
+
+                          {entry.projectMode === 'all_projects' ? (
+                            <div className="kbe-host-all">
+                              <p className="kbe-host-all__desc">
+                                {t('editor.hostModeAllSummary', { count: liveProjects.length })}
+                              </p>
+                              {liveProjects.length > 0 && (
+                                <div className="kbe-proj-chips">
+                                  {liveProjects.map((proj) => (
+                                    <span key={proj.path} className="kbe-chip kbe-chip--md">
+                                      {proj.name}
                                     </span>
-                                    <span>{proj.name}</span>
-                                  </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="kbe-host-selected">
+                              {liveProjects.length > 0 && (
+                                <div className="kbe-host-subbar">
+                                  <span className="text-[11.5px] text-tertiary tabular-nums">
+                                    {t('work.scopeSelectedProjects', {
+                                      count: entry.projects.length,
+                                    })}
+                                  </span>
+                                  {live && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleAllForHost(live)}
+                                      className="kbe-link-btn"
+                                    >
+                                      {allSelected ? t('editor.clearAll') : t('editor.selectAll')}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              {liveProjects.length === 0 ? (
+                                entry.projects.length > 0 ? (
+                                  <div className="kbe-proj-chips">
+                                    {entry.projects.map((proj) => (
+                                      <button
+                                        key={proj.path}
+                                        type="button"
+                                        aria-pressed={true}
+                                        data-checked="true"
+                                        onClick={() =>
+                                          toggleHostProject(
+                                            entry.hostId,
+                                            { path: proj.path, name: proj.name ?? proj.path },
+                                            platform,
+                                          )
+                                        }
+                                        className="kbe-proj-btn"
+                                      >
+                                        <span className="kbe-chk" aria-hidden>
+                                          <Glyph icon={Tick02Icon} size={10} />
+                                        </span>
+                                        <span>{proj.name ?? proj.path}</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <p className="text-caption text-tertiary">—</p>
                                 )
-                              })}
+                              ) : (
+                                <div className="kbe-proj-chips">
+                                  {liveProjects.map((proj) => {
+                                    const checked = selectedKeys.has(
+                                      normalizeBotProjectPath(proj.path, platform),
+                                    )
+                                    return (
+                                      <button
+                                        key={proj.path}
+                                        type="button"
+                                        aria-pressed={checked}
+                                        data-checked={checked ? 'true' : undefined}
+                                        onClick={() =>
+                                          toggleHostProject(entry.hostId, proj, platform)
+                                        }
+                                        className="kbe-proj-btn"
+                                      >
+                                        <span className="kbe-chk" aria-hidden>
+                                          {checked && <Glyph icon={Tick02Icon} size={10} />}
+                                        </span>
+                                        <span>{proj.name}</span>
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              )}
+                              {entry.projects.length === 0 && (
+                                <p className="kbe-host-empty-note">
+                                  {t('editor.hostModeSelectedEmpty')}
+                                </p>
+                              )}
                             </div>
                           )}
                         </div>
                       )
                     })}
-
-                    {selectedTargets.length === 0 && (
-                      <div role="alert" className="kbe-alert">
-                        <Glyph icon={Alert02Icon} size={15} className="kbe-alert__icon" />
-                        <span>{t('editor.targetModeSelectedEmpty')}</span>
-                      </div>
-                    )}
                   </div>
                 )}
+
+                {remainingTargets.length > 0 && (
+                  <div className="kbe-add-hosts">
+                    <span className="kbe-add-hosts__label">{t('editor.addComputerTitle')}</span>
+                    <div className="kbe-add-hosts__list">
+                      {remainingTargets.map((target) => (
+                        <button
+                          key={target.hostId ?? 'local'}
+                          type="button"
+                          onClick={() => addAuthorizedHost(target)}
+                          className="kbe-add-host-btn"
+                        >
+                          <Glyph icon={Add01Icon} size={12} />
+                          <span>{target.name}</span>
+                          {target.self && (
+                            <span className="text-[10.5px] text-tertiary">
+                              · {t('thisComputer')}
+                            </span>
+                          )}
+                          <span
+                            className="kbe-online-dot"
+                            data-online={target.online ? 'true' : 'false'}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.unassignedPolicyLabel')}</b>
+                    <small>{t('editor.unassignedPolicyDesc')}</small>
+                  </span>
+                  <div
+                    className="kbe-seg kbe-seg--lg"
+                    role="radiogroup"
+                    aria-label={t('editor.unassignedPolicyLabel')}
+                  >
+                    {BOT_UNASSIGNED_TARGET_POLICIES.map((policy) => {
+                      const active = unassignedTargetPolicy === policy
+                      return (
+                        <button
+                          key={policy}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-active={active ? 'true' : undefined}
+                          onClick={() => setUnassignedTargetPolicy(policy)}
+                          className="kbe-seg__opt"
+                        >
+                          {t(`editor.unassignedPolicy.${policy}`)}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               </section>
               {!hasRemoteHosts && <p className="kbe-hint">{t('editor.noPairedHosts')}</p>}
 
@@ -1324,8 +1448,16 @@ export default function BotEditorPage({
                 <div className="kbe-kv-list">
                   <div className="kbe-kv-row">
                     <span>{t('editor.previewTargets')}</span>
-                    <b data-warn={targetMode === 'all' ? 'true' : undefined}>
+                    <b data-warn={authorizedHosts.length === 0 ? 'true' : undefined}>
                       {targetsSummaryText}
+                    </b>
+                  </div>
+                  <div className="kbe-kv-row">
+                    <span>{t('editor.previewPolicy')}</span>
+                    <b>
+                      {unassignedTargetPolicy === 'ask'
+                        ? t('editor.previewPolicyAsk')
+                        : t('editor.previewPolicyDeny')}
                     </b>
                   </div>
                   <div className="kbe-kv-row">

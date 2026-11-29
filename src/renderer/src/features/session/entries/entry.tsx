@@ -21,6 +21,7 @@ import { PluginDenialEntry } from './plugin-denial-entry'
 import { RoutineChangeEntry } from './routine-change-entry'
 import { McpChangeEntry } from './mcp-change-entry'
 import { BotChangeEntry } from './bot-change-entry'
+import { BotTargetAccessEntry } from './bot-target-access-entry'
 import { BotDispatchEntry } from './bot-dispatch-entry'
 import { BotHandoffEntry } from './bot-handoff-entry'
 import { SettingsChangeEntry } from './settings-change-entry'
@@ -112,6 +113,8 @@ export const Entry = memo(function Entry({
       return <McpChangeEntry {...props} agentName={agentName} />
     case 'bot_change':
       return <BotChangeEntry {...props} agentName={agentName} />
+    case 'bot_target_access':
+      return <BotTargetAccessEntry {...props} />
     case 'bot_dispatch':
       return <BotDispatchEntry {...props} />
     case 'bot_handoff':
