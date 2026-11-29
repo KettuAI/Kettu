@@ -54,7 +54,9 @@ export function ChipView({
     <span
       data-chip={chip.kind}
       className={cn(
-        'relative inline-flex items-center align-middle text-ui leading-none whitespace-nowrap text-primary transition-[background-color,box-shadow] duration-(--duration-fast)',
+        // Use a 20 px line-height inside the 22/24 px chip so `truncate` (`overflow: hidden`) never
+        // clips glyph descenders (`g`, `j`, `p`, `q`, `y`) or taller CJK fallback metrics.
+        'relative inline-flex items-center align-middle text-ui leading-5 whitespace-nowrap text-primary transition-[background-color,box-shadow] duration-(--duration-fast)',
         chip.kind === 'command'
           ? 'max-w-65 gap-1.25 font-medium text-control-on'
           : cn(
