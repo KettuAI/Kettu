@@ -81,7 +81,7 @@ export class BrowserTools {
       resize: (tabId, size) => deps.views.resizeAgentTab(tabId, size),
       controls: this.controls,
       pointScale: (tabId) => deps.views.pointScale(tabId),
-      steady: (tabId, capture) => deps.views.steady(tabId, capture),
+      steady: (tabId, capture, options) => deps.views.steady(tabId, capture, options),
       acted: (sessionId, at, click) => deps.acted?.(sessionId, at, click),
       log: (level, message) => deps.log(level, message),
     })
@@ -95,6 +95,11 @@ export class BrowserTools {
   /** A tab's page was made: its debugger's events flow to the tab's buffers from here on. */
   watch(tabId: string, contents: WebContents): void {
     this.cdp.watch(tabId, contents)
+  }
+
+  /** A tab's debugger was reattached after a stall: re-enable CDP domains without re-binding listeners. */
+  reattached(tabId: string, contents: WebContents): void {
+    this.cdp.reattached(tabId, contents)
   }
 
   /** Take over, from the label, the pill or the bubble: the page is the user's until Hand back. */
@@ -207,12 +212,16 @@ export class BrowserTools {
     // The page's rules read the project its always-allowed sites are stored under.
     this.deps.views.setProject(sessionId, projectPath)
     // A wait for a new origin and a wait for the user may overlap; the call's limit grows while
-    // either lasts.
+    // either lasts, and main's execution timeout pauses for the same duration.
     const report = waiting ?? ((on: boolean) => this.deps.waiting?.(callId, on))
     let waits = 0
+    const waitListeners = new Set<(waiting: boolean) => void>()
     const wait = (on: boolean): void => {
       waits = Math.max(0, waits + (on ? 1 : -1))
-      if (waits === (on ? 1 : 0)) report(on)
+      if (waits === (on ? 1 : 0)) {
+        report(on)
+        for (const listener of waitListeners) listener(on)
+      }
     }
     this.deps.views.setOriginWait(sessionId, callId, wait)
     const generation = this.closeGeneration.get(sessionId) ?? 0
@@ -225,11 +234,23 @@ export class BrowserTools {
           throw waitFailure(new ControlWait('gone'))
         }
       }
-      const result = await this.cdp.call(sessionId, tool, args, {
-        // Before the harness's own limit for one tool call, from when it reached main.
-        deadline: Date.now() + CONTROL_WAIT_MS,
-        waiting: wait,
-      })
+      const result = await this.cdp.call(
+        sessionId,
+        tool,
+        args,
+        {
+          // Before the harness's own limit for one tool call, from when it reached main.
+          deadline: Date.now() + CONTROL_WAIT_MS,
+          waiting: wait,
+        },
+        {
+          isWaiting: () => waits > 0,
+          onWaitChange: (listener) => {
+            waitListeners.add(listener)
+            return () => waitListeners.delete(listener)
+          },
+        },
+      )
       return {
         result: {
           text: result.text,
