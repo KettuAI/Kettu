@@ -10094,11 +10094,15 @@ export class SessionManager {
    * Attaches a session that came back from its stored thread to its agent, shared by every caller
    * until it settles. The session keeps its status; the caller sets the next one.
    */
-  private connect(live: Live, targetMode?: string): Promise<AgentConnection> {
+  private connect(
+    live: Live,
+    targetMode?: string,
+    options?: { recoverMissingHistory?: boolean },
+  ): Promise<AgentConnection> {
     if (live.connection) return Promise.resolve(live.connection)
     live.attaching ??= (async () => {
       if (live.detaching) await live.detaching.catch(() => {})
-      return this.attachStored(live, targetMode)
+      return this.attachStored(live, targetMode, options)
     })().finally(() => {
       live.attaching = null
       // A turn that ended while it attached, cancelled or held back, armed no release.
@@ -10113,7 +10117,11 @@ export class SessionManager {
    * had, and only then does the session take its connection, so nothing else reaches the agent
    * first: a prompt waits for them, and a cancel ends a turn that was never sent.
    */
-  private async attachStored(live: Live, targetMode?: string): Promise<AgentConnection> {
+  private async attachStored(
+    live: Live,
+    targetMode?: string,
+    options?: { recoverMissingHistory?: boolean },
+  ): Promise<AgentConnection> {
     const { record } = live
     const own = live.thread.session.config
     const runtime = await this.deps.agents.ensureReady(record.agentId)
@@ -10181,6 +10189,7 @@ export class SessionManager {
           const checked = this.otherConfig(live, error)
           if (checked !== error) throw checked
           const unanswered = this.neverAnswered(live, error)
+          if (!unanswered && options?.recoverMissingHistory === false) throw error
           config = await this.renew(live, connection, attach)
           if (!unanswered) {
             // The agent no longer has this session's transcript in the same config folder (for
@@ -10352,8 +10361,12 @@ export class SessionManager {
   }
 
   /** Attaches a closed session for something only its agent can do, such as a setting or a fork. */
-  private async attachClosed(live: Live, targetMode?: string): Promise<AgentConnection> {
-    const connection = await this.connect(live, targetMode)
+  private async attachClosed(
+    live: Live,
+    targetMode?: string,
+    options?: { recoverMissingHistory?: boolean },
+  ): Promise<AgentConnection> {
+    const connection = await this.connect(live, targetMode, options)
     if (live.thread.session.status === 'closed') {
       this.update(live, { status: 'ready' })
       this.touch(live.id)
@@ -18240,7 +18253,7 @@ export class SessionManager {
     if (!canSend(status) || live.turn !== null || (queue.length > 0 && !queuePaused)) return
 
     try {
-      await this.attachClosed(live)
+      await this.attachClosed(live, undefined, { recoverMissingHistory: false })
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
