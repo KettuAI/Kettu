@@ -3,6 +3,10 @@ import { useTranslation } from 'react-i18next'
 import type { PlanItem, SessionStatus } from '@shared/thread'
 import { AgentSteering, type SteerStep } from '@renderer/components/affect/agent-steering'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useNoHover } from '@renderer/hooks/use-no-hover'
+import { isWeb } from '@renderer/lib/platform'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { stepTime } from './plan-times'
 
@@ -19,9 +23,9 @@ const STEP_STATUS = {
 
 /**
  * The session's plan in its top bar: a ring with a segment per step, the current step and which
- * step it is; pointing at it shows the steps on affectUI's Agent Steering, one line each. The bar
- * already names the run and steering happens in the composer, so the card has neither. It leaves
- * once every step is done and its turn ended.
+ * step it is; pointing at it (or tapping on touch / phone web) shows the steps on affectUI's Agent
+ * Steering, one line each. The bar already names the run and steering happens in the composer, so
+ * the card has neither. It leaves once every step is done and its turn ended.
  */
 export function PlanChip({ sessionId, status }: { sessionId: string; status: SessionStatus }) {
   const reduceMotion = useReducedMotion()
@@ -77,6 +81,10 @@ export function PlanChip({ sessionId, status }: { sessionId: string; status: Ses
 function Chip({ sessionId, items, tone }: { sessionId: string; items: PlanItem[]; tone: Tone }) {
   const { t } = useTranslation('session')
   const reduceMotion = useReducedMotion()
+  const noHover = useNoHover()
+  const phone = usePhoneWindow()
+  // Desktop keeps hover-only previews; touch devices and the web client's phone layout open on tap.
+  const tapToOpen = noHover || (isWeb && phone)
   const total = items.length
   const doing = items.findIndex((item) => item.status === 'in_progress')
   const next = items.findIndex((item) => item.status === 'pending')
@@ -100,6 +108,74 @@ function Chip({ sessionId, items, tone }: { sessionId: string; items: PlanItem[]
   // The running step's clock ticks only from a start this window saw.
   const clocked = doing >= 0 && stepTime(sessionId, items[doing]!, doing).startedAt !== undefined
 
+  const triggerBody = (
+    <>
+      <PlanRing items={items} />
+      {text && (
+        // The step's text gives way first: it shrinks, then hides in a narrow bar.
+        <span className="ks-chip__text @max-[48rem]/top-bar:hidden">
+          <AnimatePresence initial={false} mode="popLayout">
+            <motion.span
+              key={text}
+              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: EASE_OUT_QUART }}
+              className="block truncate"
+            >
+              {text}
+            </motion.span>
+          </AnimatePresence>
+        </span>
+      )}
+      <span aria-hidden className="ks-chip__dim tabular @max-[40rem]/top-bar:hidden">
+        {t('planChip.count', { step, total })}
+      </span>
+    </>
+  )
+
+  const content = (
+    <AgentSteering
+      title={label}
+      steps={steps}
+      queue={[]}
+      status={
+        tone === 'running' && clocked
+          ? 'running'
+          : steps.every((s) => s.status === 'done')
+            ? 'done'
+            : 'paused'
+      }
+      head={false}
+      compose={false}
+      planLabel={t('planChip.title')}
+    />
+  )
+
+  if (tapToOpen) {
+    return (
+      <Popover>
+        <PopoverTrigger
+          aria-label={label}
+          render={<button type="button" />}
+          className="ks-chip ks-plan-chip"
+          data-tone={tone}
+        >
+          {triggerBody}
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          alignOffset={0}
+          sideOffset={8}
+          collisionPadding={8}
+          className="ks-plan-pop w-max max-w-[min(380px,calc(100vw-32px))] min-w-56 overflow-hidden p-0"
+        >
+          {content}
+        </PopoverContent>
+      </Popover>
+    )
+  }
+
   return (
     <HoverCard>
       <HoverCardTrigger
@@ -110,27 +186,7 @@ function Chip({ sessionId, items, tone }: { sessionId: string; items: PlanItem[]
         className="ks-chip ks-plan-chip"
         data-tone={tone}
       >
-        <PlanRing items={items} />
-        {text && (
-          // The step's text gives way first: it shrinks, then hides in a narrow bar.
-          <span className="ks-chip__text @max-[48rem]/top-bar:hidden">
-            <AnimatePresence initial={false} mode="popLayout">
-              <motion.span
-                key={text}
-                initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                transition={{ duration: 0.18, ease: EASE_OUT_QUART }}
-                className="block truncate"
-              >
-                {text}
-              </motion.span>
-            </AnimatePresence>
-          </span>
-        )}
-        <span aria-hidden className="ks-chip__dim tabular @max-[40rem]/top-bar:hidden">
-          {t('planChip.count', { step, total })}
-        </span>
+        {triggerBody}
       </HoverCardTrigger>
       <HoverCardContent
         align="start"
@@ -138,21 +194,7 @@ function Chip({ sessionId, items, tone }: { sessionId: string; items: PlanItem[]
         sideOffset={8}
         className="ks-plan-pop w-max max-w-[min(380px,calc(100vw-32px))] min-w-56 overflow-hidden p-0"
       >
-        <AgentSteering
-          title={label}
-          steps={steps}
-          queue={[]}
-          status={
-            tone === 'running' && clocked
-              ? 'running'
-              : steps.every((s) => s.status === 'done')
-                ? 'done'
-                : 'paused'
-          }
-          head={false}
-          compose={false}
-          planLabel={t('planChip.title')}
-        />
+        {content}
       </HoverCardContent>
     </HoverCard>
   )
