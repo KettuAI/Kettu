@@ -106,6 +106,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
     round.outcome === null
       ? t('state.done')
       : outcomeTitle(view.workflow, round.stepId, round.outcome)
+  const reportedNote = round.note?.trim() ? round.note : null
   const answer = (approve: boolean) =>
     run(() =>
       host('tasks.review', {
@@ -122,11 +123,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
       </p>
       <ApprovalCard
         title={t('review.title', { step })}
-        description={
-          round.note
-            ? t('review.reportedNote', { agent, outcome, note: round.note })
-            : t('review.reported', { agent, outcome })
-        }
+        description={t('review.reported', { agent, outcome })}
         icon={<Glyph icon={FileEditIcon} size={15} />}
         approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}
         denyLabel={t('review.sendBack')}
@@ -147,6 +144,11 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
         }}
         preview={
           <div className="flex flex-col gap-2.5">
+            {reportedNote && (
+              <div className="flex min-w-0 flex-col" data-selectable="">
+                <MarkdownNote text={reportedNote} maxHeight={200} />
+              </div>
+            )}
             {round.document && (
               <DocumentChip
                 taskId={view.id}
@@ -209,7 +211,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
     <Card
       icon={UserIcon}
       title={t('person.title', { step: stepTitle(view.workflow, step.id) })}
-      body={<Prompt text={step.prompt} />}
+      body={<MarkdownNote text={step.prompt} />}
       error={error}
     >
       <NoteField value={note} onChange={setNote} placeholder={t('person.notePlaceholder')} />
@@ -457,12 +459,12 @@ function Card({
   )
 }
 
-/** A person's step's prompt, cut to a few lines until opened. */
-function Prompt({ text }: { text: string }) {
+/** Markdown note or person step prompt, clamped when tall until expanded. */
+function MarkdownNote({ text, maxHeight = 120 }: { text: string; maxHeight?: number }) {
   const { t } = useTranslation('tasks')
   return (
     <Clamp
-      maxHeight={120}
+      maxHeight={maxHeight}
       more={t('sentBack.more')}
       less={t('sentBack.less')}
       buttonClassName="-mx-1.5 mt-1"

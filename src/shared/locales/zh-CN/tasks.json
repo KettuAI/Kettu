@@ -107,7 +107,6 @@
   "review": {
     "title": "{{step}} 在等你审阅",
     "reported": "{{agent}} 上报了 {{outcome}}。",
-    "reportedNote": "{{agent}} 上报了 {{outcome}}：{{note}}",
     "version": "第 {{version}} 版 · 在右边打开",
     "comments_one": "退回时，你在文档上的评论会一起交回给 {{agent}}",
     "comments_other": "退回时，你在文档上的 {{count}} 条评论会一起交回给 {{agent}}",
