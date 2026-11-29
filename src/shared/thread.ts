@@ -1485,16 +1485,17 @@ export type MarketPublishAsk = Omit<
 >
 
 /**
- * An agent's write to Kettu's memory, at its tool call. A project write is done when it appears and
- * `undo` names the record that takes it back, null once undone; a global write is only proposed,
- * `draft` holding what would be written until the user answers.
+ * An agent's write to Kettu's memory, at its tool call. A direct project or Bot write is done when
+ * it appears and `undo` names the record that takes it back, null once undone; a global write or a
+ * confirmation-gated Bot write is only proposed, `draft` holding what would be written until the
+ * user answers.
  */
 export interface MemoryWriteEntry {
   kind: 'memory'
   id: string
   layer: MemoryLayer
   action: MemoryAction
-  /** The entry written; null for a proposed new global entry until it is accepted. */
+  /** The entry written; null for a proposed new entry until it is accepted. */
   memoryId: string | null
   title: string
   status: MemoryWriteStatus
@@ -1504,6 +1505,27 @@ export interface MemoryWriteEntry {
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
+}
+
+/**
+ * Whether a memory thread entry is a user-confirmation proposal (any global memory entry, or a Bot
+ * memory entry with a proposal status) rather than an immediate write step.
+ */
+export function isMemoryProposal(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
+  return (
+    entry.layer === 'global' ||
+    entry.status === 'proposed' ||
+    entry.status === 'accepted' ||
+    entry.status === 'declined'
+  )
+}
+
+/**
+ * Whether a memory thread entry is an immediate write step (`written` or `undone` in project or
+ * Bot memory) that renders as a step card and folds into a work run.
+ */
+export function isMemoryStep(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
+  return !isMemoryProposal(entry)
 }
 
 export type ToolKind =

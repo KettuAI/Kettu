@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { ThreadEntry, ToolEntry } from '@shared/thread'
+import type { MemoryWriteEntry, ThreadEntry, ToolEntry } from '@shared/thread'
 
 function tool(id: string, overrides: Partial<ToolEntry> = {}): ToolEntry {
   return {
@@ -149,5 +149,34 @@ describe('RunGroup snapshot stability during streaming', () => {
     expect(thoughtTitle('\n  **Checking cache**' + longTail)).toBe('Checking cache')
     expect(thoughtTitle('First sentence. Second sentence.' + longTail)).toBe('First sentence.')
     expect(thoughtTitle('   \n   ')).toBeNull()
+  })
+
+  it('builds valid StepFacts and RunStep entries for direct Bot memory writes (#3163)', () => {
+    const written: MemoryWriteEntry = {
+      kind: 'memory',
+      id: 'm1',
+      layer: 'bot',
+      action: 'remember',
+      memoryId: 'pref-1',
+      title: 'Remember Bot routing rule',
+      status: 'written',
+      undo: 'undo-1',
+      draft: null,
+      after: null,
+    }
+    const undone: MemoryWriteEntry = { ...written, status: 'undone', undo: null }
+    const t1 = tool('t1', { status: 'completed' })
+
+    const snapWritten = buildRunSnapshot('s1', [t1, written], false)
+    const snapWrittenAgain = buildRunSnapshot('s1', [t1, { ...written }], false)
+    const snapUndone = buildRunSnapshot('s1', [t1, undone], false)
+
+    expect(snapWritten.items[1]?.facts).toMatchObject({ status: 'success', time: false })
+    expect(snapWritten.items[1]?.step).toEqual({ kind: 'memory' })
+    expect(sameRunSnapshot(snapWritten, snapWrittenAgain)).toBe(true)
+
+    expect(snapUndone.items[1]?.facts).toMatchObject({ status: 'cancelled', time: false })
+    expect(snapUndone.items[1]?.step).toEqual({ kind: 'memory' })
+    expect(sameRunSnapshot(snapWritten, snapUndone)).toBe(false)
   })
 })

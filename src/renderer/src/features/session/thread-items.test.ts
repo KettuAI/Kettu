@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { StopReason, ThreadEntry, ThreadState } from '@shared/thread'
+import type { MemoryAction, MemoryLayer, MemoryWriteStatus } from '@shared/memory'
+import type { MemoryWriteEntry, StopReason, ThreadEntry, ThreadState } from '@shared/thread'
 import { completedTurnDuration } from './entries/turn-end'
 import {
   buildItems,
@@ -37,6 +38,27 @@ function notice(id: string): ThreadEntry {
 
 function turnEnd(id: string, durationMs: number, stopReason: StopReason = 'end_turn'): ThreadEntry {
   return { kind: 'turn_end', id, stopReason, durationMs }
+}
+
+function memory(
+  id: string,
+  layer: MemoryLayer,
+  status: MemoryWriteStatus,
+  action: MemoryAction = 'remember',
+): MemoryWriteEntry {
+  const proposal = status === 'proposed' || status === 'accepted' || status === 'declined'
+  return {
+    kind: 'memory',
+    id,
+    layer,
+    action,
+    memoryId: proposal ? null : `mem-${id}`,
+    title: `Memory ${id}`,
+    status,
+    undo: status === 'written' ? `undo-${id}` : null,
+    draft: proposal ? { title: `Memory ${id}`, description: 'Summary', body: 'Details' } : null,
+    after: null,
+  }
 }
 
 function threadOf(entries: ThreadEntry[]): ThreadState {
@@ -340,6 +362,62 @@ describe('buildItems deduplication of redundant turn_end entries', () => {
         toolIds: ['t1'],
       },
       { key: 'u2', type: 'entry', id: 'u2', turnStart: true, char: 'u', endId: 'e2' },
+    ])
+  })
+})
+
+describe('memory entry classification and run grouping (#3163)', () => {
+  it('folds direct project and Bot memory writes into runs while keeping proposals standalone', () => {
+    const entries: ThreadEntry[] = [
+      user('u1'),
+      tool('t1'),
+      memory('m1', 'bot', 'written'),
+      memory('m2', 'bot', 'undone'),
+      memory('m3', 'project', 'written'),
+      memory('p1', 'bot', 'proposed'),
+      memory('p2', 'bot', 'accepted'),
+      memory('p3', 'bot', 'declined'),
+      memory('g1', 'global', 'proposed'),
+      agent('a1', 'Done.'),
+      turnEnd('e1', 5_000),
+    ]
+    const thread = threadOf(entries)
+    expect(signatureOf(thread)).toBe('utmmmooooae')
+
+    const items = itemsFor(entries)
+    expect(items).toEqual([
+      { key: 'u1', type: 'entry', id: 'u1', turnStart: true, char: 'u', endId: undefined },
+      { key: 'run:t1', type: 'run', ids: ['t1', 'm1', 'm2', 'm3'], signature: 'tmmm' },
+      { key: 'p1', type: 'entry', id: 'p1', turnStart: false, char: 'o', endId: undefined },
+      { key: 'p2', type: 'entry', id: 'p2', turnStart: false, char: 'o', endId: undefined },
+      { key: 'p3', type: 'entry', id: 'p3', turnStart: false, char: 'o', endId: undefined },
+      { key: 'g1', type: 'entry', id: 'g1', turnStart: false, char: 'o', endId: undefined },
+      { key: 'a1', type: 'entry', id: 'a1', turnStart: false, char: 'a', endId: undefined },
+      {
+        key: 'reply:u1',
+        type: 'reply',
+        agentIds: ['a1'],
+        endId: 'e1',
+        latest: true,
+        toolIds: ['t1'],
+      },
+    ])
+  })
+
+  it('folds a standalone direct Bot memory write as a single-item run', () => {
+    const items = itemsFor([user('u1'), memory('m1', 'bot', 'written'), agent('a1')])
+    expect(items).toEqual([
+      { key: 'u1', type: 'entry', id: 'u1', turnStart: true, char: 'u', endId: undefined },
+      { key: 'run:m1', type: 'run', ids: ['m1'], signature: 'm' },
+      { key: 'a1', type: 'entry', id: 'a1', turnStart: false, char: 'a', endId: undefined },
+      {
+        key: 'reply:u1',
+        type: 'reply',
+        agentIds: ['a1'],
+        endId: null,
+        latest: true,
+        toolIds: [],
+      },
     ])
   })
 })

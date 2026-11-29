@@ -440,6 +440,29 @@
         "accepted": "已从全局记忆里忘掉",
         "declined": "留着了"
       }
+    },
+    "botProposal": {
+      "remember": {
+        "action": "记一条到 Bot 记忆",
+        "allow": "记住",
+        "deny": "不记",
+        "accepted": "已记进 Bot 记忆",
+        "declined": "没有记"
+      },
+      "update": {
+        "action": "改一条 Bot 记忆",
+        "allow": "改",
+        "deny": "不改",
+        "accepted": "已改好 Bot 记忆",
+        "declined": "没有改"
+      },
+      "forget": {
+        "action": "忘掉一条 Bot 记忆",
+        "allow": "忘掉",
+        "deny": "留着",
+        "accepted": "已从 Bot 记忆里忘掉",
+        "declined": "留着了"
+      }
     }
   },
   "computerBar": {

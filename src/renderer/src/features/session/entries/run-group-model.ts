@@ -1,5 +1,6 @@
 import {
   isDiffContentItem,
+  isMemoryStep,
   toolContentItems,
   type AnyToolContent,
   type ThreadEntry,
@@ -142,7 +143,7 @@ export function buildRunSnapshot(
     } else if (entry.kind === 'tool') {
       step = toolStep(entry)
       if (entry.status === 'pending' || entry.status === 'in_progress') running = true
-    } else if (entry.kind === 'memory') {
+    } else if (entry.kind === 'memory' && isMemoryStep(entry)) {
       step = { kind: 'memory' }
     }
     items.push({ id: entry.id, kind: entry.kind, facts, step })

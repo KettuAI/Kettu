@@ -455,6 +455,29 @@
         "accepted": "Forgotten from global memory",
         "declined": "Kept"
       }
+    },
+    "botProposal": {
+      "remember": {
+        "action": "remember something in Bot memory",
+        "allow": "Remember",
+        "deny": "Don’t remember",
+        "accepted": "Saved to Bot memory",
+        "declined": "Not remembered"
+      },
+      "update": {
+        "action": "change something in Bot memory",
+        "allow": "Change",
+        "deny": "Don’t change",
+        "accepted": "Bot memory updated",
+        "declined": "Not changed"
+      },
+      "forget": {
+        "action": "forget something from Bot memory",
+        "allow": "Forget",
+        "deny": "Keep it",
+        "accepted": "Forgotten from Bot memory",
+        "declined": "Kept"
+      }
     }
   },
   "computerBar": {

@@ -8,6 +8,7 @@ import {
   Globe02Icon,
   MoreHorizontalIcon,
   RefreshIcon,
+  RoboticIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -36,6 +37,7 @@ import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { modLabel } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { chooseMemoryProject } from '@renderer/stores/memory'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -147,10 +149,21 @@ function LayerTag({ scope }: { scope: MemoryScope }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const projectName = useProjectName(hostId, scope.layer === 'project' ? scope.project : null)
+  const botName = useBotsStore((s) =>
+    scope.layer === 'bot' && hostId === null ? (s.byId[scope.botId]?.name ?? null) : null,
+  )
+  const icon =
+    scope.layer === 'global' ? UserIcon : scope.layer === 'bot' ? RoboticIcon : Folder01Icon
+  const label =
+    scope.layer === 'global'
+      ? t('memory.entry.globalTag')
+      : scope.layer === 'bot'
+        ? (botName ?? t('memory.entry.botTag'))
+        : projectName
   return (
     <span className="k-mem__layer">
-      <Icon icon={scope.layer === 'global' ? UserIcon : Folder01Icon} size={13} />
-      {scope.layer === 'global' ? t('memory.entry.globalTag') : projectName}
+      <Icon icon={icon} size={13} />
+      {label}
     </span>
   )
 }

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { ThreadEntry } from '@shared/thread'
+import { isMemoryStep, type ThreadEntry } from '@shared/thread'
 import { ToolCallCard, type ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -106,7 +106,7 @@ export function StepCard({
       </ToolCallCard>
     )
   }
-  if (entry.kind === 'memory') {
+  if (entry.kind === 'memory' && isMemoryStep(entry)) {
     return <MemoryStep sessionId={sessionId} entry={entry} card={facts} />
   }
   if (entry.kind === 'thought') {

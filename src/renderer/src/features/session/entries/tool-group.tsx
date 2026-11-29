@@ -52,7 +52,9 @@ export const ToolGroup = memo(function ToolGroup({
       onOpenChange={onOpenChange}
     >
       {tools.map((entry) => {
-        const { glyph, ...facts } = stepFacts(sessionId, entry)!
+        const step = stepFacts(sessionId, entry)
+        if (!step) return null
+        const { glyph, ...facts } = step
         const icon = <Icon icon={glyph} size={14} />
         if (!opened) return <StepStub key={entry.id} {...facts} icon={icon} />
         return (
