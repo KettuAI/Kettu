@@ -52,12 +52,13 @@ export default function PluginPane({ panel, projectPath }: { panel: string; proj
   return (
     <PaneBody>
       <PluginView
-        // The view starts over when its plugin is updated, turned off or on.
-        key={surface?.revision ?? 'off'}
+        // Starts over when the plugin is turned off or on; refreshes in place on updates.
+        key={surface ? 'on' : 'off'}
         request={request}
         pluginId={tab.pluginId}
         viewId={tab.viewId}
         params={tab.params}
+        revision={surface?.revision}
         tools={settings}
       />
     </PaneBody>

@@ -50,7 +50,12 @@ interface Shown {
  * that opens another view pushes onto, a refresh, and the actions that run the plugin's script.
  * A failure of the plugin, or of the request, is a state of the view and never a throw.
  */
-export function usePluginView(request: HostRequest, pluginId: string, first: ViewEntry) {
+export function usePluginView(
+  request: HostRequest,
+  pluginId: string,
+  first: ViewEntry,
+  revision?: string,
+) {
   const { t } = useTranslation('plugin-views')
   const requestRef = useRef(request)
   useEffect(() => {
@@ -63,6 +68,15 @@ export function usePluginView(request: HostRequest, pluginId: string, first: Vie
   const [busy, setBusy] = useState<string | null>(null)
   // Only the newest read counts, so an answer that comes late never replaces a newer one.
   const newest = useRef(0)
+  const mounted = useRef(true)
+  const lastRevision = useRef(revision)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const read = useCallback(
     async (target: ViewEntry) => {
@@ -77,7 +91,7 @@ export function usePluginView(request: HostRequest, pluginId: string, first: Vie
       } catch (error) {
         result = { ok: false, error: { code: 'request_failed', detail: errorMessage(error) } }
       }
-      if (mine !== newest.current) return
+      if (!mounted.current || mine !== newest.current) return
       setRefreshing(false)
       setShown({
         entry: target,
@@ -90,8 +104,12 @@ export function usePluginView(request: HostRequest, pluginId: string, first: Vie
   )
 
   useEffect(() => {
+    if (lastRevision.current !== revision) {
+      lastRevision.current = revision
+      setRefreshing(true)
+    }
     void read(entry)
-  }, [read, entry])
+  }, [read, entry, revision])
 
   const state: ViewState = shown?.entry === entry ? shown.state : { status: 'loading' }
 

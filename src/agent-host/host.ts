@@ -42,7 +42,7 @@ import {
 } from '@shared/mcp-insight'
 import { channelTrigger, PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
-import type { AgentToPluginHost } from '@shared/plugin-host'
+import type { AgentToPluginHost, PluginDeadline } from '@shared/plugin-host'
 import { pluginText, type InstalledKettuPlugin } from '@shared/plugins'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
@@ -879,29 +879,48 @@ export class AgentHost {
       for (const st of statuses) {
         if (st.state !== 'active') this.pluginWebSockets.closeAll(st.id)
       }
-      this.hub.broadcast({ type: 'plugins.changed' })
+      // Wait for an in-flight script reload pass to finish before broadcasting so windows never
+      // read during the unregister -> register window.
+      if (!this.pluginScripts.syncing) {
+        this.hub.broadcast({ type: 'plugins.changed' })
+      }
     },
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+  private readonly pluginScripts = new InstalledScripts(this.pluginHost, (pluginId, error) =>
+    writeLog('warn', 'plugins', `Could not unload ${pluginId}: ${(error as Error).message}`),
+  )
+  /** Waits for any queued script sync to settle before waking a plugin script. */
+  private readonly readyPluginHost = {
+    activate: async (pluginId: string, trigger: string): Promise<void> => {
+      await this.pluginScripts.whenReady()
+      return this.pluginHost.activate(pluginId, trigger)
+    },
+    call: (pluginId: string, name: string, args: unknown[]) =>
+      this.pluginHost.call(pluginId, name, args),
+    hookReply: (pluginId: string, name: string, payload: unknown, deadline?: PluginDeadline) =>
+      this.pluginHost.hookReply(pluginId, name, payload, deadline),
+  }
   /** The tools of the plugins that are on, which Kettu's MCP service lists. */
   private readonly pluginTools = new PluginTools({
     installed: () => this.plugins.tools(),
     agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
-    client: this.pluginHost,
+    client: this.readyPluginHost,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** What a plugin's mention sources and links ask of its script, and what it answers. */
   private readonly pluginRefs = new PluginRefs({
-    client: this.pluginHost,
+    client: this.readyPluginHost,
     source: (pluginId) => this.plugins.refSources().find((s) => s.pluginId === pluginId) ?? null,
     locale: () => this.settings.locale,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** The window's color mode, from main; null under the daemon, which has no window. */
   private colorMode: ColorMode | null = null
-  private readonly pluginScripts = new InstalledScripts(this.pluginHost, (pluginId, error) =>
-    writeLog('warn', 'plugins', `Could not unload ${pluginId}: ${(error as Error).message}`),
-  )
+  private pluginSyncSeq = 0
+  private lastPluginTools = ''
+  private pluginSecretsLoaded = false
+  private readonly pendingPluginSecrets = new Map<string, number>()
   /** Kettu's own events as the plugins that name them hear of them. */
   private readonly pluginHooks = new PluginHooks({
     client: this.pluginHost,
@@ -928,7 +947,7 @@ export class AgentHost {
   })
   /** What a plugin's views are asked of its script, and what it answers. */
   private readonly pluginViews = new PluginViews({
-    client: this.pluginHost,
+    client: this.readyPluginHost,
     views: (pluginId) => this.plugins.views(pluginId),
     actions: (pluginId) => this.plugins.actions(pluginId),
     locale: () => this.settings.locale,
@@ -1558,13 +1577,12 @@ export class AgentHost {
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId) => this.pluginRemoved(pluginId),
-      settingChanged: (pluginId, key) => {
-        this.pluginSettingEvent(pluginId, key, false)
+      settingChanged: async (pluginId, key) => {
+        await this.pluginSettingEvent(pluginId, key, false)
         void this.bots.syncChannels()
       },
       changed: () => {
-        this.pluginScripts.sync(this.plugins.scripts())
-        this.hub.broadcast({ type: 'plugins.changed' })
+        this.syncPluginsChanged()
         void this.pluginThemes.sync()
         void this.bots.syncChannels()
       },
@@ -2721,7 +2739,8 @@ export class AgentHost {
     host.routines.start()
     void host.marketSkills.sync()
     host.plugins.start()
-    host.pluginScripts.sync(host.plugins.scripts())
+    host.lastPluginTools = JSON.stringify(host.plugins.tools())
+    await host.pluginScripts.sync(host.plugins.scripts())
     void host.pluginThemes.sync()
     host.sendFolders()
     const worktreesChecked = host.sessions.checkWorktrees()
@@ -3829,9 +3848,21 @@ export class AgentHost {
       const held = Object.fromEntries(
         [...secrets].map(([id, inputs]) => [id, Object.fromEntries(inputs)]),
       )
-      if (JSON.stringify(held) !== JSON.stringify(this.pluginSecrets)) {
+      const firstLoad = !this.pluginSecretsLoaded
+      this.pluginSecretsLoaded = true
+      const changedIds = [
+        ...new Set([...Object.keys(this.pluginSecrets), ...Object.keys(held)]),
+      ].filter(
+        (id) => JSON.stringify(this.pluginSecrets[id] ?? {}) !== JSON.stringify(held[id] ?? {}),
+      )
+      if (changedIds.length > 0) {
         this.pluginSecrets = held
-        this.hub.broadcast({ type: 'plugins.changed' })
+        const external = changedIds.filter((id) => !this.pendingPluginSecrets.has(id))
+        if (firstLoad) {
+          this.hub.broadcast({ type: 'plugins.changed' })
+        } else if (external.length > 0) {
+          for (const id of external) void this.plugins.secretChanged(id)
+        }
       }
     }
   }
@@ -4230,6 +4261,23 @@ export class AgentHost {
     return this.pluginSecrets[pluginId]?.[key] ?? null
   }
 
+  /**
+   * Syncs plugin scripts first, then broadcasts `plugins.changed` and notifies live MCP sessions
+   * when plugin tools changed so clients never hit an unload/register race window.
+   */
+  private syncPluginsChanged(): void {
+    const seq = ++this.pluginSyncSeq
+    void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
+      if (seq !== this.pluginSyncSeq) return
+      this.hub.broadcast({ type: 'plugins.changed' })
+      const nextTools = JSON.stringify(this.plugins.tools())
+      if (nextTools !== this.lastPluginTools) {
+        this.lastPluginTools = nextTools
+        void this.artifactService.notifyToolsChanged()
+      }
+    })
+  }
+
   /** Sets or, with null, clears a secret of a plugin in the key store, which main or the daemon keeps. */
   async setPluginSecret(
     pluginId: string,
@@ -4239,9 +4287,21 @@ export class AgentHost {
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new HostError('invalid_params', t('plugins.noSecret', { key }))
     }
-    await this.askPluginSecret(pluginId, key, value)
-    this.pluginSettingEvent(pluginId, key, true)
-    void this.bots.syncChannels()
+    const before = this.pluginSecrets[pluginId]?.[key] ?? null
+    this.pendingPluginSecrets.set(pluginId, (this.pendingPluginSecrets.get(pluginId) ?? 0) + 1)
+    try {
+      await this.askPluginSecret(pluginId, key, value)
+    } finally {
+      const left = (this.pendingPluginSecrets.get(pluginId) ?? 1) - 1
+      if (left <= 0) this.pendingPluginSecrets.delete(pluginId)
+      else this.pendingPluginSecrets.set(pluginId, left)
+    }
+    if (before !== value) {
+      await this.pluginSettingEvent(pluginId, key, true)
+      const updated = await this.plugins.secretChanged(pluginId)
+      void this.bots.syncChannels()
+      if (updated) return updated
+    }
     return this.plugins.view(pluginId)
   }
 
@@ -4282,12 +4342,12 @@ export class AgentHost {
   }
 
   /** Tells a plugin whose script is loaded that one of its settings changed; a secret only by key. */
-  private pluginSettingEvent(pluginId: string, key: string, secret: boolean): void {
+  private async pluginSettingEvent(pluginId: string, key: string, secret: boolean): Promise<void> {
     if (this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state !== 'active') {
       return
     }
     const value = secret ? null : this.plugins.settingValue(pluginId, key)
-    this.pluginHost
+    await this.pluginHost
       .deliverEvent(pluginId, 'settings.changed', { key, secret, value })
       .catch((error: unknown) =>
         writeLog(
@@ -5916,10 +5976,21 @@ export class AgentHost {
       'bots.workspaceReveal': ({ botId, path }) => this.bots.revealWorkspace(botId, path),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
       'plugins.inspect': ({ source }) => this.plugins.inspect(source),
-      'plugins.install': ({ token }) => this.plugins.install(token),
+      'plugins.install': async ({ token }) => {
+        const plugin = await this.plugins.install(token)
+        await this.pluginScripts.whenReady()
+        return plugin
+      },
       'plugins.discard': ({ token }) => this.plugins.discard(token),
-      'plugins.uninstall': ({ pluginId }) => this.plugins.uninstall(pluginId),
-      'plugins.setEnabled': ({ pluginId, enabled }) => this.plugins.setEnabled(pluginId, enabled),
+      'plugins.uninstall': async ({ pluginId }) => {
+        await this.plugins.uninstall(pluginId)
+        await this.pluginScripts.whenReady()
+      },
+      'plugins.setEnabled': async ({ pluginId, enabled }) => {
+        const plugin = await this.plugins.setEnabled(pluginId, enabled)
+        await this.pluginScripts.whenReady()
+        return plugin
+      },
       'plugins.setSetting': ({ pluginId, key, value }) =>
         this.plugins.setSetting(pluginId, key, value),
       'plugins.setSecret': ({ pluginId, key, value }) => this.setPluginSecret(pluginId, key, value),
@@ -5927,13 +5998,27 @@ export class AgentHost {
         this.plugins.setChannelKinds(pluginId, channel, kinds),
       'plugins.setToolAgents': ({ pluginId, agents }) =>
         this.plugins.setToolAgents(pluginId, agents),
-      'plugins.reload': ({ pluginId }) => this.plugins.reload(pluginId),
-      'plugins.checkUpdates': async ({ pluginId }) => ({
-        plugins: await this.plugins.checkUpdates(pluginId),
-      }),
-      'plugins.applyUpdate': ({ pluginId }) => this.plugins.applyUpdate(pluginId),
+      'plugins.reload': async ({ pluginId }) => {
+        const plugin = await this.plugins.reload(pluginId)
+        await this.pluginScripts.whenReady()
+        return plugin
+      },
+      'plugins.checkUpdates': async ({ pluginId }) => {
+        const plugins = await this.plugins.checkUpdates(pluginId)
+        await this.pluginScripts.whenReady()
+        return { plugins }
+      },
+      'plugins.applyUpdate': async ({ pluginId }) => {
+        const plugin = await this.plugins.applyUpdate(pluginId)
+        await this.pluginScripts.whenReady()
+        return plugin
+      },
       'plugins.declineUpdate': ({ pluginId }) => this.plugins.declineUpdate(pluginId),
-      'plugins.rollBack': ({ pluginId }) => this.plugins.rollBack(pluginId),
+      'plugins.rollBack': async ({ pluginId }) => {
+        const plugin = await this.plugins.rollBack(pluginId)
+        await this.pluginScripts.whenReady()
+        return plugin
+      },
       'plugins.viewData': ({ pluginId, viewId, params }) =>
         this.pluginViews.data(pluginId, viewId, params ?? {}),
       'plugins.viewAction': ({ pluginId, viewId, params, ...input }) =>

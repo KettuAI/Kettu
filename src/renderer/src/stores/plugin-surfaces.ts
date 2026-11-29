@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
   missingSettings,
+  pluginViewRevision,
   type InstalledKettuPlugin,
   type PluginSetting,
   type PluginTexts,
@@ -71,7 +72,7 @@ export function surfacesOf(plugins: readonly InstalledKettuPlugin[]): PluginSurf
         title: contents.title,
         titles: contents.titles,
         icon: contents.icon,
-        revision: `${plugin.updatedAt}`,
+        revision: pluginViewRevision(plugin),
         panes,
         actions,
         missing: missingSettings(plugin),
@@ -94,6 +95,7 @@ function settingsOf(plugins: readonly InstalledKettuPlugin[]): PluginSettingsSur
 }
 
 const reading = new Map<string, Promise<void>>()
+const queued = new Set<string>()
 
 /**
  * Reads a host's plugins again. A host that does not answer keeps what it had, and one never read
@@ -102,7 +104,10 @@ const reading = new Map<string, Promise<void>>()
 export function loadPluginSurfaces(hostId: string | null): Promise<void> {
   const key = keyOf(hostId)
   const running = reading.get(key)
-  if (running) return running
+  if (running) {
+    queued.add(key)
+    return running.then(() => reading.get(key))
+  }
   const read = hostAt(hostId, 'plugins.list', undefined)
     .then(
       ({ plugins }) => {
@@ -115,7 +120,10 @@ export function loadPluginSurfaces(hostId: string | null): Promise<void> {
       },
       () => undefined,
     )
-    .finally(() => reading.delete(key))
+    .finally(() => {
+      reading.delete(key)
+      if (queued.delete(key)) void loadPluginSurfaces(hostId)
+    })
   reading.set(key, read)
   return read
 }

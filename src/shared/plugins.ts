@@ -543,6 +543,19 @@ export function pluginState(plugin: InstalledKettuPlugin): PluginState {
 }
 
 /**
+ * A fingerprint of an installed plugin's state for views that depend on its package or settings.
+ * Covers `updatedAt`, enablement, setting values and which secrets are set so views refresh even
+ * against an older host that did not bump `updatedAt` on setting changes.
+ */
+export function pluginViewRevision(
+  plugin: Pick<InstalledKettuPlugin, 'updatedAt' | 'enabled' | 'values' | 'secretsSet'>,
+): string {
+  const values = Object.entries(plugin.values ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  const secrets = [...(plugin.secretsSet ?? [])].sort()
+  return JSON.stringify([plugin.updatedAt, plugin.enabled, values, secrets])
+}
+
+/**
  * The status line a script sets, as Kettu keeps it: one line of at most `PLUGIN_STATUS_CHARS`
  * characters with its spaces and control characters folded, or null to clear it. Throws for
  * anything else, so a script learns why.

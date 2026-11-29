@@ -78,4 +78,73 @@ describe('InstalledScripts', () => {
       'register a tools,sessions.start',
     ])
   })
+
+  it('tracks syncing state and settles sync()/whenReady() only after unregister and register finish', async () => {
+    const client = registry()
+    let finishUnregister!: () => void
+    const unregisterWait = new Promise<void>((resolve) => {
+      finishUnregister = resolve
+    })
+    client.unregister = async (pluginId: string) => {
+      client.calls.push(`unregister:start ${pluginId}`)
+      client.known.delete(pluginId)
+      await unregisterWait
+      client.calls.push(`unregister:done ${pluginId}`)
+    }
+    const scripts = new InstalledScripts(client, () => {})
+    await scripts.sync([script('a', '1')])
+    expect(scripts.syncing).toBe(false)
+
+    let synced = false
+    const pending = scripts.sync([script('a', '2')]).then(() => {
+      synced = true
+    })
+    expect(scripts.syncing).toBe(true)
+    await settle()
+    expect(synced).toBe(false)
+    expect(scripts.syncing).toBe(true)
+    expect(client.known.has('a')).toBe(false)
+
+    finishUnregister()
+    await pending
+    await scripts.whenReady()
+    expect(synced).toBe(true)
+    expect(scripts.syncing).toBe(false)
+    expect(client.known.has('a')).toBe(true)
+    expect(client.calls).toEqual([
+      'register a',
+      'unregister:start a',
+      'unregister:done a',
+      'register a',
+    ])
+  })
+
+  it('keeps syncing true across back-to-back syncs until the latest one settles', async () => {
+    const client = registry()
+    const gates: (() => void)[] = []
+    client.unregister = async (pluginId: string) => {
+      client.calls.push(`unregister ${pluginId}`)
+      client.known.delete(pluginId)
+      await new Promise<void>((resolve) => gates.push(resolve))
+    }
+    const scripts = new InstalledScripts(client, () => {})
+    await scripts.sync([script('a', '1')])
+
+    const first = scripts.sync([script('a', '2')])
+    const second = scripts.sync([script('a', '3')])
+    await settle()
+    expect(scripts.syncing).toBe(true)
+    expect(gates).toHaveLength(1)
+
+    gates.shift()!()
+    await first
+    expect(scripts.syncing).toBe(true)
+    await settle()
+    expect(gates).toHaveLength(1)
+
+    gates.shift()!()
+    await second
+    expect(scripts.syncing).toBe(false)
+    expect(client.known.has('a')).toBe(true)
+  })
 })

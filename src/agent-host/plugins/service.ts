@@ -134,7 +134,7 @@ export interface PluginsDeps {
   /** A plugin was removed, so what it kept elsewhere goes: its secrets and its storage. */
   removed?(pluginId: string): void
   /** A setting of a plugin was set, which its script is told of when it is loaded. */
-  settingChanged?(pluginId: string, key: string): void
+  settingChanged?(pluginId: string, key: string): void | Promise<void>
   fetch?: typeof fetch
   now?: () => number
 }
@@ -342,6 +342,7 @@ export class PluginsService {
         mentions: record.contents.mentions,
         links: record.contents.links,
         tools: toolsOf(record),
+        revision: `${record.dir}:${record.updatedAt}`,
       }))
   }
 
@@ -374,7 +375,9 @@ export class PluginsService {
                     )
                   : []),
               ],
-              revision: `${record.dir}:${record.updatedAt}`,
+              // Track only the installed package copy so setting changes deliver
+              // `settings.changed` without unloading and restarting a running script.
+              revision: `${record.dir}:${record.contents.script.entry}`,
               permissions: [...record.contents.permissions],
             },
           ]
@@ -557,9 +560,21 @@ export class PluginsService {
       if ('error' in checked) throw new HostError('invalid_params', checked.error)
       if (effectiveSetting(setting, record.values[key]) !== checked.value) {
         record.values[key] = checked.value
+        this.touch(record)
+        await this.deps.settingChanged?.(id, key)
         this.save()
-        this.deps.settingChanged?.(id, key)
       }
+      return this.installed(record)
+    })
+  }
+
+  /** Records that a plugin's secret changed so views and link cards refresh. */
+  secretChanged(id: string): Promise<InstalledKettuPlugin | null> {
+    return this.queued(async () => {
+      const record = (await this.load()).plugins[id]
+      if (!record) return null
+      this.touch(record)
+      this.save()
       return this.installed(record)
     })
   }
@@ -672,6 +687,7 @@ export class PluginsService {
       await this.deps.editSettings({ skills: { put: skills }, servers: { put: servers } })
       record.wasOn = enabled ? [] : [...skills, ...servers].map((item) => item.id)
       record.enabled = enabled
+      this.touch(record)
       this.save()
       this.deps.workflows.changed()
       return this.installed(record)
@@ -750,7 +766,7 @@ export class PluginsService {
       record.previous = null
       record.declined = left.revision
       record.held = null
-      record.updatedAt = this.now()
+      this.touch(record)
       this.save()
       await rm(this.packageDir({ id, dir: left.dir }), { recursive: true, force: true })
       return this.installed(record)
@@ -869,7 +885,8 @@ export class PluginsService {
     record.origin = fetched.origin
     record.held = null
     record.declined = null
-    record.updatedAt = this.now()
+    if (before) this.touch(record)
+    else record.updatedAt = this.now()
     file.plugins[id] = record
     this.save()
     for (const gone of [stale, record.previous ? undefined : old?.dir]) {
@@ -1116,6 +1133,11 @@ export class PluginsService {
     const next = this.queue.then(run, run)
     this.queue = next.catch(() => undefined)
     return next
+  }
+
+  /** Moves `updatedAt` forward strictly so rapid updates still advance revisions. */
+  private touch(record: PluginRecord): void {
+    record.updatedAt = Math.max(this.now(), record.updatedAt + 1)
   }
 
   private save(): void {

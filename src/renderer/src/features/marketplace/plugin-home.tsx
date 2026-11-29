@@ -21,6 +21,7 @@ import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   missingSettings,
   pluginState,
+  pluginViewRevision,
   type InstalledKettuPlugin,
   type PluginState,
 } from '@shared/plugins'
@@ -245,7 +246,7 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
 }
 
 /** The views the plugin draws on its own page, and its actions as buttons beside them. */
-function StatusSection({ plugin }: { plugin: InstalledKettuPlugin }) {
+export function StatusSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const locale = currentLocale()
@@ -259,7 +260,12 @@ function StatusSection({ plugin }: { plugin: InstalledKettuPlugin }) {
       <h3>{t('plugin.page.status')}</h3>
       {views.map((view) => (
         <div key={view.id} className="ui-sg-card k-plug-view">
-          <PluginView request={scope.request} pluginId={plugin.id} viewId={view.id} bar={false} />
+          <PluginView
+            request={scope.request}
+            pluginId={plugin.id}
+            viewId={view.id}
+            revision={pluginViewRevision(plugin)}
+          />
         </div>
       ))}
       {actions.length > 0 && (

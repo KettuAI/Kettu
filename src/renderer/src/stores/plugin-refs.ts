@@ -30,32 +30,101 @@ const cardKey = (hostId: string | null, pluginId: string, link: string, url: str
   `${keyOf(hostId)}\n${pluginId}\n${link}\n${url}`
 
 const reading = new Map<string, Promise<void>>()
+const queued = new Map<string, { retryFailed: boolean }>()
+
+export interface LoadPluginRefsOptions {
+  /** Also drops cached failed cards on unchanged plugins so transient errors retry. */
+  retryFailed?: boolean
+}
+
+let lookupSeq = 0
+const inFlight = new Map<string, number>()
 
 /**
  * Reads what a host's plugins declare again. A host that does not know the request, as an older
- * one does not, has none. The cards looked up are dropped when the declarations changed, since
- * they may belong to a plugin that is gone or off; a read that finds the same ones changes nothing.
+ * one does not, has none. Cards of plugins that were removed or whose declarations or revision
+ * changed are dropped; with `retryFailed`, cached failures on the host are also cleared so links
+ * retry once the plugin is ready.
  */
-export function loadPluginRefs(hostId: string | null): Promise<void> {
+export function loadPluginRefs(
+  hostId: string | null,
+  options: LoadPluginRefsOptions = {},
+): Promise<void> {
   const key = keyOf(hostId)
   const running = reading.get(key)
-  if (running) return running
+  if (running) {
+    const prev = queued.get(key)
+    queued.set(key, { retryFailed: Boolean(prev?.retryFailed || options.retryFailed) })
+    return running.then(() => reading.get(key))
+  }
   const read = hostAt(hostId, 'plugins.refs', undefined)
     .then(
-      ({ plugins }) => plugins,
-      () => NONE,
+      ({ plugins }) => ({ ok: true as const, plugins }),
+      () => ({ ok: false as const, plugins: NONE }),
     )
-    .then((plugins) => {
-      const before = usePluginRefsStore.getState().byHost[key]
-      if (before !== undefined && JSON.stringify(before) === JSON.stringify(plugins)) return
-      usePluginRefsStore.setState((s) => ({
-        byHost: { ...s.byHost, [key]: plugins },
-        cards: Object.fromEntries(
-          Object.entries(s.cards).filter(([name]) => !name.startsWith(`${key}\n`)),
-        ),
-      }))
+    .then(({ ok, plugins }) => {
+      const state = usePluginRefsStore.getState()
+      const before = state.byHost[key]
+      const nextPlugins = ok ? plugins : (before ?? NONE)
+      const sameSources =
+        before !== undefined && JSON.stringify(before) === JSON.stringify(nextPlugins)
+      const prefix = `${key}\n`
+      const changedPlugins = new Set<string>()
+      if (!sameSources) {
+        const nextById = new Map(nextPlugins.map((source) => [source.pluginId, source]))
+        for (const prev of before ?? []) {
+          const next = nextById.get(prev.pluginId)
+          if (!next || JSON.stringify(prev) !== JSON.stringify(next)) {
+            changedPlugins.add(prev.pluginId)
+          }
+        }
+      }
+      const dropFailed = Boolean(options.retryFailed && ok)
+      let dropped = false
+      for (const [name, card] of Object.entries(state.cards)) {
+        if (!name.startsWith(prefix)) continue
+        const pluginId = name.slice(prefix.length).split('\n', 1)[0]!
+        if (changedPlugins.has(pluginId) || (dropFailed && card.status === 'failed')) {
+          dropped = true
+          break
+        }
+      }
+      if (changedPlugins.size > 0) {
+        for (const name of [...inFlight.keys()]) {
+          if (!name.startsWith(prefix)) continue
+          const pluginId = name.slice(prefix.length).split('\n', 1)[0]!
+          if (changedPlugins.has(pluginId)) inFlight.delete(name)
+        }
+      }
+      if (sameSources && !dropped) return
+      usePluginRefsStore.setState((s) => {
+        const cards: Record<string, LinkCardState> = {}
+        for (const [name, card] of Object.entries(s.cards)) {
+          if (!name.startsWith(prefix)) {
+            cards[name] = card
+            continue
+          }
+          const pluginId = name.slice(prefix.length).split('\n', 1)[0]!
+          if (changedPlugins.has(pluginId) || (dropFailed && card.status === 'failed')) {
+            inFlight.delete(name)
+            continue
+          }
+          cards[name] = card
+        }
+        return {
+          byHost: sameSources ? s.byHost : { ...s.byHost, [key]: nextPlugins },
+          cards,
+        }
+      })
     })
-    .finally(() => reading.delete(key))
+    .finally(() => {
+      reading.delete(key)
+      const next = queued.get(key)
+      if (next) {
+        queued.delete(key)
+        void loadPluginRefs(hostId, next)
+      }
+    })
   reading.set(key, read)
   return read
 }
@@ -88,16 +157,17 @@ export function useLinkMatch(hostId: string | null, url: string): LinkMatch | nu
   return findLink(usePluginRefs(hostId), url)
 }
 
-const asking = new Set<string>()
-
 /** Looks a link's card up, once for each address; a failed one is asked again by `retry`. */
 function lookUp(hostId: string | null, found: LinkMatch, url: string, retry: boolean): void {
   const key = cardKey(hostId, found.source.pluginId, found.link.id, url)
   const state = usePluginRefsStore.getState().cards[key]
-  if (asking.has(key) || (state !== undefined && !(retry && state.status === 'failed'))) return
-  asking.add(key)
-  const set = (next: LinkCardState) =>
+  if (inFlight.has(key) || (state !== undefined && !(retry && state.status === 'failed'))) return
+  const seq = ++lookupSeq
+  inFlight.set(key, seq)
+  const set = (next: LinkCardState) => {
+    if (inFlight.get(key) !== seq) return
     usePluginRefsStore.setState((s) => ({ cards: { ...s.cards, [key]: next } }))
+  }
   set({ status: 'loading' })
   hostAt(hostId, 'plugins.linkCard', {
     pluginId: found.source.pluginId,
@@ -110,7 +180,9 @@ function lookUp(hostId: string | null, found: LinkMatch, url: string, retry: boo
       (error: unknown) => failed({ code: 'request_failed', detail: errorMessage(error) }),
     )
     .then(set)
-    .finally(() => asking.delete(key))
+    .finally(() => {
+      if (inFlight.get(key) === seq) inFlight.delete(key)
+    })
 }
 
 function failed(error: PluginViewError): LinkCardState {
@@ -126,9 +198,10 @@ export function useLinkCard(
 ): LinkCardState | null {
   const key = found ? cardKey(hostId, found.source.pluginId, found.link.id, url) : ''
   const state = usePluginRefsStore((s) => s.cards[key])
+  const missing = state === undefined
   useEffect(() => {
-    if (wanted && found) lookUp(hostId, found, url, false)
-  }, [wanted, found, hostId, url])
+    if (wanted && found && missing) lookUp(hostId, found, url, false)
+  }, [wanted, found, missing, hostId, url])
   return found ? (state ?? null) : null
 }
 

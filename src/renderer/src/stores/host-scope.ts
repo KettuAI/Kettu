@@ -339,6 +339,7 @@ async function load(other: OtherScope): Promise<void> {
     scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
     scope.loadGitTools(),
   ]
+  marketPluginsChanged(scope.useMarketplaceStore)
   for (const result of await Promise.allSettled(reads)) {
     if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
   }
