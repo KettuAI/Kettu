@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import type { ThreadItem } from './codex/protocol'
+import { wrapSubagentNotification } from './codex/subagent-notification'
 import { FakeAppServer, turn } from './testing/fake-app-server'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
 import { tempFolder } from './testing/temp'
@@ -68,10 +69,10 @@ it('gives a thread rebuilt from the agent history back who sent each message, an
   await window.untilStatus(id, 'ready')
   const phone: TestPort = first.connect(DEVICE)
   // Each message is one turn, ended before the next is sent.
-  const send = async (text: string, go: () => Promise<unknown>) => {
+  const send = async (text: string, go: () => Promise<unknown>, wireText = text) => {
     await go()
-    await vi.waitFor(() => expect(started.has(text)).toBe(true))
-    const { threadId, turnId } = started.get(text)!
+    await vi.waitFor(() => expect(started.has(wireText)).toBe(true))
+    const { threadId, turnId } = started.get(wireText)!
     server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
     await window.until(
       () =>
@@ -84,7 +85,11 @@ it('gives a thread rebuilt from the agent history back who sent each message, an
   await send(OWN, prompt(window, OWN))
   await send(REMINDER, () => first.host.sessions.sendFromKettu(id, REMINDER))
   await send(PHONE, prompt(phone, PHONE))
-  await send(MESSAGE, () => first.host.sessions.sendFromTool(id, MESSAGE, FROM, false))
+  await send(
+    MESSAGE,
+    () => first.host.sessions.sendFromTool(id, MESSAGE, FROM, false),
+    wrapSubagentNotification(MESSAGE),
+  )
   const threadId = started.get(OWN)!.threadId
   await first.stop()
   hosts.splice(0)
@@ -99,7 +104,7 @@ it('gives a thread rebuilt from the agent history back who sent each message, an
   history.history.set(
     threadId,
     [said('i1', OWN), said('i2', REMINDER), said('i3', OUTSIDE), said('i4', PHONE)]
-      .concat(said('i5', MESSAGE))
+      .concat(said('i5', wrapSubagentNotification(MESSAGE)))
       .map((item, i) => ({ turnId: `turn-${i + 1}`, item })),
   )
   const second = await start(history)

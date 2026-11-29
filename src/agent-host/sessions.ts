@@ -827,7 +827,7 @@ type Failure =
   | { action: 'create' }
   | { action: 'load' }
   | { action: 'resume' }
-  | { action: 'prompt'; content: UserContent[]; entryId: string | null }
+  | { action: 'prompt'; content: UserContent[]; entryId: string | null; interSession?: boolean }
 
 /** The port that sent a turn and the paired device it served then, null for a window's. */
 export interface TurnSender {
@@ -879,6 +879,8 @@ interface Turn {
   requested: boolean
   /** The agent started it between the host's turns, with no message, and says when it ends. */
   byAgent: boolean
+  /** True when this turn carries an inter-session message or child completion report. */
+  interSession: boolean
   /** Whether the turn added visible output, work, or steered input to the thread. */
   hadOutput: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
@@ -9749,7 +9751,14 @@ export class SessionManager {
     if (failed) {
       // The same prompt again, under its own entry; the turn attaches the session if it has to.
       live.used = true
-      this.startTurn(live, failed.prompt.content, this.now(), failed.prompt.id, portId)
+      this.startTurn(
+        live,
+        failed.prompt.content,
+        this.now(),
+        failed.prompt.id,
+        portId,
+        this.isInterSessionEntry(live.thread, failed.prompt),
+      )
       return
     }
     const failure = live.failure
@@ -9769,7 +9778,14 @@ export class SessionManager {
       case 'prompt':
         // The turn attaches the session again if it has to.
         this.update(live, { status: 'ready', error: null })
-        this.startTurn(live, failure.content, this.now(), failure.entryId, portId)
+        this.startTurn(
+          live,
+          failure.content,
+          this.now(),
+          failure.entryId,
+          portId,
+          failure.interSession === true,
+        )
         return
       case 'load':
       case 'resume':
@@ -11175,13 +11191,15 @@ export class SessionManager {
     device?: FromDevice,
     approval?: true,
     kettu?: true,
+    interSession?: true,
   ): void {
     live.used = true
-    live.userTurn = kettu !== true && from === undefined && approval !== true
+    live.userTurn =
+      kettu !== true && from === undefined && approval !== true && interSession !== true
     if (live.userTurn) this.deps.options?.used(live.record.agentId, live.thread.session.config)
     const now = this.now()
     const entryId = this.addPrompt(live, content, now, from, device, approval, kettu)
-    this.startTurn(live, content, now, entryId, portId)
+    this.startTurn(live, content, now, entryId, portId, interSession === true)
   }
 
   /**
@@ -12169,8 +12187,9 @@ export class SessionManager {
     now: number,
     entryId: string | null = null,
     portId: string | null = null,
+    interSession = false,
   ): void {
-    const turn = this.openTurn(live, now, content, entryId, portId, false)
+    const turn = this.openTurn(live, now, content, entryId, portId, false, interSession)
     if (live.record.origin === 'routine' && !live.routineTurnStarted) {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
@@ -12186,6 +12205,7 @@ export class SessionManager {
     entryId: string | null,
     portId: string | null,
     byAgent: boolean,
+    interSession = false,
   ): Turn {
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
@@ -12211,6 +12231,7 @@ export class SessionManager {
       fallback: null,
       requested: false,
       byAgent,
+      interSession,
       hadOutput: false,
       ends: [],
       suggestion: null,
@@ -12797,7 +12818,11 @@ export class SessionManager {
         if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
         this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
       }
-      const sending = connection.prompt(live.record.acpSessionId, wire, sent).finally(() => {
+      const sending = (
+        turn.interSession
+          ? connection.prompt(live.record.acpSessionId, wire, sent, { interSession: true })
+          : connection.prompt(live.record.acpSessionId, wire, sent)
+      ).finally(() => {
         if (live.unansweredCancel === turn) live.unansweredCancel = null
       })
       this.refreshContext(live)
@@ -13926,7 +13951,12 @@ export class SessionManager {
       // A turn the agent started has no message to send again; Retry reopens the session.
       live.failure = turn.byAgent
         ? null
-        : { action: 'prompt', content: turn.content, entryId: turn.entryId }
+        : {
+            action: 'prompt',
+            content: turn.content,
+            entryId: turn.entryId,
+            ...(turn.interSession ? { interSession: true } : {}),
+          }
       this.deps.agents.authRequired(live.record.agentId)
       this.update(live, {
         status: 'auth_required',
@@ -14018,6 +14048,7 @@ export class SessionManager {
       action: 'prompt',
       content: turn.content,
       entryId: turn.entryId,
+      ...(turn.interSession ? { interSession: true } : {}),
     })
     live.record.lastTurn = this.failedTurn(live, failure.message, this.now())
     this.planContinue(live.record)
@@ -16979,6 +17010,17 @@ export class SessionManager {
     return [...(this.records.get(sessionId)?.pendingInterSession ?? [])]
   }
 
+  /**
+   * Whether a stored user entry belongs to an inter-session follow-up or completion report rather
+   * than a human prompt or a child session's initial task prompt.
+   */
+  private isInterSessionEntry(thread: ThreadState, entry: ThreadEntry): boolean {
+    if (entry.kind !== 'user' || !entry.from) return false
+    if (entry.from.ended !== undefined) return true
+    const firstUserId = thread.order.find((id) => thread.byId[id]?.kind === 'user')
+    return entry.id !== firstUserId
+  }
+
   /** Whether the running turn currently has an active context compaction entry. */
   private hasActiveCompaction(live: Live): boolean {
     if (!live.turn || live.turn.ended) return false
@@ -17110,7 +17152,7 @@ export class SessionManager {
     }
     const wireContent = this.interSessionWireContent(batch)
     this.persist(live)
-    this.startTurn(live, wireContent, now, lastEntryId, null)
+    this.startTurn(live, wireContent, now, lastEntryId, null, true)
     return true
   }
 
@@ -17130,7 +17172,9 @@ export class SessionManager {
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
-    const outcome = await live.connection.steer(live.record.acpSessionId, resolved.wire)
+    const outcome = await live.connection.steer(live.record.acpSessionId, resolved.wire, {
+      interSession: true,
+    })
     if (outcome === 'promptRequired') return 'promptRequired'
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
@@ -17251,7 +17295,7 @@ export class SessionManager {
     const working = status === 'running' || status === 'awaiting_permission'
     if (!canSend(status) && !working) throw busyError(status)
     if (canSend(status) && !this.waitsForWorktree(live) && live.pendingInterSession.length === 0) {
-      this.sendPrompt(live, content, from)
+      this.sendPrompt(live, content, from, undefined, undefined, undefined, undefined, true)
       return { delivered: 'sent' }
     }
     const item: QueuedPrompt = {

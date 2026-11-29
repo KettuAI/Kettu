@@ -893,4 +893,74 @@ describe('replayed user messages and titles with Kettu preambles', () => {
     expect(cleaned.thread.session.title).toBe('Release checklist')
     expect(cleaned.effects).toEqual([{ kind: 'title', title: 'Release checklist' }])
   })
+
+  it('unwraps subagent_notification envelopes on replay without leaking tags or losing inner closing tags', () => {
+    const wrappedReport = {
+      type: 'userMessage',
+      id: 'u-report',
+      content: [
+        {
+          type: 'text',
+          text: '<subagent_notification>\nKettu: the turn ended.\n</subagent_notification>',
+          text_elements: [],
+        },
+      ],
+    }
+    const wrappedWithInnerClose = {
+      type: 'userMessage',
+      id: 'u-inner',
+      content: [
+        {
+          type: 'text',
+          text: '<subagent_notification>\nInspect </subagent_notification> tag handling\n</subagent_notification>',
+          text_elements: [],
+        },
+      ],
+    }
+    const wrappedPreambleOnly = {
+      type: 'userMessage',
+      id: 'u-wrapped-preamble',
+      content: [
+        {
+          type: 'text',
+          text: `<subagent_notification>\n${guide}\n</subagent_notification>`,
+          text_elements: [],
+        },
+      ],
+    }
+
+    // Live notifications never emit duplicate user entries for wrapped notifications.
+    expect(run([completed(wrappedReport)]).entries).toEqual([])
+
+    const { entries } = run(
+      [completed(wrappedReport), completed(wrappedWithInnerClose), completed(wrappedPreambleOnly)],
+      { replaying: true },
+    )
+    expect(entries).toEqual([
+      {
+        kind: 'user',
+        id: 'm:u-report',
+        content: [{ type: 'text', text: 'Kettu: the turn ended.' }],
+      },
+      {
+        kind: 'user',
+        id: 'm:u-inner',
+        content: [{ type: 'text', text: 'Inspect </subagent_notification> tag handling' }],
+      },
+    ])
+
+    const renamed = run(
+      [
+        [
+          'thread/name/updated',
+          {
+            threadId: 't1',
+            threadName: '<subagent_notification>\nKettu: worker finished\n</subagent_notification>',
+          },
+        ],
+      ],
+      { replaying: true },
+    )
+    expect(renamed.thread.session.title).toBe('Kettu: worker finished')
+  })
 })

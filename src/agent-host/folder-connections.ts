@@ -11,6 +11,7 @@ import type {
   ListedSession,
   OpenedSession,
   PromptBlock,
+  PromptOptions,
   PromptResult,
   SessionOptions,
   SessionSetup,
@@ -269,16 +270,21 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     sessionId: string,
     prompt: readonly PromptBlock[],
     heard?: (ref: string) => void,
+    options?: PromptOptions,
   ): Promise<PromptResult> {
-    return this.of(sessionId).prompt(sessionId, prompt, heard)
+    return this.of(sessionId).prompt(sessionId, prompt, heard, options)
   }
 
   collect(sessionId: string, text: string): Promise<string[]> {
     return this.of(sessionId).collect(sessionId, text)
   }
 
-  steer(sessionId: string, prompt: readonly PromptBlock[]): Promise<'injected' | 'promptRequired'> {
-    return this.of(sessionId).steer(sessionId, prompt)
+  steer(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    options?: PromptOptions,
+  ): Promise<'injected' | 'promptRequired'> {
+    return this.of(sessionId).steer(sessionId, prompt, options)
   }
 
   cancel(sessionId: string): Promise<void> {

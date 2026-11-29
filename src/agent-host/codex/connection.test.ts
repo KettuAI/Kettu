@@ -34,7 +34,12 @@ import {
   turn,
 } from '../testing/fake-app-server'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
-import { CodexConnection } from './connection'
+import { CodexConnection, userInputs } from './connection'
+import {
+  isSubagentNotification,
+  unwrapSubagentNotification,
+  wrapSubagentNotification,
+} from './subagent-notification'
 
 const SPEC = {
   command: '/opt/codex/bin/codex',
@@ -3151,5 +3156,214 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       expect.objectContaining({ window: 'five_hour', usedPercent: 35 }),
       expect.objectContaining({ window: 'seven_day', usedPercent: 12 }),
     ])
+  })
+})
+
+describe('inter-session notifications', () => {
+  it('wraps inter-session prompt and steer texts in subagent_notification while leaving human prompts untouched', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+
+    // Regular human prompt and steer stay unwrapped.
+    const humanTurn = connection.prompt('thread-1', [{ type: 'text', text: 'Investigate bug' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      threadId: 'thread-1',
+      input: [{ type: 'text', text: 'Investigate bug', text_elements: [] }],
+    })
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    await tick()
+
+    expect(await connection.steer('thread-1', [{ type: 'text', text: 'Human steer' }])).toBe(
+      'injected',
+    )
+    expect(server.sent('turn/steer')[0]).toEqual({
+      threadId: 'thread-1',
+      input: [{ type: 'text', text: 'Human steer', text_elements: [] }],
+      expectedTurnId: 'turn-1',
+    })
+
+    // Inter-session steer (including slash-prefixed text and embedded closing tags) is wrapped.
+    const steerText = '/status report with </subagent_notification> literal inside'
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: steerText }], {
+        interSession: true,
+      }),
+    ).toBe('injected')
+    const steeredInput = (server.sent('turn/steer')[1] as { input: { text: string }[] }).input
+    expect(steeredInput).toEqual([
+      {
+        type: 'text',
+        text: `<subagent_notification>\n${steerText}\n</subagent_notification>`,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(steeredInput[0]!.text)).toBe(true)
+    expect(unwrapSubagentNotification(steeredInput[0]!.text)).toBe(steerText)
+
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await humanTurn
+
+    // Idle inter-session prompt is wrapped on turn/start and skips local slash command interception.
+    const reportText = '/compact follow-up from child session'
+    const interTurn = connection.prompt(
+      'thread-1',
+      [{ type: 'text', text: reportText }],
+      undefined,
+      { interSession: true },
+    )
+    await until(() => server.sent('turn/start').length === 2)
+    const startedInput = (server.sent('turn/start')[1] as { input: { text: string }[] }).input
+    expect(startedInput).toEqual([
+      {
+        type: 'text',
+        text: `<subagent_notification>\n${reportText}\n</subagent_notification>`,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(startedInput[0]!.text)).toBe(true)
+    expect(unwrapSubagentNotification(startedInput[0]!.text)).toBe(reportText)
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-2', 'completed') })
+    await interTurn
+  })
+
+  it('wraps multi-block inter-session inputs cleanly and preserves round-trip edge cases', () => {
+    const nested = '<subagent_notification>already tagged</subagent_notification>'
+    const wrappedNested = wrapSubagentNotification(nested)
+    expect(isSubagentNotification(wrappedNested)).toBe(true)
+    expect(unwrapSubagentNotification(wrappedNested)).toBe(nested)
+    expect(
+      unwrapSubagentNotification('<SUBAGENT_NOTIFICATION>\nUPPER\n</SUBAGENT_NOTIFICATION>'),
+    ).toBe('UPPER')
+    expect(isSubagentNotification('<subagent_notification>   ')).toBe(false)
+    expect(wrapSubagentNotification('')).toBe('')
+
+    const inputs = userInputs(
+      [
+        { type: 'text', text: 'From child 1' },
+        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        { type: 'resource_link', uri: 'file:///repo/a.ts', name: 'a.ts' },
+      ],
+      { interSession: true },
+    )
+    expect(inputs).toEqual([
+      {
+        type: 'text',
+        text: '<subagent_notification>\nFrom child 1\n</subagent_notification>',
+        text_elements: [],
+      },
+      { type: 'image', url: 'data:image/png;base64,AAAA' },
+      {
+        type: 'text',
+        text: '<subagent_notification>\n[@a.ts](file:///repo/a.ts)\n</subagent_notification>',
+        text_elements: [],
+      },
+    ])
+  })
+
+  it('keeps replay, rewind, fork and listed titles clean when Codex omits or replays wrapped notifications', async () => {
+    const { server, connection } = await connect()
+    server.history.set('thread-hist', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'userMessage',
+          id: 'u1',
+          content: [{ type: 'text', text: 'First human prompt', text_elements: [] }],
+        },
+      },
+      {
+        turnId: 'turn-1',
+        item: { type: 'agentMessage', id: 'a1', text: 'First reply', phase: 'final_answer' },
+      },
+      {
+        turnId: 'turn-2',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [
+            {
+              type: 'text',
+              text: wrapSubagentNotification('Kettu: child finished.'),
+              text_elements: [],
+            },
+          ],
+        },
+      },
+      {
+        turnId: 'turn-2',
+        item: { type: 'agentMessage', id: 'a2', text: 'Handled report', phase: 'final_answer' },
+      },
+      {
+        turnId: 'turn-3',
+        item: {
+          type: 'userMessage',
+          id: 'u3',
+          content: [{ type: 'text', text: '<subagent_notification>', text_elements: [] }],
+        },
+      },
+      {
+        turnId: 'turn-3',
+        item: { type: 'agentMessage', id: 'a3', text: 'Explained tag', phase: 'final_answer' },
+      },
+    ])
+
+    const t = threadTarget()
+    t.state.replaying = true
+    connection.register('thread-hist', t.target)
+    await connection.loadSession('thread-hist', '/project')
+    const userTexts = t
+      .entries()
+      .filter((entry) => entry.kind === 'user')
+      .map((entry) => (entry.content[0]?.type === 'text' ? entry.content[0].text : ''))
+    expect(userTexts).toEqual([
+      'First human prompt',
+      'Kettu: child finished.',
+      '<subagent_notification>',
+    ])
+
+    // Text-fallback rewind must not match the wrapper tag of turn-2 when searching for literal tag text.
+    server.on('thread/read', () => ({
+      thread: { ...threadResponse('thread-hist').thread, historyMode: 'paginated' },
+    }))
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-hist').thread }))
+    await connection.rewindSession('thread-hist', '/project', {
+      ref: null,
+      text: '<subagent_notification>',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert')).toEqual([
+      { threadId: 'thread-hist', beforeTurnId: 'turn-3' },
+    ])
+
+    // Forking at the reply produced after a wrapped inter-session turn still resolves turn-2.
+    await connection.forkSession(
+      'thread-hist',
+      '/project',
+      {},
+      {
+        messageId: 'a2',
+        text: 'Handled report',
+        occurrence: 1,
+      },
+    )
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: 'thread-hist',
+      lastTurnId: 'turn-2',
+    })
+
+    // Listed preview strips any outer wrapper tags.
+    server.on('thread/list', () => ({
+      data: [
+        {
+          ...threadResponse('thread-listed').thread,
+          name: null,
+          preview: wrapSubagentNotification('Worker update'),
+        },
+      ],
+      nextCursor: null,
+    }))
+    const listed = await connection.listSessions('/project', null)
+    expect(listed.sessions[0]?.title).toBe('Worker update')
   })
 })
