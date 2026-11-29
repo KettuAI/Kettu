@@ -10,6 +10,7 @@ import {
   verifyManifest,
   type HarnessManifest,
 } from './harness-manifest'
+import { CLAUDE_CLI } from './installed-cli'
 import { manifestDocument, manifestSigner } from './testing/manifest'
 
 const current = manifestSigner()
@@ -146,5 +147,29 @@ describe('the rule for this version of Kettu', () => {
     expect(letThrough(ruleFor(manifest, 'opencode', '0.1.18'), '3.0.0')).toBe(false)
     expect(letThrough(null, '3.0.0')).toBe(false)
     expect(manifest.harnesses.has('cline')).toBe(false)
+  })
+
+  it('keeps claude-cli rules separate from claude-code SDK rules', () => {
+    expect(CLAUDE_CLI.manifestId).toBe('claude-cli')
+    const manifest = verified(
+      manifestDocument(45, {
+        'claude-code': [{ kettu: '*', recommended: '0.3.326', broken: ['0.3.320'] }],
+        'claude-cli': [
+          { kettu: '<0.1.26', supported: '>=2.1.330', broken: ['2.1.332'], recommended: '2.1.331' },
+          { kettu: '*', recommended: '2.1.335', broken: ['2.1.334'] },
+        ],
+      }),
+    )
+    const sdkOld = ruleFor(manifest, 'claude-code', '0.1.25')
+    const cliOld = ruleFor(manifest, CLAUDE_CLI.manifestId!, '0.1.25')
+    const cliNew = ruleFor(manifest, CLAUDE_CLI.manifestId!, '0.1.26')
+    expect(usable(sdkOld, '0.3.320')).toBe(false)
+    expect(usable(sdkOld, '2.1.332')).toBe(true)
+    expect(isBroken(cliOld, '2.1.332')).toBe(true)
+    expect(usable(cliOld, '2.1.329')).toBe(false)
+    expect(isBroken(cliOld, '2.1.329')).toBe(false)
+    expect(usable(cliOld, '0.3.320')).toBe(false)
+    expect(isBroken(cliNew, '2.1.332')).toBe(false)
+    expect(isBroken(cliNew, '2.1.334')).toBe(true)
   })
 })
