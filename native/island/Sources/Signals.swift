@@ -72,20 +72,18 @@ struct MarkView: View {
   }
 }
 
-/// Up to three marks, the first in front, each ringed in black where they overlap.
+/// Up to three agent marks side by side on a transparent background with compact spacing.
 struct MarkStack: View {
   let agents: [IslandAgent]
   var size: CGFloat = Metrics.wingMark
 
   var body: some View {
-    HStack(spacing: -(Metrics.markOverlap + 4)) {
-      ForEach(Array(agents.prefix(3).enumerated()), id: \.offset) { index, agent in
+    HStack(spacing: Metrics.markSpacing) {
+      ForEach(Array(agents.prefix(3).enumerated()), id: \.offset) { _, agent in
         MarkView(agent: agent, size: size)
-          .padding(2)
-          .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface))
-          .zIndex(Double(3 - index))
       }
     }
+    .padding(2)
   }
 }
 
