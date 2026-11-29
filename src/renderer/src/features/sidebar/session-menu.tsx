@@ -36,6 +36,7 @@ import {
   markSessionUnread,
   pinSession,
   renameSession,
+  treeIds,
   unarchiveSession,
 } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -1032,9 +1033,26 @@ function useWorkAtStake(ids: readonly string[], open: boolean): WorkItem[] | nul
 }
 
 /**
- * Deletes one by one: their rows in sight turn to dust, and one whose delete fails comes back.
- * First asks about the worktrees no other session uses, since the host keeps them on delete and
- * no session would be left to ask from.
+ * Top-level targets in a multi-session delete: drops any session whose ancestor is also in `ids`,
+ * since deleting an ancestor already deletes its descendants on the host.
+ */
+function rootDeleteIds(ids: readonly string[], byId: Record<string, SessionSummary>): string[] {
+  const picked = new Set(ids)
+  return [...picked].filter((id) => {
+    let parentId = byId[id]?.parentId ?? null
+    while (parentId) {
+      if (picked.has(parentId)) return false
+      parentId = byId[parentId]?.parentId ?? null
+    }
+    return true
+  })
+}
+
+/**
+ * Deletes the picked sessions together: their rows in sight turn to dust and leave the list at
+ * once so the surrounding rows collapse without waiting on the host RPC, and any session whose
+ * delete fails comes back. First asks about worktrees no other session uses, since the host keeps
+ * them on delete and no session would be left to ask from.
  */
 async function deleteAll(ids: readonly string[]): Promise<void> {
   const { byId } = useSessionsStore.getState()
@@ -1043,14 +1061,17 @@ async function deleteAll(ids: readonly string[]): Promise<void> {
     'deleting',
   )
   const dust = await dissolveRows(ids)
-  for (const [i, id] of ids.entries()) {
-    try {
-      await deleteSession(id)
-    } catch (error) {
-      dust.restore(ids.slice(i))
-      throw error
-    }
-  }
+  const roots = rootDeleteIds(ids, useSessionsStore.getState().byId)
+  const { errors } = await settle(roots, (id) => {
+    const affected = treeIds(id)
+    return deleteSession(id, {
+      onRestore: () => {
+        markReturning(affected)
+        dust.restore(affected)
+      },
+    })
+  })
+  if (errors.length > 0) throw errors[0]
 }
 
 /**

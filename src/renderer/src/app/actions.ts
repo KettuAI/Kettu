@@ -626,16 +626,32 @@ export async function renameSession(sessionId: string, title: string | null): Pr
   await host('sessions.rename', { sessionId, title })
 }
 
-/** Removing it from the list takes it off screen too, through `followShownSession`. */
-export async function deleteSession(sessionId: string): Promise<void> {
-  await host('sessions.delete', { sessionId })
-  forgetSession(sessionId)
-  clearDraft(sessionId)
-  setDraftArtifactAttachments(sessionId, [])
-  setDraftBrowserAnnotations(sessionId, [])
-  dropAttachments(sessionId)
-  useSessionsStore.getState().remove(sessionId)
-  closeSessionInSplit(sessionId)
+/**
+ * Deletes the session and its descendants. Its row leaves at once, and its view with it through
+ * `followShownSession`; the host deletes it behind, and a failure brings it back.
+ */
+export async function deleteSession(
+  sessionId: string,
+  options?: { onRestore?: () => void },
+): Promise<void> {
+  const removed = treeIds(sessionId)
+  const settle = useSessionsStore.getState().deleteNow(sessionId)
+  try {
+    await host('sessions.delete', { sessionId })
+  } catch (error) {
+    options?.onRestore?.()
+    settle(false)
+    throw error
+  }
+  settle(true)
+  for (const id of removed) {
+    forgetSession(id)
+    clearDraft(id)
+    setDraftArtifactAttachments(id, [])
+    setDraftBrowserAnnotations(id, [])
+    dropAttachments(id)
+    closeSessionInSplit(id)
+  }
 }
 
 /** A session the host removed: off the list, its replica dropped and its draft cleared. */

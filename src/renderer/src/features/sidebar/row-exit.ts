@@ -44,6 +44,7 @@ const QUIET: TargetAndTransition = {
   opacity: 0,
   x: -12,
   height: 0,
+  overflow: 'hidden',
   pointerEvents: 'none',
   transition: {
     opacity: { duration: 0.15, ease: EASE_OUT },
@@ -55,6 +56,7 @@ const QUIET: TargetAndTransition = {
 const FADE: TargetAndTransition = {
   opacity: 0,
   height: 0,
+  overflow: 'hidden',
   pointerEvents: 'none',
   transition: { opacity: { duration: 0.15 }, height: { duration: 0, delay: 0.15 } },
 }
@@ -71,6 +73,7 @@ function exitOf(sessionId: string): TargetAndTransition {
     const passed = (performance.now() - turned.at) / 1000
     return {
       height: 0,
+      overflow: 'hidden',
       pointerEvents: 'none',
       transition: {
         height: {
@@ -90,7 +93,15 @@ function exitOf(sessionId: string): TargetAndTransition {
 export function rowVariants(sessionId: string): Variants {
   return {
     hidden: { opacity: 0, y: 4 },
-    shown: { opacity: 1, y: 0, transition: { duration: 0.18, ease: EASE_OUT } },
+    shown: {
+      opacity: 1,
+      x: 0,
+      y: 0,
+      height: 'auto',
+      overflow: 'visible',
+      pointerEvents: 'auto',
+      transition: { duration: 0.18, ease: EASE_OUT },
+    },
     exit: () => exitOf(sessionId),
   }
 }

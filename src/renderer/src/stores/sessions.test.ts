@@ -377,4 +377,45 @@ describe('sessions store indexing and deduplication', () => {
     // 1 local work (deduplicated with req-local-dup) + 1 remote work + 2 non-empty main = 4 (empty main excluded).
     expect(countBotHistoricalSessions('bot-1', byId, requestsById)).toBe(4)
   })
+
+  it('optimistically removes a session tree via deleteNow, suppresses in-flight re-insertion, and restores on failure', () => {
+    const parent = makeSummary('p1', { projectPath: '/proj/a', title: 'Parent' })
+    const child = makeSummary('c1', { projectPath: '/proj/a', parentId: 'p1', title: 'Child' })
+    const sibling = makeSummary('s2', { projectPath: '/proj/a', title: 'Sibling' })
+    useSessionsStore.getState().setAll([parent, child, sibling])
+
+    const settle = useSessionsStore.getState().deleteNow('p1')
+    // Parent and child leave immediately so sidebar rows collapse without waiting on the host.
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+
+    // In-flight summary updates or list refreshes must not flash deleted rows back into the sidebar.
+    useSessionsStore.getState().upsert({ ...parent, title: 'Parent updated' })
+    useSessionsStore
+      .getState()
+      .setAll([{ ...parent, title: 'Parent latest' }, { ...child, title: 'Child latest' }, sibling])
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+
+    // On failure, rollback restores the latest snapshots for the entire removed tree.
+    settle(false)
+    expect(Object.keys(useSessionsStore.getState().byId).sort()).toEqual(['c1', 'p1', 's2'])
+    expect(useSessionsStore.getState().byId.p1?.title).toBe('Parent latest')
+    expect(useSessionsStore.getState().byId.c1?.title).toBe('Child latest')
+  })
+
+  it('keeps deleted sessions removed after settle(true) or an earlier session.removed event', () => {
+    const s1 = makeSummary('s1', { projectPath: '/proj/a' })
+    const s2 = makeSummary('s2', { projectPath: '/proj/a' })
+    useSessionsStore.getState().setAll([s1, s2])
+
+    const settleConfirmed = useSessionsStore.getState().deleteNow('s1')
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+    settleConfirmed(true)
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+
+    // If a host session.removed event already confirmed removal, rollback must not resurrect it.
+    const settleAfterEvent = useSessionsStore.getState().deleteNow('s2')
+    useSessionsStore.getState().remove('s2')
+    settleAfterEvent(false)
+    expect(useSessionsStore.getState().byId).toEqual({})
+  })
 })
