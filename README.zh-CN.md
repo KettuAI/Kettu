@@ -235,6 +235,13 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
 - **用户交流群**：加入 [Discord（`kettu.sh/discord`）](https://kettu.sh/discord)、[Telegram 群（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
 - **源码构建与安全报告**：从源码构建请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)，安全漏洞请按 [SECURITY.md](./SECURITY.md) 私密上报。
 
+## 支持项目
+
+Kettu 的桌面端、移动端与自建中继全部开源免费。如果 Kettu 帮到了你的日常开发，欢迎支持项目的持续迭代与官方中继服务器开销：
+
+- **微信赞赏**：访问 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/) 查看赞赏码、心意回馈与支持者鸣谢墙。
+- **中继节点 / 企业赞助**：欢迎联系 [hello@kettu.sh](mailto:hello@kettu.sh) 沟通合作。
+
 ## 许可证
 
 采用 [AGPL-3.0](./LICENSE) 开源许可（含 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION) 中的 affectUI 附加授权说明）。[`packages/plugin-api`](./packages/plugin-api) 下的插件类型定义与示例采用 [MIT 许可证](./packages/plugin-api/LICENSE)，方便插件开发者直接引用。
