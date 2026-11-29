@@ -61,6 +61,7 @@ import type {
   TurnPlanStep,
   UserInput,
 } from './protocol'
+import { unwrapSubagentNotification } from './subagent-notification'
 
 type Item<K extends ThreadItem['type']> = Extract<ThreadItem, { type: K }>
 type ToolChanges = Partial<Omit<ToolEntry, 'kind' | 'id'>>
@@ -539,7 +540,9 @@ export class ThreadMapper {
     ctx.scope.planId = null
     const replies = parseReply(
       item.content
-        .flatMap((input) => (input.type === 'text' ? [withoutAhead(input.text)] : []))
+        .flatMap((input) =>
+          input.type === 'text' ? [withoutAhead(unwrapSubagentNotification(input.text))] : [],
+        )
         .join(''),
     )
     if (replies) {
@@ -975,7 +978,7 @@ export class ThreadMapper {
   }
 
   private title(ctx: MapperContext, out: MapperOutput, title: string | null): void {
-    const cleaned = title === null ? null : titleWithoutAhead(title)
+    const cleaned = title === null ? null : titleWithoutAhead(unwrapSubagentNotification(title))
     if (cleaned === '') return
     // A repeat of the first message is no title: the cut first line stays until a real one comes.
     if (cleaned !== null && repeatsFirstMessage(cleaned, firstUserMessage(ctx.thread))) return
@@ -1000,7 +1003,7 @@ function replayedInput(
 ): UserContent[] {
   switch (input.type) {
     case 'text': {
-      const text = withoutAhead(input.text)
+      const text = withoutAhead(unwrapSubagentNotification(input.text))
       // A text block holding only Kettu's wire-only preamble adds no user bubble content.
       if (text === '' && input.text !== '') return []
       return parseReplayedText(text, entryId, existing, out) ?? [{ type: 'text', text }]

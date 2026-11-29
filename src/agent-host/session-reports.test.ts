@@ -1,7 +1,9 @@
 import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
+import { isSubagentNotification } from './codex/subagent-notification'
 import { turnRoundOf } from './sessions'
+import { FakeAppServer, turn } from './testing/fake-app-server'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
 import { tempFolder } from './testing/temp'
 
@@ -430,4 +432,146 @@ it('persists pending inter-session reports across host restarts', async () => {
   expect(pending).toHaveLength(1)
   expect(pending[0]?.from?.sessionId).toBe(childId)
   expect(pending[0]?.from?.ended?.round).toBe(1)
+})
+
+it('wraps Codex inter-session reports and sendFromTool turns/steers in subagent_notification without leaking tags to UI entries', async () => {
+  const server = new FakeAppServer()
+  const started: { threadId: string; turnId: string; text: string }[] = []
+  const steered: { threadId: string; expectedTurnId: string; text: string }[] = []
+  server.on('turn/start', (params, self) => {
+    const turnId = self.nextTurnId()
+    const text = (params.input as { text?: string }[])[0]?.text ?? ''
+    started.push({ threadId: params.threadId as string, turnId, text })
+    return { turn: turn(turnId) }
+  })
+  server.on('turn/steer', (params) => {
+    const text = (params.input as { text?: string }[])[0]?.text ?? ''
+    steered.push({
+      threadId: params.threadId as string,
+      expectedTurnId: params.expectedTurnId as string,
+      text,
+    })
+    return {}
+  })
+
+  const host = await startTestHost({ fakeAppServer: server })
+  hosts.push(host)
+  const window = host.connect()
+
+  const { id: callerId } = await window.request('sessions.create', {
+    agentId: 'codex',
+    projectPath: host.project,
+  })
+  await window.open(callerId)
+  await window.untilStatus(callerId, 'ready')
+  const callerThreadId = window.thread(callerId).session.acpSessionId
+
+  // 1. Human prompt on Codex caller: must NOT be wrapped.
+  await window.request('sessions.prompt', {
+    sessionId: callerId,
+    content: [{ type: 'text', text: 'Coordinate a Codex worker' }],
+  })
+  const callerStarts = () => started.filter((entry) => entry.threadId === callerThreadId)
+  await vi.waitFor(() => expect(callerStarts()).toHaveLength(1))
+  const callerTurn1 = callerStarts()[0]!
+  expect(callerTurn1.text).toBe('Coordinate a Codex worker')
+  expect(isSubagentNotification(callerTurn1.text)).toBe(false)
+  server.notify('turn/started', {
+    threadId: callerTurn1.threadId,
+    turn: turn(callerTurn1.turnId),
+  })
+
+  // 2. Child session initial task prompt: stays unwrapped as the child's root task boundary.
+  const childId = await host.host.sessions.startFromTool(callerId, {
+    prompt: 'Analyze the bug',
+    options: {},
+    report: true,
+  })
+  await window.open(childId)
+  await vi.waitFor(() => expect(window.thread(childId).session.acpSessionId).not.toBe(''))
+  const childThreadId = window.thread(childId).session.acpSessionId
+  const childStarts = () => started.filter((entry) => entry.threadId === childThreadId)
+  await vi.waitFor(() => expect(childStarts()).toHaveLength(1))
+  const childTurn1 = childStarts()[0]!
+  expect(childTurn1.text).toBe('Analyze the bug')
+  expect(isSubagentNotification(childTurn1.text)).toBe(false)
+
+  // 3. Child finishes while caller is still running -> report steers wrapped into caller turn.
+  server.notify('turn/completed', {
+    threadId: childTurn1.threadId,
+    turn: turn(childTurn1.turnId, 'completed'),
+  })
+  await vi.waitFor(() => expect(steered).toHaveLength(1))
+  expect(steered[0]!.threadId).toBe(callerThreadId)
+  expect(isSubagentNotification(steered[0]!.text)).toBe(true)
+  expect(steered[0]!.text).toContain(childId)
+
+  // End caller turn so later report starts an idle turn.
+  server.notify('turn/completed', {
+    threadId: callerTurn1.threadId,
+    turn: turn(callerTurn1.turnId, 'completed'),
+  })
+  await window.untilStatus(callerId, 'ready')
+
+  // 4. Caller sends follow-up to idle child -> turn/start wrapped in subagent_notification.
+  const fromCaller = { sessionId: callerId, title: 'Caller' }
+  const sentFollowUp = await host.host.sessions.sendFromTool(
+    childId,
+    'Now verify the patch',
+    fromCaller,
+    false,
+  )
+  expect(sentFollowUp).toEqual({ delivered: 'sent' })
+  await vi.waitFor(() => expect(childStarts()).toHaveLength(2))
+  const childTurn2 = childStarts()[1]!
+  expect(childTurn2.text).toBe(
+    '<subagent_notification>\nNow verify the patch\n</subagent_notification>',
+  )
+  server.notify('turn/started', { threadId: childTurn2.threadId, turn: turn(childTurn2.turnId) })
+
+  // 5. Caller sends a live follow-up while child turn 2 runs -> turn/steer wrapped.
+  const steeredFollowUp = await host.host.sessions.sendFromTool(
+    childId,
+    'Also check </subagent_notification> literal',
+    fromCaller,
+    false,
+  )
+  expect(steeredFollowUp).toEqual({ delivered: 'steered' })
+  await vi.waitFor(() => expect(steered).toHaveLength(2))
+  expect(steered[1]!.threadId).toBe(childThreadId)
+  expect(steered[1]!.text).toBe(
+    '<subagent_notification>\nAlso check </subagent_notification> literal\n</subagent_notification>',
+  )
+
+  // 6. Child turn 2 completes while caller is idle -> idle report turn/start wrapped.
+  server.notify('turn/completed', {
+    threadId: childTurn2.threadId,
+    turn: turn(childTurn2.turnId, 'completed'),
+  })
+  await vi.waitFor(() => expect(callerStarts()).toHaveLength(2))
+  const callerTurn2 = callerStarts()[1]!
+  expect(isSubagentNotification(callerTurn2.text)).toBe(true)
+  expect(callerTurn2.text).toContain(childId)
+  server.notify('turn/completed', {
+    threadId: callerTurn2.threadId,
+    turn: turn(callerTurn2.turnId, 'completed'),
+  })
+  await window.untilStatus(callerId, 'ready')
+
+  // 7. No Kettu UI entry in either caller or child leaks `<subagent_notification>` wrapper tags.
+  const callerUserTexts = window
+    .entries(callerId)
+    .filter((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user')
+    .map((entry) => entry.content.map((part) => (part.type === 'text' ? part.text : '')).join(''))
+  expect(callerUserTexts.some((text) => text.includes('<subagent_notification>'))).toBe(false)
+
+  const childUserTexts = window
+    .entries(childId)
+    .filter((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user')
+    .map((entry) => entry.content.map((part) => (part.type === 'text' ? part.text : '')).join(''))
+  expect(childUserTexts).toEqual([
+    'Analyze the bug',
+    'Now verify the patch',
+    'Also check </subagent_notification> literal',
+  ])
 })

@@ -437,6 +437,15 @@ export interface PromptResult {
   markerSuggestion?: { text: string | null; status: MarkerSuggestStatus }
 }
 
+/** Per-send options for `prompt` and `steer`. */
+export interface PromptOptions {
+  /**
+   * True for inter-session messages and child completion reports so harnesses that treat ordinary
+   * user prompts as turn boundaries can keep them inside the active user turn.
+   */
+  interSession?: boolean
+}
+
 /** What Kettu opens a session no thread shows for. */
 export type HiddenPurpose = 'options' | 'limits' | 'context' | 'titles' | 'sample' | 'side'
 
@@ -652,6 +661,7 @@ export interface AgentConnection {
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
+    options?: PromptOptions,
   ): Promise<PromptResult>
   /**
    * Prompts a session no thread shows, such as one made for a report, with `text`, and returns
@@ -662,7 +672,11 @@ export interface AgentConnection {
    * Sends a message into the running turn. An agent with no turn running answers
    * `promptRequired` instead of starting one, and the message stays Kettu's.
    */
-  steer(sessionId: string, prompt: readonly PromptBlock[]): Promise<'injected' | 'promptRequired'>
+  steer(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    options?: PromptOptions,
+  ): Promise<'injected' | 'promptRequired'>
   cancel(sessionId: string): Promise<void>
   /** Stops one of the session's background tasks. Absent where the agent reports none. */
   stopTask?(sessionId: string, taskId: string): Promise<void>

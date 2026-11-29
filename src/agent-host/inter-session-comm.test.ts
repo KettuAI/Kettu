@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from './agents'
-import type { AgentConnection, PromptBlock, SessionTarget } from './connection'
+import type { AgentConnection, PromptBlock, PromptOptions, SessionTarget } from './connection'
 import { Diagnostics } from './diagnostics'
 import { Projects } from './projects'
 import { combineReportTexts } from './session-tools'
@@ -41,9 +41,10 @@ function createFakeConnection(steering: boolean) {
   const prompts: {
     acpSessionId: string
     text: string
+    interSession: boolean | undefined
     done: Deferred<{ stopReason: StopReason }>
   }[] = []
-  const steers: { acpSessionId: string; text: string }[] = []
+  const steers: { acpSessionId: string; text: string; interSession: boolean | undefined }[] = []
   const cancels: string[] = []
   let steerOutcome: 'injected' | 'promptRequired' = 'injected'
 
@@ -85,13 +86,27 @@ function createFakeConnection(steering: boolean) {
         ],
       }
     },
-    prompt(acpSessionId: string, blocks: readonly PromptBlock[]) {
+    prompt(
+      acpSessionId: string,
+      blocks: readonly PromptBlock[],
+      _sent?: (ref: string) => void,
+      options?: PromptOptions,
+    ) {
       const done = deferred<{ stopReason: StopReason }>()
-      prompts.push({ acpSessionId, text: blocksText(blocks), done })
+      prompts.push({
+        acpSessionId,
+        text: blocksText(blocks),
+        interSession: options?.interSession,
+        done,
+      })
       return done.promise
     },
-    async steer(acpSessionId: string, blocks: readonly PromptBlock[]) {
-      steers.push({ acpSessionId, text: blocksText(blocks) })
+    async steer(acpSessionId: string, blocks: readonly PromptBlock[], options?: PromptOptions) {
+      steers.push({
+        acpSessionId,
+        text: blocksText(blocks),
+        interSession: options?.interSession,
+      })
       return steerOutcome
     },
     async cancel(acpSessionId: string) {
@@ -229,7 +244,10 @@ describe('independent inter-session communication channel', () => {
 
     // Coalesced into a single live steer into the caller's running turn.
     await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.prompts[0]!.interSession).toBeUndefined()
+    expect(fake.prompts[1]!.interSession).toBeUndefined()
     expect(fake.steers[0]!.acpSessionId).toBe(callerPrompt.acpSessionId)
+    expect(fake.steers[0]!.interSession).toBe(true)
     expect(fake.steers[0]!.text).toContain('3 sessions you started have finished')
     expect(fake.steers[0]!.text).toContain(c1)
     expect(fake.steers[0]!.text).toContain(c2)
@@ -412,6 +430,7 @@ describe('independent inter-session communication channel', () => {
     expect(started).toEqual({ delivered: 'sent' })
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
     const phase2Prompt = fake.prompts[1]!
+    expect(phase2Prompt.interSession).toBe(true)
 
     // Caller sends an ordinary follow-up (`now: false`, `report` omitted => true) while child runs.
     const delivery = await sessions.sendFromTool(
@@ -423,6 +442,7 @@ describe('independent inter-session communication channel', () => {
     expect(delivery).toEqual({ delivered: 'steered' })
     expect(fake.steers).toHaveLength(1)
     expect(fake.steers[0]!.acpSessionId).toBe(phase2Prompt.acpSessionId)
+    expect(fake.steers[0]!.interSession).toBe(true)
     expect(fake.steers[0]!.text).toContain('Check edge case B')
 
     // User queue on child remains untouched and paused.
@@ -434,6 +454,7 @@ describe('independent inter-session communication channel', () => {
     // report) without draining the child's paused user queue.
     phase2Prompt.done.resolve({ stopReason: 'end_turn' })
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.prompts[2]!.interSession).toBe(true)
     expect(fake.prompts[2]!.text).toContain(childId)
     const afterSnap = await sessions.open(childId)
     expect(afterSnap.session.queuePaused).toBe(true)
@@ -501,9 +522,39 @@ describe('independent inter-session communication channel', () => {
     expect(delivery).toEqual({ delivered: 'interrupted' })
     expect(fake.cancels).toHaveLength(1)
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.interSession).toBe(true)
     expect(fake.prompts[1]!.text).toBe('Urgent course correction')
     // User's queued message stays safely in session.queue without being lost or overwritten.
     expect((await sessions.open(childId)).session.queue).toHaveLength(1)
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('never marks human user prompts or user steers as interSession', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const session = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await sessions.prompt(session.id, [{ type: 'text', text: 'First human turn' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    expect(fake.prompts[0]!.interSession).toBeUndefined()
+
+    // Simulate waiting on background work so human follow-up auto-steers.
+    const target = fake.targets.get(fake.prompts[0]!.acpSessionId)!
+    target.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await sessions.queue(session.id, [{ type: 'text', text: 'Human auto-steer' }])
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.steers[0]!.interSession).toBeUndefined()
+
+    // Explicit human queued steer ("Send now") also stays unmarked.
+    const { itemId } = await sessions.queue(session.id, [{ type: 'text', text: 'Human send-now' }])
+    expect(itemId).toBeTruthy()
+    await sessions.steer(session.id, itemId!)
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(2))
+    expect(fake.steers[1]!.interSession).toBeUndefined()
+
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
   })
 })
