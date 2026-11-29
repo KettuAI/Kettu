@@ -362,6 +362,8 @@
   "handoff": {
     "banner": "将以当前会话上下文转交给 {{name}}（@{{handle}}）",
     "sent": "已转交给 {{name}}（@{{handle}}）",
+    "dispatched": "{{name}} 已派发工作任务处理中",
+    "dispatchedMultiple": "{{name}} 已派发 {{count}} 个工作任务处理中",
     "completed": "{{name}} 已回复",
     "failed": "{{name}} 未能完成此次交接",
     "openBot": "打开 Bot",

@@ -173,6 +173,7 @@ import {
   type BotChangeEntry,
   type BotChangeOutcome,
   type BotDispatchEntry,
+  type BotHandoffDispatchRef,
   type BotHandoffEntry,
   type GenUiEntry,
   type ComputerAppEntry,
@@ -4469,19 +4470,44 @@ export class SessionManager {
       after: agentEntryBefore(live.thread),
     }
     this.emit(live, [{ op: 'entry.add', entry }])
+    this.checkpoint(live)
     this.touch(live.id)
     return entry.id
   }
 
-  /** Updates an @Bot handoff row inside a regular session once the Bot replies. */
-  updateBotHandoffEntry(
+  /** Updates an @Bot handoff row inside a regular session, reviving closed unarchived threads as needed. */
+  async updateBotHandoffEntry(
     sessionId: string,
     entryId: string,
-    changes: { status: 'sent' | 'completed' | 'failed'; summary: string | null },
-  ): void {
-    const live = this.live.get(sessionId)
-    if (!live || live.thread.byId[entryId]?.kind !== 'bot_handoff') return
+    changes: {
+      status: 'sent' | 'completed' | 'failed'
+      summary: string | null
+      dispatches?: BotHandoffDispatchRef[]
+    },
+  ): Promise<void> {
+    let live = this.live.get(sessionId)
+    if (!live) {
+      const record = this.records.get(sessionId)
+      // Skip deleted or archived source sessions without unarchiving or spawning an agent.
+      if (!record || record.archivedAt !== undefined) return
+      const stored = await this.readThread(record)
+      const hasEntry = stored?.entries.some(
+        (item) => item.entry.id === entryId && item.entry.kind === 'bot_handoff',
+      )
+      if (!hasEntry) return
+      try {
+        live = await this.revive(sessionId)
+      } catch {
+        return
+      }
+    }
+    if (live.thread.byId[entryId]?.kind !== 'bot_handoff') return
     this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
+    if ((changes.status === 'completed' || changes.status === 'failed') && !this.inFront(live.id)) {
+      live.unread = true
+      this.updateBadge()
+    }
+    this.checkpoint(live)
     this.touch(live.id)
   }
 

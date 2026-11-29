@@ -1464,6 +1464,17 @@ export interface BotDispatchEntry {
   after: string | null
 }
 
+/** Lightweight link to a Bot work request dispatched on behalf of a handoff. */
+export interface BotHandoffDispatchRef {
+  requestId: string
+  title: string
+  status: BotRequestStatus
+  sessionId: string | null
+  targetHostId: string | null
+  projectPath: string
+  projectName: string
+}
+
 /** Lightweight inline row inside a normal session showing an @Bot handoff and its summary. */
 export interface BotHandoffEntry {
   kind: 'bot_handoff'
@@ -1475,6 +1486,8 @@ export interface BotHandoffEntry {
   prompt: string
   status: 'sent' | 'completed' | 'failed'
   summary: string | null
+  /** Optional linked work requests dispatched by the Bot while fulfilling this handoff. */
+  dispatches?: BotHandoffDispatchRef[]
   after: string | null
 }
 
@@ -2648,6 +2661,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.prompt === 'string' &&
         (value.status === 'sent' || value.status === 'completed' || value.status === 'failed') &&
         (value.summary === null || typeof value.summary === 'string') &&
+        (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'plugin_denial':
@@ -2944,6 +2958,19 @@ function isBotChangeOutcome(value: unknown): value is BotChangeOutcome {
     default:
       return false
   }
+}
+
+function isBotHandoffDispatchRef(value: unknown): value is BotHandoffDispatchRef {
+  return (
+    isRecord(value) &&
+    typeof value.requestId === 'string' &&
+    typeof value.title === 'string' &&
+    typeof value.status === 'string' &&
+    (value.sessionId === null || typeof value.sessionId === 'string') &&
+    (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+    typeof value.projectPath === 'string' &&
+    typeof value.projectName === 'string'
+  )
 }
 
 function isPluginAttached(value: unknown): value is PluginAttached {

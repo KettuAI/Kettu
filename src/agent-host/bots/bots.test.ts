@@ -14,6 +14,7 @@ import {
   type BotRemoteCall,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { BotHandoffDispatchRef } from '@shared/thread'
 import { MemoryService } from '../memory/service'
 import { BotManager, type BotSessionBridge } from './manager'
 import {
@@ -128,9 +129,13 @@ function makeFakeSessionBridge() {
     entryId: string
     status: string
     summary: string | null
+    dispatches?: BotHandoffDispatchRef[]
   }> = []
   const workCount = new Map<string, number>()
   const mainSessions = new Map<string, { botId: string; nonEmpty: boolean }>()
+  const repliesBySession = new Map<string, string | null>()
+  const runningSessions = new Set<string>()
+  const handoffUpdateErrors = new Set<string>()
 
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(async ({ bot, title }) => {
@@ -154,7 +159,11 @@ function makeFakeSessionBridge() {
     markBotContextDirty: vi.fn((sessionId) => {
       dirtyMainSessions.push(sessionId)
     }),
-    readLatestReply: vi.fn(async (sessionId) => `Done reply from ${sessionId}`),
+    readLatestReply: vi.fn(async (sessionId) =>
+      repliesBySession.has(sessionId)
+        ? (repliesBySession.get(sessionId) ?? null)
+        : `Done reply from ${sessionId}`,
+    ),
     archiveSession: vi.fn(async (sessionId) => {
       archived.push(sessionId)
     }),
@@ -189,7 +198,7 @@ function makeFakeSessionBridge() {
     countBotMainSessions: (botId) =>
       [...mainSessions.values()].filter((m) => m.botId === botId && m.nonEmpty).length,
     isBotMainNonEmpty: (sessionId) => mainSessions.get(sessionId)?.nonEmpty ?? false,
-    isSessionRunning: () => false,
+    isSessionRunning: (sessionId) => runningSessions.has(sessionId),
     upsertDispatchEntry: vi.fn((sessionId, entry) => {
       dispatches.push({ sessionId, requestId: entry.requestId, status: entry.status })
     }),
@@ -199,10 +208,16 @@ function makeFakeSessionBridge() {
       return entryId
     }),
     updateHandoffEntry: vi.fn((sessionId, entryId, changes) => {
+      if (handoffUpdateErrors.has(sessionId)) {
+        throw new Error(`Source session ${sessionId} is gone`)
+      }
       const row = handoffs.find((h) => h.sessionId === sessionId && h.entryId === entryId)
       if (row) {
         row.status = changes.status
         row.summary = changes.summary
+        if (changes.dispatches !== undefined) {
+          row.dispatches = changes.dispatches
+        }
       }
     }),
   }
@@ -217,6 +232,9 @@ function makeFakeSessionBridge() {
     deletedBots,
     createdMainTitles,
     handoffs,
+    repliesBySession,
+    runningSessions,
+    handoffUpdateErrors,
   }
 }
 
@@ -1277,6 +1295,712 @@ describe('BotManager & BotTools', () => {
       await localManager.dispose()
       await reloaded?.dispose()
       await rm(isolatedDir, { recursive: true, force: true })
+    }
+  })
+
+  it('settles direct-reply handoffs on first main turn and cleans up persisted tracking (#3214)', async () => {
+    const bot = await manager.create({
+      name: 'Direct Bot',
+      handle: 'direct',
+      agentId: 'claude-code',
+    })
+    const { botSessionId, entryId } = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'user-sess-direct',
+      text: 'Explain how retry backoff works',
+    })
+    sessions.repliesBySession.set(botSessionId, 'Exponential backoff starts at 1s and caps at 30s.')
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    const card = sessions.handoffs.find((h) => h.entryId === entryId)
+    expect(card).toMatchObject({
+      sessionId: 'user-sess-direct',
+      status: 'completed',
+      summary: 'Exponential backoff starts at 1s and caps at 30s.',
+    })
+    expect(card?.dispatches).toBeUndefined()
+
+    const persisted = JSON.parse(
+      await readFile(path.join(tmpDir, 'state', 'bots-handoffs.json'), 'utf8'),
+    ) as { handoffs: unknown[] }
+    expect(persisted.handoffs).toEqual([])
+  })
+
+  it('keeps handoff in progress when main dispatches a work session and settles with the final conclusion (#3214)', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+    })
+    const { botSessionId, entryId } = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'user-sess-1',
+      text: 'Fix flaky auth tests in app',
+    })
+
+    // Main turn dispatches a work request and replies with an interim acknowledgment.
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix flaky auth tests',
+      prompt: 'Investigate and fix flaky auth tests',
+      source: { kind: 'main', sessionId: botSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(botSessionId, 'Dispatched a work session to fix the tests.')
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    // Handoff must NOT prematurely complete with the "Dispatched..." acknowledgment.
+    const midCard = sessions.handoffs.find((h) => h.entryId === entryId)
+    expect(midCard?.status).toBe('sent')
+    expect(midCard?.summary).toBeNull()
+    expect(midCard?.dispatches).toEqual([
+      expect.objectContaining({
+        requestId: req.id,
+        title: 'Fix flaky auth tests',
+        status: 'running',
+        sessionId: req.sessionId,
+      }),
+    ])
+
+    // Work session completes and triggers the coalesced main report.
+    const sentBeforeReport = sessions.sent.length
+    sessions.repliesBySession.set(
+      req.sessionId!,
+      'Fixed race in token refresh lock; all 42 auth tests now pass.',
+    )
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeReport))
+
+    // Main summarizes the real work outcome on its follow-up report turn.
+    sessions.repliesBySession.set(
+      botSessionId,
+      'Final conclusion: removed the token refresh race condition and verified all 42 auth tests pass.',
+    )
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    const finalCard = sessions.handoffs.find((h) => h.entryId === entryId)
+    expect(finalCard).toMatchObject({
+      sessionId: 'user-sess-1',
+      status: 'completed',
+      summary:
+        'Final conclusion: removed the token refresh race condition and verified all 42 auth tests pass.',
+    })
+    expect(finalCard?.dispatches?.[0]?.status).toBe('delivered')
+  })
+
+  it('waits for all dispatched requests in a multi-dispatch handoff before settling (#3214)', async () => {
+    const bot = await manager.create({
+      name: 'Release Bot',
+      handle: 'relmulti',
+      agentId: 'claude-code',
+      limits: { maxConcurrent: 3, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 10 },
+    })
+    const { botSessionId, entryId } = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'user-sess-multi',
+      text: 'Update API and CLI docs',
+    })
+
+    const r1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Update API',
+      prompt: 'Update API',
+      source: { kind: 'main', sessionId: botSessionId, hostId: null },
+    })
+    const r2 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Update CLI docs',
+      prompt: 'Update CLI docs',
+      source: { kind: 'main', sessionId: botSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(botSessionId, 'Dispatched two parallel tasks.')
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    expect(sessions.handoffs.find((h) => h.entryId === entryId)?.status).toBe('sent')
+    expect(sessions.handoffs.find((h) => h.entryId === entryId)?.dispatches).toHaveLength(2)
+
+    // First task finishes and wakes main while second task is still running.
+    const sentBeforeR1 = sessions.sent.length
+    sessions.repliesBySession.set(r1.sessionId!, 'API endpoints updated.')
+    await manager.onLocalSessionUpdate({
+      sessionId: r1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeR1))
+    sessions.repliesBySession.set(botSessionId, 'API is done; still waiting on CLI docs.')
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    // Handoff must stay in progress until r2 also finishes.
+    const partialCard = sessions.handoffs.find((h) => h.entryId === entryId)
+    expect(partialCard?.status).toBe('sent')
+    expect(partialCard?.summary).toBeNull()
+    expect(partialCard?.dispatches?.map((d) => d.status)).toEqual(['delivered', 'running'])
+
+    // Second task finishes -> main summarizes both -> handoff completes.
+    const sentBeforeR2 = sessions.sent.length
+    sessions.repliesBySession.set(r2.sessionId!, 'CLI docs updated.')
+    await manager.onLocalSessionUpdate({
+      sessionId: r2.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeR2))
+    sessions.repliesBySession.set(botSessionId, 'Both API and CLI docs are now updated.')
+    await manager.onLocalSessionUpdate({
+      sessionId: botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    const doneCard = sessions.handoffs.find((h) => h.entryId === entryId)
+    expect(doneCard?.status).toBe('completed')
+    expect(doneCard?.summary).toBe('Both API and CLI docs are now updated.')
+    expect(doneCard?.dispatches?.map((d) => d.status)).toEqual(['delivered', 'delivered'])
+  })
+
+  it('marks handoffs as failed when all dispatched work fails or is cancelled (#3214)', async () => {
+    const bot = await manager.create({
+      name: 'Fail Bot',
+      handle: 'failbot',
+      agentId: 'claude-code',
+    })
+
+    // Case 1: dispatched work session fails.
+    const hFail = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'user-sess-fail',
+      text: 'Run broken migration',
+    })
+    const reqFail = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Run migration',
+      prompt: 'Run migration',
+      source: { kind: 'main', sessionId: hFail.botSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(hFail.botSessionId, 'Dispatched migration task.')
+    await manager.onLocalSessionUpdate({
+      sessionId: hFail.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect(sessions.handoffs.find((h) => h.entryId === hFail.entryId)?.status).toBe('sent')
+
+    const sentBeforeFailReport = sessions.sent.length
+    await manager.onLocalSessionUpdate({
+      sessionId: reqFail.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Database migration failed with exit code 1',
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeFailReport))
+    sessions.repliesBySession.set(
+      hFail.botSessionId,
+      'Migration could not complete: Database migration failed with exit code 1.',
+    )
+    await manager.onLocalSessionUpdate({
+      sessionId: hFail.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    const failCard = sessions.handoffs.find((h) => h.entryId === hFail.entryId)
+    expect(failCard?.status).toBe('failed')
+    expect(failCard?.summary).toContain('Database migration failed with exit code 1')
+
+    // Case 2: dispatched work session is cancelled by user (no main report scheduled).
+    const hCancel = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'user-sess-cancel',
+      text: 'Long running refactor',
+    })
+    const reqCancel = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Refactor core',
+      prompt: 'Refactor core',
+      source: { kind: 'main', sessionId: hCancel.botSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(hCancel.botSessionId, 'Dispatched refactor.')
+    await manager.onLocalSessionUpdate({
+      sessionId: hCancel.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    await manager.cancelRequest(reqCancel.id)
+    const cancelCard = sessions.handoffs.find((h) => h.entryId === hCancel.entryId)
+    expect(cancelCard?.status).toBe('failed')
+    expect(cancelCard?.summary).toContain('cancelled')
+    expect(cancelCard?.dispatches?.[0]?.status).toBe('cancelled')
+  })
+
+  it('tracks concurrent handoffs to the same Bot independently without overwriting or cross-leaking (#3214)', async () => {
+    const bot = await manager.create({
+      name: 'Shared Bot',
+      handle: 'shared',
+      agentId: 'claude-code',
+      limits: { maxConcurrent: 4, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 10 },
+    })
+
+    // Case 1: H1 (dispatches R1) and H2 (direct reply) arrive back-to-back while main is busy.
+    const h1 = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'sess-alpha',
+      text: 'Deploy staging',
+    })
+    const h2 = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'sess-beta',
+      text: 'What is our Node version?',
+    })
+
+    // Turn 1 handles H1 and dispatches R1.
+    const r1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Deploy staging',
+      prompt: 'Deploy staging',
+      source: { kind: 'main', sessionId: h1.botSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(h1.botSessionId, 'Dispatched staging deployment.')
+    await manager.onLocalSessionUpdate({
+      sessionId: h1.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    expect(sessions.handoffs.find((h) => h.entryId === h1.entryId)?.status).toBe('sent')
+    expect(sessions.handoffs.find((h) => h.entryId === h2.entryId)?.status).toBe('sent')
+
+    // Turn 2 handles H2 directly without dispatching.
+    sessions.repliesBySession.set(h1.botSessionId, 'We run Node 22.13.')
+    await manager.onLocalSessionUpdate({
+      sessionId: h1.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    expect(sessions.handoffs.find((h) => h.entryId === h2.entryId)).toMatchObject({
+      sessionId: 'sess-beta',
+      status: 'completed',
+      summary: 'We run Node 22.13.',
+    })
+    expect(sessions.handoffs.find((h) => h.entryId === h1.entryId)?.status).toBe('sent')
+
+    // Now R1 finishes and settles H1 in sess-alpha.
+    const sentBeforeR1Report = sessions.sent.length
+    sessions.repliesBySession.set(r1.sessionId!, 'Staging deployed at commit abc1234.')
+    await manager.onLocalSessionUpdate({
+      sessionId: r1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeR1Report))
+    sessions.repliesBySession.set(h1.botSessionId, 'Staging deployment succeeded (abc1234).')
+    await manager.onLocalSessionUpdate({
+      sessionId: h1.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    expect(sessions.handoffs.find((h) => h.entryId === h1.entryId)).toMatchObject({
+      sessionId: 'sess-alpha',
+      status: 'completed',
+      summary: 'Staging deployment succeeded (abc1234).',
+    })
+
+    // Case 2: two concurrent dispatched handoffs whose work finishes in the same debounce window
+    // settle independently from their own work requests without leaking summaries across sessions.
+    const batchDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-batch-'))
+    const batchSessions = makeFakeSessionBridge()
+    const batchProjects: Project[] = [
+      { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+    ]
+    const batchManager = new BotManager({
+      userDataPath: batchDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => batchProjects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: batchSessions.bridge,
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 120,
+    })
+    try {
+      await batchManager.load()
+      const batchBot = await batchManager.create({
+        name: 'Batch Bot',
+        handle: 'batchbot',
+        agentId: 'claude-code',
+        limits: { maxConcurrent: 4, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 10 },
+      })
+      const hA = await batchManager.handoff({
+        botId: batchBot.id,
+        sessionId: 'sess-concurrent-a',
+        text: 'Audit billing',
+      })
+      const hB = await batchManager.handoff({
+        botId: batchBot.id,
+        sessionId: 'sess-concurrent-b',
+        text: 'Audit search',
+      })
+      const reqA = await batchManager.dispatch({
+        botId: batchBot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Audit billing',
+        prompt: 'Audit billing',
+        source: { kind: 'main', sessionId: hA.botSessionId, hostId: null },
+      })
+      batchSessions.repliesBySession.set(hA.botSessionId, 'Dispatched billing audit.')
+      await batchManager.onLocalSessionUpdate({
+        sessionId: hA.botSessionId,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      const reqB = await batchManager.dispatch({
+        botId: batchBot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Audit search',
+        prompt: 'Audit search',
+        source: { kind: 'main', sessionId: hB.botSessionId, hostId: null },
+      })
+      batchSessions.repliesBySession.set(hB.botSessionId, 'Dispatched search audit.')
+      await batchManager.onLocalSessionUpdate({
+        sessionId: hB.botSessionId,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      const sentBeforeBatchReport = batchSessions.sent.length
+      batchSessions.repliesBySession.set(reqA.sessionId!, 'Billing audit clean: zero leaks.')
+      batchSessions.repliesBySession.set(reqB.sessionId!, 'Search index rebuilt cleanly.')
+      await Promise.all([
+        batchManager.onLocalSessionUpdate({
+          sessionId: reqA.sessionId!,
+          status: 'ready',
+          permissionCount: 0,
+        }),
+        batchManager.onLocalSessionUpdate({
+          sessionId: reqB.sessionId!,
+          status: 'ready',
+          permissionCount: 0,
+        }),
+      ])
+      await vi.waitFor(() =>
+        expect(batchSessions.sent.length).toBeGreaterThan(sentBeforeBatchReport),
+      )
+
+      expect(batchSessions.handoffs.find((h) => h.entryId === hA.entryId)).toMatchObject({
+        sessionId: 'sess-concurrent-a',
+        status: 'completed',
+        summary: 'Billing audit clean: zero leaks.',
+      })
+      expect(batchSessions.handoffs.find((h) => h.entryId === hB.entryId)).toMatchObject({
+        sessionId: 'sess-concurrent-b',
+        status: 'completed',
+        summary: 'Search index rebuilt cleanly.',
+      })
+    } finally {
+      await batchManager.dispose()
+      await rm(batchDir, { recursive: true, force: true })
+    }
+  })
+
+  it('handles follow-up dispatch during summary turn and skips busy non-handoff turns (#3214)', async () => {
+    const bot = await manager.create({
+      name: 'Iterative Bot',
+      handle: 'iter',
+      agentId: 'claude-code',
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+
+    // Main is busy with an unrelated user turn when handoff arrives.
+    sessions.runningSessions.add(mainSessionId)
+    const { entryId } = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'sess-busy-main',
+      text: 'Fix build and verify',
+    })
+    sessions.runningSessions.delete(mainSessionId)
+
+    // Unrelated user turn finishes first: must NOT settle the queued handoff.
+    sessions.repliesBySession.set(mainSessionId, 'Unrelated chat reply.')
+    await manager.onLocalSessionUpdate({
+      sessionId: mainSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect(sessions.handoffs.find((h) => h.entryId === entryId)?.status).toBe('sent')
+
+    // Now handoff initial turn runs and dispatches r1.
+    const r1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix build',
+      prompt: 'Fix build',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(mainSessionId, 'Dispatched build fix.')
+    await manager.onLocalSessionUpdate({
+      sessionId: mainSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    // r1 completes, wakes main summary turn, and main dispatches a follow-up verification r2.
+    const sentBeforeFollowUpReport = sessions.sent.length
+    sessions.repliesBySession.set(r1.sessionId!, 'Build fixed.')
+    await manager.onLocalSessionUpdate({
+      sessionId: r1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeFollowUpReport))
+
+    const r2 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Verify build',
+      prompt: 'Run smoke tests',
+      source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(mainSessionId, 'Dispatched follow-up verification.')
+    await manager.onLocalSessionUpdate({
+      sessionId: mainSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect(sessions.handoffs.find((h) => h.entryId === entryId)?.status).toBe('sent')
+    expect(sessions.handoffs.find((h) => h.entryId === entryId)?.dispatches).toHaveLength(2)
+
+    // r2 completes -> main gives final summary -> handoff settles.
+    const sentBeforeFinalReport = sessions.sent.length
+    sessions.repliesBySession.set(r2.sessionId!, 'Smoke tests passed.')
+    await manager.onLocalSessionUpdate({
+      sessionId: r2.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeFinalReport))
+    sessions.repliesBySession.set(mainSessionId, 'Build fixed and smoke tests passed.')
+    await manager.onLocalSessionUpdate({
+      sessionId: mainSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    expect(sessions.handoffs.find((h) => h.entryId === entryId)).toMatchObject({
+      status: 'completed',
+      summary: 'Build fixed and smoke tests passed.',
+    })
+  })
+
+  it('recovers persisted handoffs across host restart and tolerates deleted source sessions (#3214)', async () => {
+    const bot = await manager.create({
+      name: 'Persistent Bot',
+      handle: 'persist',
+      agentId: 'claude-code',
+      limits: { maxConcurrent: 4, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 10 },
+    })
+
+    // H1 stays active across restart (work session finishes after restart).
+    const h1 = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'sess-restart-live',
+      text: 'Run nightly benchmark',
+    })
+    const r1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Run benchmark',
+      prompt: 'Run benchmark',
+      source: { kind: 'main', sessionId: h1.botSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(h1.botSessionId, 'Dispatched benchmark.')
+    await manager.onLocalSessionUpdate({
+      sessionId: h1.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    // H2 points to a source session whose update throws (simulating a deleted source session).
+    const h2 = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'sess-deleted',
+      text: 'Inspect logs',
+    })
+    const r2 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Inspect logs',
+      prompt: 'Inspect logs',
+      source: { kind: 'main', sessionId: h2.botSessionId, hostId: null },
+    })
+    sessions.repliesBySession.set(h2.botSessionId, 'Dispatched log inspection.')
+    await manager.onLocalSessionUpdate({
+      sessionId: h2.botSessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+
+    // Simulate host restart before r1 or r2 finishes.
+    await manager.dispose()
+    sessions.handoffUpdateErrors.add('sess-deleted')
+
+    const projects: Project[] = [
+      { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+    ]
+    const agents: AgentStatus[] = [fakeAgent('claude-code', 'Claude Code', true)]
+    const restarted = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => agents,
+      sessions: sessions.bridge,
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    try {
+      await restarted.load()
+
+      // H2 finishes first: source session error is swallowed cleanly and does not block H1.
+      const sentBeforeH2Report = sessions.sent.length
+      sessions.repliesBySession.set(r2.sessionId!, 'No critical errors in logs.')
+      await restarted.onLocalSessionUpdate({
+        sessionId: r2.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeH2Report))
+      sessions.repliesBySession.set(h2.botSessionId, 'Log inspection found no issues.')
+      await restarted.onLocalSessionUpdate({
+        sessionId: h2.botSessionId,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      // H1 finishes after restart -> main summarizes -> source session card updates cleanly.
+      const sentBeforeH1Report = sessions.sent.length
+      sessions.repliesBySession.set(r1.sessionId!, 'Throughput improved by 18%.')
+      await restarted.onLocalSessionUpdate({
+        sessionId: r1.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeH1Report))
+      sessions.repliesBySession.set(h1.botSessionId, 'Benchmark finished: +18% throughput.')
+      await restarted.onLocalSessionUpdate({
+        sessionId: h1.botSessionId,
+        status: 'ready',
+        permissionCount: 0,
+      })
+
+      expect(sessions.handoffs.find((h) => h.entryId === h1.entryId)).toMatchObject({
+        sessionId: 'sess-restart-live',
+        status: 'completed',
+        summary: 'Benchmark finished: +18% throughput.',
+      })
+
+      // Also verify restart recovery when a work request already reached terminal state before restart
+      // (e.g. crash occurred during the debounce window before main summary ran).
+      const h3 = await restarted.handoff({
+        botId: bot.id,
+        sessionId: 'sess-restart-terminal',
+        text: 'Generate changelog',
+      })
+      const r3 = await restarted.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Generate changelog',
+        prompt: 'Generate changelog',
+        source: { kind: 'main', sessionId: h3.botSessionId, hostId: null },
+      })
+      sessions.repliesBySession.set(h3.botSessionId, 'Dispatched changelog generation.')
+      await restarted.onLocalSessionUpdate({
+        sessionId: h3.botSessionId,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      sessions.repliesBySession.set(r3.sessionId!, 'Changelog generated for v0.2.0.')
+      await restarted.onLocalSessionUpdate({
+        sessionId: r3.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      // Dispose immediately before the debounce timer fires to simulate a mid-report restart.
+      await restarted.dispose()
+
+      const restartedAgain = new BotManager({
+        userDataPath: tmpDir,
+        platform: 'darwin',
+        hostName: () => 'MacBook Pro',
+        settings: () => settings,
+        projects: () => projects,
+        agents: () => agents,
+        sessions: sessions.bridge,
+        emit: (event) => events.push(event),
+        log: () => {},
+        reportDebounceMs: 10,
+      })
+      try {
+        await restartedAgain.load()
+        expect(sessions.handoffs.find((h) => h.entryId === h3.entryId)).toMatchObject({
+          sessionId: 'sess-restart-terminal',
+          status: 'completed',
+          summary: 'Changelog generated for v0.2.0.',
+        })
+      } finally {
+        await restartedAgain.dispose()
+      }
+    } finally {
+      await restarted.dispose()
     }
   })
 })

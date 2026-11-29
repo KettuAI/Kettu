@@ -1,7 +1,17 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
 // empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
 
-import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import {
   BOT_AVATAR_MAX_BYTES,
@@ -54,10 +64,33 @@ export interface StoredBot {
   roleMarkdown: string
 }
 
+/** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
+export type BotHandoffPhase = 'awaiting_main' | 'waiting_requests' | 'awaiting_summary'
+
+/** Persisted tracking record for an in-flight @Bot handoff awaiting its final outcome. */
+export interface BotHandoffRecord {
+  id: string
+  botId: string
+  sourceSessionId: string
+  entryId: string
+  prompt: string
+  phase: BotHandoffPhase
+  /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
+  requestIds: string[]
+  createdAt: number
+  updatedAt: number
+}
+
 /** On-disk dispatch ledger envelope. */
 interface RequestsEnvelope {
   version: 1
   requests: BotRequest[]
+}
+
+/** On-disk active handoffs envelope. */
+interface HandoffsEnvelope {
+  version: 1
+  handoffs: BotHandoffRecord[]
 }
 
 const MAX_STORED_REQUESTS = 500
@@ -323,10 +356,56 @@ function parseRequest(raw: unknown): BotRequest | null {
   }
 }
 
+function parseHandoff(raw: unknown): BotHandoffRecord | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (
+    typeof o.id !== 'string' ||
+    o.id.length === 0 ||
+    typeof o.botId !== 'string' ||
+    !BOT_ID_RE.test(o.botId) ||
+    typeof o.sourceSessionId !== 'string' ||
+    o.sourceSessionId.length === 0 ||
+    typeof o.entryId !== 'string' ||
+    o.entryId.length === 0 ||
+    (o.phase !== 'awaiting_main' &&
+      o.phase !== 'waiting_requests' &&
+      o.phase !== 'awaiting_summary')
+  ) {
+    return null
+  }
+  const seen = new Set<string>()
+  const requestIds: string[] = []
+  if (Array.isArray(o.requestIds)) {
+    for (const item of o.requestIds) {
+      if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
+        seen.add(item)
+        requestIds.push(item)
+      }
+    }
+  }
+  const createdAt =
+    typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
+  const updatedAt =
+    typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : createdAt
+  return {
+    id: o.id,
+    botId: o.botId,
+    sourceSessionId: o.sourceSessionId,
+    entryId: o.entryId,
+    prompt: typeof o.prompt === 'string' ? o.prompt : '',
+    phase: o.phase,
+    requestIds,
+    createdAt,
+    updatedAt,
+  }
+}
+
 /** File-backed storage for Bot configs, ROLE.md files, avatars, and dispatch ledger. */
 export class BotStorage {
   readonly botsRoot: string
   readonly requestsFile: string
+  readonly handoffsFile: string
 
   constructor(
     userDataPath: string,
@@ -334,6 +413,7 @@ export class BotStorage {
   ) {
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
+    this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
   }
 
   /** Directory holding a single Bot's files. */
@@ -487,7 +567,12 @@ export class BotStorage {
       const buffer = Buffer.allocUnsafe(Math.min(info.size, readLimit))
       let totalRead = 0
       while (totalRead < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, totalRead, buffer.length - totalRead, totalRead)
+        const { bytesRead } = await handle.read(
+          buffer,
+          totalRead,
+          buffer.length - totalRead,
+          totalRead,
+        )
         if (bytesRead === 0) break
         totalRead += bytesRead
       }
@@ -498,7 +583,8 @@ export class BotStorage {
           return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
         }
       }
-      const truncated = totalRead > BOT_WORKSPACE_READ_MAX_BYTES || info.size > BOT_WORKSPACE_READ_MAX_BYTES
+      const truncated =
+        totalRead > BOT_WORKSPACE_READ_MAX_BYTES || info.size > BOT_WORKSPACE_READ_MAX_BYTES
       const slice = truncated ? sample.subarray(0, BOT_WORKSPACE_READ_MAX_BYTES) : sample
       const content = new TextDecoder('utf-8', { fatal: false }).decode(slice)
       return { path: relPosix, content, truncated, size: info.size, binary: false }
@@ -684,22 +770,50 @@ export class BotStorage {
     }
   }
 
-  /** Atomically persists the dispatch ledger (keeps all active/waiting items plus up to 500 recent). */
-  async saveRequests(requests: readonly BotRequest[]): Promise<void> {
+  /** Atomically persists the dispatch ledger (keeps all active/waiting/pinned items plus up to 500 recent). */
+  async saveRequests(
+    requests: readonly BotRequest[],
+    pinnedIds?: ReadonlySet<string>,
+  ): Promise<void> {
     const active = requests.filter(
       (r) =>
         r.status === 'received' ||
         r.status === 'queued' ||
         r.status === 'waiting_host' ||
         r.status === 'running' ||
-        r.status === 'waiting_user',
+        r.status === 'waiting_user' ||
+        pinnedIds?.has(r.id) === true,
     )
+    const activeSet = new Set(active)
     const rest = requests
-      .filter((r) => !active.includes(r))
+      .filter((r) => !activeSet.has(r))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, Math.max(0, MAX_STORED_REQUESTS - active.length))
     const kept = [...active, ...rest].sort((a, b) => b.createdAt - a.createdAt)
     const payload: RequestsEnvelope = { version: 1, requests: kept }
     await writeFileAtomic(this.requestsFile, `${JSON.stringify(payload, null, 2)}\n`)
+  }
+
+  /** Loads in-flight @Bot handoffs persisted across host restarts. */
+  async loadHandoffs(): Promise<BotHandoffRecord[]> {
+    const text = await readText(this.handoffsFile)
+    if (!text) return []
+    try {
+      const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
+      if (!Array.isArray(parsed.handoffs)) return []
+      return parsed.handoffs
+        .map(parseHandoff)
+        .filter((item): item is BotHandoffRecord => item !== null)
+    } catch (error) {
+      this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
+      return []
+    }
+  }
+
+  /** Atomically persists in-flight @Bot handoffs ordered by creation time. */
+  async saveHandoffs(handoffs: readonly BotHandoffRecord[]): Promise<void> {
+    const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
+    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered }
+    await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload, null, 2)}\n`)
   }
 }
