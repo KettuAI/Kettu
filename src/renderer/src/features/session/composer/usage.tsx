@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -1389,9 +1389,58 @@ function itemLabel(item: PlanLimitItem): string {
   return limitLabel(item.limit)
 }
 
+/** Taller than any plan limit card can be, px: a card with its meta row wrapped is about 66. */
+const WAVE_CARD_ROWS = 80
+
 /**
- * 单张一体化零接缝柔波液面 SVG：
- * 整片液面与前后双波在单张 SVG 内连续绘制，避免任何 DPI 或界面缩放下出现拼接竖缝。
+ * A wave layer repeats its edge every `length` px and slides by exactly that far per loop, so
+ * the flow never jumps. The layer is taller than the card by one length to stay covered.
+ */
+interface PlanWave {
+  length: number
+  seconds: number
+  rows: number
+}
+
+const planWave = (length: number, seconds: number): PlanWave => ({
+  length,
+  seconds,
+  rows: WAVE_CARD_ROWS + length,
+})
+
+/** The front edge flows up and the back one down, a little longer and slower. */
+const FRONT_WAVE = planWave(40, 5.4)
+const BACK_WAVE = planWave(58, 7.2)
+
+/** A cosine edge, one point per pixel row, as the points of an SVG path. */
+function waveEdge(x: number, amp: number, wave: PlanWave, phase: number): string {
+  const points: string[] = []
+  for (let y = 0; y <= wave.rows; y++) {
+    const edge = x + amp * Math.cos((2 * Math.PI * y) / wave.length + phase)
+    points.push(`${edge.toFixed(2)} ${y}`)
+  }
+  return points.join(' L ')
+}
+
+/** A fixed phase per card, spread by a multiplicative hash, so cards never move in step. */
+function wavePhase(seed: string): number {
+  let hash = 0
+  for (const char of seed) hash = Math.imul(hash ^ char.charCodeAt(0), 2654435761)
+  return ((hash >>> 0) / 2 ** 32) * 2 * Math.PI
+}
+
+function waveStyle({ length, seconds, rows }: PlanWave): CSSProperties {
+  return {
+    height: rows,
+    '--wave-length': `${length}px`,
+    '--wave-seconds': `${seconds}s`,
+  } as CSSProperties
+}
+
+/**
+ * The water of a plan limit card. Each wave is an SVG in a box that a CSS animation slides along
+ * the edge. The box carries the animation because an SVG root's own is not run by the compositor
+ * and would cost the main thread every frame.
  */
 function PlanWaveFill({ percent, wide }: { percent: number; wide: boolean }) {
   const uid = useId()
@@ -1400,7 +1449,7 @@ function PlanWaveFill({ percent, wide }: { percent: number; wide: boolean }) {
   const width = wide ? 280 : 150
   const height = 60
 
-  // 满槽（>=99%）：整块平顺液面 + 顶部极细玻璃微高光
+  // Full: flat water with a thin glint along the top
   if (percent >= 99) {
     return (
       <svg
@@ -1427,73 +1476,58 @@ function PlanWaveFill({ percent, wide }: { percent: number; wide: boolean }) {
     )
   }
 
-  // 极低非零值保留至少 12px 视觉波幅，避免警示液面消失或压成直线
-  const rawX = (percent / 100) * width
-  const x = Math.max(12, Math.min(width - 4, rawX))
-  const amp = percent <= 10 ? 2.1 : 3.2
-  const backOffset = percent <= 10 ? 2.4 : 3.6
-
-  const frontPath = [
-    'M -2 -10',
-    `L ${(x + 0.2).toFixed(1)} -10`,
-    `C ${(x - amp).toFixed(1)} 6, ${(x + amp).toFixed(1)} 22, ${(x - amp * 0.4).toFixed(1)} 36`,
-    `C ${(x - amp * 1.1).toFixed(1)} 48, ${(x + amp * 0.9).toFixed(1)} 58, ${x.toFixed(1)} 70`,
-    'L -2 70 Z',
-  ].join(' ')
-
-  const frontEdge = [
-    `M ${(x + 0.2).toFixed(1)} -10`,
-    `C ${(x - amp).toFixed(1)} 6, ${(x + amp).toFixed(1)} 22, ${(x - amp * 0.4).toFixed(1)} 36`,
-    `C ${(x - amp * 1.1).toFixed(1)} 48, ${(x + amp * 0.9).toFixed(1)} 58, ${x.toFixed(1)} 70`,
-  ].join(' ')
-
-  const bx = Math.min(width - 1, x + backOffset)
-  const backPath = [
-    'M -2 -10',
-    `L ${(bx - 0.5).toFixed(1)} -10`,
-    `C ${(bx + amp).toFixed(1)} 8, ${(bx - amp * 0.9).toFixed(1)} 24, ${(bx + amp * 0.5).toFixed(1)} 40`,
-    `C ${(bx + amp).toFixed(1)} 52, ${(bx - amp * 0.6).toFixed(1)} 62, ${bx.toFixed(1)} 70`,
-    'L -2 70 Z',
-  ].join(' ')
+  // A very low value keeps at least 12px of water so a warning never vanishes
+  const x = Math.max(12, Math.min(width - 4, (percent / 100) * width))
+  const low = percent <= 10
+  const amp = low ? 2 : 3
+  const phase = wavePhase(uid)
+  // The back edge sits a little ahead of the front and out of step with it
+  const bx = Math.min(width - 1, x + (low ? 2.4 : 3.6))
+  const frontEdge = waveEdge(x, amp, FRONT_WAVE, phase)
+  const backEdge = waveEdge(bx, amp * 0.8, BACK_WAVE, phase * 1.7 + 1)
 
   const frontGradId = `${uid}-f`
   const backGradId = `${uid}-b`
 
   return (
-    <svg
-      className="kettu-limit__wave"
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      aria-hidden
-    >
-      <defs>
-        <linearGradient id={frontGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop
-            offset="0%"
-            style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
+    <span className="kettu-limit__wave" aria-hidden>
+      <span className="kettu-limit__wave-back" style={waveStyle(BACK_WAVE)}>
+        <svg viewBox={`0 0 ${width} ${BACK_WAVE.rows}`} preserveAspectRatio="none">
+          <defs>
+            <linearGradient id={backGradId} x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0 }} />
+              <stop offset="72%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0.03 }} />
+              <stop
+                offset="100%"
+                style={{ stopColor: 'var(--wave-alt)', stopOpacity: 'var(--plan-wave-back)' }}
+              />
+            </linearGradient>
+          </defs>
+          <path d={`M -4 0 L ${backEdge} L -4 ${BACK_WAVE.rows} Z`} fill={`url(#${backGradId})`} />
+        </svg>
+      </span>
+      <span className="kettu-limit__wave-front" style={waveStyle(FRONT_WAVE)}>
+        <svg viewBox={`0 0 ${width} ${FRONT_WAVE.rows}`} preserveAspectRatio="none">
+          <defs>
+            <linearGradient id={frontGradId} x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop
+                offset="0%"
+                style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
+              />
+              <stop
+                offset="100%"
+                style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
+              />
+            </linearGradient>
+          </defs>
+          <path
+            d={`M -4 0 L ${frontEdge} L -4 ${FRONT_WAVE.rows} Z`}
+            fill={`url(#${frontGradId})`}
           />
-          <stop
-            offset="100%"
-            style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
-          />
-        </linearGradient>
-        <linearGradient id={backGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0 }} />
-          <stop offset="72%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0.03 }} />
-          <stop
-            offset="100%"
-            style={{ stopColor: 'var(--wave-alt)', stopOpacity: 'var(--plan-wave-back)' }}
-          />
-        </linearGradient>
-      </defs>
-      <g className="kettu-limit__wave-back">
-        <path d={backPath} fill={`url(#${backGradId})`} />
-      </g>
-      <g className="kettu-limit__wave-front">
-        <path d={frontPath} fill={`url(#${frontGradId})`} />
-        <path d={frontEdge} className="kettu-limit__wave-edge" />
-      </g>
-    </svg>
+          <path d={`M ${frontEdge}`} className="kettu-limit__wave-edge" />
+        </svg>
+      </span>
+    </span>
   )
 }
 
