@@ -37,6 +37,7 @@ const mockBotsState = {
   refreshTargets: vi.fn(async () => []),
   create: vi.fn(),
   update: vi.fn(),
+  remove: vi.fn(),
   uploadAvatar: vi.fn(),
   setPaused: vi.fn(),
   resetMain: vi.fn(),
@@ -239,5 +240,22 @@ describe('Bot targets UI surfaces (#3112)', () => {
     expect(emptyHtml).not.toContain('MacBook Pro')
     expect(emptyHtml).not.toContain('Linux Build Box')
     expect(emptyHtml).toContain(enBots.work.noAuthorizedTargets)
+  })
+
+  it('renders native Kettu BotEditorPage layout without raw <select>, with live preview rail and edit danger zone', () => {
+    const newHtml = renderToStaticMarkup(createElement(BotEditorPage, { botId: null }))
+    expect(newHtml).not.toContain('<select')
+    expect(newHtml).toContain('kbe-bar')
+    expect(newHtml).toContain('kbe-rail')
+    expect(newHtml).toContain(enBots.editor.previewTitle)
+    expect(newHtml).toContain(enBots.avatar.shortPresets.architect)
+    expect(newHtml).not.toContain(enBots.editor.dangerTitle)
+
+    const existingBot = makeBotView({ id: 'bot-edit001', name: 'PR Reviewer', handle: 'reviewer' })
+    mockBotsState.byId = { [existingBot.id]: existingBot }
+    const editHtml = renderToStaticMarkup(createElement(BotEditorPage, { botId: existingBot.id }))
+    expect(editHtml).toContain(enBots.editor.dangerTitle)
+    expect(editHtml).toContain(enBots.saveChanges)
+    expect(editHtml).not.toContain(enBots.editor.examplesTitle)
   })
 })

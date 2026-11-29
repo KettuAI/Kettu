@@ -1,7 +1,7 @@
-// Bot avatar picker supporting 8 flagship origami animal portraits, 1-2 char monograms, and
-// center-cropped local image uploads compressed under 64 KB.
+// Integrated Bot avatar picker supporting 8 flagship origami portraits (short labels, zero truncation),
+// 1-2 char monograms with 8 two-tone palettes, and center-cropped local image uploads <= 64 KB.
 
-import { useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
 import { ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -14,7 +14,6 @@ import {
 } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { cn } from '@renderer/lib/utils'
 import { BotAvatar, BotPresetGlyph } from './bot-avatar'
 
 type Tab = 'preset' | 'monogram' | 'upload'
@@ -92,6 +91,14 @@ export function AvatarPicker({
   )
   const [uploadError, setUploadError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const prevKindRef = useRef(value.kind)
+
+  // Keep the active tab in sync when an external preset template replaces the avatar kind.
+  useEffect(() => {
+    if (prevKindRef.current === value.kind) return
+    prevKindRef.current = value.kind
+    setTab(value.kind === 'image' ? 'upload' : value.kind === 'monogram' ? 'monogram' : 'preset')
+  }, [value.kind])
 
   const currentPalette: BotAvatarPalette = value.kind === 'image' ? 'fox' : value.palette
   const currentPreset = value.kind === 'preset' ? value.preset : 'architect'
@@ -117,153 +124,161 @@ export function AvatarPicker({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-(--border-subtle) bg-(--bg-subtle)/50 p-3.5">
-      <div className="flex items-center gap-3.5">
-        <BotAvatar
-          avatar={value}
-          name={name || 'Bot'}
-          botId={botId}
-          imageDataUrl={pendingUpload?.previewUrl ?? null}
-          size={64}
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <span className="text-small font-medium text-primary">{t('avatar.title')}</span>
-          <div className="inline-flex w-fit rounded-lg bg-(--bg-subtle) p-0.5">
-            {(
-              [
-                ['preset', t('avatar.tabPresets')],
-                ['monogram', t('avatar.tabMonogram')],
-                ['upload', t('avatar.tabUpload')],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setTab(id)
-                  if (id === 'preset') {
-                    onUploadReady(null)
-                    onChange({ kind: 'preset', preset: currentPreset, palette: currentPalette })
-                  } else if (id === 'monogram') {
-                    onUploadReady(null)
-                    onChange({
-                      kind: 'monogram',
-                      text: currentText || 'B',
-                      palette: currentPalette,
-                    })
-                  }
-                }}
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-caption font-medium transition-colors',
-                  tab === id
-                    ? 'bg-(--bg-raised) text-primary shadow-xs'
-                    : 'text-tertiary hover:text-primary',
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+    <>
+      <div className="kbe-row kbe-row--attached">
+        <span className="kbe-label">
+          <b>{t('avatar.title')}</b>
+          <small>{t('avatar.subtitle')}</small>
+        </span>
+        <div className="kbe-seg" role="tablist" aria-label={t('avatar.title')}>
+          {(
+            [
+              ['preset', t('avatar.tabPresets')],
+              ['monogram', t('avatar.tabMonogram')],
+              ['upload', t('avatar.tabUpload')],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              data-active={tab === id ? 'true' : undefined}
+              onClick={() => {
+                setTab(id)
+                if (id === 'preset') {
+                  onUploadReady(null)
+                  onChange({ kind: 'preset', preset: currentPreset, palette: currentPalette })
+                } else if (id === 'monogram') {
+                  onUploadReady(null)
+                  onChange({
+                    kind: 'monogram',
+                    text: currentText || 'B',
+                    palette: currentPalette,
+                  })
+                }
+              }}
+              className="kbe-seg__opt"
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {tab === 'preset' && (
-        <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
-          {BOT_AVATAR_PRESETS.map((preset) => {
-            const active = value.kind === 'preset' && value.preset === preset
-            return (
-              <button
-                key={preset}
-                type="button"
-                title={t(`avatar.presets.${preset}`)}
-                onClick={() => onChange({ kind: 'preset', preset, palette: currentPalette })}
-                className={cn(
-                  'flex flex-col items-center gap-1.5 rounded-xl border p-1.5 text-secondary transition-all',
-                  active
-                    ? 'border-(--control-on) bg-(--control-on-tint) text-primary ring-1 ring-(--control-on)/40'
-                    : 'border-transparent bg-(--bg-surface) hover:border-(--border-default)',
-                )}
-              >
-                <BotPresetGlyph
-                  preset={preset}
-                  className="size-10 border border-(--border-subtle)"
-                />
-                <span className="w-full truncate text-center text-[10px] text-tertiary">
-                  {t(`avatar.presets.${preset}`)}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-
-      {tab === 'monogram' && (
-        <>
-          <div className="flex items-center gap-2">
-            <label className="text-caption text-secondary">{t('avatar.monogramLabel')}</label>
-            <input
-              type="text"
-              maxLength={2}
-              value={value.kind === 'monogram' ? value.text : currentText}
-              onChange={(e) =>
-                onChange({
-                  kind: 'monogram',
-                  text: e.target.value.slice(0, 2) || 'B',
-                  palette: currentPalette,
-                })
-              }
-              className="h-8 w-20 rounded-md border border-(--border-default) bg-(--bg-surface) px-2 text-center text-sm font-semibold uppercase focus:border-(--focus) focus:outline-none"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-caption text-tertiary">{t('avatar.paletteLabel')}</span>
-            {BOT_AVATAR_PALETTES.map((palette) => {
-              const active = currentPalette === palette
+      <div className="kbe-subblock">
+        {tab === 'preset' && (
+          <div className="kbe-origami-grid">
+            {BOT_AVATAR_PRESETS.map((preset) => {
+              const active = value.kind === 'preset' && value.preset === preset
               return (
                 <button
-                  key={palette}
+                  key={preset}
                   type="button"
-                  aria-label={t(`avatar.palettes.${palette}`)}
-                  title={t(`avatar.palettes.${palette}`)}
-                  onClick={() => onChange({ kind: 'monogram', text: currentText || 'B', palette })}
-                  className={cn(
-                    'size-5 rounded-full transition-transform',
-                    active
-                      ? 'scale-110 ring-2 ring-(--focus) ring-offset-2 ring-offset-(--bg-app)'
-                      : '',
-                  )}
-                  style={SWATCH_COLOR[palette]}
-                />
+                  title={t(`avatar.presets.${preset}`)}
+                  aria-pressed={active}
+                  data-active={active ? 'true' : undefined}
+                  onClick={() => onChange({ kind: 'preset', preset, palette: currentPalette })}
+                  className="kbe-origami-btn"
+                >
+                  <BotPresetGlyph preset={preset} className="kbe-origami-btn__img" />
+                  <span className="kbe-origami-btn__name">
+                    {t(`avatar.shortPresets.${preset}`)}
+                  </span>
+                </button>
               )
             })}
           </div>
-        </>
-      )}
+        )}
 
-      {tab === 'upload' && (
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-2.5">
-            <input
-              ref={inputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={(e) => void handleFile(e)}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => inputRef.current?.click()}
+        {tab === 'monogram' && (
+          <div className="kbe-monogram-bar">
+            <div className="kbe-monogram-lead">
+              <BotAvatar
+                avatar={value}
+                name={name || 'Bot'}
+                botId={botId}
+                imageDataUrl={pendingUpload?.previewUrl ?? null}
+                size={40}
+              />
+              <input
+                type="text"
+                maxLength={2}
+                aria-label={t('avatar.monogramLabel')}
+                value={value.kind === 'monogram' ? value.text : currentText}
+                onChange={(e) =>
+                  onChange({
+                    kind: 'monogram',
+                    text: e.target.value.slice(0, 2) || 'B',
+                    palette: currentPalette,
+                  })
+                }
+                className="kbe-monogram-input"
+              />
+            </div>
+            <div
+              className="kbe-palette-row"
+              role="radiogroup"
+              aria-label={t('avatar.paletteLabel')}
             >
-              <Glyph icon={ImageUploadIcon} size={14} />
-              {t('avatar.uploadButton')}
-            </Button>
-            <span className="text-caption text-tertiary">{t('avatar.uploadHint')}</span>
+              {BOT_AVATAR_PALETTES.map((palette) => {
+                const active = currentPalette === palette
+                return (
+                  <button
+                    key={palette}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    aria-label={t(`avatar.palettes.${palette}`)}
+                    title={t(`avatar.palettes.${palette}`)}
+                    data-active={active ? 'true' : undefined}
+                    onClick={() =>
+                      onChange({ kind: 'monogram', text: currentText || 'B', palette })
+                    }
+                    className="kbe-swatch"
+                    style={SWATCH_COLOR[palette]}
+                  />
+                )
+              })}
+            </div>
           </div>
-          {uploadError && <p className="text-caption text-danger">{uploadError}</p>}
-        </div>
-      )}
-    </div>
+        )}
+
+        {tab === 'upload' && (
+          <div className="flex flex-col gap-2">
+            <div className="kbe-upload-bar">
+              <BotAvatar
+                avatar={value}
+                name={name || 'Bot'}
+                botId={botId}
+                imageDataUrl={pendingUpload?.previewUrl ?? null}
+                size={44}
+              />
+              <div className="kbe-upload-meta">
+                <b>{t('avatar.uploadTitle')}</b>
+                <small>{t('avatar.uploadHint')}</small>
+              </div>
+              <input
+                ref={inputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => void handleFile(e)}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => inputRef.current?.click()}
+              >
+                <Glyph icon={ImageUploadIcon} size={14} />
+                {t('avatar.uploadButton')}
+              </Button>
+            </div>
+            {uploadError && <p className="text-caption text-danger">{uploadError}</p>}
+          </div>
+        )}
+      </div>
+    </>
   )
 }

@@ -1,12 +1,30 @@
-// Create / Edit Bot page:
-// - Starter templates in creation mode (Dev Manager / PR Reviewer / CI On-Call)
-// - 4 configuration sections: Identity & MCP Harness, Computers x Projects matrix, Permissions & Limits, ROLE.md
+// Create / Edit Bot page following Kettu's native desktop design language:
+// - 52px single-line TopBar with inline editable Bot name, live avatar, @handle badge and sticky actions
+// - Two-column layout: structured 0.5px hairline row cards on the left + 316px sticky live preview rail on the right
+// - Zero native HTML <select> elements: native DropdownMenu with AgentMark, dynamic model choices,
+//   tray segmented controls, radio permission rows, soft square Switch and precision limit steppers
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Alert02Icon, ArrowLeft01Icon, ComputerIcon, LaptopIcon } from '@hugeicons/core-free-icons'
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
+import {
+  Alert02Icon,
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  ComputerIcon,
+  File01Icon,
+  LaptopIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   BOT_EXAMPLES,
+  BOT_HANDLE_RE,
+  BOT_MAX_CONCURRENT_MAX,
+  BOT_MAX_CONCURRENT_MIN,
+  BOT_MAX_DAILY_MAX,
+  BOT_MAX_DAILY_MIN,
+  BOT_MAX_ROUNDS_MAX,
+  BOT_MAX_ROUNDS_MIN,
+  BOT_ROLE_CHARS,
   BOT_TARGET_MODES,
   DEFAULT_BOT_LIMITS,
   DEFAULT_BOT_TARGET_MODE,
@@ -18,25 +36,106 @@ import {
   type BotTargetMode,
   type BotTargetRef,
 } from '@shared/bots'
-import type { Platform } from '@shared/platform'
 import type { AgentStatus } from '@shared/agent-host'
-import { TIME_LIMITS, type PermissionScope, type TimeLimitMinutes } from '@shared/routines'
 import type { AgentId } from '@shared/agents'
+import type { Platform } from '@shared/platform'
+import { TIME_LIMITS, type PermissionScope, type TimeLimitMinutes } from '@shared/routines'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage } from '@renderer/lib/host'
-import { cn } from '@renderer/lib/utils'
-import { useAgentsStore } from '@renderer/stores/agents'
-import { useBotsStore } from '@renderer/stores/bots'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { agentName, useAgentsStore } from '@renderer/stores/agents'
+import { countBotHistoricalSessions, useBotsStore } from '@renderer/stores/bots'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { openBot, openNewSession } from '@renderer/stores/view'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
+import './bot-editor.css'
+
+const FORM_ID = 'kettu-bot-editor-form'
+const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
 
 function targetKey(t: Pick<BotTargetRef, 'hostId' | 'projectPath'>, platform: Platform): string {
   return `${t.hostId ?? 'local'}::${normalizeBotProjectPath(t.projectPath, platform)}`
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function LimitStepper({
+  value,
+  min,
+  max,
+  step = 1,
+  label,
+  onChange,
+}: {
+  value: number
+  min: number
+  max: number
+  step?: number
+  label: string
+  onChange: (next: number) => void
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <div className="kbe-stepper">
+      <button
+        type="button"
+        className="kbe-stepper__btn"
+        aria-label={t('editor.decrease', { label })}
+        disabled={value <= min}
+        onClick={() => onChange(clamp(value - step, min, max))}
+      >
+        −
+      </button>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        value={value}
+        aria-label={label}
+        onChange={(e) => {
+          const parsed = Number(e.target.value)
+          if (Number.isFinite(parsed)) onChange(clamp(Math.round(parsed), min, max))
+        }}
+        className="kbe-stepper__input"
+      />
+      <button
+        type="button"
+        className="kbe-stepper__btn"
+        aria-label={t('editor.increase', { label })}
+        disabled={value >= max}
+        onClick={() => onChange(clamp(value + step, min, max))}
+      >
+        +
+      </button>
+    </div>
+  )
 }
 
 export default function BotEditorPage({
@@ -49,11 +148,15 @@ export default function BotEditorPage({
   const { t } = useTranslation('bots')
   const existing = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
   const targets = useBotsStore((s) => s.targets)
+  const requestsById = useBotsStore((s) => s.requestsById)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const createBot = useBotsStore((s) => s.create)
   const updateBot = useBotsStore((s) => s.update)
+  const removeBot = useBotsStore((s) => s.remove)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const agentsMap = useAgentsStore((s) => s.byId)
+  const sessionsById = useSessionsStore((s) => s.byId)
+  const scopeRadioName = useId()
 
   // List every enabled local Harness that supports HTTP MCP (never locked to a single vendor).
   const availableAgents = useMemo(
@@ -69,6 +172,9 @@ export default function BotEditorPage({
   const defaultAgentId: AgentId =
     existing?.agentId ?? availableAgents[0]?.id ?? ('claude-code' as AgentId)
 
+  const [activeExample, setActiveExample] = useState<BotExampleId | null>(
+    existing ? null : (initialExample?.id ?? null),
+  )
   const [name, setName] = useState(
     existing?.name ?? (initialExample ? t(`examples.${initialExample.id}.name`) : ''),
   )
@@ -88,6 +194,7 @@ export default function BotEditorPage({
       ? selectedAgentId
       : defaultAgentId
   const [model, setModel] = useState(existing?.model ?? '')
+  const [customModelMode, setCustomModelMode] = useState(false)
   const [targetMode, setTargetMode] = useState<BotTargetMode>(
     existing?.targetMode ?? DEFAULT_BOT_TARGET_MODE,
   )
@@ -116,15 +223,47 @@ export default function BotEditorPage({
   const [roleMarkdown, setRoleMarkdown] = useState(
     existing?.roleMarkdown ?? (initialExample ? t(`examples.${initialExample.id}.role`) : ''),
   )
+  const [roleWide, setRoleWide] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [keepSessions, setKeepSessions] = useState(true)
+  const [deleting, setDeleting] = useState(false)
+
+  const agentOptions = useAgentOptionsStore((s) => s.byId[agentId])
+  const modelChoices = useMemo(() => {
+    const modelOption = agentOptions?.config.find((opt) => opt.category === 'model')
+    if (!modelOption?.choices) return []
+    const seen = new Set<string>()
+    const out: { value: string; name: string }[] = []
+    for (const choice of modelOption.choices) {
+      if (choice.older) continue
+      const val = choice.modelId ?? choice.value
+      if (!val || seen.has(val)) continue
+      seen.add(val)
+      out.push({ value: val, name: choice.name })
+    }
+    return out
+  }, [agentOptions])
+
+  const selectedModelChoice = useMemo(
+    () => modelChoices.find((choice) => choice.value === model),
+    [modelChoices, model],
+  )
+  const showCustomModelInput = customModelMode || (Boolean(model) && !selectedModelChoice)
 
   useEffect(() => {
     void refreshTargets()
   }, [refreshTargets])
 
+  const leaveEditor = () => {
+    if (existing) openBot(existing.id)
+    else openNewSession(null, null)
+  }
+
   const applyExample = (exId: BotExampleId) => {
     const spec = BOT_EXAMPLES.find((e) => e.id === exId)
     if (!spec) return
+    setActiveExample(exId)
     setName(t(`examples.${exId}.name`))
     setHandle(spec.defaultHandle)
     setHandleEdited(true)
@@ -137,6 +276,22 @@ export default function BotEditorPage({
     setTimeLimitMinutes(spec.limits.timeLimitMinutes)
     setMaxUnattendedRounds(spec.limits.maxUnattendedRounds)
     setRoleMarkdown(t(`examples.${exId}.role`))
+  }
+
+  const resetBlank = () => {
+    setActiveExample(null)
+    setName('')
+    setHandle('')
+    setHandleEdited(false)
+    setDescription('')
+    setAvatar({ kind: 'preset', preset: 'architect', palette: 'fox' })
+    setPendingUpload(null)
+    setScope({ level: 'edit', web: true })
+    setMaxConcurrent(DEFAULT_BOT_LIMITS.maxConcurrent)
+    setMaxDaily(DEFAULT_BOT_LIMITS.maxDaily)
+    setTimeLimitMinutes(DEFAULT_BOT_LIMITS.timeLimitMinutes)
+    setMaxUnattendedRounds(DEFAULT_BOT_LIMITS.maxUnattendedRounds)
+    setRoleMarkdown('')
   }
 
   const platformByHost = useMemo(() => {
@@ -193,7 +348,7 @@ export default function BotEditorPage({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!name.trim()) return
+    if (!name.trim() || saving) return
     const finalHandle = (handle.trim() || slugifyBotHandle(name)).toLowerCase()
     const payloadAvatar =
       avatar.kind === 'image' && pendingUpload
@@ -240,446 +395,1009 @@ export default function BotEditorPage({
     }
   }
 
-  const hasRemoteHosts = targets.some((tItem) => !tItem.self)
-  const localProjectCount = targets.find((tItem) => tItem.self)?.projects.length ?? 0
+  const handleDelete = async () => {
+    if (!existing || deleting) return
+    setDeleting(true)
+    try {
+      await removeBot(existing.id, keepSessions)
+      setDeleteOpen(false)
+      openNewSession(null, null)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const localHost = useMemo(() => targets.find((item) => item.self), [targets])
+  const hasRemoteHosts = targets.some((item) => !item.self)
+  const localProjectCount = localHost?.projects.length ?? 0
+  const allProjectCount = useMemo(
+    () => targets.reduce((sum, item) => sum + item.projects.length, 0),
+    [targets],
+  )
+  const selectedHostCount = useMemo(() => {
+    const ids = new Set(selectedTargets.map((item) => item.hostId ?? 'local'))
+    return ids.size
+  }, [selectedTargets])
+  const sessionCount = useMemo(
+    () => (existing ? countBotHistoricalSessions(existing.id, sessionsById, requestsById) : 0),
+    [existing, sessionsById, requestsById],
+  )
+
+  const displayName = name.trim() || t('editor.untitled')
+  const displayHandle = (handle.trim() || slugifyBotHandle(name) || 'bot').toLowerCase()
+  const handleValid = BOT_HANDLE_RE.test(displayHandle)
+  const currentAgentLabel =
+    availableAgents.find((a) => a.id === agentId)?.name ?? agentName(agentId, null)
+  const currentModelLabel = model.trim()
+    ? (selectedModelChoice?.name ?? model.trim())
+    : t('editor.modelDefault')
+
+  const missingName = !name.trim() ? t('editor.missingName') : null
+  const validationProblem =
+    missingName ??
+    (targetMode === 'selected' && selectedTargets.length === 0 ? t('editor.missingTargets') : null)
+
+  const tokenApprox = roleMarkdown.trim() ? Math.ceil(roleMarkdown.trim().length / 3.5) : 0
+  const homeHostLabel = localHost?.name ?? t('thisComputer')
+
+  const topStateText = existing
+    ? t('editor.editingSynced', { host: homeHostLabel })
+    : activeExample
+      ? t('editor.templateApplied', { name: t(`examples.${activeExample}.name`) })
+      : t('editor.draftState')
+
+  const targetsSummaryText =
+    targetMode === 'local'
+      ? t(
+          localProjectCount === 1 ? 'editor.previewTargetsLocalOne' : 'editor.previewTargetsLocal',
+          { count: localProjectCount },
+        )
+      : targetMode === 'all'
+        ? t('editor.previewTargetsAll', {
+            hosts: Math.max(1, targets.length),
+            projects: allProjectCount,
+          })
+        : selectedTargets.length === 0
+          ? t('editor.previewTargetsNone')
+          : t('editor.previewTargetsSelected', {
+              hosts: selectedHostCount,
+              projects: selectedTargets.length,
+            })
+
+  const copyMention = () => {
+    const text = `@${displayHandle}`
+    void navigator.clipboard?.writeText(text).then(
+      () => toast(t('channels.copied', { label: text })),
+      () => toast(t('channels.copied', { label: text })),
+    )
+  }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-(--bg-app)">
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-(--border-subtle) px-6 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => (existing ? openBot(existing.id) : openNewSession(null, null))}
-          >
-            <Glyph icon={ArrowLeft01Icon} size={16} />
+    <div className="kbe-root">
+      <TopBar className="kbe-bar">
+        <NoDrag>
+          <button type="button" className="kbe-back" onClick={leaveEditor}>
+            <Glyph icon={ArrowLeft01Icon} size={15} />
+            <span>{t('editor.back')}</span>
+          </button>
+        </NoDrag>
+
+        <NoDrag className="kbe-bar__identity">
+          <BotAvatar
+            avatar={avatar}
+            name={displayName}
+            botId={existing?.id}
+            imageDataUrl={pendingUpload?.previewUrl ?? null}
+            size={22}
+          />
+          <input
+            type="text"
+            className="kbe-bar__name"
+            value={name}
+            maxLength={60}
+            spellCheck={false}
+            autoComplete="off"
+            aria-label={t('editor.name')}
+            placeholder={existing ? t('editBot') : t('newBot')}
+            onChange={(e) => {
+              setName(e.target.value)
+              if (!handleEdited) setHandle(slugifyBotHandle(e.target.value))
+            }}
+          />
+          <span className="kbe-bar__handle">@{displayHandle}</span>
+        </NoDrag>
+
+        <span className="kbe-bar__state">
+          <span
+            aria-hidden
+            className="kbe-bar__dot"
+            data-tone={validationProblem ? 'amber' : undefined}
+          />
+          <span className="kbe-bar__state-text">{topStateText}</span>
+        </span>
+
+        <NoDrag className="kbe-bar__acts">
+          <Button type="button" variant="outline" size="sm" onClick={leaveEditor}>
+            {t('work.cancel')}
           </Button>
-          <div>
-            <h1 className="text-base font-semibold text-primary">
-              {existing ? t('editBot') : t('newBot')}
-            </h1>
-            <p className="text-caption text-tertiary">{t('editor.subtitle')}</p>
-          </div>
-        </div>
-      </header>
+          <Tooltip disabled={!missingName}>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <Button
+                type="submit"
+                form={FORM_ID}
+                variant="default"
+                size="sm"
+                disabled={!name.trim() || saving}
+              >
+                {existing ? t('saveChanges') : t('createBot')}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end">
+              {missingName}
+            </TooltipContent>
+          </Tooltip>
+        </NoDrag>
+      </TopBar>
 
-      <form onSubmit={(e) => void handleSubmit(e)} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-6 py-6">
-          {/* Starter examples in create mode */}
-          {!existing && (
-            <section className="flex flex-col gap-2">
-              <h2 className="text-caption font-medium text-tertiary">
-                {t('editor.examplesTitle')}
-              </h2>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                {BOT_EXAMPLES.map((spec) => (
-                  <button
-                    key={spec.id}
-                    type="button"
-                    onClick={() => applyExample(spec.id)}
-                    className="flex flex-col gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-surface) p-3 text-left transition-colors hover:border-(--border-strong) hover:bg-(--bg-hover)"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <BotAvatar
-                        avatar={spec.avatar}
-                        name={t(`examples.${spec.id}.name`)}
-                        size={32}
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate text-small font-medium text-primary">
-                          {t(`examples.${spec.id}.name`)}
-                        </div>
-                        <div className="font-mono text-[11px] text-tertiary">
-                          @{spec.defaultHandle}
-                        </div>
-                      </div>
+      <div className="kbe-scroll">
+        <form id={FORM_ID} onSubmit={(e) => void handleSubmit(e)} className="kbe-body">
+          <div className="kbe-grid">
+            {/* Left column: structured 0.5px hairline row cards */}
+            <div className="min-w-0">
+              {/* Starter examples in creation mode */}
+              {!existing && (
+                <section aria-label={t('editor.examplesTitle')}>
+                  <header className="kbe-sec-head kbe-sec-head--first">
+                    <div className="kbe-sec-head__text">
+                      <h2>{t('editor.examplesTitle')}</h2>
                     </div>
-                    <p className="line-clamp-2 text-caption text-secondary">
-                      {t(`examples.${spec.id}.description`)}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
+                    {activeExample && (
+                      <button type="button" className="kbe-link-btn" onClick={resetBlank}>
+                        {t('editor.resetBlank')}
+                      </button>
+                    )}
+                  </header>
+                  <div className="kbe-ex-grid">
+                    {BOT_EXAMPLES.map((spec) => {
+                      const active = activeExample === spec.id
+                      return (
+                        <button
+                          key={spec.id}
+                          type="button"
+                          data-active={active ? 'true' : undefined}
+                          onClick={() => applyExample(spec.id)}
+                          className="kbe-ex-card"
+                        >
+                          <span className="kbe-ex-card__use">
+                            {active ? (
+                              <>
+                                <Glyph icon={Tick02Icon} size={12} />
+                                {t('editor.usingExample')}
+                              </>
+                            ) : (
+                              `${t('editor.useExample')} ↗`
+                            )}
+                          </span>
+                          <div className="kbe-ex-card__top">
+                            <BotAvatar
+                              avatar={spec.avatar}
+                              name={t(`examples.${spec.id}.name`)}
+                              size={32}
+                            />
+                            <div className="kbe-ex-card__title">
+                              <b>{t(`examples.${spec.id}.name`)}</b>
+                              <span>@{spec.defaultHandle}</span>
+                            </div>
+                          </div>
+                          <p>{t(`examples.${spec.id}.description`)}</p>
+                          <div className="kbe-ex-card__meta">
+                            <span className="kbe-chip">{t(`examples.${spec.id}.badge1`)}</span>
+                            <span className="kbe-chip">{t(`examples.${spec.id}.badge2`)}</span>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
 
-          {/* 1. Identity & Harness */}
-          <section className="flex flex-col gap-4 rounded-2xl border border-(--border-subtle) bg-(--bg-surface) p-5">
-            <h2 className="text-small font-semibold text-primary">{t('editor.sectionIdentity')}</h2>
-
-            <AvatarPicker
-              value={avatar}
-              name={name}
-              botId={existing?.id}
-              pendingUpload={pendingUpload}
-              onChange={setAvatar}
-              onUploadReady={setPendingUpload}
-            />
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5">
-                <span className="text-caption font-medium text-secondary">{t('editor.name')}</span>
-                <input
-                  type="text"
-                  required
-                  maxLength={60}
-                  value={name}
-                  placeholder={t('editor.namePlaceholder')}
-                  onChange={(e) => {
-                    setName(e.target.value)
-                    if (!handleEdited) setHandle(slugifyBotHandle(e.target.value))
-                  }}
-                  className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-3 text-small text-primary focus:border-(--focus) focus:outline-none"
+              {/* 1. Identity */}
+              <header className={existing ? 'kbe-sec-head kbe-sec-head--first' : 'kbe-sec-head'}>
+                <div className="kbe-sec-head__text">
+                  <h2>{t('editor.sectionIdentity')}</h2>
+                  <p>{t('editor.sectionIdentitySub')}</p>
+                </div>
+              </header>
+              <section className="kbe-card" aria-label={t('editor.sectionIdentity')}>
+                <AvatarPicker
+                  value={avatar}
+                  name={name}
+                  botId={existing?.id}
+                  pendingUpload={pendingUpload}
+                  onChange={setAvatar}
+                  onUploadReady={setPendingUpload}
                 />
-              </label>
 
-              <label className="flex flex-col gap-1.5">
-                <span className="text-caption font-medium text-secondary">
-                  {t('editor.handle')}
-                </span>
-                <div className="relative">
-                  <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-small text-tertiary">
-                    @
+                <label className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.name')}</b>
+                    <small>{t('editor.nameNote')}</small>
                   </span>
                   <input
                     type="text"
                     required
-                    maxLength={32}
-                    value={handle}
+                    maxLength={60}
+                    value={name}
+                    placeholder={t('editor.namePlaceholder')}
                     onChange={(e) => {
-                      setHandleEdited(true)
-                      setHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+                      setName(e.target.value)
+                      if (!handleEdited) setHandle(slugifyBotHandle(e.target.value))
                     }}
-                    className="h-9 w-full rounded-lg border border-(--border-default) bg-(--bg-app) pr-3 pl-7 font-mono text-small text-primary focus:border-(--focus) focus:outline-none"
+                    className="kbe-input"
                   />
-                </div>
-                <span className="text-[11px] text-tertiary">
-                  {t('editor.handleHint', { handle: handle || 'bot' })}
-                </span>
-              </label>
-            </div>
+                </label>
 
-            <label className="flex flex-col gap-1.5">
-              <span className="text-caption font-medium text-secondary">
-                {t('editor.description')}
-              </span>
-              <input
-                type="text"
-                maxLength={240}
-                value={description}
-                placeholder={t('editor.descriptionPlaceholder')}
-                onChange={(e) => setDescription(e.target.value)}
-                className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-3 text-small text-primary focus:border-(--focus) focus:outline-none"
-              />
-            </label>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5">
-                <span className="text-caption font-medium text-secondary">
-                  {t('editor.harness')}
-                </span>
-                <select
-                  value={agentId}
-                  onChange={(e) => setSelectedAgentId(e.target.value as AgentId)}
-                  className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-2.5 text-small text-primary focus:border-(--focus) focus:outline-none"
-                >
-                  {availableAgents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.name}
-                    </option>
-                  ))}
-                  {availableAgents.length === 0 && <option value={agentId}>{agentId}</option>}
-                </select>
-                <span className="text-[11px] text-tertiary">{t('editor.harnessHint')}</span>
-              </label>
-
-              <label className="flex flex-col gap-1.5">
-                <span className="text-caption font-medium text-secondary">{t('editor.model')}</span>
-                <input
-                  type="text"
-                  value={model}
-                  placeholder={t('editor.modelDefault')}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-3 text-small text-primary focus:border-(--focus) focus:outline-none"
-                />
-              </label>
-            </div>
-          </section>
-
-          {/* 2. Computers x Projects authorization */}
-          <section className="flex flex-col gap-3 rounded-2xl border border-(--border-subtle) bg-(--bg-surface) p-5">
-            <div>
-              <h2 className="text-small font-semibold text-primary">
-                {t('editor.sectionTargets')}
-              </h2>
-              <p className="mt-0.5 text-caption text-tertiary">{t('editor.targetsHint')}</p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup">
-              {BOT_TARGET_MODES.map((mode) => {
-                const active = targetMode === mode
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setTargetMode(mode)}
-                    className={cn(
-                      'flex flex-col gap-1 rounded-xl border px-3 py-2.5 text-left transition-colors',
-                      active
-                        ? 'border-(--control-on) bg-(--control-on-tint) text-primary'
-                        : 'border-(--border-default) bg-(--bg-app) text-secondary hover:border-(--border-strong)',
+                <label className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.handle')}</b>
+                    <small>{t('editor.handleHint', { handle: displayHandle })}</small>
+                  </span>
+                  <span className="kbe-prefix-input">
+                    <span className="kbe-prefix-input__pre" aria-hidden>
+                      @
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      maxLength={32}
+                      spellCheck={false}
+                      value={handle}
+                      placeholder={displayHandle}
+                      onChange={(e) => {
+                        setHandleEdited(true)
+                        setHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+                      }}
+                    />
+                    {handleValid && (
+                      <span className="kbe-prefix-input__ok" aria-hidden>
+                        <Glyph icon={Tick02Icon} size={13} />
+                      </span>
                     )}
-                  >
-                    <span className="text-caption font-medium text-primary">
-                      {t(`editor.targetMode.${mode}`)}
-                    </span>
-                    <span className="text-[11px] leading-snug text-tertiary">
-                      {t(`editor.targetMode.${mode}Desc`)}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
+                  </span>
+                </label>
 
-            {targetMode === 'local' && (
-              <p className="rounded-xl border border-(--border-subtle) bg-(--bg-app) px-3 py-2 text-caption text-secondary">
-                {t('editor.targetModeLocalSummary', { count: localProjectCount })}
-              </p>
-            )}
+                <label className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.description')}</b>
+                    <small>{t('editor.descriptionNote')}</small>
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={description}
+                    placeholder={t('editor.descriptionPlaceholder')}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="kbe-input kbe-input--wide"
+                  />
+                </label>
+              </section>
 
-            {targetMode === 'all' && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-(--warning)/35 bg-(--warning-tint) px-3 py-2.5 text-caption text-(--warning)"
-              >
-                <Glyph icon={Alert02Icon} size={15} className="mt-0.5 shrink-0" />
-                <span>{t('editor.targetModeAllWarning')}</span>
-              </div>
-            )}
-
-            {targetMode === 'selected' && (
-              <>
-                <div className="flex flex-col gap-3">
-                  {targets.map((hostTarget) => {
-                    const hasProjects = hostTarget.projects.length > 0
-                    const allSelected =
-                      hasProjects &&
-                      hostTarget.projects.every((proj) =>
-                        selectedKeys.has(
-                          targetKey(
-                            { hostId: hostTarget.hostId, projectPath: proj.path },
-                            hostTarget.platform,
-                          ),
-                        ),
-                      )
-                    return (
-                      <div
-                        key={hostTarget.hostId ?? 'local'}
-                        className="rounded-xl border border-(--border-subtle) bg-(--bg-app) p-3"
-                      >
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2 text-caption font-medium text-primary">
-                            {hostTarget.self ? (
-                              <Glyph
-                                icon={hostTarget.platform === 'darwin' ? LaptopIcon : ComputerIcon}
-                                size={14}
-                              />
-                            ) : (
-                              <HostIcon platform={hostTarget.platform} className="size-3.5" />
-                            )}
-                            <span className="truncate">{hostTarget.name}</span>
-                            <span
-                              className={cn(
-                                'shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px]',
-                                hostTarget.online
-                                  ? 'bg-(--success-tint) text-(--success)'
-                                  : 'bg-(--bg-subtle) text-tertiary',
-                              )}
-                            >
-                              {hostTarget.online ? t('work.online') : t('work.offline')}
+              {/* 2. Main conversation Harness & Model */}
+              <header className="kbe-sec-head">
+                <div className="kbe-sec-head__text">
+                  <h2>{t('editor.sectionHarness')}</h2>
+                  <p>{t('editor.sectionHarnessSub')}</p>
+                </div>
+              </header>
+              <section className="kbe-card" aria-label={t('editor.sectionHarness')}>
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.harness')}</b>
+                    <small>{t('editor.harnessHint')}</small>
+                  </span>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="kbe-select-btn"
+                          aria-label={t('editor.harness')}
+                        />
+                      }
+                    >
+                      <span className="kbe-select-btn__lead">
+                        <AgentMark agent={agentId} size={15} />
+                        <span className="truncate">{currentAgentLabel}</span>
+                      </span>
+                      <Glyph icon={ArrowDown01Icon} size={14} className="kbe-select-btn__chev" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-60">
+                      {availableAgents.map((agent) => {
+                        const selected = agent.id === agentId
+                        return (
+                          <DropdownMenuItem
+                            key={agent.id}
+                            onClick={() => {
+                              setSelectedAgentId(agent.id)
+                              if (agent.id !== agentId) {
+                                setModel('')
+                                setCustomModelMode(false)
+                              }
+                            }}
+                            className="flex items-center gap-2.5 py-2"
+                          >
+                            <AgentMark agent={agent.id} size={16} />
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="truncate text-[12.5px] font-medium text-primary">
+                                {agent.name}
+                              </span>
+                              <span className="text-[11px] text-tertiary">
+                                {t('editor.harnessReady')}
+                              </span>
                             </span>
-                          </div>
-                          {hasProjects && (
+                            {selected && (
+                              <Glyph
+                                icon={Tick02Icon}
+                                size={14}
+                                className="shrink-0 text-(--control-on)"
+                              />
+                            )}
+                          </DropdownMenuItem>
+                        )
+                      })}
+                      {availableAgents.length === 0 && (
+                        <DropdownMenuItem
+                          onClick={() => setSelectedAgentId(agentId)}
+                          className="flex items-center gap-2.5 py-2"
+                        >
+                          <AgentMark agent={agentId} size={16} />
+                          <span className="truncate text-[12.5px] font-medium text-primary">
+                            {currentAgentLabel}
+                          </span>
+                        </DropdownMenuItem>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.model')}</b>
+                    <small>{t('editor.modelNote')}</small>
+                  </span>
+                  <div className="kbe-model-controls">
+                    {showCustomModelInput ? (
+                      <>
+                        <input
+                          type="text"
+                          value={model}
+                          placeholder={t('editor.modelCustomPlaceholder')}
+                          aria-label={t('editor.model')}
+                          onChange={(e) => setModel(e.target.value)}
+                          className="kbe-input kbe-model-custom"
+                        />
+                        <button
+                          type="button"
+                          className="kbe-link-btn"
+                          onClick={() => {
+                            setModel('')
+                            setCustomModelMode(false)
+                          }}
+                        >
+                          {t('editor.resetBlank')}
+                        </button>
+                      </>
+                    ) : (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
                             <button
                               type="button"
-                              onClick={() => toggleAllForHost(hostTarget)}
-                              className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium text-secondary transition-colors hover:bg-(--bg-hover) hover:text-primary"
-                            >
-                              {allSelected ? t('editor.clearAll') : t('editor.selectAll')}
-                            </button>
-                          )}
-                        </div>
-                        {!hasProjects ? (
-                          <p className="text-caption text-tertiary">—</p>
-                        ) : (
-                          <div className="flex flex-wrap gap-2">
-                            {hostTarget.projects.map((proj) => {
-                              const ref: BotTargetRef = {
-                                hostId: hostTarget.hostId,
-                                projectPath: proj.path,
-                                projectName: proj.name,
-                              }
-                              const checked = selectedKeys.has(targetKey(ref, hostTarget.platform))
-                              return (
-                                <button
-                                  key={proj.path}
-                                  type="button"
-                                  onClick={() => toggleTarget(ref, hostTarget.platform)}
-                                  className={cn(
-                                    'rounded-lg border px-2.5 py-1 text-caption transition-colors',
-                                    checked
-                                      ? 'border-(--control-on) bg-(--control-on-tint) font-medium text-primary'
-                                      : 'border-(--border-default) bg-(--bg-surface) text-secondary hover:border-(--border-strong)',
+                              className="kbe-select-btn"
+                              aria-label={t('editor.model')}
+                            />
+                          }
+                        >
+                          <span className="kbe-select-btn__lead">
+                            <span className="truncate">{currentModelLabel}</span>
+                          </span>
+                          <Glyph
+                            icon={ArrowDown01Icon}
+                            size={14}
+                            className="kbe-select-btn__chev"
+                          />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="min-w-60">
+                          <DropdownMenuItem
+                            onClick={() => {
+                              setModel('')
+                              setCustomModelMode(false)
+                            }}
+                            className="flex items-center gap-2 py-2"
+                          >
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="truncate text-[12.5px] font-medium text-primary">
+                                {t('editor.modelDefault')}
+                              </span>
+                              <span className="text-[11px] text-tertiary">
+                                {t('editor.modelDefaultDesc')}
+                              </span>
+                            </span>
+                            {!model && (
+                              <Glyph
+                                icon={Tick02Icon}
+                                size={14}
+                                className="shrink-0 text-(--control-on)"
+                              />
+                            )}
+                          </DropdownMenuItem>
+                          {modelChoices.length > 0 && <DropdownMenuSeparator />}
+                          {modelChoices.map((choice) => {
+                            const selected = model === choice.value
+                            return (
+                              <DropdownMenuItem
+                                key={choice.value}
+                                onClick={() => {
+                                  setModel(choice.value)
+                                  setCustomModelMode(false)
+                                }}
+                                className="flex items-center gap-2 py-1.5"
+                              >
+                                <span className="flex min-w-0 flex-1 flex-col">
+                                  <span className="truncate text-[12.5px] font-medium text-primary">
+                                    {choice.name}
+                                  </span>
+                                  {choice.name !== choice.value && (
+                                    <span className="truncate font-mono text-[11px] text-tertiary">
+                                      {choice.value}
+                                    </span>
                                   )}
-                                >
-                                  {proj.name}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
+                                </span>
+                                {selected && (
+                                  <Glyph
+                                    icon={Tick02Icon}
+                                    size={14}
+                                    className="shrink-0 text-(--control-on)"
+                                  />
+                                )}
+                              </DropdownMenuItem>
+                            )
+                          })}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() => setCustomModelMode(true)}
+                            className="text-[12.5px] text-secondary"
+                          >
+                            {t('editor.modelCustom')}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* 3. Computers & Projects */}
+              <header className="kbe-sec-head">
+                <div className="kbe-sec-head__text">
+                  <h2>{t('editor.sectionTargets')}</h2>
+                  <p>{t('editor.targetsHint')}</p>
+                </div>
+              </header>
+              <section className="kbe-card" aria-label={t('editor.sectionTargets')}>
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.targetModeLabel')}</b>
+                    <small>{t(`editor.targetMode.${targetMode}Desc`)}</small>
+                  </span>
+                  <div
+                    className="kbe-seg kbe-seg--lg"
+                    role="radiogroup"
+                    aria-label={t('editor.targetModeLabel')}
+                  >
+                    {BOT_TARGET_MODES.map((mode) => {
+                      const active = targetMode === mode
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-active={active ? 'true' : undefined}
+                          onClick={() => setTargetMode(mode)}
+                          className="kbe-seg__opt"
+                        >
+                          {t(`editor.targetMode.${mode}`)}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
 
-                {selectedTargets.length === 0 && (
-                  <p className="text-caption text-(--warning)">
-                    {t('editor.targetModeSelectedEmpty')}
-                  </p>
-                )}
-              </>
-            )}
-
-            {!hasRemoteHosts && (
-              <p className="text-caption text-tertiary">{t('editor.noPairedHosts')}</p>
-            )}
-          </section>
-
-          {/* 3. Permissions & Limits */}
-          <section className="flex flex-col gap-4 rounded-2xl border border-(--border-subtle) bg-(--bg-surface) p-5">
-            <h2 className="text-small font-semibold text-primary">
-              {t('editor.sectionPermissions')}
-            </h2>
-
-            <div className="flex flex-col gap-2">
-              <span className="text-caption font-medium text-secondary">
-                {t('editor.scopeLevel')}
-              </span>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {(['read', 'edit', 'commands'] as const).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    onClick={() => setScope((s) => ({ ...s, level }))}
-                    className={cn(
-                      'rounded-xl border px-3 py-2 text-left text-caption font-medium transition-colors',
-                      scope.level === level
-                        ? 'border-(--control-on) bg-(--control-on-tint) text-primary'
-                        : 'border-(--border-default) bg-(--bg-app) text-secondary hover:border-(--border-strong)',
+                {targetMode === 'local' && (
+                  <div className="kbe-subblock">
+                    <div className="kbe-host-head">
+                      <span className="kbe-host-id">
+                        <Glyph
+                          icon={localHost?.platform === 'darwin' ? LaptopIcon : ComputerIcon}
+                          size={14}
+                        />
+                        <b>{homeHostLabel}</b>
+                        <span className="kbe-chip kbe-chip--ok">
+                          <span className="kbe-online-dot" />
+                          {t('thisComputer')} · {t('work.online')}
+                        </span>
+                      </span>
+                      <span className="text-[11.5px] text-tertiary">
+                        {t('editor.targetModeLocalSummary', { count: localProjectCount })}
+                      </span>
+                    </div>
+                    {localHost && localHost.projects.length > 0 && (
+                      <div className="kbe-proj-chips">
+                        {localHost.projects.map((proj) => (
+                          <span key={proj.path} className="kbe-chip kbe-chip--md">
+                            {proj.name}
+                          </span>
+                        ))}
+                      </div>
                     )}
+                  </div>
+                )}
+
+                {targetMode === 'all' && (
+                  <div role="alert" className="kbe-alert">
+                    <Glyph icon={Alert02Icon} size={15} className="kbe-alert__icon" />
+                    <span>{t('editor.targetModeAllWarning')}</span>
+                  </div>
+                )}
+
+                {targetMode === 'selected' && (
+                  <div className="kbe-host-list">
+                    {targets.map((hostTarget) => {
+                      const hasProjects = hostTarget.projects.length > 0
+                      const allSelected =
+                        hasProjects &&
+                        hostTarget.projects.every((proj) =>
+                          selectedKeys.has(
+                            targetKey(
+                              { hostId: hostTarget.hostId, projectPath: proj.path },
+                              hostTarget.platform,
+                            ),
+                          ),
+                        )
+                      return (
+                        <div key={hostTarget.hostId ?? 'local'} className="kbe-host-group">
+                          <div className="kbe-host-head">
+                            <span className="kbe-host-id">
+                              {hostTarget.self ? (
+                                <Glyph
+                                  icon={
+                                    hostTarget.platform === 'darwin' ? LaptopIcon : ComputerIcon
+                                  }
+                                  size={14}
+                                />
+                              ) : (
+                                <HostIcon platform={hostTarget.platform} className="size-3.5" />
+                              )}
+                              <b>{hostTarget.name}</b>
+                              {hostTarget.self && (
+                                <span className="kbe-chip">{t('thisComputer')}</span>
+                              )}
+                              <span
+                                className={hostTarget.online ? 'kbe-chip kbe-chip--ok' : 'kbe-chip'}
+                              >
+                                <span
+                                  className="kbe-online-dot"
+                                  data-online={hostTarget.online ? 'true' : 'false'}
+                                />
+                                {hostTarget.online ? t('work.online') : t('work.offline')}
+                              </span>
+                            </span>
+                            {hasProjects && (
+                              <button
+                                type="button"
+                                onClick={() => toggleAllForHost(hostTarget)}
+                                className="kbe-link-btn"
+                              >
+                                {allSelected ? t('editor.clearAll') : t('editor.selectAll')}
+                              </button>
+                            )}
+                          </div>
+                          {!hasProjects ? (
+                            <p className="text-caption text-tertiary">—</p>
+                          ) : (
+                            <div className="kbe-proj-chips">
+                              {hostTarget.projects.map((proj) => {
+                                const ref: BotTargetRef = {
+                                  hostId: hostTarget.hostId,
+                                  projectPath: proj.path,
+                                  projectName: proj.name,
+                                }
+                                const checked = selectedKeys.has(
+                                  targetKey(ref, hostTarget.platform),
+                                )
+                                return (
+                                  <button
+                                    key={proj.path}
+                                    type="button"
+                                    aria-pressed={checked}
+                                    data-checked={checked ? 'true' : undefined}
+                                    onClick={() => toggleTarget(ref, hostTarget.platform)}
+                                    className="kbe-proj-btn"
+                                  >
+                                    <span className="kbe-chk" aria-hidden>
+                                      {checked && <Glyph icon={Tick02Icon} size={10} />}
+                                    </span>
+                                    <span>{proj.name}</span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+
+                    {selectedTargets.length === 0 && (
+                      <div role="alert" className="kbe-alert">
+                        <Glyph icon={Alert02Icon} size={15} className="kbe-alert__icon" />
+                        <span>{t('editor.targetModeSelectedEmpty')}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+              {!hasRemoteHosts && <p className="kbe-hint">{t('editor.noPairedHosts')}</p>}
+
+              {/* 4. Permissions & Guardrails */}
+              <header className="kbe-sec-head">
+                <div className="kbe-sec-head__text">
+                  <h2>{t('editor.sectionPermissions')}</h2>
+                  <p>{t('editor.sectionPermissionsSub')}</p>
+                </div>
+              </header>
+              <section className="kbe-card" role="radiogroup" aria-label={t('editor.scopeLevel')}>
+                {SCOPE_LEVELS.map((level) => {
+                  const active = scope.level === level
+                  return (
+                    <label
+                      key={level}
+                      className="kbe-radio-row"
+                      data-on={active ? 'true' : undefined}
+                    >
+                      <span className="kbe-label">
+                        <b>{t(`editor.scope.${level}`)}</b>
+                        <small>{t(`editor.scope.${level}Desc`)}</small>
+                      </span>
+                      <input
+                        type="radio"
+                        name={scopeRadioName}
+                        checked={active}
+                        onChange={() => setScope((s) => ({ ...s, level }))}
+                      />
+                      <span className="kbe-radio-mark" aria-hidden />
+                    </label>
+                  )
+                })}
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.scopeWeb')}</b>
+                    <small>{t('editor.scopeWebNote')}</small>
+                  </span>
+                  <Switch
+                    checked={scope.web}
+                    aria-label={t('editor.scopeWeb')}
+                    onCheckedChange={(web) => setScope((s) => ({ ...s, web }))}
+                  />
+                </div>
+              </section>
+
+              <section className="kbe-card kbe-card--spaced">
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.maxConcurrent')}</b>
+                    <small>{t('editor.maxConcurrentNote')}</small>
+                  </span>
+                  <LimitStepper
+                    value={maxConcurrent}
+                    min={BOT_MAX_CONCURRENT_MIN}
+                    max={BOT_MAX_CONCURRENT_MAX}
+                    label={t('editor.maxConcurrent')}
+                    onChange={setMaxConcurrent}
+                  />
+                </div>
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.maxDaily')}</b>
+                    <small>{t('editor.maxDailyNote')}</small>
+                  </span>
+                  <LimitStepper
+                    value={maxDaily}
+                    min={BOT_MAX_DAILY_MIN}
+                    max={BOT_MAX_DAILY_MAX}
+                    step={10}
+                    label={t('editor.maxDaily')}
+                    onChange={setMaxDaily}
+                  />
+                </div>
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.timeLimit')}</b>
+                    <small>{t('editor.timeLimitNote')}</small>
+                  </span>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="kbe-select-btn kbe-select-btn--sm"
+                          aria-label={t('editor.timeLimit')}
+                        />
+                      }
+                    >
+                      <span className="tabular-nums">
+                        {t('editor.minutesOption', { count: timeLimitMinutes })}
+                      </span>
+                      <Glyph icon={ArrowDown01Icon} size={14} className="kbe-select-btn__chev" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-38">
+                      {TIME_LIMITS.map((minutes) => (
+                        <DropdownMenuItem
+                          key={minutes}
+                          onClick={() => setTimeLimitMinutes(minutes)}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="tabular-nums">
+                            {t('editor.minutesOption', { count: minutes })}
+                          </span>
+                          {timeLimitMinutes === minutes && (
+                            <Glyph
+                              icon={Tick02Icon}
+                              size={14}
+                              className="shrink-0 text-(--control-on)"
+                            />
+                          )}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+                <div className="kbe-row">
+                  <span className="kbe-label">
+                    <b>{t('editor.maxRounds')}</b>
+                    <small>{t('editor.maxRoundsNote')}</small>
+                  </span>
+                  <LimitStepper
+                    value={maxUnattendedRounds}
+                    min={BOT_MAX_ROUNDS_MIN}
+                    max={BOT_MAX_ROUNDS_MAX}
+                    label={t('editor.maxRounds')}
+                    onChange={setMaxUnattendedRounds}
+                  />
+                </div>
+              </section>
+
+              {/* 5. Role instructions (ROLE.md) */}
+              <header className="kbe-sec-head">
+                <div className="kbe-sec-head__text">
+                  <h2>{t('editor.sectionRole')}</h2>
+                  <p>{t('role.hint')}</p>
+                </div>
+              </header>
+              <section className="kbe-role-card" aria-label={t('editor.sectionRole')}>
+                <div className="kbe-role-head">
+                  <span className="kbe-role-file">
+                    <Glyph icon={File01Icon} size={13} />
+                    <span className="truncate">bots/{displayHandle}/ROLE.md</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="kbe-link-btn"
+                    onClick={() => setRoleWide((w) => !w)}
                   >
-                    {t(`editor.scope.${level}`)}
+                    {roleWide ? t('editor.roleCollapse') : t('editor.roleExpand')}
                   </button>
-                ))}
-              </div>
+                </div>
+                <textarea
+                  value={roleMarkdown}
+                  maxLength={BOT_ROLE_CHARS}
+                  placeholder={t('role.placeholder')}
+                  aria-label={t('editor.sectionRole')}
+                  data-wide={roleWide ? 'true' : undefined}
+                  onChange={(e) => setRoleMarkdown(e.target.value)}
+                  className="kbe-role-ta"
+                />
+                <div className="kbe-role-foot">
+                  <span className="tabular-nums">
+                    {tokenApprox > 0 ? `${t('editor.roleTokens', { count: tokenApprox })} · ` : ''}
+                    {roleMarkdown.length.toLocaleString()} / {BOT_ROLE_CHARS.toLocaleString()}
+                  </span>
+                  <span className="font-mono">Markdown</span>
+                </div>
+              </section>
+              <p className="kbe-hint">{t('editor.roleHintFooter')}</p>
+
+              {/* 6. Danger zone (edit mode only) */}
+              {existing && (
+                <>
+                  <header className="kbe-sec-head">
+                    <div className="kbe-sec-head__text">
+                      <h2>{t('editor.dangerTitle')}</h2>
+                    </div>
+                  </header>
+                  <section
+                    className="kbe-card kbe-card--danger"
+                    aria-label={t('editor.dangerTitle')}
+                  >
+                    <div className="kbe-row">
+                      <span className="kbe-label">
+                        <b>{t('deleteBot')}</b>
+                        <small>{t('editor.dangerDesc')}</small>
+                      </span>
+                      <Button
+                        type="button"
+                        variant="destructive-outline"
+                        size="sm"
+                        onClick={() => setDeleteOpen(true)}
+                      >
+                        {t('deleteBot')}
+                      </Button>
+                    </div>
+                  </section>
+                </>
+              )}
             </div>
 
-            <label className="flex items-center justify-between gap-3">
-              <span className="text-small text-primary">{t('editor.scopeWeb')}</span>
-              <Switch
-                checked={scope.web}
-                onCheckedChange={(web) => setScope((s) => ({ ...s, web }))}
-              />
-            </label>
-
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <label className="flex flex-col gap-1">
-                <span className="text-caption text-secondary">{t('editor.maxConcurrent')}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={maxConcurrent}
-                  onChange={(e) =>
-                    setMaxConcurrent(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
-                  }
-                  className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-2.5 text-small tabular-nums"
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-caption text-secondary">{t('editor.maxDaily')}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={maxDaily}
-                  onChange={(e) =>
-                    setMaxDaily(Math.max(1, Math.min(500, Number(e.target.value) || 1)))
-                  }
-                  className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-2.5 text-small tabular-nums"
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-caption text-secondary">{t('editor.timeLimit')}</span>
-                <select
-                  value={timeLimitMinutes}
-                  onChange={(e) => setTimeLimitMinutes(Number(e.target.value) as TimeLimitMinutes)}
-                  className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-2 text-small tabular-nums"
-                >
-                  {TIME_LIMITS.map((m) => (
-                    <option key={m} value={m}>
-                      {m} min
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-caption text-secondary">{t('editor.maxRounds')}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={maxUnattendedRounds}
-                  onChange={(e) =>
-                    setMaxUnattendedRounds(Math.max(1, Math.min(50, Number(e.target.value) || 1)))
-                  }
-                  className="h-9 rounded-lg border border-(--border-default) bg-(--bg-app) px-2.5 text-small tabular-nums"
-                />
-              </label>
-            </div>
-          </section>
-
-          {/* 4. Role instructions (ROLE.md) */}
-          <section className="flex flex-col gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-surface) p-5">
-            <h2 className="text-small font-semibold text-primary">{t('editor.sectionRole')}</h2>
-            <p className="text-caption text-tertiary">{t('role.hint')}</p>
-            <textarea
-              rows={8}
-              value={roleMarkdown}
-              placeholder={t('role.placeholder')}
-              onChange={(e) => setRoleMarkdown(e.target.value)}
-              className="resize-y rounded-xl border border-(--border-default) bg-(--bg-app) p-3 font-mono text-caption leading-relaxed text-primary focus:border-(--focus) focus:outline-none"
-            />
-          </section>
-
-          <div className="flex items-center justify-end gap-2.5 pb-6">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => (existing ? openBot(existing.id) : openNewSession(null, null))}
+            {/* Right column: 316px sticky live preview & guardrails summary */}
+            <aside
+              className={existing ? 'kbe-rail kbe-rail--edit' : 'kbe-rail'}
+              aria-label={t('editor.previewTitle')}
             >
-              {t('work.cancel')}
-            </Button>
-            <Button type="submit" disabled={!name.trim() || saving}>
-              {existing ? t('saveChanges') : t('createBot')}
-            </Button>
+              <section className="kbe-preview-card">
+                <div className="kbe-preview-cap">
+                  <span>{t('editor.previewTitle')}</span>
+                  <span
+                    className={
+                      validationProblem ? 'kbe-chip kbe-chip--warn' : 'kbe-chip kbe-chip--ok'
+                    }
+                  >
+                    {validationProblem ? t('editor.previewIncomplete') : t('editor.previewReady')}
+                  </span>
+                </div>
+                <div className="kbe-preview-profile">
+                  <div className="kbe-preview-id">
+                    <BotAvatar
+                      avatar={avatar}
+                      name={displayName}
+                      botId={existing?.id}
+                      imageDataUrl={pendingUpload?.previewUrl ?? null}
+                      size={44}
+                    />
+                    <div className="kbe-preview-id__text">
+                      <b>{displayName}</b>
+                      <span>@{displayHandle}</span>
+                    </div>
+                  </div>
+                  <p className="kbe-preview-desc">
+                    {description.trim() || t('editor.descriptionPlaceholder')}
+                  </p>
+                  <div className="kbe-preview-chips">
+                    <span className="kbe-chip kbe-chip--md">
+                      <AgentMark agent={agentId} size={12} />
+                      <span>{currentAgentLabel}</span>
+                    </span>
+                    <span className="kbe-chip kbe-chip--md">{currentModelLabel}</span>
+                  </div>
+
+                  <div className="kbe-preview-sidebox">
+                    <div className="kbe-preview-sidebox__cap">{t('editor.previewSidebar')}</div>
+                    <div className="kbe-preview-siderow">
+                      <BotAvatar
+                        avatar={avatar}
+                        name={displayName}
+                        botId={existing?.id}
+                        imageDataUrl={pendingUpload?.previewUrl ?? null}
+                        size={16}
+                      />
+                      <span className="truncate">{displayName}</span>
+                      <span className="kbe-preview-siderow__state">{t('status.idle')}</span>
+                    </div>
+                  </div>
+
+                  <div className="kbe-summon-box">
+                    <span className="truncate">
+                      <b>@{displayHandle}</b> {t('editor.previewSummonSample')}
+                    </span>
+                    <button type="button" className="kbe-link-btn" onClick={copyMention}>
+                      {t('channels.copy')}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section className="kbe-preview-card">
+                <div className="kbe-preview-cap">
+                  <span>{t('editor.previewGuardTitle')}</span>
+                </div>
+                <div className="kbe-kv-list">
+                  <div className="kbe-kv-row">
+                    <span>{t('editor.previewTargets')}</span>
+                    <b data-warn={targetMode === 'all' ? 'true' : undefined}>
+                      {targetsSummaryText}
+                    </b>
+                  </div>
+                  <div className="kbe-kv-row">
+                    <span>{t('editor.previewCeiling')}</span>
+                    <b>
+                      {t(`editor.scopeShort.${scope.level}`)} ·{' '}
+                      {scope.web ? t('editor.previewWebOn') : t('editor.previewWebOff')}
+                    </b>
+                  </div>
+                  <div className="kbe-kv-row">
+                    <span>{t('editor.previewLimits')}</span>
+                    <b className="tabular-nums">
+                      {t('editor.previewLimitsVal', {
+                        concurrent: maxConcurrent,
+                        daily: maxDaily,
+                        minutes: timeLimitMinutes,
+                      })}
+                    </b>
+                  </div>
+                  <div className="kbe-kv-row">
+                    <span>{t('editor.previewIsolation')}</span>
+                    <b>{t('editor.previewIsolationVal')}</b>
+                  </div>
+                </div>
+              </section>
+
+              <div className="kbe-rail-note">
+                {existing ? t('editor.previewNextEdit') : t('editor.previewNextCreate')}
+              </div>
+            </aside>
           </div>
-        </div>
-      </form>
+        </form>
+      </div>
+
+      {existing && (
+        <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t('deleteConfirmTitle', { name: existing.name })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{t('deleteConfirmBody')}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-(--bg-subtle) p-2.5 text-caption text-primary">
+              <input
+                type="checkbox"
+                checked={keepSessions}
+                onChange={(e) => setKeepSessions(e.target.checked)}
+                className="mt-0.5 size-3.5 accent-(--control-on)"
+              />
+              <span>
+                <span className="block font-medium">
+                  {t('keepSessionsLabel', { count: sessionCount })}
+                </span>
+                <span className="mt-0.5 block text-[11.5px] text-tertiary">
+                  {t('keepSessionsHint')}
+                </span>
+              </span>
+            </label>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deleting}>{t('work.cancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                disabled={deleting}
+                onClick={() => void handleDelete()}
+              >
+                {t('deleteBot')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </div>
   )
 }
