@@ -663,6 +663,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'conversation on its Home Host. Bots dispatch real work sessions on this computer or paired ' +
       'remote computers without copying code or credentials off the target machine.\n\n' +
       '- Read state first: `list_bots`, `list_bot_targets`, `read_bot_work`.\n' +
+      '- Request access on demand: `request_bot_target_access` (presents an interactive card for unassigned computers or unlisted projects).\n' +
       '- Dispatch and follow up: `dispatch_bot_session`, `send_to_bot_session`, `archive_bot_session`.\n' +
       '- Hand off from a normal session: `handoff_to_bot`.\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +

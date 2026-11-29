@@ -417,6 +417,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.answerProjectHooks': AGENT_MS,
   'sessions.answerReport': AGENT_MS,
   'sessions.answerMemory': HOST_MS,
+  'sessions.answerBotTargetAccess': AGENT_MS,
   'sessions.undoMemory': HOST_MS,
   'memory.overview': HOST_MS,
   'memory.list': HOST_MS,

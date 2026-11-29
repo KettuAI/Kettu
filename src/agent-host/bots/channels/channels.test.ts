@@ -26,6 +26,8 @@ function makeBot(id: string, handle: string, overrides: Partial<Bot> = {}): Bot 
     agentId: 'fake-agent',
     model: null,
     effort: null,
+    authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
+    unassignedTargetPolicy: 'ask',
     targetMode: 'local',
     targets: [],
     scope: { level: 'commands', web: true },

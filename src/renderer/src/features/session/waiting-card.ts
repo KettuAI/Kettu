@@ -20,6 +20,7 @@ export function firstWaiting(sessionId: string): string | null {
       (entry?.kind === 'routine_change' && entry.outcome === null) ||
       (entry?.kind === 'mcp_change' && entry.outcome === null) ||
       (entry?.kind === 'bot_change' && entry.outcome === null) ||
+      (entry?.kind === 'bot_target_access' && entry.outcome === null) ||
       (entry?.kind === 'genui' && entry.status === 'waiting')
     if (waiting) return id
   }

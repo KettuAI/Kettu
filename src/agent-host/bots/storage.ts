@@ -21,14 +21,21 @@ import {
   BOT_ROLE_CHARS,
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
+  DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
+  authorizedHostsFromLegacy,
+  deriveLegacyTargetsFromAuthorizedHosts,
+  isBotAuthorizedHost,
   isBotAvatar,
   isBotHandle,
   isBotLimits,
   isBotTargetRef,
+  isBotUnassignedTargetPolicy,
   migrateLegacyBotTargetMode,
+  normalizeAuthorizedHosts,
   normalizeBotChannels,
   normalizeBotLimits,
   type Bot,
+  type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotRequest,
   type BotWorkspaceEntry,
@@ -272,8 +279,22 @@ function parseBotJson(raw: unknown): Bot | null {
   const avatar = isBotAvatar(o.avatar)
     ? o.avatar
     : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
-  const targets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
-  const targetMode = migrateLegacyBotTargetMode(o.targetMode, targets)
+  const legacyTargets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
+  let authorizedHosts: BotAuthorizedHost[]
+  let legacyExpandAllPending: boolean
+  if (Array.isArray(o.authorizedHosts)) {
+    authorizedHosts = normalizeAuthorizedHosts(o.authorizedHosts.filter(isBotAuthorizedHost))
+    legacyExpandAllPending = o.legacyExpandAllPending === true
+  } else {
+    const legacyMode = migrateLegacyBotTargetMode(o.targetMode, legacyTargets)
+    const migrated = authorizedHostsFromLegacy(legacyMode, legacyTargets)
+    authorizedHosts = migrated.authorizedHosts
+    legacyExpandAllPending = migrated.legacyExpandAllPending === true
+  }
+  const derived = deriveLegacyTargetsFromAuthorizedHosts(authorizedHosts, legacyExpandAllPending)
+  const unassignedTargetPolicy = isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)
+    ? o.unassignedTargetPolicy
+    : DEFAULT_BOT_UNASSIGNED_TARGET_POLICY
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
@@ -290,8 +311,11 @@ function parseBotJson(raw: unknown): Bot | null {
     agentId: o.agentId,
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
-    targetMode,
-    targets,
+    authorizedHosts,
+    unassignedTargetPolicy,
+    ...(legacyExpandAllPending ? { legacyExpandAllPending: true } : {}),
+    targetMode: derived.targetMode,
+    targets: derived.targets,
     scope,
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),

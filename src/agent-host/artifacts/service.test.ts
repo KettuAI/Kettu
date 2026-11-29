@@ -117,6 +117,7 @@ describe('the servers a session attaches with', () => {
       // Every change of a Bot asks the user in Kettu's own card, in every mode.
       'list_bots',
       'list_bot_targets',
+      'request_bot_target_access',
       'dispatch_bot_session',
       'read_bot_work',
       'send_to_bot_session',

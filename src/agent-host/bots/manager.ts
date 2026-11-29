@@ -10,32 +10,46 @@ import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/agents'
 import {
   BOT_DESCRIPTION_CHARS,
+  BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
   BOT_WORKING_STATUSES,
   DEFAULT_BOT_GLOBAL_SETTINGS,
+  DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
+  authorizedHostsFromLegacy,
   botProjectBasename,
   computeBotStatus,
+  defaultBotAuthorizedHosts,
+  deriveLegacyTargetsFromAuthorizedHosts,
+  effectiveAuthorizedHosts,
   filterAuthorizedTargets,
+  isBotAuthorizedHost,
   isBotAvatar,
   isBotHandle,
   isBotTargetMode,
   isBotTargetRef,
+  isBotUnassignedTargetPolicy,
+  listUnassignedHosts,
+  mergeBotHostAuthorization,
+  normalizeAuthorizedHosts,
   normalizeBotChannels,
   normalizeBotLimits,
   normalizeBotProjectPath,
   resolveAuthorizedTarget,
   resolveInitialBotTargetMode,
   slugifyBotHandle,
+  type AuthorizedBotTargetResult,
   type Bot,
+  type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotChannelBinding,
   type BotChannelConfig,
   type BotChannelView,
   type BotChanges,
   type BotDraft,
+  type BotHostProjectMode,
   type BotHostTarget,
   type BotList,
   type BotPairingCode,
@@ -45,6 +59,8 @@ import {
   type BotRequest,
   type BotRequestSource,
   type BotSessionRef,
+  type BotTemporaryGrant,
+  type BotUnassignedHostIndex,
   type BotView,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
@@ -58,7 +74,12 @@ import {
   type RoutineRun,
 } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
-import type { BotDispatchEntry, BotHandoffDispatchRef, UserContent } from '@shared/thread'
+import type {
+  BotDispatchEntry,
+  BotHandoffDispatchRef,
+  BotTargetAccessEntry,
+  UserContent,
+} from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import type { LogFn } from '../storage'
 import { BotChannelManager, type BotChannelPluginTransport } from './channels/manager'
@@ -117,6 +138,8 @@ export interface BotSessionBridge {
   isBotMainNonEmpty?(sessionId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
+  /** Returns whether a local session is currently awaiting user approval on a card. */
+  isSessionWaiting?(sessionId: string): boolean
   /** Inserts or updates a dispatch card inside the Bot's main conversation. */
   upsertDispatchEntry(sessionId: string, entry: Omit<BotDispatchEntry, 'id' | 'after'>): void
   /** Appends an @Bot handoff row inside a regular session. */
@@ -188,7 +211,26 @@ interface PendingMainReply {
   deliveryId: string | null
   replyMode: BotChannelReplyMode
   at: number
+  notifiedWaiting?: boolean
 }
+
+/** Payload constructed by BotManager to open a Just-In-Time target authorization card. */
+export type BotTargetAccessCardDraft = Pick<
+  BotTargetAccessEntry,
+  | 'botId'
+  | 'botName'
+  | 'botHandle'
+  | 'hostId'
+  | 'hostName'
+  | 'platform'
+  | 'online'
+  | 'alreadyAuthorizedHost'
+  | 'requestedProjectPath'
+  | 'requestedProjectName'
+  | 'availableProjects'
+  | 'existingProjects'
+  | 'reason'
+>
 
 type MainTurnSlot =
   | { kind: 'handoff_initial'; handoffId: string }
@@ -301,6 +343,8 @@ export class BotManager {
   private readonly mainTurnArmed = new Set<string>()
   /** Pending owner DM replies waiting for the Bot's main conversation turn to finish. */
   private readonly pendingMainReplies = new Map<string, PendingMainReply[]>()
+  /** Ephemeral in-memory "Allow once" grants keyed by `${botId}::${sessionId}` (never persisted). */
+  private readonly temporaryGrants = new Map<string, BotTemporaryGrant[]>()
   /** Cached remote host targets from the latest query. */
   private remoteTargetsCache: BotHostTarget[] = []
   private remoteEventsNeeded = false
@@ -376,6 +420,7 @@ export class BotManager {
     this.reportTimers.clear()
     this.pendingReports.clear()
     this.pendingMainReplies.clear()
+    this.temporaryGrants.clear()
     this.mainTurnQueues.clear()
     this.mainTurnArmed.clear()
     await Promise.all([
@@ -479,6 +524,10 @@ export class BotManager {
     const mainRunning = bot.mainSessionId
       ? this.deps.sessions.isSessionRunning(bot.mainSessionId)
       : false
+    const mainWaiting = bot.mainSessionId
+      ? (this.deps.sessions.isSessionWaiting?.(bot.mainSessionId) ?? false)
+      : false
+    if (mainWaiting) needsYouCount++
     const memoryCount = this.deps.memoryCount ? await this.deps.memoryCount(bot.id) : 0
     return {
       ...bot,
@@ -591,11 +640,41 @@ export class BotManager {
       draft.avatar && isBotAvatar(draft.avatar)
         ? draft.avatar
         : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
-    const targets = (draft.targets ?? []).filter(isBotTargetRef).slice(0, BOT_MAX_TARGETS)
+    const legacyTargets = (draft.targets ?? []).filter(isBotTargetRef).slice(0, BOT_MAX_TARGETS)
     if (draft.targetMode !== undefined && !isBotTargetMode(draft.targetMode)) {
       throw invalidParams('Invalid Bot targetMode.')
     }
-    const targetMode = resolveInitialBotTargetMode(draft.targetMode, targets)
+    if (
+      draft.unassignedTargetPolicy !== undefined &&
+      !isBotUnassignedTargetPolicy(draft.unassignedTargetPolicy)
+    ) {
+      throw invalidParams('Invalid Bot unassignedTargetPolicy.')
+    }
+    let authorizedHosts: BotAuthorizedHost[]
+    let legacyExpandAllPending = false
+    if (draft.authorizedHosts !== undefined) {
+      if (
+        !Array.isArray(draft.authorizedHosts) ||
+        draft.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
+        !draft.authorizedHosts.every(isBotAuthorizedHost)
+      ) {
+        throw invalidParams('Invalid Bot authorizedHosts list.')
+      }
+      authorizedHosts = normalizeAuthorizedHosts(draft.authorizedHosts)
+    } else if (draft.targetMode !== undefined || legacyTargets.length > 0) {
+      const legacyMode = resolveInitialBotTargetMode(draft.targetMode, legacyTargets)
+      const migrated = authorizedHostsFromLegacy(legacyMode, legacyTargets)
+      authorizedHosts = migrated.authorizedHosts
+      legacyExpandAllPending = migrated.legacyExpandAllPending === true
+    } else {
+      authorizedHosts = defaultBotAuthorizedHosts()
+    }
+    const derivedTargets = deriveLegacyTargetsFromAuthorizedHosts(
+      authorizedHosts,
+      legacyExpandAllPending,
+    )
+    const unassignedTargetPolicy =
+      draft.unassignedTargetPolicy ?? DEFAULT_BOT_UNASSIGNED_TARGET_POLICY
     const scope =
       draft.scope && isPermissionScope(draft.scope)
         ? draft.scope
@@ -613,8 +692,11 @@ export class BotManager {
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
-      targetMode,
-      targets,
+      authorizedHosts,
+      unassignedTargetPolicy,
+      ...(legacyExpandAllPending ? { legacyExpandAllPending: true } : {}),
+      targetMode: derivedTargets.targetMode,
+      targets: derivedTargets.targets,
       scope,
       limits,
       ...(channels && Object.keys(channels).length > 0 ? { channels } : {}),
@@ -677,26 +759,62 @@ export class BotManager {
     }
     if (changes.model !== undefined) next.model = changes.model
     if (changes.effort !== undefined) next.effort = changes.effort
-    if (changes.targetMode !== undefined) {
-      if (!isBotTargetMode(changes.targetMode)) {
-        throw invalidParams('Invalid Bot targetMode.')
-      }
-      next.targetMode = changes.targetMode
-    }
-    if (changes.targets !== undefined) {
-      if (!Array.isArray(changes.targets) || changes.targets.length > BOT_MAX_TARGETS) {
-        throw invalidParams('Invalid Bot targets list.')
-      }
-      next.targets = changes.targets.filter(isBotTargetRef)
-      // Backward compatibility: callers that explicitly supply non-empty targets without targetMode
-      // switch into 'selected' mode so those targets take effect.
+    if (changes.authorizedHosts !== undefined) {
       if (
-        changes.targetMode === undefined &&
-        next.targets.length > 0 &&
-        current.targetMode !== 'selected'
+        !Array.isArray(changes.authorizedHosts) ||
+        changes.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
+        !changes.authorizedHosts.every(isBotAuthorizedHost)
       ) {
-        next.targetMode = 'selected'
+        throw invalidParams('Invalid Bot authorizedHosts list.')
       }
+      next.authorizedHosts = normalizeAuthorizedHosts(changes.authorizedHosts)
+      delete next.legacyExpandAllPending
+      const derived = deriveLegacyTargetsFromAuthorizedHosts(next.authorizedHosts)
+      next.targetMode = derived.targetMode
+      next.targets = derived.targets
+    } else if (changes.targetMode !== undefined || changes.targets !== undefined) {
+      let nextMode = current.targetMode
+      let nextTargets = current.targets
+      if (changes.targetMode !== undefined) {
+        if (!isBotTargetMode(changes.targetMode)) {
+          throw invalidParams('Invalid Bot targetMode.')
+        }
+        nextMode = changes.targetMode
+      }
+      if (changes.targets !== undefined) {
+        if (!Array.isArray(changes.targets) || changes.targets.length > BOT_MAX_TARGETS) {
+          throw invalidParams('Invalid Bot targets list.')
+        }
+        nextTargets = changes.targets.filter(isBotTargetRef)
+        // Backward compatibility: callers that explicitly supply non-empty targets without targetMode
+        // switch into 'selected' mode so those targets take effect.
+        if (
+          changes.targetMode === undefined &&
+          nextTargets.length > 0 &&
+          current.targetMode !== 'selected'
+        ) {
+          nextMode = 'selected'
+        }
+      }
+      const migrated = authorizedHostsFromLegacy(nextMode, nextTargets)
+      next.authorizedHosts = migrated.authorizedHosts
+      if (migrated.legacyExpandAllPending) {
+        next.legacyExpandAllPending = true
+      } else {
+        delete next.legacyExpandAllPending
+      }
+      const derived = deriveLegacyTargetsFromAuthorizedHosts(
+        next.authorizedHosts,
+        next.legacyExpandAllPending,
+      )
+      next.targetMode = derived.targetMode
+      next.targets = derived.targets
+    }
+    if (changes.unassignedTargetPolicy !== undefined) {
+      if (!isBotUnassignedTargetPolicy(changes.unassignedTargetPolicy)) {
+        throw invalidParams('Invalid Bot unassignedTargetPolicy.')
+      }
+      next.unassignedTargetPolicy = changes.unassignedTargetPolicy
     }
     if (changes.scope !== undefined) {
       if (!isPermissionScope(changes.scope)) throw invalidParams('Invalid Bot scope.')
@@ -725,6 +843,8 @@ export class BotManager {
     }
     if (
       (changes.roleMarkdown !== undefined ||
+        changes.authorizedHosts !== undefined ||
+        changes.unassignedTargetPolicy !== undefined ||
         changes.targetMode !== undefined ||
         changes.targets !== undefined) &&
       next.mainSessionId
@@ -783,6 +903,7 @@ export class BotManager {
     }
     this.pendingReports.delete(botId)
     this.pendingMainReplies.delete(botId)
+    this.clearTemporaryGrantsForBot(botId)
     this.unattendedRounds.delete(botId)
     this.mainTurnQueues.delete(botId)
     this.mainTurnArmed.delete(botId)
@@ -913,17 +1034,34 @@ export class BotManager {
     return dataUrl ? { dataUrl } : null
   }
 
-  /**
-   * Lists the local Home Host and paired remote computers with registered projects, agents and load.
-   * When `botId` is supplied, restricts the returned hosts and projects to those authorized for that Bot.
-   */
-  async listTargets(botId?: string): Promise<BotHostTarget[]> {
-    await this.load()
-    let bot: Bot | undefined
-    if (botId !== undefined) {
-      bot = this.bots.get(botId)
-      if (!bot) throw notFound(`Bot ${botId} not found`)
+  private temporaryGrantKey(botId: string, sessionId: string): string {
+    return `${botId}::${sessionId}`
+  }
+
+  /** Returns ephemeral session-scoped grants for a (botId, sessionId) pair. */
+  getTemporaryGrants(botId: string, sessionId?: string | null): BotTemporaryGrant[] {
+    if (!sessionId) return []
+    return this.temporaryGrants.get(this.temporaryGrantKey(botId, sessionId)) ?? []
+  }
+
+  private clearTemporaryGrantsForBot(botId: string): void {
+    const prefix = `${botId}::`
+    for (const key of this.temporaryGrants.keys()) {
+      if (key.startsWith(prefix)) this.temporaryGrants.delete(key)
     }
+  }
+
+  /** Clears ephemeral target grants scoped to a session when it closes or resets. */
+  clearTemporaryGrantsForSession(sessionId: string): void {
+    const suffix = `::${sessionId}`
+    for (const key of this.temporaryGrants.keys()) {
+      if (key.endsWith(suffix)) this.temporaryGrants.delete(key)
+    }
+  }
+
+  /** Discovers all local + paired remote hosts and performs one-time legacy targetMode='all' expansion. */
+  private async discoverAllTargets(): Promise<BotHostTarget[]> {
+    await this.load()
     const selfWorking = [...this.requests.values()].filter(
       (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
     ).length
@@ -963,7 +1101,292 @@ export class BotManager {
     })
     this.remoteTargetsCache = remotes
     const allTargets = [selfTarget, ...remotes]
-    return bot ? filterAuthorizedTargets(bot, allTargets) : allTargets
+    if (remoteRes.ok) {
+      await this.expandPendingLegacyAllBots(allTargets)
+    }
+    return allTargets
+  }
+
+  /**
+   * Migrates legacy `targetMode === 'all'` Bots once upon first successful host discovery by
+   * expanding them to explicit `all_projects` entries for currently known paired hosts so that
+   * future newly paired computers are never auto-authorized.
+   */
+  private async expandPendingLegacyAllBots(allTargets: readonly BotHostTarget[]): Promise<void> {
+    const pending = [...this.bots.values()].filter((bot) => bot.legacyExpandAllPending)
+    if (pending.length === 0) return
+    const expandedHosts: BotAuthorizedHost[] = allTargets.map((host) => ({
+      hostId: host.hostId,
+      hostName: host.name,
+      projectMode: 'all_projects',
+      projects: [],
+    }))
+    const derived = deriveLegacyTargetsFromAuthorizedHosts(expandedHosts, false)
+    for (const bot of pending) {
+      const next: Bot = {
+        ...bot,
+        authorizedHosts: expandedHosts,
+        targetMode: derived.targetMode,
+        targets: derived.targets,
+        updatedAt: this.now(),
+      }
+      delete next.legacyExpandAllPending
+      await this.storage.saveBot(next, this.roles.get(bot.id) ?? '')
+      this.bots.set(bot.id, next)
+      await this.emitBotChanged(next)
+    }
+  }
+
+  /**
+   * Lists the local Home Host and paired remote computers with registered projects, agents and load.
+   * When `botId` is supplied, restricts the returned hosts and projects to those authorized for that Bot.
+   */
+  async listTargets(botId?: string, sessionId?: string): Promise<BotHostTarget[]> {
+    const allTargets = await this.discoverAllTargets()
+    if (botId === undefined) return allTargets
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    return filterAuthorizedTargets(bot, allTargets, this.getTemporaryGrants(bot.id, sessionId))
+  }
+
+  /**
+   * Lists a Bot's authorized targets together with a minimal unassigned paired host index
+   * (host name/id/platform/online only -- zero projects, agents or load leaked).
+   */
+  async listTargetsForBot(
+    botId: string,
+    sessionId?: string,
+  ): Promise<{
+    bot: Bot
+    authorized: BotHostTarget[]
+    authorizedHosts: BotAuthorizedHost[]
+    unassignedHosts: BotUnassignedHostIndex[]
+    temporaryGrants: BotTemporaryGrant[]
+  }> {
+    const allTargets = await this.discoverAllTargets()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const grants = this.getTemporaryGrants(bot.id, sessionId)
+    return {
+      bot,
+      authorized: filterAuthorizedTargets(bot, allTargets, grants),
+      authorizedHosts: effectiveAuthorizedHosts(bot),
+      unassignedHosts: listUnassignedHosts(bot, allTargets, grants),
+      temporaryGrants: grants,
+    }
+  }
+
+  /** Checks dispatch authorization without side effects so BotTools can offer JIT authorization. */
+  async checkDispatchTarget(params: {
+    botId: string
+    sessionId?: string
+    targetHostId: string | null
+    projectPath: string
+  }): Promise<{ bot: Bot; allTargets: BotHostTarget[]; verdict: AuthorizedBotTargetResult }> {
+    const allTargets = await this.discoverAllTargets()
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    const grants = this.getTemporaryGrants(bot.id, params.sessionId)
+    const verdict = resolveAuthorizedTarget(
+      bot,
+      params.targetHostId,
+      params.projectPath,
+      allTargets,
+      grants,
+    )
+    return { bot, allTargets, verdict }
+  }
+
+  /** Prepares the local UI authorization card draft for an unassigned host or project request. */
+  async inspectTargetAccess(params: {
+    botId: string
+    sessionId: string
+    hostId: string | null
+    projectPath?: string | null
+    reason: string
+  }): Promise<
+    | { kind: 'denied'; reason: string }
+    | {
+        kind: 'already_authorized'
+        host: BotHostTarget
+        projects: { path: string; name: string }[]
+      }
+    | { kind: 'ask'; card: BotTargetAccessCardDraft }
+  > {
+    const allTargets = await this.discoverAllTargets()
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (bot.unassignedTargetPolicy === 'deny') {
+      return {
+        kind: 'denied',
+        reason: `Bot "${bot.name}" is configured to deny access to unauthorized computers and projects. Update the Bot's target settings to grant access.`,
+      }
+    }
+    const host = allTargets.find((item) => item.hostId === params.hostId)
+    if (!host) {
+      return {
+        kind: 'denied',
+        reason:
+          params.hostId === null
+            ? 'Local Home Host target is unavailable.'
+            : `Remote computer "${params.hostId}" is not a paired host.`,
+      }
+    }
+
+    const grants = this.getTemporaryGrants(bot.id, params.sessionId)
+    const authorizedList = filterAuthorizedTargets(bot, [host], grants)
+    const existingAuthorizedHost = authorizedList[0]
+    const permanentEntry = effectiveAuthorizedHosts(bot).find((h) => h.hostId === host.hostId)
+    const hasAllProjects =
+      permanentEntry?.projectMode === 'all_projects' ||
+      grants.some((g) => g.hostId === host.hostId && g.projectMode === 'all_projects')
+
+    const cleanReq = params.projectPath?.trim() || null
+    let matchedRequested: { path: string; name: string } | null = null
+    if (cleanReq) {
+      const wantKey = normalizeBotProjectPath(cleanReq, host.platform)
+      matchedRequested =
+        host.projects.find(
+          (proj) => normalizeBotProjectPath(proj.path, host.platform) === wantKey,
+        ) ??
+        host.projects.find(
+          (proj) =>
+            proj.name.toLowerCase() === cleanReq.toLowerCase() ||
+            botProjectBasename(proj.path, host.platform).toLowerCase() === cleanReq.toLowerCase(),
+        ) ??
+        null
+    }
+
+    if (hasAllProjects) {
+      return {
+        kind: 'already_authorized',
+        host,
+        projects: [...host.projects],
+      }
+    }
+
+    if (matchedRequested && existingAuthorizedHost) {
+      const wantKey = normalizeBotProjectPath(matchedRequested.path, host.platform)
+      const alreadyAllowed = existingAuthorizedHost.projects.some(
+        (p) => normalizeBotProjectPath(p.path, host.platform) === wantKey,
+      )
+      if (alreadyAllowed) {
+        return {
+          kind: 'already_authorized',
+          host: existingAuthorizedHost,
+          projects: existingAuthorizedHost.projects,
+        }
+      }
+    }
+
+    const existingProjects = existingAuthorizedHost
+      ? existingAuthorizedHost.projects.map((p) => p.path)
+      : []
+
+    return {
+      kind: 'ask',
+      card: {
+        botId: bot.id,
+        botName: bot.name,
+        botHandle: bot.handle,
+        hostId: host.hostId,
+        hostName: host.name,
+        platform: host.platform,
+        online: host.online,
+        alreadyAuthorizedHost: Boolean(permanentEntry || existingAuthorizedHost),
+        requestedProjectPath: matchedRequested?.path ?? null,
+        requestedProjectName: matchedRequested?.name ?? null,
+        availableProjects: host.projects.map((p) => ({ path: p.path, name: p.name })),
+        existingProjects,
+        reason: params.reason.trim().slice(0, 500),
+      },
+    }
+  }
+
+  /** Applies an approved "allow_once" (ephemeral) or "allow_permanent" (persisted) target grant. */
+  async applyTargetAccessGrant(params: {
+    botId: string
+    sessionId: string
+    hostId: string | null
+    decision: 'allow_once' | 'allow_permanent'
+    projectMode: BotHostProjectMode
+    projectPaths: string[]
+  }): Promise<{
+    host: BotHostTarget
+    projectMode: BotHostProjectMode
+    unlockedProjects: { path: string; name: string }[]
+  }> {
+    const allTargets = await this.discoverAllTargets()
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    const host = allTargets.find((item) => item.hostId === params.hostId)
+    if (!host) {
+      throw notFound(
+        params.hostId === null
+          ? 'Local Home Host target is unavailable.'
+          : `Remote computer "${params.hostId}" is not a paired host.`,
+      )
+    }
+
+    let unlockedProjects: { path: string; name: string }[]
+    if (params.projectMode === 'all_projects') {
+      unlockedProjects = [...host.projects]
+    } else {
+      const wantKeys = new Set(
+        params.projectPaths
+          .map((p) => normalizeBotProjectPath(p, host.platform))
+          .filter((k) => k.length > 0),
+      )
+      unlockedProjects = host.projects.filter((proj) =>
+        wantKeys.has(normalizeBotProjectPath(proj.path, host.platform)),
+      )
+      if (unlockedProjects.length === 0) {
+        throw invalidParams('Select at least one registered project to authorize.')
+      }
+    }
+
+    if (params.decision === 'allow_permanent') {
+      const nextAuthorized = mergeBotHostAuthorization(effectiveAuthorizedHosts(bot), {
+        hostId: host.hostId,
+        hostName: host.name,
+        platform: host.platform,
+        projectMode: params.projectMode,
+        projects: unlockedProjects.map((p) => ({ path: p.path, name: p.name })),
+      })
+      const derived = deriveLegacyTargetsFromAuthorizedHosts(nextAuthorized, false)
+      const next: Bot = {
+        ...bot,
+        authorizedHosts: nextAuthorized,
+        targetMode: derived.targetMode,
+        targets: derived.targets,
+        updatedAt: this.now(),
+      }
+      delete next.legacyExpandAllPending
+      await this.storage.saveBot(next, this.roles.get(bot.id) ?? '')
+      this.bots.set(bot.id, next)
+      if (next.mainSessionId) {
+        this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
+      }
+      await this.emitBotChanged(next)
+    } else {
+      const key = this.temporaryGrantKey(bot.id, params.sessionId)
+      const prev = this.temporaryGrants.get(key) ?? []
+      this.temporaryGrants.set(key, [
+        ...prev,
+        {
+          hostId: host.hostId,
+          projectMode: params.projectMode,
+          projectPaths:
+            params.projectMode === 'all_projects' ? [] : unlockedProjects.map((p) => p.path),
+        },
+      ])
+    }
+
+    return {
+      host,
+      projectMode: params.projectMode,
+      unlockedProjects,
+    }
   }
 
   /** Asserts that `(targetHostId, projectPath)` is authorized and registered for `bot`. */
@@ -972,8 +1395,9 @@ export class BotManager {
     targetHostId: string | null,
     projectPath: string,
     allTargets: readonly BotHostTarget[],
+    grants?: readonly BotTemporaryGrant[],
   ): { host: BotHostTarget; project: { path: string; name: string } } {
-    const verdict = resolveAuthorizedTarget(bot, targetHostId, projectPath, allTargets)
+    const verdict = resolveAuthorizedTarget(bot, targetHostId, projectPath, allTargets, grants)
     if (!verdict.ok) {
       throw new HostError('forbidden', verdict.reason)
     }
@@ -1032,6 +1456,7 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     if (bot.mainSessionId) {
+      this.clearTemporaryGrantsForSession(bot.mainSessionId)
       await this.retireMainSession(bot.mainSessionId)
     }
     const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
@@ -1056,7 +1481,7 @@ export class BotManager {
   /** Builds the system preamble injected into a Bot's main conversation. */
   private async buildMainContextPreamble(bot: Bot): Promise<string> {
     const role = (this.roles.get(bot.id) ?? '').trim()
-    const targets = await this.listTargets(bot.id)
+    const info = await this.listTargetsForBot(bot.id, bot.mainSessionId ?? undefined)
     const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id) : ''
     const activeWork = [...this.requests.values()]
       .filter(
@@ -1064,23 +1489,30 @@ export class BotManager {
       )
       .slice(0, 12)
 
-    const targetLines = targets.map((t) => {
+    const modeByHost = new Map(info.authorizedHosts.map((h) => [h.hostId, h.projectMode]))
+    const targetLines = info.authorized.map((t) => {
       const state = t.online ? 'online' : 'offline'
       const tag = t.self ? 'Home Host (local)' : `Remote (${t.hostId})`
+      const scopeTag =
+        modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
       const projects =
         t.projects.length > 0 ? t.projects.map((p) => `${p.name} [${p.path}]`).join(', ') : '(none)'
-      return `- ${t.name} [${tag}, ${t.platform}, ${state}]: projects=${projects}`
+      return `- ${t.name} [${tag}, ${t.platform}, ${state}, ${scopeTag}]: projects=${projects}`
     })
     const workLines = activeWork.map(
       (r) => `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status})`,
     )
+    const accessRule =
+      bot.unassignedTargetPolicy === 'deny'
+        ? 'Unauthorized target policy: deny directly. Do not access unassigned computers or unlisted projects unless the user authorizes them in Bot settings.'
+        : 'Unauthorized target policy: ask. If the user asks to work on an unassigned paired computer or an unlisted project, call list_bot_targets to see paired computer names and call request_bot_target_access (or dispatch_bot_session) to show an interactive authorization card instead of refusing.'
     return [
       '<kettu-bot-context>',
       `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
       'Your current working directory is this Bot’s dedicated scratch workspace. You may freely read, write, and organize temporary notes, drafts, summary reports, and attachments inside this workspace.',
-      'Do NOT modify business project code directly from this main conversation. Always use Kettu MCP tools (list_bot_targets, dispatch_bot_session, read_bot_work, send_to_bot_session, archive_bot_session) to dispatch and coordinate real sessions on authorized computers and registered projects only, then report clearly to the user.',
+      'Do NOT modify business project code directly from this main conversation. Always use Kettu MCP tools (list_bot_targets, request_bot_target_access, dispatch_bot_session, read_bot_work, send_to_bot_session, archive_bot_session) to dispatch and coordinate real sessions on authorized computers and registered projects only, then report clearly to the user.',
       'When a target computer is offline, dispatch_bot_session saves a local pending item on Home Host until the user confirms once it returns online.',
-      `Target scope mode: ${bot.targetMode}`,
+      accessRule,
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
       memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
@@ -1237,12 +1669,15 @@ export class BotManager {
     // Step 3: enforce target authorization against registered projects and clamp permission ceiling.
     const scope = clampScope(params.scope, bot.scope)
     const targetHostId = params.targetHostId ?? null
-    const allTargets = await this.listTargets()
+    const allTargets = await this.discoverAllTargets()
+    const freshBot = this.bots.get(bot.id) ?? bot
+    const callerSessionId = params.source?.sessionId ?? freshBot.mainSessionId
     const authorized = this.assertAuthorizedTarget(
-      bot,
+      freshBot,
       targetHostId,
       params.projectPath,
       allTargets,
+      this.getTemporaryGrants(freshBot.id, callerSessionId),
     )
     const hostInfo = authorized.host
     const targetHostName = hostInfo.name
@@ -1456,12 +1891,14 @@ export class BotManager {
     if (bot.paused) {
       throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
     }
-    const allTargets = await this.listTargets()
+    const allTargets = await this.discoverAllTargets()
+    const freshBot = this.bots.get(bot.id) ?? bot
     const authorized = this.assertAuthorizedTarget(
-      bot,
+      freshBot,
       request.targetHostId,
       request.projectPath,
       allTargets,
+      this.getTemporaryGrants(freshBot.id, request.source.sessionId ?? freshBot.mainSessionId),
     )
     if (request.targetHostId !== null && !authorized.host.online) {
       throw new HostError('conflict', `${request.targetHostName} is still offline.`)
@@ -1982,32 +2419,39 @@ export class BotManager {
       if (offlineMatch) return offlineMatch
     }
 
-    // 2. In 'selected' mode, prefer the first explicit allowlist entry that is authorized.
-    if (bot.targetMode === 'selected') {
-      for (const ref of bot.targets) {
-        const host = authorizedTargets.find((h) => h.hostId === ref.hostId)
-        if (!host) continue
-        const wantKey = normalizeBotProjectPath(ref.projectPath, host.platform)
-        const matched = host.projects.find(
-          (p) => normalizeBotProjectPath(p.path, host.platform) === wantKey,
-        )
-        if (matched) {
-          return {
-            targetHostId: host.hostId,
-            projectPath: matched.path,
-            projectName: matched.name,
-          }
-        }
-      }
-      return null
+    // 2. Respect explicit host authorization order (preferring online hosts first).
+    const configuredOrder = effectiveAuthorizedHosts(bot)
+    const orderedHosts: BotHostTarget[] = []
+    for (const entry of configuredOrder) {
+      const host = authorizedTargets.find((h) => h.hostId === entry.hostId)
+      if (host && !orderedHosts.includes(host)) orderedHosts.push(host)
+    }
+    for (const host of authorizedTargets) {
+      if (!orderedHosts.includes(host)) orderedHosts.push(host)
     }
 
-    // 3. Otherwise fall back to the first authorized project (preferring online hosts).
-    const ordered = [
-      ...authorizedTargets.filter((host) => host.online),
-      ...authorizedTargets.filter((host) => !host.online),
+    const byOnline = [
+      ...orderedHosts.filter((host) => host.online),
+      ...orderedHosts.filter((host) => !host.online),
     ]
-    for (const host of ordered) {
+    for (const host of byOnline) {
+      const configured = configuredOrder.find((entry) => entry.hostId === host.hostId)
+      if (configured?.projectMode === 'selected_projects') {
+        for (const projRef of configured.projects) {
+          const wantKey = normalizeBotProjectPath(projRef.path, host.platform)
+          const matched = host.projects.find(
+            (p) => normalizeBotProjectPath(p.path, host.platform) === wantKey,
+          )
+          if (matched) {
+            return {
+              targetHostId: host.hostId,
+              projectPath: matched.path,
+              projectName: matched.name,
+            }
+          }
+        }
+        continue
+      }
       const first = host.projects[0]
       if (first) {
         return { targetHostId: host.hostId, projectPath: first.path, projectName: first.name }
@@ -2076,6 +2520,31 @@ export class BotManager {
           update.status === 'awaiting_permission'
         ) {
           this.mainTurnArmed.add(mainBotId)
+        }
+        if (update.status === 'awaiting_permission') {
+          const pending = this.pendingMainReplies.get(mainBotId)
+          const waitingDm = pending?.[0]
+          if (waitingDm && !waitingDm.notifiedWaiting && waitingDm.replyMode !== 'kettu_only') {
+            waitingDm.notifiedWaiting = true
+            void this.channels.sendReply(
+              {
+                botId: bot.id,
+                channelKey: waitingDm.channelKey,
+                chatId: waitingDm.chatId,
+                threadId: waitingDm.threadId,
+                messageId: waitingDm.messageId,
+                deliveryId: waitingDm.deliveryId,
+                replyMode: waitingDm.replyMode,
+              },
+              {
+                title: `Waiting for approval · ${bot.name}`,
+                body:
+                  'An action requires your approval in Kettu (Desktop or Mobile). ' +
+                  'Open Kettu to review and confirm.',
+                status: 'waiting_user',
+              },
+            )
+          }
         }
         const turnEnded = update.status === 'ready' || update.status === 'failed'
         const wasArmed = turnEnded && this.mainTurnArmed.has(mainBotId)
@@ -2400,10 +2869,17 @@ export class BotManager {
       .filter((r) => r.botId === botId && r.status === 'queued')
       .sort((a, b) => a.createdAt - b.createdAt)
     if (queued.length === 0) return
-    const allTargets = await this.listTargets()
+    const allTargets = await this.discoverAllTargets()
+    const freshBot = this.bots.get(botId) ?? bot
     for (const next of queued) {
-      if (!this.hasConcurrencySlot(bot)) break
-      const verdict = resolveAuthorizedTarget(bot, next.targetHostId, next.projectPath, allTargets)
+      if (!this.hasConcurrencySlot(freshBot)) break
+      const verdict = resolveAuthorizedTarget(
+        freshBot,
+        next.targetHostId,
+        next.projectPath,
+        allTargets,
+        this.getTemporaryGrants(freshBot.id, next.source.sessionId ?? freshBot.mainSessionId),
+      )
       if (!verdict.ok) {
         next.status = 'failed'
         next.error = verdict.reason

@@ -25,9 +25,12 @@ import {
   HANDOFF_TO_BOT,
   LIST_BOT_TARGETS,
   LIST_BOTS,
+  REQUEST_BOT_TARGET_ACCESS,
   UPDATE_BOT,
   type BotAnswer,
   type BotAsk,
+  type BotTargetAccessAnswer,
+  type BotTargetAccessAsk,
 } from './tools'
 
 function makeHostSettings(overrides: Partial<HostSettings> = {}): HostSettings {
@@ -2001,6 +2004,489 @@ describe('BotManager & BotTools', () => {
       }
     } finally {
       await restarted.dispose()
+    }
+  })
+
+  it('migrates legacy targetMode=local/selected/all once without auto-authorizing newly paired future hosts', async () => {
+    const legacyLocalDir = path.join(tmpDir, 'bots', 'bot-migloc001')
+    const legacySelDir = path.join(tmpDir, 'bots', 'bot-migsel001')
+    const legacyAllDir = path.join(tmpDir, 'bots', 'bot-migall001')
+    await Promise.all([
+      mkdir(legacyLocalDir, { recursive: true }),
+      mkdir(legacySelDir, { recursive: true }),
+      mkdir(legacyAllDir, { recursive: true }),
+    ])
+    const base = {
+      description: '',
+      avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      scope: { level: 'edit', web: true },
+      limits: { maxConcurrent: 2, maxDaily: 20, timeLimitMinutes: 30, maxUnattendedRounds: 5 },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 100,
+      updatedAt: 100,
+    }
+    await writeFile(
+      path.join(legacyLocalDir, 'bot.json'),
+      JSON.stringify({
+        ...base,
+        id: 'bot-migloc001',
+        name: 'Legacy Local',
+        handle: 'migloc',
+        targetMode: 'local',
+        targets: [],
+      }),
+    )
+    await writeFile(
+      path.join(legacySelDir, 'bot.json'),
+      JSON.stringify({
+        ...base,
+        id: 'bot-migsel001',
+        name: 'Legacy Selected',
+        handle: 'migsel',
+        targetMode: 'selected',
+        targets: [
+          { hostId: null, projectPath: '/Users/dev/app', projectName: 'app' },
+          { hostId: 'host-linux', projectPath: '/srv/api', projectName: 'api' },
+        ],
+      }),
+    )
+    await writeFile(
+      path.join(legacyAllDir, 'bot.json'),
+      JSON.stringify({
+        ...base,
+        id: 'bot-migall001',
+        name: 'Legacy All',
+        handle: 'migall',
+        targetMode: 'all',
+        targets: [],
+      }),
+    )
+
+    let remoteOnline = false
+    const pairedRemotes: BotHostTarget[] = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+
+    const projects: Project[] = [
+      { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+    ]
+    const migratedMgr = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') {
+          if (!remoteOnline) return { ok: false, code: 'offline', message: 'Bridge not ready' }
+          return { ok: true, data: pairedRemotes }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'remote-mig-1', branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+
+    try {
+      await migratedMgr.load()
+
+      // 1. Legacy 'local' -> explicit local all_projects.
+      const loc = await migratedMgr.get('bot-migloc001')
+      expect(loc.authorizedHosts).toEqual([
+        { hostId: null, projectMode: 'all_projects', projects: [] },
+      ])
+      expect(loc.unassignedTargetPolicy).toBe('ask')
+
+      // 2. Legacy 'selected' -> grouped per hostId as selected_projects.
+      const sel = await migratedMgr.get('bot-migsel001')
+      expect(sel.authorizedHosts).toEqual([
+        {
+          hostId: null,
+          projectMode: 'selected_projects',
+          projects: [{ path: '/Users/dev/app', name: 'app' }],
+        },
+        {
+          hostId: 'host-linux',
+          projectMode: 'selected_projects',
+          projects: [{ path: '/srv/api', name: 'api' }],
+        },
+      ])
+
+      // 3. Legacy 'all' while remote bridge is offline preserves local host and keeps pending flag.
+      const allOffline = await migratedMgr.get('bot-migall001')
+      expect(allOffline.authorizedHosts).toEqual([
+        { hostId: null, projectMode: 'all_projects', projects: [] },
+      ])
+      expect(allOffline.legacyExpandAllPending).toBe(true)
+      const localTargetsBeforeDiscovery = await migratedMgr.listTargets('bot-migall001')
+      expect(localTargetsBeforeDiscovery.map((h) => h.hostId)).toEqual([null])
+
+      // 4. First successful remote discovery expands legacy 'all' once to currently known paired hosts.
+      remoteOnline = true
+      const expandedTargets = await migratedMgr.listTargets('bot-migall001')
+      expect(expandedTargets.map((h) => h.hostId)).toEqual([null, 'host-linux'])
+      const allAfterExpand = await migratedMgr.get('bot-migall001')
+      expect(allAfterExpand.legacyExpandAllPending).toBeUndefined()
+      expect(allAfterExpand.authorizedHosts.map((h) => h.hostId)).toEqual([null, 'host-linux'])
+
+      // Verify persisted bot.json no longer carries legacyExpandAllPending.
+      const persistedAll = JSON.parse(
+        await readFile(path.join(legacyAllDir, 'bot.json'), 'utf8'),
+      ) as Record<string, unknown>
+      expect(persistedAll.legacyExpandAllPending).toBeUndefined()
+      expect(Array.isArray(persistedAll.authorizedHosts)).toBe(true)
+
+      // 5. A newly paired future computer MUST NOT be auto-authorized for the migrated Bot!
+      pairedRemotes.push({
+        hostId: 'host-future',
+        name: 'Future Mac Studio',
+        platform: 'darwin',
+        online: true,
+        self: false,
+        projects: [{ path: '/Users/studio/secret-repo', name: 'secret-repo' }],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+        load: { cpuPct: 12, memPct: 40, workingSessions: 0 },
+      })
+      const afterFuture = await migratedMgr.listTargets('bot-migall001')
+      expect(afterFuture.map((h) => h.hostId)).toEqual([null, 'host-linux'])
+      await expect(
+        migratedMgr.dispatch({
+          botId: 'bot-migall001',
+          targetHostId: 'host-future',
+          projectPath: '/Users/studio/secret-repo',
+          title: 'Should block future host',
+          prompt: 'Try accessing newly paired host',
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    } finally {
+      await migratedMgr.dispose()
+    }
+  })
+
+  it('enforces zero-leakage unassigned hosts in list_bot_targets, request_bot_target_access (permanent/once/decline/deny), and dispatch_bot_session auto-interception', async () => {
+    const remotes: BotHostTarget[] = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [
+          { path: '/srv/api', name: 'api' },
+          { path: '/srv/billing', name: 'billing' },
+        ],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: { cpuPct: 55, memPct: 68, workingSessions: 2 },
+      },
+      {
+        hostId: 'host-gpu',
+        name: 'GPU Workstation',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/models', name: 'models' }],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+        load: { cpuPct: 90, memPct: 80, workingSessions: 3 },
+      },
+    ]
+    const projects: Project[] = [
+      { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+      { path: '/Users/dev/private', name: 'private', missing: false, lastOpenedAt: 1000 },
+    ]
+    const isolatedMgr = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') return { ok: true, data: remotes }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-jit-${remoteCalls.length}`, branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+
+    try {
+      await isolatedMgr.load()
+      // Create a Bot authorized only for local '/Users/dev/app' (selected_projects), ask policy.
+      const bot = await isolatedMgr.create({
+        name: 'JIT Bot',
+        handle: 'jitbot',
+        agentId: 'claude-code',
+        authorizedHosts: [
+          {
+            hostId: null,
+            projectMode: 'selected_projects',
+            projects: [{ path: '/Users/dev/app', name: 'app' }],
+          },
+        ],
+        unassignedTargetPolicy: 'ask',
+      })
+      const mainSessionId = await isolatedMgr.ensureMainSession(bot.id)
+
+      const askedTargetCards: BotTargetAccessAsk[] = []
+      let nextTargetAnswer: BotTargetAccessAnswer = { decision: 'decline' }
+      const tools = new BotTools({
+        list: () => isolatedMgr.list(),
+        get: (id) => isolatedMgr.get(id),
+        findByHandle: (h) => {
+          const found = isolatedMgr.findByHandle(h)
+          return found
+            ? {
+                ...found,
+                roleMarkdown: '',
+                status: 'idle',
+                activeCount: 0,
+                needsYouCount: 0,
+                pendingHostCount: 0,
+                todayCount: 0,
+                memoryCount: 0,
+                lastActivityAt: null,
+              }
+            : null
+        },
+        create: (d) => isolatedMgr.create(d),
+        update: (id, c) => isolatedMgr.update(id, c),
+        delete: (id, keep) => isolatedMgr.delete(id, keep),
+        listTargets: (botId, sessionId) => isolatedMgr.listTargets(botId, sessionId),
+        listTargetsForBot: (botId, sessionId) => isolatedMgr.listTargetsForBot(botId, sessionId),
+        inspectTargetAccess: (p) => isolatedMgr.inspectTargetAccess(p),
+        checkDispatchTarget: (p) => isolatedMgr.checkDispatchTarget(p),
+        applyTargetAccessGrant: (p) => isolatedMgr.applyTargetAccessGrant(p),
+        dispatch: (p) => isolatedMgr.dispatch(p),
+        workOf: (id) => isolatedMgr.workOf(id),
+        sendToWorkSession: (id, text) => isolatedMgr.sendToWorkSession(id, text),
+        archiveRequest: (id) => isolatedMgr.archiveRequest(id),
+        handoff: (p) => isolatedMgr.handoff(p),
+        countSessions: (id) => isolatedMgr.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) =>
+          sid === mainSessionId || sid === 'other-bot-sess' ? bot.id : null,
+        sessionAgent: () => 'claude-code',
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        ask: () => null,
+        settle: () => {},
+        askTargetAccess: (_sessionId, ask) => {
+          askedTargetCards.push(ask)
+          return {
+            entryId: `card-${askedTargetCards.length}`,
+            answer: Promise.resolve(nextTargetAnswer),
+          }
+        },
+      })
+
+      // 1. list_bot_targets exposes ONLY authorized project on MacBook Pro and name-only unassignedHosts.
+      const listed = await tools.call(
+        { sessionId: mainSessionId, project: '/tmp' },
+        LIST_BOT_TARGETS,
+        {},
+      )
+      expect(listed.isError).toBeUndefined()
+      const listedData = listed.structuredContent as {
+        targets: BotHostTarget[]
+        unassignedHosts: Array<Record<string, unknown>>
+      }
+      expect(listedData.targets).toHaveLength(1)
+      expect(listedData.targets[0]?.projects.map((p) => p.path)).toEqual(['/Users/dev/app'])
+      expect(listedData.unassignedHosts).toEqual([
+        {
+          hostId: 'host-linux',
+          name: 'Linux Build Box',
+          platform: 'linux',
+          online: true,
+          authorized: false,
+        },
+        {
+          hostId: 'host-gpu',
+          name: 'GPU Workstation',
+          platform: 'linux',
+          online: true,
+          authorized: false,
+        },
+      ])
+      // Verify zero leakage of projects, agents, or load for unassigned hosts or hidden local projects.
+      const serialized = JSON.stringify(listed)
+      expect(serialized).not.toContain('/srv/api')
+      expect(serialized).not.toContain('/srv/billing')
+      expect(serialized).not.toContain('/srv/models')
+      expect(serialized).not.toContain('/Users/dev/private')
+      expect(listedData.unassignedHosts[0]).not.toHaveProperty('projects')
+      expect(listedData.unassignedHosts[0]).not.toHaveProperty('agents')
+      expect(listedData.unassignedHosts[0]).not.toHaveProperty('load')
+
+      // 2. request_bot_target_access with allow_once grants ephemeral access without modifying bot.json.
+      nextTargetAnswer = {
+        decision: 'allow_once',
+        projectMode: 'selected_projects',
+        projectPaths: ['/srv/api'],
+      }
+      const onceRes = await tools.call(
+        { sessionId: mainSessionId, project: '/tmp' },
+        REQUEST_BOT_TARGET_ACCESS,
+        {
+          hostId: 'host-linux',
+          reason: 'Inspect Linux API build failure',
+        },
+      )
+      expect(onceRes.isError).toBeUndefined()
+      expect(askedTargetCards).toHaveLength(1)
+      expect(askedTargetCards[0]?.availableProjects.map((p) => p.path)).toEqual([
+        '/srv/api',
+        '/srv/billing',
+      ])
+      expect(onceRes.structuredContent).toMatchObject({
+        outcome: 'allow_once',
+        hostId: 'host-linux',
+        projectMode: 'selected_projects',
+        unlockedProjects: [{ path: '/srv/api', name: 'api' }],
+      })
+      // Confirm bot.json was NOT modified by allow_once.
+      const diskAfterOnce = JSON.parse(
+        await readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+      ) as { authorizedHosts: Array<{ hostId: string | null }> }
+      expect(diskAfterOnce.authorizedHosts.map((h) => h.hostId)).toEqual([null])
+
+      // Same session can now dispatch to '/srv/api' without another card.
+      const onceDispatch = await tools.call(
+        { sessionId: mainSessionId, project: '/tmp' },
+        DISPATCH_BOT_SESSION,
+        {
+          hostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Run tests',
+          prompt: 'Run API tests',
+        },
+      )
+      expect(onceDispatch.isError).toBeUndefined()
+      expect(askedTargetCards).toHaveLength(1)
+
+      // Different session does NOT inherit the ephemeral allow_once grant.
+      nextTargetAnswer = { decision: 'decline' }
+      const otherSessionDispatch = await tools.call(
+        { sessionId: 'other-bot-sess', project: '/tmp' },
+        DISPATCH_BOT_SESSION,
+        {
+          hostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Other session denied',
+          prompt: 'Should ask and be declined',
+        },
+      )
+      expect(otherSessionDispatch.isError).toBe(true)
+      expect(askedTargetCards).toHaveLength(2)
+
+      // 3. dispatch_bot_session auto-intercepts an unauthorized project and seamlessly completes on allow_permanent.
+      nextTargetAnswer = {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/srv/models'],
+      }
+      const interceptedDispatch = await tools.call(
+        { sessionId: mainSessionId, project: '/tmp' },
+        DISPATCH_BOT_SESSION,
+        {
+          hostId: 'host-gpu',
+          projectPath: '/srv/models',
+          title: 'Train checkpoint',
+          prompt: 'Verify GPU model checkpoint',
+        },
+      )
+      expect(interceptedDispatch.isError).toBeUndefined()
+      expect(askedTargetCards).toHaveLength(3)
+      expect(askedTargetCards[2]?.requestedProjectPath).toBe('/srv/models')
+      expect(
+        (interceptedDispatch.structuredContent as { request: { status: string } }).request.status,
+      ).toBe('running')
+      // Verify allow_permanent persisted to bot.json.
+      const diskAfterPerm = JSON.parse(
+        await readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+      ) as { authorizedHosts: Array<{ hostId: string | null; projects: Array<{ path: string }> }> }
+      expect(diskAfterPerm.authorizedHosts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            hostId: 'host-gpu',
+            projects: [{ path: '/srv/models', name: 'models' }],
+          }),
+        ]),
+      )
+
+      // 4. Unregistered arbitrary directory path on an authorized host MUST be refused without popping a card.
+      const cardsBeforeUnreg = askedTargetCards.length
+      const unregDispatch = await tools.call(
+        { sessionId: mainSessionId, project: '/tmp' },
+        DISPATCH_BOT_SESSION,
+        {
+          hostId: null,
+          projectPath: '/etc',
+          title: 'Arbitrary path',
+          prompt: 'Try /etc',
+        },
+      )
+      expect(unregDispatch.isError).toBe(true)
+      expect(askedTargetCards.length).toBe(cardsBeforeUnreg)
+
+      // 5. unassignedTargetPolicy === 'deny' refuses request_bot_target_access and dispatch without popping a card.
+      await isolatedMgr.update(bot.id, { unassignedTargetPolicy: 'deny' })
+      const cardsBeforeDeny = askedTargetCards.length
+      const deniedReq = await tools.call(
+        { sessionId: mainSessionId, project: '/tmp' },
+        REQUEST_BOT_TARGET_ACCESS,
+        {
+          hostId: 'host-linux',
+          projectPath: '/srv/billing',
+          reason: 'Check billing service',
+        },
+      )
+      expect(deniedReq.isError).toBe(true)
+      expect(askedTargetCards.length).toBe(cardsBeforeDeny)
+
+      const deniedDispatch = await tools.call(
+        { sessionId: mainSessionId, project: '/tmp' },
+        DISPATCH_BOT_SESSION,
+        {
+          hostId: 'host-linux',
+          projectPath: '/srv/billing',
+          title: 'Billing check',
+          prompt: 'Inspect billing',
+        },
+      )
+      expect(deniedDispatch.isError).toBe(true)
+      expect(askedTargetCards.length).toBe(cardsBeforeDeny)
+    } finally {
+      await isolatedMgr.dispose()
     }
   })
 })

@@ -2510,6 +2510,105 @@ describe('worktree requests', () => {
       }),
     )
 
+    // bots.create / bots.update explicit authorizedHosts and unassignedTargetPolicy validation
+    expect(
+      posix['bots.create']({
+        name: 'Lead',
+        handle: 'lead',
+        agentId: 'codex',
+        authorizedHosts: [
+          { hostId: null, projectMode: 'all_projects', projects: [] },
+          {
+            hostId: 'host-linux',
+            hostName: 'Linux Box',
+            projectMode: 'selected_projects',
+            projects: [{ path: '/srv/api', name: 'api' }],
+          },
+        ],
+        unassignedTargetPolicy: 'deny',
+      }),
+    ).toMatchObject({
+      authorizedHosts: [
+        { hostId: null, projectMode: 'all_projects', projects: [] },
+        {
+          hostId: 'host-linux',
+          hostName: 'Linux Box',
+          projectMode: 'selected_projects',
+          projects: [{ path: '/srv/api', name: 'api' }],
+        },
+      ],
+      unassignedTargetPolicy: 'deny',
+    })
+    rejects(() =>
+      posix['bots.create']({
+        name: 'Lead',
+        handle: 'lead',
+        agentId: 'codex',
+        authorizedHosts: [{ hostId: 'host-x', projectMode: 'invalid', projects: [] }],
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { unassignedTargetPolicy: 'auto' },
+      }),
+    )
+
+    // sessions.answerBotTargetAccess validation
+    expect(
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'decline',
+      }),
+    ).toEqual({ sessionId: 's1', entryId: 'e:1', decision: 'decline' })
+    expect(
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_once',
+        projectMode: 'selected_projects',
+        projectPaths: ['/srv/api'],
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_once',
+      projectMode: 'selected_projects',
+      projectPaths: ['/srv/api'],
+    })
+    expect(
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'all_projects',
+        projectPaths: [],
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'all_projects',
+      projectPaths: [],
+    })
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'always',
+      }),
+    )
+
     // bots.listTargets accepts omitted params or a bounded botId
     expect(posix['bots.listTargets'](undefined)).toBeUndefined()
     expect(posix['bots.listTargets']({})).toBeUndefined()

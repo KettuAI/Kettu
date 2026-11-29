@@ -133,6 +133,59 @@ export type BotTargetMode = (typeof BOT_TARGET_MODES)[number]
 /** Safe default for newly created Bots: local Home Host registered projects only. */
 export const DEFAULT_BOT_TARGET_MODE: BotTargetMode = 'local'
 
+/** Per-computer project authorization granularity for explicit Bot host allowlists. */
+export const BOT_HOST_PROJECT_MODES = ['all_projects', 'selected_projects'] as const
+export type BotHostProjectMode = (typeof BOT_HOST_PROJECT_MODES)[number]
+
+/** Single authorized registered project entry under a Bot's authorized computer record. */
+export interface BotAuthorizedProject {
+  path: string
+  name?: string
+}
+
+/** Explicit authorization entry for one computer (hostId === null refers to the local Home Host). */
+export interface BotAuthorizedHost {
+  hostId: string | null
+  hostName?: string
+  projectMode: BotHostProjectMode
+  /** Registered projects allowed when projectMode === 'selected_projects'; empty for 'all_projects'. */
+  projects: BotAuthorizedProject[]
+}
+
+/** Policy applied when a Bot requests or attempts to dispatch to an unauthorized computer or project. */
+export const BOT_UNASSIGNED_TARGET_POLICIES = ['ask', 'deny'] as const
+export type BotUnassignedTargetPolicy = (typeof BOT_UNASSIGNED_TARGET_POLICIES)[number]
+
+/** Default policy for unauthorized targets: prompt the user with a Just-In-Time authorization card. */
+export const DEFAULT_BOT_UNASSIGNED_TARGET_POLICY: BotUnassignedTargetPolicy = 'ask'
+
+/** Minimal non-sensitive index entry for an unassigned paired computer (projects/agents/load hidden). */
+export interface BotUnassignedHostIndex {
+  hostId: string | null
+  name: string
+  platform: Platform
+  online: boolean
+}
+
+/** Ephemeral in-memory session-scoped target grant created by "Allow once" on an authorization card. */
+export interface BotTemporaryGrant {
+  hostId: string | null
+  projectMode: BotHostProjectMode
+  projectPaths: string[]
+}
+
+/** User decision submitted to settle a Just-In-Time Bot target authorization card. */
+export type BotTargetAccessDecision = 'allow_once' | 'allow_permanent' | 'decline'
+
+/** Final settled outcome recorded on a BotTargetAccessEntry thread card. */
+export type BotTargetAccessOutcome =
+  | {
+      decision: 'allow_once' | 'allow_permanent'
+      projectMode: BotHostProjectMode
+      projectPaths: string[]
+    }
+  | { decision: 'decline' | 'expired' | 'ended' }
+
 /** Single managed project target; hostId === null refers to the local Home Host. */
 export interface BotTargetRef {
   hostId: string | null
@@ -177,6 +230,7 @@ export const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const BOT_DESCRIPTION_CHARS = 240
 export const BOT_ROLE_CHARS = 20_000
 export const BOT_MAX_TARGETS = 100
+export const BOT_MAX_AUTHORIZED_HOSTS = 50
 export const BOT_MAX_CONCURRENT_MIN = 1
 export const BOT_MAX_CONCURRENT_MAX = 20
 export const BOT_MAX_DAILY_MIN = 1
@@ -201,9 +255,15 @@ export interface Bot {
   agentId: AgentId
   model: string | null
   effort: string | null
-  /** Target scope mode: local projects only (default), explicit selected targets, or all paired computers. */
+  /** Explicit computer + project allowlist (source of truth for target authorization). */
+  authorizedHosts: BotAuthorizedHost[]
+  /** Policy when targeting an unauthorized computer or project (default: 'ask'). */
+  unassignedTargetPolicy: BotUnassignedTargetPolicy
+  /** Internal one-time migration marker for legacy targetMode='all' records awaiting host discovery. */
+  legacyExpandAllPending?: boolean
+  /** Legacy target scope mode kept derived and synced for backward compatibility. */
   targetMode: BotTargetMode
-  /** Explicit allowlist of (hostId, projectPath) targets used when targetMode === 'selected'. */
+  /** Legacy allowlist of (hostId, projectPath) targets kept derived and synced for backward compatibility. */
   targets: BotTargetRef[]
   /** Maximum permission ceiling for dispatched work sessions. */
   scope: PermissionScope
@@ -243,6 +303,8 @@ export interface BotDraft {
   agentId: AgentId
   model?: string | null
   effort?: string | null
+  authorizedHosts?: BotAuthorizedHost[]
+  unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
@@ -260,6 +322,8 @@ export interface BotChanges {
   agentId?: AgentId
   model?: string | null
   effort?: string | null
+  authorizedHosts?: BotAuthorizedHost[]
+  unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
@@ -400,6 +464,8 @@ export interface BotCardFields {
   agentId: AgentId
   model: string | null
   effort: string | null
+  authorizedHosts?: BotAuthorizedHost[]
+  unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
   targets: BotTargetRef[]
   scope: PermissionScope
@@ -588,6 +654,275 @@ export function isBotTargetMode(value: unknown): value is BotTargetMode {
   return (BOT_TARGET_MODES as readonly unknown[]).includes(value)
 }
 
+export function isBotHostProjectMode(value: unknown): value is BotHostProjectMode {
+  return (BOT_HOST_PROJECT_MODES as readonly unknown[]).includes(value)
+}
+
+export function isBotUnassignedTargetPolicy(value: unknown): value is BotUnassignedTargetPolicy {
+  return (BOT_UNASSIGNED_TARGET_POLICIES as readonly unknown[]).includes(value)
+}
+
+export function isBotAuthorizedProject(value: unknown): value is BotAuthorizedProject {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.path === 'string' &&
+    o.path.trim().length > 0 &&
+    (o.name === undefined || typeof o.name === 'string')
+  )
+}
+
+export function isBotAuthorizedHost(value: unknown): value is BotAuthorizedHost {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    (o.hostId === null || (typeof o.hostId === 'string' && o.hostId.length > 0)) &&
+    (o.hostName === undefined || typeof o.hostName === 'string') &&
+    isBotHostProjectMode(o.projectMode) &&
+    Array.isArray(o.projects) &&
+    o.projects.length <= BOT_MAX_TARGETS &&
+    o.projects.every(isBotAuthorizedProject)
+  )
+}
+
+export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAccessOutcome {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.decision === 'decline' || o.decision === 'expired' || o.decision === 'ended') {
+    return true
+  }
+  if (o.decision === 'allow_once' || o.decision === 'allow_permanent') {
+    return (
+      isBotHostProjectMode(o.projectMode) &&
+      Array.isArray(o.projectPaths) &&
+      o.projectPaths.length <= BOT_MAX_TARGETS &&
+      o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0)
+    )
+  }
+  return false
+}
+
+/** Default authorized host list for a brand new Bot: local Home Host only (all registered projects). */
+export function defaultBotAuthorizedHosts(): BotAuthorizedHost[] {
+  return [{ hostId: null, projectMode: 'all_projects', projects: [] }]
+}
+
+/** Deduplicates and normalizes a Bot's explicit authorizedHosts allowlist. */
+export function normalizeAuthorizedHosts(hosts: readonly BotAuthorizedHost[]): BotAuthorizedHost[] {
+  const byHost = new Map<string | null, BotAuthorizedHost>()
+  for (const raw of hosts) {
+    if (!isBotAuthorizedHost(raw)) continue
+    const hostId = raw.hostId === null ? null : raw.hostId.trim()
+    if (hostId === '') continue
+    const hostName =
+      typeof raw.hostName === 'string' && raw.hostName.trim().length > 0
+        ? raw.hostName.trim()
+        : undefined
+    const cleanProjects: BotAuthorizedProject[] = []
+    if (raw.projectMode === 'selected_projects') {
+      const seen = new Set<string>()
+      for (const proj of raw.projects) {
+        const cleanPath = proj.path.trim()
+        if (!cleanPath || seen.has(cleanPath)) continue
+        seen.add(cleanPath)
+        cleanProjects.push({
+          path: cleanPath,
+          ...(proj.name && proj.name.trim() ? { name: proj.name.trim() } : {}),
+        })
+        if (cleanProjects.length >= BOT_MAX_TARGETS) break
+      }
+    }
+    const existing = byHost.get(hostId)
+    if (!existing) {
+      byHost.set(hostId, {
+        hostId,
+        ...(hostName ? { hostName } : {}),
+        projectMode: raw.projectMode,
+        projects: raw.projectMode === 'all_projects' ? [] : cleanProjects,
+      })
+      if (byHost.size >= BOT_MAX_AUTHORIZED_HOSTS) break
+      continue
+    }
+    if (existing.projectMode === 'all_projects' || raw.projectMode === 'all_projects') {
+      byHost.set(hostId, {
+        hostId,
+        ...((hostName ?? existing.hostName) ? { hostName: hostName ?? existing.hostName } : {}),
+        projectMode: 'all_projects',
+        projects: [],
+      })
+      continue
+    }
+    const mergedProjects = [...existing.projects]
+    const seen = new Set(mergedProjects.map((p) => p.path))
+    for (const proj of cleanProjects) {
+      if (seen.has(proj.path) || mergedProjects.length >= BOT_MAX_TARGETS) continue
+      seen.add(proj.path)
+      mergedProjects.push(proj)
+    }
+    byHost.set(hostId, {
+      hostId,
+      ...((hostName ?? existing.hostName) ? { hostName: hostName ?? existing.hostName } : {}),
+      projectMode: 'selected_projects',
+      projects: mergedProjects,
+    })
+  }
+  return [...byHost.values()]
+}
+
+/**
+ * Converts legacy `(targetMode, targets)` fields into explicit `authorizedHosts`.
+ * Legacy `targetMode === 'all'` starts with the local Home Host and sets `legacyExpandAllPending`
+ * so the host expands it once to currently known paired computers on first discovery.
+ */
+export function authorizedHostsFromLegacy(
+  targetMode: BotTargetMode,
+  targets: readonly BotTargetRef[],
+): { authorizedHosts: BotAuthorizedHost[]; legacyExpandAllPending?: boolean } {
+  if (targetMode === 'local') {
+    return { authorizedHosts: defaultBotAuthorizedHosts() }
+  }
+  if (targetMode === 'all') {
+    return {
+      authorizedHosts: defaultBotAuthorizedHosts(),
+      legacyExpandAllPending: true,
+    }
+  }
+  // targetMode === 'selected': group targets by hostId; empty remains [] (fail-closed).
+  const grouped = new Map<string | null, BotAuthorizedProject[]>()
+  for (const ref of targets) {
+    if (!isBotTargetRef(ref)) continue
+    const list = grouped.get(ref.hostId) ?? []
+    list.push({
+      path: ref.projectPath.trim(),
+      ...(ref.projectName ? { name: ref.projectName } : {}),
+    })
+    grouped.set(ref.hostId, list)
+  }
+  const authorizedHosts: BotAuthorizedHost[] = []
+  for (const [hostId, projects] of grouped.entries()) {
+    authorizedHosts.push({
+      hostId,
+      projectMode: 'selected_projects',
+      projects,
+    })
+  }
+  return { authorizedHosts: normalizeAuthorizedHosts(authorizedHosts) }
+}
+
+/**
+ * Derives backward-compatible legacy `(targetMode, targets)` from explicit `authorizedHosts`.
+ * Never emits `targetMode: 'all'` unless `legacyExpandAllPending` is explicitly set.
+ */
+export function deriveLegacyTargetsFromAuthorizedHosts(
+  authorizedHosts: readonly BotAuthorizedHost[],
+  legacyExpandAllPending?: boolean,
+): { targetMode: BotTargetMode; targets: BotTargetRef[] } {
+  if (legacyExpandAllPending) {
+    return { targetMode: 'all', targets: [] }
+  }
+  const normalized = normalizeAuthorizedHosts(authorizedHosts)
+  if (
+    normalized.length === 1 &&
+    normalized[0]!.hostId === null &&
+    normalized[0]!.projectMode === 'all_projects'
+  ) {
+    return { targetMode: 'local', targets: [] }
+  }
+  const targets: BotTargetRef[] = []
+  for (const host of normalized) {
+    if (host.projectMode !== 'selected_projects') continue
+    for (const proj of host.projects) {
+      targets.push({
+        hostId: host.hostId,
+        projectPath: proj.path,
+        ...(proj.name ? { projectName: proj.name } : {}),
+      })
+      if (targets.length >= BOT_MAX_TARGETS) break
+    }
+    if (targets.length >= BOT_MAX_TARGETS) break
+  }
+  return { targetMode: 'selected', targets }
+}
+
+/** Returns a Bot's effective explicit authorizedHosts list, falling back to legacy fields if absent. */
+export function effectiveAuthorizedHosts(
+  bot: Partial<Pick<Bot, 'authorizedHosts' | 'targetMode' | 'targets'>>,
+): BotAuthorizedHost[] {
+  if (Array.isArray(bot.authorizedHosts)) {
+    return normalizeAuthorizedHosts(bot.authorizedHosts)
+  }
+  const mode = bot.targetMode ?? DEFAULT_BOT_TARGET_MODE
+  const refs = Array.isArray(bot.targets) ? bot.targets : []
+  return authorizedHostsFromLegacy(mode, refs).authorizedHosts
+}
+
+/** Merges a permanent authorization decision into an existing Bot's authorizedHosts list. */
+export function mergeBotHostAuthorization(
+  current: readonly BotAuthorizedHost[],
+  grant: {
+    hostId: string | null
+    hostName?: string
+    platform: Platform
+    projectMode: BotHostProjectMode
+    projects: readonly BotAuthorizedProject[]
+  },
+): BotAuthorizedHost[] {
+  const normalized = normalizeAuthorizedHosts(current)
+  const idx = normalized.findIndex((h) => h.hostId === grant.hostId)
+  if (grant.projectMode === 'all_projects') {
+    const entry: BotAuthorizedHost = {
+      hostId: grant.hostId,
+      ...(grant.hostName ? { hostName: grant.hostName } : {}),
+      projectMode: 'all_projects',
+      projects: [],
+    }
+    if (idx === -1) return normalizeAuthorizedHosts([...normalized, entry])
+    const copy = [...normalized]
+    copy[idx] = {
+      ...entry,
+      ...((entry.hostName ?? copy[idx]!.hostName)
+        ? { hostName: entry.hostName ?? copy[idx]!.hostName }
+        : {}),
+    }
+    return normalizeAuthorizedHosts(copy)
+  }
+
+  if (idx === -1) {
+    return normalizeAuthorizedHosts([
+      ...normalized,
+      {
+        hostId: grant.hostId,
+        ...(grant.hostName ? { hostName: grant.hostName } : {}),
+        projectMode: 'selected_projects',
+        projects: [...grant.projects],
+      },
+    ])
+  }
+
+  const existing = normalized[idx]!
+  if (existing.projectMode === 'all_projects') {
+    return normalized
+  }
+  const seenKeys = new Set(
+    existing.projects.map((p) => normalizeBotProjectPath(p.path, grant.platform)),
+  )
+  const mergedProjects = [...existing.projects]
+  for (const proj of grant.projects) {
+    const key = normalizeBotProjectPath(proj.path, grant.platform)
+    if (!key || seenKeys.has(key)) continue
+    seenKeys.add(key)
+    mergedProjects.push(proj)
+  }
+  const copy = [...normalized]
+  copy[idx] = {
+    ...existing,
+    ...(grant.hostName ? { hostName: grant.hostName } : {}),
+    projectMode: 'selected_projects',
+    projects: mergedProjects,
+  }
+  return normalizeAuthorizedHosts(copy)
+}
+
 /**
  * Resolves the effective targetMode when creating a Bot or normalizing a draft:
  * uses explicit targetMode if supplied, otherwise 'selected' when non-empty targets
@@ -741,33 +1076,106 @@ export function botProjectBasename(projectPath: string, platform: Platform): str
   return idx >= 0 ? cleaned.slice(idx + 1) || cleaned : cleaned
 }
 
+/** Machine-readable reason code when a Bot target dispatch check fails. */
+export type AuthorizedBotTargetDenyCode =
+  | 'invalid_path'
+  | 'host_not_found'
+  | 'host_unauthorized'
+  | 'project_unauthorized'
+  | 'project_unregistered'
+  | 'host_offline_unknown'
+
 /** Result of checking whether a Bot is authorized to dispatch to a (hostId, projectPath) target. */
 export type AuthorizedBotTargetResult =
   | { ok: true; host: BotHostTarget; project: { path: string; name: string } }
-  | { ok: false; reason: string }
+  | {
+      ok: false
+      code: AuthorizedBotTargetDenyCode
+      reason: string
+      host?: BotHostTarget
+      matchedRegisteredProject?: { path: string; name: string }
+    }
+
+/** Minimal Bot target authorization fields accepted by target filtering and resolution helpers. */
+export type BotTargetPolicy = Partial<
+  Pick<Bot, 'authorizedHosts' | 'targetMode' | 'targets' | 'legacyExpandAllPending'>
+>
+
+interface EffectiveHostRule {
+  allProjects: boolean
+  projects: BotAuthorizedProject[]
+}
+
+function buildEffectiveHostRules(
+  bot: BotTargetPolicy,
+  allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
+): Map<string | null, EffectiveHostRule> {
+  const rules = new Map<string | null, EffectiveHostRule>()
+
+  const addAll = (hostId: string | null) => {
+    rules.set(hostId, { allProjects: true, projects: [] })
+  }
+
+  const addSelected = (hostId: string | null, projects: readonly BotAuthorizedProject[]) => {
+    const existing = rules.get(hostId)
+    if (existing?.allProjects) return
+    const nextProjects = existing ? [...existing.projects, ...projects] : [...projects]
+    rules.set(hostId, { allProjects: false, projects: nextProjects })
+  }
+
+  if (bot.authorizedHosts === undefined && bot.targetMode === 'all') {
+    for (const host of allTargets) addAll(host.hostId)
+  } else {
+    const hosts = effectiveAuthorizedHosts(bot)
+    for (const entry of hosts) {
+      if (entry.projectMode === 'all_projects') {
+        addAll(entry.hostId)
+      } else {
+        addSelected(entry.hostId, entry.projects)
+      }
+    }
+  }
+
+  if (grants) {
+    for (const grant of grants) {
+      if (grant.projectMode === 'all_projects') {
+        addAll(grant.hostId)
+      } else {
+        addSelected(
+          grant.hostId,
+          grant.projectPaths.map((p) => ({ path: p })),
+        )
+      }
+    }
+  }
+
+  return rules
+}
 
 /**
  * Filters a full list of discovered host targets down to only the hosts and registered projects
- * authorized by the Bot's `targetMode` and `targets` allowlist.
+ * authorized by the Bot's explicit `authorizedHosts` allowlist (plus any session temporary grants).
  */
 export function filterAuthorizedTargets(
-  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  bot: BotTargetPolicy,
   allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
 ): BotHostTarget[] {
-  if (bot.targetMode === 'local') {
-    return allTargets.filter((host) => host.hostId === null)
-  }
-  if (bot.targetMode === 'all') {
-    return allTargets.map((host) => ({ ...host, projects: [...host.projects] }))
-  }
-  // targetMode === 'selected': fail-closed when allowlist is empty.
-  if (bot.targets.length === 0) return []
+  const rules = buildEffectiveHostRules(bot, allTargets, grants)
+  if (rules.size === 0) return []
+
   const authorized: BotHostTarget[] = []
   for (const host of allTargets) {
-    const refs = bot.targets.filter((ref) => ref.hostId === host.hostId)
-    if (refs.length === 0) continue
+    const rule = rules.get(host.hostId)
+    if (!rule) continue
+    if (rule.allProjects) {
+      authorized.push({ ...host, projects: [...host.projects] })
+      continue
+    }
+    if (rule.projects.length === 0) continue
     const allowedKeys = new Set(
-      refs.map((ref) => normalizeBotProjectPath(ref.projectPath, host.platform)),
+      rule.projects.map((proj) => normalizeBotProjectPath(proj.path, host.platform)),
     )
     if (host.hostId === null || host.online || host.projects.length > 0) {
       const projects = host.projects.filter((proj) =>
@@ -780,13 +1188,13 @@ export function filterAuthorizedTargets(
       // so the user and Bot can still inspect offline status and queue waiting_host requests.
       const seen = new Set<string>()
       const projects: { path: string; name: string }[] = []
-      for (const ref of refs) {
-        const key = normalizeBotProjectPath(ref.projectPath, host.platform)
+      for (const proj of rule.projects) {
+        const key = normalizeBotProjectPath(proj.path, host.platform)
         if (!key || seen.has(key)) continue
         seen.add(key)
         projects.push({
-          path: ref.projectPath,
-          name: ref.projectName || botProjectBasename(ref.projectPath, host.platform),
+          path: proj.path,
+          name: proj.name || botProjectBasename(proj.path, host.platform),
         })
       }
       if (projects.length > 0) {
@@ -798,129 +1206,141 @@ export function filterAuthorizedTargets(
 }
 
 /**
+ * Returns minimal non-sensitive metadata for paired computers not currently authorized for this Bot.
+ * Projects, agents, and host load are intentionally omitted to prevent cross-host information leaks.
+ */
+export function listUnassignedHosts(
+  bot: BotTargetPolicy,
+  allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
+): BotUnassignedHostIndex[] {
+  const authorizedIds = new Set(
+    filterAuthorizedTargets(bot, allTargets, grants).map((host) => host.hostId),
+  )
+  const unassigned: BotUnassignedHostIndex[] = []
+  for (const host of allTargets) {
+    if (authorizedIds.has(host.hostId)) continue
+    unassigned.push({
+      hostId: host.hostId,
+      name: host.name,
+      platform: host.platform,
+      online: host.online,
+    })
+  }
+  return unassigned
+}
+
+/**
  * Authoritatively checks whether a Bot may dispatch to `(targetHostId, projectPath)` against the
- * discovered registered projects on each host. Never allows unregistered arbitrary directory paths
- * or unauthorized remote computers.
+ * discovered registered projects on each host and optional ephemeral session grants.
+ * Never allows unregistered arbitrary directory paths or unauthorized computers.
  */
 export function resolveAuthorizedTarget(
-  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  bot: BotTargetPolicy,
   targetHostId: string | null,
   projectPath: string,
   allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
 ): AuthorizedBotTargetResult {
   const cleanPath = projectPath.trim()
   if (!cleanPath) {
-    return { ok: false, reason: 'Project path is required.' }
+    return { ok: false, code: 'invalid_path', reason: 'Project path is required.' }
   }
 
-  if (bot.targetMode === 'local') {
-    if (targetHostId !== null) {
-      return {
-        ok: false,
-        reason:
-          'This Bot is restricted to projects on this computer (targetMode: local) and cannot dispatch to remote computers.',
-      }
-    }
-    const localHost = allTargets.find((host) => host.hostId === null)
-    if (!localHost) {
-      return { ok: false, reason: 'Local Home Host target is unavailable.' }
-    }
-    const wantKey = normalizeBotProjectPath(cleanPath, localHost.platform)
-    const matched = localHost.projects.find(
-      (proj) => normalizeBotProjectPath(proj.path, localHost.platform) === wantKey,
-    )
-    if (!matched) {
-      return {
-        ok: false,
-        reason: `Project "${cleanPath}" is not a registered project on this computer.`,
-      }
-    }
-    return { ok: true, host: localHost, project: matched }
-  }
-
-  if (bot.targetMode === 'selected') {
-    if (bot.targets.length === 0) {
-      return {
-        ok: false,
-        reason:
-          'This Bot has no authorized projects configured (targetMode: selected). Select at least one project before dispatching.',
-      }
-    }
-    const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
-    if (!hostInfo) {
-      return {
-        ok: false,
-        reason:
-          targetHostId === null
-            ? 'Local Home Host target is unavailable.'
-            : `Remote computer "${targetHostId}" is not a paired host.`,
-      }
-    }
-    const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
-    const allowedRef = bot.targets.find(
-      (ref) =>
-        ref.hostId === targetHostId &&
-        normalizeBotProjectPath(ref.projectPath, hostInfo.platform) === wantKey,
-    )
-    if (!allowedRef) {
-      return {
-        ok: false,
-        reason: `Project "${cleanPath}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
-      }
-    }
-    if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
-      const matched = hostInfo.projects.find(
-        (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
-      )
-      if (!matched) {
-        return {
-          ok: false,
-          reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
-        }
-      }
-      return { ok: true, host: hostInfo, project: matched }
-    }
-    // Offline remote host without a cached live project list: allow queuing waiting_host for an
-    // explicitly allowlisted target; retryPending re-verifies against the live project list on reconnect.
-    return {
-      ok: true,
-      host: hostInfo,
-      project: {
-        path: allowedRef.projectPath,
-        name:
-          allowedRef.projectName || botProjectBasename(allowedRef.projectPath, hostInfo.platform),
-      },
-    }
-  }
-
-  // targetMode === 'all'
   const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
   if (!hostInfo) {
     return {
       ok: false,
+      code: 'host_not_found',
       reason:
         targetHostId === null
           ? 'Local Home Host target is unavailable.'
           : `Remote computer "${targetHostId}" is not a paired host.`,
     }
   }
+
   const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
   const matched = hostInfo.projects.find(
     (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
   )
-  if (!matched) {
-    if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
+
+  const rules = buildEffectiveHostRules(bot, allTargets, grants)
+  const rule = rules.get(targetHostId)
+
+  if (!rule) {
+    return {
+      ok: false,
+      code: 'host_unauthorized',
+      reason: `Computer "${hostInfo.name}" is not authorized for this Bot.`,
+      host: hostInfo,
+      ...(matched ? { matchedRegisteredProject: matched } : {}),
+    }
+  }
+
+  if (rule.allProjects) {
+    if (!matched) {
+      if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
+        return {
+          ok: false,
+          code: 'host_offline_unknown',
+          reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
+          host: hostInfo,
+        }
+      }
       return {
         ok: false,
-        reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
+        code: 'project_unregistered',
+        reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        host: hostInfo,
+      }
+    }
+    return { ok: true, host: hostInfo, project: matched }
+  }
+
+  // selected_projects on this host
+  const allowedProj = rule.projects.find(
+    (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
+  )
+  if (!allowedProj) {
+    if ((targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) && !matched) {
+      return {
+        ok: false,
+        code: 'project_unregistered',
+        reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        host: hostInfo,
       }
     }
     return {
       ok: false,
-      reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+      code: 'project_unauthorized',
+      reason: `Project "${cleanPath}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
+      host: hostInfo,
+      ...(matched ? { matchedRegisteredProject: matched } : {}),
     }
   }
-  return { ok: true, host: hostInfo, project: matched }
+
+  if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+    if (!matched) {
+      return {
+        ok: false,
+        code: 'project_unregistered',
+        reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        host: hostInfo,
+      }
+    }
+    return { ok: true, host: hostInfo, project: matched }
+  }
+
+  // Offline remote host without a cached live project list: allow queuing waiting_host for an
+  // explicitly allowlisted target; retryPending re-verifies against the live project list on reconnect.
+  return {
+    ok: true,
+    host: hostInfo,
+    project: {
+      path: allowedProj.path,
+      name: allowedProj.name || botProjectBasename(allowedProj.path, hostInfo.platform),
+    },
+  }
 }
 
 export function isBotLimits(value: unknown): value is BotLimits {
@@ -1092,6 +1512,12 @@ export function isBotCardFields(value: unknown): value is BotCardFields {
     isAgentId(o.agentId) &&
     (o.model === null || typeof o.model === 'string') &&
     (o.effort === null || typeof o.effort === 'string') &&
+    (o.authorizedHosts === undefined ||
+      (Array.isArray(o.authorizedHosts) &&
+        o.authorizedHosts.length <= BOT_MAX_AUTHORIZED_HOSTS &&
+        o.authorizedHosts.every(isBotAuthorizedHost))) &&
+    (o.unassignedTargetPolicy === undefined ||
+      isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) &&
     (o.targetMode === undefined || isBotTargetMode(o.targetMode)) &&
     Array.isArray(o.targets) &&
     o.targets.length <= BOT_MAX_TARGETS &&

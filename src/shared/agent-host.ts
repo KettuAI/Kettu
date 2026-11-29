@@ -30,11 +30,13 @@ import type {
   BotChannelView,
   BotChanges,
   BotDraft,
+  BotHostProjectMode,
   BotHostTarget,
   BotList,
   BotPairingCode,
   BotRequest,
   BotSessionRef,
+  BotTargetAccessDecision,
   BotView,
   BotWorkspaceFileContent,
   BotWorkspaceList,
@@ -2785,6 +2787,17 @@ export interface HostContract {
     params: { sessionId: string; entryId: string; decision: MemoryDecision }
     result: void
   }
+  // The user's answer to a Bot's Just-In-Time target computer/project authorization card.
+  'sessions.answerBotTargetAccess': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: BotTargetAccessDecision
+      projectMode?: BotHostProjectMode
+      projectPaths?: string[]
+    }
+    result: void
+  }
   // Takes an agent's project memory write back, while the entry is as that write left it.
   'sessions.undoMemory': {
     params: { sessionId: string; entryId: string }
@@ -3266,6 +3279,7 @@ export const HOST_METHODS = [
   'sessions.answerProjectHooks',
   'sessions.answerReport',
   'sessions.answerMemory',
+  'sessions.answerBotTargetAccess',
   'sessions.undoMemory',
   'memory.overview',
   'memory.list',

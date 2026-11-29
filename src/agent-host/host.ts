@@ -1193,7 +1193,11 @@ export class AgentHost {
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
       delete: (botId, keepSessions) => this.bots.delete(botId, keepSessions),
-      listTargets: (botId) => this.bots.listTargets(botId),
+      listTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
+      listTargetsForBot: (botId, sessionId) => this.bots.listTargetsForBot(botId, sessionId),
+      inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
+      checkDispatchTarget: (params) => this.bots.checkDispatchTarget(params),
+      applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       dispatch: (params) => this.bots.dispatch(params),
       workOf: (botId) => this.bots.workOf(botId),
       sendToWorkSession: (requestId, text) => this.bots.sendToWorkSession(requestId, text),
@@ -1208,6 +1212,10 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      askTargetAccess: (sessionId, ask, waitMs) =>
+        this.sessions.botTargetAccessAsked(sessionId, ask, waitMs),
+      settleTargetAccess: (sessionId, entryId, outcome) =>
+        this.sessions.botTargetAccessSettled(sessionId, entryId, outcome),
     })
     this.projects = new Projects({
       file: projectsFile(options.userDataPath, log),
@@ -2316,12 +2324,14 @@ export class AgentHost {
             return
           }
           this.browserTabs.removeSessions([sessionId])
+          this.bots.clearTemporaryGrantsForSession(sessionId)
           this.hub.broadcast(event)
           this.sendFolders()
           this.scheduleActivity()
         },
         ended: (sessionIds) => {
           this.browserTabs.removeSessions(sessionIds)
+          for (const sid of sessionIds) this.bots.clearTemporaryGrantsForSession(sid)
           this.htmlPreviews.end(sessionIds)
           options.send({ type: 'host:sessions-ended', sessionIds })
         },
@@ -2455,6 +2465,7 @@ export class AgentHost {
         countBotMainSessions: (botId) => this.sessions.countBotMainSessions(botId),
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
+        isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
         upsertDispatchEntry: (sessionId, entry) =>
           this.sessions.upsertBotDispatchEntry(sessionId, entry),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
@@ -6519,6 +6530,18 @@ export class AgentHost {
         sessions.answerReport(sessionId, entryId, outcome, fromDevice(device)),
       'sessions.answerMemory': ({ sessionId, entryId, decision }, { device }) =>
         memoryCall(() => sessions.answerMemory(sessionId, entryId, decision, fromDevice(device))),
+      'sessions.answerBotTargetAccess': (
+        { sessionId, entryId, decision, projectMode, projectPaths },
+        { device },
+      ) =>
+        sessions.answerBotTargetAccess(
+          sessionId,
+          entryId,
+          decision,
+          projectMode,
+          projectPaths,
+          fromDevice(device),
+        ),
       'sessions.undoMemory': ({ sessionId, entryId }) =>
         memoryCall(() => sessions.undoMemory(sessionId, entryId)),
       'memory.overview': () => memoryCall(() => memory.overview()),
