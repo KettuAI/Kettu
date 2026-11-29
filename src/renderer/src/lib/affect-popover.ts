@@ -389,9 +389,6 @@ export function applyPopoverLayout(
   const savedCardScroll = card?.scrollTop ?? 0
   const savedElScroll = el.scrollTop
 
-  el.dataset.side = preferredSide
-  el.dataset.align = preferredAlign
-  el.style.translate = ''
   el.style.removeProperty('--as-popover-max-h')
   el.removeAttribute('data-overflow')
 
@@ -414,8 +411,15 @@ export function applyPopoverLayout(
     scaleY,
   })
 
-  el.dataset.side = layout.side
-  el.dataset.align = layout.align
+  // Apply data-side / data-align only when the resolved placement changes so re-measuring a
+  // flipped popover never toggles data-side across the layout read and restarts its CSS entry
+  // animation (ui-as-popover vs ui-as-popover-up).
+  if (el.dataset.side !== layout.side) {
+    el.dataset.side = layout.side
+  }
+  if (el.dataset.align !== layout.align) {
+    el.dataset.align = layout.align
+  }
   if (layout.maxHeight !== null) {
     el.style.setProperty('--as-popover-max-h', `${layout.maxHeight}px`)
   }
@@ -437,8 +441,9 @@ export function applyPopoverLayout(
     }
   }
 
-  if (dx || layout.dy) {
-    el.style.translate = `${dx}px ${layout.dy}px`
+  const nextTranslate = dx || layout.dy ? `${dx}px ${layout.dy}px` : ''
+  if (el.style.translate !== nextTranslate) {
+    el.style.translate = nextTranslate
   }
 
   if (list && savedListScroll > 0) list.scrollTop = savedListScroll
@@ -721,11 +726,8 @@ export function applyDateRangePanelLayout(
   const clipEl = el.querySelector<HTMLElement>(':scope > .ui-drpc__clip')
   const savedScroll = clipEl?.scrollTop ?? 0
 
-  el.dataset.side = 'bottom'
-  el.dataset.align = preferredAlign
-  el.style.left = ''
-  el.style.right = ''
-  el.style.translate = ''
+  if (el.style.left) el.style.left = ''
+  if (el.style.right) el.style.right = ''
   el.style.removeProperty('--ui-drpc-panel-max-w')
   el.style.removeProperty('--ui-drpc-panel-max-h')
   el.removeAttribute('data-overflow')
@@ -757,15 +759,22 @@ export function applyDateRangePanelLayout(
     scaleY,
   })
 
-  el.dataset.side = layout.side
-  el.dataset.align = layout.align
+  // Apply data-side / data-align only when changed so re-measuring a top-flipped date picker
+  // never toggles data-side across a layout read and restarts its CSS entry animation.
+  if (el.dataset.side !== layout.side) {
+    el.dataset.side = layout.side
+  }
+  if (el.dataset.align !== layout.align) {
+    el.dataset.align = layout.align
+  }
   if (layout.maxHeight !== null) {
     el.style.setProperty('--ui-drpc-panel-max-h', `${layout.maxHeight}px`)
   }
   el.toggleAttribute('data-overflow', layout.overflow)
 
-  if (layout.dx || layout.dy) {
-    el.style.translate = `${layout.dx}px ${layout.dy}px`
+  const nextTranslate = layout.dx || layout.dy ? `${layout.dx}px ${layout.dy}px` : ''
+  if (el.style.translate !== nextTranslate) {
+    el.style.translate = nextTranslate
   }
 
   if (clipEl && savedScroll > 0) clipEl.scrollTop = savedScroll
