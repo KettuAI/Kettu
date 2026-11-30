@@ -38,6 +38,27 @@ describe("a welcome's account", () => {
     expect(parseWelcome(WELCOME)).not.toHaveProperty('account')
     expect(parseWelcome({ ...WELCOME, account: 'a\u0007b' })).not.toHaveProperty('account')
   })
+
+  it('keeps optional clientId and host.systemName when valid, ignoring invalid ones', () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    const parsed = parseWelcome({
+      ...WELCOME,
+      host: { ...WELCOME.host, systemName: 'Miyuu-mini.local' },
+      account: 'acc_01J9',
+      clientId: family,
+    })
+    expect(parsed?.clientId).toBe(family)
+    expect(parsed?.host.systemName).toBe('Miyuu-mini.local')
+
+    // clientId is ignored without an account or when malformed, without rejecting the welcome.
+    expect(parseWelcome({ ...WELCOME, clientId: family })).not.toHaveProperty('clientId')
+    expect(
+      parseWelcome({ ...WELCOME, account: 'acc_01J9', clientId: 'bad id' }),
+    ).not.toHaveProperty('clientId')
+    expect(
+      parseWelcome({ ...WELCOME, host: { ...WELCOME.host, systemName: '' } })?.host,
+    ).not.toHaveProperty('systemName')
+  })
 })
 
 describe('the closing for another account', () => {

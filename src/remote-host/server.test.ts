@@ -60,9 +60,13 @@ async function setup(
     push?: boolean
     /** The Kettu account the host is signed in to; none when absent. */
     account?: string
+    /** The host's signed-in client id at the account service. */
+    clientId?: string | null
+    /** The host's OS hostname, separate from its display name. */
+    systemName?: string
   } = {},
 ) {
-  const signedIn = { account: options.account ?? null }
+  const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
   agent = await startTestHost()
   const logs: string[] = []
   const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
@@ -118,7 +122,12 @@ async function setup(
     activity,
     pairing,
     discovery,
-    host: { name: 'Studio', platform: process.platform, version: '0.0.0-test' },
+    host: {
+      name: 'Studio',
+      platform: process.platform,
+      version: '0.0.0-test',
+      ...(options.systemName ? { systemName: options.systemName } : {}),
+    },
     uploads: path.join(agent.dir, 'remote', 'uploads'),
     openAgentPort: async (device) => {
       if (options.agentDown) return null
@@ -140,6 +149,7 @@ async function setup(
     changed: () => changes++,
     log,
     account: () => signedIn.account,
+    clientId: () => signedIn.clientId,
     relayId: () => relayId,
     joined: (device, via) => joined.push({ id: device.id, via }),
     ...(options.admin ? { admin: options.admin } : {}),
@@ -1076,9 +1086,7 @@ describe('pairing', () => {
 
     const asked = await t.until(1, 'confirm')
     if (asked.state !== 'confirm') throw new Error('Expected confirm state')
-    await expect
-      .poll(() => progress.find((state) => state.state === 'waiting'))
-      .toBeDefined()
+    await expect.poll(() => progress.find((state) => state.state === 'waiting')).toBeDefined()
     const clientWaiting = progress.find((state) => state.state === 'waiting')!
     if (clientWaiting.state !== 'waiting') throw new Error('Expected waiting progress')
 
@@ -1329,6 +1337,32 @@ describe('the host name', () => {
     expect(t.forwarded).toEqual([])
     const again = await t.connect()
     expect(await again.first).toMatchObject({ host: { name: 'Desk' } })
+  })
+
+  it('keeps systemName and sends clientId in welcomes while signed in, omitting clientId when signed out', async () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    const t = await setup({
+      account: 'acc-1',
+      clientId: family,
+      systemName: 'Miyuu-mini.local',
+    })
+    t.server.setHostName('mini')
+    const first = await t.connect(t.phoneKey, { account: 'acc-1' })
+    expect(await first.first).toMatchObject({
+      type: 'welcome',
+      host: { name: 'mini', systemName: 'Miyuu-mini.local' },
+      account: 'acc-1',
+      clientId: family,
+    })
+
+    const signedOut = await setup({ clientId: family, systemName: 'Miyuu-mini.local' })
+    const second = await signedOut.connect()
+    const welcome = (await second.first) as Record<string, unknown>
+    expect(welcome).toMatchObject({
+      type: 'welcome',
+      host: { name: 'Studio', systemName: 'Miyuu-mini.local' },
+    })
+    expect(welcome).not.toHaveProperty('clientId')
   })
 })
 

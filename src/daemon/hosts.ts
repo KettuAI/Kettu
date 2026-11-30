@@ -397,6 +397,7 @@ export class Hosts {
         platform: process.platform,
         locale: this.locale(),
         hostName: this.initHostName(),
+        systemName: this.options.hostName,
         privateKey: this.privateKey,
         plainTextKey: true,
         direct: this.initDirect(),

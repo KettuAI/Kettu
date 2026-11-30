@@ -46,6 +46,7 @@ import {
 } from '@shared/remote/paths'
 import {
   foldedHost,
+  mergeHostAliases,
   PAIR_HOST_TIMEOUT_MS,
   sameSshAddress,
   type ClientRelayNodes,
@@ -1274,7 +1275,9 @@ class HostLink {
       },
       hostRenamed: (name) => {
         if (!mine()) return
-        this.client.options.hosts.update(this.id, { name })
+        const previous = this.host
+        const aliases = mergeHostAliases(name, previous?.aliases, [previous?.name])
+        this.client.options.hosts.update(this.id, { name, aliases })
         this.client.options.changed()
       },
       message: (message) => {
@@ -1298,18 +1301,22 @@ class HostLink {
     this.resumeToken = welcome.resume ?? null
     this.askedPort = false
     // A host added over SSH is reached through it alone, whatever addresses it has.
-    const ssh = this.host?.ssh !== undefined
+    const previous = this.host
+    const ssh = previous?.ssh !== undefined
+    const identity = welcomeIdentity(welcome, previous)
     hosts.update(this.id, {
       name: welcome.host.name,
       platform: welcome.host.platform,
       version: welcome.host.version,
       deviceName: welcome.device.name,
-      addresses: ssh ? [] : merged(session.via, welcome.addresses, this.host?.addresses ?? []),
+      addresses: ssh ? [] : merged(session.via, welcome.addresses, previous?.addresses ?? []),
       // A host that no longer uses the relay says none, and is reached directly alone.
-      relay: welcome.relay ?? ('relay' in session.via ? this.host?.relay : undefined),
+      relay: welcome.relay ?? ('relay' in session.via ? previous?.relay : undefined),
       lastOnlineAt: (now ?? Date.now)(),
       removed: false,
-      account: welcome.account ?? null,
+      account: identity.account,
+      clientId: identity.clientId,
+      aliases: identity.aliases,
       otherAccount: undefined,
     })
     // A host of another account than the one this computer is signed in to is folded.
@@ -1821,6 +1828,24 @@ class Pairing {
   }
 }
 
+/** Account client id and prior-name aliases derived from a host's welcome and previous record. */
+function welcomeIdentity(
+  welcome: Welcome,
+  previous?: Pick<KnownHost, 'name' | 'account' | 'clientId' | 'aliases'> | null,
+): { account: string | null; clientId: string | undefined; aliases: string[] | undefined } {
+  const account = welcome.account ?? null
+  const sameAccount = account !== null && previous?.account === account
+  const clientId =
+    account === null
+      ? undefined
+      : (welcome.clientId ?? (sameAccount ? previous?.clientId : undefined))
+  const aliases = mergeHostAliases(welcome.host.name, previous?.aliases, [
+    welcome.host.systemName,
+    previous?.name,
+  ])
+  return { account, clientId, aliases }
+}
+
 /**
  * Keeps a host that welcomed this computer after a pairing, as its link's connection; null when
  * it could not be kept. `paired`: the addresses and relay the pairing knew it by. When the key
@@ -1845,6 +1870,7 @@ async function keepHost(
   const addresses = merged(session.via, welcome.addresses, paired.addresses)
   let host: KnownHost | null
   if (updating) {
+    const identity = welcomeIdentity(welcome, existing)
     host = client.options.hosts.update(existing.id, {
       name: welcome.host.name,
       platform: welcome.host.platform,
@@ -1854,11 +1880,14 @@ async function keepHost(
       relay,
       lastOnlineAt: (client.options.now ?? Date.now)(),
       removed: false,
-      account: welcome.account ?? null,
+      account: identity.account,
+      clientId: identity.clientId,
+      aliases: identity.aliases,
       otherAccount: undefined,
     })
     if (host) await client.options.hosts.flush()
   } else {
+    const identity = welcomeIdentity(welcome)
     host = await client.options.hosts.add({
       publicKey,
       name: welcome.host.name,
@@ -1867,7 +1896,9 @@ async function keepHost(
       addresses,
       deviceName: welcome.device.name,
       ...(relay ? { relay } : {}),
-      account: welcome.account ?? null,
+      account: identity.account,
+      ...(identity.clientId ? { clientId: identity.clientId } : {}),
+      ...(identity.aliases ? { aliases: identity.aliases } : {}),
     })
   }
   if (!host) {
@@ -2210,6 +2241,7 @@ class SshAdding {
   ): Promise<void> {
     session.handOver(IGNORED)
     // The key the handshake was made to, as the daemon printed it over the login.
+    const identity = welcomeIdentity(welcome)
     const host = await this.client.options.hosts.add({
       publicKey: info.publicKey,
       name: welcome.host.name,
@@ -2218,6 +2250,9 @@ class SshAdding {
       addresses: [],
       deviceName: welcome.device.name,
       ssh: { ...address, port: info.port },
+      ...(identity.account !== null ? { account: identity.account } : {}),
+      ...(identity.clientId ? { clientId: identity.clientId } : {}),
+      ...(identity.aliases ? { aliases: identity.aliases } : {}),
     })
     if (!host) {
       this.client.options.log('warn', 'A host added over SSH could not be kept')

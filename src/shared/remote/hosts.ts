@@ -4,7 +4,7 @@
 import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
 import { DEVICE_ID, isDeviceName } from './device'
-import { isAccountId, type DirectAddress } from './protocol'
+import { isAccountId, isClientId, type DirectAddress } from './protocol'
 import { parseHostRelay, relayOrigin, type HostRelay } from './relay'
 import {
   MAX_LISTED_REGIONS,
@@ -24,6 +24,9 @@ export const HOSTS_FILE = ['remote', 'hosts.json'] as const
 
 /** The most addresses kept for one host: as many as a welcome may carry. */
 export const MAX_HOST_ADDRESSES = 64
+
+/** The most prior names remembered for one host to reconcile account client entries after renames. */
+export const MAX_HOST_ALIASES = 8
 
 /** The longest SSH address kept, as long as a host name may be. */
 export const MAX_SSH_TARGET = 255
@@ -112,6 +115,16 @@ export interface KnownHost {
    * account's: folded while it still is, until the next welcome.
    */
   otherAccount?: string
+  /**
+   * The host's signed-in client id (`token_family.id`) at the Kettu account service, from its
+   * latest welcome; absent for hosts not welcomed with one or signed out.
+   */
+  clientId?: string
+  /**
+   * Earlier names this host was known by (such as its system hostname or pre-rename display name),
+   * kept so account discovery matches renamed hosts whose account client record kept the old name.
+   */
+  aliases?: string[]
 }
 
 /**
@@ -393,6 +406,36 @@ const isTime = (value: unknown): value is number =>
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
 
+// eslint-disable-next-line no-control-regex
+const ALIAS_CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+
+const isHostAlias = (value: unknown): value is string =>
+  isText(value, 256) && value.trim().length > 0 && !ALIAS_CONTROL.test(value)
+
+/**
+ * Merges `extra` names into `previous` aliases for a host now named `currentName`: drops the
+ * current name and duplicates case-insensitively, keeps newest names first up to
+ * `MAX_HOST_ALIASES`, and returns undefined when none remain.
+ */
+export function mergeHostAliases(
+  currentName: string,
+  previous: readonly string[] | undefined,
+  extra: readonly (string | null | undefined)[],
+): string[] | undefined {
+  const seen = new Set<string>([currentName.trim().toLowerCase()])
+  const kept: string[] = []
+  for (const candidate of [...extra, ...(previous ?? [])]) {
+    if (!isHostAlias(candidate)) continue
+    const trimmed = candidate.trim()
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    kept.push(trimmed)
+    if (kept.length === MAX_HOST_ALIASES) break
+  }
+  return kept.length > 0 ? kept : undefined
+}
+
 /**
  * An SSH address as typed, trimmed: `user@host`, a host, or an alias of the user's SSH config;
  * null when ssh would read it as an option, or it holds a space or a control character.
@@ -473,6 +516,13 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   if (relay === null) return null
   if (!(v.account === undefined || v.account === null || isAccountId(v.account))) return null
   if (!(v.otherAccount === undefined || isAccountId(v.otherAccount))) return null
+  if (!(v.clientId === undefined || isClientId(v.clientId))) return null
+  let aliases: string[] | undefined
+  if (v.aliases !== undefined) {
+    if (!Array.isArray(v.aliases) || v.aliases.length > MAX_HOST_ALIASES) return null
+    if (!v.aliases.every(isHostAlias)) return null
+    aliases = mergeHostAliases(v.name, v.aliases, [])
+  }
   return {
     id: v.id,
     publicKey: v.publicKey,
@@ -488,6 +538,8 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     ...(relay ? { relay } : {}),
     ...(v.account !== undefined ? { account: v.account as string | null } : {}),
     ...(v.otherAccount !== undefined ? { otherAccount: v.otherAccount as string } : {}),
+    ...(v.clientId !== undefined ? { clientId: v.clientId } : {}),
+    ...(aliases ? { aliases } : {}),
   }
 }
 

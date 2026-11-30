@@ -65,6 +65,7 @@ import {
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
   IMAGE_REFS_FEATURE,
+  isClientId,
   LOAD_FEATURE,
   negotiate,
   parseHello,
@@ -214,6 +215,11 @@ export interface RemoteServerOptions {
    * another is turned away on every path. Absent, as in tests, the host is signed in to none.
    */
   account?(): string | null
+  /**
+   * The host's signed-in client id (`token_family.id`) at the Kettu account service, included in
+   * welcomes while signed in so paired devices can reconcile this host after renames.
+   */
+  clientId?(): string | null
   /** The host's id on the relay, which a batch of computers connected to at once must name. */
   relayId?(): string | null
   /** Whether welcomes offer `remote.addReverseHost`, which the host's parent then runs. */
@@ -1612,6 +1618,8 @@ class DeviceSession {
     this.regionsOffered = this.server.options.regions?.offered() === true
     this.readsRegions = this.regionsOffered && connection.readsRegions
     this.responseStream = connection.responseStream
+    const clientId =
+      this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
     const welcome: Welcome = {
       type: 'welcome',
       protocol: this.version,
@@ -1638,6 +1646,7 @@ class DeviceSession {
       ...(this.token ? { resume: this.token } : {}),
       ...(resumed ? { resumed } : {}),
       ...(this.server.account !== null ? { account: this.server.account } : {}),
+      ...(isClientId(clientId) ? { clientId } : {}),
     }
     connection.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
   }

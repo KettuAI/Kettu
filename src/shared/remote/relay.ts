@@ -58,6 +58,11 @@ const RELAY_TOKEN = /^[A-Za-z0-9_-]{16,128}$/
 /** The longest Kettu access token a message carries. */
 const MAX_ACCESS_TOKEN = 4096
 
+/** Prefix and payload bounds of a Kettu relay token (`kr1.<payload>.<signature>`). */
+const RELAY_TOKEN_PREFIX = 'kr1.'
+const MAX_RELAY_TOKEN_PAYLOAD = 1024
+const TOKEN_FAMILY_ID = /^[A-Za-z0-9_-]{1,64}$/
+
 const ED25519_KEY_BYTES = 32
 const ED25519_SIGNATURE_BYTES = 64
 
@@ -695,4 +700,30 @@ export async function signInMessage(
     signature: encodeRelayBytes(signature),
     token,
   }
+}
+
+/**
+ * The account client id (`token_family.id`) in a Kettu relay token's payload, or null when the
+ * token is not a well-formed `kr1.<payload>.<signature>` relay token. Does not verify the
+ * signature; only used by a host reading its own token to share its stable client id in welcomes.
+ */
+export function relayTokenFamily(token: string | null | undefined): string | null {
+  if (typeof token !== 'string' || !token.startsWith(RELAY_TOKEN_PREFIX)) return null
+  const parts = token.slice(RELAY_TOKEN_PREFIX.length).split('.')
+  if (parts.length !== 2) return null
+  const [payload, signature] = parts as [string, string]
+  if (payload.length === 0 || payload.length > MAX_RELAY_TOKEN_PAYLOAD || signature.length === 0) {
+    return null
+  }
+  const bytes = decodeRelayBytes(payload)
+  if (!bytes) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const family = (parsed as Record<string, unknown>).f
+  return typeof family === 'string' && TOKEN_FAMILY_ID.test(family) ? family : null
 }

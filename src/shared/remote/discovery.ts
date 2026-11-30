@@ -407,37 +407,152 @@ export function platformOfSystem(system: string): Platform | '' {
   return ''
 }
 
+const computerNameKey = (name: string): string => name.trim().toLowerCase()
+
+/**
+ * Attaches each discovered host's client kind (`desktop` or `daemon`) from the account's
+ * signed-in clients, matching names case-insensitively and preferring the most recently used
+ * matching entry when several share a name.
+ */
+export function attachClientKinds(
+  hosts: readonly DiscoveredHost[],
+  clients: readonly { kind: string; name: string; current: boolean }[],
+): DiscoveredHost[] {
+  const kinds = new Map<string, 'desktop' | 'daemon'>()
+  for (const client of clients) {
+    if (client.current || (client.kind !== 'desktop' && client.kind !== 'daemon')) continue
+    const key = computerNameKey(client.name)
+    if (!kinds.has(key)) kinds.set(key, client.kind)
+  }
+  return hosts.map((host) => {
+    const kind = kinds.get(computerNameKey(host.name))
+    return kind ? { ...host, kind } : host
+  })
+}
+
 /**
  * Every computer of the account beside this one, from what the relay lists and the account
- * service's signed-in clients: one row each, matched by name, the relay's offer to connect first,
- * then the known hosts, then the rest by how recently they used the account.
+ * service's signed-in clients: one row each, reconciled by stable client id first, then
+ * case-insensitive current name, then recorded prior aliases when no client id matched, with the
+ * relay's offer to connect first, then known hosts, then the rest by how recently they used the
+ * account.
  */
 export function accountComputers(input: {
   listed: DiscoveredHost[]
-  known: { id: string; name: string; platform: Platform; account?: string | null }[]
-  clients: { kind: string; name: string; os: string; lastUsedAt: number; current: boolean }[]
+  known: {
+    id: string
+    name: string
+    platform: Platform
+    account?: string | null
+    clientId?: string
+    aliases?: readonly string[]
+  }[]
+  clients: {
+    id?: string
+    kind: string
+    name: string
+    os: string
+    lastUsedAt: number
+    current: boolean
+  }[]
   account: string
   now: number
 }): AccountComputer[] {
+  type ClientEntry = (typeof input.clients)[number]
+  type KnownEntry = (typeof input.known)[number]
   const computers: AccountComputer[] = []
-  const named = new Set(input.listed.map((host) => host.name))
+  const named = new Set(input.listed.map((host) => computerNameKey(host.name)))
   const clients = input.clients.filter(
     (client) => !client.current && (client.kind === 'desktop' || client.kind === 'daemon'),
   )
-  const signedIn = new Set(clients.map((client) => client.name))
-  for (const host of input.known) {
-    // Another account's host is folded away, not listed here.
-    if (host.account !== undefined && host.account !== null && host.account !== input.account) {
-      continue
+  const clientsById = new Map<string, ClientEntry>()
+  for (const client of clients) {
+    if (client.id && !clientsById.has(client.id)) clientsById.set(client.id, client)
+  }
+  const matchedClients = new Set<ClientEntry>()
+  const matchedClientIds = new Set<string>()
+  const markMatched = (client: ClientEntry): void => {
+    matchedClients.add(client)
+    if (client.id) matchedClientIds.add(client.id)
+  }
+  const isMatched = (client: ClientEntry): boolean =>
+    matchedClients.has(client) || (client.id !== undefined && matchedClientIds.has(client.id))
+
+  // Another account's host is folded away, not listed here.
+  const candidateKnown = input.known.filter(
+    (host) => host.account === undefined || host.account === null || host.account === input.account,
+  )
+  const activeNames = new Set<string>([
+    ...named,
+    ...candidateKnown.map((host) => computerNameKey(host.name)),
+  ])
+  const matchedKnown = new Set<KnownEntry>()
+  const consumedAliases = new Set<string>()
+
+  // 1. Bind known hosts by stable token family id before name matching so renamed hosts match
+  //    even when the account client still holds the old name, without hiding a distinct computer
+  //    now using that old name.
+  for (const host of candidateKnown) {
+    if (!host.clientId) continue
+    const match = clientsById.get(host.clientId)
+    if (!match || isMatched(match)) continue
+    markMatched(match)
+    matchedKnown.add(host)
+  }
+
+  // 2. Claim clients represented by relay-listed hosts.
+  for (const host of input.listed) {
+    const key = computerNameKey(host.name)
+    const match = clients.find(
+      (client) => !isMatched(client) && computerNameKey(client.name) === key,
+    )
+    if (match) markMatched(match)
+  }
+
+  // 3. Match remaining known hosts by current name (case-insensitive).
+  for (const host of candidateKnown) {
+    if (matchedKnown.has(host)) continue
+    const key = computerNameKey(host.name)
+    const match = clients.find(
+      (client) => !isMatched(client) && computerNameKey(client.name) === key,
+    )
+    if (match) {
+      markMatched(match)
+      matchedKnown.add(host)
     }
-    if (host.account !== input.account && !signedIn.has(host.name)) continue
-    if (named.has(host.name)) continue
-    named.add(host.name)
+  }
+
+  // 4. Fall back to recorded prior aliases (such as system hostname or pre-rename name) for older
+  //    hosts without a client id, skipping names actively used by another listed or known host.
+  for (const host of candidateKnown) {
+    if (matchedKnown.has(host) || !host.aliases?.length) continue
+    for (const alias of host.aliases) {
+      const aliasKey = computerNameKey(alias)
+      if (!aliasKey || activeNames.has(aliasKey)) continue
+      const match = clients.find(
+        (client) => !isMatched(client) && computerNameKey(client.name) === aliasKey,
+      )
+      if (!match) continue
+      markMatched(match)
+      matchedKnown.add(host)
+      consumedAliases.add(aliasKey)
+      break
+    }
+  }
+
+  for (const host of candidateKnown) {
+    if (host.account !== input.account && !matchedKnown.has(host)) continue
+    const key = computerNameKey(host.name)
+    if (named.has(key)) continue
+    named.add(key)
     computers.push({ name: host.name, platform: host.platform, state: 'added' })
   }
+
   for (const client of clients) {
-    if (named.has(client.name)) continue
-    named.add(client.name)
+    if (isMatched(client)) continue
+    const key = computerNameKey(client.name)
+    if (named.has(key) || consumedAliases.has(key)) continue
+    named.add(key)
     const platform = platformOfSystem(client.os)
     computers.push(
       input.now - client.lastUsedAt <= RECENTLY_USED_MS

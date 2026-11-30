@@ -647,6 +647,8 @@ export type MainToRemoteHost =
       locale: Locale
       /** The name devices show for this computer, and the one it suggests when it pairs. */
       hostName: string
+      /** This computer's OS hostname, sent in welcomes so renamed hosts still reconcile. */
+      systemName?: string
       /**
        * The 32 bytes of the host's X25519 private key, in base64. Never logged. Absent while remote
        * access is off: the host then listens nowhere and takes no device.

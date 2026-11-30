@@ -13,9 +13,10 @@ const SIGNED_OUT: DiscoveredHosts = { state: 'signed_out' }
  * Signed out, or with Kettu's cloud off, there is nothing to ask.
  */
 export function useDiscoveredHosts(): DiscoveredHosts | null {
-  // A removed host stays listed under its id, and may be found and paired again.
-  const hostIds = useHostsStore(
-    (s) => s.status?.hosts?.map((h) => (h.removed ? `${h.id}-removed` : h.id)).join(' ') ?? '',
+  // Re-read when paired hosts are added, removed or renamed so account computers stay in sync.
+  const hostKey = useHostsStore(
+    (s) =>
+      s.status?.hosts?.map((h) => `${h.id}\0${h.removed ? '1' : '0'}\0${h.name}`).join('\n') ?? '',
   )
   const account = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : (s.status?.state ?? ''),
@@ -24,7 +25,7 @@ export function useDiscoveredHosts(): DiscoveredHosts | null {
   const signedOut = account === 'signed-out' || cloudOff
   useEffect(() => {
     if (!signedOut) void loadDiscovered()
-  }, [hostIds, account, signedOut])
+  }, [hostKey, account, signedOut])
   const discovered = useHostsStore((s) => s.discovered)
   return signedOut ? SIGNED_OUT : discovered
 }

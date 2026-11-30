@@ -185,7 +185,7 @@ export interface Welcome {
   type: 'welcome'
   /** The version both sides speak from here on. */
   protocol: number
-  host: { name: string; platform: Platform; version: string }
+  host: { name: string; platform: Platform; version: string; systemName?: string }
   /** What the host offers beyond the base protocol. */
   features: string[]
   /** Who this device is on the host: the owner, for every paired device. */
@@ -214,6 +214,11 @@ export interface Welcome {
   resumed?: { request: number }
   /** The id of the Kettu account the host is signed in to; absent while it is signed in to none. */
   account?: string
+  /**
+   * The host's signed-in client id (`token_family.id`) at the Kettu account service, matching
+   * `AccountClient.id`; absent while signed out or from older hosts.
+   */
+  clientId?: string
 }
 
 /**
@@ -362,6 +367,13 @@ export function isAccountId(value: unknown): value is string {
   )
 }
 
+const CLIENT_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+/** An account client id (`token_family.id`) as the account service and relay tokens carry it. */
+export function isClientId(value: unknown): value is string {
+  return typeof value === 'string' && CLIENT_ID.test(value)
+}
+
 /** A hello as the host reads it, or null when it is not one, as with an account that is none. */
 export function parseHello(value: unknown): Hello | null {
   if (typeof value !== 'object' || value === null) return null
@@ -479,11 +491,12 @@ export function parseWelcome(value: unknown): Welcome | null {
     resume,
     resumed,
     account,
+    clientId,
   } = value as Record<string, unknown>
   if (type !== 'welcome' || !isVersion(protocol)) return null
   if (protocol < MIN_PROTOCOL_VERSION || protocol > PROTOCOL_VERSION) return null
   if (typeof host !== 'object' || host === null) return null
-  const { name, platform, version } = host as Record<string, unknown>
+  const { name, platform, version, systemName } = host as Record<string, unknown>
   if (!isHostField(name) || !isClientField(platform) || !isClientField(version)) return null
   if (typeof device !== 'object' || device === null) return null
   const { id, name: deviceName } = device as Record<string, unknown>
@@ -492,7 +505,12 @@ export function parseWelcome(value: unknown): Welcome | null {
   const welcome: Welcome = {
     type,
     protocol,
-    host: { name, platform: platform as Platform, version },
+    host: {
+      name,
+      platform: platform as Platform,
+      version,
+      ...(isHostField(systemName) ? { systemName } : {}),
+    },
     features: Array.isArray(features)
       ? features.filter((feature): feature is string => typeof feature === 'string')
       : [],
@@ -504,7 +522,10 @@ export function parseWelcome(value: unknown): Welcome | null {
   const onRelay = parseHostRelay(relay)
   if (onRelay) welcome.relay = onRelay
   // An account that is none reads as no account, as from a host before accounts.
-  if (isAccountId(account)) welcome.account = account
+  if (isAccountId(account)) {
+    welcome.account = account
+    if (isClientId(clientId)) welcome.clientId = clientId
+  }
   if (protocol < RESUME_VERSION) return welcome
   if (typeof resume === 'string' && TOKEN.test(resume)) welcome.resume = resume
   const request = (resumed as { request?: unknown } | null | undefined)?.request

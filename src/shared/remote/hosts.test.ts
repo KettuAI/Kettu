@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   foldedHost,
+  MAX_HOST_ALIASES,
+  mergeHostAliases,
   parseHostPairingState,
   parseIdentityFile,
   parseHostStatus,
@@ -114,6 +116,45 @@ describe('parseKnownHost with an SSH route', () => {
     ]) {
       expect(parseKnownHost({ ...host, ssh })).toBeNull()
     }
+  })
+
+  it('keeps valid clientId and prior-name aliases, and rejects malformed ones', () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    expect(
+      parseKnownHost({
+        ...host,
+        name: 'mini',
+        clientId: family,
+        aliases: ['Miyuu-mini.local', 'mini', 'miyuu-mini.local'],
+      }),
+    ).toEqual({
+      ...host,
+      name: 'mini',
+      clientId: family,
+      aliases: ['Miyuu-mini.local'],
+    })
+    expect(parseKnownHost({ ...host, clientId: 'bad id' })).toBeNull()
+    expect(parseKnownHost({ ...host, aliases: ['ok', 'bad\u0007name'] })).toBeNull()
+    expect(
+      parseKnownHost({
+        ...host,
+        aliases: Array.from({ length: MAX_HOST_ALIASES + 1 }, (_, i) => `old-${i}`),
+      }),
+    ).toBeNull()
+  })
+})
+
+describe('mergeHostAliases', () => {
+  it('deduplicates case-insensitively, drops the current name and caps to MAX_HOST_ALIASES', () => {
+    expect(mergeHostAliases('mini', undefined, ['mini', 'MINI', ''])).toBeUndefined()
+    expect(
+      mergeHostAliases('mini', ['old-1', 'Miyuu-mini.local'], ['Miyuu-mini.local', 'mini']),
+    ).toEqual(['Miyuu-mini.local', 'old-1'])
+    const many = Array.from({ length: MAX_HOST_ALIASES + 4 }, (_, i) => `old-${i}`)
+    expect(mergeHostAliases('current', many, ['newest'])).toEqual([
+      'newest',
+      ...many.slice(0, MAX_HOST_ALIASES - 1),
+    ])
   })
 })
 
