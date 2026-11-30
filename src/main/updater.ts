@@ -12,6 +12,7 @@ import {
   releaseApiUrl,
   releaseUrl,
   type ReleaseNotes,
+  type ReleaseNotesRequestOptions,
   type UpdateBusySummary,
   type UpdateConfirmationAction,
   type UpdateConfirmationRequest,
@@ -124,10 +125,7 @@ class GitHubReleaseNotesError extends Error {
   }
 }
 
-export interface ReleaseNotesRequestOptions {
-  /** Force conditional revalidation against GitHub API even when cached locally. */
-  revalidate?: boolean
-}
+export type { ReleaseNotesRequestOptions }
 
 function looksLikeHtmlFragment(text: string): boolean {
   const trimmed = text.trim()
@@ -825,11 +823,7 @@ export class Updater {
   }
 
   private shouldRevalidateReleaseNotes(entry: CachedReleaseNotesEntry): boolean {
-    return (
-      entry.source === 'github' &&
-      entry.etag !== null &&
-      this.now() - entry.updatedAt >= RELEASE_NOTES_REVALIDATE_MS
-    )
+    return this.now() - entry.updatedAt >= RELEASE_NOTES_REVALIDATE_MS
   }
 
   private async resolveReleaseNotes(version: string, revalidate: boolean): Promise<ReleaseNotes> {
@@ -837,16 +831,17 @@ export class Updater {
     if (cached && !revalidate && !this.shouldRevalidateReleaseNotes(cached)) {
       return toReleaseNotes(cached)
     }
-    return this.loadReleaseNotes(version, cached)
+    return this.loadReleaseNotes(version, cached, revalidate)
   }
 
   private async loadReleaseNotes(
     version: string,
     cached: CachedReleaseNotesEntry | undefined,
+    noCache: boolean,
   ): Promise<ReleaseNotes> {
     if (cached) {
       try {
-        return await this.fetchGitHubReleaseNotes(version, cached)
+        return await this.fetchGitHubReleaseNotes(version, cached, noCache)
       } catch (error) {
         log.warn(
           `Could not revalidate release notes for v${version}; using cached copy: ${errorMessage(error)}`,
@@ -856,12 +851,12 @@ export class Updater {
     }
 
     if (this.sourceChoice() === 'auto') {
-      const mirrorNotes = await this.fetchMirrorManifestReleaseNotes(version)
+      const mirrorNotes = await this.fetchMirrorManifestReleaseNotes(version, noCache)
       if (mirrorNotes) return mirrorNotes
     }
 
     try {
-      return await this.fetchGitHubReleaseNotes(version, undefined)
+      return await this.fetchGitHubReleaseNotes(version, undefined, noCache)
     } catch (error) {
       if (
         error instanceof GitHubReleaseNotesError &&
@@ -871,6 +866,7 @@ export class Updater {
           GITHUB_SOURCE,
           version,
           RELEASE_NOTES_TIMEOUT_MS,
+          noCache,
         )
         if (fallback) return fallback
       }
@@ -913,10 +909,13 @@ export class Updater {
     return { sources, timeoutMs }
   }
 
-  private async fetchMirrorManifestReleaseNotes(version: string): Promise<ReleaseNotes | null> {
+  private async fetchMirrorManifestReleaseNotes(
+    version: string,
+    noCache = false,
+  ): Promise<ReleaseNotes | null> {
     const { sources, timeoutMs } = this.releaseNotesMirrorSources()
     for (const source of sources) {
-      const notes = await this.fetchSignedManifestReleaseNotes(source, version, timeoutMs)
+      const notes = await this.fetchSignedManifestReleaseNotes(source, version, timeoutMs, noCache)
       if (notes) return notes
     }
     return null
@@ -926,6 +925,7 @@ export class Updater {
     source: UpdateSource,
     version: string,
     timeoutMs: number,
+    noCache = false,
   ): Promise<ReleaseNotes | null> {
     const name = manifestFileName(this.platform, this.arch)
     const manifestUrl = releaseFileUrl(source, version, name)
@@ -933,6 +933,7 @@ export class Updater {
       manifestUrl,
       RELEASE_NOTES_MAX_BYTES,
       timeoutMs,
+      noCache,
     )
     if (!manifestBytes) return null
 
@@ -985,15 +986,21 @@ export class Updater {
     url: string,
     maxBytes: number,
     timeoutMs: number,
+    noCache = false,
   ): Promise<Buffer | null> {
     const fetcher = this.deps.fetchReleaseNotes ?? ((target, init) => fetch(target, init))
+    const headers: Record<string, string> = {
+      Accept: '*/*',
+      'User-Agent': updaterUserAgent(app.getVersion(), this.platform, this.arch),
+    }
+    if (noCache) {
+      headers['Cache-Control'] = 'no-cache'
+      headers['Pragma'] = 'no-cache'
+    }
     let response: Response
     try {
       response = await fetcher(url, {
-        headers: {
-          Accept: '*/*',
-          'User-Agent': updaterUserAgent(app.getVersion(), this.platform, this.arch),
-        },
+        headers,
         signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {
@@ -1015,6 +1022,7 @@ export class Updater {
   private async fetchGitHubReleaseNotes(
     version: string,
     cached: CachedReleaseNotesEntry | undefined,
+    noCache = false,
   ): Promise<ReleaseNotes> {
     const url = releaseApiUrl(version)
     const fetcher = this.deps.fetchReleaseNotes ?? ((target, init) => fetch(target, init))
@@ -1025,6 +1033,10 @@ export class Updater {
     }
     if (cached?.etag) {
       headers['If-None-Match'] = cached.etag
+    }
+    if (noCache) {
+      headers['Cache-Control'] = 'no-cache'
+      headers['Pragma'] = 'no-cache'
     }
 
     let response: Response
@@ -1350,6 +1362,10 @@ export class Updater {
             userAgent: updaterUserAgent(current, process.platform, process.arch),
             log,
             choice: () => this.sourceChoice(),
+            manual: () => this.manual,
+            readyVersion: () =>
+              this.status.state.kind === 'ready' ? this.status.state.version : null,
+            now: this.now,
             cachedList: () => this.deps.appState.get().updateSources,
             saveList: (list) => this.deps.appState.update({ updateSources: list }),
             checked: (run) => {

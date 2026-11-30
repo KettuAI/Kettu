@@ -50,6 +50,7 @@ import {
   isUpdateConfirmationAction,
   normalizeReleaseVersion,
   type ReleaseNotes,
+  type ReleaseNotesRequestOptions,
   type UpdateConfirmationAction,
   type UpdateInitiator,
   type UpdateStatus,
@@ -206,7 +207,7 @@ export interface AdminUpdates {
   ): UpdateStatus
   revokeRemoteDevice?(deviceId: string): void
   dismiss(): void
-  releaseNotes?(version: unknown): Promise<ReleaseNotes>
+  releaseNotes?(version: unknown, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
 }
 
 /**
@@ -704,13 +705,17 @@ export class HostAdmin {
         this.updates().dismiss()
         return null
       case 'updates.releaseNotes': {
-        const version = normalizeReleaseVersion(fields(params).version)
+        const record = fields(params)
+        const version = normalizeReleaseVersion(record.version)
         if (!version) throw invalid('"version" must be a valid release version')
+        if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+          throw invalid('"revalidate" must be a boolean')
+        }
         const updates = this.updates()
         if (!updates.releaseNotes) {
           throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
         }
-        return updates.releaseNotes(version)
+        return updates.releaseNotes(version, record.revalidate ? { revalidate: true } : undefined)
       }
       case 'computer.status': {
         if (!this.deps.computerStatus) {

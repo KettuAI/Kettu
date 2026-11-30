@@ -87,6 +87,8 @@ export function closeReleaseNotes(): void {
 
 // Renderer-side memory cache so revisiting a release renders synchronously without flicker.
 const releaseNotesCache = new Map<string, ReleaseNotes>()
+let releaseNotesRevalidatePending = false
+const revalidatedReleaseNotes = new Set<string>()
 
 export function releaseNotesCacheKey(version: string): string {
   return normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
@@ -106,6 +108,20 @@ export function deleteCachedReleaseNotes(version: string): void {
 
 export function clearReleaseNotesCache(): void {
   releaseNotesCache.clear()
+  releaseNotesRevalidatePending = false
+  revalidatedReleaseNotes.clear()
+}
+
+/**
+ * Returns true once per version after an explicit update check so the next open revalidates
+ * against upstream instead of sticking to main-process disk/manifest caches.
+ */
+export function consumeReleaseNotesRevalidate(version: string): boolean {
+  if (!releaseNotesRevalidatePending) return false
+  const key = releaseNotesCacheKey(version)
+  if (revalidatedReleaseNotes.has(key)) return false
+  revalidatedReleaseNotes.add(key)
+  return true
 }
 
 export function setSettingsDot(on: boolean): void {
@@ -128,6 +144,8 @@ export function restartToUpdate(): void {
 export async function checkForUpdates(): Promise<void> {
   const status = await window.kettu.updates.check()
   useUpdatesStore.setState({ status })
+  clearReleaseNotesCache()
+  releaseNotesRevalidatePending = true
   if (status.state.kind === 'idle') {
     clearTimeout(justCheckedTimer)
     useUpdatesStore.setState({ justChecked: true })

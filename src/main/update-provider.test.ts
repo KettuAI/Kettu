@@ -59,12 +59,34 @@ class FakeToken {
 
 const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
-async function check(current: string, files: Map<string, Buffer>) {
-  const asked: string[] = []
+interface DownloadRequest {
+  url: string
+  headers: Record<string, string>
+}
+
+interface CheckOptions {
+  manual?: boolean
+  readyVersion?: string | null
+  sourcesJson?: Buffer
+  failUrls?: RegExp[]
+}
+
+async function check(current: string, files: Map<string, Buffer>, options: CheckOptions = {}) {
+  const asked: DownloadRequest[] = []
   const executor = {
-    downloadToBuffer: async (url: URL): Promise<Buffer> => {
-      asked.push(url.href)
-      const file = files.get(url.href)
+    downloadToBuffer: async (
+      url: URL,
+      opts?: { headers?: Record<string, string> },
+    ): Promise<Buffer> => {
+      asked.push({ url: url.href, headers: opts?.headers ?? {} })
+      if (options.failUrls?.some((pattern) => pattern.test(url.href))) {
+        throw new Error(`Network unreachable: ${url.href}`)
+      }
+      const cleanUrl = `${url.origin}${url.pathname}`
+      if (cleanUrl === 'https://download.kettu.sh/sources.json' && options.sourcesJson) {
+        return options.sourcesJson
+      }
+      const file = files.get(cleanUrl)
       if (file) return file
       throw Object.assign(new Error(`HttpError: 404 Not Found ${url.href}`), { statusCode: 404 })
     },
@@ -84,6 +106,9 @@ async function check(current: string, files: Map<string, Buffer>) {
       userAgent: 'Kettu/test',
       log: quiet,
       choice: () => 'auto',
+      manual: () => options.manual ?? false,
+      readyVersion: () => options.readyVersion ?? null,
+      now: () => 1_700_000_000_000,
       cachedList: () => null,
       saveList: () => {},
       checked: (r) => {
@@ -119,6 +144,64 @@ describe('checking the sources in auto mode', () => {
   it('takes the download service release without asking GitHub', async () => {
     const result = await check('0.1.20', served({ [KETTU]: '0.1.22', [GITHUB]: '0.1.23' }))
     expect(result).toMatchObject({ version: '0.1.22', source: 'kettu' })
-    expect(result.asked.some((url) => url.startsWith(GITHUB))).toBe(false)
+    expect(result.asked.some((req) => req.url.startsWith(GITHUB))).toBe(false)
+  })
+
+  it('adds cache-bypassing query and headers to mutable source lists and latest manifests', async () => {
+    const result = await check('0.1.20', served({ [KETTU]: '0.1.22' }))
+    const mutable = result.asked.filter(
+      (req) => req.url.includes('/sources.json') || req.url.includes(`/latest/download/${NAME}`),
+    )
+    expect(mutable.length).toBeGreaterThanOrEqual(2)
+    for (const req of mutable) {
+      const parsed = new URL(req.url)
+      expect(parsed.searchParams.get('noCache')).toBeTruthy()
+      expect(req.headers['Cache-Control']).toBe('no-cache')
+      expect(req.headers['Pragma']).toBe('no-cache')
+    }
+    const immutable = result.asked.filter((req) => req.url.includes('/download/v0.1.22/'))
+    expect(immutable.length).toBeGreaterThanOrEqual(1)
+    for (const req of immutable) {
+      expect(new URL(req.url).searchParams.has('noCache')).toBe(false)
+    }
+  })
+
+  it('falls through to GitHub when the download service matches the running version', async () => {
+    const result = await check('0.1.37', served({ [KETTU]: '0.1.37', [GITHUB]: '0.1.39' }))
+    expect(result).toMatchObject({ version: '0.1.39', source: 'github' })
+  })
+
+  it('falls through to GitHub when the download service matches the already-ready version', async () => {
+    const result = await check('0.1.37', served({ [KETTU]: '0.1.38', [GITHUB]: '0.1.39' }), {
+      readyVersion: '0.1.38',
+    })
+    expect(result).toMatchObject({ version: '0.1.39', source: 'github' })
+  })
+
+  it('keeps the lagging non-downgrade source when GitHub fails', async () => {
+    const result = await check('0.1.37', served({ [KETTU]: '0.1.38' }), {
+      readyVersion: '0.1.38',
+      failUrls: [new RegExp(`^${GITHUB}`)],
+    })
+    expect(result).toMatchObject({ version: '0.1.38', source: 'kettu' })
+  })
+
+  it('checks all sources and picks the highest version on manual checks, keeping earlier equal source', async () => {
+    const higher = await check('0.1.20', served({ [KETTU]: '0.1.22', [GITHUB]: '0.1.23' }), {
+      manual: true,
+    })
+    expect(higher).toMatchObject({ version: '0.1.23', source: 'github' })
+
+    const equal = await check('0.1.20', served({ [KETTU]: '0.1.23', [GITHUB]: '0.1.23' }), {
+      manual: true,
+    })
+    expect(equal).toMatchObject({ version: '0.1.23', source: 'kettu' })
+    expect(equal.asked.some((req) => req.url.startsWith(GITHUB))).toBe(true)
+
+    const fallback = await check('0.1.20', served({ [KETTU]: '0.1.22' }), {
+      manual: true,
+      failUrls: [new RegExp(`^${GITHUB}`)],
+    })
+    expect(fallback).toMatchObject({ version: '0.1.22', source: 'kettu' })
   })
 })

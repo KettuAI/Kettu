@@ -43,6 +43,11 @@ export interface FeedDeps {
   log: Logger
   /** GitHub only, as chosen or because Kettu's services are off. */
   choice(): SourceChoice
+  /** True while running an explicit user check that inspects all sources for the newest version. */
+  manual?(): boolean
+  /** Version already downloaded and waiting for restart, if any. */
+  readyVersion?(): string | null
+  now?(): number
   cachedList(): SignedSourceList | null
   saveList(list: SignedSourceList): void
   /** A check found the update on `run.current`; downloads start there. */
@@ -173,8 +178,11 @@ export function sourcesProvider(
     override async getLatestVersion(): Promise<UpdateInfo> {
       const { sources, list } = await this.sources()
       const name = `${this.getDefaultChannelName()}.yml`
+      const ready = deps.readyVersion?.()
+      const floor = ready && compareVersions(ready, deps.current) > 0 ? ready : deps.current
       let failure: SourceError | null = null
       let stale: UpdateInfo | null = null
+      let best: { info: UpdateInfo; index: number } | null = null
       for (const [index, source] of sources.entries()) {
         try {
           const info = await this.readUpdateFile(source, name, list.connectTimeoutSeconds * 1000)
@@ -188,9 +196,21 @@ export function sourcesProvider(
             )
             continue
           }
-          log.info(`Checked ${name} on ${source.id} (${source.url}): ${info.version}`)
-          deps.checked(new SourceRun(sources, index, list.stallSeconds * 1000))
-          return info
+          if (!best || compareVersions(info.version, best.info.version) > 0) {
+            best = { info, index }
+          }
+          const checkAll = deps.manual?.() ?? false
+          // In auto mode, stop at the first source offering something strictly newer than current/ready;
+          // if it only matches floor or the user triggered a manual check, keep scanning later sources.
+          if (next && (checkAll || compareVersions(info.version, floor) <= 0)) {
+            log.info(
+              compareVersions(info.version, floor) <= 0
+                ? `${source.id} offers ${info.version}, not newer than ${floor}; checking ${next.id}`
+                : `Manual check read ${info.version} on ${source.id}; checking ${next.id}`,
+            )
+            continue
+          }
+          break
         } catch (error) {
           // Only fetchSmall's own errors say whether the source was reached; any other came after.
           failure =
@@ -201,6 +221,12 @@ export function sourcesProvider(
               (next ? `; trying ${next.id}` : '; no source is left'),
           )
         }
+      }
+      if (best) {
+        const chosen = sources[best.index]!
+        log.info(`Checked ${name} on ${chosen.id} (${chosen.url}): ${best.info.version}`)
+        deps.checked(new SourceRun(sources, best.index, list.stallSeconds * 1000))
+        return best.info
       }
       // Every source that answered has only older releases, as when this one was taken back: the
       // check finds no update, which electron-updater never offers as a downgrade.
@@ -228,7 +254,9 @@ export function sourcesProvider(
       if (deps.choice() === 'github') return { sources: [GITHUB_SOURCE], list: kept }
       let list = kept
       try {
-        const body = await this.fetchSmall(SOURCES_URL, kept.connectTimeoutSeconds * 1000)
+        const body = await this.fetchSmall(SOURCES_URL, kept.connectTimeoutSeconds * 1000, {
+          noCache: true,
+        })
         const result = parseSourceList(body.toString('utf8'), kept.serial)
         if (result.ok) {
           list = result.list
@@ -259,7 +287,7 @@ export function sourcesProvider(
       name: string,
       timeoutMs: number,
     ): Promise<UpdateInfo> {
-      let file = await this.fetchSmall(latestFileUrl(source, name), timeoutMs)
+      let file = await this.fetchSmall(latestFileUrl(source, name), timeoutMs, { noCache: true })
       // Read before it is verified only for the version, which names the signature to fetch.
       const { version } = readUpdateInfo(file, name)
       const signature = await this.fetchSmall(
@@ -282,12 +310,26 @@ export function sourcesProvider(
       return info
     }
 
-    private async fetchSmall(url: string, timeoutMs: number): Promise<Buffer> {
+    private async fetchSmall(
+      url: string,
+      timeoutMs: number,
+      options?: { noCache?: boolean },
+    ): Promise<Buffer> {
       const token = new Token()
       const timer = setTimeout(() => token.cancel(), timeoutMs)
+      const noCache = options?.noCache === true
+      const requestUrl = new URL(url)
+      if (noCache) {
+        requestUrl.searchParams.set('noCache', (deps.now?.() ?? Date.now()).toString(32))
+      }
+      const headers: Record<string, string> = { 'User-Agent': deps.userAgent }
+      if (noCache) {
+        headers['Cache-Control'] = 'no-cache'
+        headers['Pragma'] = 'no-cache'
+      }
       try {
-        const bytes = await this.executor.downloadToBuffer(new URL(url), {
-          headers: { 'User-Agent': deps.userAgent },
+        const bytes = await this.executor.downloadToBuffer(requestUrl, {
+          headers,
           cancellationToken: token,
         })
         if (bytes.length > MAX_SMALL_FILE) throw sourceError('updates.tooLarge', { url }, true)

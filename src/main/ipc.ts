@@ -49,6 +49,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
+import type { ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTrayTarget } from '@shared/tray'
@@ -233,6 +234,18 @@ function on<C extends keyof IpcSendContract>(
 function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
   return value
+}
+
+function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Release notes options must be an object')
+  }
+  const revalidate = (value as { revalidate?: unknown }).revalidate
+  if (revalidate !== undefined && typeof revalidate !== 'boolean') {
+    throw new Error('Release notes "revalidate" must be a boolean')
+  }
+  return revalidate ? { revalidate: true } : undefined
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -732,7 +745,9 @@ export function registerIpcHandlers({
   handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
   handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
   handle('update:dismiss', 0, () => updater.dismiss())
-  handle('update:release-notes', 1, (_, version) => updater.releaseNotes(version))
+  handle('update:release-notes', 2, (_, version, options) =>
+    updater.releaseNotes(version, releaseNotesOptions(options)),
+  )
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()

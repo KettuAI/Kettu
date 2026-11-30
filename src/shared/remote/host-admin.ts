@@ -77,15 +77,7 @@ export const HOST_SETTING_KEYS = {
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
   computerUse: 'all',
-  remote: [
-    'enabled',
-    'terminal',
-    'direct',
-    'relay',
-    'ownRelayEnabled',
-    'ownRelay',
-    'discoverable',
-  ],
+  remote: ['enabled', 'terminal', 'direct', 'relay', 'ownRelayEnabled', 'ownRelay', 'discoverable'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /** The host's part of the settings file. */
@@ -574,7 +566,10 @@ export interface HostAdminContract {
     result: UpdateStatus
   }
   'updates.dismiss': { params: undefined; result: null }
-  'updates.releaseNotes': { params: { version: string }; result: ReleaseNotes }
+  'updates.releaseNotes': {
+    params: { version: string; revalidate?: boolean }
+    result: ReleaseNotes
+  }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
   /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */
