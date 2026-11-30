@@ -1,6 +1,7 @@
 import { parseJsonVersion } from '../agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { AGY_CLI } from '../installed-cli'
+import { AGY_MANIFEST_UPDATE, agyManifestUrls } from '../manifest-binary-update'
 
 // The user's own Antigravity CLI in its ACP mode, checked on agy 1.5.9. It runs every command in
 // the folder it started in, whatever folder a session names, so each session gets a process of its
@@ -30,18 +31,10 @@ export const ANTIGRAVITY: AgentDefinition = {
     selfUpdate: ['update'],
     // The same release manifest the official install.sh and install.ps1 read.
     versionCheck: {
-      urls: (platform, arch) => {
-        const osName = platform === 'win32' ? 'windows' : platform
-        const machine = arch === 'x64' ? 'amd64' : arch === 'arm64' ? 'arm64' : null
-        if (!machine || (osName !== 'darwin' && osName !== 'linux' && osName !== 'windows')) {
-          return []
-        }
-        return [
-          `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${osName}_${machine}.json`,
-        ]
-      },
+      urls: (platform, arch) => agyManifestUrls(platform, arch),
       parse: (body) => parseJsonVersion(body, ['version']),
     },
+    manifestUpdate: AGY_MANIFEST_UPDATE,
     order: ['script'],
   },
   cli: AGY_CLI,

@@ -45,6 +45,12 @@ interface HarnessSetup {
   registryVersion?: string | null
   /** Pre-create an installed package adapter version under adaptersDir (for SDK harnesses like Claude Code). */
   installedAdapterVersion?: string
+  /** Put `relDir` on PATH (true by default). Set false to test `installedAt` or `binaryPath`. */
+  onPath?: boolean
+  /** Configure Settings `binaryPath` override pointing at the created binary. */
+  useBinaryOverride?: boolean
+  /** Configure a session router path to exercise per-session routed binaries (e.g. Antigravity). */
+  withSessionRouter?: boolean
 }
 
 async function createHarnessManager(setup: HarnessSetup) {
@@ -79,12 +85,19 @@ async function createHarnessManager(setup: HarnessSetup) {
   let npmLatest = setup.npmLatest ?? null
   const httpAsked: ProgramLatestOptions[] = []
   const npmAsked: LatestOptions[] = []
+  const probedPrograms: string[] = []
+  const manifestInstalls: Array<{ targetPath: string }> = []
   const nodeRuntime = { command: process.execPath, env: {} }
   const settings: HostSettings = {
     ...DEFAULT_SETTINGS,
     locale: 'en',
     initialSetupDone: true,
-    agents: { [setup.def.id]: { enabled: true } },
+    agents: {
+      [setup.def.id]: {
+        enabled: true,
+        ...(setup.useBinaryOverride ? { binaryPath: program } : {}),
+      },
+    },
     addedAgents: [],
     disabledAgents: [],
     usage: { fromComputer: false },
@@ -101,11 +114,12 @@ async function createHarnessManager(setup: HarnessSetup) {
     catalog: [setup.def],
     platform: PLATFORM,
     nodeRuntime,
+    ...(setup.withSessionRouter ? { sessionRouterPath: path.join(home, 'router.mjs') } : {}),
     appVersion: '0.1.29',
     env: new EnvironmentService({
       platform: PLATFORM,
       nodeRuntime,
-      baseEnv: { PATH: binDir, HOME: home },
+      baseEnv: { PATH: setup.onPath === false ? '' : binDir, HOME: home },
       resolve: async ({ baseEnv }) => ({
         env: baseEnv,
         source: 'inherited',
@@ -128,7 +142,20 @@ async function createHarnessManager(setup: HarnessSetup) {
     settings: () => settings,
     reportsDir: path.join(home, 'reports'),
     adaptersDir,
-    probeCli: async () => ({ version: currentVersion }),
+    probeCli: async (askedProgram) => {
+      probedPrograms.push(askedProgram)
+      return { version: currentVersion }
+    },
+    installManifestBinary: async (options) => {
+      manifestInstalls.push({ targetPath: options.targetPath })
+      if (httpLatest) currentVersion = httpLatest
+      return {
+        version: currentVersion,
+        path: options.targetPath,
+        url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/test',
+        sha512: '0'.repeat(128),
+      }
+    },
     fetchRegistry: async () => {
       if (setup.registryVersion) {
         return parseRegistry({
@@ -163,8 +190,12 @@ async function createHarnessManager(setup: HarnessSetup) {
 
   return {
     agents,
+    program,
+    nodeRuntime,
     httpAsked,
     npmAsked,
+    probedPrograms,
+    manifestInstalls,
     status: () => agents.status(setup.def.id),
     setInstalledVersion(v: string) {
       currentVersion = v
@@ -209,12 +240,14 @@ describe('Antigravity version checks', () => {
     expect(m.status().cli?.update).toBeNull()
     expect(m.status().cli?.newerVersion).toBeNull()
 
-    // When a newer version ships, Kettu offers `agy update`.
+    // When a newer version ships, Kettu offers an in-place manifest update targeting the active binary.
     m.setHttpLatest('1.5.19')
     await m.agents.checkUpdates()
-    await vi.waitFor(() =>
-      expect(m.status().cli?.update).toEqual({ version: '1.5.19', command: 'agy update' }),
-    )
+    await vi.waitFor(() => {
+      expect(m.status().cli?.update?.version).toBe('1.5.19')
+      expect(m.status().cli?.update?.command).toContain('antigravity-cli-auto-updater')
+      expect(m.status().cli?.update?.command).toContain(m.program)
+    })
     expect(m.status().cli?.newerVersion).toBe('1.5.19')
 
     // Once the user updates externally, re-checking clears the update while staying checked.
@@ -263,20 +296,69 @@ describe('Antigravity version checks', () => {
     expect(m.status().cli?.newerVersion).toBeNull()
   })
 
-  it('reports newerVersion without an update command when agy lives outside scriptHome', async () => {
+  it('probes the real custom binary (not the router runtime) and updates custom-directory agy in place', async () => {
     const m = await createHarnessManager({
       def: ANTIGRAVITY,
-      relDir: 'custom-bin',
+      relDir: path.join('.gemini', 'bin'),
       command: 'agy',
       installedVersion: '1.5.17',
-      httpLatest: '1.5.18',
+      httpLatest: '1.5.20',
       hasNpm: false,
+      onPath: false,
+      useBinaryOverride: true,
+      withSessionRouter: true,
     })
     await m.agents.list()
+
+    // Must probe the user-selected agy binary directly, never the Node/Electron router runtime.
+    expect(m.probedPrograms).toContain(m.program)
+    expect(m.probedPrograms).not.toContain(m.nodeRuntime.command)
+    expect(m.status().binaryPath).toBe(m.program)
+    expect(m.status().version).toBe('1.5.17')
+    expect(m.status().cli?.installed).toMatchObject({ path: m.program, version: '1.5.17' })
+
     await m.agents.checkUpdates()
-    expect(m.status().cli?.method).toBeNull()
+    expect(m.status().cli?.newerVersion).toBe('1.5.20')
+    await vi.waitFor(() => {
+      expect(m.status().cli?.update?.version).toBe('1.5.20')
+      expect(m.status().cli?.update?.command).toContain(m.program)
+    })
+
+    // Running the update replaces the user's chosen binary in place and re-probes its version.
+    await m.agents.updateCli('antigravity')
+    expect(m.manifestInstalls).toEqual([{ targetPath: m.program }])
+    expect(m.status().version).toBe('1.5.20')
+    expect(m.status().cli?.installed?.version).toBe('1.5.20')
     expect(m.status().cli?.update).toBeNull()
-    expect(m.status().cli?.newerVersion).toBe('1.5.18')
+    expect(m.status().cli?.newerVersion).toBeNull()
+  })
+
+  it('discovers agy under ~/.gemini/bin even when absent from PATH and detects manual upgrades', async () => {
+    const m = await createHarnessManager({
+      def: ANTIGRAVITY,
+      relDir: path.join('.gemini', 'bin'),
+      command: 'agy',
+      installedVersion: '1.5.17',
+      httpLatest: '1.5.20',
+      hasNpm: false,
+      onPath: false,
+      withSessionRouter: true,
+    })
+    await m.agents.list()
+    expect(m.status().binaryPath).toBe(m.program)
+    expect(m.status().version).toBe('1.5.17')
+
+    await m.agents.checkUpdates()
+    expect(m.status().cli?.newerVersion).toBe('1.5.20')
+    await vi.waitFor(() => expect(m.status().cli?.update?.version).toBe('1.5.20'))
+
+    // Simulate the user replacing agy manually outside Kettu.
+    m.setInstalledVersion('1.5.20')
+    await m.agents.check('antigravity')
+    expect(m.status().version).toBe('1.5.20')
+    expect(m.status().cli?.installed?.version).toBe('1.5.20')
+    expect(m.status().cli?.newerVersion).toBeNull()
+    expect(m.status().cli?.update).toBeNull()
   })
 })
 

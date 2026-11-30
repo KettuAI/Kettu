@@ -1082,9 +1082,9 @@ describe('persisting and restoring update status across restarts', () => {
       await run1.agents.list()
       await run1.agents.checkUpdates()
       await vi.waitFor(() =>
-        expect(run1.agents.status('antigravity').cli?.update).toEqual({
+        expect(run1.agents.status('antigravity').cli?.update).toMatchObject({
           version: '1.5.19',
-          command: 'agy update',
+          command: expect.stringContaining('antigravity-cli-auto-updater'),
         }),
       )
       const codexCheckedAt = run1.agents.status('codex').updateCheckedAt
@@ -1124,9 +1124,9 @@ describe('persisting and restoring update status across restarts', () => {
       expect(run2.agents.status('antigravity').cli?.checkable).toBe(true)
       expect(run2.agents.status('antigravity').cli?.newerVersion).toBe('1.5.19')
       await vi.waitFor(() =>
-        expect(run2.agents.status('antigravity').cli?.update).toEqual({
+        expect(run2.agents.status('antigravity').cli?.update).toMatchObject({
           version: '1.5.19',
-          command: 'agy update',
+          command: expect.stringContaining('antigravity-cli-auto-updater'),
         }),
       )
 
@@ -1163,9 +1163,9 @@ describe('persisting and restoring update status across restarts', () => {
       expect(run.agents.status('codex').cli?.update).toBeNull()
       expect(run.agents.status('antigravity').updateCheckedAt).toBe(43_000)
       await vi.waitFor(() =>
-        expect(run.agents.status('antigravity').cli?.update).toEqual({
+        expect(run.agents.status('antigravity').cli?.update).toMatchObject({
           version: '1.5.19',
-          command: 'agy update',
+          command: expect.stringContaining('antigravity-cli-auto-updater'),
         }),
       )
     } finally {
@@ -1195,9 +1195,9 @@ describe('persisting and restoring update status across restarts', () => {
       await vi.waitFor(() => {
         expect(run.agents.status('codex').updateCheckedAt).not.toBeNull()
         expect(run.agents.status('antigravity').updateCheckedAt).not.toBeNull()
-        expect(run.agents.status('antigravity').cli?.update).toEqual({
+        expect(run.agents.status('antigravity').cli?.update).toMatchObject({
           version: '1.5.19',
-          command: 'agy update',
+          command: expect.stringContaining('antigravity-cli-auto-updater'),
         })
       })
     } finally {
