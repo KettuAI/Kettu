@@ -20,6 +20,7 @@ import {
 } from '@shared/plugin-refs'
 import type { PluginViewError } from '@shared/plugin-views'
 import type { PluginDeadline, PluginHookReply } from '@shared/plugin-host'
+import { validateDataImageUrl, type CardImageAuth, type CardImageProxy } from './card-images'
 import { parseLinkCard, parseMentionContent, parseMentionItems } from './ref-data'
 import { cut, failure, silence } from './views'
 import { ViewDataError } from './view-data'
@@ -39,6 +40,12 @@ export interface PluginRefsDeps {
   client: RefsClient
   /** What a plugin that is on and has a script declares; null for any other. */
   source(pluginId: string): PluginRefSource | null
+  /** Granted permissions for a plugin; used to authorize card image proxying. */
+  permissions?(pluginId: string): readonly string[]
+  /** Configured `network.custom` origins for a plugin. */
+  customOrigins?(pluginId: string): readonly string[]
+  /** Host-side image validator/proxy; when omitted, only validated `data:` images pass. */
+  images?: Pick<CardImageProxy, 'resolve'>
   locale(): string
   log(level: 'info' | 'warn', message: string): void
   /** How long any answer is waited for, in place of the format's own deadlines; for tests. */
@@ -134,9 +141,48 @@ export class PluginRefs {
     )
     if (!asked.ok) return asked
     try {
-      return { ok: true, card: parseLinkCard(asked.answer) }
+      const card = parseLinkCard(asked.answer)
+      await this.resolveCardImages(pluginId, card)
+      return { ok: true, card }
     } catch (error) {
       return this.invalid(pluginId, 'link.card', error)
+    }
+  }
+
+  /**
+   * Validates `media.src` and `footer.image` on the host before any window sees the card.
+   * Invalid, unauthorized or timed-out images are stripped silently while keeping the rest.
+   */
+  private async resolveCardImages(
+    pluginId: string,
+    card: ReturnType<typeof parseLinkCard>,
+  ): Promise<void> {
+    if (!card.media && !card.footer?.image) return
+    const auth: CardImageAuth = {
+      kind: 'plugin',
+      pluginId,
+      permissions: this.deps.permissions?.(pluginId) ?? [],
+      customOrigins: this.deps.customOrigins?.(pluginId) ?? [],
+    }
+    const resolveOne = async (raw: string): Promise<string | null> => {
+      if (this.deps.images) {
+        return (await this.deps.images.resolve(raw, auth))?.dataUrl ?? null
+      }
+      return raw.trim().toLowerCase().startsWith('data:')
+        ? (validateDataImageUrl(raw.trim())?.dataUrl ?? null)
+        : null
+    }
+    const [mediaUrl, footerUrl] = await Promise.all([
+      card.media ? resolveOne(card.media.src) : Promise.resolve(null),
+      card.footer?.image ? resolveOne(card.footer.image) : Promise.resolve(null),
+    ])
+    if (card.media) {
+      if (mediaUrl) card.media.src = mediaUrl
+      else delete card.media
+    }
+    if (card.footer && card.footer.image !== undefined) {
+      if (footerUrl) card.footer.image = footerUrl
+      else delete card.footer.image
     }
   }
 

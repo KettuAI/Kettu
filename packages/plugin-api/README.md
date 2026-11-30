@@ -164,10 +164,16 @@ Under `links` a manifest declares kinds of link, each with an `id`, `patterns` a
 `{name}` for one the script is told, and a last `**` for the rest; a host is a name or `*.name`. It
 may name only hosts the plugin holds a `network:` permission for, so a plugin hears of addresses
 only on hosts it may connect to. A link of a reply that a pattern names is drawn as a reference
-once the script has answered `link.card` with a title, a label, badges and fields; until then and
-when it does not, the link stays as it was. Neither answer needs a permission beyond those above.
-A script that throws is shown its own message as plain text cut at 300 characters, under `@` for a
-source and on hover for a link that stays plain.
+once the script has answered `link.card` with a title and optional structured slots (`template`,
+`label`, `end`, `subtitle`, `badges`, `fields`, `body`, `media`, `footer`); until then and when it
+does not, the link stays as it was. `template` picks a layout (`summary`, `grid`, `media-row`,
+`media-banner`, or `reference` for the compact issue/PR reference card style), defaulting to
+`summary`. Images in `media.src` and `footer.image` may be base64 PNG/JPEG/WebP `data:` URLs (up to
+512 KB) or `https://` URLs on hosts the plugin's network permissions cover, which Kettu fetches,
+verifies by magic bytes and transcodes on the host; any image that fails checks is silently omitted
+without failing the card. Neither answer needs a permission beyond those above. A script that throws
+is shown its own message as plain text cut at 300 characters, under `@` for a source and on hover for
+a link that stays plain.
 
 ## Notification channels
 

@@ -8,7 +8,22 @@ import type {
   PluginViewError,
   PluginViewField,
   PluginViewIcon,
+  PluginViewTone,
 } from './plugin-views'
+
+/** Structural layouts a link card may pick; an unknown or omitted one draws as `summary`. */
+export const PLUGIN_LINK_CARD_TEMPLATES = [
+  'summary',
+  'grid',
+  'media-row',
+  'media-banner',
+  'reference',
+] as const
+export type PluginLinkCardTemplate = (typeof PLUGIN_LINK_CARD_TEMPLATES)[number]
+
+export function isPluginLinkCardTemplate(value: unknown): value is PluginLinkCardTemplate {
+  return (PLUGIN_LINK_CARD_TEMPLATES as readonly unknown[]).includes(value)
+}
 
 /** What a script is asked, as events its listeners answer. */
 export const PLUGIN_REF_EVENTS = ['mention.search', 'mention.content', 'link.card'] as const
@@ -64,8 +79,15 @@ export const PLUGIN_REF_LIMITS = {
   cardTitle: 200,
   cardSubtitle: 300,
   cardBody: 400,
-  cardBadges: 3,
+  cardEnd: 40,
+  cardBadges: 4,
   cardFields: 4,
+  cardMediaAlt: 160,
+  cardFooterText: 80,
+  cardFooterSecondary: 80,
+  cardFooterTag: 40,
+  cardImageBytes: 512 * 1024,
+  cardImageUrl: 2048,
   fieldLabel: 80,
   fieldValue: 200,
   badgeText: 40,
@@ -137,22 +159,51 @@ export interface PluginMentionContent {
   text: string
 }
 
+/** One structured metric on a link card, with an optional semantic tone for its value. */
+export interface PluginLinkCardField extends PluginViewField {
+  tone?: PluginViewTone
+}
+
+/** A thumbnail or banner image on a link card, verified and transcoded to a data URL by the host. */
+export interface PluginLinkCardMedia {
+  src: string
+  alt?: string
+}
+
+/** A generic bottom attribution/identity bar on a link card (person, site, team or service). */
+export interface PluginLinkCardFooter {
+  text: string
+  secondary?: string
+  /** A verified data URL (PNG, JPEG or WebP); omitted when missing or rejected. */
+  image?: string
+  tag?: string
+}
+
 /** The card a link shows on hover, and the label it is drawn with in a line. */
 export interface PluginLinkCard {
+  /** Structural layout template; defaults to `summary` when omitted. */
+  template?: PluginLinkCardTemplate
   /** The short form in a line, such as an issue key; the title when left out. */
   label?: string
+  /** Short right-aligned header text, such as a relative time, version or domain. */
+  end?: string
   title: string
   subtitle?: string
   icon?: PluginViewIcon
-  /** The first is the state in the card's head. */
+  /** The first is the state in the card's head; the rest draw as compact tags. */
   badges?: PluginViewBadge[]
-  fields?: PluginViewField[]
+  fields?: PluginLinkCardField[]
   /** Plain text. */
   body?: string
+  media?: PluginLinkCardMedia
+  footer?: PluginLinkCardFooter
 }
 
 export type PluginLinkResult =
   { ok: true; card: PluginLinkCard } | { ok: false; error: PluginViewError }
+
+/** Automatic metadata preview for a public web link not claimed by GitHub or a plugin. */
+export type WebLinkPreviewResult = { ok: true; card: PluginLinkCard } | { ok: false }
 
 /** What the script is asked on `mention.search`. */
 export interface PluginMentionSearchRequest {

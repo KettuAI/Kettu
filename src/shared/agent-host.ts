@@ -102,7 +102,12 @@ import type {
   CommunityListing,
   CommunityWorkflow,
 } from './market-community'
-import type { PluginLinkResult, PluginMentionResult, PluginRefSource } from './plugin-refs'
+import type {
+  PluginLinkResult,
+  PluginMentionResult,
+  PluginRefSource,
+  WebLinkPreviewResult,
+} from './plugin-refs'
 import type {
   PluginViewActionInput,
   PluginViewActionResult,
@@ -1931,6 +1936,11 @@ export interface HostContract {
     params: { pluginId: string; link: string; url: string }
     result: PluginLinkResult
   }
+  // Automatic Open Graph / meta preview for an ordinary public web link in a reply.
+  'links.preview': {
+    params: { url: string }
+    result: WebLinkPreviewResult
+  }
   // The commands, roles, themes or templates of the plugins that are on, with each one's file.
   'plugins.resources': {
     params: { kind: 'commands' | 'roles' | 'themes' | 'templates' }
@@ -3133,6 +3143,7 @@ export const HOST_METHODS = [
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
+  'links.preview',
   'plugins.resources',
   'commands.list',
   'roles.list',

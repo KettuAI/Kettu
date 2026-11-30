@@ -21,6 +21,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
 import type { DefaultBrowser } from '@shared/ipc'
+import type { PluginLinkCard } from '@shared/plugin-refs'
 import type { LinkDestination } from '@shared/settings'
 import {
   ContextMenu,
@@ -63,8 +64,14 @@ import {
   type LinkPlan,
 } from '../link-open'
 import { openLinkIn, rememberDestination, useLinkSessionId } from '../open-link'
-import { PluginReferenceCard, PluginReferenceText } from './plugin-link'
-import { usePluginLink, type PluginLink, type PluginLinkFailure } from './use-plugin-link'
+import { LinkCardView, PluginReferenceCard, PluginReferenceText } from './plugin-link'
+import {
+  clipLinkTitle,
+  usePluginLink,
+  useWebPreview,
+  type PluginLink,
+  type PluginLinkFailure,
+} from './use-plugin-link'
 
 /** What the "Open link?" dialog is given; `link-confirm.tsx` draws it. */
 export interface LinkConfirmProps {
@@ -104,13 +111,15 @@ export function BrowserIcon({
  * A link's 16 px tile: the session browser's glyph on the fox's tint for a local address, its
  * site's icon, or a bare globe where it has none.
  */
-function SiteTile({ url }: { url: string }) {
+function SiteTile({ url, inline = true }: { url: string; inline?: boolean }) {
   const icon = useSiteIcon(url)
   const unknown = icon === undefined
   // Asks again when the icon goes, as it does when the browser's data is cleared.
   useEffect(() => requestSiteIcon(url), [url, unknown])
-  const tile =
-    'relative -top-[1.5px] mr-1.5 inline-flex size-4 shrink-0 items-center justify-center overflow-hidden rounded-[3px] align-middle leading-none'
+  const tile = cn(
+    'inline-flex size-4 shrink-0 items-center justify-center overflow-hidden rounded-[3px] leading-none',
+    inline && 'relative -top-[1.5px] mr-1.5 align-middle',
+  )
   if (isLocalLink(url)) {
     return (
       <span
@@ -135,6 +144,37 @@ function SiteTile({ url }: { url: string }) {
     <span aria-hidden className={cn(tile, 'text-tertiary')}>
       <HugeiconsIcon icon={Globe02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
     </span>
+  )
+}
+
+/** Bare public web link with its fetched page title; Markdown-wrapped links keep their own text. */
+function WebPreviewText({ url, card }: { url: string; card: PluginLinkCard }) {
+  const host = card.label ?? bareParts(url)?.host ?? ''
+  return (
+    <>
+      <span className="whitespace-nowrap">
+        <SiteTile url={url} />
+        {host ? <span className="font-medium">{host}</span> : null}
+      </span>
+      <span className={host ? 'text-tertiary' : 'font-medium'}>
+        {host ? ' · ' : ''}
+        {clipLinkTitle(card.title)}
+      </span>
+    </>
+  )
+}
+
+/** Automatic metadata preview card for an ordinary public web link. */
+function WebPreviewCard({ card, url }: { card: PluginLinkCard; url: string }) {
+  const siteIcon = useSiteIcon(url)
+  return (
+    <LinkCardView
+      card={card}
+      url={url}
+      headerMark={<SiteTile url={url} inline={false} />}
+      defaultIcon="globe"
+      fallbackFooterImage={siteIcon}
+    />
   )
 }
 
@@ -234,11 +274,13 @@ function MenuPreview({
   reference,
   pluginLink,
   pluginFailure,
+  webPreview,
 }: {
   url: string
   reference: GitHubReference | null
   pluginLink: PluginLink | null
   pluginFailure: PluginLinkFailure | null
+  webPreview: PluginLinkCard | null
 }) {
   const noHover = useNoHover()
   if (!noHover) return null
@@ -246,6 +288,8 @@ function MenuPreview({
     <ReferenceCard reference={reference} />
   ) : pluginLink ? (
     <PluginReferenceCard link={pluginLink} url={url} />
+  ) : webPreview ? (
+    <WebPreviewCard card={webPreview} url={url} />
   ) : null
   return (
     <>
@@ -304,9 +348,16 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
   useEffect(loadSiteIcons, [])
 
   const label = children ?? url
+  const bare = isBareLink(textOf(label), url)
   const reference = useMemo<GitHubReference | null>(() => githubReferenceFromLink(url), [url])
   // A link a plugin knows, which is plain until the plugin's card for it has come.
-  const { link: pluginLink, failure: pluginFailure } = usePluginLink(url, link)
+  const {
+    link: pluginLink,
+    failure: pluginFailure,
+    matched: pluginMatched,
+  } = usePluginLink(url, link)
+  // Ordinary public web links auto-render metadata cards; failures keep the plain link & tooltip.
+  const webPreview = useWebPreview(url, link, !reference && !pluginMatched && !isLocalLink(url))
   const primary = defaultDestination(url, thread, context)
   const browserName = browser.name ?? t('link.yourBrowser')
 
@@ -356,7 +407,7 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
           }}
           className={cn(
             'thread-link rounded-xs outline-none focus-ring',
-            isBareLink(textOf(label), url) && '[overflow-wrap:anywhere]',
+            bare && '[overflow-wrap:anywhere]',
           )}
         />
       }
@@ -365,13 +416,15 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
   const text = (
     <InsideLink value>
       {reference ? (
-        <ReferenceText reference={reference} bare={isBareLink(textOf(label), url)}>
+        <ReferenceText reference={reference} bare={bare}>
           {label}
         </ReferenceText>
       ) : pluginLink ? (
-        <PluginReferenceText link={pluginLink} bare={isBareLink(textOf(label), url)}>
+        <PluginReferenceText link={pluginLink} bare={bare}>
           {label}
         </PluginReferenceText>
+      ) : webPreview && bare ? (
+        <WebPreviewText url={url} card={webPreview} />
       ) : (
         <LinkText url={url}>{label}</LinkText>
       )}
@@ -381,7 +434,7 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
   return (
     <>
       <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        {reference || pluginLink ? (
+        {reference || pluginLink || webPreview ? (
           <HoverCard>
             <HoverCardTrigger delay={400} render={anchor}>
               {text}
@@ -394,8 +447,10 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
             >
               {reference ? (
                 <ReferenceCard reference={reference} />
+              ) : pluginLink ? (
+                <PluginReferenceCard link={pluginLink} url={url} />
               ) : (
-                <PluginReferenceCard link={pluginLink!} url={url} />
+                <WebPreviewCard card={webPreview!} url={url} />
               )}
             </HoverCardContent>
           </HoverCard>
@@ -445,6 +500,7 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
             reference={reference}
             pluginLink={pluginLink}
             pluginFailure={pluginFailure}
+            webPreview={webPreview}
           />
           <ContextMenuItem onClick={() => openTo('browser')}>
             <BrowserIcon browser={browser} className="size-3.75" />
