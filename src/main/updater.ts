@@ -597,6 +597,7 @@ export class Updater {
   async prepareRestartForInstall(info: {
     requestId: string | null
     initiator: UpdateInitiator
+    onInstallerLaunched?: () => void
   }): Promise<UpdateRestartPrepareResult> {
     this.acceptedPhase = false
     this.confirmation = null
@@ -638,11 +639,22 @@ export class Updater {
         if (result.kind === 'launched') {
           if (updater) updater.autoInstallOnAppQuit = false
           this.alreadyLaunchedInstaller = true
+          // Clear the running marker before awaiting remote flush or host shutdown, since the
+          // spawned NSIS installer can terminate this process at any moment.
+          info.onInstallerLaunched?.()
+          log.info('Windows update installer launched', {
+            version,
+            elevated: result.elevated,
+          })
           this.restartingPhase = true
           this.publish()
           await this.deps.flushRemoteEvents?.()
           return 'launched'
         }
+        log.warn(`Windows update installer did not launch: ${result.message}`, {
+          version,
+          code: result.code,
+        })
         this.restartingPhase = false
         this.outcome = {
           kind: result.kind === 'cancelled' ? 'cancelled' : 'failed',

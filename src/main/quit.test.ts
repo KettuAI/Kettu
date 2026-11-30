@@ -196,4 +196,98 @@ describe('QuitFlow clean-exit hook', () => {
     expect(order).toEqual(['shutDown', 'onCleanExit'])
     expect(state.quit).toHaveBeenCalledTimes(1)
   })
+
+  it('commits clean exit before shutDown once a quit or restart becomes irreversible', async () => {
+    const order: string[] = []
+    const flow = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+      busySessions: async () => [],
+      busyTerminals: async () => [],
+      onExitCommitted: () => {
+        order.push('onExitCommitted')
+      },
+      shutDown: async () => {
+        order.push('shutDown')
+      },
+      onCleanExit: () => {
+        order.push('onCleanExit')
+      },
+      installUpdate: async () => {},
+      moveApp: async () => false,
+      restartWhenIdle: vi.fn(),
+    })
+
+    flow.request('quit')
+    await flushMicrotasks()
+
+    expect(order).toEqual(['onExitCommitted', 'shutDown', 'onCleanExit'])
+    expect(state.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('commits clean exit as soon as Windows update installer launches, before shutDown begins', async () => {
+    const order: string[] = []
+    const flow = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+      busySessions: async () => [],
+      busyTerminals: async () => [],
+      onExitCommitted: () => {
+        order.push('onExitCommitted')
+      },
+      onUpdateRestarting: async ({ onInstallerLaunched }) => {
+        order.push('spawnInstaller')
+        onInstallerLaunched?.()
+        order.push('flushRemoteEvents')
+        return 'launched' as const
+      },
+      shutDown: async () => {
+        order.push('shutDown')
+      },
+      onCleanExit: () => {
+        order.push('onCleanExit')
+      },
+      installUpdate: async () => {
+        order.push('installUpdate')
+      },
+      moveApp: async () => false,
+      restartWhenIdle: vi.fn(),
+    })
+
+    flow.request('update', true)
+    await flushMicrotasks()
+
+    expect(order).toEqual([
+      'spawnInstaller',
+      'onExitCommitted',
+      'flushRemoteEvents',
+      'shutDown',
+      'onCleanExit',
+    ])
+    expect(state.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not commit clean exit when Windows update confirmation is aborted', async () => {
+    const onExitCommitted = vi.fn()
+    const onCleanExit = vi.fn()
+    const shutDown = vi.fn(async () => {})
+    const flow = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+      busySessions: async () => [],
+      busyTerminals: async () => [],
+      onExitCommitted,
+      onUpdateRestarting: async () => 'aborted' as const,
+      shutDown,
+      onCleanExit,
+      installUpdate: async () => {},
+      moveApp: async () => false,
+      restartWhenIdle: vi.fn(),
+    })
+
+    flow.request('update', true)
+    await flushMicrotasks()
+
+    expect(onExitCommitted).not.toHaveBeenCalled()
+    expect(onCleanExit).not.toHaveBeenCalled()
+    expect(shutDown).not.toHaveBeenCalled()
+    expect(flow.quitting).toBe(false)
+  })
 })
