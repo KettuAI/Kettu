@@ -314,7 +314,7 @@ export function createGitService(
     entry.inflight = true
     let nextPr: PullRequest | null = null
     try {
-      const outcome = await viewPullRequestByUrl(exec, homedir(), url)
+      const outcome = await viewPullRequestByUrl(exec, url, homedir())
       if (disposed || !autoFixWatches.has(url)) return
       if (outcome.ok) {
         nextPr = outcome.value

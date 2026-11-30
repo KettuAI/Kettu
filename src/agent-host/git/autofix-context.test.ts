@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { homedir } from 'node:os'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PullRequest } from '@shared/git'
+import type { Exec } from './exec'
 import {
   classifyCheckFailure,
   extractRunIdFromUrl,
@@ -10,6 +13,7 @@ import {
   redactSensitiveLog,
   reviewContextArgs,
 } from './github'
+import { createGitService } from './service'
 
 describe('AutoFix GitHub parsing and sanitization', () => {
   it('extracts run IDs only from valid GitHub Actions run URLs', () => {
@@ -181,5 +185,67 @@ describe('AutoFix GitHub parsing and sanitization', () => {
     expect(context.reviewThreads[0]?.id).toBe('TH_OPEN')
     expect(context.reviewThreads[0]?.path).toBe('src/b.ts')
     expect(context.issueComments).toHaveLength(1)
+  })
+})
+
+describe('GitService independent AutoFix PR watch poll pool', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('polls watched PR URL with url first and homedir cwd, and stops when non-open', async () => {
+    vi.useFakeTimers()
+    const url = 'https://github.com/acme/repo/pull/77'
+    const calls: Array<{ args: readonly string[]; cwd: string | undefined }> = []
+    let pollCount = 0
+
+    const exec: Exec = async (_cmd, args, opts) => {
+      calls.push({ args, cwd: opts?.cwd })
+      pollCount += 1
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          url,
+          number: 77,
+          title: 'Watch poll regression test',
+          state: pollCount === 1 ? 'OPEN' : 'MERGED',
+          isDraft: false,
+          headRefName: 'feat/77',
+          baseRefName: 'main',
+          headRefOid: 'abc123',
+          statusCheckRollup: [],
+          reviewDecision: 'CHANGES_REQUESTED',
+          mergeStateStatus: 'CLEAN',
+          updatedAt: '2026-11-30T00:00:00Z',
+        }),
+        stderr: '',
+        failure: null,
+        message: '',
+      }
+    }
+
+    const service = createGitService({ env: process.env, log: () => {} }, { exec })
+    const emitted: PullRequest[] = []
+    service.onAutoFixPullRequest((pr) => emitted.push(pr))
+
+    service.watchAutoFixPullRequest(url, '/tmp/demo-repo')
+
+    await vi.advanceTimersByTimeAsync(15_100)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.args).toContain(url)
+    expect(calls[0]!.cwd).toBe(homedir())
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0]!.state).toBe('open')
+
+    await vi.advanceTimersByTimeAsync(45_100)
+    expect(calls).toHaveLength(2)
+    expect(emitted).toHaveLength(2)
+    expect(emitted[1]!.state).toBe('merged')
+
+    // Non-open PR must stop the poll pool automatically
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toHaveLength(2)
+
+    await service.dispose()
   })
 })
