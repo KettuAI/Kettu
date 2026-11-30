@@ -279,8 +279,8 @@ async function start(): Promise<void> {
     await avatarsProxy
     return avatarsSession.fetch(url, init) as unknown as Promise<Response>
   })
-  // Release notes fetched from GitHub Releases, honoring the app's proxy without cookies.
-  const releaseNotesSession = session.fromPartition('kettu-release-notes')
+  // Release notes fetched from GitHub Releases, honoring the app's proxy without cookies or HTTP cache.
+  const releaseNotesSession = session.fromPartition('kettu-release-notes', { cache: false })
   let releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(settings.get().proxy))
   // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
   const cloudOn = (): boolean => settings.get().cloud.enabled

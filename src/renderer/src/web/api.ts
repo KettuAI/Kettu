@@ -643,7 +643,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       restartWhenIdle: () => unsupported('restart the computer once its sessions finish'),
       cancelRestartWhenIdle: () => done(admin('updates.cancel')),
       dismiss: () => done(admin('updates.dismiss')),
-      releaseNotes: (version) => admin('updates.releaseNotes', { version }),
+      releaseNotes: (version, options) =>
+        admin(
+          'updates.releaseNotes',
+          options?.revalidate ? { version, revalidate: true } : { version },
+        ),
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
     },
     // Computer use drives the apps of the host; paired devices can only read its status.

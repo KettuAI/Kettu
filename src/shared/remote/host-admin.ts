@@ -578,7 +578,10 @@ export interface HostAdminContract {
     result: UpdateStatus
   }
   'updates.dismiss': { params: undefined; result: null }
-  'updates.releaseNotes': { params: { version: string }; result: ReleaseNotes }
+  'updates.releaseNotes': {
+    params: { version: string; revalidate?: boolean }
+    result: ReleaseNotes
+  }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
   /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */

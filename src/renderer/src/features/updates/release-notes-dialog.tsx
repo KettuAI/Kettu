@@ -27,6 +27,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
   closeReleaseNotes,
+  consumeReleaseNotesRevalidate,
   deleteCachedReleaseNotes,
   getCachedReleaseNotes,
   openUpdateDialog,
@@ -817,8 +818,11 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
       }
     }, SKELETON_DELAY_MS)
 
-    window.kettu.updates
-      .releaseNotes(normalized)
+    const revalidate = attempt > 0 || consumeReleaseNotesRevalidate(normalized)
+    const request = revalidate
+      ? window.kettu.updates.releaseNotes(normalized, { revalidate: true })
+      : window.kettu.updates.releaseNotes(normalized)
+    request
       .then((notes) => {
         if (cancelled) return
         clearTimeout(skeletonTimer)

@@ -183,6 +183,11 @@ export interface ReleaseNotes {
   htmlUrl: string
 }
 
+export interface ReleaseNotesRequestOptions {
+  /** Force revalidation against upstream even when cached locally. */
+  revalidate?: boolean
+}
+
 const RELEASE_VERSION_MAX_LENGTH = 64
 const RELEASE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 

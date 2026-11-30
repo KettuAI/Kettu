@@ -832,5 +832,75 @@ describe('Updater.releaseNotes', () => {
         htmlUrl: 'https://github.com/KettuAI/Kettu/releases/tag/v0.1.35',
       },
     })
+
+    const badRevalidate = await admin.answer(deviceId, 'updates.releaseNotes', {
+      version: '0.1.35',
+      revalidate: 'yes',
+    })
+    expect(badRevalidate).toMatchObject({ error: { code: 'invalid_params' } })
+  })
+
+  it('revalidates persisted manifest releaseNotes after 24h and sends no-cache headers on explicit revalidate', async () => {
+    const cachePath = await makeTempCachePath()
+    let now = 1_700_000_000_000
+    const firstFetcher = vi.fn(async () => jsonResponse({ message: 'unused' }, 500))
+    const first = createUpdater({ fetchReleaseNotes: firstFetcher, cachePath, now: () => now })
+
+    await first.check()
+    mockState.autoUpdater!.emit('update-downloaded', {
+      version: '0.1.37',
+      releaseDate: '2026-11-29T10:00:00Z',
+      releaseNotes: 'Initial manifest notes',
+    })
+    await first.flush()
+
+    now += 25 * 60 * 60 * 1000
+    const seenHeaders: Record<string, string>[] = []
+    const revalidateFetcher = vi.fn(async (url: string, init: RequestInit) => {
+      seenHeaders.push((init.headers as Record<string, string>) ?? {})
+      if (url === 'https://api.github.com/repos/KettuAI/Kettu/releases/tags/v0.1.37') {
+        return jsonResponse(
+          {
+            published_at: '2026-11-29T10:00:00Z',
+            html_url: 'https://github.com/KettuAI/Kettu/releases/tag/v0.1.37',
+            body: 'Edited full GitHub notes',
+          },
+          200,
+          { ETag: 'W/"release-37-v2"' },
+        )
+      }
+      return textResponse('Not found', 404)
+    })
+    const afterTtl = createUpdater({
+      fetchReleaseNotes: revalidateFetcher,
+      cachePath,
+      now: () => now,
+    })
+
+    const refreshed = await afterTtl.releaseNotes('0.1.37')
+    expect(refreshed.body).toBe('Edited full GitHub notes')
+    expect(revalidateFetcher).toHaveBeenCalledTimes(1)
+
+    const explicitFetcher = vi.fn(async (_url: string, init: RequestInit) => {
+      seenHeaders.push((init.headers as Record<string, string>) ?? {})
+      return jsonResponse(
+        {
+          published_at: '2026-11-29T10:00:00Z',
+          html_url: 'https://github.com/KettuAI/Kettu/releases/tag/v0.1.37',
+          body: 'Force revalidated notes',
+        },
+        200,
+        { ETag: 'W/"release-37-v3"' },
+      )
+    })
+    const explicit = createUpdater({
+      fetchReleaseNotes: explicitFetcher,
+      cachePath,
+      now: () => now,
+    })
+    const forced = await explicit.releaseNotes('0.1.37', { revalidate: true })
+    expect(forced.body).toBe('Force revalidated notes')
+    expect(seenHeaders.at(-1)?.['Cache-Control']).toBe('no-cache')
+    expect(seenHeaders.at(-1)?.['Pragma']).toBe('no-cache')
   })
 })
