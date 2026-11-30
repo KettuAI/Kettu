@@ -471,6 +471,14 @@ const AGY_PROGRESS_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Se
   'plan_update',
 ])
 
+const AGY_SERVER_RESTART_NOTICE =
+  /All your subagents and background tasks have been stopped due to server restart\./i
+
+/** Matches Antigravity's server-restart notice emitted when a fresh process resumes a session. */
+export function isAgyServerRestartNotice(text: string): boolean {
+  return AGY_SERVER_RESTART_NOTICE.test(text)
+}
+
 /** Kettu's prompt blocks as ACP content blocks. */
 function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
   return prompt.map((block): ContentBlock => {
@@ -605,6 +613,10 @@ export class AcpConnection implements AgentConnection {
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice emitted during the current agy prompt, if no work followed it. */
   private readonly agyTurnNotice = new Map<string, { id: string; message: string }>()
+  /** agy sessions resumed right after Kettu's own clean idle release, cleared after the first prompt. */
+  private readonly agyCleanResumes = new Set<string>()
+  /** Suppressed restart session_message ids per session for the active clean-resume window. */
+  private readonly agySuppressedMessages = new Map<string, Set<string>>()
   /** 仅在 Antigravity 连接上挂载：从本地轨迹库只读获取官方精确上下文分类构成。 */
   readonly readContext?: (
     sessionId: string,
@@ -1037,12 +1049,65 @@ export class AcpConnection implements AgentConnection {
     return { text: null, status: 'miss' }
   }
 
+  private clearAgyCleanResume(sessionId: string): void {
+    this.agyCleanResumes.delete(sessionId)
+    this.agySuppressedMessages.delete(sessionId)
+  }
+
+  /**
+   * Suppresses Antigravity's spurious server-restart notice only when the session was resumed
+   * directly after Kettu's own clean idle release (where no local tasks or subagents were active).
+   */
+  private shouldSuppressAgyRestartUpdate(sessionId: string, update: SessionUpdate): boolean {
+    if (!this.agy || !this.agyCleanResumes.has(sessionId)) return false
+    switch (update.sessionUpdate) {
+      case 'notice':
+        return (
+          isAgyServerRestartNotice(update.title) ||
+          (typeof update.description === 'string' && isAgyServerRestartNotice(update.description))
+        )
+      case 'session_message': {
+        const text = (update.content ?? [])
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('')
+        if (!isAgyServerRestartNotice(text)) return false
+        let ids = this.agySuppressedMessages.get(sessionId)
+        if (!ids) {
+          ids = new Set()
+          this.agySuppressedMessages.set(sessionId, ids)
+        }
+        ids.add(update.messageId)
+        return true
+      }
+      case 'session_message_chunk': {
+        const ids = this.agySuppressedMessages.get(sessionId)
+        if (ids?.has(update.messageId)) return true
+        if (update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)) {
+          if (ids) ids.add(update.messageId)
+          else this.agySuppressedMessages.set(sessionId, new Set([update.messageId]))
+          return true
+        }
+        return false
+      }
+      case 'user_message_chunk':
+        return update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)
+      case 'agent_message_chunk': {
+        if (update.content.type !== 'text') return false
+        const inlineWarning = parseAgyInlineWarning(update.content.text)
+        return inlineWarning !== null && isAgyServerRestartNotice(inlineWarning)
+      }
+      default:
+        return false
+    }
+  }
+
   /** Maps and applies one session update, streaming agy text through the marker stripper first. */
   private applyUpdate(sessionId: string, update: SessionUpdate, target: SessionTarget): void {
     if (!this.agy) {
       target.apply(this.withAccess(sessionId, this.map(sessionId, update, target.context())))
       return
     }
+    if (this.shouldSuppressAgyRestartUpdate(sessionId, update)) return
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const replaying = target.context().replaying
       const inlineWarning = parseAgyInlineWarning(update.content.text)
@@ -1200,6 +1265,7 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
+    this.clearAgyCleanResume(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -1230,6 +1296,8 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.stop()
     this.agyWait?.stop()
     this.agySuggestions.clear()
+    this.agyCleanResumes.clear()
+    this.agySuppressedMessages.clear()
     this.connection.close()
     this.transport.close()
   }
@@ -1574,6 +1642,10 @@ export class AcpConnection implements AgentConnection {
     const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
     // The replay shows its sub-agents again, below.
     this.subagents?.forget(sessionId)
+    if (this.agy && options.afterCleanIdleRelease === true) {
+      this.agyCleanResumes.add(sessionId)
+      this.agySuppressedMessages.delete(sessionId)
+    }
     let response
     try {
       response = await this.call(() =>
@@ -1585,6 +1657,9 @@ export class AcpConnection implements AgentConnection {
           ...(meta ? { _meta: meta } : {}),
         }),
       )
+    } catch (error) {
+      this.clearAgyCleanResume(sessionId)
+      throw error
     } finally {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
     }
@@ -1651,15 +1726,27 @@ export class AcpConnection implements AgentConnection {
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
+    if (this.agy && options.afterCleanIdleRelease === true) {
+      this.agyCleanResumes.add(sessionId)
+      this.agySuppressedMessages.delete(sessionId)
+    }
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full)
     } catch (error) {
-      if (!full) throw error
+      if (!full) {
+        this.clearAgyCleanResume(sessionId)
+        throw error
+      }
       // 带完全访问参数恢复失败时回退为普通恢复，由后续模式切换逻辑再处理。
       this.hooks.log('warn', `agy did not resume with full access: ${(error as Error).message}`)
       full = false
-      response = await open(false)
+      try {
+        response = await open(false)
+      } catch (fallbackError) {
+        this.clearAgyCleanResume(sessionId)
+        throw fallbackError
+      }
     }
     this.readPlan(response._meta)
     this.allowWithoutAsking(sessionId, options)
@@ -1758,6 +1845,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
+    this.clearAgyCleanResume(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
   }
@@ -1862,6 +1950,7 @@ export class AcpConnection implements AgentConnection {
       throw error
     } finally {
       this.agyTurnNotice.delete(sessionId)
+      this.clearAgyCleanResume(sessionId)
       this.prompting.delete(sessionId)
       this.agyWait?.onPromptEnd(sessionId)
       chunked = this.chunkUsage.get(sessionId) ?? null
@@ -2500,12 +2589,20 @@ export class AcpConnection implements AgentConnection {
       await this.agySessionArgsMeta(sessionId, true),
       full ? { [SESSION_FLAG_META]: true } : undefined,
     )
-    const response = await this.connection.agent.request(methods.agent.session.resume, {
-      sessionId,
-      cwd: access.cwd,
-      mcpServers: mcpServers(access.options.mcpServers),
-      ...(meta ? { _meta: meta } : {}),
-    })
+    this.agyCleanResumes.add(sessionId)
+    this.agySuppressedMessages.delete(sessionId)
+    let response
+    try {
+      response = await this.connection.agent.request(methods.agent.session.resume, {
+        sessionId,
+        cwd: access.cwd,
+        mcpServers: mcpServers(access.options.mcpServers),
+        ...(meta ? { _meta: meta } : {}),
+      })
+    } catch (error) {
+      this.clearAgyCleanResume(sessionId)
+      throw error
+    }
     const managedAuto = !full && mode === AUTO_MODE
     access.full = full
     access.managedAuto = managedAuto

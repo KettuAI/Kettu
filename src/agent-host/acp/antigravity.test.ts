@@ -3349,6 +3349,10 @@ describe('agy inline runtime warning interception', () => {
         await onLoad?.(ctx.params.sessionId, ctx.client)
         return {}
       })
+      .onRequest(methods.agent.session.resume, async (ctx) => {
+        activeClient = ctx.client
+        return {}
+      })
       .onRequest(methods.agent.session.prompt, async (ctx) => {
         const [block] = ctx.params.prompt
         prompts.push(block?.type === 'text' ? block.text : '')
@@ -3517,6 +3521,140 @@ describe('agy inline runtime warning interception', () => {
     expect(new AgentRequestError('agent_error', 'boom', null, undefined, 'e:1').noticeId).toBe(
       'e:1',
     )
+    agy.connection.close()
+  })
+
+  it('suppresses spurious server restart notice only after a clean idle release resume, not on unexpected restarts', async () => {
+    const RESTART_TEXT =
+      '[Notice] All your subagents and background tasks have been stopped due to server restart. ' +
+      'If you want a subagent to continue working, it needs to be revived by sending it a new message.'
+
+    const agy = warningAgy()
+    await agy.connection.initialize('1.0.0')
+
+    // 1. Clean idle release resume suppresses spurious server restart notices during resume and first prompt.
+    const clean = threadTarget()
+    await agy.connection.resumeSession('s-clean', '/repo', { afterCleanIdleRelease: true })
+    agy.connection.register('s-clean', clean.target)
+
+    const turn1 = agy.connection.prompt('s-clean', text('check remote status'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['check remote status']))
+
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: RESTART_TEXT,
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sys-restart-1',
+        content: [{ type: 'text', text: RESTART_TEXT }],
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message_chunk',
+        messageId: 'sys-restart-2',
+        content: { type: 'text', text: RESTART_TEXT },
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message_chunk',
+        messageId: 'sys-restart-2',
+        content: { type: 'text', text: ' Follow-up chunk.' },
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `\n⚠ ${RESTART_TEXT}\n` },
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Remote sessions are still running.' },
+      },
+      's-clean',
+    )
+    // Unrelated real notices are still kept.
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'info',
+        title: 'Workspace indexed',
+      },
+      's-clean',
+    )
+
+    agy.end('end_turn')
+    const res1 = await turn1
+    expect(res1.stopReason).toBe('end_turn')
+    expect(clean.entries().filter((e) => e.kind === 'session_message')).toEqual([])
+    expect(clean.entries().filter((e) => e.kind === 'notice')).toEqual([
+      expect.objectContaining({ kind: 'notice', title: 'Workspace indexed' }),
+    ])
+    expect(
+      clean
+        .entries()
+        .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+        .map((e) => e.markdown),
+    ).toEqual(['Remote sessions are still running.'])
+
+    // Once the first prompt after clean resume settles, the suppression window ends.
+    const turn2 = agy.connection.prompt('s-clean', text('next turn'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(2))
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: RESTART_TEXT,
+      },
+      's-clean',
+    )
+    agy.end('end_turn')
+    await turn2
+    expect(clean.entries().filter((e) => e.kind === 'notice')).toHaveLength(2)
+
+    // 2. Ordinary resume (unexpected crash/restart, no afterCleanIdleRelease) keeps the notice intact.
+    const crash = threadTarget()
+    await agy.connection.resumeSession('s-crash', '/repo')
+    agy.connection.register('s-crash', crash.target)
+    const crashTurn = agy.connection.prompt('s-crash', text('resume after crash'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(3))
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: RESTART_TEXT,
+      },
+      's-crash',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sys-crash-1',
+        content: [{ type: 'text', text: RESTART_TEXT }],
+      },
+      's-crash',
+    )
+    agy.end('end_turn')
+    await crashTurn
+
+    expect(crash.entries().filter((e) => e.kind === 'notice')).toEqual([
+      expect.objectContaining({ kind: 'notice', title: RESTART_TEXT }),
+    ])
+    expect(crash.entries().filter((e) => e.kind === 'session_message')).toHaveLength(1)
+
     agy.connection.close()
   })
 })
