@@ -30,7 +30,7 @@ import { LocalizedError } from '../localized-error'
 import type { BranchPullRequest } from './api'
 
 const PULL_REQUEST_FIELDS =
-  'number,title,state,isDraft,url,headRefName,baseRefName,headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup,updatedAt,author,createdAt,mergedAt,closedAt,additions,deletions,changedFiles'
+  'number,title,state,isDraft,isCrossRepository,url,headRefName,baseRefName,headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup,updatedAt,author,createdAt,mergedAt,closedAt,additions,deletions,changedFiles'
 
 /** Arguments of `gh pr view` for the current branch, or for one pull request URL. */
 export function viewArgs(url?: string): string[] {
@@ -220,6 +220,9 @@ export function mapPullRequest(raw: unknown): PullRequest {
     number: Number(parts[3]),
     title: text(raw.title),
     state: pullRequestState(raw),
+    ...(typeof raw.isCrossRepository === 'boolean'
+      ? { crossRepository: raw.isCrossRepository }
+      : {}),
     head: text(raw.headRefName),
     base: text(raw.baseRefName),
     headOid: text(raw.headRefOid) || null,
@@ -791,14 +794,16 @@ export function classifyCheckFailure(name: string, log: string): AutoFixFailureK
   return 'unknown'
 }
 
-/** Masks tokens, private keys, Authorization headers, and secret assignments in CI logs. */
+/** Masks tokens, private keys, Authorization headers, embedded URL credentials, JWTs, and env secrets in CI logs. */
 export function redactSensitiveLog(text: string): string {
   return text
     .replace(
       /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
       '[REDACTED_PRIVATE_KEY]',
     )
-    .replace(/(Authorization:\s*Bearer\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Authorization:\s*(?:Bearer|Basic|token|Digest)\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/((?:https?|git|ssh):\/\/[^/\s:@]+:)[^@\s/]+(@)/gi, '$1[REDACTED]$2')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g, '[REDACTED_TOKEN]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{16,}\b/g, '[REDACTED_TOKEN]')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
@@ -850,6 +855,7 @@ export function parseFailedRunLog(
 const REVIEW_CONTEXT_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
+      isCrossRepository
       headRefOid
       reviews(last: 10) {
         nodes {
@@ -857,6 +863,7 @@ const REVIEW_CONTEXT_QUERY = `query($owner: String!, $repo: String!, $number: In
           state
           body
           submittedAt
+          authorAssociation
           author { login }
         }
       }
@@ -868,11 +875,12 @@ const REVIEW_CONTEXT_QUERY = `query($owner: String!, $repo: String!, $number: In
           path
           line
           startLine
-          comments(first: 10) {
+          comments(last: 10) {
             nodes {
               id
               body
               createdAt
+              authorAssociation
               author { login }
             }
           }
@@ -883,12 +891,20 @@ const REVIEW_CONTEXT_QUERY = `query($owner: String!, $repo: String!, $number: In
           id
           body
           createdAt
+          authorAssociation
           author { login }
         }
       }
     }
   }
 }`
+
+const TRUSTED_AUTHOR_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
+
+function isTrustedAuthorAssociation(node: Json): boolean {
+  const assoc = text(node.authorAssociation)
+  return TRUSTED_AUTHOR_ASSOCIATIONS.has(assoc)
+}
 
 /** Arguments of `gh api graphql` to fetch PR head OID, reviews, unresolved threads, and comments. */
 export function reviewContextArgs(owner: string, repo: string, number: number): string[] {
@@ -919,7 +935,7 @@ function clipBody(raw: unknown): string {
 }
 
 function mapCommentNode(node: unknown): AutoFixReviewComment | null {
-  if (!isObject(node)) return null
+  if (!isObject(node) || !isTrustedAuthorAssociation(node)) return null
   const id = text(node.id)
   if (!id) return null
   const body = clipBody(node.body)
@@ -939,22 +955,37 @@ function nodeArray(container: unknown): unknown[] {
 
 /** Maps a `reviewContextArgs` GraphQL response into latest reviews and unresolved review threads. */
 export function mapPullRequestReviewContext(raw: unknown): {
+  isCrossRepository: boolean
   headOid: string | null
   latestReviews: AutoFixReviewEntry[]
   reviewThreads: AutoFixReviewThread[]
   issueComments: AutoFixReviewComment[]
 } {
   if (!isObject(raw) || !isObject(raw.data) || !isObject(raw.data.repository)) {
-    return { headOid: null, latestReviews: [], reviewThreads: [], issueComments: [] }
+    return {
+      isCrossRepository: false,
+      headOid: null,
+      latestReviews: [],
+      reviewThreads: [],
+      issueComments: [],
+    }
   }
   const pr = raw.data.repository.pullRequest
   if (!isObject(pr)) {
-    return { headOid: null, latestReviews: [], reviewThreads: [], issueComments: [] }
+    return {
+      isCrossRepository: false,
+      headOid: null,
+      latestReviews: [],
+      reviewThreads: [],
+      issueComments: [],
+    }
   }
+  const isCrossRepository = pr.isCrossRepository === true
   const headOid = text(pr.headRefOid) || null
   const latestReviews: AutoFixReviewEntry[] = []
   for (const node of nodeArray(pr.reviews)) {
     if (!isObject(node)) continue
+    if (!isTrustedAuthorAssociation(node)) continue
     const id = text(node.id)
     const state = text(node.state)
     const body = clipBody(node.body)
@@ -990,5 +1021,5 @@ export function mapPullRequestReviewContext(raw: unknown): {
     .map(mapCommentNode)
     .filter((comment): comment is AutoFixReviewComment => comment !== null)
 
-  return { headOid, latestReviews, reviewThreads, issueComments }
+  return { isCrossRepository, headOid, latestReviews, reviewThreads, issueComments }
 }

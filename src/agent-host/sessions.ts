@@ -1773,6 +1773,10 @@ export class SessionManager {
     string,
     (outcome: { ok: boolean; error: string | null }) => void
   >()
+  /** Hard timeout handles for headless AutoFix turns so an unresponsive agent cannot wedge a slot. */
+  private readonly autoFixTurnTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Active headless AutoFix sessions whose out-of-scope permission requests auto-deny instead of hanging. */
+  private readonly autoFixSessions = new Set<string>()
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
   private readonly dirtyBotContextSessions = new Set<string>()
   /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
@@ -14011,6 +14015,11 @@ export class SessionManager {
     sessionId: string,
     outcome: { ok: boolean; error: string | null },
   ): void {
+    const timer = this.autoFixTurnTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.autoFixTurnTimers.delete(sessionId)
+    }
     const resolve = this.autoFixTurnWaits.get(sessionId)
     if (!resolve) return
     this.autoFixTurnWaits.delete(sessionId)
@@ -14036,13 +14045,21 @@ export class SessionManager {
     projectPath: string
     title: string
     prompt: string
+    signal?: AbortSignal
+    timeoutMs?: number
   }): Promise<{ ok: boolean; sessionId: string | null; error: string | null }> {
     const { agents, projects } = this.deps
+    if (this.stopped || params.signal?.aborted) {
+      return { ok: false, sessionId: null, error: 'AutoFix run cancelled' }
+    }
     if (!agents.has(params.agentId)) {
       return { ok: false, sessionId: null, error: t('agent.unknown', { agent: params.agentId }) }
     }
     agents.assertEnabled(params.agentId)
     const projectPath = await projects.resolveDirectory(params.projectPath)
+    if (this.stopped || params.signal?.aborted) {
+      return { ok: false, sessionId: null, error: 'AutoFix run cancelled' }
+    }
     const now = this.now()
     const record: SessionRecord = {
       id: randomUUID(),
@@ -14062,33 +14079,98 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+    live.routineScope = STEP_SCOPE
+    live.routineMode = askingModeForScope(params.agentId, STEP_SCOPE.level)
+    live.startedMode =
+      live.routineMode === null
+        ? { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+        : null
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     const entryId = this.addPrompt(live, content, now, undefined, undefined, undefined, true)
     live.first = { content, entryId, kettu: true }
     this.touch(live.id)
 
+    this.autoFixSessions.add(live.id)
     const waitTurn = new Promise<{ ok: boolean; error: string | null }>((resolve) => {
       this.autoFixTurnWaits.set(live.id, resolve)
     })
 
+    const timeoutMs = params.timeoutMs ?? 10 * 60_000
+    const timeoutTimer = setTimeout(() => {
+      live.closing = true
+      this.resolveAutoFixTurn(live.id, { ok: false, error: 'AutoFix agent turn timed out' })
+      void this.cancel(live.id).catch(() => {})
+    }, timeoutMs)
+    timeoutTimer.unref?.()
+    this.autoFixTurnTimers.set(live.id, timeoutTimer)
+
+    const onAbort = (): void => {
+      live.closing = true
+      this.resolveAutoFixTurn(live.id, { ok: false, error: 'AutoFix run cancelled' })
+      void this.cancel(live.id).catch(() => {})
+    }
+    params.signal?.addEventListener('abort', onAbort, { once: true })
+
     try {
-      await this.startNew(live)
-    } catch (error) {
-      this.autoFixTurnWaits.delete(live.id)
-      if (this.live.get(live.id) === live) {
-        this.dropLive(live)
-        this.forget(live.id)
+      if (params.signal?.aborted) {
+        live.closing = true
+        return { ok: false, sessionId: live.id, error: 'AutoFix run cancelled' }
       }
-      return {
-        ok: false,
-        sessionId: live.id,
-        error: error instanceof Error ? error.message : String(error),
+      let earlyOutcome: { ok: boolean; error: string | null } | null = null
+      try {
+        earlyOutcome = await Promise.race([this.startNew(live).then(() => null), waitTurn])
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.resolveAutoFixTurn(live.id, { ok: false, error: message })
+        return {
+          ok: false,
+          sessionId: live.id,
+          error: message,
+        }
+      }
+      if (earlyOutcome !== null) {
+        return { ...earlyOutcome, sessionId: live.id }
+      }
+
+      const active = this.live.get(live.id)
+      if (
+        this.stopped ||
+        params.signal?.aborted ||
+        !active ||
+        active.thread.session.queuePaused ||
+        !active.turn
+      ) {
+        const reason = params.signal?.aborted
+          ? 'AutoFix run cancelled'
+          : 'AutoFix session could not start turn'
+        this.resolveAutoFixTurn(live.id, { ok: false, error: reason })
+        if (active?.turn) {
+          void this.cancel(live.id).catch(() => {})
+        }
+      }
+
+      const outcome = await waitTurn
+      return { ...outcome, sessionId: live.id }
+    } finally {
+      params.signal?.removeEventListener('abort', onAbort)
+      this.autoFixSessions.delete(live.id)
+      const timer = this.autoFixTurnTimers.get(live.id)
+      if (timer) {
+        clearTimeout(timer)
+        this.autoFixTurnTimers.delete(live.id)
+      }
+      this.autoFixTurnWaits.delete(live.id)
+      if (!this.stopped) {
+        if (this.live.has(live.id)) {
+          await this.closeAll([live.record], false).catch(() => {})
+        }
+        if (this.has(live.id)) {
+          this.forget(live.id)
+          this.saveIndex()
+          this.removeThreads([live.id])
+        }
       }
     }
-
-    const outcome = await waitTurn
-    return { ...outcome, sessionId: live.id }
   }
 
   /** Tells the task engine a step's turn ended; true for a step's session, which stays quiet. */
@@ -15803,6 +15885,25 @@ export class SessionManager {
         this.touch(live.id)
         return Promise.resolve({ optionId })
       }
+    }
+    // Headless AutoFix sessions have no interactive UI prompt; anything outside their workspace
+    // permission scope must be rejected immediately rather than hanging indefinitely.
+    if (this.autoFixSessions.has(live.id)) {
+      const deny = request.options.find((option) => option.kind === 'reject_once')
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: request.toolEntryId,
+          changes: {
+            permission: null,
+            permissionResult: deny
+              ? { optionId: deny.id, kind: 'reject_once', by: 'routine' }
+              : 'cancelled',
+          },
+        },
+      ])
+      this.touch(live.id)
+      return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
     const requestId = `${this.requestPrefix}${++this.requestCounter}`
     const { elicitation } = request
@@ -19438,6 +19539,13 @@ export class SessionManager {
       }
       this.checkpoint(live, { afterShutdown: true, final: true })
     }
+    for (const timer of this.autoFixTurnTimers.values()) clearTimeout(timer)
+    this.autoFixTurnTimers.clear()
+    for (const resolve of this.autoFixTurnWaits.values()) {
+      resolve({ ok: false, error: 'Host shutting down' })
+    }
+    this.autoFixTurnWaits.clear()
+    this.autoFixSessions.clear()
     for (const timer of this.cacheReads.values()) clearTimeout(timer)
     this.cacheReads.clear()
     for (const timer of this.continues.values()) clearTimeout(timer)

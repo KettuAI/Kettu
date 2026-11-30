@@ -130,6 +130,7 @@ import {
   type RoutineOption,
 } from '@shared/routines'
 import { ATTACHMENT_BYTES, ATTACHMENT_LIMIT, PROMPT_BYTES, THUMB_CHARS } from '@shared/attachments'
+import { branchFormatProblem } from '@shared/branch-name'
 import {
   QUEUED_COMMENTS_TEXT,
   isAgentId,
@@ -317,24 +318,50 @@ function autoFixAuthor(value: unknown): PullRequestAuthor | null {
   return { login, name, bot }
 }
 
+function autoFixBranch(o: Fields, key: 'head' | 'base'): string {
+  const value = string(o, key, 256)
+  if (value.trim() !== value) throw invalidParams(`pr.${key} must not have leading/trailing space`)
+  const problem = branchFormatProblem(value)
+  if (problem !== null) {
+    throw invalidParams(`pr.${key} is not a valid branch name (${problem})`)
+  }
+  return value
+}
+
 function autoFixPullRequest(value: unknown): PullRequest {
   const o = fields(value)
   const url = string(o, 'url', URL_CHARS)
-  if (!GITHUB_PULL_REQUEST_URL.test(url)) throw invalidParams('pr.url is not a GitHub pull request')
+  const ref = githubReferenceOf(url)
+  if (!GITHUB_PULL_REQUEST_URL.test(url) || ref?.kind !== 'pull') {
+    throw invalidParams('pr.url is not a GitHub pull request')
+  }
   const owner = string(o, 'owner', 128)
+  if (!GITHUB_LOGIN.test(owner)) throw invalidParams('pr.owner is not a GitHub login')
   const repo = string(o, 'repo', 128)
+  if (!isRepositoryName(repo)) throw invalidParams('pr.repo is not a GitHub repository name')
   const num = o.number
   if (typeof num !== 'number' || !Number.isSafeInteger(num) || num <= 0) {
     throw invalidParams('pr.number must be a positive integer')
+  }
+  if (
+    ref.owner.toLowerCase() !== owner.toLowerCase() ||
+    ref.repo.toLowerCase() !== repo.toLowerCase() ||
+    ref.number !== num
+  ) {
+    throw invalidParams('pr metadata does not match pr.url')
   }
   const state = o.state
   if (typeof state !== 'string' || !PR_STATES.has(state as PullRequestState)) {
     throw invalidParams('pr.state is invalid')
   }
   const title = typeof o.title === 'string' ? o.title.slice(0, 500) : ''
-  const head = string(o, 'head', 256)
-  const base = string(o, 'base', 256)
+  const head = autoFixBranch(o, 'head')
+  const base = autoFixBranch(o, 'base')
   const headOid = o.headOid === undefined || o.headOid === null ? null : string(o, 'headOid', 64)
+  if (o.crossRepository !== undefined && typeof o.crossRepository !== 'boolean') {
+    throw invalidParams('pr.crossRepository must be boolean')
+  }
+  const crossRepository = o.crossRepository === undefined ? undefined : o.crossRepository
 
   const checksObj = fields(o.checks)
   if (typeof checksObj.state !== 'string' || !PR_CHECK_STATES.has(checksObj.state)) {
@@ -361,6 +388,7 @@ function autoFixPullRequest(value: unknown): PullRequest {
     head,
     base,
     headOid,
+    ...(crossRepository !== undefined ? { crossRepository } : {}),
     checks: {
       state: checksObj.state as PullRequest['checks']['state'],
       passed: nonNegInt(checksObj, 'passed'),
@@ -3738,7 +3766,8 @@ export function createValidators(platform: Platform): Validators {
     'autofix.retry': (params) => {
       const o = fields(params)
       const prUrl = string(o, 'prUrl', URL_CHARS)
-      if (!GITHUB_PULL_REQUEST_URL.test(prUrl)) {
+      const ref = githubReferenceOf(prUrl)
+      if (!GITHUB_PULL_REQUEST_URL.test(prUrl) || ref?.kind !== 'pull') {
         throw invalidParams('prUrl is not a GitHub pull request')
       }
       return { prUrl }

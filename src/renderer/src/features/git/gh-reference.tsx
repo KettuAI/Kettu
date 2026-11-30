@@ -51,7 +51,13 @@ import {
   useGitStore,
   watchReference,
 } from '@renderer/stores/git'
-import { autoFixHostKey, retryAutoFix, useAutoFixStore } from '@renderer/stores/autofix'
+import {
+  autoFixHostKey,
+  autoFixPendingKey,
+  retryAutoFix,
+  toggleAutoFix,
+  useAutoFixStore,
+} from '@renderer/stores/autofix'
 import { CopyButton } from './copy-button'
 import {
   referenceTitleOf,
@@ -371,6 +377,9 @@ function PullRequestDetails({
   const { t } = useTranslation('git')
   const now = useNow()
   const autoFix = useAutoFixStore((s) => s.byHost[autoFixHostKey(hostId)]?.[pr.url] ?? null)
+  const isAutoFixPending = useAutoFixStore((s) =>
+    Boolean(s.pending[autoFixPendingKey(hostId, pr.url)]),
+  )
   const live = pr.state === 'open' || pr.state === 'draft'
   // The pill says which time this is: merged, closed, or opened.
   const at =
@@ -466,19 +475,34 @@ function PullRequestDetails({
                 </span>
               )}
             </span>
-            {autoFix.phase === 'halted' && (
+            <div className="flex items-center gap-1.5">
+              {autoFix.phase === 'halted' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={isAutoFixPending}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    void retryAutoFix(hostId, pr.url)
+                  }}
+                >
+                  {t('ref.autofix.retry')}
+                </Button>
+              )}
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="xs"
+                disabled={isAutoFixPending}
                 onClick={(event) => {
                   event.stopPropagation()
-                  void retryAutoFix(hostId, pr.url)
+                  void toggleAutoFix(hostId, autoFix.projectPath, pr, false)
                 }}
               >
-                {t('ref.autofix.retry')}
+                {t('ref.autofix.disable')}
               </Button>
-            )}
+            </div>
           </div>
           {(autoFix.summary || autoFix.haltReason) && (
             <p className="line-clamp-2 text-micro text-secondary">

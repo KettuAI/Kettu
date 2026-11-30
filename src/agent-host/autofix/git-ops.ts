@@ -1,5 +1,6 @@
-import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
+import { branchFormatProblem } from '@shared/branch-name'
 import type { WorktreeInspection } from '@shared/git'
+import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 
 export const PROTECTED_BRANCHES = new Set(['main', 'master'])
@@ -11,7 +12,7 @@ export interface AutoFixWorktrees {
     projectPath: string,
     record: WorktreeRecord,
     options: { branch: 'keep' | 'delete'; expected: WorktreeInspection },
-  ): Promise<unknown>
+  ): Promise<{ branchDeleted?: boolean } | unknown>
 }
 
 export interface PreparedAutoFixWorkspace {
@@ -28,22 +29,39 @@ function ok(result: ExecResult): boolean {
   return result.failure === null && result.code === 0
 }
 
-/** Rejects unsafe, empty, flag-injected, or protected push targets. */
-export function assertSafePushTarget(headBranch: string, baseBranch: string): void {
-  const head = headBranch.trim()
-  const base = baseBranch.trim()
-  if (!head || head.startsWith('-')) {
-    throw new Error(`Invalid PR head branch for AutoFix push: ${headBranch}`)
+function assertValidBranchRef(branch: string, label: string): string {
+  const trimmed = branch.trim()
+  if (!trimmed || trimmed !== branch) {
+    throw new Error(`Invalid PR ${label} branch for AutoFix: ${JSON.stringify(branch)}`)
   }
-  if (head === base || PROTECTED_BRANCHES.has(head)) {
+  const problem = branchFormatProblem(trimmed)
+  if (problem !== null) {
+    throw new Error(`Invalid PR ${label} branch for AutoFix (${problem}): ${trimmed}`)
+  }
+  return trimmed
+}
+
+function normalizePushTarget(
+  headBranch: string,
+  baseBranch: string,
+): { head: string; base: string } {
+  const head = assertValidBranchRef(headBranch, 'head')
+  const base = assertValidBranchRef(baseBranch, 'base')
+  if (head.toLowerCase() === base.toLowerCase() || PROTECTED_BRANCHES.has(head.toLowerCase())) {
     throw new Error(`Refusing AutoFix push to protected branch: ${head}`)
   }
+  return { head, base }
+}
+
+/** Rejects unsafe, empty, flag-injected, refspec-injected, or protected push targets. */
+export function assertSafePushTarget(headBranch: string, baseBranch: string): void {
+  normalizePushTarget(headBranch, baseBranch)
 }
 
 /** Builds strictly non-force push arguments targeting the PR head branch only. */
 export function buildNonForcePushArgs(headBranch: string, baseBranch: string): string[] {
-  assertSafePushTarget(headBranch, baseBranch)
-  return ['push', 'origin', `HEAD:refs/heads/${headBranch}`]
+  const { head } = normalizePushTarget(headBranch, baseBranch)
+  return ['push', 'origin', '--', `HEAD:refs/heads/${head}`]
 }
 
 /** Identifies permanent permission, auth, conflict, or non-fast-forward errors that must halt AutoFix. */
@@ -51,12 +69,18 @@ export function classifyPermanentHaltReason(message: string): string | null {
   const lower = message.toLowerCase()
   if (
     lower.includes('permission denied') ||
-    lower.includes('http 403') ||
-    lower.includes('403') ||
+    /\bhttp\s+403\b|\bstatus(?:\s+code)?\s*[:=]?\s*403\b|returned error:\s*403\b/i.test(message) ||
     lower.includes('authentication failed') ||
     lower.includes('protected branch')
   ) {
     return 'Permission or branch protection rejected AutoFix'
+  }
+  if (
+    lower.includes('cross-repository') ||
+    lower.includes('fork pull request') ||
+    lower.includes('from a fork')
+  ) {
+    return 'Cross-repository (fork) pull requests are not supported by AutoFix'
   }
   if (
     lower.includes('non-fast-forward') ||
@@ -94,8 +118,8 @@ async function currentBranchName(exec: Exec, cwd: string): Promise<string | null
 }
 
 /**
- * Picks clean in-place PR execution or spawns an isolated temporary worktree when the main
- * checkout is dirty, on a different branch, or actively modified by another session.
+ * Spawns an isolated temporary worktree for PR AutoFix whenever a worktree manager is present,
+ * falling back to verified clean in-place execution only when no worktree manager is provided.
  */
 export async function prepareAutoFixWorkspace(params: {
   exec: Exec
@@ -108,53 +132,103 @@ export async function prepareAutoFixWorkspace(params: {
 }): Promise<PreparedAutoFixWorkspace> {
   const { exec, worktrees, projectPath, prNumber, headBranch, baseBranch, hasActiveSiblingWrites } =
     params
-  assertSafePushTarget(headBranch, baseBranch)
+  const { head, base } = normalizePushTarget(headBranch, baseBranch)
 
-  // Fetch latest PR head ref so both in-place and worktree starts up-to-date when offline tests skip it gracefully.
-  await git(exec, projectPath, ['fetch', 'origin', headBranch])
-  const remoteRef = `origin/${headBranch}`
+  const fetchRes = await git(exec, projectPath, [
+    'fetch',
+    'origin',
+    '--',
+    `+refs/heads/${head}:refs/remotes/origin/${head}`,
+  ])
+  if (!ok(fetchRes)) {
+    throw new Error(commandFailureText('git fetch', fetchRes))
+  }
+  const remoteRef = `origin/${head}`
   const remoteSha = await revParse(exec, projectPath, remoteRef)
-  const startRef = remoteSha ? remoteRef : headBranch
+  const startRef = remoteSha ? remoteRef : head
+
+  if (worktrees) {
+    const record = await worktrees.create(projectPath, {
+      base: startRef,
+      text: `autofix pr-${prNumber} ${head}`,
+    })
+    const baseSha = await revParse(exec, record.path, 'HEAD')
+    return {
+      workPath: record.path,
+      projectPath,
+      isolated: true,
+      worktreeRecord: record,
+      headBranch: head,
+      baseBranch: base,
+      baseSha,
+    }
+  }
 
   const [dirty, branch] = await Promise.all([
     isDirty(exec, projectPath),
     currentBranchName(exec, projectPath),
   ])
-  const canWorkInPlace = !dirty && !hasActiveSiblingWrites && branch === headBranch
-
-  if (canWorkInPlace) {
-    if (remoteSha) {
-      await git(exec, projectPath, ['merge', '--ff-only', remoteRef])
-    }
-    const baseSha = await revParse(exec, projectPath, 'HEAD')
-    return {
-      workPath: projectPath,
-      projectPath,
-      isolated: false,
-      worktreeRecord: null,
-      headBranch,
-      baseBranch,
-      baseSha,
-    }
-  }
-
-  if (!worktrees) {
+  const canWorkInPlace = !dirty && !hasActiveSiblingWrites && branch === head
+  if (!canWorkInPlace) {
     throw new Error('Isolated AutoFix requested while worktree manager is unavailable')
   }
 
-  const record = await worktrees.create(projectPath, {
-    base: startRef,
-    text: `autofix pr-${prNumber} ${headBranch}`,
-  })
-  const baseSha = await revParse(exec, record.path, 'HEAD')
+  if (remoteSha) {
+    const mergeRes = await git(exec, projectPath, ['merge', '--ff-only', remoteRef])
+    if (!ok(mergeRes)) {
+      throw new Error(commandFailureText('git merge --ff-only', mergeRes))
+    }
+  }
+  const baseSha = await revParse(exec, projectPath, 'HEAD')
   return {
-    workPath: record.path,
+    workPath: projectPath,
     projectPath,
-    isolated: true,
-    worktreeRecord: record,
-    headBranch,
-    baseBranch,
+    isolated: false,
+    worktreeRecord: null,
+    headBranch: head,
+    baseBranch: base,
     baseSha,
+  }
+}
+
+async function assertExpectedWorkspaceBranch(
+  exec: Exec,
+  workspace: PreparedAutoFixWorkspace,
+): Promise<void> {
+  const { head, base } = normalizePushTarget(workspace.headBranch, workspace.baseBranch)
+  const current = await currentBranchName(exec, workspace.workPath)
+  if (!current) {
+    throw new Error('AutoFix workspace is on a detached HEAD')
+  }
+  if (
+    PROTECTED_BRANCHES.has(current.toLowerCase()) ||
+    current.toLowerCase() === base.toLowerCase()
+  ) {
+    throw new Error(`Refusing AutoFix push from protected branch checkout: ${current}`)
+  }
+  if (!workspace.isolated && current !== head) {
+    throw new Error(`AutoFix workspace switched branch unexpectedly (${current} != ${head})`)
+  }
+  if (
+    workspace.isolated &&
+    workspace.worktreeRecord?.branch &&
+    current !== workspace.worktreeRecord.branch &&
+    current !== head
+  ) {
+    throw new Error(
+      `Isolated AutoFix worktree switched branch unexpectedly (${current} != ${workspace.worktreeRecord.branch})`,
+    )
+  }
+  if (workspace.baseSha) {
+    const ancestorRes = await git(exec, workspace.workPath, [
+      'merge-base',
+      '--is-ancestor',
+      workspace.baseSha,
+      'HEAD',
+    ])
+    if (!ok(ancestorRes)) {
+      throw new Error('AutoFix HEAD diverged from base commit; refusing rewrite/push')
+    }
   }
 }
 
@@ -167,6 +241,7 @@ export async function commitAndPushAutoFix(params: {
   const { exec, workspace, prNumber } = params
   const { workPath, headBranch, baseBranch, baseSha } = workspace
   const pushArgs = buildNonForcePushArgs(headBranch, baseBranch)
+  await assertExpectedWorkspaceBranch(exec, workspace)
 
   if (await isDirty(exec, workPath)) {
     const addRes = await git(exec, workPath, ['add', '-A'])
@@ -187,19 +262,55 @@ export async function commitAndPushAutoFix(params: {
   return { pushed: true, sha: headSha }
 }
 
-/** Removes temporary isolated worktrees after verifying or abandoning an AutoFix attempt. */
+/** Removes temporary isolated worktrees and force-deletes their ephemeral local branches. */
 export async function cleanupAutoFixWorkspace(
   worktrees: AutoFixWorktrees | null,
   workspace: PreparedAutoFixWorkspace | null,
+  exec?: Exec,
 ): Promise<void> {
   if (!workspace?.isolated || !workspace.worktreeRecord || !worktrees) return
+  const record = workspace.worktreeRecord
+  let branchDeleted = false
   try {
-    const expected = await worktrees.inspect(workspace.projectPath, workspace.worktreeRecord)
-    await worktrees.remove(workspace.projectPath, workspace.worktreeRecord, {
+    const expected = await worktrees.inspect(workspace.projectPath, record)
+    const removed = await worktrees.remove(workspace.projectPath, record, {
       branch: 'delete',
       expected,
     })
+    if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
+      branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
+    }
   } catch {
-    // Cleanup is best-effort so failures do not mask the underlying AutoFix outcome.
+    // Retry once after discarding temporary worktree dirt (for example failed multi-repo runs).
+    if (exec && record.path !== workspace.projectPath) {
+      try {
+        await git(exec, record.path, ['reset', '--hard'])
+        await git(exec, record.path, ['clean', '-fd'])
+        const refreshed = await worktrees.inspect(workspace.projectPath, record)
+        const removed = await worktrees.remove(workspace.projectPath, record, {
+          branch: 'delete',
+          expected: refreshed,
+        })
+        if (removed && typeof removed === 'object' && 'branchDeleted' in removed) {
+          branchDeleted = (removed as { branchDeleted?: unknown }).branchDeleted === true
+        }
+      } catch {
+        // Cleanup stays best-effort so it never masks the AutoFix result.
+      }
+    }
+  }
+
+  const branch = record.branch?.trim()
+  const branchLower = branch?.toLowerCase()
+  if (
+    !branchDeleted &&
+    exec &&
+    branch &&
+    branchLower &&
+    !PROTECTED_BRANCHES.has(branchLower) &&
+    branchLower !== workspace.headBranch.trim().toLowerCase() &&
+    branchLower !== workspace.baseBranch.trim().toLowerCase()
+  ) {
+    await git(exec, workspace.projectPath, ['branch', '-D', '--', branch]).catch(() => {})
   }
 }

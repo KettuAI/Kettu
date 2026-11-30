@@ -101,6 +101,7 @@
     "autofix": {
       "isolated": "Isolated worktree",
       "retry": "Retry",
+      "disable": "Disable",
       "phase": {
         "watching": "AutoFix watching",
         "fixing": "AutoFix fixing",

@@ -101,6 +101,7 @@
     "autofix": {
       "isolated": "Worktree 隔离",
       "retry": "重试",
+      "disable": "关闭监听",
       "phase": {
         "watching": "AutoFix 监听中",
         "fixing": "AutoFix 修复中",

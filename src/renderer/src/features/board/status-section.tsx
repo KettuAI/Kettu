@@ -10,6 +10,7 @@ import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { cn } from '@renderer/lib/utils'
 import {
   autoFixHostKey,
+  autoFixPendingKey,
   retryAutoFix,
   toggleAutoFix,
   useAutoFixStore,
@@ -66,6 +67,9 @@ export function BoardStatusRow({
   const anyDragging = useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null)
   const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath ?? '')
   const watch = useAutoFixStore((s) => s.byHost[autoFixHostKey(hostId)]?.[reference.url] ?? null)
+  const isAutoFixPending = useAutoFixStore((s) =>
+    Boolean(s.pending[autoFixPendingKey(hostId, reference.url)]),
+  )
   const activePhase = watch && watch.phase !== 'idle' ? watch.phase : null
   const showAutoFix =
     reference.kind === 'pull' &&
@@ -296,9 +300,11 @@ export function BoardStatusRow({
       aria-label={autoFixTitle}
       aria-pressed={activePhase !== null}
       title={autoFixTitle}
+      disabled={isAutoFixPending}
+      onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation()
-        if (!pr) return
+        if (!pr || isAutoFixPending) return
         if (activePhase === 'halted') {
           void retryAutoFix(hostId, pr.url)
         } else if (projectPath) {

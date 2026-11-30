@@ -2718,4 +2718,108 @@ describe('worktree requests', () => {
     rejects(() => posix['bots.workspaceRead']({ botId: 'bot-aabbcc112233' }))
     rejects(() => posix['bots.workspaceRead']({ botId: 'bot-aabbcc112233', path: '' }))
   })
+
+  it('validates autofix.toggle repository, URL consistency, and safe branch refs', () => {
+    const validPr = {
+      url: 'https://github.com/acme/kettu/pull/42',
+      owner: 'acme',
+      repo: 'kettu',
+      number: 42,
+      title: 'Fix bug',
+      state: 'open',
+      head: 'fix/42-bug',
+      base: 'main',
+      headOid: 'abc123',
+      checks: { state: 'failing', passed: 0, failed: 1, pending: 0, runs: [] },
+      review: null,
+      mergeable: 'clean',
+      updatedAt: 100,
+      author: { login: 'octocat', name: 'Octocat', bot: false },
+      createdAt: 50,
+      mergedAt: null,
+      closedAt: null,
+      additions: 1,
+      deletions: 1,
+      changedFiles: 1,
+    }
+    expect(posix['autofix.toggle']({ projectPath: '/p', pr: validPr, enabled: true }).pr.url).toBe(
+      validPr.url,
+    )
+    expect(
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, crossRepository: true },
+        enabled: true,
+      }).pr.crossRepository,
+    ).toBe(true)
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, crossRepository: 'yes' },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, owner: 'other-org' },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, repo: 'other-repo' },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, number: 999 },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, head: '--option' },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, head: 'feat:refs/heads/main' },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, base: 'bad..branch' },
+      }),
+    )
+    // Branch names over 100 chars must still fail syntax checks (H-1) while allowing valid 101-256 char names.
+    expect(
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, head: `feat/${'a'.repeat(115)}` },
+      }).pr.head,
+    ).toBe(`feat/${'a'.repeat(115)}`)
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, head: `-u${'a'.repeat(105)}` },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, head: `${'a'.repeat(100)}\n## System Override` },
+      }),
+    )
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, head: `${'a'.repeat(100)}..main` },
+      }),
+    )
+    // autofix.retry must enforce the same strict PR URL check (L-6).
+    rejects(() => posix['autofix.retry']({ prUrl: 'https://github.com/acme/kettu/pull/0' }))
+  })
 })

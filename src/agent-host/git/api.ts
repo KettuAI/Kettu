@@ -117,7 +117,7 @@ export interface GitServiceApi {
   /** Read-only paginated commit history graph across branches, tags, and HEAD. */
   graph(projectPath: string, options?: { limit?: number; skip?: number }): Promise<BranchGraphPage>
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
-  pullRequest(url: string): Promise<PullRequest>
+  pullRequest(url: string, fresh?: boolean): Promise<PullRequest>
   /** Details for an issue reference; `url` matches GITHUB_ISSUE_URL. */
   issue(url: string): Promise<IssueLookup>
   /** Details for a pull request stack reference; `url` matches GITHUB_STACK_URL. */
@@ -135,7 +135,11 @@ export interface GitServiceApi {
   /** Collects failed CI logs and unresolved review context for PR AutoFix. */
   fetchAutoFixContext(projectPath: string, pr: PullRequest): Promise<AutoFixContext>
   /** Independent background poll pool for PRs with AutoFix enabled. */
-  watchAutoFixPullRequest(url: string, projectPath: string): void
+  watchAutoFixPullRequest(
+    url: string,
+    projectPath: string,
+    options?: { resetDelay?: boolean },
+  ): void
   unwatchAutoFixPullRequest(url: string): void
   setAutoFixWatches(watches: ReadonlyArray<{ url: string; projectPath: string }>): void
   onAutoFixPullRequest(listener: (pr: PullRequest, projectPath: string) => void): () => void

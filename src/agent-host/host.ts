@@ -1,4 +1,5 @@
 import { randomUUID as mcpId } from 'node:crypto'
+import { githubReferenceOf } from '@shared/git'
 import type {
   McpCheck,
   McpConfigSource,
@@ -2589,9 +2590,10 @@ export class AgentHost {
       git: () => this.git,
       exec: this.execRunner.exec,
       worktrees: this.worktrees,
+      platform: this.options.platform,
       hasActiveSiblingWrites: (projectPath) => this.sessions.hasActiveWritesInProject(projectPath),
       maxFailures: () => this.settings.git.autoFixMaxFailures,
-      runFixTurn: async ({ workPath, prompt, title }) => {
+      runFixTurn: async ({ workPath, prompt, title, signal }) => {
         const defaultId = this.settings.defaultAgent
         const statuses = this.agents.statuses()
         const isReady = (s: (typeof statuses)[number]) =>
@@ -2610,6 +2612,7 @@ export class AgentHost {
           projectPath: workPath,
           title,
           prompt,
+          signal,
         })
       },
       events: {
@@ -2871,7 +2874,7 @@ export class AgentHost {
       ),
       git.onPullRequest((projectPath, pr) => {
         this.sendToRetainers(projectPath, { type: 'git.pr', projectPath, pr })
-        if (pr) void this.autofix.evaluate(pr)
+        if (pr) this.autofix.enqueueEvaluate(pr)
       }),
       git.onTools((tools) => {
         this.broadcast({ type: 'git.tools', tools })
@@ -2882,11 +2885,11 @@ export class AgentHost {
         this.hub.send(git.referenceWatchers(url), { type: 'git.reference', url, found })
         if (found.kind === 'pull') {
           this.sessions.pullRequestLoaded(found.pullRequest.url)
-          void this.autofix.evaluate(found.pullRequest)
+          this.autofix.enqueueEvaluate(found.pullRequest)
         }
       }),
       git.onAutoFixPullRequest((pr) => {
-        void this.autofix.evaluate(pr)
+        this.autofix.enqueueEvaluate(pr)
       }),
       git.onSessionEvents((sessionId, events) => this.sessions.gitEvents(sessionId, events)),
     ]
@@ -5406,8 +5409,8 @@ export class AgentHost {
       this.activityTimer = null
     }
     this.stopping ??= (async () => {
+      this.autofix.beginShutdown()
       await this.routines.shutdown()
-      await this.autofix.dispose()
       await this.bots.dispose()
       this.pluginWebSockets.dispose()
       this.sessions.shutdown()
@@ -5432,6 +5435,7 @@ export class AgentHost {
           )
         }),
       ])
+      await this.autofix.dispose()
       await Promise.all([
         this.artifactService.stop(),
         this.htmlPreviews.stop(),
@@ -5812,6 +5816,7 @@ export class AgentHost {
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
+        await this.autofix.removeProject(record.path, record.folders)
         projects.remove(record)
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },
@@ -6300,18 +6305,67 @@ export class AgentHost {
       'git.tools': () => this.gitCall((g) => g.tools()),
       'autofix.toggle': async ({ projectPath, pr, enabled }) => {
         await this.env.ready()
-        const canonical = await projects.resolveDirectory(projectPath).catch(() => projectPath)
-        return this.autofix.toggle({ projectPath: canonical, pr, enabled })
+        const existing = this.autofix.get(pr.url)
+        const wantEnable = enabled ?? !this.autofix.hasActiveWatch(pr.url)
+        const canonical = wantEnable
+          ? await this.gitProject(projectPath)
+          : await this.gitProject(projectPath).catch((error: unknown) => {
+              if (
+                existing &&
+                samePath(path.resolve(projectPath), existing.projectPath, this.options.platform)
+              ) {
+                return existing.projectPath
+              }
+              throw error
+            })
+        if (wantEnable) {
+          if (pr.crossRepository === true) {
+            throw new HostError(
+              'invalid_params',
+              `Cross-repository (fork) pull request #${pr.number} is not supported by AutoFix`,
+            )
+          }
+          const status = await this.gitCall((g) => g.status(canonical))
+          const github = status.remote?.github
+          if (
+            !github ||
+            github.owner.toLowerCase() !== pr.owner.toLowerCase() ||
+            github.repo.toLowerCase() !== pr.repo.toLowerCase()
+          ) {
+            throw new HostError(
+              'invalid_params',
+              `Pull request #${pr.number} (${pr.owner}/${pr.repo}) does not match this repository's origin remote`,
+            )
+          }
+        }
+        return this.autofix.toggle({ projectPath: canonical, pr, enabled: wantEnable })
       },
       'autofix.retry': async ({ prUrl }) => {
         await this.env.ready()
+        const existing = this.autofix.get(prUrl)
+        if (existing) {
+          await this.assertOpenFolder(existing.projectPath)
+          const parsed = githubReferenceOf(prUrl)
+          if (parsed?.kind === 'pull') {
+            const status = await this.gitCall((g) => g.status(existing.projectPath))
+            const github = status.remote?.github
+            if (
+              !github ||
+              github.owner.toLowerCase() !== parsed.owner.toLowerCase() ||
+              github.repo.toLowerCase() !== parsed.repo.toLowerCase()
+            ) {
+              throw new HostError(
+                'invalid_params',
+                `Pull request #${parsed.number} (${parsed.owner}/${parsed.repo}) does not match this repository's origin remote`,
+              )
+            }
+          }
+        }
         return this.autofix.retry({ prUrl })
       },
       'autofix.snapshot': async (params) => {
         if (!params?.projectPath) return this.autofix.snapshot()
-        const canonical = await projects
-          .resolveDirectory(params.projectPath)
-          .catch(() => params.projectPath)
+        const canonical = await this.gitProject(params.projectPath)
         return this.autofix.snapshot(canonical)
       },
       'star.state': async () => {

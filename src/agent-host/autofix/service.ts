@@ -10,10 +10,12 @@ import {
   type AutoFixRetryParams,
 } from '@shared/autofix'
 import type { PullRequest } from '@shared/git'
+import type { Platform } from '@shared/platform'
 import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HostError } from '../errors'
 import type { Exec } from '../git/exec'
 import type { GitServiceApi } from '../git/api'
+import { pathKey } from '../paths'
 import type { LogFn } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import {
@@ -24,7 +26,36 @@ import {
   type AutoFixWorktrees,
   type PreparedAutoFixWorkspace,
 } from './git-ops'
-import { buildTriggerDigest, latestReviewId, synthesizeAutoFixPrompt } from './prompt'
+import { buildFeedbackDigest, buildTriggerDigest, synthesizeAutoFixPrompt } from './prompt'
+
+const IDLE_RETENTION_MS = 24 * 60 * 60_000
+const SHUTDOWN_DRAIN_MS = 3_000
+
+function prStableTriggerKey(pr: PullRequest): string {
+  const failedRuns = pr.checks.runs
+    .filter((run) => run.outcome === 'failed')
+    .map((run) => `${run.name}:${run.url ?? ''}`)
+    .join(',')
+  return [
+    pr.url,
+    pr.state,
+    pr.crossRepository ? '1' : '0',
+    pr.mergeable ?? '',
+    pr.head,
+    pr.base,
+    pr.headOid ?? '',
+    pr.checks.state,
+    String(pr.checks.passed),
+    String(pr.checks.failed),
+    String(pr.checks.pending),
+    failedRuns,
+    pr.review ?? '',
+  ].join('\0')
+}
+
+function prSnapshotKey(pr: PullRequest): string {
+  return `${prStableTriggerKey(pr)}\0${pr.updatedAt}`
+}
 
 export interface AutoFixRunResult {
   ok: boolean
@@ -43,10 +74,12 @@ export interface AutoFixServiceDeps {
     workPath: string
     prompt: string
     title: string
+    signal?: AbortSignal
   }) => Promise<AutoFixRunResult>
   maxConcurrent?: number
   /** Returns consecutive failure threshold before halting; defaults to `AUTOFIX_MAX_FAILURES`. */
   maxFailures?: () => number
+  platform?: Platform
   now?: () => number
   log?: LogFn
   events: {
@@ -57,21 +90,33 @@ export interface AutoFixServiceDeps {
 export class AutoFixService {
   private readonly watches = new Map<string, AutoFixWatch>()
   private readonly inFlight = new Set<string>()
-  private readonly deferred = new Map<string, PullRequest>()
+  private readonly deferred = new Map<string, { pr: PullRequest; key: string }>()
   private readonly runningTasks = new Set<Promise<void>>()
+  private readonly epochs = new Map<string, number>()
+  private readonly activeAborts = new Map<string, AbortController>()
+  private readonly evaluatingUrls = new Set<string>()
+  private readonly activeSnapshotKey = new Map<string, string>()
+  private readonly queuedEvaluates = new Map<string, { pr: PullRequest; key: string }>()
   private readonly maxConcurrent: number
+  private readonly platform: Platform
   private readonly now: () => number
   private disposed = false
 
   constructor(private readonly deps: AutoFixServiceDeps) {
     this.maxConcurrent = deps.maxConcurrent ?? DEFAULT_STARTED_LIMITS.working
+    this.platform = deps.platform ?? process.platform
     this.now = deps.now ?? Date.now
   }
 
   async load(): Promise<void> {
     if (!this.deps.threads || this.disposed) return
     const loaded = await this.deps.threads.autofix('all', undefined)
+    const now = this.now()
     for (const row of loaded) {
+      if (row.phase === 'idle' && now - row.updatedAt > IDLE_RETENTION_MS) {
+        await this.deps.threads.autofix('remove', { prUrl: row.prUrl })
+        continue
+      }
       const normalized: AutoFixWatch =
         row.phase === 'fixing'
           ? {
@@ -79,7 +124,7 @@ export class AutoFixService {
               phase: 'watching',
               lastTriggerDigest: null,
               summary: sanitizeAutoFixSummary('Resumed watch after restart'),
-              updatedAt: this.now(),
+              updatedAt: now,
             }
           : row
       this.watches.set(normalized.prUrl, normalized)
@@ -112,7 +157,10 @@ export class AutoFixService {
     const wantEnable = enabled ?? !isAutoFixActivePhase(existing?.phase)
 
     if (!wantEnable) {
+      this.bumpEpoch(pr.url)
+      this.activeAborts.get(pr.url)?.abort()
       this.deferred.delete(pr.url)
+      this.queuedEvaluates.delete(pr.url)
       this.deps.git()?.unwatchAutoFixPullRequest(pr.url)
       const next: AutoFixWatch = {
         prUrl: pr.url,
@@ -146,6 +194,7 @@ export class AutoFixService {
       )
     }
 
+    const startEpoch = this.bumpEpoch(pr.url)
     const next: AutoFixWatch = {
       prUrl: pr.url,
       projectPath,
@@ -157,8 +206,8 @@ export class AutoFixService {
       phase: 'watching',
       lastHeadSha: pr.headOid ?? existing?.lastHeadSha ?? null,
       lastReviewId: existing?.lastReviewId ?? null,
-      lastTriggerDigest: existing?.lastTriggerDigest ?? null,
-      pushedSha: existing?.pushedSha ?? null,
+      lastTriggerDigest: null,
+      pushedSha: null,
       failCount: 0,
       attemptCount: existing?.attemptCount ?? 0,
       haltReason: null,
@@ -169,6 +218,9 @@ export class AutoFixService {
     }
 
     await this.saveAndNotify(next)
+    if (this.disposed || this.epochOf(pr.url) !== startEpoch) {
+      return this.watches.get(pr.url) ?? next
+    }
     this.deps.git()?.watchAutoFixPullRequest(pr.url, projectPath)
     this.trackBackground(this.evaluate(pr))
     return next
@@ -179,31 +231,139 @@ export class AutoFixService {
     if (!existing) {
       throw new HostError('not_found', `AutoFix watch not found for ${prUrl}`)
     }
+    if (existing.phase === 'idle') {
+      throw new HostError(
+        'invalid_params',
+        'AutoFix is disabled for this pull request; enable it before retrying',
+      )
+    }
+    if (this.inFlight.has(prUrl)) {
+      throw new HostError('conflict', 'AutoFix run is already in progress for this pull request')
+    }
+    const startEpoch = this.bumpEpoch(prUrl)
     const next: AutoFixWatch = {
       ...existing,
       phase: 'watching',
       failCount: 0,
       haltReason: null,
       lastTriggerDigest: null,
+      lastReviewId: null,
+      pushedSha: null,
       summary: sanitizeAutoFixSummary('Retrying AutoFix watch'),
       updatedAt: this.now(),
     }
     await this.saveAndNotify(next)
+    if (this.disposed || this.epochOf(prUrl) !== startEpoch) {
+      return this.watches.get(prUrl) ?? next
+    }
     const git = this.deps.git()
     git?.watchAutoFixPullRequest(prUrl, next.projectPath)
     if (git) {
-      this.trackBackground(git.pullRequest(prUrl).then((pr) => this.evaluate(pr)))
+      this.trackBackground(git.pullRequest(prUrl, true).then((pr) => this.evaluate(pr)))
     }
     return next
   }
 
+  /** Queues PR evaluation in background so fire-and-forget callers stay tracked until shutdown drains. */
+  enqueueEvaluate(pr: PullRequest): void {
+    if (this.disposed) return
+    this.trackBackground(this.evaluate(pr))
+  }
+
+  /** Stops and removes AutoFix watches associated with a removed project or its worktree folders. */
+  async removeProject(projectPath: string, extraFolders: readonly string[] = []): Promise<void> {
+    const keys = new Set([
+      pathKey(projectPath, this.platform),
+      ...extraFolders.map((folder) => pathKey(folder, this.platform)),
+    ])
+    for (const watch of [...this.watches.values()]) {
+      if (!keys.has(pathKey(watch.projectPath, this.platform))) continue
+      this.bumpEpoch(watch.prUrl)
+      this.activeAborts.get(watch.prUrl)?.abort()
+      this.deferred.delete(watch.prUrl)
+      this.queuedEvaluates.delete(watch.prUrl)
+      this.deps.git()?.unwatchAutoFixPullRequest(watch.prUrl)
+      this.watches.delete(watch.prUrl)
+      if (this.deps.threads) {
+        await this.deps.threads.autofix('remove', { prUrl: watch.prUrl })
+      }
+      this.deps.events.changed({
+        ...watch,
+        phase: 'idle',
+        haltReason: null,
+        summary: null,
+        updatedAt: this.now(),
+      })
+    }
+  }
+
   async evaluate(pr: PullRequest): Promise<void> {
+    if (this.disposed) return
+    const task = this.executeEvaluate(pr)
+    this.runningTasks.add(task)
+    try {
+      await task
+    } finally {
+      this.runningTasks.delete(task)
+    }
+  }
+
+  private async executeEvaluate(pr: PullRequest): Promise<void> {
     if (this.disposed) return
     const existing = this.watches.get(pr.url)
     if (!existing || existing.phase === 'idle') return
 
-    // Non-open PRs (draft / closed / merged) are cleared out of watching immediately.
+    // Abort in-flight work immediately when PR stops being open, rather than queuing behind it.
     if (pr.state !== 'open') {
+      this.bumpEpoch(pr.url)
+      this.activeAborts.get(pr.url)?.abort()
+      this.deferred.delete(pr.url)
+      this.queuedEvaluates.delete(pr.url)
+      this.deps.git()?.unwatchAutoFixPullRequest(pr.url)
+      await this.saveAndNotify({
+        ...existing,
+        headBranch: pr.head,
+        baseBranch: pr.base,
+        phase: 'idle',
+        haltReason: null,
+        summary: null,
+        updatedAt: this.now(),
+      })
+      return
+    }
+
+    const key = prSnapshotKey(pr)
+    if (this.evaluatingUrls.has(pr.url)) {
+      if (this.activeSnapshotKey.get(pr.url) === key) return
+      if (this.queuedEvaluates.get(pr.url)?.key === key) return
+      this.queuedEvaluates.set(pr.url, { pr, key })
+      return
+    }
+
+    this.evaluatingUrls.add(pr.url)
+    this.activeSnapshotKey.set(pr.url, key)
+    try {
+      await this.evaluateOnce(pr, key)
+      while (!this.disposed && this.queuedEvaluates.has(pr.url)) {
+        const queued = this.queuedEvaluates.get(pr.url)!
+        this.queuedEvaluates.delete(pr.url)
+        this.activeSnapshotKey.set(pr.url, queued.key)
+        await this.evaluateOnce(queued.pr, queued.key)
+      }
+    } finally {
+      this.evaluatingUrls.delete(pr.url)
+      this.activeSnapshotKey.delete(pr.url)
+    }
+  }
+
+  private async evaluateOnce(pr: PullRequest, key: string): Promise<void> {
+    if (this.disposed) return
+    const existing = this.watches.get(pr.url)
+    if (!existing || existing.phase === 'idle') return
+
+    if (pr.state !== 'open') {
+      this.bumpEpoch(pr.url)
+      this.activeAborts.get(pr.url)?.abort()
       this.deferred.delete(pr.url)
       this.deps.git()?.unwatchAutoFixPullRequest(pr.url)
       await this.saveAndNotify({
@@ -218,9 +378,30 @@ export class AutoFixService {
       return
     }
 
-    if (existing.phase === 'halted') return
+    if (existing.phase === 'halted') {
+      this.deferred.delete(pr.url)
+      return
+    }
+
+    if (pr.crossRepository === true) {
+      this.deferred.delete(pr.url)
+      this.queuedEvaluates.delete(pr.url)
+      this.deps.git()?.unwatchAutoFixPullRequest(pr.url)
+      await this.saveAndNotify({
+        ...existing,
+        headBranch: pr.head,
+        baseBranch: pr.base,
+        phase: 'halted',
+        haltReason: 'Cross-repository (fork) pull requests are not supported by AutoFix',
+        summary: sanitizeAutoFixSummary('Halted: fork pull request'),
+        updatedAt: this.now(),
+      })
+      return
+    }
 
     if (pr.mergeable === 'conflicting') {
+      this.deferred.delete(pr.url)
+      this.deps.git()?.unwatchAutoFixPullRequest(pr.url)
       await this.saveAndNotify({
         ...existing,
         headBranch: pr.head,
@@ -235,7 +416,12 @@ export class AutoFixService {
 
     const needsFix = pr.checks.state === 'failing' || pr.review === 'changes_requested'
     if (!needsFix) {
-      if (existing.phase === 'pushed' && pr.checks.state === 'passing') {
+      this.deferred.delete(pr.url)
+      if (
+        existing.phase === 'pushed' &&
+        pr.checks.state === 'passing' &&
+        (!existing.pushedSha || !pr.headOid || pr.headOid === existing.pushedSha)
+      ) {
         await this.saveAndNotify({
           ...existing,
           headBranch: pr.head,
@@ -250,11 +436,13 @@ export class AutoFixService {
     }
 
     if (this.inFlight.has(pr.url) || this.inFlight.size >= this.maxConcurrent) {
-      this.deferred.set(pr.url, pr)
+      if (this.deferred.get(pr.url)?.key !== key) {
+        this.deferred.set(pr.url, { pr, key })
+      }
       return
     }
 
-    await this.runSingleFix(existing, pr)
+    await this.runSingleFix(existing, pr, key)
   }
 
   async waitIdle(): Promise<void> {
@@ -263,10 +451,38 @@ export class AutoFixService {
     }
   }
 
-  async dispose(): Promise<void> {
+  /** Marks the service stopping and cancels active fix turns immediately before host shutdown tears down sessions. */
+  beginShutdown(): void {
     this.disposed = true
     this.deferred.clear()
-    await this.waitIdle()
+    this.queuedEvaluates.clear()
+    for (const controller of this.activeAborts.values()) {
+      controller.abort()
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.beginShutdown()
+    let timer: ReturnType<typeof setTimeout> | null = null
+    await Promise.race([
+      this.waitIdle(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SHUTDOWN_DRAIN_MS)
+        timer.unref?.()
+      }),
+    ])
+    if (timer) clearTimeout(timer)
+  }
+
+  private epochOf(prUrl: string): number {
+    return this.epochs.get(prUrl) ?? 0
+  }
+
+  private bumpEpoch(prUrl: string): number {
+    const next = this.epochOf(prUrl) + 1
+    this.epochs.set(prUrl, next)
+    this.activeSnapshotKey.delete(prUrl)
+    return next
   }
 
   private trackBackground(promise: Promise<unknown>): void {
@@ -285,31 +501,117 @@ export class AutoFixService {
     const git = this.deps.git()
     if (!git) return
     const active = [...this.watches.values()]
-      .filter((watch) => watch.phase !== 'idle')
+      .filter(
+        (watch) =>
+          watch.phase === 'watching' || watch.phase === 'fixing' || watch.phase === 'pushed',
+      )
       .map((watch) => ({ url: watch.prUrl, projectPath: watch.projectPath }))
     git.setAutoFixWatches(active)
   }
 
-  private async runSingleFix(initialWatch: AutoFixWatch, pr: PullRequest): Promise<void> {
+  private async runSingleFix(
+    initialWatch: AutoFixWatch,
+    pr: PullRequest,
+    startKey: string,
+  ): Promise<void> {
     const git = this.deps.git()
     if (!git) return
+    const startEpoch = this.epochOf(pr.url)
+    const preRunHeadSha = pr.headOid ?? initialWatch.lastHeadSha
+    const startStableKey = prStableTriggerKey(pr)
+    const abortController = new AbortController()
+    this.activeAborts.set(pr.url, abortController)
     this.inFlight.add(pr.url)
     let workspace: PreparedAutoFixWorkspace | null = null
 
+    const dropStaleQueued = (pushedSha: string | null): void => {
+      const isStalePr = (candidate: { pr: PullRequest; key: string }): boolean => {
+        if (candidate.key === startKey) return true
+        if (
+          pushedSha === null &&
+          preRunHeadSha !== null &&
+          candidate.pr.state === 'open' &&
+          candidate.pr.mergeable !== 'conflicting' &&
+          candidate.pr.crossRepository !== true &&
+          candidate.pr.headOid === preRunHeadSha &&
+          prStableTriggerKey(candidate.pr) === startStableKey
+        ) {
+          return true
+        }
+        if (
+          pushedSha !== null &&
+          preRunHeadSha !== null &&
+          candidate.pr.state === 'open' &&
+          candidate.pr.mergeable !== 'conflicting' &&
+          candidate.pr.crossRepository !== true &&
+          candidate.pr.headOid === preRunHeadSha
+        ) {
+          return true
+        }
+        return false
+      }
+      const queued = this.queuedEvaluates.get(pr.url)
+      if (queued && isStalePr(queued)) this.queuedEvaluates.delete(pr.url)
+      const deferred = this.deferred.get(pr.url)
+      if (deferred && isStalePr(deferred)) this.deferred.delete(pr.url)
+    }
+
+    const isStaleRun = (allowHalted = false): AutoFixWatch | null => {
+      if (this.disposed || abortController.signal.aborted) return null
+      if (this.epochOf(pr.url) !== startEpoch) return null
+      const latest = this.watches.get(pr.url)
+      if (!latest || latest.phase === 'idle') return null
+      if (!allowHalted && latest.phase === 'halted') return null
+      return latest
+    }
+
     try {
       const context = await git.fetchAutoFixContext(initialWatch.projectPath, pr)
-      if (this.disposed) return
-      const current = this.watches.get(pr.url)
-      if (!current || current.phase === 'idle' || current.phase === 'halted') return
+      const current = isStaleRun()
+      if (!current) return
+
+      if (pr.crossRepository === true || context.isCrossRepository === true) {
+        throw new Error('Cross-repository (fork) pull requests are not supported by AutoFix')
+      }
+      if (context.reviewContextLoaded === false) {
+        if (pr.crossRepository === undefined) {
+          throw new Error('Could not verify PR fork status (GitHub GraphQL unavailable)')
+        }
+        if (pr.review === 'changes_requested') {
+          throw new Error('Could not load PR review feedback (GitHub GraphQL unavailable)')
+        }
+      }
 
       const headSha = context.headOid ?? pr.headOid ?? current.lastHeadSha
       const digest = buildTriggerDigest(pr, context)
+      const feedbackDigest = buildFeedbackDigest(pr.review, context)
+      const hasFailingChecks = pr.checks.state === 'failing' || context.failedCheckLogs.length > 0
       const hasActionableContext =
-        context.failedCheckLogs.length > 0 ||
-        pr.checks.state === 'failing' ||
-        pr.review === 'changes_requested' ||
-        context.reviewThreads.length > 0
+        hasFailingChecks || pr.review === 'changes_requested' || context.reviewThreads.length > 0
       if (!hasActionableContext) return
+
+      // Pushing a commit on GitHub does not automatically clear CHANGES_REQUESTED; wait for
+      // a new failure, external commit, or fresh review/thread feedback instead of looping.
+      if (
+        !hasFailingChecks &&
+        pr.review === 'changes_requested' &&
+        current.pushedSha !== null &&
+        headSha === current.pushedSha &&
+        current.lastReviewId === feedbackDigest
+      ) {
+        if (current.phase === 'pushed' && pr.checks.state === 'passing') {
+          await this.saveAndNotify({
+            ...current,
+            headBranch: pr.head,
+            baseBranch: pr.base,
+            phase: 'watching',
+            failCount: 0,
+            summary: sanitizeAutoFixSummary('Checks passed; waiting for reviewer feedback'),
+            updatedAt: this.now(),
+          })
+        }
+        return
+      }
 
       if (current.attemptCount > 0 && current.lastTriggerDigest === digest) {
         return
@@ -325,16 +627,18 @@ export class AutoFixService {
         hasActiveSiblingWrites: this.deps.hasActiveSiblingWrites?.(current.projectPath) ?? false,
       })
 
-      if (this.disposed) return
+      const preFix = isStaleRun()
+      if (!preFix) return
+
       const fixingWatch: AutoFixWatch = {
-        ...current,
+        ...preFix,
         headBranch: pr.head,
         baseBranch: pr.base,
         phase: 'fixing',
         lastHeadSha: headSha,
-        lastReviewId: latestReviewId(context, pr),
+        lastReviewId: feedbackDigest,
         lastTriggerDigest: digest,
-        attemptCount: current.attemptCount + 1,
+        attemptCount: preFix.attemptCount + 1,
         worktreeIsolated: workspace.isolated,
         haltReason: null,
         summary: sanitizeAutoFixSummary(
@@ -354,15 +658,15 @@ export class AutoFixService {
       })
 
       const turnResult = await this.deps.runFixTurn({
-        projectPath: current.projectPath,
+        projectPath: preFix.projectPath,
         workPath: workspace.workPath,
         prompt,
         title: `AutoFix #${pr.number}: ${pr.title}`,
+        signal: abortController.signal,
       })
 
-      if (this.disposed) return
-      const latest = this.watches.get(pr.url)
-      if (!latest || latest.phase === 'idle') return
+      const postTurn = isStaleRun()
+      if (!postTurn) return
 
       if (!turnResult.ok) {
         throw new Error(turnResult.error ?? 'AutoFix agent turn failed')
@@ -377,27 +681,39 @@ export class AutoFixService {
         throw new Error('Agent turn finished without any committable changes')
       }
 
+      const postPush = isStaleRun()
+      if (!postPush) return
+
       await this.saveAndNotify({
-        ...latest,
+        ...postPush,
         phase: 'pushed',
         pushedSha: pushResult.sha,
         lastHeadSha: pushResult.sha,
+        lastReviewId: feedbackDigest,
         failCount: 0,
         haltReason: null,
-        sessionId: turnResult.sessionId ?? latest.sessionId,
+        sessionId: turnResult.sessionId ?? postPush.sessionId,
         worktreeIsolated: workspace.isolated,
         summary: sanitizeAutoFixSummary(`Pushed ${pushResult.sha.slice(0, 7)} to ${pr.head}`),
         updatedAt: this.now(),
       })
+      if (!isStaleRun()) return
+      dropStaleQueued(pushResult.sha)
+      // Reset any slow poll timer so CI status refreshes promptly after pushing a fix commit.
+      git.watchAutoFixPullRequest(pr.url, postPush.projectPath, { resetDelay: true })
     } catch (error) {
-      if (this.disposed) return
-      const latest = this.watches.get(pr.url)
-      if (!latest || latest.phase === 'idle') return
+      const latest = isStaleRun()
+      if (!latest) return
+      dropStaleQueued(null)
       const message = error instanceof Error ? error.message : String(error)
       const nextFailCount = latest.failCount + 1
       const maxFailures = this.currentMaxFailures()
       const permanentReason = classifyPermanentHaltReason(message)
       const halted = permanentReason !== null || nextFailCount >= maxFailures
+
+      if (halted) {
+        this.deps.git()?.unwatchAutoFixPullRequest(pr.url)
+      }
 
       await this.saveAndNotify({
         ...latest,
@@ -414,7 +730,8 @@ export class AutoFixService {
         updatedAt: this.now(),
       })
     } finally {
-      await cleanupAutoFixWorkspace(this.deps.worktrees, workspace)
+      this.activeAborts.delete(pr.url)
+      await cleanupAutoFixWorkspace(this.deps.worktrees, workspace, this.deps.exec)
       this.inFlight.delete(pr.url)
       this.drainDeferred()
     }
@@ -431,11 +748,12 @@ export class AutoFixService {
     if (this.disposed || this.deferred.size === 0 || this.inFlight.size >= this.maxConcurrent) {
       return
     }
-    const nextEntry = this.deferred.entries().next().value
-    if (!nextEntry) return
-    const [url, pr] = nextEntry
-    this.deferred.delete(url)
-    this.trackBackground(this.evaluate(pr))
+    for (const [url, entry] of [...this.deferred.entries()]) {
+      if (this.inFlight.size >= this.maxConcurrent) break
+      if (this.inFlight.has(url)) continue
+      this.deferred.delete(url)
+      this.trackBackground(this.evaluate(entry.pr))
+    }
   }
 
   private async saveAndNotify(watch: AutoFixWatch): Promise<void> {

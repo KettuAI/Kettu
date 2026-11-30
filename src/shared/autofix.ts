@@ -68,6 +68,8 @@ export interface AutoFixReviewEntry {
 export interface AutoFixContext {
   prUrl: string
   headOid: string | null
+  isCrossRepository?: boolean
+  reviewContextLoaded?: boolean
   latestReviews: AutoFixReviewEntry[]
   reviewThreads: AutoFixReviewThread[]
   issueComments: AutoFixReviewComment[]
@@ -91,9 +93,9 @@ export interface AutoFixSnapshotParams {
 
 /** Strict backend & UI admission gate for PR AutoFix. */
 export function isAutoFixEligible(
-  pr: Pick<PullRequest, 'state' | 'checks' | 'review'> | null | undefined,
+  pr: Pick<PullRequest, 'state' | 'checks' | 'review' | 'crossRepository'> | null | undefined,
 ): boolean {
-  if (!pr || pr.state !== 'open') return false
+  if (!pr || pr.state !== 'open' || pr.crossRepository === true) return false
   if (pr.checks.state === 'pending' || pr.checks.state === 'failing') return true
   if (pr.review === 'changes_requested') return true
   if (pr.checks.runs.length > 0 && pr.review === 'review_required') return true
