@@ -61,6 +61,7 @@
     "untitled": "Untitled session",
     "subagent": {
       "noPrompt": "A subagent session takes its instructions from its parent",
+      "noRetry": "A subagent session cannot be retried on its own; retry from its parent session",
       "noFork": "A subagent session cannot be forked",
       "noCancel": "The agent does not allow cancelling this subagent",
       "noConfig": "A subagent session cannot be configured",

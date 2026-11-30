@@ -2462,6 +2462,62 @@ describe('a turn', () => {
     ).resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(s.sdk.queries.length).toBeGreaterThan(queriesBefore)
   })
+
+  it('preserves a result API error when the query exits early before going idle, and lets Retry reopen cleanly', async () => {
+    const apiError =
+      'Agent terminated early due to an API error: Service temporarily unavailable (HTTP 503, api_error)'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: [apiError],
+        stop_reason: null,
+        total_cost_usd: 0,
+        usage: {},
+        modelUsage: {},
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.close()
+    }
+    const queriesBefore = s.sdk.queries.length
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run check' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: apiError })
+
+    // A retry reopens a fresh query and runs the turn cleanly.
+    s.sdk.script = new FakeClaudeSdk().script
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run check' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(s.sdk.queries.length).toBeGreaterThan(queriesBefore)
+  })
+
+  it('preserves synthetic assistant errors when the query exits before sending a result frame', async () => {
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        uuid: 'u-err',
+        session_id: query.sessionId,
+        parent_tool_use_id: null,
+        error: 'authentication_failed',
+        message: {
+          id: 'msg-err',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: 'Not logged in. Please run /login' }],
+        },
+      } as SdkMessage)
+      query.close()
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Hello' }]),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      message: 'Not logged in. Please run /login',
+    })
+  })
 })
 
 describe('terminal-only commands', () => {

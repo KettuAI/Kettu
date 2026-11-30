@@ -265,7 +265,7 @@ export function FailedState({
   title: string
   message: string
   detail?: string
-  onRetry: () => void
+  onRetry?: () => void
   /** What the report carries of where it failed, and the host it failed on. */
   report?: { hostId: string | null; sessionId?: string; agentId?: AgentId }
   /** The button that fixes it, before Retry. */
@@ -319,7 +319,7 @@ export function FailedActions({
   className,
   action,
 }: {
-  onRetry: () => void
+  onRetry?: () => void
   retrying?: boolean
   report?: { hostId: string | null; sessionId?: string; agentId?: AgentId }
   /** What failed, which the report's description starts from. */
@@ -333,24 +333,26 @@ export function FailedActions({
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5', className)}>
       {action}
-      <Button
-        size="compact"
-        variant={action ? 'outline' : undefined}
-        disabled={retrying}
-        onClick={onRetry}
-      >
-        {retrying ? (
-          <Spinner data-icon="inline-start" />
-        ) : (
-          <HugeiconsIcon
-            icon={RefreshIcon}
-            strokeWidth={1.9}
-            aria-hidden
-            data-icon="inline-start"
-          />
-        )}
-        {t('common:actions.retry')}
-      </Button>
+      {onRetry && (
+        <Button
+          size="compact"
+          variant={action ? 'outline' : undefined}
+          disabled={retrying}
+          onClick={onRetry}
+        >
+          {retrying ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <HugeiconsIcon
+              icon={RefreshIcon}
+              strokeWidth={1.9}
+              aria-hidden
+              data-icon="inline-start"
+            />
+          )}
+          {t('common:actions.retry')}
+        </Button>
+      )}
       <Button
         variant="outline"
         size="compact"

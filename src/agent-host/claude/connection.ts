@@ -1500,7 +1500,19 @@ export class ClaudeConnection implements AgentConnection {
     session.turn = null
     if (this.done) turn.reject(this.closedError())
     else if (turn.cancelled) turn.resolve(this.turnResult(turn, 'cancelled'))
-    else {
+    else if (turn.error) turn.reject(turn.error)
+    else if (turn.failure) {
+      const text = turn.notice || turn.failure
+      const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+      const missing = !signIn && missingSession(text)
+      turn.reject(
+        new AgentRequestError(
+          signIn ? 'auth_required' : 'agent_error',
+          text,
+          missing ? RESOURCE_NOT_FOUND : undefined,
+        ),
+      )
+    } else {
       const message = failure ? errorText(failure) : t('claude.stoppedEarly')
       turn.reject(new AgentRequestError('agent_error', message))
     }

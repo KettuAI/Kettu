@@ -126,6 +126,7 @@ import {
   coalescePatches,
   entryMessageId,
   harnessOf,
+  hasTrailingRetryableNotice,
   retryableTurn,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
@@ -9892,7 +9893,9 @@ export class SessionManager {
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId) continue
       this.settleSignInNotices(live)
-      if (live.thread.session.status === 'auth_required') void this.retry(live.id).catch(() => {})
+      if (live.record.origin !== 'subagent' && live.thread.session.status === 'auth_required') {
+        void this.retry(live.id).catch(() => {})
+      }
     }
     for (const [portId, slot] of [...this.preparedSlots]) {
       const refused = slot.refused
@@ -9926,21 +9929,32 @@ export class SessionManager {
    */
   async retry(sessionId: string, portId?: string): Promise<void> {
     this.assertRegistered(sessionId)
+    // A subagent recovers with its parent; its own failures are the agent's to retry.
+    if (this.recordOf(sessionId).origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.noRetry'))
+    }
     let live = this.live.get(sessionId)
     if (!live) {
       const snapshot = await this.open(sessionId)
-      // A failed turn is sent again after a restart too, from its stored thread.
-      if (
-        this.recordOf(sessionId).origin === 'subagent' ||
-        !retryableTurn(threadFromSnapshot(snapshot))
-      ) {
-        return
+      const reopened = this.live.get(sessionId)
+      if (reopened) {
+        live = reopened
+        // open() already attempted runOpening(); only continue to resend a retryable turn.
+        if (!canSend(live.thread.session.status) || !retryableTurn(live.thread)) return
+      } else {
+        // A failed turn is sent again after a restart too, from its stored thread. If the latest
+        // page was cut at PAGE_LIMIT before the turn's user prompt, revive the full thread first.
+        const thread = threadFromSnapshot(snapshot)
+        if (
+          !retryableTurn(thread) &&
+          !(snapshot.older !== null && hasTrailingRetryableNotice(thread))
+        ) {
+          return
+        }
+        live = await this.revive(sessionId)
       }
-      live = await this.revive(sessionId)
     }
     if (live.opening) return live.opening
-    // A subagent recovers with its parent; its own failures are the agent's to retry.
-    if (live.record.origin === 'subagent') return
     const status = live.thread.session.status
     const failed = canSend(status) ? retryableTurn(live.thread) : null
     if (failed) {
