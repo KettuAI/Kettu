@@ -48,9 +48,19 @@ export interface SavedAttachment {
   hostId?: string
 }
 
+/** File location metadata when a composer comment comes from the Files pane's inline review. */
+export interface DraftFileComment {
+  projectPath: string
+  path: string
+  startLine: number
+  endLine: number
+  text: string
+}
+
 /**
- * A comment on a passage of an agent message, waiting in the composer: `start` and `end` are the
- * passage's offsets in the text of the message `entryId`, which mark it in the thread again.
+ * A comment on a passage of an agent message or a code range of a file, waiting in the composer:
+ * `start` and `end` are the passage's offsets in the text of the message `entryId`, which mark it
+ * in the thread again; `file`, when present, identifies a file review comment instead.
  */
 export interface DraftComment {
   id: string
@@ -59,6 +69,7 @@ export interface DraftComment {
   start: number
   end: number
   comment: string
+  file?: DraftFileComment
 }
 
 interface Draft {
@@ -106,6 +117,17 @@ function isSaved(value: unknown): value is SavedAttachment {
   )
 }
 
+function isFileComment(value: unknown): value is DraftFileComment {
+  return (
+    isRecord(value) &&
+    typeof value.projectPath === 'string' &&
+    typeof value.path === 'string' &&
+    typeof value.startLine === 'number' &&
+    typeof value.endLine === 'number' &&
+    typeof value.text === 'string'
+  )
+}
+
 function isComment(value: unknown): value is DraftComment {
   return (
     isRecord(value) &&
@@ -114,7 +136,8 @@ function isComment(value: unknown): value is DraftComment {
     typeof value.passage === 'string' &&
     typeof value.start === 'number' &&
     typeof value.end === 'number' &&
-    typeof value.comment === 'string'
+    typeof value.comment === 'string' &&
+    (value.file === undefined || isFileComment(value.file))
   )
 }
 

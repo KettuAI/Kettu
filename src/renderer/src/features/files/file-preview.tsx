@@ -22,6 +22,7 @@ import {
   Link01Icon,
   MessageAdd01Icon,
   MoreHorizontalIcon,
+  RotateClockwiseIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -74,6 +75,7 @@ import type { Size } from '@renderer/features/session/media/zoom'
 import { toast } from '@renderer/components/ui/toast'
 import { agentName } from '@renderer/stores/agents'
 import {
+  autoSaveFile,
   discardEdits,
   getBuffer,
   isSvgFile,
@@ -87,12 +89,18 @@ import {
   useFilesStore,
   type OpenFile,
 } from '@renderer/stores/files'
+import {
+  addFileReview,
+  useFileReviews,
+  useFileReviewsStore,
+  type FileReviewItem,
+} from '@renderer/stores/file-reviews'
 import { ChangeBadge } from './change-badge'
 import { PreviewFileContext } from './file-refs'
 import { PathCopy, PreviewEditToggle } from './file-header'
+import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
-import { fileQuote, selectedPassage, type FilePassage } from './file-quote'
-import { FileSelectionNote } from './file-selection-note'
+import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer } from './mention-lines'
 import { resolveFilePath } from './file-location'
 import { copyPaths, isLocalProject } from './operations'
@@ -155,9 +163,79 @@ export function FilePreview({
   const page =
     useHtmlPreview(sessionId, projectPath) && !file.agent && !file.root && isHtmlFile(relPath)
   const root = useRef<HTMLDivElement>(null)
-  const openNoteRef = useRef<(() => void) | null>(null)
   const selected = useSelectedLines(root, projectPath, file, source)
-  const isRenderedMarkdown = rendered(file, source)
+  const allReviews = useFileReviews(panel)
+  const hoveredReviewId = useFileReviewsStore((s) => s.hovered)
+  const fileReviews = useMemo(
+    () =>
+      allReviews
+        .map((item, index) => ({ item, number: index + 1 }))
+        .filter(({ item }) => item.path === file.path),
+    [allReviews, file.path],
+  )
+  const [draftPop, setDraftPop] = useState<{
+    path: string
+    range: [number, number]
+    text: string
+    at: AnchorBox
+  } | null>(null)
+  const activeDraftPop = draftPop?.path === file.path ? draftPop : null
+
+  // Auto-save when leaving the window or switching away from this file.
+  useEffect(() => {
+    const onWindowBlur = () => void autoSaveFile(projectPath, file.path)
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      window.removeEventListener('blur', onWindowBlur)
+      void autoSaveFile(projectPath, file.path)
+    }
+  }, [projectPath, file.path])
+
+  // Clicking blank space or file content auto-dismisses the floating review box without swallowing
+  // the click; unfinished text stays cached per file & line range in `useFileReviewsStore`.
+  useEffect(() => {
+    if (!activeDraftPop) return
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      if (target.closest('[data-file-comment-pop]') || target.closest('.cm-lineNumbers')) return
+      setDraftPop(null)
+    }
+    window.addEventListener('pointerdown', dismiss, true)
+    return () => window.removeEventListener('pointerdown', dismiss, true)
+  }, [activeDraftPop])
+
+  const openGutterPop = useCallback(
+    (range: [number, number], at: AnchorBox) => {
+      const doc = getBuffer(projectPath, file.path)?.state.doc
+      if (!doc) return
+      const passage = linesPassage(doc, range[0], range[1])
+      if (!passage?.lines) return
+      setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+    },
+    [projectPath, file.path],
+  )
+  const openSelectionReview = (): void => {
+    const passage = passageIn(root.current, projectPath, file, source)
+    if (!passage?.lines) return
+    const selRect = root.current
+      ?.querySelector<HTMLElement>('.cm-selectionBackground')
+      ?.getBoundingClientRect()
+    const bodyRect = root.current
+      ?.querySelector<HTMLElement>('.kp-doc__body')
+      ?.getBoundingClientRect()
+    const at: AnchorBox = selRect
+      ? { left: selRect.left, right: selRect.right, top: selRect.top, bottom: selRect.bottom }
+      : bodyRect
+        ? {
+            left: bodyRect.left + 48,
+            right: bodyRect.left + 260,
+            top: bodyRect.top + 24,
+            bottom: bodyRect.top + 48,
+          }
+        : { left: 200, right: 420, top: 160, bottom: 184 }
+    setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+  }
   // With a passage selected, only that passage goes, not the whole file.
   const mention = (): void => {
     if (!sessionId) return
@@ -183,26 +261,42 @@ export function FilePreview({
       ref={root}
       data-file-preview=""
       className="flex min-h-0 flex-1 flex-col"
-      // Anywhere in the pane, so it still saves after a click on one of the bars' buttons.
+      // Anywhere in the pane, so shortcuts still work after clicking toolbar buttons.
       onKeyDown={(event) => {
         if (handleZoomKeys(event, picture?.controls ?? null)) return
-        if (!isMod(event) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 's')
-          return
-        event.preventDefault()
-        void saveFile(projectPath, file.path)
+        if (!isMod(event) || event.altKey || event.shiftKey) return
+        const key = event.key.toLowerCase()
+        if (key === 's') {
+          event.preventDefault()
+          void saveFile(projectPath, file.path)
+        } else if (key === 'l' && sessionId && !file.agent) {
+          event.preventDefault()
+          mention()
+        }
       }}
     >
       <PaneContext
         tools={
           <>
-            {file.dirty && (
-              <PanelButton
-                label={t('preview.save')}
-                shortcut={formatShortcut('Mod+S')}
-                onClick={() => void saveFile(projectPath, file.path)}
-              >
-                <PaneIcon icon={FloppyDiskIcon} />
-              </PanelButton>
+            {file.saving && <span className="kp-doc__status">{t('preview.saving')}</span>}
+            {file.dirty && !file.saving && (
+              <>
+                <PanelButton
+                  label={t('preview.revert')}
+                  skipAutoSave
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => discardEdits(projectPath, file.path)}
+                >
+                  <PaneIcon icon={RotateClockwiseIcon} />
+                </PanelButton>
+                <PanelButton
+                  label={t('preview.save')}
+                  shortcut={formatShortcut('Mod+S')}
+                  onClick={() => void saveFile(projectPath, file.path)}
+                >
+                  <PaneIcon icon={FloppyDiskIcon} />
+                </PanelButton>
+              </>
             )}
             {picture?.pages && (
               <span className="px-1.5 text-xs text-tertiary tabular">
@@ -240,7 +334,7 @@ export function FilePreview({
               </PanelButton>
             )}
             {selected !== null && !file.agent && file.content?.kind === 'text' && (
-              <PanelButton label={t('preview.addNote')} onClick={() => openNoteRef.current?.()}>
+              <PanelButton label={t('preview.addNote')} onClick={openSelectionReview}>
                 <PaneIcon icon={Comment01Icon} />
               </PanelButton>
             )}
@@ -305,16 +399,37 @@ export function FilePreview({
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
       <div className="kp-doc__body">
-        <Body projectPath={projectPath} panel={panel} file={file} onPicture={onPicture} />
-        {!file.agent && file.content?.kind === 'text' && (
-          <FileSelectionNote
-            key={`${projectPath}\0${file.path}\0${isRenderedMarkdown ? 'md' : 'code'}`}
-            root={root}
-            projectPath={projectPath}
-            file={file}
-            isRenderedMarkdown={isRenderedMarkdown}
-            sessionId={sessionId}
-            openNoteRef={openNoteRef}
+        <Body
+          projectPath={projectPath}
+          panel={panel}
+          file={file}
+          onPicture={onPicture}
+          reviews={fileReviews}
+          hoveredReviewId={hoveredReviewId}
+          draftRange={activeDraftPop?.range ?? null}
+          onGutterSelect={file.agent ? undefined : openGutterPop}
+          onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
+        />
+        {activeDraftPop && (
+          <FileCommentPop
+            key={`${activeDraftPop.path}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
+            panel={panel}
+            path={activeDraftPop.path}
+            range={activeDraftPop.range}
+            text={activeDraftPop.text}
+            at={activeDraftPop.at}
+            onCancel={() => setDraftPop(null)}
+            onSubmit={(comment) => {
+              addFileReview(panel, {
+                projectPath,
+                path: activeDraftPop.path,
+                startLine: activeDraftPop.range[0],
+                endLine: activeDraftPop.range[1],
+                text: activeDraftPop.text,
+                comment,
+              })
+              setDraftPop(null)
+            }}
           />
         )}
       </div>
@@ -420,6 +535,8 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
         <button
           type="button"
           className="kp-btn kp-btn--sm"
+          data-skip-autosave=""
+          onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             backToEditor(event.currentTarget)
             discardEdits(projectPath, file.path)
@@ -516,11 +633,21 @@ function Body({
   panel,
   file,
   onPicture,
+  reviews,
+  hoveredReviewId,
+  draftRange,
+  onGutterSelect,
+  onEditorBlur,
 }: {
   projectPath: string
   panel: string
   file: OpenFile
   onPicture: (path: string, picture: Picture | null) => void
+  reviews: readonly { item: FileReviewItem; number: number }[]
+  hoveredReviewId: string | null
+  draftRange: [number, number] | null
+  onGutterSelect?: (range: [number, number], at: AnchorBox) => void
+  onEditorBlur: () => void
 }) {
   const { t } = useTranslation('files')
   const source = useFilesStore((s) => s.markdownSource)
@@ -598,7 +725,17 @@ function Body({
   }
   return (
     <Suspense fallback={<Lines />}>
-      <CodeEditor projectPath={projectPath} panel={panel} file={file} content={content} />
+      <CodeEditor
+        projectPath={projectPath}
+        panel={panel}
+        file={file}
+        content={content}
+        reviews={reviews}
+        hoveredReviewId={hoveredReviewId}
+        draftRange={draftRange}
+        onGutterSelect={onGutterSelect}
+        onEditorBlur={onEditorBlur}
+      />
     </Suspense>
   )
 }

@@ -1,31 +1,33 @@
 // A comment on a passage goes as the passage in a Markdown blockquote with the comment after it.
 
-/** How much of a passage a quote keeps; longer ones end in an ellipsis. */
-export const QUOTE_LIMIT = 2000
+import { fileQuote } from '@renderer/features/files/file-quote'
+import { QUOTE_LIMIT, quoteBlock } from './quote-block'
 
-/** A passage as a blockquote; a line of its own that starts with `>` stays text in the quote. */
-export function quoteBlock(passage: string): string {
-  let quoted = passage
-    .replace(/\r\n?/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-  if (quoted.length > QUOTE_LIMIT) quoted = `${quoted.slice(0, QUOTE_LIMIT).trimEnd()}…`
-  return quoted
-    .split('\n')
-    .map((line) => (line ? `> ${line.replace(/^( {0,3})>/, '$1\\>')}` : '>'))
-    .join('\n')
+export { QUOTE_LIMIT, quoteBlock }
+
+export interface QuotableComment {
+  passage: string
+  comment: string
+  file?: {
+    path: string
+    startLine: number
+    endLine: number
+    text: string
+  }
 }
 
 /**
  * The message the composer sends with comments: each passage quoted with its comment after it, in
  * the order given, then the composer's text. Without comments, the text as it is.
  */
-export function commentsMessage(
-  comments: readonly { passage: string; comment: string }[],
-  text: string,
-): string {
+export function commentsMessage(comments: readonly QuotableComment[], text: string): string {
   if (comments.length === 0) return text
-  const parts = comments.map((c) => `${quoteBlock(c.passage)}\n\n${c.comment.trim()}`)
+  const parts = comments.map((c) => {
+    const quoted = c.file
+      ? fileQuote(c.file.path, { lines: [c.file.startLine, c.file.endLine], text: c.file.text })
+      : quoteBlock(c.passage)
+    return `${quoted}\n\n${c.comment.trim()}`
+  })
   if (text.trim()) parts.push(text.trim())
   return parts.join('\n\n')
 }

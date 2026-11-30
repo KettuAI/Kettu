@@ -1,0 +1,154 @@
+// Pending inline review comments across files of a side panel, plus draft text saved per line
+// range when the floating popover dismisses on outside click.
+
+import { create } from 'zustand'
+
+export interface FileReviewItem {
+  id: string
+  projectPath: string
+  path: string
+  startLine: number
+  endLine: number
+  text: string
+  comment: string
+  createdAt: number
+}
+
+interface FileReviewsStore {
+  byPanel: Record<string, FileReviewItem[]>
+  /** Hovered review id, whose lines highlight in the editor. */
+  hovered: string | null
+  /** Unfinished draft text keyed by `draftKey(panel, path, startLine, endLine)`. */
+  drafts: Record<string, string>
+}
+
+const NO_REVIEWS: FileReviewItem[] = []
+
+export const useFileReviewsStore = create<FileReviewsStore>()(() => ({
+  byPanel: {},
+  hovered: null,
+  drafts: {},
+}))
+
+export const reviewDraftKey = (
+  panel: string,
+  path: string,
+  startLine: number,
+  endLine: number,
+): string => `${panel}\0${path}:${startLine}-${endLine}`
+
+export function reviewsOf(panel: string): FileReviewItem[] {
+  return useFileReviewsStore.getState().byPanel[panel] ?? NO_REVIEWS
+}
+
+export function useFileReviews(panel: string): FileReviewItem[] {
+  return useFileReviewsStore((s) => s.byPanel[panel] ?? NO_REVIEWS)
+}
+
+export function addFileReview(
+  panel: string,
+  item: Omit<FileReviewItem, 'id' | 'createdAt'>,
+): FileReviewItem {
+  const created: FileReviewItem = {
+    ...item,
+    id: crypto.randomUUID(),
+    createdAt: Date.now(),
+  }
+  useFileReviewsStore.setState((s) => {
+    const list = [...(s.byPanel[panel] ?? []), created]
+    const drafts = { ...s.drafts }
+    delete drafts[reviewDraftKey(panel, item.path, item.startLine, item.endLine)]
+    return {
+      byPanel: { ...s.byPanel, [panel]: list },
+      drafts,
+    }
+  })
+  return created
+}
+
+export function editFileReview(panel: string, id: string, comment: string): void {
+  const trimmed = comment.trim()
+  if (!trimmed) return
+  useFileReviewsStore.setState((s) => {
+    const list = s.byPanel[panel]
+    if (!list) return s
+    return {
+      byPanel: {
+        ...s.byPanel,
+        [panel]: list.map((item) => (item.id === id ? { ...item, comment: trimmed } : item)),
+      },
+    }
+  })
+}
+
+export function removeFileReview(panel: string, id: string): void {
+  useFileReviewsStore.setState((s) => {
+    const list = s.byPanel[panel]
+    if (!list) return s
+    const next = list.filter((item) => item.id !== id)
+    const byPanel = { ...s.byPanel }
+    if (next.length > 0) byPanel[panel] = next
+    else delete byPanel[panel]
+    return {
+      byPanel,
+      hovered: s.hovered === id ? null : s.hovered,
+    }
+  })
+}
+
+export function clearFileReviews(panel: string): void {
+  useFileReviewsStore.setState((s) => {
+    if (!s.byPanel[panel]) return s
+    const byPanel = { ...s.byPanel }
+    delete byPanel[panel]
+    return { byPanel, hovered: null }
+  })
+}
+
+export function hoverFileReview(id: string | null): void {
+  if (useFileReviewsStore.getState().hovered !== id) {
+    useFileReviewsStore.setState({ hovered: id })
+  }
+}
+
+export function getReviewDraft(
+  panel: string,
+  path: string,
+  startLine: number,
+  endLine: number,
+): string {
+  return (
+    useFileReviewsStore.getState().drafts[reviewDraftKey(panel, path, startLine, endLine)] ?? ''
+  )
+}
+
+export function setReviewDraft(
+  panel: string,
+  path: string,
+  startLine: number,
+  endLine: number,
+  text: string,
+): void {
+  const key = reviewDraftKey(panel, path, startLine, endLine)
+  useFileReviewsStore.setState((s) => {
+    const drafts = { ...s.drafts }
+    if (text.trim()) drafts[key] = text
+    else delete drafts[key]
+    return { drafts }
+  })
+}
+
+export function clearReviewDraft(
+  panel: string,
+  path: string,
+  startLine: number,
+  endLine: number,
+): void {
+  const key = reviewDraftKey(panel, path, startLine, endLine)
+  useFileReviewsStore.setState((s) => {
+    if (!(key in s.drafts)) return s
+    const drafts = { ...s.drafts }
+    delete drafts[key]
+    return { drafts }
+  })
+}

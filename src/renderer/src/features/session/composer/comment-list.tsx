@@ -6,6 +6,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePane } from '@renderer/features/split/pane-context'
+import { openFile } from '@renderer/stores/files'
 import {
   editComment,
   hoverComment,
@@ -97,11 +98,15 @@ function CommentRow({
         <button
           type="button"
           className="ks-comments__quote"
-          title={comment.passage}
+          title={comment.file ? comment.file.text : comment.passage}
           aria-label={t('comments.show', { number })}
-          onClick={() =>
-            emitAppEvent({ kind: 'reveal-comment', sessionId, paneId, commentId: comment.id })
-          }
+          onClick={() => {
+            if (comment.file) {
+              openFile(comment.file.projectPath, comment.file.path, comment.file.startLine)
+            } else {
+              emitAppEvent({ kind: 'reveal-comment', sessionId, paneId, commentId: comment.id })
+            }
+          }}
         >
           {comment.passage}
         </button>

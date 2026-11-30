@@ -64,8 +64,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { mayLeave } from '@renderer/features/artifacts/unsaved'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { useGonePluginPanes } from '@renderer/features/plugin-views/use-gone-panes'
@@ -103,7 +101,14 @@ import {
   selectDevice,
   useDevicesStore,
 } from '@renderer/stores/devices'
-import { asksBeforeClose, closeFileDoc, notePanel, useFilesStore } from '@renderer/stores/files'
+import {
+  asksBeforeClose,
+  autoSaveFile,
+  closeFileDoc,
+  closeFileTab,
+  notePanel,
+  useFilesStore,
+} from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -141,6 +146,7 @@ import {
   isBoardFloatingNow,
   removeSideTab,
   selectDoc,
+  shownFileTab,
   toggleSidePane,
   toggleTerminal,
   useViewStore,
@@ -266,34 +272,28 @@ const TONE_OF = {
 const NOT_A_DOC = { note: '', preview: false, doc: null } as const
 const NO_DOCS: DocTab[] = []
 
-/** The panel's file, diff and artifact tabs. */
-function useDocItems(panel: string, projectPath: string, hostId: string | null): SurfaceItem[] {
-  const { t, i18n } = useTranslation(['shell', 'files'])
+/** The panel's diff, artifact and plugin tabs; file tabs live inside the Files workspace. */
+function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
+  const { t, i18n } = useTranslation(['shell'])
   const surfaces = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel] ?? NO_DOCS)
   const shown = useViewStore((s) => (isDocKind(s.sidePane[panel]) ? s.sideDoc[panel] : undefined))
-  const files = useFilesStore((s) => s.open[projectPath])
   const artifacts = useArtifactsStore((s) => s.list)
   const sessionId = panelSession(panel)
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
 
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
+    // File tabs live inside the unified Files workspace rather than on the top surface strip.
+    const surfaceDocs = docs.filter((tab) => tab.kind !== 'file')
     // Two tabs of one kind and one name tell themselves apart by their folder.
-    const fileOf = (tab: DocTab) =>
-      tab.kind === 'diff'
-        ? tab.path
-        : tab.kind === 'file'
-          ? (tab.filePath ??
-            (tab.id.includes('\0') ? tab.id.slice(tab.id.indexOf('\0') + 1) : tab.id))
-          : tab.id
     const names = new Map<string, number>()
-    for (const tab of docs) {
-      if (tab.kind === 'artifact' || tab.kind === 'plugin') continue
-      const name = `${tab.kind}:${nameOf(fileOf(tab))}`
+    for (const tab of surfaceDocs) {
+      if (tab.kind !== 'diff') continue
+      const name = `diff:${nameOf(tab.path)}`
       names.set(name, (names.get(name) ?? 0) + 1)
     }
-    return docs.map((tab): SurfaceItem => {
+    return surfaceDocs.map((tab): SurfaceItem => {
       const key = docKey(tab)
       const item = {
         key,
@@ -343,42 +343,22 @@ function useDocItems(panel: string, projectPath: string, hostId: string | null):
           dot: null,
         }
       }
-      const path = fileOf(tab)
+      const path = tab.path
       const name = nameOf(path)
-      const note = names.get(`${tab.kind}:${name}`)! > 1 ? nameOf(folderOf(path)) : ''
-      if (tab.kind === 'diff') {
-        return {
-          ...item,
-          name,
-          note,
-          title: [
-            tab.oldPath ? `${tab.oldPath} \u2192 ${path}` : path,
-            tab.ref ? tab.ref.slice(0, 7) : t('shell:surfaces.uncommitted'),
-          ].join(' \u00b7 '),
-          icon: <PaneIcon icon={GitCompareIcon} size={14} />,
-          dot: null,
-        }
-      }
-      // A file of the agent's own folder carries the agent's mark, and says whose it is.
-      const owner = tab.agent ? agentName(tab.agent.agentId, hostId) : null
-      const dirty = !!files?.some((file) => file.path === tab.id && file.dirty)
-      const rootName = tab.root ? nameOf(tab.root.replace(/\\/g, '/').replace(/\/+$/, '')) : ''
-      const fileNote = note || (rootName && names.get(`${tab.kind}:${name}`)! > 1 ? rootName : '')
-      const fullTitle = rootName ? `${rootName}/${path}` : path
+      const note = names.get(`diff:${name}`)! > 1 ? nameOf(folderOf(path)) : ''
       return {
         ...item,
         name,
-        note: fileNote,
-        title: owner ? `${fullTitle}\n${t('files:tabs.agentFile', { agent: owner })}` : fullTitle,
-        icon: tab.agent ? (
-          <AgentMark agent={tab.agent.agentId} hostId={hostId} size={14} dot={null} />
-        ) : (
-          <FileTypeIcon path={path} className="size-3.5 shrink-0" />
-        ),
-        dot: dirty ? { tone: 'neutral', label: t('files:preview.unsaved') } : null,
+        note,
+        title: [
+          tab.oldPath ? `${tab.oldPath} \u2192 ${path}` : path,
+          tab.ref ? tab.ref.slice(0, 7) : t('shell:surfaces.uncommitted'),
+        ].join(' \u00b7 '),
+        icon: <PaneIcon icon={GitCompareIcon} size={14} />,
+        dot: null,
       }
     })
-  }, [t, i18n.language, docs, shown, files, artifacts, surfaces.plugins, sessionAgent, hostId])
+  }, [t, i18n.language, docs, shown, artifacts, surfaces.plugins, sessionAgent, hostId])
 }
 
 /** The tabs of the kinds a session has one of, in the order they opened. */
@@ -489,7 +469,7 @@ function useSurfaceItems(
   const askingTabs = useThreadsStore(() => askedTabs(sessionId))
   const order = useViewStore((s) => s.sideOrder[panel])
   const singles = useSingleItems(panel, hostId, includeBoard)
-  const docs = useDocItems(panel, projectPath, hostId)
+  const docs = useDocItems(panel, hostId)
 
   const items = useMemo(() => {
     const agent = (id: AgentId | null | undefined) => (id ? agentName(id, hostId) : '')
@@ -834,11 +814,32 @@ export function SurfaceTabs({
     [panel, browserTabs, drop],
   )
 
-  // Mod+W closes the selected tab; in a split the focused side's terminal goes.
+  // Mod+W closes the selected tab; in Files it closes the active file tab first, and in a split
+  // terminal the focused side's terminal goes.
   useEffect(
     () =>
       onAppEvent((event) => {
         if (event.kind !== 'close-side-tab') return
+        const view = useViewStore.getState()
+        if (view.sidePane[panel] === 'files' || view.sidePane[panel] === 'file') {
+          const activeFile = shownFileTab(view, panel)
+          if (activeFile) {
+            const open = useFilesStore
+              .getState()
+              .open[projectPath]?.find((f) => f.path === activeFile.id)
+            if (open?.dirty && !open.changedOnDisk && !open.agent) {
+              void autoSaveFile(projectPath, activeFile.id).then((saved) => {
+                if (saved) closeFileTab(panel, projectPath, activeFile.id)
+                else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
+                  closeFileTab(panel, projectPath, activeFile.id)
+                }
+              })
+            } else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
+              closeFileTab(panel, projectPath, activeFile.id)
+            }
+            return
+          }
+        }
         const terminals = useTerminalsStore.getState()
         const right = terminals.split[panel] ?? null
         const focused = terminals.focusedSide[panel] === 'right' && right ? right : null
@@ -850,7 +851,7 @@ export function SurfaceTabs({
         if (target) requestClose(target)
         else leaveEmptySidePanel(panel)
       }),
-    [items, requestClose, panel],
+    [items, requestClose, panel, projectPath],
   )
 
   const newTerminal = () => {
@@ -998,6 +999,7 @@ export function SurfaceTabs({
         onClose={(path) => {
           const item = items.find((other) => other.kind === 'file' && other.id === path)
           if (item) close(item)
+          else closeFileTab(panel, projectPath, path)
         }}
       />
       <EndTerminal

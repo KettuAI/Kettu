@@ -8,13 +8,52 @@
     "maximize": "最大化",
     "show": "显示",
     "changes": "更改",
-    "allFiles": "所有文件",
+    "allFiles": "全部文件",
+    "agentTurn": "本轮 AI",
     "findFile": "查找文件",
     "openInEditor": "在编辑器中打开",
     "showIgnored": "显示被忽略的文件",
     "close": "关闭面板",
     "title": "文件",
     "more": "更多"
+  },
+  "workspace": {
+    "emptyTitle": "选择一个文件开始查看或编辑",
+    "emptyDescription": "从右侧文件列表打开文件，或按 ⌘P 快速查找；拖拽左侧行号可直接发起代码评审。"
+  },
+  "rail": {
+    "show": "展开文件列表",
+    "hide": "收起文件列表"
+  },
+  "search": {
+    "modeLabel": "搜索模式",
+    "fileMode": "文件",
+    "contentMode": "内容",
+    "filePlaceholder": "筛选文件名…",
+    "contentPlaceholder": "在文件内容中搜索…"
+  },
+  "drag": {
+    "dropToMention": "松手 @引用",
+    "overlaySingle": "松手在对话中引用 {{name}}",
+    "overlayMany": "松手在对话中引用 {{count}} 项",
+    "overlayHint": "将作为 @引用 附加到输入框"
+  },
+  "review": {
+    "addTitle": "为 {{target}} 添加评审意见",
+    "placeholder": "写下针对这几行代码的评审意见…",
+    "addButton": "加入评审",
+    "codeBadge": "附带代码 · {{chars}} 字",
+    "summaryBadge": "超长传概要 · {{chars}} 字",
+    "pendingCount_other": "{{count}} 条待确认评审",
+    "dockLabel": "待确认的代码评审",
+    "summary_other": "共 {{count}} 条评审 · {{files}} 个文件",
+    "clear": "清空",
+    "toComposer": "放入输入框",
+    "confirmSend": "确认评审并发送 ({{count}})",
+    "movedToComposer_other": "已将 {{count}} 条评审放入输入框",
+    "sent_other": "已发送 {{count}} 条评审到对话",
+    "editLabel": "编辑第 {{number}} 条评审",
+    "removeLabel": "移除第 {{number}} 条评审"
   },
   "browser": {
     "empty": "此项目中没有文件。",
@@ -79,6 +118,8 @@
     "sheetsHiddenDescription": "这个工作簿的所有工作表都已隐藏。",
     "sheets": "{{name}}的工作表",
     "unsaved": "有未保存的更改",
+    "saving": "保存中…",
+    "revert": "撤销改动",
     "save": "保存",
     "changedOnDisk": "这个文件在磁盘上被改动了。",
     "reload": "重新载入",
@@ -88,7 +129,11 @@
     "agentFile": "只读：这是 {{agent}} 为这个会话保存的文件，不属于项目。"
   },
   "tabs": {
-    "agentFile": "{{agent}} 的文件，只读"
+    "agentFile": "{{agent}} 的文件，只读",
+    "stripLabel": "已打开的文件",
+    "noneOpen": "暂无打开的文件",
+    "closeOthers": "关闭其他",
+    "closeRight": "关闭右侧"
   },
   "note": {
     "title": "为选区写备注",

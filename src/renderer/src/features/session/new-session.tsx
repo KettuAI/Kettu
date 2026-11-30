@@ -711,7 +711,12 @@ function DraftComposer({
   return (
     <>
       {noAgent && guide && <AgentGuide statuses={guide} />}
-      <div className="ui-as-start__composer kettu-composer" data-variant="new">
+      <div
+        className="ui-as-start__composer kettu-composer"
+        data-composer=""
+        data-composer-session={NEW_SESSION_DRAFT}
+        data-variant="new"
+      >
         <ChatComposer
           field={
             <PromptBox

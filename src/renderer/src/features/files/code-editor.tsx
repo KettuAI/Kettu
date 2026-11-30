@@ -16,13 +16,21 @@ import {
   Transaction,
   type Extension,
 } from '@codemirror/state'
-import { Decoration, GutterMarker, gutterLineClass, keymap, ViewPlugin } from '@codemirror/view'
+import {
+  Decoration,
+  GutterMarker,
+  gutter,
+  gutterLineClass,
+  keymap,
+  ViewPlugin,
+} from '@codemirror/view'
 import { styleTags, tags } from '@lezer/highlight'
 import { basicSetup, EditorView } from 'codemirror'
 import type { FileContent } from '@shared/files'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
+import type { FileReviewItem } from '@renderer/stores/file-reviews'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
@@ -31,6 +39,13 @@ import { lineBreakOf, lineChange } from './editor-text'
 import { nameOf } from './paths'
 
 type TextContent = Extract<FileContent, { kind: 'text' }>
+
+export interface GutterSelectionAnchor {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
 
 /**
  * YAML colored as code blocks color it. Its parser marks keys as property definitions and plain
@@ -73,9 +88,42 @@ const chrome = EditorView.theme({
   },
   '.cm-content': { padding: '8px 0' },
   '.cm-line': { paddingLeft: '0' },
-  '.cm-lineNumbers .cm-gutterElement': { padding: '0 0 0 8px', minWidth: '28px' },
+  '.cm-lineNumbers .cm-gutterElement': {
+    position: 'relative',
+    padding: '0 6px 0 18px',
+    minWidth: '38px',
+    cursor: 'pointer',
+    userSelect: 'none',
+  },
+  '.cm-lineNumbers .cm-gutterElement:hover': {
+    color: 'var(--text-primary)',
+  },
+  '.cm-lineNumbers .cm-gutterElement:hover::before': {
+    content: '"+"',
+    position: 'absolute',
+    left: '4px',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    width: '12px',
+    height: '12px',
+    display: 'inline-grid',
+    placeItems: 'center',
+    borderRadius: '3px',
+    backgroundColor: 'var(--comment-num)',
+    color: 'var(--control-on)',
+    fontSize: '10px',
+    fontWeight: '600',
+    lineHeight: '1',
+  },
   '&.cm-focused .cm-activeLineGutter': { color: 'var(--foreground)' },
   '.cm-foldGutter .cm-gutterElement': { width: '12px', color: 'var(--muted-foreground)' },
+  '.cm-review-gutter': { width: '18px' },
+  '.cm-review-gutter .cm-gutterElement': {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '0',
+  },
   // An image, so the mark shows over the active line's background: the cursor sits on it.
   '.cm-marked-line': {
     backgroundImage: 'linear-gradient(var(--marked-line), var(--marked-line))',
@@ -86,6 +134,16 @@ const chrome = EditorView.theme({
     borderRadius: '2px',
   },
   '.cm-gutterElement.cm-marked-line': { color: 'var(--text-secondary)' },
+  '.cm-review-line': {
+    backgroundImage: 'linear-gradient(var(--comment-mark), var(--comment-mark))',
+  },
+  '.cm-review-line-hover, .cm-review-draft': {
+    backgroundImage: 'linear-gradient(var(--comment-mark-hover), var(--comment-mark-hover))',
+  },
+  '.cm-gutterElement.cm-review-draft': {
+    color: 'var(--control-on)',
+    fontWeight: '600',
+  },
   '.cm-panels': { backgroundColor: 'var(--background)', color: 'var(--foreground)' },
   '.cm-panels.cm-panels-top': { borderBottom: '1px solid var(--border-soft)' },
   '.cm-panels.cm-panels-bottom': { borderTop: '1px solid var(--border-soft)' },
@@ -204,6 +262,124 @@ class MarkedGutter extends GutterMarker {
 }
 const markedGutter = new MarkedGutter()
 
+class DraftGutter extends GutterMarker {
+  override elementClass = 'cm-review-draft'
+}
+const draftGutter = new DraftGutter()
+
+class ReviewPinMarker extends GutterMarker {
+  constructor(
+    readonly number: number,
+    readonly hovered: boolean,
+  ) {
+    super()
+  }
+  override eq(other: ReviewPinMarker): boolean {
+    return this.number === other.number && this.hovered === other.hovered
+  }
+  override toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.className = 'kp-gutter-pin'
+    if (this.hovered) span.dataset.hovered = ''
+    span.textContent = String(this.number)
+    return span
+  }
+}
+
+interface ReviewVisualState {
+  reviews: readonly { id: string; number: number; startLine: number; endLine: number }[]
+  hoveredId: string | null
+  draftRange: [number, number] | null
+}
+
+const EMPTY_REVIEWS: ReviewVisualState = {
+  reviews: [],
+  hoveredId: null,
+  draftRange: null,
+}
+
+const setReviewVisual = StateEffect.define<ReviewVisualState>()
+
+const reviewField = StateField.define<ReviewVisualState>({
+  create: () => EMPTY_REVIEWS,
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(setReviewVisual)) return effect.value
+    return value
+  },
+  provide: (field) => [
+    EditorView.decorations.from(field, (visual) => (view) => {
+      const total = view.state.doc.lines
+      if (total === 0) return Decoration.none
+      const lineTone = new Map<number, 'review' | 'hover' | 'draft'>()
+      for (const item of visual.reviews) {
+        const lo = Math.max(1, Math.min(item.startLine, total))
+        const hi = Math.max(1, Math.min(item.endLine, total))
+        const tone = item.id === visual.hoveredId ? 'hover' : 'review'
+        for (let line = lo; line <= hi; line++) {
+          if (tone === 'hover' || !lineTone.has(line)) lineTone.set(line, tone)
+        }
+      }
+      if (visual.draftRange) {
+        const lo = Math.max(
+          1,
+          Math.min(Math.min(visual.draftRange[0], visual.draftRange[1]), total),
+        )
+        const hi = Math.max(
+          1,
+          Math.min(Math.max(visual.draftRange[0], visual.draftRange[1]), total),
+        )
+        for (let line = lo; line <= hi; line++) lineTone.set(line, 'draft')
+      }
+      if (lineTone.size === 0) return Decoration.none
+      const sorted = [...lineTone.entries()].sort((a, b) => a[0] - b[0])
+      return Decoration.set(
+        sorted.map(([line, tone]) => {
+          const cls =
+            tone === 'draft'
+              ? 'cm-review-draft'
+              : tone === 'hover'
+                ? 'cm-review-line-hover'
+                : 'cm-review-line'
+          return Decoration.line({ class: cls }).range(view.state.doc.line(line).from)
+        }),
+      )
+    }),
+    gutterLineClass.compute([field], (state) => {
+      const { draftRange } = state.field(field)
+      if (!draftRange || state.doc.lines === 0) return RangeSet.empty
+      const lo = Math.max(1, Math.min(Math.min(draftRange[0], draftRange[1]), state.doc.lines))
+      const hi = Math.max(1, Math.min(Math.max(draftRange[0], draftRange[1]), state.doc.lines))
+      const ranges = []
+      for (let line = lo; line <= hi; line++) {
+        ranges.push(draftGutter.range(state.doc.line(line).from))
+      }
+      return RangeSet.of(ranges, true)
+    }),
+  ],
+})
+
+const reviewPinGutter = gutter({
+  class: 'cm-review-gutter',
+  markers: (view) => {
+    const { reviews, hoveredId } = view.state.field(reviewField, false) ?? EMPTY_REVIEWS
+    if (reviews.length === 0 || view.state.doc.lines === 0) return RangeSet.empty
+    const byLine = new Map<number, { number: number; hovered: boolean }>()
+    for (const item of reviews) {
+      const line = Math.max(1, Math.min(item.startLine, view.state.doc.lines))
+      const prev = byLine.get(line)
+      const hovered = item.id === hoveredId
+      if (!prev || hovered) byLine.set(line, { number: item.number, hovered })
+    }
+    const sorted = [...byLine.entries()].sort((a, b) => a[0] - b[0])
+    return RangeSet.of(
+      sorted.map(([line, info]) =>
+        new ReviewPinMarker(info.number, info.hovered).range(view.state.doc.line(line).from),
+      ),
+      true,
+    )
+  },
+})
+
 // The line a reference points at, marked across its number and its text until another one is.
 const markLine = StateEffect.define<number | null>()
 const marked = StateField.define<number | null>({
@@ -273,6 +449,8 @@ function createBuffer(
     readOnly.of(EditorState.readOnly.of(!content.editable)),
     marked,
     noteRange,
+    reviewField,
+    reviewPinGutter,
     chrome,
     EditorView.updateListener.of((update) => {
       buffer.state = update.state
@@ -326,6 +504,32 @@ function reload(
   buffer.base = view.state.doc
 }
 
+/** Resolves the 1-based line number at viewport coordinate `clientY`. */
+function lineNumberAtY(editor: EditorView, clientY: number): number | null {
+  if (editor.state.doc.lines === 0) return null
+  const rect = editor.scrollDOM.getBoundingClientRect()
+  const y = clientY - rect.top + editor.scrollDOM.scrollTop - editor.documentTop + rect.top
+  const block = editor.lineBlockAtHeight(Math.max(0, y))
+  return editor.state.doc.lineAt(block.from).number
+}
+
+/** Viewport bounding box of lines `startLine..endLine`, used to anchor the review popover. */
+function rangeAnchorBox(
+  editor: EditorView,
+  startLine: number,
+  endLine: number,
+): GutterSelectionAnchor {
+  const lo = Math.max(1, Math.min(startLine, editor.state.doc.lines))
+  const hi = Math.max(1, Math.min(endLine, editor.state.doc.lines))
+  const startCoords = editor.coordsAtPos(editor.state.doc.line(lo).from)
+  const endCoords = editor.coordsAtPos(editor.state.doc.line(hi).from)
+  const scroller = editor.scrollDOM.getBoundingClientRect()
+  const top = startCoords?.top ?? scroller.top + 24
+  const bottom = endCoords?.bottom ?? top + 20
+  const left = Math.max(scroller.left + 48, startCoords?.left ?? scroller.left + 48)
+  return { left, top, right: Math.min(scroller.right - 16, left + 220), bottom }
+}
+
 const viewScroll = new Map<string, ReturnType<EditorView['scrollSnapshot']>>()
 
 export default function CodeEditor({
@@ -333,20 +537,40 @@ export default function CodeEditor({
   panel,
   file,
   content,
+  reviews = [],
+  hoveredReviewId = null,
+  draftRange = null,
+  onGutterSelect,
+  onEditorBlur,
 }: {
   projectPath: string
   panel: string
   file: OpenFile
   content: TextContent
+  reviews?: readonly { item: FileReviewItem; number: number }[]
+  hoveredReviewId?: string | null
+  draftRange?: [number, number] | null
+  onGutterSelect?: (range: [number, number], anchor: GutterSelectionAnchor) => void
+  onEditorBlur?: () => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
+  const [draggingRange, setDraggingRange] = useState<[number, number] | null>(null)
   const isDark = useDark()
   const codeThemes = useCodeThemes()
   const codeTheme = isDark ? codeThemes.dark : codeThemes.light
   // The first theme loads with the editor, under its fallback; a later one while the last shows.
   const [first] = useState(() => editorTheme(codeTheme, isDark))
   const colors = useRef(use(first))
+
+  const handleGutterSelect = useEffectEvent(
+    (range: [number, number], anchor: GutterSelectionAnchor) => {
+      onGutterSelect?.(range, anchor)
+    },
+  )
+  const handleBlur = useEffectEvent(() => {
+    onEditorBlur?.()
+  })
 
   // Mount directly with the file's resolved buffer state; a cached buffer keeps its edits,
   // history and scroll position without an intermediate empty EditorView or redundant reconfigure.
@@ -384,8 +608,61 @@ export default function CodeEditor({
       }
     }
     editor.scrollDOM.addEventListener('scroll', remember, { passive: true })
+
+    // Auto-save when focus leaves the editor (skipping clicks on Revert/Discard buttons).
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget as HTMLElement | null
+      if (next && editor.dom.contains(next)) return
+      if (next?.closest('[data-skip-autosave]')) return
+      handleBlur()
+    }
+    editor.dom.addEventListener('focusout', onFocusOut)
+
+    // Gutter click-or-drag selects lines for inline review while leaving the code body purely for editing.
+    let anchorLine: number | null = null
+    let currentLine: number | null = null
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return
+      const target = event.target as HTMLElement | null
+      if (!target?.closest('.cm-lineNumbers')) return
+      const line = lineNumberAtY(editor, event.clientY)
+      if (line === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      anchorLine = line
+      currentLine = line
+      setDraggingRange([line, line])
+      const onMove = (move: PointerEvent) => {
+        if (anchorLine === null) return
+        const hovered = lineNumberAtY(editor, move.clientY)
+        if (hovered !== null && hovered !== currentLine) {
+          currentLine = hovered
+          setDraggingRange([Math.min(anchorLine, hovered), Math.max(anchorLine, hovered)])
+        }
+      }
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        if (anchorLine !== null && currentLine !== null) {
+          const lo = Math.min(anchorLine, currentLine)
+          const hi = Math.max(anchorLine, currentLine)
+          setDraggingRange(null)
+          handleGutterSelect([lo, hi], rangeAnchorBox(editor, lo, hi))
+        }
+        anchorLine = null
+        currentLine = null
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+    }
+    editor.dom.addEventListener('pointerdown', onPointerDown)
+
     return () => {
       editor.scrollDOM.removeEventListener('scroll', remember)
+      editor.dom.removeEventListener('focusout', onFocusOut)
+      editor.dom.removeEventListener('pointerdown', onPointerDown)
       editor.destroy()
       view.current = null
     }
@@ -411,6 +688,25 @@ export default function CodeEditor({
       reload(editor, projectPath, buffer, content, colors.current, file.relativePath ?? file.path)
     }
   }, [projectPath, file.path, file.relativePath, file.dirty, content])
+
+  // Sync inline review highlights, hovered review emphasis, and active gutter-drag/draft selection.
+  useEffect(() => {
+    const editor = view.current
+    if (!editor) return
+    const activeRange = draggingRange ?? draftRange
+    editor.dispatch({
+      effects: setReviewVisual.of({
+        reviews: reviews.map(({ item, number }) => ({
+          id: item.id,
+          number,
+          startLine: item.startLine,
+          endLine: item.endLine,
+        })),
+        hoveredId: hoveredReviewId,
+        draftRange: activeRange,
+      }),
+    })
+  }, [reviews, hoveredReviewId, draftRange, draggingRange, file.path, file.resets])
 
   // Once per request: coming back to a tab leaves the scroll position it had.
   useEffect(() => {

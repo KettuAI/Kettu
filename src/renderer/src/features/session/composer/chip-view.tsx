@@ -5,8 +5,6 @@ import {
   BrowserIcon,
   ComputerTerminal01Icon,
   SmartPhone01Icon,
-  File01Icon,
-  Folder01Icon,
   GlobalIcon,
   PlugSocketIcon,
   SparklesIcon,
@@ -15,6 +13,7 @@ import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
+import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { ReferenceIcon, RepositoryReferenceIcon } from '@renderer/features/git/gh-reference'
 import {
   GitHostContext,
@@ -190,7 +189,11 @@ function ChipBody({ chip, missing, surface }: { chip: Chip; missing: boolean; su
           className="size-4 shrink-0 rounded-[3px] object-cover shadow-[inset_0_0_0_0.5px_var(--border-default)]"
         />
       ) : chip.kind === 'folder' ? (
-        <Glyph icon={Folder01Icon} className="size-3.25 shrink-0 text-tertiary" />
+        <FileTypeIcon
+          path={(chip.path ?? chip.label).replace(/\/+$/, '')}
+          folder
+          className="size-3.5 shrink-0"
+        />
       ) : chip.kind === 'terminal' ? (
         <Glyph icon={ComputerTerminal01Icon} className="size-3.25 shrink-0 text-tertiary" />
       ) : chip.kind === 'page' ? (
@@ -198,7 +201,7 @@ function ChipBody({ chip, missing, surface }: { chip: Chip; missing: boolean; su
       ) : chip.kind === 'device' ? (
         <Glyph icon={SmartPhone01Icon} className="size-3.25 shrink-0 text-tertiary" />
       ) : (
-        <Glyph icon={File01Icon} className="size-3.25 shrink-0 text-tertiary" />
+        <FileTypeIcon path={chip.path ?? chip.label} className="size-3.5 shrink-0" />
       )}
       <span className={cn('min-w-0 truncate', missing && 'line-through decoration-border-strong')}>
         {chip.label}

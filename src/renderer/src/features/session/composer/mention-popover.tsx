@@ -1,4 +1,5 @@
-import { File01Icon, Folder01Icon, GlobalIcon } from '@hugeicons/core-free-icons'
+import { GlobalIcon } from '@hugeicons/core-free-icons'
+import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
 import { pluginText } from '@shared/plugins'
@@ -41,7 +42,6 @@ export function MentionItem({
 }) {
   const { t } = useTranslation('composer')
   const nameStart = row.path.lastIndexOf('/') + 1
-  const icon = row.folder ? Folder01Icon : File01Icon
   const titlePath = row.rootLabel ? `${row.rootLabel}/${row.path}` : row.path
   return (
     <div
@@ -56,7 +56,7 @@ export function MentionItem({
       title={row.folder ? `${titlePath}/` : titlePath}
       className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
     >
-      <Glyph icon={icon} className="size-3.75 shrink-0 text-icon" />
+      <FileTypeIcon path={row.path} folder={row.folder} className="size-4 shrink-0" />
       <span className="min-w-0 flex-1 truncate font-mono text-hint">
         <span className="text-tertiary">
           <Runs text={row.path.slice(0, nameStart)} offset={0} positions={row.positions} />
