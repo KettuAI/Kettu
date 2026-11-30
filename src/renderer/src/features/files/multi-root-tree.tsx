@@ -34,6 +34,8 @@ import { sameRepoPath } from '@renderer/stores/project-repos'
 import { panelSession } from '@renderer/stores/view'
 import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
+import { useAnchoredFileHover } from './file-hover-anchor'
+import { AnchoredFileHoverPopover } from './file-hover-popover'
 import { FileTypeIcon } from './file-type-icon'
 import { mentionPaths } from './mention-lines'
 import { parseRootFileTabId, type WorkspaceRoot } from './multi-root'
@@ -148,6 +150,7 @@ export function MultiRootFileTree({
   changes,
   local,
   collapsed,
+  onOpenFile,
 }: {
   projectPath: string
   roots: readonly WorkspaceRoot[]
@@ -157,6 +160,7 @@ export function MultiRootFileTree({
   changes: ReadonlyMap<string, ChangeStatus>
   local: boolean
   collapsed: number
+  onOpenFile?: () => void
 }) {
   const { t } = useTranslation(['files', 'common', 'composer'])
   const hideIgnored = useFilesStore((s) => s.hideIgnored)
@@ -357,6 +361,7 @@ export function MultiRootFileTree({
   }
 
   const [menuRow, setMenuRow] = useState<MultiRow | null>(null)
+  const hover = useAnchoredFileHover({ suppressed: menuRow !== null })
   const afterMenu = useRef<(() => void) | null>(null)
   const onContextMenu = (event: MouseEvent) => {
     const element = (event.target as HTMLElement).closest<HTMLElement>('[data-multi-key]')
@@ -396,7 +401,10 @@ export function MultiRootFileTree({
           scrollTo={openIndex < 0 ? null : openIndex}
           className="kp-tree__rows"
           initialScroll={initialScroll}
-          onScrollTop={(scroll) => saveColumn(columnKey, { scroll })}
+          onScrollTop={(scroll) => {
+            hover.clear()
+            saveColumn(columnKey, { scroll })
+          }}
           roving
           onRowKey={onRowKey}
           role="tree"
@@ -471,15 +479,42 @@ export function MultiRootFileTree({
                 data-ignored={row.ignored || undefined}
                 style={{ paddingLeft: 8 + row.depth * 14 }}
                 className={row.folder ? 'kp-node kp-node--dir' : 'kp-node'}
+                onPointerEnter={
+                  row.folder
+                    ? undefined
+                    : (event) =>
+                        hover.enter({
+                          key: row.key,
+                          element: event.currentTarget,
+                          source: { kind: 'project', projectPath: row.root.path, path: row.path },
+                          path: row.root.isPrimary ? row.path : `${row.root.label}/${row.path}`,
+                          onOpen: () => {
+                            openFile(projectPath, row.path, null, {
+                              ...PREVIEW,
+                              root: row.root.path,
+                            })
+                            onOpenFile?.()
+                          },
+                        })
+                }
+                onPointerLeave={row.folder ? undefined : hover.leave}
+                onPointerDown={hover.clear}
                 onClick={() => {
+                  hover.clear()
                   setSelected(row.key)
                   if (row.folder) toggleFolder(row.root, row.path)
-                  else openFile(projectPath, row.path, null, { ...PREVIEW, root: row.root.path })
+                  else {
+                    openFile(projectPath, row.path, null, { ...PREVIEW, root: row.root.path })
+                    onOpenFile?.()
+                  }
                 }}
                 onDoubleClick={
                   row.folder
                     ? undefined
-                    : () => openFile(projectPath, row.path, null, { ...KEPT, root: row.root.path })
+                    : () => {
+                        openFile(projectPath, row.path, null, { ...KEPT, root: row.root.path })
+                        onOpenFile?.()
+                      }
                 }
               >
                 <span className="kp-node__chev">
@@ -540,6 +575,7 @@ export function MultiRootFileTree({
           </>
         )}
       </ContextMenuContent>
+      <AnchoredFileHoverPopover hover={hover} side="left" />
     </ContextMenu>
   )
 }

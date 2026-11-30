@@ -9,6 +9,7 @@ import { AutoPublishNotice } from '@renderer/features/artifacts/auto-publish-not
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
 import { BoardDragOverlay } from '@renderer/features/board/drag-overlay'
+import { FileDragOverlay } from '@renderer/features/files/file-drag-overlay'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { MediaViewer } from '@renderer/features/session/media/media-viewer'
 import { HostBanner } from '@renderer/features/shell/host-banner'
@@ -162,6 +163,7 @@ export function App() {
         <GitDialogsHost />
         <LinkConfirmHost />
         <BoardDragOverlay />
+        <FileDragOverlay />
         <Toaster />
         <QuitHint />
       </div>

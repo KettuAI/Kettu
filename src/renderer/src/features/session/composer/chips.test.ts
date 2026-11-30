@@ -231,14 +231,14 @@ describe('composer skill feedback and popover dismissal wiring', () => {
   it('confines composer chip hover previews to the session column boundary and clamps width to --available-width (#3106)', () => {
     expect(promptChips).toContain('collisionBoundary={hoverBoundary}')
     expect(promptChips).toContain('collisionAvoidance={HOVER_COLLISION_AVOIDANCE}')
+    expect(promptChips).toContain('FILE_HOVER_POPUP_SIZE')
     expect(promptChips).toContain(
       'max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
     )
-    // ChipPreview 内部所有固定宽度卡片容器均带 max-w-full，跟随外层 Popup 在窄会话列内收缩。
-    expect(chipPreview).toContain('w-85 max-w-full')
+    // File/folder/image chips delegate to FileHoverPreviewCard; remaining fixed-width cards clamp via max-w-full.
+    expect(chipPreview).toContain('<FileHoverPreviewCard')
     expect(chipPreview).toContain('w-75 max-w-full')
     expect(chipPreview).toContain('w-72 max-w-full')
-    expect(chipPreview).toContain('w-70 max-w-full')
     expect(chipPreview).toContain("cn(REFERENCE_CARD_CLASS, 'max-w-full')")
   })
 })

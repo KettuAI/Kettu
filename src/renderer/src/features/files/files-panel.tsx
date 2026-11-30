@@ -4,9 +4,19 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
+import {
+  DragDropProvider,
+  DragOverlay,
+  PointerSensor,
+  useDraggable,
+  type DragEndEvent,
+  type DragMoveEvent,
+  type DragStartEvent,
+} from '@dnd-kit/react'
 import {
   ArrowRight01Icon,
   CodeIcon,
@@ -20,6 +30,8 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useDefaultLayout } from 'react-resizable-panels'
+import { useShallow } from 'zustand/react/shallow'
 import type { FileSearch } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -32,12 +44,17 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@renderer/components/ui/resizable'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { LineCounts } from '@renderer/features/git/rows'
 import { chooseFiles } from '@renderer/features/session/composer/attachments'
 import { MENTION_LIMIT } from '@renderer/features/session/composer/mentions'
+import { turnChanges } from '@renderer/features/session/turn-work'
 import {
   PaneBody,
   PaneContext,
@@ -48,23 +65,38 @@ import {
 } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
+import { layoutStorage } from '@renderer/lib/storage'
+import { useFileReviews } from '@renderer/stores/file-reviews'
 import {
-  diffId,
   openDiff,
   openFile,
   setHideIgnored,
+  showOpenFile,
   useFilesStore,
   watchFiles,
 } from '@renderer/stores/files'
+import { useGitStore } from '@renderer/stores/git'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { useViewStore } from '@renderer/stores/view'
-import { openGitPane } from '@renderer/features/git/pane/open-pane'
-import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { useThreadsStore } from '@renderer/stores/threads'
+import {
+  fileDocsOf,
+  panelSession,
+  shownFileTab,
+  useViewStore,
+  type FileDocTab,
+} from '@renderer/stores/view'
 import { ChangeBadge } from './change-badge'
-import { useFileChanges, type FileChanges, type ProjectChange } from './changes'
-import { columnOf, saveColumn } from './column'
-import { isLocalProject } from './operations'
+import { useFileChanges } from './changes'
+import { columnOf, saveColumn, type RailScope, type SearchMode } from './column'
+import { finishFileComposerDrag, moveFileComposerDrag, startFileComposerDrag } from './file-drag'
+import { useAnchoredFileHover } from './file-hover-anchor'
+import { AnchoredFileHoverPopover } from './file-hover-popover'
+import { FilePreview, Lines } from './file-preview'
+import { FileReviewDock } from './file-review-dock'
+import { FileTabBar } from './file-tabbar'
 import { FileTree, type TreeEdit } from './file-tree'
+import { FileTypeIcon } from './file-type-icon'
+import { mentionPaths } from './mention-lines'
 import {
   mergeFileSearchResults,
   rankMultiRootPaths,
@@ -75,97 +107,123 @@ import {
 } from './multi-root'
 import { MultiRootFileTree } from './multi-root-tree'
 import { openInEditor } from './open-in-editor'
-import { FileTypeIcon } from './file-type-icon'
-import { folderOf, nameOf, rankPaths, type PathMatch } from './paths'
+import { isLocalProject } from './operations'
+import { folderOf, rankPaths, type PathMatch } from './paths'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { ReplacePrompt } from './upload-prompt'
 import { VirtualRows } from './virtual-rows'
 
 const SEARCH_DELAY_MS = 250
-// A single click in a list opens the preview tab, which the next single click replaces, right
-// after the Files tab; a double click opens a tab that stays.
+/** Above this width the right file rail docks beside the editor; below it slides as a drawer. */
+const WIDE_WORKSPACE_PX = 600
+// A single click opens the preview slot; a double click pins the file tab.
 const PREVIEW = { preview: true, fromPanel: true }
 const KEPT = { fromPanel: true }
-// A change's row: its name, its folder under it.
-const CHANGE_ROW = 40
+// A diff opened from a file's toolbar opens beside the Files surface tab.
+const BESIDE = { preview: true, fromPanel: true }
+
+const pointerDefaults = PointerSensor.defaults.activationConstraints
+const filteredSensors = [
+  PointerSensor.configure({
+    activationConstraints: (event, source) => {
+      const constraints =
+        typeof pointerDefaults === 'function' ? pointerDefaults(event, source) : pointerDefaults
+      return event.pointerType === 'mouse' ? constraints?.slice(1) : constraints
+    },
+  }),
+]
 
 interface FilesPanelProps {
   projectPath: string
-  /** The side panel it shows in, whose row the files it opens become tabs of. */
+  /** The side panel it shows in. */
   panel: string
 }
 
 /**
- * What the Files tab shows in the side panel: the changes or the project's files, each of which
- * opens in a tab of its own. Its context bar switches between Changes and All files, or holds the
- * filter while one is typed.
+ * Unified Files workspace: open file tabs, directly editable file stage, and bottom review dock on
+ * the left; collapsible/resizable file list rail docked on the right (or sliding out as a right
+ * drawer on narrow panes that auto-dismisses when clicking file content or blank space).
  */
 export default function FilesPanel(props: FilesPanelProps) {
-  // Each side panel has its own column, so another session's pane starts from its own.
-  return <FilesPane key={`${props.panel}\0${props.projectPath}`} {...props} />
+  return <FilesWorkspace key={`${props.panel}\0${props.projectPath}`} {...props} />
 }
 
-function FilesPane({ projectPath, panel }: FilesPanelProps) {
+/** Paths touched by the agent in the latest turn of `sessionId`, relative to `projectPath`. */
+function useAgentTurnPaths(sessionId: string | null, projectPath: string): ReadonlySet<string> {
+  const replica = useThreadsStore((s) => (sessionId ? s.replicas[sessionId]?.state : undefined))
+  return useMemo(() => {
+    if (!replica || replica.order.length === 0) return new Set<string>()
+    const entries = replica.order.map((id) => replica.byId[id])
+    // Walk back to the last user prompt so "This turn" focuses on the latest agent work.
+    let start = 0
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i]?.kind === 'user') {
+        start = i
+        break
+      }
+    }
+    const touched = turnChanges(entries.slice(start))
+    const prefix = projectPath.endsWith('/') ? projectPath : `${projectPath}/`
+    const paths = new Set<string>()
+    for (const item of touched) {
+      if (item.deleted) continue
+      const normalized = item.path.replace(/\\/g, '/')
+      if (normalized.startsWith(prefix)) paths.add(normalized.slice(prefix.length))
+      else if (!normalized.startsWith('/')) paths.add(normalized)
+    }
+    return paths
+  }, [replica, projectPath])
+}
+
+function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const { t } = useTranslation(['files', 'common'])
   const columnKey = `${panel}\0${projectPath}`
   const projects = useProjectsStore((s) => s.projects)
   const roots = useMemo(() => resolveWorkspaceRoots(projectPath, projects), [projectPath, projects])
-  const multiRoot = roots.length > 1
   const rootPathsKey = roots.map((r) => r.path).join('\0')
-  // The file the panel showed last, which the lists mark.
-  const openPath = useViewStore((s) => fileOfKey(s.sideDoc[panel]))
-  const isRepo = useGitStore((s) => !!s.status[projectPath]?.repo)
-  // Editors open folders on this computer only.
-  const local = isLocalProject(projectPath)
-  const [query, setQuery] = useState(() => columnOf(columnKey).query)
-  const [searching, setSearching] = useState(() => columnOf(columnKey).searching)
+  const sessionId = panelSession(panel)
+  const fileTabs = useViewStore(useShallow((s) => fileDocsOf(s, panel)))
+  const activeTab = useViewStore((s) => shownFileTab(s, panel))
+  const openPath = activeTab?.id
+  const reviews = useFileReviews(panel)
   const changes = useFileChanges(projectPath)
-  const changed = changes.list?.length ?? 0
-  // The changes first when there are any as the pane opens; after that the column stays where it
-  // is, and new changes only count on its Changes tab. A folder without git has only its files.
-  const [chosenMode, setMode] = useState(() => columnOf(columnKey).mode)
-  const opening = changed > 0 ? 'changes' : 'all'
-  if (chosenMode === null && isRepo && (changes.list !== null || changes.error !== null)) {
-    setMode(opening)
-  }
-  const mode = !isRepo || searching ? 'all' : (chosenMode ?? opening)
-  // A name typed in the tree for a new file or folder or a rename, and Collapse all's count.
-  const [edit, setEdit] = useState<TreeEdit | null>(null)
-  const [collapsed, setCollapsed] = useState(0)
-  const hideIgnored = useFilesStore((s) => s.hideIgnored)
-  // A folder with no files yet, as a new scratch session's, has nothing to list or open, so the
-  // pane says so once, in its middle, instead of in each half, until a file is being made.
-  const primaryBare = useFilesStore((s) => {
-    const files = s.byProject[projectPath]
-    if (!files || files.error) return false
-    const { paths, folders, ignored, ignoredFolders } = files
-    return paths.length + folders.length + ignored.length + ignoredFolders.length === 0
-  })
-  const bare = !multiRoot && primaryBare && edit === null
-  const listed = useFilesStore((s) => !!s.byProject[projectPath] && !s.byProject[projectPath].error)
-  // New file and New folder go into the project's folder, in the tree, shown for them.
-  const startNew = (type: 'file' | 'folder') => {
-    stopSearching()
-    setMode('all')
-    setEdit({ kind: 'new', folder: '', type })
-  }
-  // Chosen files go into the tree's chosen folder, or the project's when the tree is not shown.
-  const uploadRef = useRef<((incoming: Incoming[]) => void) | null>(null)
-  const uploadChosen = (files: File[]) => {
-    const incoming = files.map((file) => ({ file, folder: false }))
-    if (incoming.length === 0) return
-    if (uploadRef.current) return uploadRef.current(incoming)
-    stopSearching()
-    setMode('all')
-    void uploadInto(projectPath, panel, '', incoming)
-  }
-  // An empty folder shows no tree, so a drop anywhere on it goes into the project's folder.
-  const emptyDrop = useUploadDrop(
-    () => '',
-    (folder, incoming) => void uploadInto(projectPath, panel, folder, incoming),
-  )
+  const agentTurnPaths = useAgentTurnPaths(sessionId, projectPath)
+  const isRepo = useGitStore((s) => !!s.status[projectPath]?.repo)
+  const local = isLocalProject(projectPath)
 
-  // The list follows the files while the pane shows; multi-folder projects watch every root.
+  const reviewCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
+    return counts
+  }, [reviews])
+
+  const wsRef = useRef<HTMLDivElement>(null)
+  const [wide, setWide] = useState(true)
+  useEffect(() => {
+    const el = wsRef.current
+    if (!el) return
+    const check = () => setWide(el.clientWidth >= WIDE_WORKSPACE_PX)
+    check()
+    const observer = new ResizeObserver(check)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const [railPref, setRailPref] = useState<boolean | null>(() => columnOf(columnKey).railOpen)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const railOpen = wide ? (railPref ?? true) : drawerOpen
+
+  const toggleRail = () => {
+    if (wide) {
+      const next = !railOpen
+      setRailPref(next)
+      saveColumn(columnKey, { railOpen: next })
+    } else {
+      setDrawerOpen((open) => !open)
+    }
+  }
+
+  // Keep file lists fresh while the Files workspace is shown; multi-folder projects watch every root.
   useEffect(() => {
     const paths = rootPathsKey ? rootPathsKey.split('\0') : [projectPath]
     const stops = paths.map((path) => watchFiles(path))
@@ -174,34 +232,116 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
     }
   }, [projectPath, rootPathsKey])
 
-  useEffect(() => {
-    saveColumn(columnKey, { mode: chosenMode, query, searching })
-  }, [columnKey, chosenMode, query, searching])
+  const [query, setQuery] = useState(() => columnOf(columnKey).query)
+  const [searchMode, setSearchMode] = useState<SearchMode>(() => columnOf(columnKey).searchMode)
+  const [scope, setScope] = useState<RailScope>(() => columnOf(columnKey).scope)
+  const [searching, setSearching] = useState(() => columnOf(columnKey).searching)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const [edit, setEdit] = useState<TreeEdit | null>(null)
+  const [collapsed, setCollapsed] = useState(0)
 
-  const stopSearching = (): void => {
-    setQuery('')
-    setSearching(false)
+  useEffect(() => {
+    saveColumn(columnKey, { scope, searchMode, query, searching })
+  }, [columnKey, scope, searchMode, query, searching])
+
+  const effectiveScope: RailScope = agentTurnPaths.size > 0 ? scope : 'all'
+
+  const railLayout = useDefaultLayout({
+    id: 'files-right-rail',
+    panelIds: railOpen && wide ? ['files-stage', 'files-rail'] : ['files-stage'],
+    storage: layoutStorage,
+    onlySaveAfterUserInteractions: true,
+  })
+
+  const focusSearch = () => {
+    if (wide) {
+      if (!railOpen) {
+        setRailPref(true)
+        saveColumn(columnKey, { railOpen: true })
+      }
+    } else {
+      setDrawerOpen(true)
+    }
+    setSearching(true)
+    requestAnimationFrame(() => searchInputRef.current?.focus())
   }
 
-  const treeList =
-    mode === 'changes' ? (
-      <ChangesList projectPath={projectPath} panel={panel} changes={changes} />
-    ) : (
-      <Browser
-        projectPath={projectPath}
-        roots={roots}
+  const dismissNarrowDrawer = () => {
+    if (!wide && drawerOpen) setDrawerOpen(false)
+  }
+
+  const stage = (
+    <div className="kp-files-ws__stage" onPointerDown={() => dismissNarrowDrawer()}>
+      <FileTabBar
         panel={panel}
-        columnKey={columnKey}
-        query={query}
-        openPath={openPath}
-        changes={changes.byPath}
-        local={local}
-        edit={edit}
-        onEdit={setEdit}
-        collapsed={collapsed}
-        uploadRef={uploadRef}
+        projectPath={projectPath}
+        tabs={fileTabs}
+        activePath={openPath ?? null}
+        railOpen={railOpen}
+        onToggleRail={toggleRail}
       />
-    )
+      <div className="kp-files-ws__doc">
+        {activeTab ? (
+          <ActiveFileDoc
+            key={activeTab.id}
+            projectPath={projectPath}
+            panel={panel}
+            tab={activeTab}
+          />
+        ) : (
+          <PaneEmpty
+            icon={<PaneIcon icon={Folder01Icon} size={20} />}
+            title={t('workspace.emptyTitle')}
+            text={t('workspace.emptyDescription')}
+          >
+            {!railOpen && (
+              <button type="button" className="kp-btn mt-2" onClick={toggleRail}>
+                {t('rail.show')}
+              </button>
+            )}
+          </PaneEmpty>
+        )}
+      </div>
+      <FileReviewDock panel={panel} projectPath={projectPath} />
+    </div>
+  )
+
+  const rail = (
+    <FilesRail
+      projectPath={projectPath}
+      roots={roots}
+      panel={panel}
+      sessionId={sessionId}
+      columnKey={columnKey}
+      openPath={openPath}
+      changes={changes.byPath}
+      reviewCounts={reviewCounts}
+      agentTurnPaths={agentTurnPaths}
+      isRepo={isRepo}
+      local={local}
+      query={query}
+      onQueryChange={(next) => {
+        if (next.startsWith('?') && searchMode === 'file') {
+          setSearchMode('content')
+          setQuery(next.slice(1))
+        } else {
+          setQuery(next)
+        }
+      }}
+      searchMode={searchMode}
+      onSearchModeChange={setSearchMode}
+      scope={effectiveScope}
+      onScopeChange={setScope}
+      searching={searching}
+      onSearchingChange={setSearching}
+      searchInputRef={searchInputRef}
+      edit={edit}
+      onEdit={setEdit}
+      collapsed={collapsed}
+      onCollapseAll={() => setCollapsed((count) => count + 1)}
+      onOpenFile={!wide ? () => setDrawerOpen(false) : undefined}
+    />
+  )
 
   return (
     <PaneBody
@@ -210,14 +350,208 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
         if (event.nativeEvent.isComposing) return
         if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
           event.preventDefault()
-          setSearching(true)
+          focusSearch()
         }
       }}
     >
+      <div ref={wsRef} className="kp-files-ws">
+        {wide ? (
+          <ResizablePanelGroup
+            orientation="horizontal"
+            defaultLayout={railLayout.defaultLayout}
+            onLayoutChanged={railLayout.onLayoutChanged}
+            className="h-full min-h-0 flex-1"
+          >
+            <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
+              {stage}
+            </ResizablePanel>
+            {railOpen && (
+              <>
+                <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
+                <ResizablePanel
+                  id="files-rail"
+                  defaultSize="236px"
+                  minSize={180}
+                  maxSize={380}
+                  groupResizeBehavior="preserve-pixel-size"
+                  className="min-w-0"
+                >
+                  <aside className="kp-rail" aria-label={t('panel.title')}>
+                    {rail}
+                  </aside>
+                </ResizablePanel>
+              </>
+            )}
+          </ResizablePanelGroup>
+        ) : (
+          <div className="relative flex min-h-0 flex-1">
+            {stage}
+            {drawerOpen && (
+              <aside
+                className="kp-rail kp-rail--drawer"
+                aria-label={t('panel.title')}
+                onPointerDown={(event) => event.stopPropagation()}
+              >
+                {rail}
+              </aside>
+            )}
+          </div>
+        )}
+      </div>
+      <ReplacePrompt panel={panel} />
+    </PaneBody>
+  )
+}
+
+function ActiveFileDoc({
+  projectPath,
+  panel,
+  tab,
+}: {
+  projectPath: string
+  panel: string
+  tab: FileDocTab
+}) {
+  const file = useFilesStore((s) => s.open[projectPath]?.find((other) => other.path === tab.id))
+  const changeRoot = tab.root ?? projectPath
+  const relPath = tab.filePath ?? tab.id
+  const changes = useFileChanges(changeRoot)
+  useEffect(() => {
+    showOpenFile(projectPath, tab)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectPath, tab.id])
+  const change = tab.agent ? undefined : changes.list?.find((other) => other.path === relPath)
+
+  return (
+    <div className="kp-doc">
+      {file ? (
+        <FilePreview
+          projectPath={projectPath}
+          panel={panel}
+          file={file}
+          change={change?.file.status}
+          onShowDiff={
+            change
+              ? () =>
+                  openDiff(
+                    projectPath,
+                    {
+                      path: change.file.path,
+                      oldPath: change.file.oldPath,
+                      ref: null,
+                      projectFile: change.file.status === 'deleted' ? null : change.path,
+                      ...(tab.root && tab.root !== projectPath && { repoPath: tab.root }),
+                    },
+                    BESIDE,
+                  )
+              : undefined
+          }
+        />
+      ) : (
+        <Lines />
+      )}
+    </div>
+  )
+}
+
+interface FilesRailProps {
+  projectPath: string
+  roots: readonly WorkspaceRoot[]
+  panel: string
+  sessionId: string | null
+  columnKey: string
+  openPath: string | undefined
+  changes: ReadonlyMap<string, ChangeStatus>
+  reviewCounts: ReadonlyMap<string, number>
+  agentTurnPaths: ReadonlySet<string>
+  isRepo: boolean
+  local: boolean
+  query: string
+  onQueryChange: (query: string) => void
+  searchMode: SearchMode
+  onSearchModeChange: (mode: SearchMode) => void
+  scope: RailScope
+  onScopeChange: (scope: RailScope) => void
+  searching: boolean
+  onSearchingChange: (searching: boolean) => void
+  searchInputRef: RefObject<HTMLInputElement | null>
+  edit: TreeEdit | null
+  onEdit: (edit: TreeEdit | null) => void
+  collapsed: number
+  onCollapseAll: () => void
+  onOpenFile?: () => void
+}
+
+function FilesRail({
+  projectPath,
+  roots,
+  panel,
+  sessionId,
+  columnKey,
+  openPath,
+  changes,
+  reviewCounts,
+  agentTurnPaths,
+  isRepo,
+  local,
+  query,
+  onQueryChange,
+  searchMode,
+  onSearchModeChange,
+  scope,
+  onScopeChange,
+  searching,
+  onSearchingChange,
+  searchInputRef,
+  edit,
+  onEdit,
+  collapsed,
+  onCollapseAll,
+  onOpenFile,
+}: FilesRailProps) {
+  const { t } = useTranslation(['files', 'common'])
+  const multiRoot = roots.length > 1
+  const hideIgnored = useFilesStore((s) => s.hideIgnored)
+  const primaryBare = useFilesStore((s) => {
+    const files = s.byProject[projectPath]
+    if (!files || files.error) return false
+    const { paths, folders, ignored, ignoredFolders } = files
+    return paths.length + folders.length + ignored.length + ignoredFolders.length === 0
+  })
+  const bare = !multiRoot && primaryBare && edit === null
+  const listed = useFilesStore((s) => !!s.byProject[projectPath] && !s.byProject[projectPath].error)
+
+  const stopSearching = () => {
+    onQueryChange('')
+    onSearchingChange(false)
+  }
+
+  const startNew = (type: 'file' | 'folder') => {
+    stopSearching()
+    onScopeChange('all')
+    onEdit({ kind: 'new', folder: '', type })
+  }
+
+  const uploadRef = useRef<((incoming: Incoming[]) => void) | null>(null)
+  const uploadChosen = (files: File[]) => {
+    const incoming = files.map((file) => ({ file, folder: false }))
+    if (incoming.length === 0) return
+    if (uploadRef.current) return uploadRef.current(incoming)
+    stopSearching()
+    void uploadInto(projectPath, panel, '', incoming)
+  }
+
+  const emptyDrop = useUploadDrop(
+    () => '',
+    (folder, incoming) => void uploadInto(projectPath, panel, folder, incoming),
+  )
+
+  return (
+    <>
       <PaneContext
         tools={
           <>
-            {listed && (mode === 'all' || bare) && (
+            {listed && (
               <>
                 {!multiRoot && (
                   <>
@@ -229,11 +563,8 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
                     </PanelButton>
                   </>
                 )}
-                {!bare && !searching && (
-                  <PanelButton
-                    label={t('tree.collapseAll')}
-                    onClick={() => setCollapsed((count) => count + 1)}
-                  >
+                {!bare && !query.trim() && (
+                  <PanelButton label={t('tree.collapseAll')} onClick={onCollapseAll}>
                     <PaneIcon icon={MinusSignSquareIcon} />
                   </PanelButton>
                 )}
@@ -260,7 +591,6 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
                   <TooltipContent>{t('panel.more')}</TooltipContent>
                 </Tooltip>
                 <DropdownMenuContent align="end" className="w-56">
-                  {/* The browser's picker opens while the click lasts. */}
                   {isWeb && listed && (
                     <DropdownMenuItem
                       onClick={() => void chooseFiles().then((files) => uploadChosen(files))}
@@ -271,7 +601,10 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
                   )}
                   {!bare && (
                     <DropdownMenuItem
-                      onClick={() => (searching ? stopSearching() : setSearching(true))}
+                      onClick={() => {
+                        onSearchingChange(true)
+                        requestAnimationFrame(() => searchInputRef.current?.focus())
+                      }}
                     >
                       <PaneIcon icon={Search01Icon} size={16} />
                       {t('panel.findFile')}
@@ -290,7 +623,7 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
                       {t('panel.openInEditor')}
                     </DropdownMenuItem>
                   )}
-                  {isRepo && mode === 'all' && !bare && (
+                  {isRepo && !bare && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuCheckboxItem
@@ -308,43 +641,84 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
           </>
         }
       >
-        {searching ? (
-          <label className="kp-find">
+        <span className="kp-ctx__place">
+          <b>{t('panel.title')}</b>
+        </span>
+      </PaneContext>
+
+      {!bare && (
+        <div className="kp-rail__search">
+          <div className="kp-find kp-find--rail" data-active={searching || !!query || undefined}>
             <PaneIcon icon={Search01Icon} size={14} />
             <input
+              ref={searchInputRef}
               value={query}
-              autoFocus
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => event.key === 'Escape' && stopSearching()}
-              onBlur={() => query === '' && setSearching(false)}
-              placeholder={t('panel.filterPlaceholder')}
+              onFocus={() => onSearchingChange(true)}
+              onBlur={() => {
+                if (!query) onSearchingChange(false)
+              }}
+              onChange={(event) => onQueryChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  stopSearching()
+                  event.currentTarget.blur()
+                }
+              }}
+              placeholder={
+                searchMode === 'content'
+                  ? t('search.contentPlaceholder')
+                  : t('search.filePlaceholder')
+              }
               aria-label={t('panel.filterLabel')}
               spellCheck={false}
             />
-            <kbd>esc</kbd>
-          </label>
-        ) : isRepo ? (
-          <SegmentedControl
-            aria-label={t('panel.show')}
-            variant="tray"
-            size="sm"
-            value={mode}
-            onChange={setMode}
-            options={[
-              {
-                value: 'changes',
-                label: t('panel.changes'),
-                ...(changed > 0 && { count: changed }),
-              },
-              { value: 'all', label: t('panel.allFiles') },
-            ]}
-          />
-        ) : (
-          <span className="kp-ctx__place">
-            <b>{t('panel.title')}</b>
-          </span>
-        )}
-      </PaneContext>
+            <div className="kp-find__modes" role="group" aria-label={t('search.modeLabel')}>
+              <button
+                type="button"
+                className="kp-find__mode"
+                aria-pressed={searchMode === 'file'}
+                onClick={() => {
+                  onSearchModeChange('file')
+                  searchInputRef.current?.focus()
+                }}
+              >
+                {t('search.fileMode')}
+              </button>
+              <button
+                type="button"
+                className="kp-find__mode"
+                aria-pressed={searchMode === 'content'}
+                onClick={() => {
+                  onSearchModeChange('content')
+                  searchInputRef.current?.focus()
+                }}
+              >
+                {t('search.contentMode')}
+              </button>
+            </div>
+          </div>
+          {!multiRoot && agentTurnPaths.size > 0 && !query.trim() && (
+            <div className="kp-rail__scope">
+              <SegmentedControl
+                aria-label={t('panel.show')}
+                variant="tray"
+                size="sm"
+                value={scope}
+                onChange={onScopeChange}
+                options={[
+                  { value: 'all', label: t('panel.allFiles') },
+                  {
+                    value: 'turn',
+                    label: t('panel.agentTurn'),
+                    count: agentTurnPaths.size,
+                  },
+                ]}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="kp-body">
         {bare ? (
           <div
@@ -359,214 +733,70 @@ function FilesPane({ projectPath, panel }: FilesPanelProps) {
             />
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">{treeList}</div>
-        )}
-        {mode === 'changes' && !bare && (
-          <ChangesFoot projectPath={projectPath} panel={panel} changes={changes} />
+          <div className="flex min-h-0 flex-1 flex-col">
+            <Browser
+              projectPath={projectPath}
+              roots={roots}
+              panel={panel}
+              sessionId={sessionId}
+              columnKey={columnKey}
+              query={query}
+              searchMode={searchMode}
+              openPath={openPath}
+              changes={changes}
+              reviewCounts={reviewCounts}
+              onlyPaths={scope === 'turn' ? agentTurnPaths : null}
+              local={local}
+              edit={edit}
+              onEdit={onEdit}
+              collapsed={collapsed}
+              uploadRef={uploadRef}
+              onOpenFile={onOpenFile}
+            />
+          </div>
         )}
       </div>
-      <ReplacePrompt panel={panel} />
-    </PaneBody>
+    </>
   )
 }
 
-/** The file a tab's key names, when it is a file's. */
-const fileOfKey = (key: string | undefined): string | undefined =>
-  key?.startsWith('file:') ? key.slice('file:'.length) : undefined
-
-/** The listed change the panel's tab shows or showed last: its diff, or the file itself. */
-function useShownChange(panel: string, list: ProjectChange[] | null): ProjectChange | undefined {
-  const key = useViewStore((s) => s.sideDoc[panel])
-  return list?.find(
-    (change) =>
-      key === `diff:${diffId({ path: change.file.path, ref: null })}` ||
-      key === `file:${change.path}`,
-  )
-}
-
-/** Opens the working tree's change to a listed file in a diff tab. */
-function showChange(projectPath: string, change: ProjectChange, kept: boolean): void {
-  openDiff(
-    projectPath,
-    {
-      path: change.file.path,
-      oldPath: change.file.oldPath,
-      ref: null,
-      projectFile: change.file.status === 'deleted' ? null : change.path,
-    },
-    kept ? KEPT : PREVIEW,
-  )
-}
-
-/** The uncommitted changes, one row each: the file's name with its folder under it. */
-function ChangesList({
-  projectPath,
-  panel,
-  changes,
-}: {
-  projectPath: string
-  panel: string
-  changes: FileChanges
-}) {
-  const { t } = useTranslation('files')
-  const list = changes.list
-  const shown = useShownChange(panel, list)
-
-  if (!list) {
-    return changes.error ? <Message tone="error">{changes.error}</Message> : <LoadingRows />
-  }
-  if (list.length === 0) {
-    return <PaneEmpty title={t('changes.emptyTitle')} text={t('changes.emptyDescription')} />
-  }
-  return (
-    <VirtualRows count={list.length} rowHeight={CHANGE_ROW} className="kp-tree" roving>
-      {(i, tabIndex) => {
-        const change = list[i]!
-        return (
-          <ChangeRow
-            key={change.path}
-            change={change}
-            selected={change === shown}
-            tabIndex={tabIndex}
-            onOpen={() => showChange(projectPath, change, false)}
-            onKeep={() => showChange(projectPath, change, true)}
-          />
-        )
-      }}
-    </VirtualRows>
-  )
-}
-
-function ChangeRow({
-  change,
-  selected,
-  tabIndex,
-  onOpen,
-  onKeep,
-}: {
-  change: ProjectChange
-  selected: boolean
-  tabIndex: number | undefined
-  onOpen: () => void
-  onKeep: () => void
-}) {
-  const folder = folderOf(change.path)
-  return (
-    <button
-      type="button"
-      tabIndex={tabIndex}
-      className="kp-node kp-node--change"
-      aria-current={selected || undefined}
-      title={change.file.oldPath ? `${change.file.oldPath} → ${change.path}` : change.path}
-      onClick={onOpen}
-      onDoubleClick={onKeep}
-    >
-      <FileTypeIcon path={change.path} className="size-4" />
-      <span className="kp-node__name">
-        <span>{nameOf(change.path)}</span>
-        {folder && <small>{folder}</small>}
-      </span>
-      <ChangeBadge status={change.file.status} />
-    </button>
-  )
-}
-
-/** Under the changes: how many and how large, with Discard for the shown one and Commit… */
-function ChangesFoot({
-  projectPath,
-  panel,
-  changes,
-}: {
-  projectPath: string
-  panel: string
-  changes: FileChanges
-}) {
-  const { t } = useTranslation('files')
-  const selected = useShownChange(panel, changes.list)
-  const totals = useGitStore((s) => s.status[projectPath]?.changes ?? null)
-  const blocked = useGitStore(
-    (s) =>
-      !!s.status[projectPath]?.operation || (s.status[projectPath]?.changes.conflicted ?? 0) > 0,
-  )
-  const list = changes.list
-  if (!list || list.length === 0) return null
-  return (
-    <div className="kp-files__foot">
-      <span className="inline-flex items-center gap-1.5 tabular">
-        {t('changes.files', { count: list.length })}
-        {totals && (
-          <>
-            <span aria-hidden>·</span>
-            <LineCounts insertions={totals.insertions} deletions={totals.deletions} />
-          </>
-        )}
-      </span>
-      <span className="kp-files__acts">
-        <Tooltip>
-          <TooltipTrigger render={<span className="inline-flex" />}>
-            <button
-              type="button"
-              className="kp-btn kp-btn--sm"
-              disabled={!selected || selected.file.status === 'conflicted' || blocked}
-              onClick={() =>
-                selected &&
-                openGitDialog(projectPath, { kind: 'discard', paths: [selected.file.path] })
-              }
-            >
-              {t('changes.discard')}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>
-            {selected
-              ? t('changes.discardFile', { name: nameOf(selected.path) })
-              : t('changes.discardPick')}
-          </TooltipContent>
-        </Tooltip>
-        <button
-          type="button"
-          className="kp-btn kp-btn--sm kp-btn--solid"
-          disabled={blocked}
-          onClick={() =>
-            openGitPane(projectPath, {
-              tab: 'changes',
-              commit: { only: list.map((c) => c.file.path), andPush: false },
-            })
-          }
-        >
-          {t('changes.commit')}
-        </button>
-      </span>
-    </div>
-  )
-}
-
-/** The tree, the filter's matches or the search's lines, by what is typed. */
+/** The tree, the filter's matches or the search's lines, by search mode and typed query. */
 function Browser({
   projectPath,
   roots,
   panel,
+  sessionId,
   columnKey,
   query,
+  searchMode,
   openPath,
   changes,
+  reviewCounts,
+  onlyPaths,
   local,
   edit,
   onEdit,
   collapsed,
   uploadRef,
+  onOpenFile,
 }: {
   projectPath: string
   roots: readonly WorkspaceRoot[]
   panel: string
+  sessionId: string | null
   columnKey: string
   query: string
+  searchMode: SearchMode
   openPath: string | undefined
   changes: ReadonlyMap<string, ChangeStatus>
+  reviewCounts: ReadonlyMap<string, number>
+  onlyPaths: ReadonlySet<string> | null
   local: boolean
   edit: TreeEdit | null
   onEdit: (edit: TreeEdit | null) => void
   collapsed: number
   uploadRef: RefObject<((incoming: Incoming[]) => void) | null>
+  onOpenFile?: () => void
 }) {
   const multiRoot = roots.length > 1
   const files = useFilesStore((s) => s.byProject[projectPath])
@@ -576,8 +806,15 @@ function Browser({
       return <Message tone="error">{files.error}</Message>
     }
   }
-  if (query.startsWith('?')) {
-    return <SearchResults projectPath={projectPath} roots={roots} query={query.slice(1).trim()} />
+  if (searchMode === 'content' && query.trim()) {
+    return (
+      <SearchResults
+        projectPath={projectPath}
+        roots={roots}
+        query={query.trim()}
+        onOpenFile={onOpenFile}
+      />
+    )
   }
   if (query.trim()) {
     if (multiRoot) {
@@ -585,19 +822,25 @@ function Browser({
         <MultiRootFilteredList
           projectPath={projectPath}
           roots={roots}
+          sessionId={sessionId}
           query={query}
           openPath={openPath}
           changes={changes}
+          reviewCounts={reviewCounts}
+          onOpenFile={onOpenFile}
         />
       )
     }
     return (
       <FilteredList
         projectPath={projectPath}
+        sessionId={sessionId}
         paths={files!.paths}
         query={query}
         openPath={openPath}
         changes={changes}
+        reviewCounts={reviewCounts}
+        onOpenFile={onOpenFile}
       />
     )
   }
@@ -612,6 +855,7 @@ function Browser({
         changes={changes}
         local={local}
         collapsed={collapsed}
+        onOpenFile={onOpenFile}
       />
     )
   }
@@ -623,11 +867,14 @@ function Browser({
       files={files!}
       openPath={openPath}
       changes={changes}
+      reviewCounts={reviewCounts}
+      onlyPaths={onlyPaths}
       local={local}
       edit={edit}
       onEdit={onEdit}
       collapsed={collapsed}
       uploadRef={uploadRef}
+      onOpenFile={onOpenFile}
     />
   )
 }
@@ -635,19 +882,26 @@ function Browser({
 function MultiRootFilteredList({
   projectPath,
   roots,
+  sessionId,
   query,
   openPath,
   changes,
+  reviewCounts,
+  onOpenFile,
 }: {
   projectPath: string
   roots: readonly WorkspaceRoot[]
+  sessionId: string | null
   query: string
   openPath: string | undefined
   changes: ReadonlyMap<string, ChangeStatus>
+  reviewCounts: ReadonlyMap<string, number>
+  onOpenFile?: () => void
 }) {
-  const { t } = useTranslation('files')
+  const { t } = useTranslation(['files', 'composer'])
   const byProject = useFilesStore((s) => s.byProject)
   const typed = useDeferredValue(query)
+  const hover = useAnchoredFileHover()
   const { matches, total } = useMemo(
     () =>
       rankMultiRootPaths(
@@ -659,80 +913,210 @@ function MultiRootFilteredList({
   )
   const anyLoaded = roots.some((root) => byProject[root.path] !== undefined)
   if (!anyLoaded) return <LoadingRows />
-  if (total === 0) return <Message>{t('browser.noMatch', { query: typed.trim() })}</Message>
+  if (total === 0) return <Message>{t('files:browser.noMatch', { query: typed.trim() })}</Message>
   const more = total - matches.length
+
+  const onDragStart = (event: DragStartEvent) => {
+    const data = event.operation.source?.data as
+      { path?: string; rootPath?: string; displayPath?: string } | undefined
+    if (!data?.path) return
+    startFileComposerDrag(
+      {
+        sessionId,
+        projectPath: data.rootPath ?? projectPath,
+        entries: [
+          {
+            path: data.path,
+            folder: false,
+            ...(data.displayPath ? { displayPath: data.displayPath } : {}),
+          },
+        ],
+      },
+      event.operation.position.current,
+    )
+  }
+  const onDragMove = (event: DragMoveEvent) => {
+    moveFileComposerDrag(event.to ?? event.operation.position.current)
+  }
+  const onDragEnd = (event: DragEndEvent) => {
+    finishFileComposerDrag(
+      event.canceled,
+      event.operation.position.current,
+      (targetSessionId, targetProjectPath, entries) => {
+        const missed = mentionPaths(targetSessionId, targetProjectPath, entries)
+        if (missed === 'no-composer') toast(t('files:tree.noComposer'))
+        else if (missed === 'full') toast(t('composer:attachments.limit'))
+      },
+    )
+  }
+
   return (
-    <div className="kp-tree">
-      <VirtualRows count={matches.length} className="flex-1" roving>
-        {(i, tabIndex) => {
-          const match = matches[i]!
-          const isCurrentRoot = match.root.path === projectPath
-          const tabId = isCurrentRoot ? match.path : `${match.root.path}\0${match.path}`
-          return (
-            <FileRow
-              key={`${match.root.path}\0${match.path}`}
-              projectPath={projectPath}
-              root={match.root}
-              match={match}
-              selected={tabId === openPath}
-              change={isCurrentRoot ? changes.get(match.path) : undefined}
-              tabIndex={tabIndex}
-            />
-          )
-        }}
-      </VirtualRows>
-      {more > 0 && <p className="kp-tree__more">{t('browser.moreMatches', { count: more })}</p>}
-    </div>
+    <DragDropProvider
+      sensors={filteredSensors}
+      onDragStart={onDragStart}
+      onDragMove={onDragMove}
+      onDragEnd={onDragEnd}
+    >
+      <div className="kp-tree">
+        <VirtualRows count={matches.length} className="flex-1" roving onScrollTop={hover.clear}>
+          {(i, tabIndex) => {
+            const match = matches[i]!
+            const isCurrentRoot = match.root.path === projectPath
+            const tabId = isCurrentRoot ? match.path : `${match.root.path}\0${match.path}`
+            return (
+              <FileRow
+                key={`${match.root.path}\0${match.path}`}
+                projectPath={projectPath}
+                root={match.root}
+                match={match}
+                selected={tabId === openPath}
+                change={isCurrentRoot ? changes.get(match.path) : undefined}
+                reviewCount={reviewCounts.get(tabId) ?? 0}
+                tabIndex={tabIndex}
+                onOpenFile={onOpenFile}
+                onPointerEnter={(event) =>
+                  hover.enter({
+                    key: `${match.root.path}\0${match.path}`,
+                    element: event.currentTarget,
+                    source: { kind: 'project', projectPath: match.root.path, path: match.path },
+                    path: isCurrentRoot ? match.path : `${match.root.label}/${match.path}`,
+                    onOpen: () => {
+                      openFile(projectPath, match.path, null, {
+                        ...PREVIEW,
+                        root: match.root.path,
+                      })
+                      onOpenFile?.()
+                    },
+                  })
+                }
+                onPointerLeave={hover.leave}
+                onPointerDown={hover.clear}
+              />
+            )
+          }}
+        </VirtualRows>
+        {more > 0 && (
+          <p className="kp-tree__more">{t('files:browser.moreMatches', { count: more })}</p>
+        )}
+      </div>
+      <AnchoredFileHoverPopover hover={hover} side="left" />
+      <DragOverlay dropAnimation={null}>{null}</DragOverlay>
+    </DragDropProvider>
   )
 }
 
 function FilteredList({
   projectPath,
+  sessionId,
   paths,
   query,
   openPath,
   changes,
+  reviewCounts,
+  onOpenFile,
 }: {
   projectPath: string
+  sessionId: string | null
   paths: string[]
   query: string
   openPath: string | undefined
   changes: ReadonlyMap<string, ChangeStatus>
+  reviewCounts: ReadonlyMap<string, number>
+  onOpenFile?: () => void
 }) {
-  const { t } = useTranslation('files')
-  // As in the composer's mentions: the best few by the same matcher, trailing the typing on a
-  // long list rather than holding it up.
+  const { t } = useTranslation(['files', 'composer'])
   const typed = useDeferredValue(query)
+  const hover = useAnchoredFileHover()
   const { matches, total } = useMemo(() => rankPaths(typed, paths, MENTION_LIMIT), [typed, paths])
-  if (total === 0) return <Message>{t('browser.noMatch', { query: typed.trim() })}</Message>
+
+  if (total === 0) return <Message>{t('files:browser.noMatch', { query: typed.trim() })}</Message>
   const more = total - matches.length
+
+  const onDragStart = (event: DragStartEvent) => {
+    const path = (event.operation.source?.data as { path?: string } | undefined)?.path
+    if (!path) return
+    startFileComposerDrag(
+      { sessionId, projectPath, entries: [{ path, folder: false }] },
+      event.operation.position.current,
+    )
+  }
+  const onDragMove = (event: DragMoveEvent) => {
+    moveFileComposerDrag(event.to ?? event.operation.position.current)
+  }
+  const onDragEnd = (event: DragEndEvent) => {
+    finishFileComposerDrag(
+      event.canceled,
+      event.operation.position.current,
+      (targetSessionId, targetProjectPath, entries) => {
+        const missed = mentionPaths(targetSessionId, targetProjectPath, entries)
+        if (missed === 'no-composer') toast(t('files:tree.noComposer'))
+        else if (missed === 'full') toast(t('composer:attachments.limit'))
+      },
+    )
+  }
+
   return (
-    <div className="kp-tree">
-      <VirtualRows count={matches.length} className="flex-1" roving>
-        {(i, tabIndex) => (
-          <FileRow
-            key={matches[i]!.path}
-            projectPath={projectPath}
-            match={matches[i]!}
-            selected={matches[i]!.path === openPath}
-            change={changes.get(matches[i]!.path)}
-            tabIndex={tabIndex}
-          />
+    <DragDropProvider
+      sensors={filteredSensors}
+      onDragStart={onDragStart}
+      onDragMove={onDragMove}
+      onDragEnd={onDragEnd}
+    >
+      <div className="kp-tree">
+        <VirtualRows count={matches.length} className="flex-1" roving onScrollTop={hover.clear}>
+          {(i, tabIndex) => {
+            const match = matches[i]!
+            return (
+              <FileRow
+                key={match.path}
+                projectPath={projectPath}
+                match={match}
+                selected={match.path === openPath}
+                change={changes.get(match.path)}
+                reviewCount={reviewCounts.get(match.path) ?? 0}
+                tabIndex={tabIndex}
+                onOpenFile={onOpenFile}
+                onPointerEnter={(event) =>
+                  hover.enter({
+                    key: `${projectPath}\0${match.path}`,
+                    element: event.currentTarget,
+                    source: { kind: 'project', projectPath, path: match.path },
+                    path: match.path,
+                    onOpen: () => {
+                      openFile(projectPath, match.path, null, PREVIEW)
+                      onOpenFile?.()
+                    },
+                  })
+                }
+                onPointerLeave={hover.leave}
+                onPointerDown={hover.clear}
+              />
+            )
+          }}
+        </VirtualRows>
+        {more > 0 && (
+          <p className="kp-tree__more">{t('files:browser.moreMatches', { count: more })}</p>
         )}
-      </VirtualRows>
-      {more > 0 && <p className="kp-tree__more">{t('browser.moreMatches', { count: more })}</p>}
-    </div>
+      </div>
+      <AnchoredFileHoverPopover hover={hover} side="left" />
+      <DragOverlay dropAnimation={null}>{null}</DragOverlay>
+    </DragDropProvider>
   )
 }
 
-/** A file in a list: its name with the matched characters marked, then its folder. */
+/** A file in a filtered list: draggable into the composer, with matched characters highlighted. */
 function FileRow({
   projectPath,
   root,
   match,
   selected,
   change,
+  reviewCount,
   tabIndex,
+  onOpenFile,
+  onPointerEnter,
+  onPointerLeave,
+  onPointerDown,
 }: {
   projectPath: string
   /** Set in multi-folder projects to tag the row's owning folder and open against that root. */
@@ -740,25 +1124,44 @@ function FileRow({
   match: PathMatch | MultiRootPathMatch
   selected: boolean
   change: ChangeStatus | undefined
+  reviewCount: number
   tabIndex: number | undefined
+  onOpenFile?: () => void
+  onPointerEnter?: (event: MouseEvent<HTMLButtonElement>) => void
+  onPointerLeave?: () => void
+  onPointerDown?: () => void
 }) {
   const { path, positions } = match
+  const targetRoot = root?.path
+  const displayPath = root && root.path !== projectPath ? `${root.label}/${path}` : undefined
+  const { ref: dragRef } = useDraggable({
+    id: `filtered:${targetRoot ?? ''}\0${path}`,
+    data: { path, rootPath: targetRoot, displayPath },
+  })
   const nameStart = path.lastIndexOf('/') + 1
   const marked = new Set(positions)
   const folder = folderOf(path)
-  const targetRoot = root?.path
   const title = root ? `${root.label}/${path}` : path
   return (
-    <Row
-      selected={selected}
+    <button
+      ref={dragRef}
+      type="button"
       title={title}
       tabIndex={tabIndex}
-      onClick={() =>
+      aria-current={selected || undefined}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onPointerDown={onPointerDown}
+      onClick={() => {
         openFile(projectPath, path, null, { ...PREVIEW, ...(targetRoot && { root: targetRoot }) })
-      }
-      onDoubleClick={() =>
+        onOpenFile?.()
+      }}
+      onDoubleClick={() => {
         openFile(projectPath, path, null, { ...KEPT, ...(targetRoot && { root: targetRoot }) })
-      }
+        onOpenFile?.()
+      }}
+      style={{ paddingLeft: 8 }}
+      className="kp-node"
     >
       <FileTypeIcon path={path} className="size-4" />
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
@@ -767,12 +1170,12 @@ function FileRow({
             marked.has(nameStart + i) ? <mark key={i}>{char}</mark> : char,
           )}
         </span>
-        {/* The folder gives way first, so a narrow tree still shows the name. */}
         {folder && <span className="min-w-0 truncate text-caption text-disabled">{folder}</span>}
       </span>
       {root && <span className="shrink-0 pl-2 text-caption text-disabled">{root.label}</span>}
+      {reviewCount > 0 && <span className="kp-node__reviews">{reviewCount}</span>}
       {change && <ChangeBadge status={change} />}
-    </Row>
+    </button>
   )
 }
 
@@ -786,10 +1189,12 @@ function SearchResults({
   projectPath,
   roots,
   query,
+  onOpenFile,
 }: {
   projectPath: string
   roots: readonly WorkspaceRoot[]
   query: string
+  onOpenFile?: () => void
 }) {
   const { t } = useTranslation('files')
   const [state, setState] = useState<SearchState>({ status: 'idle' })
@@ -899,12 +1304,14 @@ function SearchResults({
             <Row
               key={`l:${row.root.path}\0${row.path}:${row.line}`}
               title={row.text}
-              onClick={() =>
+              onClick={() => {
                 openFile(projectPath, row.path, row.line, { ...PREVIEW, root: row.root.path })
-              }
-              onDoubleClick={() =>
+                onOpenFile?.()
+              }}
+              onDoubleClick={() => {
                 openFile(projectPath, row.path, row.line, { ...KEPT, root: row.root.path })
-              }
+                onOpenFile?.()
+              }}
             >
               <span className="kp-node__line">{row.line}</span>
               <span className="kp-mono truncate text-caption text-secondary">
@@ -949,13 +1356,10 @@ function Row({
   ...aria
 }: {
   depth?: number
-  /** A folder's row leads with its chevron; a file's keeps the chevron's room. */
   folder?: boolean
   selected?: boolean
   title: string
-  /** Its list's Tab stop, or -1 for the other rows of a list that is one. */
   tabIndex?: number
-  /** A row of the tree, which names its level. */
   treeItem?: boolean
   onClick: () => void
   onDoubleClick?: () => void
@@ -975,15 +1379,17 @@ function Row({
       aria-current={selected || undefined}
       className={folder ? 'kp-node kp-node--dir' : 'kp-node'}
     >
-      <span className="kp-node__chev">
-        {folder && <PaneIcon icon={ArrowRight01Icon} size={12} />}
-      </span>
+      {folder && (
+        <span className="kp-node__chev">
+          <PaneIcon icon={ArrowRight01Icon} size={12} />
+        </span>
+      )}
       {children}
     </button>
   )
 }
 
-function Message({ tone, children }: { tone?: 'error'; children: ReactNode }) {
+function Message({ tone = 'muted', children }: { tone?: 'muted' | 'error'; children: ReactNode }) {
   return (
     <p className="kp-tree__note" data-tone={tone}>
       {children}
@@ -993,10 +1399,11 @@ function Message({ tone, children }: { tone?: 'error'; children: ReactNode }) {
 
 function LoadingRows() {
   return (
-    <div className="flex flex-col gap-2.5 px-2 py-3">
-      {[60, 45, 70, 50, 35].map((w) => (
-        <Skeleton key={w} className="h-3" style={{ width: `${w}%` }} />
-      ))}
+    <div className="flex flex-col gap-2 p-3">
+      <Skeleton className="h-3.5 w-3/4" />
+      <Skeleton className="h-3.5 w-1/2" />
+      <Skeleton className="h-3.5 w-2/3" />
+      <Skeleton className="h-3.5 w-3/5" />
     </div>
   )
 }

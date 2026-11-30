@@ -35,6 +35,10 @@ import { newSessionPanel, openBot } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { draftKey } from '../media/viewer-items'
+import {
+  FILE_HOVER_CLOSE_DELAY_MS,
+  FILE_HOVER_POPUP_SIZE,
+} from '@renderer/features/files/file-hover-model'
 import { ChipPreview } from './chip-preview'
 import { removeAttachment } from './attachments'
 import { ChipView } from './chip-view'
@@ -176,8 +180,10 @@ export function usePromptChips({
   // The preview belongs to the text it was opened on: an edit can take its chip away.
   const [hover, setHover] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const hoverTimer = useRef<number | undefined>(undefined)
+  const closeTimer = useRef<number | undefined>(undefined)
   const onHover = (chip: Chip | null, element: HTMLElement | null) => {
     window.clearTimeout(hoverTimer.current)
+    window.clearTimeout(closeTimer.current)
     if (
       !chip ||
       !element ||
@@ -185,7 +191,7 @@ export function usePromptChips({
       chip.kind === 'plugin' ||
       isSurfaceMention(chip.kind)
     ) {
-      setHover(null)
+      closeTimer.current = window.setTimeout(() => setHover(null), FILE_HOVER_CLOSE_DELAY_MS)
       return
     }
     const at = source.text
@@ -196,7 +202,13 @@ export function usePromptChips({
       hover ? 0 : PREVIEW_DELAY,
     )
   }
-  useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
+  useEffect(
+    () => () => {
+      window.clearTimeout(hoverTimer.current)
+      window.clearTimeout(closeTimer.current)
+    },
+    [],
+  )
 
   const [pasted, setPasted] = useState<{ from: number; to: number } | null>(null)
   // An edit closes the preview and ends "Pasted as a link".
@@ -348,6 +360,10 @@ export function usePromptChips({
   const pastedBoundary = resolveHoverCollisionBoundary(null, contextBoundary, anchor.current)
   const collisionPadding = hoverCollisionPadding()
 
+  const scrollableFileHover =
+    !!hover &&
+    (hover.chip.kind === 'file' || hover.chip.kind === 'folder' || hover.chip.kind === 'image')
+
   const overlays: ReactNode = (
     <>
       {links.dialog}
@@ -361,15 +377,34 @@ export function usePromptChips({
             collisionBoundary={hoverBoundary}
             collisionPadding={collisionPadding}
             collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
-            className="pointer-events-none isolate z-(--layer-menu) outline-none"
+            className={cn(
+              'isolate z-(--layer-menu) outline-none',
+              !scrollableFileHover && 'pointer-events-none',
+            )}
           >
             <Popover.Popup
               data-overlay-layer=""
               initialFocus={false}
               finalFocus={false}
+              onPointerEnter={
+                scrollableFileHover ? () => window.clearTimeout(closeTimer.current) : undefined
+              }
+              onPointerLeave={
+                scrollableFileHover
+                  ? () => {
+                      window.clearTimeout(closeTimer.current)
+                      closeTimer.current = window.setTimeout(
+                        () => setHover(null),
+                        FILE_HOVER_CLOSE_DELAY_MS,
+                      )
+                    }
+                  : undefined
+              }
               className={cn(
                 POPUP,
-                'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+                scrollableFileHover
+                  ? cn('flex flex-col overflow-hidden p-0', FILE_HOVER_POPUP_SIZE)
+                  : 'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
               )}
             >
               {hover && (
@@ -380,9 +415,11 @@ export function usePromptChips({
                   )}
                   commands={commands}
                   agentName={agentName}
+                  sessionId={sessionId}
                   projectPath={projectPath}
                   hostId={hostId}
                   inSession={!!sessionId && !isWeb}
+                  onOpen={() => open(hover.chip)}
                 />
               )}
             </Popover.Popup>

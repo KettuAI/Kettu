@@ -5,6 +5,7 @@
 import { EditorView } from '@codemirror/view'
 import type { SelectedLineRange } from '@pierre/diffs'
 import { attachMention } from '@renderer/features/session/composer/attachments'
+import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { useViewStore } from '@renderer/stores/view'
 import { nameOf } from './paths'
@@ -25,11 +26,13 @@ export function mentionText(path: string, [start, end]: [number, number]): strin
 /** Why lines were not mentioned: no session in the focused pane, or its attachments are full. */
 export type MentionMiss = 'no-composer' | 'full'
 
-/** The composer's editor of the pane that shows the session, or null when none shows it. */
+/** The composer's editor of the pane that shows the session or New session, or null when none shows it. */
 function composerOf(sessionId: string): EditorView | null {
   const { layout } = useViewStore.getState()
-  const pane = allPanes(layout).find(
-    (candidate) => candidate.view.kind === 'session' && candidate.view.sessionId === sessionId,
+  const pane = allPanes(layout).find((candidate) =>
+    sessionId === NEW_SESSION_DRAFT
+      ? candidate.view.kind === 'new'
+      : candidate.view.kind === 'session' && candidate.view.sessionId === sessionId,
   )
   if (!pane) return null
   const editor = document.querySelector<HTMLElement>(

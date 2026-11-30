@@ -767,7 +767,7 @@ describe('FileHoverPreview and FileHoverPreviewCard rendering', () => {
     expect(withPanel.collisionBoundary).toBe(sessionColumn)
     expect(withPanel.collisionAvoidance).toEqual(HOVER_COLLISION_AVOIDANCE)
     expect(String(withPanel.className)).toContain(
-      'w-[min(540px,var(--available-width,100vw),calc(100vw-24px))]',
+      'w-[min(540px,42vw,var(--available-width,100vw),calc(100vw-24px))]',
     )
     expect(String(withPanel.className)).toContain('min-w-[min(260px,calc(100vw-24px))]')
 

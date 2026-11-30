@@ -395,9 +395,9 @@ export function SidePanelArea({
                     <TerminalPanel projectPath={projectPath} panel={panel} />
                   ) : (
                     <Suspense fallback={<div className="min-h-0 flex-1" />}>
-                      {held === 'files' ? (
+                      {held === 'files' || held === 'file' ? (
                         <FilesPanel projectPath={projectPath} panel={panel} />
-                      ) : held === 'file' || held === 'diff' ? (
+                      ) : held === 'diff' ? (
                         <DocPane projectPath={projectPath} panel={panel} />
                       ) : held === 'git' ? (
                         <GitPane panel={panel} projectPath={projectPath} />

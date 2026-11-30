@@ -14,12 +14,15 @@ import { useProjectsStore } from './projects'
 import {
   changeDocs,
   closeDoc,
+  closeFileTabInView,
   docKey,
   keepDoc,
   openDoc,
+  openFileTab,
   paneProjectPath,
   panelOf,
   shownDoc,
+  shownFileTab,
   useViewStore,
   type DocTab,
   type OpenDocOptions,
@@ -544,10 +547,22 @@ export function closeFileDoc(panel: string, projectPath: string, tab: DocTab): v
   release(panel, projectPath, tab)
 }
 
+/** Closes an open file tab inside the panel's unified Files workspace. */
+export function closeFileTab(panel: string, projectPath: string, path: string): void {
+  const closed = closeFileTabInView(panel, `file:${path}`)
+  if (closed) release(panel, projectPath, closed)
+}
+
+/** Closes several file tabs inside the panel's unified Files workspace. */
+export function closeFileTabs(panel: string, projectPath: string, paths: readonly string[]): void {
+  for (const path of paths) closeFileTab(panel, projectPath, path)
+}
+
 /**
- * Shows a file in a tab of the side panel in view, scrolled to `line` if given: the tab it has, or
- * for a `preview` open the preview tab's place, else a new tab. When `options.root` names another
- * folder of a multi-folder project, the tab stays in this panel while reads/writes target `root`.
+ * Opens a file inside the panel's unified Files workspace, scrolled to `line` if given: its
+ * existing tab, the Files preview slot for a `preview` open, or a new tab. When `options.root`
+ * names another folder of a multi-folder project, the tab stays in this panel while reads/writes
+ * target `root`.
  */
 export function openFile(
   projectPath: string,
@@ -561,7 +576,7 @@ export function openFile(
   const { agent, root, ...place } = options
   const externalRoot = root && root !== projectPath ? root : undefined
   const id = externalRoot ? rootFileTabId(projectPath, externalRoot, path) : path
-  const replaced = openDoc(
+  const replaced = openFileTab(
     panel,
     {
       kind: 'file',
@@ -665,7 +680,9 @@ export function closeRemoved(projectPath: string, paths: readonly string[]): voi
   const { sideDocs } = useViewStore.getState()
   for (const panel of panelsOf(projectPath)) {
     for (const tab of sideDocs[panel] ?? []) {
-      if (tab.kind === 'file' && !tab.agent && gone(tab.id)) closeDoc(panel, docKey(tab))
+      if (tab.kind === 'file' && !tab.agent && gone(tab.id)) {
+        closeFileTabInView(panel, docKey(tab))
+      }
     }
   }
   const files = filesOf(projectPath)
@@ -866,6 +883,16 @@ export async function saveFile(projectPath: string, path: string): Promise<boole
   }
 }
 
+/**
+ * Auto-saves an open file when leaving the editor, switching tabs, or leaving the window. Skips
+ * files with an unresolved disk conflict so external edits are never silently overwritten.
+ */
+export function autoSaveFile(projectPath: string, path: string): Promise<boolean> {
+  const file = findFile(projectPath, path)
+  if (!file?.dirty || file.saving || file.changedOnDisk || file.agent) return Promise.resolve(true)
+  return saveFile(projectPath, path)
+}
+
 /** Drops an open file's edits and shows the file as it is on disk. */
 export function discardEdits(projectPath: string, path: string): void {
   const file = findFile(projectPath, path)
@@ -905,6 +932,9 @@ export function refreshFiles(projectPath: string): void {
   for (const panel of panelsOf(projectPath)) {
     const tab = shownDoc(view, panel)
     if (tab) shown.set(`${projectPath}\0${docKey(tab)}`, { owner: projectPath, tab })
+    const fileTab = shownFileTab(view, panel)
+    if (fileTab)
+      shown.set(`${projectPath}\0${docKey(fileTab)}`, { owner: projectPath, tab: fileTab })
   }
   // Also refresh file tabs opened from this root inside another panel of a multi-folder project.
   for (const [panel, owner] of panelProjects) {
@@ -912,6 +942,10 @@ export function refreshFiles(projectPath: string): void {
     const tab = shownDoc(view, panel)
     if (tab?.kind === 'file' && tab.root === projectPath) {
       shown.set(`${owner}\0${docKey(tab)}`, { owner, tab })
+    }
+    const fileTab = shownFileTab(view, panel)
+    if (fileTab?.root === projectPath) {
+      shown.set(`${owner}\0${docKey(fileTab)}`, { owner, tab: fileTab })
     }
   }
   for (const { owner, tab } of shown.values()) {

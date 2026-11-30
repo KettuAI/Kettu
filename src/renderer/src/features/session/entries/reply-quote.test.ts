@@ -35,4 +35,20 @@ describe('commentsMessage', () => {
   it('returns the text alone without comments', () => {
     expect(commentsMessage([], 'just this')).toBe('just this')
   })
+
+  it('formats file review comments using fileQuote with line numbers and summaries', () => {
+    const message = commentsMessage(
+      [
+        {
+          passage: 'src/a.ts#L10-11',
+          comment: 'Check null case',
+          file: { path: 'src/a.ts', startLine: 10, endLine: 11, text: 'const x = a()\nreturn x' },
+        },
+      ],
+      'Please fix.',
+    )
+    expect(message).toBe(
+      '`src/a.ts#L10-11`\n```ts startLine=10\nconst x = a()\nreturn x\n```\n\nCheck null case\n\nPlease fix.',
+    )
+  })
 })

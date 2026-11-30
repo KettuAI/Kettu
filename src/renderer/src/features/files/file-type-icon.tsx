@@ -40,7 +40,11 @@ export function FileTypeIcon({
   open?: boolean
   className?: string
 }) {
-  const loaded = useSyncExternalStore(subscribe, () => theme)
+  const loaded = useSyncExternalStore(
+    subscribe,
+    () => theme,
+    () => theme,
+  )
   const dark = useDark()
   const url = loaded?.iconUrl(
     iconId(loaded.manifest, path, folder ? 'folder' : 'file', { open, light: !dark }),

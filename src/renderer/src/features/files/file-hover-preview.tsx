@@ -48,6 +48,7 @@ import {
   computePreviewScrollTop,
   FILE_HOVER_CLOSE_DELAY_MS,
   FILE_HOVER_OPEN_DELAY_MS,
+  FILE_HOVER_POPUP_SIZE,
   formatLineRange,
   slicePreviewText,
   type LineRange,
@@ -161,7 +162,7 @@ export function FileHoverPreview({
         collisionBoundary={collisionBoundary}
         collisionPadding={hoverCollisionPadding()}
         collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
-        className="flex max-h-[min(400px,var(--available-height,100vh),calc(100vh-32px))] w-[min(540px,var(--available-width,100vw),calc(100vw-24px))] min-w-[min(260px,calc(100vw-24px))] flex-col overflow-hidden p-0"
+        className={cn('flex flex-col overflow-hidden p-0', FILE_HOVER_POPUP_SIZE)}
       >
         {isOpen && <FileHoverPreviewCard {...cardProps} onOpen={handleOpen} />}
       </HoverCardContent>
@@ -249,13 +250,7 @@ export function FileHoverPreviewCard({
     <div data-file-hover-preview="" className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-subtle px-3 py-2">
         {kind === 'folder' ? (
-          <HugeiconsIcon
-            icon={Folder01Icon}
-            size={15}
-            strokeWidth={1.9}
-            aria-hidden
-            className="shrink-0 text-tertiary"
-          />
+          <FileTypeIcon path={path.replace(/\/+$/, '')} folder className="size-4 shrink-0" />
         ) : (
           <FileTypeIcon path={path} className="size-4 shrink-0" />
         )}

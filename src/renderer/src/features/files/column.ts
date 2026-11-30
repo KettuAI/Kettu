@@ -1,9 +1,16 @@
-// What the Files pane's left column shows, kept by side panel while another pane takes its place.
+// What the Files pane's right explorer rail keeps per side panel while another pane takes its
+// place.
+
+export type RailScope = 'all' | 'turn'
+export type SearchMode = 'file' | 'content'
 
 export interface Column {
-  mode: 'changes' | 'all' | null
+  scope: RailScope
+  searchMode: SearchMode
   query: string
   searching: boolean
+  /** Explicit user toggle for the right file list rail; null follows viewport width. */
+  railOpen: boolean | null
   expanded: ReadonlySet<string>
   /** The open file the tree last opened its folders for. */
   revealed: string | undefined
@@ -19,9 +26,11 @@ export const NO_PATHS: ReadonlySet<string> = new Set()
 export function columnOf(key: string): Column {
   return (
     columns.get(key) ?? {
-      mode: null,
+      scope: 'all',
+      searchMode: 'file',
       query: '',
       searching: false,
+      railOpen: null,
       expanded: NO_PATHS,
       revealed: undefined,
       selected: NO_PATHS,

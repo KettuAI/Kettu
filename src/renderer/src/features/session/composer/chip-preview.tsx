@@ -1,44 +1,49 @@
-import { useEffect, useState } from 'react'
-import { File01Icon, Folder01Icon, GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { FileContent } from '@shared/files'
 import { githubReferenceFromLink } from '@shared/git'
 import type { SlashCommand } from '@shared/thread'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import type { FilePreviewSource } from '@renderer/features/files/file-hover-cache'
+import { parseLineRangeText, shouldReadAsText } from '@renderer/features/files/file-hover-model'
+import {
+  FileHoverPreviewCard,
+  type FileHoverPreviewKind,
+} from '@renderer/features/files/file-hover-preview'
 import { REFERENCE_CARD_CLASS, ReferenceCard } from '@renderer/features/git/gh-reference'
-import { bytes, fileUrlPath, relativePath } from '@renderer/lib/format'
-import { host } from '@renderer/lib/host'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { fileUrlPath, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostPlatform, isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import type { DraftAttachment } from '@renderer/stores/attachments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { defaultDestination } from '../link-open'
-import { commandSourceName } from './command-source'
 import type { Chip } from './chips'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { commandSourceName } from './command-source'
 
-// Lines a file preview shows: the range with one before it, or the file's first lines.
-const PREVIEW_LINES = 6
-
-/** What a chip sends, on hover: a file's lines, an image, a folder's path, a link's address. */
+/** What a chip sends, on hover: scrollable code/image preview, a folder notice, or a link card. */
 export function ChipPreview({
   chip,
   item,
   commands,
   agentName,
+  sessionId,
   projectPath,
   hostId,
   inSession,
+  onOpen,
 }: {
   chip: Chip
   item: DraftAttachment | undefined
   commands?: readonly SlashCommand[]
   agentName?: string
+  sessionId?: string | null
   projectPath: string | null
   hostId?: string | null
   /** A session's composer, whose links may open in its page in Kettu's browser. */
   inSession: boolean
+  /** Opens the referenced file/image from the scrollable preview card's header action. */
+  onOpen?: (() => void) | null
 }) {
   const { t } = useTranslation('composer')
   const thread = useSettingsStore((s) => s.settings.thread)
@@ -118,32 +123,6 @@ export function ChipPreview({
       </div>
     )
   }
-  if (chip.kind === 'image') {
-    return (
-      <div className="flex w-70 max-w-full flex-col gap-2 p-2">
-        {item?.thumb ? (
-          <img
-            src={item.thumb}
-            alt=""
-            className="h-37.5 w-full rounded-lg object-cover shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)]"
-          />
-        ) : (
-          <div className="h-37.5 rounded-lg bg-subtle" />
-        )}
-        <div className="flex gap-2 text-small text-secondary">
-          <span className="min-w-0 flex-1 truncate">{chip.label}</span>
-          <span className="shrink-0 text-tertiary tabular">
-            {[
-              item?.pixels && `${item.pixels.width} × ${item.pixels.height}`,
-              item?.size != null && bytes(item.size),
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </span>
-        </div>
-      </div>
-    )
-  }
   const path =
     chip.path ??
     (item?.attachment?.uri && projectPath
@@ -152,82 +131,39 @@ export function ChipPreview({
           '/',
         )
       : chip.label)
-  if (chip.kind === 'folder' || chip.missing) {
-    const icon = chip.kind === 'folder' ? Folder01Icon : File01Icon
-    return (
-      <div className="flex w-75 max-w-full flex-col gap-1.5 p-2.5">
-        <div className="flex items-center gap-2">
-          <Glyph icon={icon} className="size-3.5 shrink-0 text-tertiary" />
-          <span className="min-w-0 flex-1 truncate font-mono text-caption text-secondary">
-            {path}
-          </span>
-        </div>
-        <div className="text-caption text-tertiary">
-          {chip.missing ? (item?.error ?? t('chips.missing')) : t('chips.folderSent')}
-        </div>
-      </div>
-    )
-  }
-  return <FilePreview path={path} lines={chip.lines} projectPath={projectPath} />
-}
-
-/** A file's lines as the agent gets them: the range, with the line before it, or its first lines. */
-function FilePreview({
-  path,
-  lines,
-  projectPath,
-}: {
-  path: string
-  lines: string | null
-  projectPath: string | null
-}) {
-  const { t } = useTranslation('composer')
-  const [content, setContent] = useState<{ path: string; value: FileContent | null } | null>(null)
-  useEffect(() => {
-    if (!projectPath || path.startsWith('/')) return
-    let current = true
-    host('files.read', { projectPath, path }).then(
-      (value) => current && setContent({ path, value }),
-      () => current && setContent({ path, value: null }),
-    )
-    return () => {
-      current = false
-    }
-  }, [projectPath, path])
-  const read = content?.path === path ? content.value : null
-  const [start, end] = lines ? lines.split('–').map(Number) : [null, null]
-  const first = start ? Math.max(1, start - 1) : 1
-  const text = read?.kind === 'text' ? read.text.split('\n') : null
-  const shown = text?.slice(first - 1, first - 1 + (end ? end - first + 1 : PREVIEW_LINES)) ?? []
+  const range = parseLineRangeText(chip.lines)
+  const kind: FileHoverPreviewKind = chip.missing
+    ? 'missing'
+    : chip.kind === 'folder'
+      ? 'folder'
+      : chip.kind === 'image'
+        ? 'image'
+        : 'file'
+  const isAbs = /^(?:\/|[a-z]:[\\/])/i.test(path)
+  const canRead =
+    !chip.missing &&
+    kind !== 'folder' &&
+    !(kind === 'image' && (item?.thumb || chip.thumb)) &&
+    (isAbs || (!!projectPath && (!!chip.path || !!item?.attachment?.uri)))
+  const source: FilePreviewSource | null = !canRead
+    ? null
+    : isAbs
+      ? sessionId
+        ? { kind: 'agent', sessionId, path }
+        : null
+      : projectPath
+        ? { kind: 'project', projectPath, path, asText: shouldReadAsText(path, range) }
+        : null
   return (
-    <div className="flex w-85 max-w-full flex-col p-2.5">
-      <div className="mb-2 flex items-center gap-2">
-        <Glyph icon={File01Icon} className="size-3.5 shrink-0 text-tertiary" />
-        <span className="min-w-0 flex-1 truncate font-mono text-caption text-secondary">
-          {path}
-        </span>
-        {lines && (
-          <span className="shrink-0 text-caption text-tertiary">{t('chips.lines', { lines })}</span>
-        )}
-      </div>
-      {shown.length > 0 && (
-        <div className="overflow-hidden rounded-[5px] bg-code-block py-2 font-mono text-caption leading-[1.7]">
-          {shown.map((line, i) => {
-            const n = first + i
-            const marked = start !== null && n >= start && n <= (end || start)
-            return (
-              <div key={n} className={cn('flex gap-2.5 px-3', marked && 'bg-control-on-tint')}>
-                <span className="w-4 shrink-0 text-right text-tertiary tabular">{n}</span>
-                <span className="min-w-0 truncate whitespace-pre text-primary">{line || ' '}</span>
-              </div>
-            )
-          })}
-        </div>
-      )}
-      <div className="mt-2 flex gap-3 text-caption text-tertiary">
-        <span>{t('chips.clickToOpen')}</span>
-        <span>{t('chips.backspaceRemoves', { key: isMac ? '⌫' : 'Backspace' })}</span>
-      </div>
-    </div>
+    <FileHoverPreviewCard
+      source={source}
+      path={path}
+      range={range}
+      kind={kind}
+      thumb={item?.thumb ?? chip.thumb ?? null}
+      size={item?.size ?? null}
+      missingMessage={item?.error ?? null}
+      onOpen={!chip.missing && kind !== 'folder' ? (onOpen ?? null) : null}
+    />
   )
 }

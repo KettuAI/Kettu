@@ -32,9 +32,11 @@ export function PanelButton({
   pressed,
   disabled,
   unavailable,
+  skipAutoSave,
   size = 'icon-sm',
   className,
   onClick,
+  onMouseDown,
   children,
 }: {
   label: string
@@ -43,10 +45,13 @@ export function PanelButton({
   disabled?: boolean
   /** Dimmed and without effect, yet still focusable, so the keyboard's focus stays on it. */
   unavailable?: boolean
+  /** Prevents editor blur auto-save when clicking this toolbar button (e.g. Revert). */
+  skipAutoSave?: boolean
   /** 28 px, or 24 px where a row is short. */
   size?: 'icon-xs' | 'icon-sm'
   className?: string
   onClick: () => void
+  onMouseDown?: ComponentProps<'button'>['onMouseDown']
   children: ReactNode
 }) {
   return (
@@ -59,6 +64,8 @@ export function PanelButton({
             aria-pressed={pressed}
             disabled={disabled}
             aria-disabled={unavailable || undefined}
+            data-skip-autosave={skipAutoSave || undefined}
+            onMouseDown={onMouseDown}
             onClick={unavailable ? undefined : onClick}
             className={cn(
               'kp-tool app-region-no-drag',

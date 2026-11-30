@@ -9,12 +9,55 @@
     "show": "Show",
     "changes": "Changes",
     "allFiles": "All files",
+    "agentTurn": "This turn",
     "findFile": "Find file",
     "openInEditor": "Open in editor",
     "showIgnored": "Show ignored files",
     "close": "Close panel",
     "title": "Files",
     "more": "More"
+  },
+  "workspace": {
+    "emptyTitle": "Select a file to inspect or edit",
+    "emptyDescription": "Open a file from the list on the right, or press ⌘P to find one. Drag line numbers to leave inline review comments."
+  },
+  "rail": {
+    "show": "Show file list",
+    "hide": "Hide file list"
+  },
+  "search": {
+    "modeLabel": "Search mode",
+    "fileMode": "Files",
+    "contentMode": "Content",
+    "filePlaceholder": "Filter files…",
+    "contentPlaceholder": "Search in files…"
+  },
+  "drag": {
+    "dropToMention": "Drop to @mention",
+    "overlaySingle": "Drop to mention {{name}}",
+    "overlayMany": "Drop to mention {{count}} items",
+    "overlayHint": "Will be attached as @mention in the composer"
+  },
+  "review": {
+    "addTitle": "Add review comment on {{target}}",
+    "placeholder": "Leave a review comment for these lines…",
+    "addButton": "Add review",
+    "codeBadge": "Code · {{chars}} chars",
+    "summaryBadge": "Summary · {{chars}} chars",
+    "pendingCount_one": "{{count}} pending review",
+    "pendingCount_other": "{{count}} pending reviews",
+    "dockLabel": "Pending file reviews",
+    "summary_one": "{{count}} review · {{files}} file",
+    "summary_other": "{{count}} reviews · {{files}} files",
+    "clear": "Clear",
+    "toComposer": "Put in composer",
+    "confirmSend": "Confirm & send ({{count}})",
+    "movedToComposer_one": "Added {{count}} review to the composer",
+    "movedToComposer_other": "Added {{count}} reviews to the composer",
+    "sent_one": "Sent {{count}} review to the conversation",
+    "sent_other": "Sent {{count}} reviews to the conversation",
+    "editLabel": "Edit review {{number}}",
+    "removeLabel": "Remove review {{number}}"
   },
   "browser": {
     "empty": "No files in this project.",
@@ -80,6 +123,8 @@
     "sheetsHiddenDescription": "Every sheet in this workbook is hidden.",
     "sheets": "Sheets of {{name}}",
     "unsaved": "Unsaved changes",
+    "saving": "Saving…",
+    "revert": "Revert changes",
     "save": "Save",
     "changedOnDisk": "This file changed on disk.",
     "reload": "Reload",
@@ -89,7 +134,11 @@
     "agentFile": "Read-only: {{agent}} keeps this file for the session. It isn't part of the project."
   },
   "tabs": {
-    "agentFile": "{{agent}}'s file, read-only"
+    "agentFile": "{{agent}}'s file, read-only",
+    "stripLabel": "Open files",
+    "noneOpen": "No open files",
+    "closeOthers": "Close others",
+    "closeRight": "Close to the right"
   },
   "note": {
     "title": "Add note for selection",

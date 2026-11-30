@@ -62,6 +62,9 @@ import { panelSession } from '@renderer/stores/view'
 import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { DeletePrompt, type Deleting } from './delete-prompt'
+import { finishFileComposerDrag, moveFileComposerDrag, startFileComposerDrag } from './file-drag'
+import { useAnchoredFileHover } from './file-hover-anchor'
+import { AnchoredFileHoverPopover } from './file-hover-popover'
 import { FileTypeIcon } from './file-type-icon'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { mentionPaths } from './mention-lines'
@@ -242,11 +245,14 @@ export function FileTree({
   files,
   openPath,
   changes,
+  reviewCounts,
+  onlyPaths,
   local,
   edit,
   onEdit,
   collapsed,
   uploadRef,
+  onOpenFile,
 }: {
   projectPath: string
   /** The side panel the pane shows in, whose session a mention goes to. */
@@ -255,6 +261,10 @@ export function FileTree({
   files: ProjectFiles
   openPath: string | undefined
   changes: ReadonlyMap<string, ChangeStatus>
+  /** Pending review comment counts per file path, shown as subtle blue count pills. */
+  reviewCounts?: ReadonlyMap<string, number>
+  /** When set, restricts visible rows to these file paths and their ancestor folders. */
+  onlyPaths?: ReadonlySet<string> | null
   /** The project is on this computer, so the file manager reaches it. */
   local: boolean
   edit: TreeEdit | null
@@ -263,11 +273,25 @@ export function FileTree({
   collapsed: number
   /** Set while the tree shows to what uploads into its chosen row's folder. */
   uploadRef?: RefObject<((incoming: Incoming[]) => void) | null>
+  /** Called right after opening a file from the tree (e.g. to dismiss a narrow drawer). */
+  onOpenFile?: () => void
 }) {
   const { t } = useTranslation(['files', 'common', 'composer'])
   const hideIgnored = useFilesStore((s) => s.hideIgnored)
   const reads = useFilesStore((s) => s.folderReads[projectPath] ?? NO_READS)
-  const base = treeIndex(files, hideIgnored)
+  const effectiveFiles = useMemo<ProjectFiles>(() => {
+    if (!onlyPaths) return files
+    const kept = files.paths.filter((path) => onlyPaths.has(path))
+    return {
+      ...files,
+      paths: kept,
+      folders: [],
+      ignored: [],
+      ignoredFolders: [],
+      known: new Set(kept),
+    }
+  }, [files, onlyPaths])
+  const base = treeIndex(effectiveFiles, hideIgnored)
   const unread = (folder: string) => isUnread(base, folder)
   const index = withOpened(base, reads)
   const isFolder = (path: string) => index.has(path)
@@ -648,6 +672,9 @@ export function FileTree({
   // Drag and drop: the rows dragged, and the folder they would go into ('' for the project's).
   const [dragged, setDragged] = useState<string[] | null>(null)
   const [dropFolder, setDropFolder] = useState<string | null>(null)
+  const hover = useAnchoredFileHover({
+    suppressed: edit !== null || dragged !== null || menuPath !== null,
+  })
   const inTree = (point: { x: number; y: number }) => {
     const rect = box.current?.getBoundingClientRect()
     return (
@@ -671,17 +698,42 @@ export function FileTree({
     if (path === undefined) return
     const paths = selected.has(path) ? chosen() : [path]
     if (!selected.has(path)) choose([path])
-    setDragged(outermost(paths))
+    const top = outermost(paths)
+    setDragged(top)
+    startFileComposerDrag(
+      {
+        sessionId,
+        projectPath,
+        entries: top.map((entry) => ({ path: entry, folder: isFolder(entry) })),
+      },
+      event.operation.position.current,
+    )
   }
   const onDragMove = (event: DragMoveEvent) => {
+    const point = event.to ?? event.operation.position.current
+    const over = moveFileComposerDrag(point)
+    if (over) {
+      setDropFolder(null)
+      return
+    }
     const folder = folderUnder(event)
     setDropFolder(folder !== null && dragged && canDrop(dragged, folder) ? folder : null)
   }
   const onDragEnd = (event: DragEndEvent) => {
     const paths = dragged
-    const folder = folderUnder(event)
+    const droppedInComposer = finishFileComposerDrag(
+      event.canceled,
+      event.operation.position.current,
+      (targetSessionId, targetProjectPath, entries) => {
+        const missed = mentionPaths(targetSessionId, targetProjectPath, entries)
+        if (missed === 'no-composer') toast(t('tree.noComposer'))
+        else if (missed === 'full') toast(t('composer:attachments.limit'))
+      },
+    )
+    const folder = droppedInComposer ? null : folderUnder(event)
     setDragged(null)
     setDropFolder(null)
+    if (droppedInComposer) return
     if (event.canceled || !paths || folder === null || !canDrop(paths, folder)) return
     const copy = !!(event.nativeEvent as globalThis.MouseEvent | undefined)?.altKey
     if (copy) void copyEntries(projectPath, paths, folder).then((copies) => showPaths(copies))
@@ -738,7 +790,10 @@ export function FileTree({
               scrollTo={focusIndex >= 0 ? focusIndex : openIndex < 0 ? null : openIndex}
               className="kp-tree__rows"
               initialScroll={initialScroll}
-              onScrollTop={(scroll) => saveColumn(columnKey, { scroll })}
+              onScrollTop={(scroll) => {
+                hover.clear()
+                saveColumn(columnKey, { scroll })
+              }}
               roving
               onRowKey={onRowKey}
               role="tree"
@@ -777,10 +832,38 @@ export function FileTree({
                     cut={[...cut].some((path) => isWithin(row.path, path))}
                     drop={dropping !== null && dropping !== '' && isWithin(row.path, dropping)}
                     change={row.folder ? undefined : changes.get(row.path)}
-                    onClick={(event) => onRowClick(row, event)}
+                    reviewCount={row.folder ? 0 : (reviewCounts?.get(row.path) ?? 0)}
+                    onClick={(event) => {
+                      hover.clear()
+                      onRowClick(row, event)
+                      if (!row.folder && !event.shiftKey && !isMod(event)) onOpenFile?.()
+                    }}
                     onDoubleClick={
-                      row.folder ? undefined : () => openFile(projectPath, row.path, null, KEPT)
+                      row.folder
+                        ? undefined
+                        : () => {
+                            hover.clear()
+                            openFile(projectPath, row.path, null, KEPT)
+                            onOpenFile?.()
+                          }
                     }
+                    onPointerEnter={
+                      row.folder
+                        ? undefined
+                        : (event) =>
+                            hover.enter({
+                              key: `${projectPath}\0${row.path}`,
+                              element: event.currentTarget,
+                              source: { kind: 'project', projectPath, path: row.path },
+                              path: row.path,
+                              onOpen: () => {
+                                openFile(projectPath, row.path, null, PREVIEW)
+                                onOpenFile?.()
+                              },
+                            })
+                    }
+                    onPointerLeave={row.folder ? undefined : hover.leave}
+                    onPointerDown={hover.clear}
                     onFocus={() => onRowFocus(row)}
                   />
                 )
@@ -905,9 +988,9 @@ export function FileTree({
           )}
         </ContextMenuContent>
       </ContextMenu>
-      <DragOverlay dropAnimation={null}>
-        {dragged && <DragChip paths={dragged} isFolder={isFolder} />}
-      </DragOverlay>
+      <AnchoredFileHoverPopover hover={hover} side="left" />
+      {/* Suppress dnd-kit's built-in DOM feedback; global FileDragOverlay renders the physics pill. */}
+      <DragOverlay dropAnimation={null}>{null}</DragOverlay>
       <DeletePrompt deleting={deleting} onAnswer={(confirmed) => void answerDelete(confirmed)} />
     </DragDropProvider>
   )
@@ -925,8 +1008,12 @@ function TreeItem({
   cut,
   drop,
   change,
+  reviewCount,
   onClick,
   onDoubleClick,
+  onPointerEnter,
+  onPointerLeave,
+  onPointerDown,
   onFocus,
 }: {
   row: Line
@@ -941,8 +1028,12 @@ function TreeItem({
   cut: boolean
   drop: boolean
   change: ChangeStatus | undefined
+  reviewCount: number
   onClick: (event: MouseEvent) => void
   onDoubleClick: (() => void) | undefined
+  onPointerEnter?: (event: MouseEvent<HTMLButtonElement>) => void
+  onPointerLeave?: () => void
+  onPointerDown?: () => void
   onFocus: () => void
 }) {
   const drag = useDraggable({ id: `file:${row.path}`, data: { path: row.path } })
@@ -961,6 +1052,9 @@ function TreeItem({
       tabIndex={tabIndex}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onPointerDown={onPointerDown}
       onFocus={onFocus}
       role="treeitem"
       aria-level={row.depth + 1}
@@ -982,6 +1076,7 @@ function TreeItem({
         <span>{nameOf(row.path)}</span>
       </span>
       {loading && <PaneSpinner />}
+      {reviewCount > 0 && <span className="kp-node__reviews">{reviewCount}</span>}
       {change && <ChangeBadge status={change} />}
     </button>
   )
@@ -1068,26 +1163,5 @@ function Problem({ children }: { children: ReactNode }) {
     <span role="alert" className="kp-node__problem">
       {children}
     </span>
-  )
-}
-
-/** What follows the pointer while rows are dragged: the row's icon and name, or how many. */
-function DragChip({
-  paths,
-  isFolder,
-}: {
-  paths: readonly string[]
-  isFolder: (path: string) => boolean
-}) {
-  const { t } = useTranslation('files')
-  const first = paths[0]
-  if (!first) return null
-  return (
-    <div className="flex h-7 max-w-60 items-center gap-2 rounded-lg bg-surface py-1 pr-2.5 pl-2 text-ui text-primary shadow-menu">
-      <FileTypeIcon path={first} folder={isFolder(first)} className="size-4 shrink-0" />
-      <span className="min-w-0 truncate">
-        {paths.length === 1 ? nameOf(first) : t('tree.items', { count: paths.length })}
-      </span>
-    </div>
   )
 }
