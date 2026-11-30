@@ -1952,6 +1952,109 @@
   box-shadow: none;
 }
 
+/* Final review step on multi-question cards: each question over its full answer, clickable to edit. */
+.ks-question-review {
+  display: grid;
+  gap: 2px;
+  margin-top: 8px;
+}
+.ks-question-review__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+.ks-question-review__row[data-answered] {
+  background: var(--control-on-tint);
+}
+.ks-question-review__row:not(:disabled):hover {
+  background: var(--thread-hover);
+}
+.ks-question-review__row[data-answered]:not(:disabled):hover {
+  background: color-mix(in srgb, var(--control-on-tint) 85%, var(--thread-hover));
+}
+.ks-question-review__row:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+.ks-question-review__row:focus-visible {
+  outline: 2px solid var(--ui-xcc-focus);
+  outline-offset: 1px;
+}
+.ks-question-review__badge {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ui-xcc-c1) 14%, transparent);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: color-mix(in srgb, var(--ui-xcc-c1) 80%, var(--ui-xcc-strong));
+}
+.ks-question-review__row[data-answered] .ks-question-review__badge {
+  background: var(--ui-xcc-c1);
+  color: var(--ui-xcc-card);
+}
+.ks-question-review__content {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ks-question-review__question {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ui-xcc-muted);
+  overflow-wrap: anywhere;
+}
+.ks-question-review__answer {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ui-xcc-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-question-review__answer--quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 400;
+  color: var(--ui-xcc-muted);
+}
+.ks-question-review__edit {
+  flex: none;
+  align-self: center;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ui-xcc-muted);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.ks-question-review__row:is(:hover, :focus-visible) .ks-question-review__edit {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ks-question-review__edit {
+    opacity: 0.7;
+  }
+}
+
 /* An ask once answered, settled onto a quiet sunken surface without heavy shadows. */
 .ks-answered {
   min-width: 0;

@@ -1,7 +1,8 @@
 // affectUI Pro - licensed under https://www.affectui.com/license, not under this project's open-source license. Don't copy it out of this project.
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui/tooltip";
 
 /*
  * Experiment Card (Clean) – an A/B test in two lines that quietly unfolds into the full comparison, in one self-contained file.
@@ -98,6 +99,10 @@ export type ExperimentCardProps = {
   switchLabel?: string;
   /** The last row's words for a question, for a translation */
   labels?: Partial<ExperimentLabels>;
+  /** Custom body rendered in place of the default variant rows (e.g. a question review step) */
+  children?: ReactNode;
+  /** Disable interactions while an action is being submitted */
+  disabled?: boolean;
   className?: string;
 };
 
@@ -182,6 +187,123 @@ const PulseIcon = () => (
   </svg>
 );
 
+function useResetOpen(resetKey: string): [boolean, (next: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  const [prevKey, setPrevKey] = useState(resetKey);
+  if (prevKey !== resetKey) {
+    setPrevKey(resetKey);
+    if (open) setOpen(false);
+  }
+  return [open, setOpen];
+}
+
+function OverflowRow({
+  children,
+  tipTitle,
+  tipDesc,
+  tipKey,
+  checkChoice,
+  className,
+  ...props
+}: ComponentPropsWithoutRef<"button"> & {
+  tipTitle: string;
+  tipDesc?: string;
+  tipKey: string;
+  checkChoice: boolean;
+}) {
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useResetOpen(tipKey);
+
+  if (!checkChoice) {
+    return (
+      <button ref={btnRef} className={className} {...props}>
+        {children}
+      </button>
+    );
+  }
+
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          setOpen(false);
+          return;
+        }
+        const btn = btnRef.current;
+        if (!btn) {
+          setOpen(false);
+          return;
+        }
+        const label = btn.querySelector<HTMLElement>(".ui-xcc__label");
+        const desc = btn.querySelector<HTMLElement>(".ui-xcc__desc");
+        const overflow = [label, desc].some(
+          (el) => !!el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1),
+        );
+        setOpen(overflow);
+      }}
+    >
+      <TooltipTrigger render={<button ref={btnRef} className={className} {...props} />}>
+        {children}
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm flex-col items-start gap-0.5 wrap-anywhere whitespace-pre-wrap">
+        <span className="font-medium">{tipTitle}</span>
+        {tipDesc && <span className="opacity-80">{tipDesc}</span>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function OverflowAction({
+  label,
+  tipKey,
+  kbd,
+  showArrow,
+  showTip,
+  className,
+  ...props
+}: Omit<ComponentPropsWithoutRef<"button">, "children"> & {
+  label: string;
+  tipKey: string;
+  kbd?: string;
+  showArrow: boolean;
+  showTip: boolean;
+}) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useResetOpen(tipKey);
+  const button = (
+    <button
+      type="button"
+      className={className}
+      title={showTip ? undefined : label}
+      {...props}
+    >
+      <span ref={textRef} className="ui-xcc__action-text">
+        {label}
+      </span>
+      {kbd && <kbd className="ui-xcc__kbd">{kbd}</kbd>}
+      {showArrow && <ArrowIcon />}
+    </button>
+  );
+
+  if (!showTip) return button;
+
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        const el = textRef.current;
+        setOpen(next && !!el && el.scrollWidth > el.clientWidth + 1);
+      }}
+    >
+      <TooltipTrigger render={button} />
+      <TooltipContent className="max-w-sm wrap-anywhere whitespace-pre-wrap">
+        <span>{label}</span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function ExperimentCard({
   title,
   variants,
@@ -213,6 +335,8 @@ export function ExperimentCard({
   closeOnOutside = true,
   switchLabel = "Metric",
   labels,
+  children,
+  disabled = false,
   className,
 }: ExperimentCardProps) {
   const choice = kind === "choice";
@@ -231,6 +355,9 @@ export function ExperimentCard({
   const winnerId = winner !== undefined ? winner : innerWinner;
   /** The variant under the pointer (row or column) */
   const [hot, setHot] = useState<string | null>(null);
+  const captionRef = useRef<HTMLSpanElement>(null);
+  const [captionTip, setCaptionTip] = useState(false);
+  const [captionTipKey, setCaptionTipKey] = useState("rest");
 
   const rootRef = useRef<HTMLDivElement>(null);
   const format = metricNow?.format ?? defaultFormat;
@@ -298,15 +425,52 @@ export function ExperimentCard({
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (choice && isOpen) {
-      const typing = ["INPUT", "TEXTAREA"].includes((e.target as HTMLElement).tagName);
-      // ⌘↵ runs the action, a digit picks its answer, the next digit goes to the row of your own
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && action && ready) {
+      const target = e.target as HTMLElement;
+      const typing = ["INPUT", "TEXTAREA"].includes(target.tagName);
+      const mod = e.metaKey || e.ctrlKey;
+      const row = target.closest<HTMLElement>(".ui-xcc__row");
+      const onOwnRowEnter = !!row && row.matches(":focus-visible") && row.getAttribute("aria-checked") !== "true";
+      const onOwnButton = !!target.closest(".ui-xcc__secondary, .ui-xcc__action, .ui-xcc__toggle, [data-review-row]");
+      // Cmd/Ctrl+Enter runs the action anywhere; plain Enter advances/submits outside buttons with their own action (Shift+Enter adds newlines).
+      if (
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !disabled &&
+        action &&
+        ready &&
+        (mod || typing || (!onOwnButton && !onOwnRowEnter))
+      ) {
         e.preventDefault();
+        e.stopPropagation();
         action.onClick(picked ?? variants[0]);
         return;
       }
-      if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === "Enter" && typing && !e.shiftKey && !mod && !e.altKey && !ready) {
+        e.preventDefault();
+        return;
+      }
+      if (
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        !disabled &&
+        !typing &&
+        !mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        metrics.length > 1 &&
+        !switchRef.current?.contains(target)
+      ) {
+        const i = metrics.findIndex((m) => m.id === metricNow?.id);
+        const nextIndex = i + (e.key === "ArrowRight" ? 1 : -1);
+        if (nextIndex >= 0 && nextIndex < metrics.length) {
+          e.preventDefault();
+          setMetric(metrics[nextIndex]!.id);
+        }
+        return;
+      }
+      if (!disabled && !typing && !mod && !e.altKey) {
         const hit = variants.find((v) => v.key === e.key);
         if (hit) {
           e.preventDefault();
@@ -330,21 +494,35 @@ export function ExperimentCard({
 
   const switchRef = useRef<HTMLDivElement>(null);
   const [pill, setPill] = useState<{ left: number; width: number } | null>(null);
+  const metricsKey = metrics.map((m) => `${m.id}:${m.label}`).join('\0');
   useLayoutEffect(() => {
-    const el = switchRef.current?.querySelector<HTMLElement>('[aria-checked="true"]');
-    if (!el) return;
-    setPill({ left: el.offsetLeft, width: el.offsetWidth });
-    // Many or long metrics scroll sideways – keep the chosen one in view
-    const sw = switchRef.current!;
-    if (el.offsetLeft < sw.scrollLeft) sw.scrollLeft = el.offsetLeft;
-    else if (el.offsetLeft + el.offsetWidth > sw.scrollLeft + sw.clientWidth) sw.scrollLeft = el.offsetLeft + el.offsetWidth - sw.clientWidth;
-  }, [metricNow?.id, metrics.length, isOpen]);
+    const sw = switchRef.current;
+    if (!sw) return;
+    const sync = () => {
+      const el = sw.querySelector<HTMLElement>('[aria-checked="true"]');
+      if (!el) return;
+      const left = el.offsetLeft;
+      const width = el.offsetWidth;
+      setPill((prev) => (prev?.left === left && prev?.width === width ? prev : { left, width }));
+      // Many or long metrics scroll sideways – keep the chosen one in view
+      if (left - 3 < sw.scrollLeft) sw.scrollLeft = Math.max(0, left - 3);
+      else if (left + width + 3 > sw.scrollLeft + sw.clientWidth)
+        sw.scrollLeft = left + width + 3 - sw.clientWidth;
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(sw);
+    return () => ro.disconnect();
+  }, [metricNow?.id, metricsKey, isOpen]);
 
   const setMetric = (id: string) => {
+    if (disabled) return;
     setInnerMetric(id);
     onMetricChange?.(id);
   };
   const onSwitchKey = (e: KeyboardEvent) => {
+    if (disabled) return;
     const i = metrics.findIndex((m) => m.id === metricNow?.id);
     const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? metrics.length - 1 : null;
     if (to === null) return;
@@ -355,6 +533,7 @@ export function ExperimentCard({
   };
 
   const pick = (id: string) => {
+    if (disabled) return;
     if (multiple) {
       const next = pickIds.includes(id) ? pickIds.filter((x) => x !== id) : [...pickIds, id];
       setInnerPicks(next);
@@ -437,6 +616,11 @@ export function ExperimentCard({
   }
   const actionFor: ExperimentVariant | undefined = picked ?? variants[0];
   const actionLabel = ready && action ? (typeof action.label === "string" ? action.label : actionFor ? action.label(actionFor) : null) : null;
+  const fullCaptionKey = `${metricNow?.id ?? ""}:${captionKey}`;
+  if (captionTipKey !== fullCaptionKey) {
+    setCaptionTipKey(fullCaptionKey);
+    if (captionTip) setCaptionTip(false);
+  }
 
   return (
     <div
@@ -453,7 +637,7 @@ export function ExperimentCard({
         {css}
       </style>
 
-      <div className="ui-xcc__card">
+      <div className="ui-xcc__card" tabIndex={-1}>
         <div className="ui-xcc__head">
           {/* The whole head toggles; the chart on top of it only reacts once the card is open */}
           <button
@@ -489,7 +673,7 @@ export function ExperimentCard({
           )}
 
           <span className="ui-xcc__titles">
-            <span className="ui-xcc__name" dir="auto" title={title}>
+            <span className="ui-xcc__name" dir="auto" title={choice ? undefined : title}>
               {title}
             </span>
             <span className="ui-xcc__sub">
@@ -536,6 +720,7 @@ export function ExperimentCard({
                       aria-checked={m.id === metricNow?.id}
                       tabIndex={m.id === metricNow?.id ? 0 : -1}
                       className="ui-xcc__metric"
+                      disabled={disabled}
                       onClick={() => setMetric(m.id)}
                     >
                       {m.label}
@@ -544,76 +729,85 @@ export function ExperimentCard({
                 </div>
               )}
 
-              <div className="ui-xcc__rows" role={multiple ? "group" : "radiogroup"} aria-label={choice ? title : "Winner"} onPointerLeave={() => setHot(null)}>
-                {variants.map((v) => {
-                  const lift = liftOf(v);
-                  const change = changeOf(v);
-                  const isControl = v === control;
-                  return (
-                    <button
-                      key={v.id}
-                      type="button"
-                      role={multiple ? "checkbox" : "radio"}
-                      aria-checked={isPicked(v)}
-                      aria-label={
-                        choice
-                          ? `${v.name}${v.description ? `, ${v.description}` : ""}`
-                          : `${v.name}: ${has(v) ? format(valueOf(v)) : "no value"}${isControl ? ", baseline" : change === null ? "" : `, ${change >= 0 ? "up" : "down"} ${tenth.format(Math.abs(change))} percent`}`
-                      }
-                      className="ui-xcc__row"
-                      data-hot={hot === v.id ? "" : undefined}
-                      data-dim={hot && hot !== v.id ? "" : undefined}
-                      style={{ ["--ui-xcc-color" as string]: colorOf(v) }}
-                      onPointerEnter={(e) => e.pointerType === "mouse" && setHot(v.id)}
-                      onFocus={() => setHot(v.id)}
-                      onBlur={() => setHot(null)}
-                      onClick={() => pick(v.id)}
-                    >
-                      <span className="ui-xcc__badge">
-                        <span title={v.key}>{v.key}</span>
-                        {choice && !multiple ? <DotIcon /> : <CheckIcon />}
-                      </span>
-                      <span className="ui-xcc__label" dir="auto" title={v.name}>
-                        {v.name}
-                      </span>
-                      {choice ? (
-                        v.description && (
-                          <span className="ui-xcc__desc" dir="auto">
-                            {v.description}
+              {children !== undefined ? (
+                children
+              ) : (
+                <div className="ui-xcc__rows" role={multiple ? "group" : "radiogroup"} aria-label={choice ? title : "Winner"} onPointerLeave={() => setHot(null)}>
+                  {variants.map((v) => {
+                    const lift = liftOf(v);
+                    const change = changeOf(v);
+                    const isControl = v === control;
+                    return (
+                      <OverflowRow
+                        key={v.id}
+                        type="button"
+                        role={multiple ? "checkbox" : "radio"}
+                        aria-checked={isPicked(v)}
+                        aria-label={
+                          choice
+                            ? `${v.name}${v.description ? `, ${v.description}` : ""}`
+                            : `${v.name}: ${has(v) ? format(valueOf(v)) : "no value"}${isControl ? ", baseline" : change === null ? "" : `, ${change >= 0 ? "up" : "down"} ${tenth.format(Math.abs(change))} percent`}`
+                        }
+                        className="ui-xcc__row"
+                        checkChoice={choice}
+                        tipTitle={v.name}
+                        tipDesc={v.description}
+                        tipKey={`${metricNow?.id ?? ""}\0${v.name}\0${v.description ?? ""}`}
+                        disabled={disabled}
+                        data-hot={hot === v.id ? "" : undefined}
+                        data-dim={hot && hot !== v.id ? "" : undefined}
+                        style={{ ["--ui-xcc-color" as string]: colorOf(v) }}
+                        onPointerEnter={(e) => e.pointerType === "mouse" && setHot(v.id)}
+                        onFocus={() => setHot(v.id)}
+                        onBlur={() => setHot(null)}
+                        onClick={() => pick(v.id)}
+                      >
+                        <span className="ui-xcc__badge">
+                          <span title={v.key}>{v.key}</span>
+                          {choice && !multiple ? <DotIcon /> : <CheckIcon />}
+                        </span>
+                        <span className="ui-xcc__label" dir="auto" title={choice ? undefined : v.name}>
+                          {v.name}
+                        </span>
+                        {choice ? (
+                          v.description && (
+                            <span className="ui-xcc__desc" dir="auto">
+                              {v.description}
+                            </span>
+                          )
+                        ) : (
+                          <>
+                        <span className="ui-xcc__value">{has(v) ? format(shown[v.id] ?? valueOf(v)) : "—"}</span>
+                        {isControl ? (
+                          <span className="ui-xcc__lift" data-tone="gray">
+                            Base
                           </span>
-                        )
-                      ) : (
-                        <>
-                      <span className="ui-xcc__value">{has(v) ? format(shown[v.id] ?? valueOf(v)) : "—"}</span>
-                      {isControl ? (
-                        <span className="ui-xcc__lift" data-tone="gray">
-                          Base
+                        ) : (
+                          <span className="ui-xcc__lift" data-tone={lift === null ? "gray" : lift > 0.05 ? "green" : lift < -0.05 ? "red" : "gray"}>
+                            {change === null ? "—" : signed(change)}
+                          </span>
+                        )}
+                        <span className="ui-xcc__track">
+                          <span className="ui-xcc__bar" style={{ transform: `scaleX(${has(v) ? Math.max(0.02, valueOf(v) / max) : 0.02})` }} />
                         </span>
-                      ) : (
-                        <span className="ui-xcc__lift" data-tone={lift === null ? "gray" : lift > 0.05 ? "green" : lift < -0.05 ? "red" : "gray"}>
-                          {change === null ? "—" : signed(change)}
-                        </span>
-                      )}
-                      <span className="ui-xcc__track">
-                        <span className="ui-xcc__bar" style={{ transform: `scaleX(${has(v) ? Math.max(0.02, valueOf(v) / max) : 0.02})` }} />
+                          </>
+                        )}
+                      </OverflowRow>
+                    );
+                  })}
+                  {other && (
+                    // The answer of your own: picked once it has text
+                    <label className="ui-xcc__row ui-xcc__other" data-picked={otherOn ? "" : undefined} style={{ ["--ui-xcc-color" as string]: "var(--ui-xcc-c1)" }}>
+                      <span className="ui-xcc__badge">
+                        <span>{otherKey}</span>
+                        {multiple ? <CheckIcon /> : <DotIcon />}
                       </span>
-                        </>
-                      )}
-                    </button>
-                  );
-                })}
-                {other && (
-                  // The answer of your own: picked once it has text
-                  <label className="ui-xcc__row ui-xcc__other" data-picked={otherOn ? "" : undefined} style={{ ["--ui-xcc-color" as string]: "var(--ui-xcc-c1)" }}>
-                    <span className="ui-xcc__badge">
-                      <span>{otherKey}</span>
-                      {multiple ? <CheckIcon /> : <DotIcon />}
-                    </span>
-                    {/* A long answer wraps and grows the row; only a secret stays on one masked line */}
-                    {other.secret ? <input type="password" {...otherField} /> : <textarea rows={1} {...otherField} />}
-                  </label>
-                )}
-              </div>
+                      {/* A long answer wraps and grows the row; only a secret stays on one masked line */}
+                      {other.secret ? <input type="password" disabled={disabled} {...otherField} /> : <textarea rows={1} disabled={disabled} {...otherField} />}
+                    </label>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -622,20 +816,39 @@ export function ExperimentCard({
         <div className="ui-xcc__fold" inert={!isOpen}>
           <div className="ui-xcc__clip">
             <div className="ui-xcc__foot">
-              <span className="ui-xcc__caption" aria-live="polite">
-                <span key={captionKey}>{caption}</span>
-              </span>
+              <Tooltip
+                open={captionTip}
+                onOpenChange={(next) => {
+                  const el = captionRef.current;
+                  setCaptionTip(next && !!el && el.scrollWidth > el.clientWidth + 1);
+                }}
+              >
+                <TooltipTrigger render={<span className="ui-xcc__caption" aria-live="polite" />}>
+                  <span ref={captionRef} key={captionKey}>
+                    {caption}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-sm wrap-anywhere whitespace-pre-wrap">
+                  <span>{caption}</span>
+                </TooltipContent>
+              </Tooltip>
               {secondary && (
-                <button type="button" className="ui-xcc__secondary" onClick={secondary.onClick}>
+                <button type="button" className="ui-xcc__secondary" disabled={disabled} onClick={secondary.onClick}>
                   {secondary.label}
                 </button>
               )}
               {action && actionLabel !== null && (
-                <button type="button" className="ui-xcc__action" key={choice ? "action" : actionFor?.id} title={actionLabel ?? undefined} onClick={() => action.onClick(actionFor)}>
-                  <span className="ui-xcc__action-text">{actionLabel}</span>
-                  {choice && <kbd className="ui-xcc__kbd">⌘↵</kbd>}
-                  {!choice && <ArrowIcon />}
-                </button>
+                <OverflowAction
+                  key={choice ? "action" : actionFor?.id}
+                  className="ui-xcc__action"
+                  label={actionLabel}
+                  tipKey={`${metricNow?.id ?? ""}\0${actionLabel}`}
+                  kbd={choice ? "↵" : undefined}
+                  showArrow={!choice}
+                  showTip={choice}
+                  disabled={disabled}
+                  onClick={() => action.onClick(actionFor)}
+                />
               )}
             </div>
           </div>
@@ -704,6 +917,7 @@ const css = /* css */ `
 
 /* One white card – the edge is a shadow, not a border */
 .ui-xcc__card { border-radius: 10px; background: var(--ui-xcc-card); box-shadow: var(--ui-xcc-shadow); }
+.ui-xcc__card:focus { outline: none; }
 
 /* Everything that opens does it the same quiet way: it unfolds and fades, nothing travels */
 .ui-xcc__fold { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--ui-xcc-time) var(--ui-xcc-ease), opacity 260ms ease; }
@@ -771,14 +985,17 @@ const css = /* css */ `
 .ui-xcc[data-kind="choice"] .ui-xcc__sub { margin-top: 4px; }
 /* Every answer, your own too, is a tile of the same width, edges in line with the switch, the title and the last row */
 .ui-xcc[data-kind="choice"] .ui-xcc__rows { gap: 6px; margin-top: 10px; }
-.ui-xcc[data-kind="choice"] .ui-xcc__row { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; row-gap: 2px; width: 100%; min-height: 40px; margin: 0; padding: 10px 12px; border-radius: 8px; box-shadow: inset 0 0 0 0.5px var(--ui-xcc-tile-line); }
+.ui-xcc[data-kind="choice"] .ui-xcc__row { grid-template-columns: auto minmax(0, 1fr); align-items: start; column-gap: 10px; row-gap: 2px; width: 100%; min-height: 40px; margin: 0; padding: 10px 12px; border-radius: 8px; box-shadow: inset 0 0 0 0.5px var(--ui-xcc-tile-line); }
 .ui-xcc[data-kind="choice"] .ui-xcc__row[data-hot] { background: var(--ui-xcc-wash); }
 .ui-xcc[data-kind="choice"] :is(.ui-xcc__row[aria-checked="true"], .ui-xcc__other[data-picked]) { background: var(--ui-xcc-pick); box-shadow: inset 0 0 0 1px var(--ui-xcc-pick-line); }
 /* Answers are read side by side, so pointing at one doesn't fade the others */
 .ui-xcc[data-kind="choice"] .ui-xcc__row[data-dim] { opacity: 1; }
+/* Long answers wrap cleanly across lines so users can read the full text before choosing */
+.ui-xcc[data-kind="choice"] .ui-xcc__label { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 /* One answer: round marks that fill with a dot, like radio buttons; several keep the square that turns into a check */
 .ui-xcc[data-kind="choice"]:not([data-multiple]) .ui-xcc__badge { width: 20px; min-width: 20px; padding: 0; border-radius: 50%; }
 .ui-xcc__desc { grid-column: 2; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-xcc-muted); white-space: nowrap; text-overflow: ellipsis; }
+.ui-xcc[data-kind="choice"] .ui-xcc__desc { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 /* Several answers: the badge turns into a check box once picked, like the single answer's */
 .ui-xcc__other { cursor: text; align-items: start; }
 .ui-xcc__other[data-picked] .ui-xcc__badge { background: var(--ui-xcc-color); color: #fff; }
@@ -789,6 +1006,7 @@ textarea.ui-xcc__input { display: block; width: 100%; height: auto; min-height: 
 .ui-xcc__input::placeholder { color: var(--ui-xcc-faint); }
 .ui-xcc__secondary { flex: none; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--ui-xcc-text); transition: background-color 140ms ease, color 140ms ease; }
 .ui-xcc__secondary:hover { background: var(--ui-xcc-wash); color: var(--ui-xcc-ink); }
+.ui-xcc__secondary:disabled, .ui-xcc__action:disabled { opacity: 0.5; cursor: default; pointer-events: none; }
 .ui-xcc__kbd { margin-left: 4px; padding: 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.16); font: inherit; font-size: 11px; line-height: 16px; font-weight: 500; }
 
 /* ----- The last row inside the card ----- */

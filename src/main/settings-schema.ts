@@ -281,6 +281,7 @@ const SECTION_FIELDS = {
   thread: {
     outlineSummaries: isBoolean,
     promptCacheDropNotice: isBoolean,
+    guidedQuestions: isBoolean,
     autoExpandTools: oneOf(...AUTO_EXPAND_TOOLS),
     autoExpandDepth: oneOf(...AUTO_EXPAND_DEPTHS),
     thoughtExpand: oneOf(...THOUGHT_EXPAND_MODES),

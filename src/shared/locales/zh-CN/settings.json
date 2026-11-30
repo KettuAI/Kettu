@@ -211,7 +211,8 @@
   },
   "conversation": {
     "groups": {
-      "board": "看板"
+      "board": "看板",
+      "question": "问答"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -219,6 +220,11 @@
       "keywords": "看板 悬浮 卡片 位置 右侧 侧边栏 side board floating layout",
       "floating": "右侧多卡悬浮",
       "side": "合并到右侧 Side"
+    },
+    "guidedQuestions": {
+      "name": "单选自动推进并汇总确认",
+      "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",
+      "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
     }
   },
   "appearance": {

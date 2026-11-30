@@ -40,14 +40,16 @@ export function pressWaitingCard(sessionId: string, key: CardKey): boolean {
   const id = firstWaiting(sessionId)
   if (!id) return false
   const scope = `[data-entry-id="${CSS.escape(id)}"]`
-  const target = document.querySelector<HTMLElement>(
+  const selector =
     key === 'escape'
       ? `${scope} :is(.ui-apc__deny, .ui-prc__btn--deny)`
       : key === 'confirm'
         ? `${scope} :is(.ui-prc__btn--primary, .ui-xcc__action, .ui-apc__approve, [data-answer-enter])`
         : key === 'enter'
-          ? `${scope} :is(.ui-prc__btn--primary, [data-answer-enter], [data-answer-option][data-highlighted])`
-          : `${scope} :is([data-answer-option="${key}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`,
+          ? `${scope} :is(.ui-prc__btn--primary, .ui-xcc__action, [data-answer-enter], [data-answer-option][data-highlighted])`
+          : `${scope} :is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
+  const target = [...document.querySelectorAll<HTMLElement>(selector)].find(
+    (el) => !el.closest('[inert]'),
   )
   if (!target) return false
   // A card busy with an answer takes the key and does nothing more.
@@ -58,8 +60,9 @@ export function pressWaitingCard(sessionId: string, key: CardKey): boolean {
     return true
   }
   // The row of the user's own answer is a field to type in.
-  const field =
-    target instanceof HTMLInputElement ? target : target.querySelector<HTMLInputElement>('input')
+  const field = target.matches('input, textarea')
+    ? target
+    : target.querySelector<HTMLElement>('input, textarea')
   if (field) field.focus()
   else target.click()
   return true

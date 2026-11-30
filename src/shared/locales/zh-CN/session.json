@@ -1414,7 +1414,13 @@
     "typing": "写下你的回答",
     "separator": "、",
     "of": "{{agent}} · 第 {{number}} 个问题，共 {{count}} 个",
-    "otherTell": "还有别的？告诉 {{agent}}"
+    "otherTell": "还有别的？告诉 {{agent}}",
+    "reviewStep": "汇总确认",
+    "reviewAction": "汇总确认",
+    "review": "把这些回答发给 {{agent}}？",
+    "reviewHint": "点击任意问题可返回修改",
+    "back": "返回",
+    "edit": "修改"
   },
   "reply": {
     "button": "回复",

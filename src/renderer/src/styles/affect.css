@@ -48,6 +48,10 @@
   background: var(--primary-hover-from);
   opacity: 1;
 }
+.ui-xcc.ui-xcc .ui-xcc__action .ui-xcc__kbd {
+  background: color-mix(in srgb, var(--ui-xcc-on-primary) 14%, transparent);
+  color: color-mix(in srgb, var(--ui-xcc-on-primary) 72%, transparent);
+}
 
 /* Tabs: the gliding pill marks the current tab, so the tabs carry no ring of their own. */
 .ui-as .ui-as-tabs {

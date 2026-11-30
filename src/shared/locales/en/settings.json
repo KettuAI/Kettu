@@ -212,7 +212,8 @@
   },
   "conversation": {
     "groups": {
-      "board": "Board"
+      "board": "Board",
+      "question": "Questions"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -220,6 +221,11 @@
       "keywords": "board floating rail card placement side panel layout dock",
       "floating": "Floating cards",
       "side": "Side panel"
+    },
+    "guidedQuestions": {
+      "name": "Auto-advance and review questions",
+      "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
+      "keywords": "question card ask single select auto advance next review summary"
     }
   },
   "appearance": {
