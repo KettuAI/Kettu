@@ -164,7 +164,10 @@ export function parseAttention(value: unknown): Attention | null {
     }
   }
   if (kind === 'permission' && typeof request === 'object' && request !== null) {
-    const { id, allow, deny, actionKind, quickOptions } = request as Record<string, unknown>
+    const { id, allow, deny, actionKind, quickOptions, diffAdded, diffRemoved } = request as Record<
+      string,
+      unknown
+    >
     if (isId(id)) {
       attention.requestId = id
       const allowed = parseAnswer(allow)
@@ -178,6 +181,12 @@ export function parseAttention(value: unknown): Attention | null {
       }
       const parsedQuick = parseQuickOptions(quickOptions)
       if (parsedQuick) attention.quickOptions = parsedQuick
+      if (typeof diffAdded === 'number' && Number.isInteger(diffAdded) && diffAdded >= 0) {
+        attention.diffAdded = diffAdded
+      }
+      if (typeof diffRemoved === 'number' && Number.isInteger(diffRemoved) && diffRemoved >= 0) {
+        attention.diffRemoved = diffRemoved
+      }
     }
   }
   if (typeof front === 'object' && front !== null) {
@@ -273,6 +282,17 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         endedAt: r.endedAt,
         ...(typeof r.body === 'string' && r.body ? { body: r.body.slice(0, 300) } : {}),
         ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
+        ...(typeof r.workedMs === 'number' && Number.isFinite(r.workedMs) && r.workedMs >= 0
+          ? { workedMs: r.workedMs }
+          : {}),
+        ...(typeof r.changedFiles === 'number' &&
+        Number.isInteger(r.changedFiles) &&
+        r.changedFiles > 0
+          ? { changedFiles: r.changedFiles }
+          : {}),
+        ...(typeof r.exitCode === 'number' && Number.isInteger(r.exitCode)
+          ? { exitCode: r.exitCode }
+          : {}),
       })
     }
     return out
@@ -290,6 +310,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         ...(typeof l.resetsAt === 'number' ? { resetsAt: l.resetsAt } : {}),
         ...(typeof l.pausedSessions === 'number' && l.pausedSessions > 0
           ? { pausedSessions: l.pausedSessions }
+          : {}),
+        ...(typeof l.pausedAt === 'number' && Number.isFinite(l.pausedAt) && l.pausedAt >= 0
+          ? { pausedAt: l.pausedAt }
           : {}),
       }
     }
@@ -417,6 +440,7 @@ export class DeviceNotifications {
         ...(target?.activity?.version === undefined
           ? {}
           : { activityVersion: target.activity.version }),
+        activityKey: Boolean(target?.activity?.key),
       },
       web: push?.web
         ? { endpoint: push.web.endpoint, withdrawn: withdrawn ? [...withdrawn.values()] : [] }
@@ -619,14 +643,16 @@ function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): Device
   const start = target.activity?.start
   const update = target.activity?.update
   const version = target.activity?.version
+  const key = target.activity?.key
   const { apns } = target
-  if (!start && !update && version === undefined) return { apns }
+  if (!start && !update && version === undefined && key === undefined) return { apns }
   return {
     apns,
     activity: {
       ...(start ? { start } : {}),
       ...(update ? { update } : {}),
       ...(version === undefined ? {} : { version }),
+      ...(key === undefined ? {} : { key }),
     },
   }
 }

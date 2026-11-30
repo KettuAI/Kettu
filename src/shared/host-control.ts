@@ -350,12 +350,15 @@ export interface AttentionRequest {
   id: string
   allow?: AttentionAnswer
   deny?: AttentionAnswer
-  /** 移动端实时活动的请求语义分类与 2–3 项快捷选项集合。 */
+  /** Request semantic kind and 2-3 quick options for mobile Live Activities. */
   actionKind?: 'execute' | 'edit' | 'review' | 'question'
   quickOptions?: LiveQuickOptions
+  /** Line diff counts for file edit permissions. */
+  diffAdded?: number
+  diffRemoved?: number
 }
 
-/** 主机上报给 remote-host 驱动移动端灵动岛的实时会话与限额轻量快照。 */
+/** Lightweight host snapshot forwarded to remote-host to drive mobile Live Activities. */
 export interface HostActivityRunning {
   sessionId: string
   agentId: string
@@ -363,9 +366,9 @@ export interface HostActivityRunning {
   turnStartedAt: number
   project?: string
   body?: string
-  /** 当前运行阶段（如 thinking / writing / execute / edit），用于锁屏实时活动状态兜底。 */
+  /** Current running phase (for example thinking, writing, execute, edit). */
   phase?: string
-  /** 当前正在执行的工具类型，用于匹配锁屏实时活动状态槽图标。 */
+  /** Active tool kind used to pick the semantic icon on the Lock Screen card. */
   activityKind?: string
   plan?: { done: number; total: number; current?: string; lastCompleted?: string }
   parentId?: string | null
@@ -378,6 +381,12 @@ export interface HostActivityRecent {
   endedAt: number
   body?: string
   project?: string
+  /** Duration of the finished turn in milliseconds. */
+  workedMs?: number
+  /** Number of changed files for a completed turn. */
+  changedFiles?: number
+  /** Exit code for a failed turn when available. */
+  exitCode?: number
 }
 
 export interface HostActivityLimit {
@@ -386,6 +395,8 @@ export interface HostActivityLimit {
   planLabel?: string
   resetsAt?: number
   pausedSessions?: number
+  /** Timestamp (ms) of the latest session paused by this limit, bounding Live Activity TTL. */
+  pausedAt?: number
 }
 
 export interface HostActivityWaitingMeta {

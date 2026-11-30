@@ -283,4 +283,17 @@ describe("a device's notifications", () => {
       ).toBeNull()
     }
   })
+
+  it('validates optional dedicated Live Activity X25519 public key on push targets', async () => {
+    const dedicated = await currentPrimitives().generateKeyPair(false)
+    const key = encodeSealed(dedicated.publicKey)
+    const apns = { token: 'a1'.repeat(32), environment: 'production' as const }
+    expect(parsePushTarget({ apns, activity: { version: LIVE_ACTIVITY_V2, key } })).toEqual({
+      apns,
+      activity: { version: LIVE_ACTIVITY_V2, key },
+    })
+    for (const bad of ['', 'not-32-bytes', `${key}=`, 123, null]) {
+      expect(parsePushTarget({ apns, activity: { key: bad } })).toBeNull()
+    }
+  })
 })

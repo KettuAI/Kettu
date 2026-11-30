@@ -105,8 +105,10 @@ export interface PushTarget {
    * The Live Activity tokens: `start` starts one by push, `update` reaches the one running now,
    * which the device sends once the activity has it. `version` declares the highest Live Activity
    * payload version the device supports (omitted or 1 = legacy waiting-only; 2 = multi-state v2).
+   * `key` is an optional dedicated X25519 public key (32 bytes, base64url) used solely for sealing
+   * Live Activity envelopes so widget extensions can decrypt without hitting iOS Keychain/securityd.
    */
-  activity?: { start?: string; update?: string; version?: number }
+  activity?: { start?: string; update?: string; version?: number; key?: string }
 }
 
 /** What a device wants to hear of this host. */
@@ -172,12 +174,13 @@ export interface NotificationsUpdate {
 /** What `notifications.get` and `notifications.set` answer. */
 export interface NotificationsState {
   choices: NotificationChoices
-  /** Whether a target is set, and which Live Activity tokens and version. */
+  /** Whether a target is set, and which Live Activity tokens, version, and dedicated key. */
   target: {
     apns: boolean
     activityStart: boolean
     activityUpdate: boolean
     activityVersion?: number
+    activityKey?: boolean
   }
   /**
    * From a host with the `web-push` feature, the endpoint of the browser's subscription it keeps
@@ -218,6 +221,14 @@ export function supportsRichLiveActivity(push: DevicePush): boolean {
   return push.choices.liveActivityProgress !== false
 }
 
+/** Decodes a canonical base64url 32-byte X25519 Live Activity public key, or null if invalid. */
+export function decodeActivityKey(value: unknown): Uint8Array | null {
+  if (typeof value !== 'string') return null
+  const bytes = decodeRelayBytes(value)
+  if (!bytes || bytes.length !== KEY_BYTES || encodeRelayBytes(bytes) !== value) return null
+  return bytes
+}
+
 /** A target as a device sends it, or null when it is not one. */
 export function parsePushTarget(value: unknown): PushTarget | null {
   if (typeof value !== 'object' || value === null) return null
@@ -229,15 +240,19 @@ export function parsePushTarget(value: unknown): PushTarget | null {
   const target: PushTarget = { apns: { token, environment } }
   if (activity === undefined) return target
   if (typeof activity !== 'object' || activity === null) return null
-  const { start, update, version } = activity as Record<string, unknown>
+  const { start, update, version, key } = activity as Record<string, unknown>
   if (start !== undefined && !isApnsToken(start)) return null
   if (update !== undefined && !isApnsToken(update)) return null
   if (version !== undefined && !isActivityVersion(version)) return null
-  if (start === undefined && update === undefined && version === undefined) return target
+  if (key !== undefined && decodeActivityKey(key) === null) return null
+  if (start === undefined && update === undefined && version === undefined && key === undefined) {
+    return target
+  }
   target.activity = {
     ...(start === undefined ? {} : { start }),
     ...(update === undefined ? {} : { update }),
     ...(version === undefined ? {} : { version }),
+    ...(key === undefined ? {} : { key: key as string }),
   }
   return target
 }

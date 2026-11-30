@@ -5,6 +5,7 @@ import {
   DEFAULT_CHOICES,
   LIVE_ACTIVITY_V2,
   decodeSealed,
+  encodeSealed,
   openPush,
   parsePushRequest,
   pushRequestText,
@@ -20,11 +21,12 @@ import {
 } from '@shared/remote/relay'
 import type { PushJob } from './notifier'
 import {
-  ACTIVE_ACTIVITY_STALE_S,
   ENDED_ACTIVITY_STALE_S,
   ERROR_ACTIVITY_STALE_S,
   IMPORTANT_ALERT_TTL_S,
+  LIMIT_ACTIVITY_STALE_S,
   PushSender,
+  START_ACTIVITY_STALE_S,
   TURN_ALERT_TTL_S,
 } from './push-sender'
 
@@ -1092,7 +1094,7 @@ describe('sending a push', () => {
     expect(parsePushRequest(t.requests[0]!.body)?.push).toMatchObject({
       type: 'liveactivity',
       event: 'start',
-      staleAfter: ACTIVE_ACTIVITY_STALE_S,
+      staleAfter: START_ACTIVITY_STALE_S,
     })
     expect(parsePushRequest(t.requests[1]!.body)?.push).toMatchObject({
       type: 'liveactivity',
@@ -1108,6 +1110,135 @@ describe('sending a push', () => {
       type: 'liveactivity',
       event: 'update',
     })
+    expect(
+      (parsePushRequest(t.requests[3]!.body)?.push as { staleAfter?: number })?.staleAfter,
+    ).toBeLessThanOrEqual(LIMIT_ACTIVITY_STALE_S)
     expect(parsePushRequest(t.requests[4]!.body)?.push).not.toHaveProperty('staleAfter')
+  })
+
+  it('seals Live Activity payloads to dedicated activity.key when present while keeping alerts on device key', async () => {
+    const dedicated = await currentPrimitives().generateKeyPair(false)
+    const activityKey = encodeSealed(dedicated.publicKey)
+    const startToken = 'b2'.repeat(32)
+    const updateToken = 'c3'.repeat(32)
+    const t = await setup([200, 200], {
+      target: {
+        apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+        activity: {
+          start: startToken,
+          update: updateToken,
+          version: LIVE_ACTIVITY_V2,
+          key: activityKey,
+        },
+      },
+    })
+
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 1,
+      sessionId: 's-1',
+      title: 'Deploy check',
+      payload: {
+        kind: 'waiting',
+        count: 1,
+        sessionId: 's-1',
+        title: 'Deploy check',
+        body: 'Run pnpm test',
+        requestId: 'req-1',
+        actions: { allow: { optionId: 'allow', label: 'Allow' } },
+      },
+    })
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 's-1',
+      type: 'alert',
+      event: { kind: 'turn-ended', sessionId: 's-1' },
+      title: 'Done',
+      body: 'All good',
+    })
+    await expect.poll(() => t.requests.length).toBe(2)
+    t.sender.stop()
+
+    const activityPush = parsePushRequest(t.requests[0]!.body)!.push
+    expect(activityPush.type).toBe('liveactivity')
+    // Must decrypt with dedicated Live Activity key, NOT the main device key.
+    expect(await openPush(decodeSealed(activityPush.sealed)!, t.device)).toBeNull()
+    const openedActivity = await openPush(decodeSealed(activityPush.sealed)!, dedicated)
+    expect(openedActivity).not.toBeNull()
+    expect(JSON.parse(new TextDecoder().decode(openedActivity!.body))).toMatchObject({
+      kind: 'waiting',
+      requestId: 'req-1',
+    })
+
+    const alertPush = parsePushRequest(t.requests[1]!.body)!.push
+    expect(alertPush.type).toBe('alert')
+    // Regular alerts remain sealed to the device's main X25519 key.
+    expect(await openPush(decodeSealed(alertPush.sealed)!, t.device)).not.toBeNull()
+    expect(await openPush(decodeSealed(alertPush.sealed)!, dedicated)).toBeNull()
+  })
+
+  it('preserves requestId, actions, and quickOptions under graduated compression when body is long', async () => {
+    const updateToken = 'c3'.repeat(32)
+    const t = await setup([200], {
+      target: {
+        apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+        activity: { update: updateToken, version: LIVE_ACTIVITY_V2 },
+      },
+    })
+    // Long CJK body and options that would exceed MAX_SEALED in full form.
+    const longBody = '请确认是否继续执行生产环境数据库迁移脚本并同步更新所有关联服务的配置文件：' + '配置内容明细'.repeat(120)
+    const longOption = '推荐执行方案包含完整的回滚校验与灰度发布步骤以及自动健康检查'.repeat(6)
+
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 1,
+      sessionId: 's-cjk',
+      title: '生产迁移审批任务'.repeat(15),
+      payload: {
+        kind: 'waiting',
+        count: 1,
+        sessionId: 's-cjk',
+        title: '生产迁移审批任务'.repeat(15),
+        body: longBody,
+        requestId: 'req-cjk-1',
+        actionKind: 'question',
+        actions: {
+          allow: { optionId: 'allow-1', label: '允许一次执行该操作'.repeat(5) },
+          deny: { optionId: 'deny-1', label: '拒绝此次执行'.repeat(5) },
+        },
+        quickOptions: {
+          target: 'question',
+          total: 3,
+          questionCount: 1,
+          multiSelect: false,
+          items: [
+            { id: '0', label: longOption, style: 'recommended' },
+            { id: '1', label: longOption, style: 'normal' },
+            { id: '2', label: longOption, style: 'normal' },
+          ],
+        },
+      },
+    })
+    await expect.poll(() => t.requests.length).toBe(1)
+    t.sender.stop()
+
+    const req = parsePushRequest(t.requests[0]!.body)!
+    expect(req.push.type).toBe('liveactivity')
+    const opened = await openPush(decodeSealed(req.push.sealed)!, t.device)
+    expect(opened).not.toBeNull()
+    const content = JSON.parse(new TextDecoder().decode(opened!.body)) as PushContent
+    expect(content).toMatchObject({
+      kind: 'waiting',
+      requestId: 'req-cjk-1',
+      actions: { allow: { optionId: 'allow-1' }, deny: { optionId: 'deny-1' } },
+      quickOptions: { target: 'question', total: 3 },
+    })
+    expect((content as { quickOptions?: { items: unknown[] } }).quickOptions?.items).toHaveLength(3)
   })
 })

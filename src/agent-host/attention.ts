@@ -76,11 +76,59 @@ function stripRecommendedMarker(raw: string): { label: string; recommended: bool
   return { label: trimmed, recommended: false }
 }
 
+/** Computes added/removed line counts from a tool's diff content for mobile approval cards. */
+export function permissionDiffCounts(
+  tool: ToolEntry | undefined,
+): { diffAdded?: number; diffRemoved?: number } {
+  if (!tool) return {}
+  let added = 0
+  let removed = 0
+  let hasDiff = false
+  for (const item of tool.content) {
+    if (item.type === 'diff') {
+      const oldLines = item.oldText === null ? 0 : item.oldText.split('\n').length
+      const newLines = item.newText.split('\n').length
+      if (newLines >= oldLines) added += newLines - oldLines
+      else removed += oldLines - newLines
+      hasDiff = true
+    }
+  }
+  return hasDiff ? { diffAdded: added, diffRemoved: removed } : {}
+}
+
+/** Extracts an integer exit code from a failure message when present (e.g. "exit code 1"). */
+export function extractExitCode(message: string | undefined): number | undefined {
+  if (!message) return undefined
+  const match = /\b(?:exited with(?: code)?|exit code|status)\s+(-?\d{1,4})\b/i.exec(message)
+  if (!match) return undefined
+  const code = Number.parseInt(match[1]!, 10)
+  return Number.isSafeInteger(code) ? code : undefined
+}
+
+/** Semantic action kind shown on mobile Live Activity permission headers. */
+export function permissionActionKind(
+  tool: ToolEntry | undefined,
+): 'execute' | 'edit' | 'review' | 'question' {
+  if (!tool) return 'review'
+  if (tool.question !== undefined) return 'question'
+  switch (tool.toolKind) {
+    case 'execute':
+      return 'execute'
+    case 'edit':
+    case 'delete':
+    case 'move':
+      return 'edit'
+    default:
+      return 'review'
+  }
+}
+
 /**
- * 按 iOS 灵动岛 v2 克制可读策略 X 生成快捷选项载荷：
- * - 单选提问 2–3 项：全部直选；4+ 项单选：仅携带 1 条推荐首选 + total 引导进 App；
- * - 多题 / 多选 / 密码输入：items 置空，直接引导进 App 完整作答；
- * - 非高危权限且存在 allow_always 时，附带三选一快捷按钮（允许一次 / 拒绝 / 始终允许）。
+ * Builds mobile Live Activity v2 quick options:
+ * - Single-select question with 2-3 options: show all options for direct tap;
+ * - Single-select question with 4+ options: show 1 recommended/first option plus `total` link;
+ * - Multi-question, multi-select, or secret prompts: empty `items` so the client opens the app;
+ * - Safe permission with `allow_always`: offer a 3-way layout (Allow once / Deny / Always allow).
  */
 export function liveQuickOptions(
   tool: ToolEntry | undefined,
@@ -125,7 +173,8 @@ export function liveQuickOptions(
     }
   }
 
-  // 安全权限审批：在 allowOnceOption 放行且非高危、具备 allow_always 时提供三选一
+  const actionKind = permissionActionKind(tool)
+  // Safe permission approval: when allowOnceOption approves and allow_always exists, offer 3-way options.
   const allowOnceId = allowOnceOption(tool, options)
   if (!risky && allowOnceId) {
     const allowOnce = options.find((o) => o.id === allowOnceId)
@@ -135,6 +184,7 @@ export function liveQuickOptions(
       options.find((o) => o.kind === 'reject_always')
     if (allowOnce && allowAlways && deny) {
       return {
+        actionKind,
         quickOptions: {
           target: 'permission',
           total: 3,
@@ -149,7 +199,7 @@ export function liveQuickOptions(
       }
     }
   }
-  return {}
+  return { actionKind }
 }
 
 /**
