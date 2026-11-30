@@ -1,18 +1,25 @@
-// Google Antigravity's plan tier and sign-in metadata.
+// Google Antigravity's plan tier, sign-in metadata, and `/usage` quota parser.
 //
-// agy's ACP mode names the plan in the `_meta` of its answers to `authenticate`, `session/new`,
+// The plan: agy's ACP mode names it in the `_meta` of its answers to `authenticate`, `session/new`,
 // `session/load` and `session/resume` when signed in with Google, and declares
 // `_meta.antigravity.tier` in `initialize`:
 // `{ antigravity: { tier: { name: 'Google AI Pro', id: 'g1-pro-tier', upgradeUri } } }`.
 //
-// Kettu does not poll Antigravity's `/usage` or `/credits` commands; plan tier metadata comes only
-// from normal ACP responses and local auth-state inspection.
+// The limits: `agy acp` has no `/usage` command, so sending one over ACP runs a model turn. agy's
+// print mode handles read-only `/usage` locally with its own sign-in in 0 turns and 0 tokens:
+// `agy -p "/usage" --output-format json` returns `command.data.groups[]`, each with
+// `{ name, description: 'Models within this group: ...', buckets }` where each bucket holds
+// `{ window: 'weekly' | '5h', remaining_fraction, reset_time }`.
 
 import path from 'node:path'
-import { object } from './common'
+import type { PlanLimit } from '@shared/agent-host'
+import { number, object, percentLimit, time, type VendorUsage } from './common'
 
 /** The version the plan was checked on, as agy names it in `initialize`; later ones keep it. */
 export const ANTIGRAVITY_TIER_VERSION = '1.5.9'
+
+/** The version agy's `/usage` reply was checked on; later ones keep it. */
+export const ANTIGRAVITY_USAGE_VERSION = '1.5.9'
 
 const answerTier = (meta: unknown) => object(object(object(meta)?.antigravity)?.tier)
 
@@ -62,6 +69,17 @@ export function antigravityTierSignIn(meta: unknown): 'oauth-personal' | 'oauth-
 /** Sign-in methods backed by a Google or Gemini Enterprise plan rather than an API console. */
 export const ANTIGRAVITY_PLAN_SIGN_INS: readonly string[] = ['oauth-personal', 'oauth-business']
 
+/**
+ * What a plan limits read does for a sign-in: run agy's `/usage` on a Google or Gemini Enterprise
+ * sign-in; nothing on an API key or a cloud project, whose usage is in Google AI Studio or Google
+ * Cloud; and on one Kettu does not know, find it out first, since a signed-out agy answers
+ * `/usage` by opening a browser to sign in.
+ */
+export function antigravityLimitsRead(method: string | null): 'read' | 'none' | 'unknown' {
+  if (method === null) return 'unknown'
+  return ANTIGRAVITY_PLAN_SIGN_INS.includes(method) ? 'read' : 'none'
+}
+
 /** Where agy 1.5.9 keeps the sign-in method its ACP mode uses, under the home folder. */
 export function antigravityAuthStateFile(home: string): string {
   return path.join(home, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json')
@@ -93,4 +111,100 @@ export function antigravitySignIn(input: {
   key: boolean
 }): string | null {
   return input.answered ?? (input.key ? 'gemini-api-key' : input.file)
+}
+
+const WINDOWS: Readonly<Record<string, { window: string; label: string }>> = {
+  '5h': { window: 'five_hour', label: '5-hour' },
+  five_hour: { window: 'five_hour', label: '5-hour' },
+  weekly: { window: 'seven_day', label: 'Weekly' },
+  '7d': { window: 'seven_day', label: 'Weekly' },
+}
+
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000
+
+const slug = (name: string): string =>
+  name
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .join('_')
+
+/** The `command.data` of a successful print-mode reply to `command`; null for any other reply. */
+function commandData(reply: unknown, command: string): Record<string, unknown> | null {
+  const body = object(reply)
+  const ran = object(body?.command)
+  if (body?.status !== 'SUCCESS' || ran?.name !== command) return null
+  return object(ran.data)
+}
+
+/** The error of a failed print-mode reply, as agy words it; null for any other reply. */
+export function replyError(reply: unknown): string | null {
+  const body = object(reply)
+  if (body?.status !== 'ERROR') return null
+  return typeof body.error === 'string' && body.error.trim() ? body.error.trim() : 'failed'
+}
+
+/**
+ * The quota groups' windows in agy's `/usage` reply, each window per group as
+ * `five_hour_<group>` or `seven_day_<group>` with the group's models; null for a reply that is not
+ * a successful `/usage`. No groups is no limits; a window or value Kettu does not know gives none.
+ */
+export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage | null {
+  const data = commandData(reply, 'usage')
+  if (!data) return null
+  const groups = Array.isArray(data.groups) ? data.groups : []
+  const limits: PlanLimit[] = []
+  for (const value of groups) {
+    const group = object(value)
+    const name = typeof group?.name === 'string' ? group.name.trim() : ''
+    if (!group || !name) continue
+    const listed =
+      typeof group.description === 'string'
+        ? /^Models within this group:\s*(.+)$/i.exec(group.description.trim())
+        : null
+    const models = (listed?.[1] ?? '')
+      .split(',')
+      .map((model) => model.trim())
+      .filter(Boolean)
+    for (const item of Array.isArray(group.buckets) ? group.buckets : []) {
+      const bucket = object(item)
+      if (!bucket) continue
+      const parsedReset = typeof bucket.reset_time === 'string' ? time(bucket.reset_time) : null
+      // agy emits Unix epoch (`1970-01-01T00:00:00Z`) for untouched buckets that have no active
+      // reset window yet; treat non-positive timestamps as unset so UI never treats them as expired.
+      const resetsAt = parsedReset !== null && parsedReset > 0 ? parsedReset : null
+      const rawWindow = typeof bucket.window === 'string' ? bucket.window.trim().toLowerCase() : ''
+      const kind =
+        rawWindow !== ''
+          ? WINDOWS[rawWindow]
+          : resetsAt !== null
+            ? resetsAt <= now + SIX_HOURS_MS
+              ? WINDOWS['5h']
+              : WINDOWS.weekly
+            : undefined
+      if (!kind) continue
+
+      const rawLeft = bucket.remaining_fraction
+      let left = number(rawLeft)
+      // Proto3 JSON omits zero-valued defaults; treat an explicitly disabled bucket or an omitted
+      // fraction paired with a future reset timestamp as 0% remaining.
+      if (left === null) {
+        const omitted = rawLeft === undefined || rawLeft === null
+        if (bucket.disabled === true || (omitted && resetsAt !== null && resetsAt > now)) {
+          left = 0
+        }
+      }
+      if (left === null || left < 0 || left > 1) continue
+
+      const limit = percentLimit(
+        `${kind.window}_${slug(name)}`,
+        `${kind.label} · ${name}`,
+        100 - left * 100,
+        now,
+        resetsAt,
+      )
+      limits.push(models.length > 0 ? { ...limit, models: [...models] } : limit)
+    }
+  }
+  return { limits, balances: [] }
 }

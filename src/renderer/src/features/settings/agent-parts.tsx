@@ -3,6 +3,7 @@
 
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  Alert02Icon,
   ArrowUpRight01Icon,
   Cancel01Icon,
   ComputerTerminal01Icon,
@@ -14,6 +15,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentStatus, AgentTask, PlanLimit } from '@shared/agent-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-problem'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
@@ -35,10 +37,12 @@ import {
   LinkButton,
   Meter,
   SetButton,
+  SettingSwitch,
   Spin,
 } from './controls'
 import { GroupLabel, Notice, RowFrame, RowGroup, RowShell, RowText } from './rows'
 import { openInstall } from './harness-install'
+import { useApply } from './use-apply'
 
 /**
  * A list row's end: the window nearest its limit, named without its model, over a 4 px bar and the
@@ -397,15 +401,21 @@ export function UsageGroup({
   reading: boolean
   running: boolean
 }) {
-  const { request } = useHostScope()
+  const { request, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'composer'])
   const view = useLimitView()
   const now = useNow()
   const [act, busy, error] = useAction()
+  const [apply, applyError] = useApply()
   const refresh = useRefresh()
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  const agyLimitsOff = useSettingsStore((s) => s.settings.usage.antigravityLimitsOff ?? [])
+  const showAgyToggle =
+    status.harnessId === 'antigravity' && status.limitsReason !== 'console-managed'
+  const agyLimitsOn = !agyLimitsOff.includes(status.id)
+  const readings = usePlanReadings()
   // The account's newest reading, which may be another host's.
-  const limits = newestLimits(usePlanReadings(), status)
+  const limits = showAgyToggle && !agyLimitsOn ? [] : newestLimits(readings, status)
   const observed = Math.max(0, ...limits.map((l) => l.observedAt)) || null
   const limitsReason = status.limitsReason
     ? t(`agents.usageReasons.${status.limitsReason}` as 'agents.usageReasons.vendor-disallows')
@@ -433,37 +443,129 @@ export function UsageGroup({
         />
       </>
     ) : null
+
+  const agyToggleRow = showAgyToggle ? (
+    <RowFrame
+      id="antigravity-plan-limits"
+      text={
+        <RowText
+          name={
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <span>{t('agents.antigravity.planLimitsRow')}</span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={<span className="k-agy-tag cursor-help" data-tone="warn" tabIndex={0} />}
+                >
+                  <Icon icon={Alert02Icon} size={11} />
+                  {t('agents.antigravity.planLimitsRiskBadge')}
+                </TooltipTrigger>
+                <TooltipContent className="max-w-72">
+                  {t('agents.antigravity.planLimitsRiskTooltip')}
+                </TooltipContent>
+              </Tooltip>
+            </span>
+          }
+          description={
+            <WithCode
+              text={t(
+                agyLimitsOn
+                  ? 'agents.antigravity.planLimitsHintOn'
+                  : 'agents.antigravity.planLimitsHintOff',
+              )}
+            />
+          }
+        />
+      }
+    >
+      <ControlError error={applyError} />
+      <SettingSwitch
+        label={t('agents.antigravity.planLimitsRow')}
+        checked={agyLimitsOn}
+        onChange={(nextOn) => {
+          setRefreshError(null)
+          const others = agyLimitsOff.filter((id) => id !== status.id)
+          apply({
+            usage: { antigravityLimitsOff: nextOn ? others : [...others, status.id] },
+          })
+        }}
+      />
+    </RowFrame>
+  ) : null
+
+  const limitRows = limits.map((limit) => {
+    const level = limitLevel(limit)
+    return (
+      <RowFrame
+        key={limit.window}
+        text={
+          <RowText
+            name={limitLabel(limit)}
+            description={limit.resetsAt ? planReset(limit.resetsAt, now) : undefined}
+          />
+        }
+      >
+        <Meter
+          long
+          value={limitPercent(limit, view) ?? 0}
+          level={level}
+          text={percent(limit, view)}
+          label={t(view === 'left' ? 'composer:usage.limits.left' : 'composer:usage.limits.used', {
+            limit: limitLabel(limit),
+          })}
+        />
+      </RowFrame>
+    )
+  })
+
+  const checkRow = (
+    <RowFrame text={<RowText name={t('agents.planLimits')} />}>
+      <ControlError error={readError} />
+      <SetButton
+        loading={busy}
+        onClick={() =>
+          act(() => request('agents.refreshLimits', { agentId: status.id, force: true }))
+        }
+      >
+        {t('agents.checkLimits')}
+      </SetButton>
+    </RowFrame>
+  )
+
   return (
     <section className="k-group" aria-label={t('agents.usage')}>
       <GroupLabel group={{ id: 'usage', label: t('agents.usage'), actions }} />
-      {limits.length > 0 ? (
-        <RowGroup>
-          {limits.map((limit) => {
-            const level = limitLevel(limit)
-            return (
-              <RowFrame
-                key={limit.window}
-                text={
-                  <RowText
-                    name={limitLabel(limit)}
-                    description={limit.resetsAt ? planReset(limit.resetsAt, now) : undefined}
-                  />
-                }
-              >
-                <Meter
-                  long
-                  value={limitPercent(limit, view) ?? 0}
-                  level={level}
-                  text={percent(limit, view)}
-                  label={t(
-                    view === 'left' ? 'composer:usage.limits.left' : 'composer:usage.limits.used',
-                    { limit: limitLabel(limit) },
-                  )}
-                />
-              </RowFrame>
+      {showAgyToggle ? (
+        <>
+          <RowGroup>
+            {agyToggleRow}
+            {agyLimitsOn && limits.length > 0
+              ? limitRows
+              : agyLimitsOn &&
+                  limits.length === 0 &&
+                  !limitsReason &&
+                  !(reading && status.capabilities.reports) &&
+                  !(status.signIn === 'required' && status.capabilities.reports) &&
+                  limitsReadable(status) &&
+                  (!running || readError)
+                ? checkRow
+                : null}
+          </RowGroup>
+          {!agyLimitsOn ? (
+            <p className="k-reading">{t('agents.antigravity.planLimitsOffFoot')}</p>
+          ) : limits.length === 0 ? (
+            limitsReason ? (
+              <p className="k-reading">{limitsReason}</p>
+            ) : reading && status.capabilities.reports ? (
+              <p className="k-reading">{t('agents.readingUsage')}</p>
+            ) : status.signIn === 'required' && status.capabilities.reports ? (
+              <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
+            ) : limitsReadable(status) && (!running || readError) ? null : (
+              <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
             )
-          })}
-        </RowGroup>
+          ) : null}
+        </>
+      ) : limits.length > 0 ? (
+        <RowGroup>{limitRows}</RowGroup>
       ) : limitsReason ? (
         <p className="k-reading">{limitsReason}</p>
       ) : reading && status.capabilities.reports ? (
@@ -471,19 +573,7 @@ export function UsageGroup({
       ) : status.signIn === 'required' && status.capabilities.reports ? (
         <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
       ) : limitsReadable(status) && (!running || readError) ? (
-        <RowGroup>
-          <RowFrame text={<RowText name={t('agents.planLimits')} />}>
-            <ControlError error={readError} />
-            <SetButton
-              loading={busy}
-              onClick={() =>
-                act(() => request('agents.refreshLimits', { agentId: status.id, force: true }))
-              }
-            >
-              {t('agents.checkLimits')}
-            </SetButton>
-          </RowFrame>
-        </RowGroup>
+        <RowGroup>{checkRow}</RowGroup>
       ) : (
         <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
       )}

@@ -306,7 +306,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     sideChat: NO_SILENT_DELETE,
     workflowsAndRoutines: UNAVAILABLE,
   },
-  antigravity: acpProfile(LIMITS_VENDOR_DISALLOWS, {
+  antigravity: acpProfile(SUPPORTED, {
     steering: SUPPORTED,
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,

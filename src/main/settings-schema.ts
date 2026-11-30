@@ -239,6 +239,9 @@ const isSidebarOrder: Check = (value, path) =>
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: { sidebarOrder: readSidebarOrder, sidebarHidden: readSidebarPages },
+  usage: {
+    antigravityLimitsOff: (value) => (Array.isArray(value) ? readAgentIds(value) : []),
+  },
 }
 
 /** Null, or an absolute path on this computer that has no NUL. */
@@ -331,6 +334,7 @@ const SECTION_FIELDS = {
     fromComputer: isBoolean,
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
+    antigravityLimitsOff: checkAgentIds,
   },
   idleSessions: {
     release: oneOf(...IDLE_RELEASE_MODES),
@@ -1515,6 +1519,9 @@ export function mergeSettings(
     )
   }
   if (patch.disabledAgents) next.disabledAgents = [...patch.disabledAgents]
+  if (patch.usage?.antigravityLimitsOff) {
+    next.usage.antigravityLimitsOff = [...patch.usage.antigravityLimitsOff]
+  }
   if (patch.startModes) {
     for (const [id, mode] of Object.entries(patch.startModes) as [AgentId, string | null][]) {
       if (mode === null) delete next.startModes[id]
@@ -1756,6 +1763,7 @@ export function withMovedAgent(
     if (item.agents !== 'all') item.agents = item.agents.filter((id) => id !== agentId)
   }
   next.disabledAgents = next.disabledAgents.filter((id) => id !== agentId)
+  next.usage.antigravityLimitsOff = next.usage.antigravityLimitsOff.filter((id) => id !== agentId)
   delete next.startModes[agentId]
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
   return next
@@ -2144,7 +2152,10 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     workflow: { ...settings.workflow },
     startedSessions: { ...settings.startedSessions },
     bots: { ...(settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS) },
-    usage: { fromComputer: settings.usage.fromComputer },
+    usage: {
+      fromComputer: settings.usage.fromComputer,
+      antigravityLimitsOff: [...settings.usage.antigravityLimitsOff],
+    },
     sessionTitles: settings.general.sessionTitles,
     promptSuggestions: settings.general.promptSuggestions,
     continueAfterLimit: settings.general.continueAfterLimit,

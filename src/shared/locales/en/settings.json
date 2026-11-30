@@ -1172,6 +1172,12 @@
       "terminalRow": "Isolated terminal command",
       "terminalRowHint": "Run agy in an external terminal scoped strictly to this account's folder and file token.",
       "openTerminalButton": "Open terminal",
+      "planLimitsRow": "Read plan limits",
+      "planLimitsRiskBadge": "Risky",
+      "planLimitsRiskTooltip": "Google’s policy restricts third-party apps from reading Antigravity usage. Low-frequency polling through your local CLI carries policy or account risk and can be turned off at any time.",
+      "planLimitsHintOn": "Checks this account’s quota via local `agy -p /usage` (15 min cooldown, every 30 min during active sessions).",
+      "planLimitsHintOff": "Turned off. Turn on to check this account’s plan limits via local `agy -p /usage`.",
+      "planLimitsOffFoot": "While off, Kettu never runs background checks and hides this account’s plan limit cards.",
       "removeSafeHint": "Safety guard: any shared ~/.gemini/config symlink is unlinked before trashing, leaving your local config and system keyring untouched.",
       "loginDialog": {
         "title": "Connect Google account · {{name}}",

@@ -15,6 +15,8 @@ import {
   hostSettings,
   mergeSettings,
   validateSettingsPatch,
+  withAddedAgent,
+  withoutAgent,
   withOwnRelay,
 } from './settings-schema'
 
@@ -1880,6 +1882,51 @@ describe('guided questions setting', () => {
 
     for (const bad of ['true', 1, null, []]) {
       expect(() => validateSettingsPatch({ thread: { guidedQuestions: bad } })).toThrow()
+    }
+  })
+})
+
+describe('Antigravity plan limits off-list setting', () => {
+  it('defaults to empty, loads leniently, validates patches, prunes removed agents, and syncs as host setting', async () => {
+    expect((await SettingsStore.load(dir)).get().usage.antigravityLimitsOff).toEqual([])
+
+    await save({
+      version: 1,
+      usage: {
+        antigravityLimitsOff: ['antigravity', 'antigravity~work', 'antigravity', 'bad id', 42],
+      },
+    })
+    expect((await SettingsStore.load(dir)).get().usage.antigravityLimitsOff).toEqual([
+      'antigravity',
+      'antigravity~work',
+    ])
+
+    const patch = validateSettingsPatch({
+      usage: { antigravityLimitsOff: ['antigravity~work'] },
+    })
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    const merged = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(merged.usage.antigravityLimitsOff).toEqual(['antigravity~work'])
+    expect(hostSettings(merged, 'en').usage.antigravityLimitsOff).toEqual(['antigravity~work'])
+    expect(
+      withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(merged)).usage.antigravityLimitsOff,
+    ).toEqual(['antigravity~work'])
+
+    // Older hosts without the field fall back to an empty list rather than undefined.
+    const legacyPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete legacyPart.usage.antigravityLimitsOff
+    expect(withHostSettings(merged, legacyPart).usage.antigravityLimitsOff).toEqual([])
+
+    const withAdded = withAddedAgent(merged, {
+      id: 'antigravity~work',
+      name: 'Work',
+      configDir: '/tmp/work',
+      created: true,
+    })
+    expect(withoutAgent(withAdded, 'antigravity~work').usage.antigravityLimitsOff).toEqual([])
+
+    for (const bad of ['antigravity', ['bad id'], ['antigravity', 'antigravity'], null]) {
+      expect(() => validateSettingsPatch({ usage: { antigravityLimitsOff: bad } })).toThrow()
     }
   })
 })

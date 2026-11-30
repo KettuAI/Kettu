@@ -26,6 +26,7 @@ const DIRECT_LIMITS_HARNESSES = new Set<HarnessId>([
   'qoder-cn',
   'kilo',
   'auggie',
+  'antigravity',
 ])
 
 describe('harness capability matrix vs agent-host registries', () => {
@@ -70,12 +71,8 @@ describe('harness capability matrix vs agent-host registries', () => {
       expect(entry.gapReason).toBeUndefined()
     }
 
-    expect(ANTIGRAVITY.limitsReason).toBe('vendor-disallows')
-    expect(HARNESS_CAPABILITIES.antigravity.planLimits).toEqual({
-      status: 'unavailable',
-      gapReason: 'upstream',
-      note: 'limitsVendorDisallows',
-    })
+    expect(ANTIGRAVITY.limitsReason).toBeUndefined()
+    expect(HARNESS_CAPABILITIES.antigravity.planLimits).toEqual({ status: 'supported' })
     expect(HARNESS_CAPABILITIES.antigravity.usageHistory).toEqual({ status: 'supported' })
   })
 

@@ -63,10 +63,13 @@ import {
 import type { VendorUsage } from './vendor-usage/common'
 import {
   ANTIGRAVITY_PLAN_SIGN_INS,
+  ANTIGRAVITY_USAGE_VERSION,
   antigravityAuthStateFile,
+  antigravityLimitsRead,
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
+import { readAntigravityUsage } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
 import {
@@ -289,7 +292,7 @@ import {
   mergeReadLimits,
   planWindow,
 } from './session-updates'
-import type { EnvironmentService } from './shell-env'
+import { withHome, type EnvironmentService } from './shell-env'
 import type {
   AgentsFile,
   AgentUpdatesFile,
@@ -345,6 +348,10 @@ export interface AgentTimings {
   limitsMs: number
   /** How often the plan limits of the agents with a live session are read in the background. */
   limitsBackgroundMs: number
+  /** The shortest gap between two non-forced Antigravity `agy -p /usage` reads. */
+  antigravityLimitsMs: number
+  /** How often an active Antigravity agent polls `agy -p /usage` in the background. */
+  antigravityLimitsBackgroundMs: number
   /** How long one read of the plan limits may take before later refreshes stop waiting for it. */
   limitsReadMs: number
   /** How often Claude Code is asked when its sign-in ends while nothing else asks. */
@@ -377,6 +384,8 @@ export const AGENT_TIMINGS: AgentTimings = {
   progressMs: 250,
   limitsMs: 60_000,
   limitsBackgroundMs: 5 * 60_000,
+  antigravityLimitsMs: 15 * 60_000,
+  antigravityLimitsBackgroundMs: 30 * 60_000,
   limitsReadMs: 90_000,
   signInEndMs: 24 * 60 * 60_000,
   optionsMs: 30_000,
@@ -1401,6 +1410,32 @@ export class AgentManager {
         this.emit(slot)
       }
     }
+    // Clear cached limits immediately when an Antigravity agent opts out of plan-limit reads,
+    // and trigger a fresh read when an already-signed-in Antigravity agent turns them back on.
+    const prevAgyLimitsOff = new Set(previous.usage.antigravityLimitsOff ?? [])
+    const nextAgyLimitsOff = new Set(next.usage.antigravityLimitsOff ?? [])
+    const agyLimitsReenabled: Slot[] = []
+    let prunedLimits = false
+    for (const slot of this.slots.values()) {
+      if (slot.def.id !== 'antigravity') continue
+      const wasOff = prevAgyLimitsOff.has(slot.id)
+      const isOff = nextAgyLimitsOff.has(slot.id)
+      if (wasOff === isOff) continue
+      if (isOff) {
+        if (slot.limits.size > 0 || slot.balances.length > 0) prunedLimits = true
+        slot.limits.clear()
+        slot.balances = []
+        slot.limitsError = null
+        slot.limitsReadAt = 0
+        this.resetLimitsBackoff(slot)
+      } else {
+        slot.limitsError = null
+        slot.limitsReadAt = 0
+        this.resetLimitsBackoff(slot)
+        agyLimitsReenabled.push(slot)
+      }
+    }
+    if (prunedLimits) this.remember()
     // Turning an agent off stops its process and deletes nothing.
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
     await Promise.all(
@@ -1445,6 +1480,20 @@ export class AgentManager {
     // A rename or a switch for Kettu's server shows in the status; the switch changes what a
     // start gets, and waits for the next one.
     for (const slot of this.slots.values()) this.emit(slot)
+    for (const slot of agyLimitsReenabled) {
+      if (this.isDisabled(slot.id) || slot.signIn === 'required') continue
+      const ownHome = this.ownHome(slot)
+      const ready = ownHome
+        ? slot.agyTokenPresent
+        : antigravityLimitsRead(slot.signInMethod) === 'read'
+      if (!ready) continue
+      this.refreshLimits(slot.id, { force: true }).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+        )
+      })
+    }
     return removed
   }
 
@@ -2825,6 +2874,13 @@ export class AgentManager {
           codexWithoutChatGptAuth(slot) ||
           slot.limitsUnsupported ||
           now < slot.limitsNextReadAt
+        ) {
+          continue
+        }
+        if (
+          slot.def.id === 'antigravity' &&
+          (!this.antigravityLimitsOn(slot.id) ||
+            now - slot.limitsReadAt < this.timings.antigravityLimitsBackgroundMs)
         ) {
           continue
         }
@@ -4266,7 +4322,19 @@ export class AgentManager {
       signInShown: (method) => {
         slot.answeredSignIn = method
         slot.signInAnswered = true
-        this.decideSignIn(slot)
+        // No ACP session reports Google Antigravity's limits, so trigger a low-frequency read once
+        // a Google plan sign-in is observed and the per-agent switch is enabled.
+        if (
+          !this.hasLimits(slot.id) ||
+          antigravityLimitsRead(this.decideSignIn(slot)) !== 'read' ||
+          slot.limits.size > 0
+        ) {
+          return
+        }
+        this.refreshLimits(slot.id).catch((error: unknown) => {
+          const message = (error as Error).message
+          this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
+        })
       },
       authState: (state) => {
         const before = accountSnapshot(slot)
@@ -4297,7 +4365,10 @@ export class AgentManager {
     const wasRequired = slot.signIn === 'required'
     const before = slot.account
     const enriched =
-      slot.def.id === 'antigravity' && !account.email && slot.agyEmail
+      slot.def.id === 'antigravity' &&
+      !account.email &&
+      slot.agyEmail &&
+      (this.ownHome(slot) || !slot.runtime?.init.capabilities.authStatus)
         ? { ...account, email: slot.agyEmail }
         : account
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
@@ -4528,7 +4599,7 @@ export class AgentManager {
     if (slot.limitsRun) return slot.limitsRun
     const now = Date.now()
     if (!force && (slot.limitsUnsupported || now < slot.limitsNextReadAt)) return
-    if (!force && now - slot.limitsReadAt < this.timings.limitsMs) return
+    if (!force && now - slot.limitsReadAt < this.limitsCooldownMs(slot)) return
     slot.limitsRun = this.afterOpenings(slot)
       .then(() => this.limitedRead(slot, this.readLimits(slot, force)))
       .then(
@@ -4597,6 +4668,16 @@ export class AgentManager {
     })
   }
 
+  /** Whether `agy -p /usage` plan-limit reading is enabled for an Antigravity agent. */
+  private antigravityLimitsOn(agentId: AgentId): boolean {
+    return !(this.deps.settings().usage.antigravityLimitsOff ?? []).includes(agentId)
+  }
+
+  /** Minimum interval between non-forced plan-limit reads for `slot`. */
+  private limitsCooldownMs(slot: Slot): number {
+    return slot.def.id === 'antigravity' ? this.timings.antigravityLimitsMs : this.timings.limitsMs
+  }
+
   /** Whether the agent tells its plan limits: from its connection, or from its report. */
   hasLimits(agentId: AgentId): boolean {
     const slot = this.slots.get(agentId)
@@ -4607,6 +4688,7 @@ export class AgentManager {
         ['grok', 'mistral-vibe', 'copilot', 'qoder', 'qoder-cn', 'kilo', 'auggie'].includes(
           slot.def.id,
         ) ||
+        (slot.def.id === 'antigravity' && this.antigravityLimitsOn(agentId)) ||
         storedSignInReader(slot.def.id) !== null ||
         this.driver(slot).reads?.limits === true)
     )
@@ -4627,6 +4709,7 @@ export class AgentManager {
   private async readLimits(slot: Slot, force = false): Promise<void> {
     const stored = storedSignInReader(slot.def.id)
     if (stored) return this.readWithStoredSignIn(slot, stored)
+    if (slot.def.id === 'antigravity') return this.readAntigravityLimits(slot)
     const runtime = await this.ensureReady(slot.id)
     const { connection } = runtime
     if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force)
@@ -4883,6 +4966,109 @@ export class AgentManager {
   }
 
   /**
+   * Google Antigravity's quota groups, read via a single low-frequency `agy -p "/usage"` call.
+   * Respects the per-agent switch, version gates, and full multi-account file isolation:
+   * - Added isolated accounts run with `sanitizeAgyIsolatedEnv`, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`,
+   *   and `HOME`/`USERPROFILE` pointing at their own folder, and never spawn `agy -p` when no local
+   *   token file is present or when `agy < 1.5.16`.
+   * - The default account strips `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` so it continues reading the
+   *   system keyring, and probes sign-in via a hidden ACP session first when unknown so `agy -p`
+   *   never opens a browser window on a signed-out account.
+   */
+  private async readAntigravityLimits(slot: Slot): Promise<void> {
+    if (!this.antigravityLimitsOn(slot.id)) return
+    await slot.h.binaryVersionAsked
+    const ownHome = this.ownHome(slot)
+    const detection = slot.h.detection
+    const version =
+      slot.init?.version ??
+      this.programVersion(slot.h, detection?.state === 'available' ? detection.spec : null)
+    if (ownHome && version && !supportsAgyIsolation(version)) {
+      throw new HostError(
+        'agent_unavailable',
+        t('agent.agyIsolationTooOld', {
+          version,
+          minVersion: AGY_ISOLATION_MIN_VERSION,
+        }),
+      )
+    }
+    if (!versionAtLeast(version, ANTIGRAVITY_USAGE_VERSION)) return
+
+    let method = await this.readSignInMethod(slot)
+    if (ownHome) {
+      if (antigravityLimitsRead(method) === 'none') return
+      if (!slot.agyTokenPresent) {
+        this.authRequired(slot.id)
+        throw new HostError('auth_required', t('agent.antigravitySignedOut', { agent: slot.name }))
+      }
+    } else {
+      if ((method === null && !slot.signInAnswered) || slot.signIn === 'required') {
+        method = await this.askAntigravitySignIn(slot)
+      }
+      const read = antigravityLimitsRead(method)
+      if (read === 'none') return
+      if (read === 'unknown') {
+        throw new HostError('agent_error', t('agent.antigravityNoPlan', { agent: slot.name }))
+      }
+    }
+
+    const command = this.display(slot)
+    const args: string[] = []
+    for (let i = 0; i < command.args.length; i++) {
+      const arg = command.args[i]!
+      if (arg === 'acp') continue
+      if (arg === '--gemini-dir' || arg === '--gemini_dir' || arg === '--app-data-dir') {
+        i++
+        continue
+      }
+      args.push(arg)
+    }
+    const baseEnv = { ...this.startEnv(slot), ...command.env }
+    const env = ownHome ? withHome(baseEnv, ownHome, this.deps.platform) : baseEnv
+    await mkdir(this.deps.reportsDir, { recursive: true })
+    const now = Date.now()
+    let usage: VendorUsage
+    try {
+      usage = await readAntigravityUsage(
+        {
+          name: slot.name,
+          program: command.command,
+          args,
+          env,
+          cwd: this.deps.reportsDir,
+          platform: this.deps.platform,
+          timeoutMs: 30_000,
+          ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
+        },
+        now,
+      )
+    } catch (error) {
+      throw this.limitsError(slot, error)
+    }
+    this.applyVendorUsage(slot, usage, now)
+  }
+
+  /**
+   * Asks agy how it is signed in without opening a browser: a hidden ACP session names the Google
+   * plan when signed in, and refuses the session when signed out.
+   */
+  private async askAntigravitySignIn(slot: Slot): Promise<string | null> {
+    const runtime = await this.ensureReady(slot.id)
+    if (!runtime.connection.unpromptedSessions) return slot.signInMethod
+    const log = (message: string): void =>
+      this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    try {
+      if (await this.readInHiddenSession(slot, runtime, log, undefined)) this.signedIn(slot.id)
+    } catch (error) {
+      throw this.limitsError(slot, error)
+    }
+    if (slot.signIn === 'required') {
+      throw new HostError('auth_required', t('agent.antigravitySignedOut', { agent: slot.name }))
+    }
+    return slot.signInMethod
+  }
+
+  /**
    * The method a `sharesSignIn` agent is signed in with, its own files read again; it may have
    * changed outside Kettu, in its terminal sign-in or its app.
    */
@@ -4947,7 +5133,7 @@ export class AgentManager {
           changed = true
         }
       }
-    } else if (!slot.account?.email) {
+    } else if (!slot.account?.email && !slot.runtime?.init.capabilities.authStatus) {
       // Default Antigravity agent: read-only log lookup fallback when the process reports no email,
       // so we never trigger OS keychain prompts or override live `auth/status` identity.
       const logInfo = await readAgyLogIdentity(home, this.deps.platform).catch(() => ({
@@ -5343,6 +5529,10 @@ export class AgentManager {
         : []
       if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
+      if (slot.def.id === 'antigravity' && kept.length > 0) {
+        // Carry over the latest persisted reading timestamp so app restarts honor the cooldown.
+        slot.limitsReadAt = Math.max(0, ...kept.map((limit) => limit.observedAt))
+      }
       slot.balances = []
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true
@@ -5410,6 +5600,22 @@ export class AgentManager {
         if (force && wasRequired && slot.signIn === 'required') {
           await this.checkSignIn(slot)
           await this.readSignInMethod(slot)
+        }
+        const ownHome = this.ownHome(slot)
+        const canReadLimits =
+          this.hasLimits(agentId) &&
+          (afterSignIn || slot.signIn !== 'required') &&
+          (ownHome ? slot.agyTokenPresent : antigravityLimitsRead(slot.signInMethod) === 'read')
+        if (canReadLimits) {
+          if (afterSignIn) slot.limitsReadAt = 0
+          await this.refreshLimits(agentId, { force: force || afterSignIn }).catch(
+            (error: unknown) => {
+              this.deps.diagnostics.log(
+                'warn',
+                `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+              )
+            },
+          )
         }
         return
       }
@@ -5730,6 +5936,11 @@ export class AgentManager {
         await this.hooks.accountChanged(slot.id)
         this.hooks.signedIn(slot.id)
         void this.readSignInMethod(slot)
+        if (this.hasLimits(slot.id)) {
+          this.refreshLimits(slot.id, { force: true }).catch((error: unknown) => {
+            log('warn', `the plan limits read failed: ${agentError(error).message}`)
+          })
+        }
         return
       }
       log('info', 'refused a session and holds no Google sign-in')
@@ -5930,10 +6141,22 @@ export class AgentManager {
     }
     slot.accountRefused = false
     slot.signIn = 'signed-in'
+    slot.limits.clear()
+    slot.limitsReadAt = 0
+    slot.limitsError = null
+    this.resetLimitsBackoff(slot)
     await this.readSignInMethod(slot)
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
     this.hooks.signedIn(agentId)
+    if (this.hasLimits(agentId)) {
+      this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+        )
+      })
+    }
     return { email: slot.agyEmail }
   }
 
@@ -5994,10 +6217,22 @@ export class AgentManager {
       await this.stopProcess(slot)
     }
     slot.accountRefused = false
+    slot.limits.clear()
+    slot.limitsReadAt = 0
+    slot.limitsError = null
+    this.resetLimitsBackoff(slot)
     await this.readSignInMethod(slot)
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
     this.hooks.signedIn(agentId)
+    if (this.hasLimits(agentId)) {
+      this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+        )
+      })
+    }
     return { email: slot.agyEmail ?? imported.email }
   }
 
@@ -6857,7 +7092,7 @@ export class AgentManager {
         ...(capabilities?.additionalDirectories !== undefined
           ? { additionalDirectories: capabilities.additionalDirectories }
           : {}),
-        reports: this.hasLimits(slot.id),
+        reports: this.hasLimits(slot.id) && !consoleSignIn,
         context: this.hasContext(slot.id),
         liveContext: this.driver(slot).reads?.context === true || slot.def.readsContext === true,
         ...(this.driver(slot).reads?.contextEstimates || slot.def.contextEstimates
