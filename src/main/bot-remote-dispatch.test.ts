@@ -2,9 +2,14 @@
 // against older remote hosts that do not advertise SESSION_SCOPE_FEATURE.
 
 import { describe, expect, it, vi } from 'vitest'
+import { countHostWorkingSessions } from '@shared/bots'
 import type { HostStatus } from '@shared/remote/hosts'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
-import { dispatchRemoteBotSession, type BotDispatchRemoteCall } from './bot-remote-dispatch'
+import {
+  dispatchRemoteBotSession,
+  listRemoteBotTargets,
+  type BotDispatchRemoteCall,
+} from './bot-remote-dispatch'
 
 function makeHost(features?: string[]): HostStatus {
   return {
@@ -124,5 +129,80 @@ describe('dispatchRemoteBotSession', () => {
       expect(res.code).toBe('failed')
       expect(res.message).toMatch(/upgrade kettu/i)
     }
+  })
+})
+
+describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
+  it('counts starting, running, and awaiting_permission listed sessions identically to local countHostWorkingSessions', async () => {
+    const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
+    const offlineHost: HostStatus = {
+      ...makeHost(),
+      id: 'fedcba9876543210fedcba9876543210',
+      name: 'Offline Mac',
+      platform: 'darwin',
+      connection: { state: 'offline' },
+    }
+    const sampleSessions = [
+      { id: 's1', status: 'starting', origin: 'user' },
+      { id: 's2', status: 'running', origin: 'bot_main' },
+      { id: 's3', status: 'awaiting_permission', origin: 'bot_work' },
+      { id: 's4', status: 'ready', origin: 'user' },
+      { id: 's5', status: 'closed', origin: 'user' },
+      { id: 's6', status: 'failed', origin: 'bot_work' },
+      { id: 's7', status: 'running', origin: 'routine' },
+      { id: 's8', status: 'running', origin: 'task' },
+      { id: 's9', status: 'running', origin: 'user', prepared: { token: 'p1' } },
+    ]
+
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'projects.list') {
+        return [
+          { path: '/srv/api', name: 'api', missing: false },
+          { path: '/srv/gone', name: 'gone', missing: true },
+        ]
+      }
+      if (method === 'agents.list') {
+        return [
+          {
+            id: 'codex',
+            name: 'Codex',
+            state: 'ready',
+            disabled: false,
+            uninstalled: false,
+            kettuServer: { runs: true },
+            capabilities: { mcpHttp: true },
+          },
+        ]
+      }
+      if (method === 'sessions.list') return sampleSessions
+      return []
+    })
+
+    const targets = await listRemoteBotTargets({
+      hosts: [onlineHost, offlineHost],
+      openHostIds: new Set([onlineHost.id]),
+      callHost,
+    })
+
+    expect(targets).toHaveLength(2)
+    expect(targets[0]).toMatchObject({
+      hostId: onlineHost.id,
+      name: 'Linux Build Box',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+      load: { cpuPct: null, memPct: null, workingSessions: 3 },
+    })
+    expect(targets[0]?.load?.workingSessions).toBe(countHostWorkingSessions(sampleSessions))
+    expect(targets[1]).toEqual({
+      hostId: offlineHost.id,
+      name: 'Offline Mac',
+      platform: 'darwin',
+      online: false,
+      self: false,
+      projects: [],
+      agents: [],
+      load: null,
+    })
   })
 })

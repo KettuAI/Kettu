@@ -153,6 +153,11 @@ export interface BotSessionBridge {
   isSessionRunning(sessionId: string): boolean
   /** Returns whether a local session is currently awaiting user approval on a card. */
   isSessionWaiting?(sessionId: string): boolean
+  /**
+   * Counts all listed active sessions on this local Home Host (excluding prepared, routine,
+   * and task sessions) whose status is starting, running, or awaiting_permission.
+   */
+  countWorkingSessions?(): number
   /** Inserts or updates a dispatch card inside the Bot's main conversation. */
   upsertDispatchEntry(sessionId: string, entry: Omit<BotDispatchEntry, 'id' | 'after'>): void
   /** Appends an @Bot handoff row inside a regular session. */
@@ -590,6 +595,20 @@ export class BotManager {
     const view = await this.toView(bot)
     this.deps.emit({ type: 'bot.changed', bot: view })
     return view
+  }
+
+  /**
+   * Refreshes a Bot's live memory count and marks its main thread context dirty when
+   * Bot-scoped memory changes (including undo or edits outside a turn end).
+   */
+  async onBotMemoryChanged(botId: string): Promise<void> {
+    if (!this.loaded) return
+    const bot = this.bots.get(botId)
+    if (!bot) return
+    if (bot.mainSessionId) {
+      this.deps.sessions.markBotContextDirty?.(bot.mainSessionId)
+    }
+    await this.emitBotChanged(bot)
   }
 
   private emitRequest(request: BotRequest): void {
@@ -1107,9 +1126,13 @@ export class BotManager {
   /** Discovers all local + paired remote hosts and performs one-time legacy targetMode='all' expansion. */
   private async discoverAllTargets(): Promise<BotHostTarget[]> {
     await this.load()
-    const selfWorking = [...this.requests.values()].filter(
-      (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
-    ).length
+    // Count all listed active sessions on this host so local and remote `load.workingSessions`
+    // share the same definition (starting, running, or awaiting_permission sessions).
+    const selfWorking = this.deps.sessions.countWorkingSessions
+      ? this.deps.sessions.countWorkingSessions()
+      : [...this.requests.values()].filter(
+          (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
+        ).length
     const selfTarget: BotHostTarget = {
       hostId: null,
       name: this.deps.hostName() || os.hostname(),

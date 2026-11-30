@@ -1,14 +1,86 @@
-// Cross-host Bot work dispatch helper for Electron main: propagates Bot permission scope and
-// ownership metadata to remote `sessions.create` and fails closed when an older remote host does
-// not advertise `SESSION_SCOPE_FEATURE` enforcement.
+// Cross-host Bot work dispatch and target discovery helpers for Electron main: propagates Bot
+// permission scope and ownership metadata to remote `sessions.create`, fails closed when an older
+// remote host does not advertise `SESSION_SCOPE_FEATURE`, and builds remote `BotHostTarget`
+// snapshots with the same `load.workingSessions` semantics as the local Home Host.
 
-import type { SessionSummary } from '@shared/agent-host'
-import { isRestrictedBotScope, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
+import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import {
+  countHostWorkingSessions,
+  isRestrictedBotScope,
+  type BotHostTarget,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+} from '@shared/bots'
 import { isPortError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
+
+/**
+ * Builds live `BotHostTarget` snapshots for paired remote hosts. `load.workingSessions` uses
+ * `countHostWorkingSessions` so local and remote hosts report the same active session count
+ * (listed non-routine/non-task sessions in starting, running, or awaiting_permission status).
+ */
+export async function listRemoteBotTargets(params: {
+  hosts: readonly HostStatus[]
+  openHostIds: ReadonlySet<string>
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotHostTarget[]> {
+  const { hosts, openHostIds, callHost } = params
+  const known = hosts.filter((h) => !h.removed)
+  return Promise.all(
+    known.map(async (h): Promise<BotHostTarget> => {
+      const online = openHostIds.has(h.id)
+      if (!online) {
+        return {
+          hostId: h.id,
+          name: h.name,
+          platform: h.platform,
+          online: false,
+          self: false,
+          projects: [],
+          agents: [],
+          load: null,
+        }
+      }
+      const [projRes, agentRes, sessRes] = await Promise.allSettled([
+        callHost(h.id, 'projects.list', undefined) as Promise<Project[]>,
+        callHost(h.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
+        callHost(h.id, 'sessions.list', {}) as Promise<SessionSummary[]>,
+      ])
+      const projects =
+        projRes.status === 'fulfilled' && Array.isArray(projRes.value)
+          ? projRes.value.filter((p) => !p.missing).map((p) => ({ path: p.path, name: p.name }))
+          : []
+      const agents =
+        agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
+          ? agentRes.value
+              .filter((a) => !a.disabled && !a.uninstalled)
+              .map((a) => ({
+                id: a.id,
+                name: a.name,
+                ready: a.state === 'ready' || a.state === 'available',
+                mcp: a.kettuServer?.runs !== false && a.capabilities?.mcpHttp !== false,
+              }))
+          : []
+      const workingSessions =
+        sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
+          ? countHostWorkingSessions(sessRes.value)
+          : 0
+      return {
+        hostId: h.id,
+        name: h.name,
+        platform: h.platform,
+        online: true,
+        self: false,
+        projects,
+        agents,
+        load: { cpuPct: null, memPct: null, workingSessions },
+      }
+    }),
+  )
+}
 
 /** Whether the connected remote host advertises `sessions.create` scope enforcement support. */
 export function remoteHostSupportsSessionScope(host: HostStatus | undefined): boolean {

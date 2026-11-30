@@ -316,6 +316,61 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     expect(emptyHtml).toContain(enBots.work.noAuthorizedTargets)
   })
 
+  it('shows main-conversation active state instead of idle empty copy when BotWorkPanel has no dispatched requests while running (#3272)', () => {
+    const runningSingle = makeBotView({
+      id: 'bot-run-1',
+      name: 'Research Bot',
+      status: 'running',
+    })
+    const singleHtml = renderToStaticMarkup(
+      createElement(BotWorkPanel, {
+        bot: runningSingle,
+        targets: [LOCAL_HOST],
+        tab: 'work',
+      }),
+    )
+    expect(singleHtml).toContain(enBots.work.mainWorkingTitle)
+    expect(singleHtml).toContain('Research Bot is handling this in the main conversation.')
+    expect(singleHtml).toContain('kp-spin')
+    expect(singleHtml).not.toContain(enBots.work.emptyTitle)
+    expect(singleHtml).not.toContain('Ask Research Bot in chat')
+
+    const runningMulti = makeBotView({
+      id: 'bot-run-2',
+      name: 'Research Bot',
+      status: 'running',
+      authorizedHosts: [
+        { hostId: null, projectMode: 'all_projects', projects: [] },
+        {
+          hostId: 'host-linux',
+          projectMode: 'selected_projects',
+          projects: [{ path: '/srv/api', name: 'api' }],
+        },
+      ],
+    })
+    const multiHtml = renderToStaticMarkup(
+      createElement(BotWorkPanel, {
+        bot: runningMulti,
+        targets: [LOCAL_HOST, REMOTE_HOST],
+        tab: 'work',
+      }),
+    )
+    expect(multiHtml).toContain(enBots.work.mainWorkingTitle)
+    expect(multiHtml).toContain('kp-spin')
+    expect(multiHtml).not.toContain(enBots.work.emptyTitle)
+
+    const idleSingle = makeBotView({ id: 'bot-idle-1', name: 'Research Bot', status: 'idle' })
+    const idleHtml = renderToStaticMarkup(
+      createElement(BotWorkPanel, {
+        bot: idleSingle,
+        targets: [LOCAL_HOST],
+        tab: 'work',
+      }),
+    )
+    expect(idleHtml).toContain(enBots.work.emptyTitle)
+    expect(idleHtml).not.toContain(enBots.work.mainWorkingTitle)
+  })
+
   it('renders BotTargetAccessEntry pending card with privacy note, scope picker, disabled allow buttons when 0 projects checked, and compact settled audit rows', () => {
     const pendingUnassigned: BotTargetAccessThreadEntry = {
       kind: 'bot_target_access',

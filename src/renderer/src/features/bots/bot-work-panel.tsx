@@ -6,7 +6,7 @@
 // - Memory：32px 上下文条（条数 + 搜索/新增图标）+ 分组可展开记忆行。
 // - Channels：32px 上下文条（连接数 + 浏览插件链接）+ 分组渠道插件行（Kettu 原生软方 Switch）+ Routines + Configuration 入口。
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -40,6 +40,7 @@ import {
   effectiveAuthorizedHosts,
   filterAuthorizedTargets,
   formatChannelHowToAsk,
+  isWorkingSessionStatus,
   type BotChannelView,
   type BotHostTarget,
   type BotRequest,
@@ -73,6 +74,7 @@ import {
   PaneContext,
   PaneEmpty,
   PaneIcon,
+  PaneSpinner,
   PanelButton,
 } from '@renderer/features/shell/panel-button'
 import { SHEET } from '@renderer/features/shell/sheet'
@@ -83,7 +85,9 @@ import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { isBotBoundToChannel, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useMemoryChanges } from '@renderer/stores/memory'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { openBotEditor, openMarketplace, openRoutine, openSession } from '@renderer/stores/view'
 
 export type BotPanelTab = 'work' | 'files' | 'role' | 'memory' | 'channels'
@@ -295,6 +299,12 @@ function WorkTab({
   )
   const singleTarget = visibleTargets.length === 1 ? visibleTargets[0] : null
   const isEmpty = active.length === 0 && pendingHost.length === 0 && completed.length === 0
+  const mainWorking = isEmpty && bot.status === 'running'
+  const emptyIcon = (
+    <span className="grid size-9 place-items-center rounded-[10px] bg-(--bg-hover) text-tertiary">
+      {mainWorking ? <PaneSpinner /> : <PaneIcon icon={Task01Icon} size={17} />}
+    </span>
+  )
 
   const handleRetry = async (id: string) => {
     setBusyId(id)
@@ -397,41 +407,51 @@ function WorkTab({
 
       {isEmpty && visibleTargets.length <= 1 ? (
         <PaneEmpty
-          icon={
-            <span className="grid size-9 place-items-center rounded-[10px] bg-(--bg-hover) text-tertiary">
-              <PaneIcon icon={Task01Icon} size={17} />
-            </span>
+          icon={emptyIcon}
+          title={
+            mainWorking
+              ? t('work.mainWorkingTitle')
+              : visibleTargets.length === 0
+                ? t('work.noAuthorizedTargets')
+                : t('work.emptyTitle')
           }
-          title={visibleTargets.length === 0 ? t('work.noAuthorizedTargets') : t('work.emptyTitle')}
-          text={t('work.emptyBody', { name: bot.name })}
+          text={
+            mainWorking
+              ? t('work.mainWorkingBody', { name: bot.name })
+              : t('work.emptyBody', { name: bot.name })
+          }
         >
-          <div className="mt-3 flex items-center gap-2">
-            {visibleTargets.length === 0 ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => openBotEditor(bot.id)}
-              >
-                {t('work.configureTargets')}
-              </Button>
-            ) : (
-              onQuickDispatch && (
+          {(!mainWorking || visibleTargets.length === 0) && (
+            <div className="mt-3 flex items-center gap-2">
+              {visibleTargets.length === 0 ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={bot.paused}
-                  onClick={onQuickDispatch}
+                  onClick={() => openBotEditor(bot.id)}
                 >
-                  {t('workbench.quickDispatch')}
+                  {t('work.configureTargets')}
                 </Button>
-              )
-            )}
-            <Button type="button" size="sm" variant="ghost" onClick={onOpenChannels}>
-              {t('tabs.channels')}
-            </Button>
-          </div>
+              ) : (
+                onQuickDispatch && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={bot.paused}
+                    onClick={onQuickDispatch}
+                  >
+                    {t('workbench.quickDispatch')}
+                  </Button>
+                )
+              )}
+              {!mainWorking && (
+                <Button type="button" size="sm" variant="ghost" onClick={onOpenChannels}>
+                  {t('tabs.channels')}
+                </Button>
+              )}
+            </div>
+          )}
         </PaneEmpty>
       ) : (
         <div className="kp-body overflow-y-auto p-3.5">
@@ -581,13 +601,13 @@ function WorkTab({
             {isEmpty && (
               <PaneEmpty
                 className="py-10"
-                icon={
-                  <span className="grid size-9 place-items-center rounded-[10px] bg-(--bg-hover) text-tertiary">
-                    <PaneIcon icon={Task01Icon} size={17} />
-                  </span>
+                icon={emptyIcon}
+                title={mainWorking ? t('work.mainWorkingTitle') : t('work.emptyTitle')}
+                text={
+                  mainWorking
+                    ? t('work.mainWorkingBody', { name: bot.name })
+                    : t('work.emptyBody', { name: bot.name })
                 }
-                title={t('work.emptyTitle')}
-                text={t('work.emptyBody', { name: bot.name })}
               />
             )}
           </div>
@@ -719,6 +739,12 @@ function FilesTab({ bot }: { bot: BotView }) {
   const readWorkspaceFile = useBotsStore((s) => s.readWorkspaceFile)
   const cleanWorkspace = useBotsStore((s) => s.cleanWorkspace)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
+  const mainSessionStatus = useSessionsStore((s) =>
+    bot.mainSessionId ? s.byId[bot.mainSessionId]?.status : undefined,
+  )
+  const mainSessionLastTurnEndedAt = useSessionsStore((s) =>
+    bot.mainSessionId ? s.byId[bot.mainSessionId]?.lastTurn?.endedAt : undefined,
+  )
 
   const [currentPath, setCurrentPath] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
@@ -732,6 +758,15 @@ function FilesTab({ bot }: { bot: BotView }) {
   const [cleanDialogOpen, setCleanDialogOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<BotWorkspaceEntry | null>(null)
   const [busyClean, setBusyClean] = useState(false)
+
+  const currentPathRef = useRef(currentPath)
+  const selectedFileRef = useRef<BotWorkspaceEntry | null>(selectedFile)
+  useEffect(() => {
+    currentPathRef.current = currentPath
+  }, [currentPath])
+  useEffect(() => {
+    selectedFileRef.current = selectedFile
+  }, [selectedFile])
 
   useEffect(() => {
     let cancelled = false
@@ -753,6 +788,81 @@ function FilesTab({ bot }: { bot: BotView }) {
       cancelled = true
     }
   }, [bot.id, currentPath, reloadTick, listWorkspace])
+
+  const prevTurnSignal = useRef<{
+    mainSessionId: string | null
+    mainSessionStatus: string | undefined
+    lastTurnEndedAt: number | undefined
+    botStatus: BotView['status']
+  } | null>(null)
+
+  useEffect(() => {
+    const prev = prevTurnSignal.current
+    const next = {
+      mainSessionId: bot.mainSessionId,
+      mainSessionStatus,
+      lastTurnEndedAt: mainSessionLastTurnEndedAt,
+      botStatus: bot.status,
+    }
+    prevTurnSignal.current = next
+    if (!prev) return
+
+    const mainSessionChanged = prev.mainSessionId !== next.mainSessionId
+    const turnCompleted =
+      !mainSessionChanged &&
+      next.lastTurnEndedAt !== undefined &&
+      next.lastTurnEndedAt !== prev.lastTurnEndedAt
+    const sessionSettled =
+      !mainSessionChanged &&
+      isWorkingSessionStatus(prev.mainSessionStatus) &&
+      !isWorkingSessionStatus(next.mainSessionStatus)
+    const botSettled =
+      !mainSessionChanged &&
+      next.mainSessionStatus === undefined &&
+      prev.botStatus === 'running' &&
+      next.botStatus !== 'running'
+
+    if (!mainSessionChanged && !turnCompleted && !sessionSettled && !botSettled) return
+
+    // Silently refresh workspace listing and any open preview after a Bot main turn finishes.
+    let cancelled = false
+    const pathToLoad = currentPathRef.current
+    listWorkspace(bot.id, pathToLoad || undefined)
+      .then((res) => {
+        if (cancelled || currentPathRef.current !== pathToLoad) return
+        setListing(res)
+        setError(null)
+      })
+      .catch(() => {
+        // Keep the last rendered listing if background refresh fails.
+      })
+
+    const openEntry = selectedFileRef.current
+    if (openEntry) {
+      readWorkspaceFile(bot.id, openEntry.path)
+        .then((res) => {
+          if (cancelled || selectedFileRef.current?.path !== openEntry.path) return
+          setFileContent(res)
+        })
+        .catch(() => {
+          if (cancelled || selectedFileRef.current?.path !== openEntry.path) return
+          setSelectedFile(null)
+          setFileContent(null)
+        })
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    bot.id,
+    bot.mainSessionId,
+    bot.status,
+    mainSessionStatus,
+    mainSessionLastTurnEndedAt,
+    listWorkspace,
+    readWorkspaceFile,
+  ])
 
   const triggerReload = useCallback((nextPath?: string) => {
     setLoading(true)
@@ -1346,6 +1456,7 @@ function RoleTab({ bot }: { bot: BotView }) {
 
 function MemoryTab({ bot }: { bot: BotView }) {
   const { t } = useTranslation('bots')
+  const memoryChanges = useMemoryChanges(null)
   const [entries, setEntries] = useState<MemoryEntry[]>([])
   const [query, setQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -1377,7 +1488,7 @@ function MemoryTab({ bot }: { bot: BotView }) {
     return () => {
       cancelled = true
     }
-  }, [bot.id])
+  }, [bot.id, memoryChanges])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

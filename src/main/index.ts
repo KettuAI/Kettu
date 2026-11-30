@@ -47,7 +47,7 @@ import { AppStateStore } from './app-state'
 import { applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import { dispatchRemoteBotSession } from './bot-remote-dispatch'
+import { dispatchRemoteBotSession, listRemoteBotTargets } from './bot-remote-dispatch'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -68,8 +68,8 @@ import { broadcast, sendCommand } from './events'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
-import type { BotHostTarget, BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
-import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
@@ -1006,60 +1006,11 @@ async function start(): Promise<void> {
     }
     const open = new Set(hostSessions.openHosts())
     if (call.kind === 'list_targets') {
-      const known = (remoteHost.hosts ?? []).filter((h) => !h.removed)
-      const targets: BotHostTarget[] = await Promise.all(
-        known.map(async (h) => {
-          const online = open.has(h.id)
-          if (!online) {
-            return {
-              hostId: h.id,
-              name: h.name,
-              platform: h.platform,
-              online: false,
-              self: false,
-              projects: [],
-              agents: [],
-              load: null,
-            }
-          }
-          const [projRes, agentRes, sessRes] = await Promise.allSettled([
-            hostSessions.call(h.id, 'projects.list', undefined) as Promise<Project[]>,
-            hostSessions.call(h.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
-            hostSessions.call(h.id, 'sessions.list', {}) as Promise<SessionSummary[]>,
-          ])
-          const projects =
-            projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-              ? projRes.value.filter((p) => !p.missing).map((p) => ({ path: p.path, name: p.name }))
-              : []
-          const agents =
-            agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
-              ? agentRes.value
-                  .filter((a) => !a.disabled && !a.uninstalled)
-                  .map((a) => ({
-                    id: a.id,
-                    name: a.name,
-                    ready: a.state === 'ready' || a.state === 'available',
-                    mcp: a.kettuServer?.runs !== false && a.capabilities?.mcpHttp !== false,
-                  }))
-              : []
-          const workingSessions =
-            sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
-              ? sessRes.value.filter(
-                  (s) => s.status === 'running' || s.status === 'awaiting_permission',
-                ).length
-              : 0
-          return {
-            hostId: h.id,
-            name: h.name,
-            platform: h.platform,
-            online: true,
-            self: false,
-            projects,
-            agents,
-            load: { cpuPct: null, memPct: null, workingSessions },
-          }
-        }),
-      )
+      const targets = await listRemoteBotTargets({
+        hosts: remoteHost.hosts ?? [],
+        openHostIds: open,
+        callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+      })
       return { ok: true, data: targets }
     }
     if (!open.has(call.hostId)) {

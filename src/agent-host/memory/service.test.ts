@@ -249,6 +249,38 @@ describe('MemoryService store', () => {
     await broken.load()
     expect(broken.enabled).toBe(true)
   })
+
+  it('passes the affected scope to onChange listeners for save, remove, undo, and switch changes', async () => {
+    const memory = service()
+    await memory.load()
+    const observed: Array<MemoryScope | undefined> = []
+    memory.onChange((scope) => observed.push(scope))
+
+    const botScope: MemoryScope = { layer: 'bot', botId: 'bot-aabbcc112233' }
+    const saved = await memory.save(
+      botScope,
+      null,
+      draft('Deploy target', 'Prefer Mac Studio.'),
+      BY,
+    )
+    expect(observed.at(-1)).toEqual(botScope)
+
+    const undone = await memory.undo(saved.undo)
+    expect(undone).toBe('undone')
+    expect(observed.at(-1)).toEqual(botScope)
+
+    const savedAgain = await memory.save(botScope, null, draft('Review checklist'), USER)
+    expect(observed.at(-1)).toEqual(botScope)
+
+    await memory.remove(botScope, savedAgain.entry.id, USER)
+    expect(observed.at(-1)).toEqual(botScope)
+
+    await memory.save(GLOBAL, null, draft('Global pref'), USER)
+    expect(observed.at(-1)).toEqual(GLOBAL)
+
+    await memory.setEnabled(false)
+    expect(observed.at(-1)).toBeUndefined()
+  })
 })
 
 describe('MemoryService undo', () => {
