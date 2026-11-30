@@ -50,7 +50,8 @@ describe('BotWorkbench native shell & design system alignment', () => {
 
   it('mounts BotProjectsChip in bot_main composer and hides SessionPlace / BranchTrayLink in the tray', () => {
     expect(composer).toContain('<BotProjectsChip bot={mainBot} />')
-    expect(composer).toMatch(/\{!isBotMain && \(\s*<span className="kettu-tray__group">/)
+    expect(composer).toContain('const hideTrayPlace = isBotMain || floatingBoardVisible')
+    expect(composer).toMatch(/\{!hideTrayPlace && \(\s*<span className="kettu-tray__group">/)
   })
 
   it('implements reusable BotProjectsChip with explicit computer+project allowlist, Popover, Checkbox, and Manage link without global all-paired switch', () => {

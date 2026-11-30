@@ -1903,7 +1903,22 @@ describe('computer use requests', () => {
     expect(posix['git.watchReferences']({ urls: [pull, issue, stack] })).toEqual({
       urls: [pull, issue, stack],
     })
+    expect(posix['git.watchReferences']({ urls: [pull], boardUrls: [pull] })).toEqual({
+      urls: [pull],
+      boardUrls: [pull],
+    })
+    expect(posix['git.pullRequest']({ url: pull, fresh: true })).toEqual({
+      url: pull,
+      fresh: true,
+    })
+    expect(posix['git.issue']({ url: issue, fresh: true })).toEqual({ url: issue, fresh: true })
     expect(posix['git.watchReferences']({ urls: [] })).toEqual({ urls: [] })
+    rejects(() => posix['git.watchReferences']({ urls: [], boardUrls: 'not-array' }))
+    rejects(() =>
+      posix['git.watchReferences']({ urls: [], boardUrls: ['https://github.com/a/b/commit/1'] }),
+    )
+    rejects(() => posix['git.pullRequest']({ url: pull, fresh: 'yes' }))
+    rejects(() => posix['git.issue']({ url: issue, fresh: 1 }))
     rejects(() => posix['git.watchReferences']({}))
     rejects(() => posix['git.watchReferences']({ urls: pull }))
     rejects(() => posix['git.watchReferences']({ urls: [pull, 7] }))

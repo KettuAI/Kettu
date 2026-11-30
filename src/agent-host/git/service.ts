@@ -78,17 +78,17 @@ export interface GitServiceOptions {
   now?: () => number
 }
 
-const PULL_REQUEST_MIN_INTERVAL_MS = 60_000
-const PULL_REQUEST_CACHE_MS = 60_000
+const PULL_REQUEST_MIN_INTERVAL_MS = 30_000
+const PULL_REQUEST_CACHE_MS = 5 * 60_000
 const PULL_REQUEST_CACHE_SIZE = 200
-const REFERENCE_SEARCH_CACHE_MS = 60_000
+const REFERENCE_SEARCH_CACHE_MS = 5 * 60_000
 const REFERENCE_SEARCH_FAILURE_CACHE_MS = 10_000
 const REFERENCE_SEARCH_CACHE_SIZE = 100
 const AVATAR_URL_CACHE_SIZE = 200
 const UNREADABLE_RETRY_MS = 10 * 60_000
 const BACKGROUND_FETCH_INTERVAL_MS = 5 * 60_000
-const AUTOFIX_POLL_MIN_MS = 15_000
-const AUTOFIX_POLL_MAX_MS = 45_000
+const AUTOFIX_POLL_MIN_MS = 10_000
+const AUTOFIX_POLL_MAX_MS = 20_000
 const AUTOFIX_MAX_FAILED_LOG_RUNS = 5
 // A tool call that never ended, such as one of a crashed agent, stops blocking attribution.
 const STALE_CALL_MS = 30 * 60_000
@@ -234,7 +234,13 @@ export function createGitService(
     cached(url) {
       if (GITHUB_PULL_REQUEST_URL.test(url)) {
         const entry = pullRequestCache.get(url)
-        return entry && { at: entry.at, live: isLivePullRequest(entry.value) }
+        return (
+          entry && {
+            at: entry.at,
+            live: isLivePullRequest(entry.value),
+            pending: entry.value.checks.state === 'pending',
+          }
+        )
       }
       if (GITHUB_STACK_URL.test(url)) {
         const entry = stackCache.get(url)
@@ -253,14 +259,15 @@ export function createGitService(
           found.kind === 'pull'
             ? isLivePullRequest(found.pullRequest)
             : found.issue.state === 'open',
+        pending: found.kind === 'pull' ? found.pullRequest.checks.state === 'pending' : false,
       }
     },
-    read: (url) =>
+    read: (url, fresh = false) =>
       GITHUB_PULL_REQUEST_URL.test(url)
-        ? api.pullRequest(url)
+        ? api.pullRequest(url, fresh)
         : GITHUB_STACK_URL.test(url)
-          ? api.stack(url)
-          : api.issue(url),
+          ? api.stack(url, fresh)
+          : api.issue(url, fresh),
   })
   let disposed = false
   let backgroundFetch: ReturnType<typeof setInterval> | null = null
@@ -287,7 +294,7 @@ export function createGitService(
 
   function autoFixDelayMs(pr: PullRequest | null, failures = 0): number {
     if (failures > 0) {
-      return Math.min(AUTOFIX_POLL_MIN_MS * 2 ** (failures - 1), AUTOFIX_POLL_MAX_MS * 4)
+      return Math.min(AUTOFIX_POLL_MIN_MS * 2 ** (failures - 1), AUTOFIX_POLL_MAX_MS * 6)
     }
     if (!pr || pr.checks.state === 'pending') return AUTOFIX_POLL_MIN_MS
     return AUTOFIX_POLL_MAX_MS
@@ -856,7 +863,7 @@ export function createGitService(
     return outcome.value
   }
 
-  async function loadIssue(url: string): Promise<IssueLookup> {
+  async function loadIssue(url: string, fresh = false): Promise<IssueLookup> {
     const tools = await getTools()
     if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
     if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
@@ -864,7 +871,7 @@ export function createGitService(
     if (!outcome.ok) throw new Error(outcome.message)
     const value: IssueLookup =
       'pullRequestUrl' in outcome.value
-        ? { kind: 'pull', pullRequest: await api.pullRequest(outcome.value.pullRequestUrl) }
+        ? { kind: 'pull', pullRequest: await api.pullRequest(outcome.value.pullRequestUrl, fresh) }
         : { kind: 'issue', issue: outcome.value }
     const previous = issueCache.get(url)?.value
     issueCache.set(url, { at: now(), value })
@@ -1276,17 +1283,16 @@ export function createGitService(
       if (state.retainers.size === 0) stopLive(state)
     },
 
-    watchReferences(subscriberId, urls) {
+    watchReferences(subscriberId, urls, boardUrls = []) {
       if (disposed) return
-      references.watch(
-        subscriberId,
-        urls.filter(
+      const filterUrls = (list: readonly string[]) =>
+        list.filter(
           (url) =>
             GITHUB_PULL_REQUEST_URL.test(url) ||
             GITHUB_ISSUE_URL.test(url) ||
             GITHUB_STACK_URL.test(url),
-        ),
-      )
+        )
+      references.watch(subscriberId, filterUrls(urls), filterUrls(boardUrls))
     },
 
     async fetchAutoFixContext(projectPath, pr): Promise<AutoFixContext> {
@@ -1585,14 +1591,14 @@ export function createGitService(
       return load
     },
 
-    async issue(url) {
+    async issue(url, fresh = false) {
       if (disposed) throw new Error('The git service is disposed')
       if (!GITHUB_ISSUE_URL.test(url)) throw new Error('Not a GitHub issue URL')
       const cached = issueCache.get(url)
-      if (cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
+      if (!fresh && cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
       let load = issueLoads.get(url)
       if (!load) {
-        load = track(loadIssue(url)).finally(() => issueLoads.delete(url))
+        load = track(loadIssue(url, fresh)).finally(() => issueLoads.delete(url))
         issueLoads.set(url, load)
       }
       return load

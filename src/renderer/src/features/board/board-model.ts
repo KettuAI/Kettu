@@ -239,3 +239,50 @@ export function summaryParts(
     needs: needs > 0 ? t('summary.needs', { count: needs }) : null,
   }
 }
+
+export const DRAWER_AUTO_PEEK_MS = 5_000
+
+export type DrawerSectionId = 'agents' | 'terminals' | 'status' | 'artifacts'
+
+export const DRAWER_SECTIONS: readonly DrawerSectionId[] = [
+  'agents',
+  'terminals',
+  'status',
+  'artifacts',
+]
+
+export interface DrawerPartitionKeys {
+  shown: readonly string[]
+  folded: readonly string[]
+}
+
+/**
+ * Returns section ids where an item moved from the visible list into the folded `+N` drawer
+ * between consecutive renders (skipping initial mount and session switches).
+ */
+export function detectDrawerAutoPeek(
+  prev: Record<DrawerSectionId, { shown: Set<string>; folded: Set<string> }> | null,
+  next: Record<DrawerSectionId, DrawerPartitionKeys>,
+): DrawerSectionId[] {
+  if (!prev) return []
+  const triggered: DrawerSectionId[] = []
+  for (const id of DRAWER_SECTIONS) {
+    const p = prev[id]
+    const n = next[id]
+    if (n.folded.some((key) => p.shown.has(key) && !p.folded.has(key))) {
+      triggered.push(id)
+    }
+  }
+  return triggered
+}
+
+export function snapshotPartitions(
+  keys: Record<DrawerSectionId, DrawerPartitionKeys>,
+): Record<DrawerSectionId, { shown: Set<string>; folded: Set<string> }> {
+  return {
+    agents: { shown: new Set(keys.agents.shown), folded: new Set(keys.agents.folded) },
+    terminals: { shown: new Set(keys.terminals.shown), folded: new Set(keys.terminals.folded) },
+    status: { shown: new Set(keys.status.shown), folded: new Set(keys.status.folded) },
+    artifacts: { shown: new Set(keys.artifacts.shown), folded: new Set(keys.artifacts.folded) },
+  }
+}

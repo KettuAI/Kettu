@@ -137,24 +137,33 @@ describe('board placement defaults, persistence and switching (#3094)', () => {
     expect(view.isFloatingBoardOpen(view.useViewStore.getState(), PANEL)).toBe(true)
   })
 
-  it('falls back to side panel when stage shrinks narrow and undocks when widening back', async () => {
+  it('keeps floating active as an overlay over the thread when stage shrinks narrow instead of docking to side', async () => {
     const { view } = await setupEnv()
     view.toggleSidePane(PANEL, 'git', true)
 
     expect(view.isBoardFloatingNow(view.useViewStore.getState(), PANEL, false)).toBe(true)
+    expect(view.isBoardOverlayNow(view.useViewStore.getState(), PANEL, false)).toBe(false)
 
     view.setPanelBoardNarrow(PANEL, true)
-    expect(view.isBoardFloatingNow(view.useViewStore.getState(), PANEL, false)).toBe(false)
+    expect(view.isBoardFloatingNow(view.useViewStore.getState(), PANEL, false)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), PANEL, false)).toBe(true)
+    expect(view.isBoardOverlayNow(view.useViewStore.getState(), PANEL, false)).toBe(true)
+    expect(view.useViewStore.getState().sidePane[PANEL]).toBe('git')
+
+    // Toggling board while narrow still toggles floatingBoardClosed instead of mutating sidePane.
+    view.toggleBoard(PANEL, false)
     expect(view.isFloatingBoardOpen(view.useViewStore.getState(), PANEL, false)).toBe(false)
+    expect(view.useViewStore.getState().sidePane[PANEL]).toBe('git')
 
-    // In narrow state, toggleBoard opens board inside the side panel so it stays reachable.
     view.toggleBoard(PANEL, true)
-    expect(view.useViewStore.getState().sidePane[PANEL]).toBe('board')
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), PANEL, false)).toBe(true)
+    expect(view.useViewStore.getState().sidePane[PANEL]).toBe('git')
 
-    // Widening back above threshold undocks board from sidePane and restores floating board.
+    // Widening back leaves overlay mode while keeping floating board open.
     view.setPanelBoardNarrow(PANEL, false)
     expect(view.isBoardFloatingNow(view.useViewStore.getState(), PANEL, false)).toBe(true)
     expect(view.isFloatingBoardOpen(view.useViewStore.getState(), PANEL, false)).toBe(true)
+    expect(view.isBoardOverlayNow(view.useViewStore.getState(), PANEL, false)).toBe(false)
     expect(view.useViewStore.getState().sidePane[PANEL]).toBe('git')
   })
 })

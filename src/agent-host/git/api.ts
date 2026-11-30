@@ -119,7 +119,7 @@ export interface GitServiceApi {
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
   pullRequest(url: string, fresh?: boolean): Promise<PullRequest>
   /** Details for an issue reference; `url` matches GITHUB_ISSUE_URL. */
-  issue(url: string): Promise<IssueLookup>
+  issue(url: string, fresh?: boolean): Promise<IssueLookup>
   /** Details for a pull request stack reference; `url` matches GITHUB_STACK_URL. */
   stack(url: string, fresh?: boolean): Promise<PullRequestStackLookup>
   /** Lists recent issues/PRs of `owner/repo` or searches them by number or title. */
@@ -145,9 +145,15 @@ export interface GitServiceApi {
   onAutoFixPullRequest(listener: (pr: PullRequest, projectPath: string) => void): () => void
   /**
    * Replaces the pull request and issue URLs a subscriber shows. The open ones are read again
-   * while watched, and a change is announced to onReferenceChanged.
+   * while watched, and a change is announced to onReferenceChanged. `boardUrls` marks items
+   * pinned on an active session board so they follow the faster 30s-60s cadence while non-board
+   * items stay heavily cached.
    */
-  watchReferences(subscriberId: string, urls: readonly string[]): void
+  watchReferences(
+    subscriberId: string,
+    urls: readonly string[],
+    boardUrls?: readonly string[],
+  ): void
   /** The subscribers that watch a reference URL. */
   referenceWatchers(url: string): string[]
   /** The avatar URL of a chip's author, null when GitHub's avatar host has none; `login` matches GITHUB_LOGIN. */

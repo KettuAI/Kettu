@@ -395,6 +395,21 @@ describe('host-scoped GitHub gh routing in git store (#2699)', () => {
       urls: [remoteBUrl],
     })
 
+    // Default watcher + elevated board watcher sends boardUrls; releasing board watcher reverts to default only.
+    const releaseSharedDefault = git.watchReference(remoteBUrl, REMOTE_B)
+    const releaseSharedBoard = git.watchReference(remoteBUrl, REMOTE_B, 'board')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(env.remoteRequest).toHaveBeenLastCalledWith(REMOTE_B, 'git.watchReferences', {
+      urls: [remoteBUrl],
+      boardUrls: [remoteBUrl],
+    })
+    releaseSharedBoard()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(env.remoteRequest).toHaveBeenLastCalledWith(REMOTE_B, 'git.watchReferences', {
+      urls: [remoteBUrl],
+    })
+    releaseSharedDefault()
+
     releaseLocal()
     releaseB()
     await vi.advanceTimersByTimeAsync(300)

@@ -1,5 +1,9 @@
 {
   "title": "Board",
+  "width": {
+    "label": "Resize floating board width",
+    "hint": "Drag to resize. Double-click to reset width."
+  },
   "summary": {
     "idle": "Nothing running",
     "running_one": "{{count}} running",
@@ -8,6 +12,7 @@
     "needs_other": "{{count}} need you"
   },
   "sections": {
+    "git": "Git",
     "now": "Now",
     "earlier": "Earlier",
     "agents": "Agents",
@@ -161,5 +166,34 @@
   },
   "artifact": {
     "version": "v{{version}}"
+  },
+  "git": {
+    "worktree": "Worktree",
+    "mainWorktree": "Main tree",
+    "clean": "Clean",
+    "dirty_one": "{{count}} change",
+    "dirty_other": "{{count}} changes",
+    "conflicts_one": "{{count}} conflict",
+    "conflicts_other": "{{count}} conflicts",
+    "ahead": "↑{{count}}",
+    "behind": "↓{{count}}",
+    "unpublished": "Local only",
+    "fetch": "Fetch updates",
+    "fetching": "Fetching",
+    "pull": "Update",
+    "pulling": "Updating",
+    "push": "Push",
+    "pushing": "Pushing",
+    "publishBranch": "Publish",
+    "publishRepo": "Publish repo",
+    "createPr": "Create PR",
+    "openPr": "PR #{{number}}",
+    "diff": "Diff",
+    "diffCount_one": "Diff · {{count}}",
+    "diffCount_other": "Diff · {{count}}",
+    "viewLog": "Log",
+    "rollupClean": "Synced",
+    "rollupChanges_one": "{{count}} change",
+    "rollupChanges_other": "{{count}} changes"
   }
 }

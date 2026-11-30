@@ -34,7 +34,6 @@ import { createTerminal } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   isBoardFloatingNow,
-  isFloatingBoardOpen,
   panelSession,
   openArtifactTab,
   openPluginPane,
@@ -140,7 +139,6 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   const tabs = useViewStore((s) => s.sideTabs[panel])
   const phone = usePhoneWindow()
   const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
-  const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, panel, phone))
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
 
@@ -165,20 +163,19 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
   }
-  return ROWS.filter((row) => !subagent || (row.id !== 'board' && row.id !== 'sideChat')).map(
-    (row) => ({
-      ...row,
-      icon: SURFACE_ICON[row.id],
-      label: t(`surfaces.list.${row.id}`),
-      shortcut: row.id === 'sideChat' ? formatShortcut('Mod+J') : null,
-      off: reasons[row.id] ? t(OFF_TEXT[reasons[row.id]!]) : null,
-      live: row.id === 'computer' && computer,
-      open:
-        row.id === 'board' && boardFloating
-          ? floatingBoardOpen
-          : !!tabs?.some((tab) => tab === row.id),
-    }),
-  )
+  return ROWS.filter(
+    (row) =>
+      (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
+      !(boardFloating && row.id === 'board'),
+  ).map((row) => ({
+    ...row,
+    icon: SURFACE_ICON[row.id],
+    label: t(`surfaces.list.${row.id}`),
+    shortcut: row.id === 'sideChat' ? formatShortcut('Mod+J') : null,
+    off: reasons[row.id] ? t(OFF_TEXT[reasons[row.id]!]) : null,
+    live: row.id === 'computer' && computer,
+    open: !!tabs?.some((tab) => tab === row.id),
+  }))
 }
 
 /** An artifact the session wrote, as the list offers it. */

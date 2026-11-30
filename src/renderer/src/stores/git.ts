@@ -562,8 +562,9 @@ export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
 }
 
 const RETRY_MS = 60_000
-// A card shown this long after its details were read reads them again.
-const STALE_MS = 60_000
+// Active board cards check freshness at 30s; non-board links stay heavily cached for 5m.
+export const BOARD_STALE_MS = 30_000
+const STALE_MS = 5 * 60_000
 const MAX_CACHED_REFS = 200
 const MAX_CACHED_AVATARS = 200
 const referenceLoads = new Map<string, Promise<unknown>>()
@@ -647,7 +648,11 @@ export async function loadPullRequest(
   const cached = hostGitOf(useGitStore.getState(), hostId).pullRequests[url]
   if (cached && !fresh) return cached
   await loadOnce(hostId, url, async () =>
-    receivePullRequest(await hostAt(hostId, 'git.pullRequest', { url }), url, hostId),
+    receivePullRequest(
+      await hostAt(hostId, 'git.pullRequest', fresh ? { url, fresh: true } : { url }),
+      url,
+      hostId,
+    ),
   )
   return hostGitOf(useGitStore.getState(), hostId).pullRequests[url] ?? null
 }
@@ -657,7 +662,11 @@ function loadIssue(url: string, fresh = false, hostId: string | null = null): Pr
   const h = hostGitOf(useGitStore.getState(), hostId)
   if (!fresh && (h.issues[url] || h.pullRequestAliases[url])) return Promise.resolve()
   return loadOnce(hostId, url, async () => {
-    receiveReference(url, await hostAt(hostId, 'git.issue', { url }), hostId)
+    receiveReference(
+      url,
+      await hostAt(hostId, 'git.issue', fresh ? { url, fresh: true } : { url }),
+      hostId,
+    )
   })
 }
 
@@ -729,8 +738,9 @@ export function loadReference(
   ref: GitHubReference,
   fresh = false,
   hostId: string | null = null,
+  staleMs = STALE_MS,
 ): void {
-  const again = fresh && isStale(hostId, ref.url)
+  const again = fresh && isStale(hostId, ref.url, staleMs)
   if (again) forget(hostId, ref.url)
   if (ref.kind === 'pull') {
     void loadPullRequest(ref.url, again, hostId)
@@ -752,7 +762,7 @@ export function retryReference(ref: GitHubReference, hostId: string | null = nul
 }
 
 // Merged and closed pull requests, closed issues, and closed/unreadable stacks do not change enough to read again.
-function isStale(hostId: string | null, url: string): boolean {
+function isStale(hostId: string | null, url: string, staleMs = STALE_MS): boolean {
   const h = hostGitOf(useGitStore.getState(), hostId)
   const unavailable = h.stackUnavailable[url]
   if (
@@ -762,7 +772,7 @@ function isStale(hostId: string | null, url: string): boolean {
     return true
   }
   const at = loadedAtByHost.get(gitHostKey(hostId))?.get(url)
-  if (at === undefined || Date.now() - at < STALE_MS) return false
+  if (at === undefined || Date.now() - at < staleMs) return false
   const pr = h.pullRequests[h.pullRequestAliases[url] ?? url]
   if (pr) return pr.state === 'open' || pr.state === 'draft'
   const stack = h.stacks[url]
@@ -796,19 +806,30 @@ export function isReferenceSettled(
   return issue !== undefined && issue.state !== 'open'
 }
 
-// The references on screen, counted once per host for each place that shows one.
-const shownReferencesByHost = new Map<string | null, Map<string, number>>()
+// The references on screen, counted once per host for each place that shows one (with board priority).
+const shownReferencesByHost = new Map<
+  string | null,
+  Map<string, { total: number; board: number }>
+>()
 const sentReferencesByHost = new Map<string | null, string>()
 let referenceSync: ReturnType<typeof setTimeout> | null = null
 
 /** Tells the host a reference is on screen, so it keeps its state current, until released. */
-export function watchReference(url: string, hostId: string | null = null): () => void {
+export function watchReference(
+  url: string,
+  hostId: string | null = null,
+  priority: 'board' | 'default' = 'default',
+): () => void {
   let shown = shownReferencesByHost.get(hostId)
   if (!shown) {
     shown = new Map()
     shownReferencesByHost.set(hostId, shown)
   }
-  shown.set(url, (shown.get(url) ?? 0) + 1)
+  const prev = shown.get(url) ?? { total: 0, board: 0 }
+  shown.set(url, {
+    total: prev.total + 1,
+    board: prev.board + (priority === 'board' ? 1 : 0),
+  })
   scheduleReferenceSync()
   let released = false
   return () => {
@@ -816,8 +837,11 @@ export function watchReference(url: string, hostId: string | null = null): () =>
     released = true
     const current = shownReferencesByHost.get(hostId)
     if (!current) return
-    const left = (current.get(url) ?? 1) - 1
-    if (left > 0) current.set(url, left)
+    const entry = current.get(url)
+    if (!entry) return
+    const leftTotal = entry.total - 1
+    const leftBoard = Math.max(0, entry.board - (priority === 'board' ? 1 : 0))
+    if (leftTotal > 0) current.set(url, { total: leftTotal, board: leftBoard })
     else current.delete(url)
     if (current.size === 0) shownReferencesByHost.delete(hostId)
     scheduleReferenceSync()
@@ -837,12 +861,15 @@ function syncHostReferences(hostId: string | null, again: boolean): void {
   const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
   const shown = shownReferencesByHost.get(hostId)
   const urls = visible && shown ? [...shown.keys()] : []
-  const key = urls.join('\n')
+  const boardUrls =
+    visible && shown ? [...shown].filter(([, counts]) => counts.board > 0).map(([url]) => url) : []
+  const key = boardUrls.length > 0 ? `${urls.join('\n')}\0${boardUrls.join('\n')}` : urls.join('\n')
   const sent = sentReferencesByHost.get(hostId) ?? ''
   if (key === sent && (!again || key === '')) return
   if (key === '') sentReferencesByHost.delete(hostId)
   else sentReferencesByHost.set(hostId, key)
-  void hostAt(hostId, 'git.watchReferences', { urls }).catch(() => {
+  const payload = boardUrls.length > 0 ? { urls, boardUrls } : { urls }
+  void hostAt(hostId, 'git.watchReferences', payload).catch(() => {
     if (key !== '' && sentReferencesByHost.get(hostId) === key) {
       sentReferencesByHost.delete(hostId)
     }

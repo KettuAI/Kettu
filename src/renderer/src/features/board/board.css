@@ -379,14 +379,14 @@
   gap: 4px;
   min-width: 0;
   min-height: 26px;
-  padding-inline: 14px 10px;
+  padding-inline: 16px 10px;
 }
 
-/* Drag grip floats inside 0..14px left gutter so section titles stay flush on the 14px spine. */
+/* Drag grip sits inside the 1..15px left gutter, leaving a clean gap before the section trigger. */
 .kb-sec-grip {
   position: absolute;
   top: 50%;
-  left: 0;
+  left: 1px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -424,7 +424,6 @@
   gap: 6px;
   min-width: 0;
   min-height: 26px;
-  margin-left: -5px;
   padding-inline: 5px;
   border-radius: 6px;
   text-align: left;
@@ -606,6 +605,238 @@
   flex-direction: column;
   gap: 1px;
   padding: 3px 6px 0;
+}
+
+/* ============================================================================
+   Git Quick Control Section (Branch, Worktree, Update, Push, PR, Diff)
+   ============================================================================ */
+.kb-git-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 8px 4px;
+}
+
+.kb-git-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-git-trigger {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  margin: -3px -4px;
+  padding: 3px 4px;
+  border-radius: 7px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.kb-git-trigger:hover,
+.kb-git-trigger[data-popup-open] {
+  background: var(--bg-hover);
+}
+
+.kb-git-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kb-git-info .kb-mark {
+  margin-top: 1px;
+}
+
+.kb-git-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kb-git-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-git-branch {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-git-tree {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-hover);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kb-git-tree[data-worktree='true'] {
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.kb-git-unpub {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+
+.kb-git-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-git-sub--warn {
+  color: var(--warning);
+}
+
+.kb-git-diffstat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.kb-git-fetch {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-git-fetch:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-git-fetch:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-git-fetch:disabled {
+  opacity: 0.45;
+}
+
+.kb-git-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--danger-tint);
+  font-size: 11px;
+  color: var(--danger);
+  text-align: left;
+  outline: none;
+}
+
+.kb-git-error__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-git-error__link {
+  flex: none;
+  font-weight: 500;
+  text-decoration: underline;
+}
+
+.kb-git-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.kb-git-btn {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-surface) 55%, var(--bg-app));
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-git-btn:hover:not(:disabled) {
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-git-btn[data-highlight='true']:not(:disabled) {
+  border-color: color-mix(in srgb, var(--info) 24%, var(--border-default));
+  background: var(--info-tint);
+  color: var(--text-primary);
+}
+
+.kb-git-btn[data-highlight='true']:hover:not(:disabled) {
+  background: var(--info-tint-hover);
+}
+
+.kb-git-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-git-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* ============================================================================
@@ -1395,9 +1626,30 @@
   .kb-icon-spin,
   .kb-proj__name-track,
   .kb-floating-rail .kb-project-card,
-  .kb-floating-rail .kb-sec {
+  .kb-floating-rail .kb-sec,
+  .kb-git-fetch,
+  .kb-git-btn,
+  .kb-rail-resizer::before,
+  .kb-floating-blur-fade,
+  .ks-session-stage[data-board-glide] .kb-floating-rail,
+  .ks-session-stage[data-board-glide]
+    :is(
+      .kb-floating-rail .kb-project-card,
+      .kb-floating-rail .kb-float-sections > .kb-rail-slot,
+      .ks-thread__slot > .ks-thread__column,
+      .ks-width-grips > .ks-thread__column,
+      .ks-column-scroller > :not(.animate-in),
+      .ks-sent-back > div,
+      .ks-older-loading > *,
+      .ks-composer-gutter > div > div,
+      [data-slot='message-scroller-button'],
+      .ks-jump,
+      .ks-find
+    ) {
     animation: none !important;
     transition: none;
+    transform: none !important;
+    translate: none !important;
   }
 }
 
@@ -1411,9 +1663,31 @@
   & .kb-icon-spin,
   & .kb-proj__name-track,
   & .kb-floating-rail .kb-project-card,
-  & .kb-floating-rail .kb-sec {
+  & .kb-floating-rail .kb-sec,
+  & .kb-git-fetch,
+  & .kb-git-btn,
+  & .kb-rail-resizer::before,
+  & .kb-floating-blur-fade,
+  & .ks-session-stage[data-board-glide] .kb-floating-rail,
+  &
+    .ks-session-stage[data-board-glide]
+    :is(
+      .kb-floating-rail .kb-project-card,
+      .kb-floating-rail .kb-float-sections > .kb-rail-slot,
+      .ks-thread__slot > .ks-thread__column,
+      .ks-width-grips > .ks-thread__column,
+      .ks-column-scroller > :not(.animate-in),
+      .ks-sent-back > div,
+      .ks-older-loading > *,
+      .ks-composer-gutter > div > div,
+      [data-slot='message-scroller-button'],
+      .ks-jump,
+      .ks-find
+    ) {
     animation: none !important;
     transition: none;
+    transform: none !important;
+    translate: none !important;
   }
 }
 
@@ -1425,7 +1699,24 @@
 }
 
 .ks-session-stage[data-floating-board='true'] {
-  --kb-rail-width: clamp(296px, 30cqi, 352px);
+  --kb-rail-width: clamp(
+    260px,
+    var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
+    min(560px, max(260px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 320px)))
+  );
+}
+
+.ks-session-stage[data-floating-board='true'][data-board-overlay='true'] {
+  --kb-rail-width: clamp(
+    200px,
+    var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
+    min(560px, max(200px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 24px)))
+  );
+}
+
+.ks-session-stage[data-board-resizing='true'] {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .ks-composer-gutter {
@@ -1436,9 +1727,22 @@
   right: var(--kb-gutter, 0px);
 }
 
+.ks-session-stage :is([data-slot='message-scroller-button'], .ks-jump) {
+  inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
+}
+
 .ks-session-stage[data-floating-board='true'] .ks-thread__slot,
-.ks-session-stage[data-floating-board='true'] .ks-column-scroller {
+.ks-session-stage[data-floating-board='true'] .ks-column-scroller,
+.ks-session-stage[data-floating-board='true'] .ks-older-loading {
   padding-right: var(--kb-rail-width, 0px);
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-sent-back {
+  padding-right: calc(2rem + var(--kb-rail-width, 0px));
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-drop-overlay {
+  right: var(--kb-rail-width, 0px);
 }
 
 .ks-session-stage[data-floating-board='true'] .ks-composer-gutter {
@@ -1453,8 +1757,10 @@
   right: calc(24px + var(--kb-rail-width, 0px));
 }
 
-.ks-session-stage[data-floating-board='true'] [data-slot='message-scroller-button'] {
-  inset-inline-start: calc((100% - var(--kb-rail-width, 0px)) / 2);
+.ks-session-stage[data-floating-board='true'] :is([data-slot='message-scroller-button'], .ks-jump) {
+  inset-inline-start: calc(
+    (100% - var(--kb-scrollbar-gutter, 0px) - var(--kb-rail-width, 0px)) / 2
+  );
 }
 
 /* The main thread scroller spans full stage width so its single scrollbar sits at the far right
@@ -1464,25 +1770,363 @@
   top: 0;
   right: var(--kb-scrollbar-gutter, 0px);
   z-index: 4;
+  display: flex;
+  flex-direction: column;
   width: var(--kb-rail-width, clamp(296px, 30cqi, 352px));
   max-height: 100%;
-  padding: 12px 16px 20px 14px;
   border: none;
   background: transparent;
+  pointer-events: none;
+}
+
+.kb-floating-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
   pointer-events: none;
 }
 
-.kb-floating-rail::-webkit-scrollbar {
+.kb-floating-scroll::-webkit-scrollbar {
   display: none;
 }
 
+/* Narrow stage overlay: float cards over the top half of the conversation history with a short
+   soft blur-and-fade lower edge and internal scrolling. */
+@property --kb-fade-len {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.ks-session-stage[data-board-overlay='true'] .kb-floating-rail {
+  max-height: 50%;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-overflow-scroll='true']
+  .kb-floating-scroll,
+.ks-session-stage[data-board-overlay-transition] .kb-floating-scroll {
+  --kb-fade-len: 0px;
+  transform: translateZ(0);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0%,
+    black calc(100% - var(--kb-fade-len)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    black 0%,
+    black calc(100% - var(--kb-fade-len)),
+    transparent 100%
+  );
+  transition: --kb-fade-len 280ms var(--ease);
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-overflow-scroll='true']
+  .kb-float-stack {
+  padding-bottom: 32px;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-has-more-below='true']
+  .kb-floating-scroll {
+  --kb-fade-len: 28px;
+}
+
+.kb-floating-blur-fade {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: none;
+  height: 28px;
+  margin-top: -28px;
+  pointer-events: none;
+  opacity: 0;
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 75%);
+  mask-image: linear-gradient(to bottom, transparent 0%, black 75%);
+  transition: opacity 260ms var(--ease);
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-overflow-scroll='true']
+  .kb-floating-blur-fade,
+.ks-session-stage[data-board-overlay-transition] .kb-floating-blur-fade {
+  display: block;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-has-more-below='true']
+  .kb-floating-blur-fade {
+  opacity: 1;
+}
+
+/* Short top resize grip along the left edge of the Project Card, matching the thread width grip. */
+.kb-rail-resizer {
+  position: absolute;
+  top: 12px;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 14px;
+  height: 84px;
+  padding-right: 4px;
+  cursor: col-resize;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.kb-rail-resizer::before {
+  content: '';
+  width: 3px;
+  height: 40px;
+  border-radius: 2px;
+  background: var(--thread-faint);
+  opacity: 0;
+  transform: scaleY(0.6);
+  transition:
+    opacity 200ms var(--ease-standard),
+    transform 240ms var(--ease-out-quint),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.kb-rail-resizer:hover::before {
+  opacity: 0.5;
+  transform: none;
+  transition-delay: 90ms;
+}
+
+.kb-rail-resizer:focus-visible::before {
+  opacity: 0.5;
+  transform: none;
+}
+
+.kb-rail-resizer[data-dragging='true']::before {
+  background: var(--thread-muted);
+  opacity: 0.9;
+  transform: scale(1.33, 1.08);
+  transition-delay: 0ms;
+}
+
+/* Compositor glide when opening or closing the floating board rail: the layout updates once and
+   cards stagger in sequentially (top-to-bottom from right on open, bottom-to-top to right on close)
+   purely via transform/translate/opacity. */
+.ks-session-stage[data-board-glide][data-board-glide-ready='true'] {
+  overflow: clip;
+}
+
+.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail,
+.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail .kb-project-card,
+.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail .kb-sec,
+.ks-session-stage[data-board-glide-dir='close'] .kb-rail-resizer {
+  pointer-events: none;
+}
+
+.ks-session-stage[data-board-glide][data-board-glide-ready='true'] .kb-floating-rail,
+.ks-session-stage[data-board-glide][data-board-glide-ready='true'] .kb-floating-scroll {
+  overflow-x: hidden;
+}
+
+.ks-session-stage[data-board-glide][data-board-glide-ready='true']
+  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  transition: none;
+  will-change: transform, opacity;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
+  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  animation:
+    kb-board-rail-open 300ms var(--ease) var(--kb-card-delay, 0ms) both,
+    kb-board-rail-fade-in 220ms var(--ease-standard) var(--kb-card-delay, 0ms) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
+  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  animation:
+    kb-board-rail-close 300ms cubic-bezier(0.32, 0, 0.24, 1) var(--kb-card-delay, 0ms) both,
+    kb-board-rail-fade-out 300ms cubic-bezier(0.32, 0, 0.24, 1) var(--kb-card-delay, 0ms) both;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
+  :is(
+    .ks-thread__slot > .ks-thread__column,
+    .ks-width-grips > .ks-thread__column,
+    .ks-column-scroller > :not(.animate-in),
+    .ks-sent-back > div,
+    .ks-composer-gutter > div > div
+  ) {
+  will-change: transform;
+  animation: kb-board-content-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
+  :is(
+    .ks-thread__slot > .ks-thread__column,
+    .ks-width-grips > .ks-thread__column,
+    .ks-column-scroller > :not(.animate-in),
+    .ks-sent-back > div,
+    .ks-composer-gutter > div > div
+  ) {
+  will-change: transform;
+  animation: kb-board-content-close 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
+  :is([data-slot='message-scroller-button'], .ks-jump, .ks-older-loading > *) {
+  will-change: transform;
+  animation: kb-board-scroller-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
+  :is([data-slot='message-scroller-button'], .ks-jump, .ks-older-loading > *) {
+  will-change: transform;
+  animation: kb-board-scroller-close 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true'] .ks-find {
+  will-change: translate;
+  animation:
+    ks-find-in var(--duration-fast) var(--ease-standard) both,
+    kb-board-find-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true'] .ks-find {
+  will-change: translate;
+  animation:
+    ks-find-in var(--duration-fast) var(--ease-standard) both,
+    kb-board-find-close 420ms var(--ease) both;
+}
+
+@keyframes kb-board-rail-open {
+  from {
+    transform: translate3d(var(--kb-card-from-x, var(--kb-rail-from-x, 100%)), 0, 0) scale(0.985);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes kb-board-rail-close {
+  from {
+    transform: translate3d(var(--kb-card-from-x, var(--kb-rail-from-x, 0px)), 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(var(--kb-rail-to-x, 100%), 0, 0) scale(0.985);
+  }
+}
+
+@keyframes kb-board-rail-fade-in {
+  0% {
+    opacity: var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 0));
+  }
+  30% {
+    opacity: calc(var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 0)) * 0.65 + 0.35);
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes kb-board-rail-fade-out {
+  0% {
+    opacity: var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 1));
+  }
+  28% {
+    opacity: calc(var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 1)) * 0.88);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes kb-board-content-open {
+  from {
+    transform: translate3d(var(--kb-content-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-content-close {
+  from {
+    transform: translate3d(var(--kb-content-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-scroller-open {
+  from {
+    transform: translate3d(var(--kb-scroller-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-scroller-close {
+  from {
+    transform: translate3d(var(--kb-scroller-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-find-open {
+  from {
+    translate: var(--kb-find-from-x, 0px) 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+@keyframes kb-board-find-close {
+  from {
+    translate: var(--kb-find-from-x, 0px) 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
 @container ks-stage (inline-size < 720px) {
+  .ks-session-stage[data-floating-board='true'] {
+    --kb-rail-width: clamp(
+      200px,
+      var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
+      min(560px, max(200px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 24px)))
+    );
+  }
+
   .ks-session-stage[data-floating-board='true'] .ks-thread__slot,
-  .ks-session-stage[data-floating-board='true'] .ks-column-scroller {
+  .ks-session-stage[data-floating-board='true'] .ks-column-scroller,
+  .ks-session-stage[data-floating-board='true'] .ks-older-loading {
     padding-right: 0;
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-sent-back {
+    padding-right: 2rem;
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-drop-overlay {
+    right: 0;
   }
 
   .ks-session-stage[data-floating-board='true'] .ks-composer-gutter {
@@ -1497,16 +2141,37 @@
     right: 24px;
   }
 
-  .ks-session-stage[data-floating-board='true'] [data-slot='message-scroller-button'] {
-    inset-inline-start: 50%;
+  .ks-session-stage[data-floating-board='true']
+    :is([data-slot='message-scroller-button'], .ks-jump) {
+    inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
   }
 
-  .kb-floating-rail {
-    display: none;
+  .ks-session-stage[data-board-glide]
+    :is(
+      .ks-thread__slot > .ks-thread__column,
+      .ks-width-grips > .ks-thread__column,
+      .ks-column-scroller > :not(.animate-in),
+      .ks-sent-back > div,
+      .ks-older-loading > *,
+      .ks-composer-gutter > div > div,
+      [data-slot='message-scroller-button'],
+      .ks-jump,
+      .ks-find
+    ) {
+    animation: none !important;
+    transform: none !important;
+    translate: none !important;
   }
 }
 
-.kb-float-stack,
+.kb-float-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 20px 14px;
+  pointer-events: none;
+}
+
 .kb-float-sections {
   display: flex;
   flex-direction: column;
@@ -1525,6 +2190,11 @@
   transition:
     box-shadow var(--duration-fast) ease,
     background-color var(--duration-fast) ease;
+}
+
+.ks-session-stage[data-board-overlay='true'] .kb-floating-rail .kb-project-card,
+.ks-session-stage[data-board-overlay='true'] .kb-floating-rail .kb-sec {
+  box-shadow: var(--thread-float-shadow);
 }
 
 .kb-floating-rail .kb-project-card:hover,
@@ -1550,7 +2220,11 @@
 
 .kb-floating-rail .kb-sec-grip {
   left: 2px;
-  width: 12px;
+  width: 13px;
+}
+
+.kb-floating-rail .kb-mark__badge {
+  box-shadow: 0 0 0 2px var(--shell-card);
 }
 
 .kb-floating-rail .kb-item + .kb-item::before {

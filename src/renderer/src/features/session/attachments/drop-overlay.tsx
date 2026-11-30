@@ -19,7 +19,7 @@ export function DropOverlay({
     <div
       aria-hidden
       className={cn(
-        'pointer-events-none absolute inset-0 z-30 bg-card p-4.5 transition-opacity duration-(--duration-fast) ease-out-quart',
+        'ks-drop-overlay pointer-events-none absolute inset-0 z-30 bg-card p-4.5 transition-opacity duration-(--duration-fast) ease-out-quart',
         shown ? 'opacity-100' : 'opacity-0',
       )}
     >

@@ -1999,28 +1999,24 @@ export function setTerminalPlacement(
   })
 }
 
-/** Minimum session stage width (px) required to show floating board cards beside the thread. */
+/** Minimum session stage width (px) required to place floating board cards beside the thread rather than overlaying it. */
 export const MIN_FLOATING_BOARD_STAGE_PX = 720
 
 /**
- * Whether `panel` currently uses floating board layout (`boardPlacement === 'floating'`, non-phone
- * viewport, and stage wide enough to host floating cards beside the thread).
+ * Whether `panel` currently uses floating board layout (`boardPlacement === 'floating'` and non-phone
+ * viewport). Narrow desktop stages remain floating as a cropped overlay instead of falling back to `'side'`.
  */
 export function isBoardFloatingNow(
-  state: Pick<ViewStore, 'boardPlacement' | 'narrowBoardPanels'>,
-  panel: string | null | undefined,
+  state: Pick<ViewStore, 'boardPlacement'>,
+  _panel?: string | null,
   phone = isPhoneViewport(),
 ): boolean {
-  return (
-    state.boardPlacement === 'floating' &&
-    !phone &&
-    (!panel || state.narrowBoardPanels[panel] !== true)
-  )
+  return state.boardPlacement === 'floating' && !phone
 }
 
 /** Whether the floating board rail is currently open for `panel`. */
 export function isFloatingBoardOpen(
-  state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardClosed' | 'narrowBoardPanels'>,
+  state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardClosed'>,
   panel: string | null | undefined,
   phone = isPhoneViewport(),
 ): boolean {
@@ -2030,10 +2026,20 @@ export function isFloatingBoardOpen(
 }
 
 /**
- * Records whether `panel`'s session stage is narrower than `MIN_FLOATING_BOARD_STAGE_PX`.
- * When widening back into floating mode while the side panel holds `'board'`, restores the side
- * panel to its fallback tab and keeps the floating board open.
+ * Whether `panel`'s floating board is currently overlaying the conversation history because the
+ * stage is narrower than `MIN_FLOATING_BOARD_STAGE_PX`.
  */
+export function isBoardOverlayNow(
+  state: Pick<ViewStore, 'boardPlacement' | 'narrowBoardPanels'>,
+  panel: string | null | undefined,
+  phone = isPhoneViewport(),
+): boolean {
+  return (
+    isBoardFloatingNow(state, panel, phone) && !!panel && state.narrowBoardPanels[panel] === true
+  )
+}
+
+/** Records whether `panel`'s session stage is narrower than `MIN_FLOATING_BOARD_STAGE_PX`. */
 export function setPanelBoardNarrow(panel: string, narrow: boolean): void {
   useViewStore.setState((s) => {
     const wasNarrow = s.narrowBoardPanels[panel] === true
@@ -2041,26 +2047,6 @@ export function setPanelBoardNarrow(panel: string, narrow: boolean): void {
     const narrowBoardPanels = { ...s.narrowBoardPanels }
     if (narrow) narrowBoardPanels[panel] = true
     else delete narrowBoardPanels[panel]
-
-    if (
-      !narrow &&
-      s.boardPlacement === 'floating' &&
-      !isPhoneViewport() &&
-      s.sidePane[panel] === 'board'
-    ) {
-      const undocked = undockSidePaneKind(s, 'board')
-      const floatingBoardClosed = { ...s.floatingBoardClosed }
-      delete floatingBoardClosed[panel]
-      return {
-        narrowBoardPanels,
-        sidePane: undocked.sidePane,
-        sideLast: undocked.sideLast,
-        sideDoc: undocked.sideDoc,
-        floatingBoardClosed,
-        sidePaneMaximized: undocked.sidePaneMaximized,
-      }
-    }
-
     return { narrowBoardPanels }
   })
 }

@@ -79,7 +79,7 @@ interface BoardStore {
 }
 
 function defaultOpen(): Record<BoardSectionId, boolean> {
-  return { agents: true, terminals: true, status: true, artifacts: true }
+  return { git: true, agents: true, terminals: true, status: true, artifacts: true }
 }
 
 function readSectionOrder(): BoardSectionId[] {
