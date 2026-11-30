@@ -443,11 +443,19 @@ function PickerSelectRow({
   onHint: (hint: string | null) => void;
 }) {
   const segRef = useRef<HTMLDivElement>(null);
-  const [thumb, setThumb] = useState<{ x: number; w: number } | null>(null);
+  const [thumb, setThumb] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const choiceIds = select.choices.map((c) => c.id).join(" ");
   useLayoutEffect(() => {
-    const btn = segRef.current?.querySelector<HTMLElement>(`[data-choice="${CSS.escape(select.value)}"]`);
-    if (btn) setThumb({ x: btn.offsetLeft, w: btn.offsetWidth });
+    const seg = segRef.current;
+    if (!seg) return;
+    const measure = () => {
+      const btn = seg.querySelector<HTMLElement>(`[data-choice="${CSS.escape(select.value)}"]`);
+      setThumb(btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(seg);
+    return () => observer.disconnect();
   }, [select.value, isOpen, choiceIds]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (select.disabled || select.choices.length === 0) return;
@@ -494,7 +502,16 @@ function PickerSelectRow({
         className="ui-mdpc__segmented"
         role="radiogroup"
         aria-labelledby={`${uid}-sel-${select.id}`}
-        style={thumb ? { ["--x" as string]: `${thumb.x}px`, ["--w" as string]: `${thumb.w}px` } : undefined}
+        style={
+          thumb
+            ? {
+                ["--x" as string]: `${thumb.x}px`,
+                ["--y" as string]: `${thumb.y}px`,
+                ["--w" as string]: `${thumb.w}px`,
+                ["--h" as string]: `${thumb.h}px`,
+              }
+            : undefined
+        }
         onKeyDown={onKeyDown}
       >
         <span className="ui-mdpc__thumb" aria-hidden="true" />
@@ -705,7 +722,7 @@ export function ModelPicker({
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [isOpen, align, side]);
+  }, [isOpen, align, side, levelIds]);
 
   // While open, a press outside closes it
   useEffect(() => {
@@ -856,10 +873,20 @@ export function ModelPicker({
   };
   // The fill sits under the chosen level – the levels are as wide as their words, so it is measured
   const segRef = useRef<HTMLDivElement>(null);
-  const [thumb, setThumb] = useState<{ x: number; w: number } | null>(null);
+  const [thumb, setThumb] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   useLayoutEffect(() => {
-    const btn = segRef.current?.querySelector<HTMLElement>(`[data-effort="${effortNow}"]`);
-    if (btn) setThumb({ x: btn.offsetLeft, w: btn.offsetWidth });
+    const seg = segRef.current;
+    if (!seg) return;
+    const measure = () => {
+      const btn = Array.from(seg.querySelectorAll<HTMLElement>("[data-effort]")).find(
+        (el) => el.dataset.effort === effortNow,
+      );
+      setThumb(btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(seg);
+    return () => observer.disconnect();
   }, [effortNow, isOpen, isThinking, levelIds]);
   const onEffortKey = (e: KeyboardEvent) => {
     const i = levels.findIndex((x) => x.id === effortNow);
@@ -868,7 +895,9 @@ export function ModelPicker({
     e.preventDefault();
     const next = levels[(i + step + levels.length) % levels.length];
     chooseEffort(next.id);
-    rootRef.current?.querySelector<HTMLElement>(`[data-effort="${next.id}"]`)?.focus();
+    Array.from(segRef.current?.querySelectorAll<HTMLElement>("[data-effort]") ?? [])
+      .find((el) => el.dataset.effort === next.id)
+      ?.focus();
   };
   const onRootKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !isOpen) return;
@@ -1155,7 +1184,16 @@ export function ModelPicker({
                       className="ui-mdpc__segmented"
                       role="radiogroup"
                       aria-labelledby={`${uid}-effort`}
-                      style={thumb ? { ["--x" as string]: `${thumb.x}px`, ["--w" as string]: `${thumb.w}px` } : undefined}
+                      style={
+                        thumb
+                          ? {
+                              ["--x" as string]: `${thumb.x}px`,
+                              ["--y" as string]: `${thumb.y}px`,
+                              ["--w" as string]: `${thumb.w}px`,
+                              ["--h" as string]: `${thumb.h}px`,
+                            }
+                          : undefined
+                      }
                       onKeyDown={onEffortKey}
                     >
                       <span className="ui-mdpc__thumb" aria-hidden="true" />
@@ -1255,7 +1293,16 @@ export function ModelPicker({
                     className="ui-mdpc__segmented"
                     role="radiogroup"
                     aria-labelledby={`${uid}-effort`}
-                    style={thumb ? { ["--x" as string]: `${thumb.x}px`, ["--w" as string]: `${thumb.w}px` } : undefined}
+                    style={
+                      thumb
+                        ? {
+                            ["--x" as string]: `${thumb.x}px`,
+                            ["--y" as string]: `${thumb.y}px`,
+                            ["--w" as string]: `${thumb.w}px`,
+                            ["--h" as string]: `${thumb.h}px`,
+                          }
+                        : undefined
+                    }
                     onKeyDown={onEffortKey}
                   >
                     <span className="ui-mdpc__thumb" aria-hidden="true" />
@@ -1507,7 +1554,7 @@ const css = /* css */ `
 .ui-mdpc__effort-label { flex: 1; min-width: 0; color: var(--ui-mdpc-text); }
 /* Each level is as wide as its word; the fill is measured and glides from one to the next */
 .ui-mdpc__segmented { position: relative; display: flex; flex: none; gap: 4px; }
-.ui-mdpc__thumb { position: absolute; top: 0; bottom: 0; left: 0; width: var(--w, 0); border-radius: var(--aui-radius-sm, 5px); background: var(--ui-mdpc-fill); transform: translateX(var(--x, 0)); transition: transform 220ms var(--ui-mdpc-ease), width 220ms var(--ui-mdpc-ease); }
+.ui-mdpc__thumb { position: absolute; top: 0; left: 0; width: var(--w, 0); height: var(--h, 100%); border-radius: var(--aui-radius-sm, 5px); background: var(--ui-mdpc-fill); transform: translate(var(--x, 0), var(--y, 0)); transition: transform 220ms var(--ui-mdpc-ease), width 220ms var(--ui-mdpc-ease), height 220ms var(--ui-mdpc-ease); }
 .ui-mdpc__seg-btn { position: relative; height: 22px; padding: 0 7px; border-radius: var(--aui-radius-sm, 5px); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line); font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ui-mdpc-text); text-align: center !important; transition: color 160ms ease, background-color 160ms ease; }
 .ui-mdpc__seg-btn[aria-checked="true"] { color: var(--ui-mdpc-ink); }
 .ui-mdpc__seg-btn[aria-checked="false"]:hover { background: var(--ui-mdpc-wash); color: var(--ui-mdpc-ink); }
@@ -1592,7 +1639,7 @@ const css = /* css */ `
 .ui-mdpc__list[data-unrated] .ui-mdpc__varies { display: none; }
 /* The level on the trigger */
 .ui-mdpc__detail { flex: none; margin-left: -2px; color: var(--ui-mdpc-muted); font-weight: 400; }
-/* The agent's own levels: the label on top, the levels across the menu */
+/* The agent's own levels: the label on top, the levels wrapping across the menu */
 .ui-mdpc__effort--own { flex-wrap: wrap; gap: 6px 10px; padding: 6px 8px 8px; }
 .ui-mdpc__effort--own .ui-mdpc__effort-label { flex-basis: 100%; }
 .ui-mdpc__effort--own .ui-mdpc__select-head { display: flex; flex-basis: 100%; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
@@ -1600,8 +1647,8 @@ const css = /* css */ `
 .ui-mdpc__select-hint { min-width: 0; overflow: hidden; font-size: 11.5px; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; text-overflow: ellipsis; text-align: right; }
 .ui-mdpc__select-row[data-disabled] { opacity: 0.45; }
 .ui-mdpc__select-row[data-disabled] .ui-mdpc__seg-btn { cursor: default; }
-.ui-mdpc__effort--own .ui-mdpc__segmented { flex: 1; }
-.ui-mdpc__effort--own .ui-mdpc__seg-btn { flex: 1; padding: 0 4px; }
+.ui-mdpc__effort--own .ui-mdpc__segmented { flex: 1 1 100%; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.ui-mdpc__effort--own .ui-mdpc__seg-btn { flex: 1 0 auto; max-width: 100%; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; }
 .ui-mdpc__toggle:disabled, .ui-mdpc__action[aria-disabled] { opacity: 0.45; cursor: default; }
 .ui-mdpc__toggle:disabled:hover, .ui-mdpc__action[aria-disabled]:hover { background: none; }
 .ui-mdpc__action .ui-mdpc__chevron, .ui-mdpc[data-open] .ui-mdpc__action .ui-mdpc__chevron { flex: none; transform: rotate(-90deg); }

@@ -7744,7 +7744,7 @@ button.kettu-ctx__part-row:focus-visible {
 /* The Model Picker's effort as one track with a sliding thumb, as the composer's segmented
    controls draw it. */
 .kettu-model-picker .ui-mdpc__effort--own .ui-mdpc__segmented {
-  gap: 0;
+  gap: 2px 0;
   padding: 2px;
   border-radius: 8px;
   background: var(--ui-mdpc-fill);
@@ -7759,14 +7759,13 @@ button.kettu-ctx__part-row:focus-visible {
   color: var(--ui-mdpc-ink);
 }
 .kettu-model-picker .ui-mdpc__thumb {
-  top: 2px;
-  bottom: 2px;
   border-radius: 6px;
   background: var(--composer-thumb);
   box-shadow: var(--composer-thumb-shadow);
   transition:
     transform 280ms var(--ui-mdpc-ease),
-    width 280ms var(--ui-mdpc-ease);
+    width 280ms var(--ui-mdpc-ease),
+    height 280ms var(--ui-mdpc-ease);
 }
 .kettu-model-picker .ui-mdpc__badge {
   display: inline-flex;
