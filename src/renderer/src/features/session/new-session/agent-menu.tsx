@@ -1016,6 +1016,7 @@ function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: 
           value={shown ?? ''}
           segments={stops.map((s) => ({ value: s.value, label: s.name }))}
           onChange={onPick}
+          wrap
           className="w-full"
           itemClassName="px-1.5"
         />

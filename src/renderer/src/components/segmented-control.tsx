@@ -31,13 +31,19 @@ export function SegmentThumb({
       aria-hidden
       data-slot="segmented-thumb"
       className={cn(
-        'pointer-events-none absolute inset-y-0.5 left-0 overflow-hidden rounded-segment bg-segment-thumb shadow-segment contain-strict',
+        'pointer-events-none absolute top-0 left-0 overflow-hidden rounded-segment bg-segment-thumb shadow-segment contain-strict',
         placed &&
-          'transition-[translate,width,scale,box-shadow] duration-(--duration-base) ease-standard motion-reduce:transition-none',
+          'transition-[translate,width,height,scale,box-shadow] duration-(--duration-base) ease-standard motion-reduce:transition-none',
         pressed && 'scale-97',
         className,
       )}
-      style={{ width: box.width, translate: `${box.x}px 0` } satisfies CSSProperties}
+      style={
+        {
+          width: box.width,
+          height: box.height,
+          translate: `${box.x}px ${box.y}px`,
+        } satisfies CSSProperties
+      }
     >
       {children}
     </span>
@@ -55,6 +61,7 @@ export function SegmentedControl<T extends string>({
   thumbClassName,
   thumb,
   size = 'default',
+  wrap = false,
   className,
   itemClassName,
   ...aria
@@ -68,6 +75,8 @@ export function SegmentedControl<T extends string>({
   thumb?: ReactNode
   /** `small` sits in a pane's or a block's header: tighter corners and no ring around the track. */
   size?: 'default' | 'small'
+  /** Wrap onto extra rows when the segments are wider than the track. */
+  wrap?: boolean
   className?: string
   /** Layout for each segment, such as tighter padding where many share a narrow track. */
   itemClassName?: string
@@ -96,6 +105,7 @@ export function SegmentedControl<T extends string>({
       {...handlers}
       className={cn(
         'relative',
+        wrap && 'flex-wrap',
         size === 'small' &&
           'data-[variant=segmented]:rounded-tile data-[variant=segmented]:shadow-none',
         className,
@@ -119,6 +129,7 @@ export function SegmentedControl<T extends string>({
           data-active={i === active || undefined}
           className={cn(
             "relative h-6.5 flex-auto rounded-segment px-2.5 text-hint font-medium [&_svg:not([class*='size-'])]:size-3.5",
+            wrap && 'max-w-full min-w-0 flex-[1_0_auto]',
             size === 'small' && 'rounded-md',
             itemClassName,
           )}
