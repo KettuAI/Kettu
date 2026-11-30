@@ -237,11 +237,16 @@ import {
 } from './marketplace/servers'
 import {
   McpDiscoveryService,
+  readConfiguredMcpNames,
   readOwnMcpServers,
   seenMcpFile,
   type PreparedMcpImport,
 } from './marketplace/mcp-discovery'
-import { harnessProjectMcpPaths, mcpConfigPaths } from './marketplace/mcp-config-paths'
+import {
+  codexProjectMcpPaths,
+  harnessProjectMcpPaths,
+  mcpConfigPaths,
+} from './marketplace/mcp-config-paths'
 import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
 import { findCommand, isExecutableFile, type Env } from './find-command'
@@ -2023,7 +2028,10 @@ export class AgentHost {
             notice: await folderNotice(harness, cwd, platform),
           }
         }
-        const ownFiles = harnessProjectMcpPaths(harness, cwd, platform)
+        const ownFiles =
+          harness === 'codex'
+            ? codexProjectMcpPaths(await projectRoots(cwd, platform), platform)
+            : harnessProjectMcpPaths(harness, cwd, platform)
         const [servers, found, own, untrusted] = await Promise.all([
           folderServers(cwd, platform),
           folderSettings(harness, cwd, platform),
@@ -2093,21 +2101,35 @@ export class AgentHost {
           if (library.length === 0) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
           const projects = [...new Set([folder, realFolder].filter((p): p is string => Boolean(p)))]
-          const own = await readOwnMcpServers(
-            mcpConfigPaths(
-              platform,
-              home,
-              this.agents.mcpDiscoveryAgents().filter(({ id }) => id === record.agentId),
-              projects,
-              (name, agent) => this.env.get(name, agent),
-              true,
-            ),
+          const harness = harnessOf(record.agentId)
+          const discoveryAgents = this.agents
+            .mcpDiscoveryAgents()
+            .filter(({ id }) => id === record.agentId)
+            .map((agent) => (record.configDir ? { ...agent, folder: record.configDir } : agent))
+          const ownFiles = mcpConfigPaths(
+            platform,
+            home,
+            discoveryAgents,
+            projects,
+            (name, agent) => this.env.get(name, agent),
+            true,
           )
-          const projectOwn = folder
-            ? await readOwnMcpServers(
-                harnessProjectMcpPaths(harnessOf(record.agentId), folder, platform),
-              )
+          const projectOwnFiles = folder
+            ? harness === 'codex'
+              ? codexProjectMcpPaths(await projectRoots(folder, platform), platform)
+              : harnessProjectMcpPaths(harness, folder, platform)
             : []
+          const systemFiles: McpConfigFile[] =
+            harness === 'codex' && platform !== 'win32'
+              ? [{ path: '/etc/codex/config.toml', layout: 'codex' }]
+              : []
+          const [own, projectOwn, reservedNames] = await Promise.all([
+            readOwnMcpServers(ownFiles),
+            projectOwnFiles.length > 0 ? readOwnMcpServers(projectOwnFiles) : Promise.resolve([]),
+            transports.mcpMergesSameName
+              ? readConfiguredMcpNames([...ownFiles, ...projectOwnFiles, ...systemFiles])
+              : Promise.resolve([]),
+          ])
           return libraryServers(library, this.routedKeys(), record.agentId, transports, {
             platform,
             taken,
@@ -2115,6 +2137,7 @@ export class AgentHost {
             handed: (server, name, how) => handed.set(server.id, { name, how }),
             own,
             ...(projectOwn.length > 0 ? { projectOwn } : {}),
+            ...(reservedNames.length > 0 ? { reservedNames } : {}),
             conflict: (server, name) =>
               this.diagnostics.log(
                 'warn',

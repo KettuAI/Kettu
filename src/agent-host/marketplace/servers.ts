@@ -330,6 +330,11 @@ export function libraryServers(
      * library server, only matched by fingerprint so duplicates can be suppressed.
      */
     projectOwn?: readonly OwnServer[]
+    /**
+     * All server names declared in the agent's own or project configuration (including disabled or
+     * unparsed entries) that cannot be reused when `mcpMergesSameName` is true.
+     */
+    reservedNames?: readonly string[]
     /** The agent's own server of that name is another server, which Kettu's entry replaces. */
     conflict?(server: MarketServer, own: string): void
     /** The session's project, which a server set to some projects only goes to when it names. */
@@ -345,25 +350,40 @@ export function libraryServers(
   const projectOwn = options.projectOwn ?? []
   const ownNames = new Set(own.map((item) => item.name))
   const projectNames = new Set(projectOwn.map((item) => item.name))
+  const reservedNames = new Set(options.reservedNames ?? [])
+  const normalizeMergeName = (name: string): string => name.replace(/\s+/g, '_')
+  const mergeTaken = new Set<string>()
+  const markMergeTaken = (name: string): void => {
+    mergeTaken.add(name)
+    mergeTaken.add(normalizeMergeName(name))
+  }
+  for (const name of [...used, ...ownNames, ...projectNames, ...reservedNames]) {
+    markMergeTaken(name)
+  }
   const nameOf = (server: MarketServer): Handed => {
     const print = mcpFingerprint(endpointOf(server.spec))
     // An entry Kettu wrote for the agent's terminal runs the bridge to this very server.
     const isIt = (item: OwnServer): boolean =>
       mcpFingerprint(item.endpoint) === print || bridgeTarget(item.endpoint) === server.name
     if (transports.mcpMergesSameName) {
+      const normalized = normalizeMergeName(server.name)
+      const sameMergeName = (item: OwnServer): boolean =>
+        item.name === server.name || normalizeMergeName(item.name) === normalized
       const replaces = [
         ...new Set(
           [...own, ...projectOwn]
-            .filter((item) => item.name === server.name || isIt(item))
+            .filter((item) => sameMergeName(item) || isIt(item))
             .map((item) => item.name),
         ),
       ]
-      const taken = (name: string) => used.has(name) || ownNames.has(name) || projectNames.has(name)
+      const taken = (name: string) =>
+        mergeTaken.has(name) || mergeTaken.has(normalizeMergeName(name))
       let name = server.name
       if (taken(name)) name = `${server.name}-kettu`
       for (let n = 2; taken(name); n++) name = `${server.name}-kettu-${n}`
       used.add(name)
-      const clash = own.find((item) => item.name === server.name && !isIt(item))
+      markMergeTaken(name)
+      const clash = own.find((item) => sameMergeName(item) && !isIt(item))
       if (clash) options.conflict?.(server, clash.name)
       return replaces.length > 0 ? { name, replaces } : { name }
     }

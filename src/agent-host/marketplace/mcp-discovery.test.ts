@@ -2,9 +2,14 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { parseMcpConfig, type ConfigLayout } from './mcp-config'
-import { claudeProjectMcpPaths } from './mcp-config-paths'
-import { McpDiscoveryService, readMcpConfig, readOwnMcpServers } from './mcp-discovery'
+import { parseConfiguredMcpNames, parseMcpConfig, type ConfigLayout } from './mcp-config'
+import { claudeProjectMcpPaths, codexProjectMcpPaths } from './mcp-config-paths'
+import {
+  McpDiscoveryService,
+  readConfiguredMcpNames,
+  readMcpConfig,
+  readOwnMcpServers,
+} from './mcp-discovery'
 import { parseMcpPaste } from './mcp-paste'
 import { ALL_TRANSPORTS, libraryServers, parseMarketKeys, serverHeaders } from './servers'
 import type { MarketServer } from '@shared/marketplace'
@@ -446,4 +451,60 @@ it('reads Claude project .mcp.json ancestors so nearer entries win', async () =>
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+it('retains disabled, quoted and unparsed Codex mcp_servers names for collision checks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kettu-codex-reserved-'))
+  const file = { path: join(root, 'config.toml'), layout: 'codex' as const }
+  try {
+    const text = [
+      '[mcp_servers.magpie]',
+      'command = "npx"',
+      'args = ["-y", "magpie"]',
+      '',
+      '[mcp_servers."chrome-devtools"]',
+      'command = "npx"',
+      'args = ["-y", "chrome-devtools-mcp"]',
+      'enabled = false',
+      '',
+      '[mcp_servers.numeric-env]',
+      'command = "npx"',
+      'env = { PORT = 9222 }',
+      '',
+      '[mcp_servers.subtable-only.env]',
+      'FOO = "bar"',
+    ].join('\n')
+    await writeFile(file.path, text)
+
+    // Active discovery still returns only enabled, valid entries.
+    const own = await readOwnMcpServers([file])
+    expect(own.map((server) => server.name)).toEqual(['magpie'])
+
+    // Collision-name parsing retains every configured Codex key, including disabled/unparsed ones.
+    expect(parseConfiguredMcpNames(text, file)).toEqual([
+      'magpie',
+      'chrome-devtools',
+      'numeric-env',
+      'subtable-only',
+    ])
+    expect(await readConfiguredMcpNames([file])).toEqual([
+      'magpie',
+      'chrome-devtools',
+      'numeric-env',
+      'subtable-only',
+    ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('builds Codex project config paths across every root from repository root down to cwd', () => {
+  expect(codexProjectMcpPaths(['/repo', '/repo/packages/app'], 'darwin')).toEqual([
+    { path: '/repo/.codex/config.toml', layout: 'codex', project: '/repo' },
+    {
+      path: '/repo/packages/app/.codex/config.toml',
+      layout: 'codex',
+      project: '/repo/packages/app',
+    },
+  ])
 })

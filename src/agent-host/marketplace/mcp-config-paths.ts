@@ -192,6 +192,22 @@ export function claudeProjectMcpPaths(cwd: string, platform: Platform): McpConfi
 }
 
 /**
+ * The `.codex/config.toml` files Codex loads for a trusted folder across `roots` (ordered from the
+ * repository root down to `cwd`).
+ */
+export function codexProjectMcpPaths(
+  roots: readonly string[],
+  platform: Platform,
+): McpConfigFile[] {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return roots.map((root) => ({
+    path: p.join(root, '.codex', 'config.toml'),
+    layout: 'codex',
+    project: root,
+  }))
+}
+
+/**
  * The project MCP files `harness` itself starts servers from for a session in `cwd`, which it must
  * not start once Kettu runs them; none for a harness Kettu does not hold them for this way.
  */

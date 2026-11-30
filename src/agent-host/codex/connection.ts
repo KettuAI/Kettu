@@ -107,6 +107,7 @@ import {
 } from './mcp-status'
 import type {
   CollaborationMode,
+  ConfigReadResponse,
   ConfigWarningNotification,
   GetAccountRateLimitsResponse,
   GetAccountResponse,
@@ -293,6 +294,67 @@ function sandboxMode(policy: SandboxPolicy): SandboxMode {
   return 'workspace-write'
 }
 
+interface ConfiguredMcpServers {
+  /** Every `mcp_servers` key present in the layers Codex will load for this thread. */
+  names: ReadonlySet<string>
+  /** Subset of `names` that are enabled (not explicitly `enabled: false`) in those layers. */
+  enabled: ReadonlySet<string>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function mcpServerTable(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || !isRecord(value.mcp_servers)) return {}
+  return value.mcp_servers
+}
+
+/**
+ * Extracts the `mcp_servers` keys Codex will load for a thread from `config/read`: all non-project
+ * layers (user, system, MDM, CLI) always apply, while `project` layers apply only when the thread
+ * trusts the folder. Includes disabled entries because Codex still deep-merges overrides into them.
+ */
+function extractConfiguredMcp(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+): ConfiguredMcpServers {
+  const names = new Set<string>()
+  const enabledState = new Map<string, boolean>()
+  const effective = mcpServerTable(response.config)
+  if (Array.isArray(response.layers) && response.layers.length > 0) {
+    const allLayerNames = new Set<string>()
+    // Layers are returned highest precedence first; walk lowest-to-highest so overrides win.
+    for (const layer of [...response.layers].reverse()) {
+      const table = mcpServerTable(layer.config)
+      const active = projectTrusted || layer.name?.type !== 'project'
+      for (const [name, raw] of Object.entries(table)) {
+        allLayerNames.add(name)
+        if (!active) continue
+        names.add(name)
+        if (isRecord(raw) && typeof raw.enabled === 'boolean') {
+          enabledState.set(name, raw.enabled)
+        } else if (!enabledState.has(name)) {
+          enabledState.set(name, true)
+        }
+      }
+    }
+    // Include keys from `config.mcp_servers` that did not originate from any reported layer.
+    for (const [name, raw] of Object.entries(effective)) {
+      if (allLayerNames.has(name)) continue
+      names.add(name)
+      enabledState.set(name, !(isRecord(raw) && raw.enabled === false))
+    }
+  } else {
+    for (const [name, raw] of Object.entries(effective)) {
+      names.add(name)
+      enabledState.set(name, !(isRecord(raw) && raw.enabled === false))
+    }
+  }
+  const enabled = new Set([...names].filter((name) => enabledState.get(name) !== false))
+  return { names, enabled }
+}
+
 /**
  * Per-session config Codex takes at start: the folder trusted only once the user let its own
  * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
@@ -305,6 +367,7 @@ function sessionConfig(
   cwd: string,
   options: SessionOptions,
   folders: readonly string[] = [cwd],
+  configured: ConfiguredMcpServers | null = null,
 ): Record<string, JsonValue> {
   const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
   const features: Record<string, JsonValue> = { default_mode_request_user_input: true }
@@ -320,16 +383,37 @@ function sessionConfig(
     // lets go of it, so the user's own Codex cannot open it for that minute.
     thread_unload_delay_secs: 0,
   }
-  const entries: [string, JsonValue][] = (options.mcpServers ?? []).flatMap((server) => {
+  const reserved = new Set<string>([
+    ...(configured?.names ?? []),
+    ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
+    ...(options.projectServers ?? []),
+  ])
+  const used = new Set<string>()
+  const entries: [string, JsonValue][] = []
+  const autoReplaced: string[] = []
+  for (const server of options.mcpServers ?? []) {
     const entry = codexServer(server)
-    return entry ? [[server.name.replace(/\s+/g, '_'), entry] as [string, JsonValue]] : []
-  })
+    if (!entry) continue
+    const base = server.name.replace(/\s+/g, '_')
+    const taken = (candidate: string) => reserved.has(candidate) || used.has(candidate)
+    let name = base
+    if (taken(name)) {
+      if (configured?.enabled.has(base)) autoReplaced.push(base)
+      name = `${base}-kettu`
+      for (let n = 2; taken(name); n++) name = `${base}-kettu-${n}`
+    }
+    used.add(name)
+    entries.push([name, entry])
+  }
   // Codex merges an entry into its own one of the same name, so its own copy is only turned off.
-  const given = new Set(entries.map(([name]) => name))
+  // When Codex reported its active layers, omit `{ enabled: false }` for keys absent from those
+  // layers (such as an untrusted `.codex/config.toml`), since Codex rejects a transport-less
+  // `{ enabled: false }` override with no base server definition.
   const off = [
     ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
     ...(options.projectServers ?? []),
-  ].filter((name) => !given.has(name))
+    ...autoReplaced,
+  ].filter((name) => !used.has(name) && (configured === null || configured.names.has(name)))
   for (const name of new Set(off)) entries.push([name, { enabled: false }])
   if (entries.length > 0) config.mcp_servers = Object.fromEntries(entries)
   if (options.memory) {
@@ -786,6 +870,39 @@ export class CodexConnection implements AgentConnection {
     return [...new Set([...dirs, ...all.flat()])]
   }
 
+  private async configuredMcpServers(
+    cwd: string,
+    options: SessionOptions,
+  ): Promise<ConfiguredMcpServers | null> {
+    if ((options.mcpServers?.length ?? 0) === 0 && (options.projectServers?.length ?? 0) === 0) {
+      return null
+    }
+    try {
+      const response = await this.call<ConfigReadResponse>('config/read', {
+        includeLayers: true,
+        cwd,
+      })
+      return extractConfiguredMcp(response, options.projectTrusted === true)
+    } catch (error) {
+      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
+        throw error
+      }
+      // Older Codex releases without `config/read` fall back to disk-based collision detection.
+      return null
+    }
+  }
+
+  private async buildSessionConfig(
+    cwd: string,
+    options: SessionOptions,
+  ): Promise<Record<string, JsonValue>> {
+    const [folders, configured] = await Promise.all([
+      this.trustRoots(cwd, options),
+      this.configuredMcpServers(cwd, options),
+    ])
+    return sessionConfig(cwd, options, folders, configured)
+  }
+
   private async record(
     id: string,
     cwd: string,
@@ -845,7 +962,7 @@ export class CodexConnection implements AgentConnection {
       approvalPolicy: mode.approvalPolicy,
       approvalsReviewer: mode.approvalsReviewer,
       sandbox: sandboxMode(mode.sandbox),
-      config: sessionConfig(cwd, options, await this.trustRoots(cwd, options)),
+      config: await this.buildSessionConfig(cwd, options),
       ...developerInstructions(options),
       ephemeral: hidden,
       experimentalRawEvents: false,
@@ -887,7 +1004,7 @@ export class CodexConnection implements AgentConnection {
             sandbox: sandboxMode(mode.sandbox),
           }
         : {}),
-      config: sessionConfig(cwd, options, await this.trustRoots(cwd, options)),
+      config: await this.buildSessionConfig(cwd, options),
       ...developerInstructions(options),
       excludeTurns: true,
     })
@@ -1033,7 +1150,7 @@ export class CodexConnection implements AgentConnection {
       sandbox: sandboxMode(mode.sandbox),
       // A fork takes the model and effort of the configuration, not of its source.
       ...(source ? { model: source.model } : {}),
-      config: sessionConfig(cwd, options, await this.trustRoots(cwd, options)),
+      config: await this.buildSessionConfig(cwd, options),
       ...developerInstructions(options),
       ephemeral: hidden,
       excludeTurns: true,
@@ -1161,11 +1278,7 @@ export class CodexConnection implements AgentConnection {
       approvalPolicy: 'never',
       sandbox: 'read-only',
       ...(source ? { model: source.model } : {}),
-      config: sessionConfig(
-        cwd,
-        { ...options, mcpServers: servers },
-        await this.trustRoots(cwd, options),
-      ),
+      config: await this.buildSessionConfig(cwd, { ...options, mcpServers: servers }),
       developerInstructions: own ? `${own}\n\n${SIDE_INSTRUCTIONS}` : SIDE_INSTRUCTIONS,
       ephemeral: true,
       excludeTurns: true,

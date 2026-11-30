@@ -656,6 +656,199 @@ describe('sessions', () => {
     }
   })
 
+  it('avoids colliding with disabled or active Codex mcp_servers across start, resume and fork', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          magpie: { command: 'npx', args: ['-y', 'magpie'], enabled: true },
+          'chrome-devtools': {
+            command: 'npx',
+            args: ['-y', 'chrome-devtools-mcp'],
+            enabled: false,
+          },
+          unrelated: { command: 'npx', args: ['-y', 'unrelated'], enabled: true },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            mcp_servers: {
+              magpie: { command: 'npx', args: ['-y', 'magpie'], enabled: true },
+              'chrome-devtools': {
+                command: 'npx',
+                args: ['-y', 'chrome-devtools-mcp'],
+                enabled: false,
+              },
+              unrelated: { command: 'npx', args: ['-y', 'unrelated'], enabled: true },
+            },
+          },
+        },
+      ],
+    }))
+    const mcpServers = [
+      {
+        type: 'http' as const,
+        name: 'magpie-kettu',
+        url: 'http://127.0.0.1:4567/mcp/servers/magpie',
+        headers: [],
+        replaces: ['magpie'],
+      },
+      {
+        type: 'http' as const,
+        name: 'chrome-devtools',
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+        headers: [],
+      },
+    ]
+    const opened = await connection.newSession('/project', { mcpServers })
+    await connection.resumeSession(opened.sessionId, '/project', { mcpServers })
+    await connection.forkSession(opened.sessionId, '/project', { mcpServers })
+
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      const sent = server.sent(method)[0] as {
+        config: { mcp_servers: Record<string, Record<string, unknown>> }
+      }
+      expect(sent.config.mcp_servers).toEqual({
+        'magpie-kettu': {
+          url: 'http://127.0.0.1:4567/mcp/servers/magpie',
+          http_headers: {},
+        },
+        magpie: { enabled: false },
+        'chrome-devtools-kettu': {
+          url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+          http_headers: {},
+        },
+      })
+      // Unrelated user servers stay untouched; disabled chrome-devtools is never overwritten with url.
+      expect(sent.config.mcp_servers['chrome-devtools']).toBeUndefined()
+      expect(sent.config.mcp_servers.unrelated).toBeUndefined()
+    }
+  })
+
+  it('guards project-layer Codex servers when trusted and skips transport-less disables when untrusted', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: { mcp_servers: {} },
+      layers: [
+        {
+          name: { type: 'project', dotCodexFolder: '/repo/.codex' },
+          disabledReason: 'untrusted',
+          config: {
+            mcp_servers: {
+              'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
+            },
+          },
+        },
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: { mcp_servers: {} },
+        },
+      ],
+    }))
+    const projectInjected = {
+      type: 'http' as const,
+      name: 'chrome-devtools',
+      url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+      headers: [],
+    }
+
+    // Untrusted: Codex will not load `/repo/.codex`, so emitting `{ enabled: false }` alone would
+    // fail with `invalid transport`, and the injected name does not collide with an active layer.
+    await connection.newSession('/repo/sub', { projectServers: ['chrome-devtools'] })
+    const untrusted = server.sent('thread/start')[0] as { config: Record<string, unknown> }
+    expect(untrusted.config.mcp_servers).toBeUndefined()
+
+    // Trusted: Codex loads `/repo/.codex`, so Kettu disables its copy and renames the injected one.
+    await connection.newSession('/repo/sub', {
+      projectTrusted: true,
+      projectServers: ['chrome-devtools'],
+      mcpServers: [projectInjected],
+    })
+    const trusted = server.sent('thread/start')[1] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(trusted.config.mcp_servers).toEqual({
+      'chrome-devtools-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+        http_headers: {},
+      },
+      'chrome-devtools': { enabled: false },
+    })
+  })
+
+  it('handles whitespace-normalized names, built-in server clashes and fallback projectServers clashes', async () => {
+    const { server, connection } = await connect()
+    // Fallback without config/read support: projectServers clash must still rename instead of merging.
+    await connection.newSession('/project', {
+      projectTrusted: true,
+      projectServers: ['chrome-devtools'],
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'chrome-devtools',
+          url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+          headers: [],
+        },
+      ],
+    })
+    const fallback = server.sent('thread/start')[0] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(fallback.config.mcp_servers).toEqual({
+      'chrome-devtools-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+        http_headers: {},
+      },
+      'chrome-devtools': { enabled: false },
+    })
+
+    // With config/read: whitespace normalization and built-in `kettu` clashes are both guarded.
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          kettu: { command: 'npx', args: ['-y', 'custom-kettu'] },
+          chrome_devtools: { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            mcp_servers: {
+              kettu: { command: 'npx', args: ['-y', 'custom-kettu'] },
+              chrome_devtools: { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
+            },
+          },
+        },
+      ],
+    }))
+    await connection.newSession('/project', {
+      mcpServers: [
+        { type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] },
+        {
+          type: 'http',
+          name: 'chrome devtools',
+          url: 'http://127.0.0.1:4567/mcp/servers/chrome',
+          headers: [],
+        },
+      ],
+    })
+    const guarded = server.sent('thread/start')[1] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(guarded.config.mcp_servers).toEqual({
+      'kettu-kettu': { url: 'http://127.0.0.1:9/mcp', http_headers: {} },
+      kettu: { enabled: false },
+      'chrome_devtools-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome',
+        http_headers: {},
+      },
+      chrome_devtools: { enabled: false },
+    })
+  })
+
   it('needs a sign-in before a session opens on an install that has none', async () => {
     const { server, connection } = await connect()
     server.on('account/read', () => ({ account: null, requiresOpenaiAuth: true }))

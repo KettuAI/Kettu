@@ -15,6 +15,7 @@ import type {
 } from '@shared/mcp-discovery'
 import {
   importedServer,
+  parseConfiguredMcpNames,
   parseMcpConfig,
   type ConfiguredMcp,
   type McpConfigFile,
@@ -22,39 +23,47 @@ import {
 
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024
 
-export async function readMcpConfig(
-  file: McpConfigFile,
-): Promise<ReturnType<typeof parseMcpConfig> | null> {
-  const { path, app, agentId, project } = file
-  const source = { path, app, agentId, project }
+type ConfigTextRead =
+  | { kind: 'missing' }
+  | { kind: 'ok'; text: string }
+  | { kind: 'error'; reason: 'not-file' | 'too-large' | 'permission' | 'unreadable' }
+
+async function readConfigText(filePath: string): Promise<ConfigTextRead> {
   try {
-    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const handle = await open(filePath, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
-      const stat = await handle.stat()
-      if (!stat.isFile()) return { servers: [], error: { source, reason: 'not-file' } }
-      if (stat.size > MAX_CONFIG_BYTES)
-        return { servers: [], error: { source, reason: 'too-large' } }
-      const buffer = Buffer.alloc(stat.size + 1)
+      const info = await handle.stat()
+      if (!info.isFile()) return { kind: 'error', reason: 'not-file' }
+      if (info.size > MAX_CONFIG_BYTES) return { kind: 'error', reason: 'too-large' }
+      const buffer = Buffer.alloc(info.size + 1)
       const { bytesRead } = await handle.read(buffer)
-      if (bytesRead > stat.size) return { servers: [], error: { source, reason: 'unreadable' } }
-      return parseMcpConfig(buffer.subarray(0, bytesRead).toString('utf8'), file)
+      if (bytesRead > info.size) return { kind: 'error', reason: 'unreadable' }
+      return { kind: 'ok', text: buffer.subarray(0, bytesRead).toString('utf8') }
     } finally {
       await handle.close()
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') {
-      const entry = await lstat(path).catch(() => null)
-      if (!entry) return null
+      const entry = await lstat(filePath).catch(() => null)
+      if (!entry) return { kind: 'missing' }
     }
     return {
-      servers: [],
-      error: {
-        source,
-        reason: code === 'EACCES' || code === 'EPERM' ? 'permission' : 'unreadable',
-      },
+      kind: 'error',
+      reason: code === 'EACCES' || code === 'EPERM' ? 'permission' : 'unreadable',
     }
   }
+}
+
+export async function readMcpConfig(
+  file: McpConfigFile,
+): Promise<ReturnType<typeof parseMcpConfig> | null> {
+  const { path, app, agentId, project } = file
+  const source = { path, app, agentId, project }
+  const read = await readConfigText(path)
+  if (read.kind === 'missing') return null
+  if (read.kind === 'error') return { servers: [], error: { source, reason: read.reason } }
+  return parseMcpConfig(read.text, file)
 }
 
 async function readMcpConfigs(files: readonly McpConfigFile[]) {
@@ -80,6 +89,29 @@ export async function readOwnMcpServers(files: readonly McpConfigFile[]): Promis
   const entries = new Map<string, OwnServer>()
   for (const { name, spec } of configured) entries.set(name, { name, endpoint: endpointOf(spec) })
   return [...entries.values()]
+}
+
+/**
+ * All MCP server names declared across `files`, including disabled or partially valid entries
+ * skipped by `readOwnMcpServers`.
+ */
+export async function readConfiguredMcpNames(files: readonly McpConfigFile[]): Promise<string[]> {
+  const names = new Set<string>()
+  const firstFound = new Set<string>()
+  for (const file of files) {
+    if (file.firstOf && firstFound.has(file.firstOf)) continue
+    const read = await readConfigText(file.path)
+    if (read.kind === 'missing') continue
+    if (file.firstOf) firstFound.add(file.firstOf)
+    if (read.kind !== 'ok') continue
+    for (const name of parseConfiguredMcpNames(read.text, {
+      ...file,
+      respectProjectDisabled: true,
+    })) {
+      names.add(name)
+    }
+  }
+  return [...names]
 }
 
 interface Discovered {
