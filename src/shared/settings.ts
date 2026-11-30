@@ -168,6 +168,8 @@ export interface SettingsFile {
     fromComputer: boolean // read the agents' own logs
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
+    // Antigravity agents opted out of low-frequency `agy -p /usage` plan-limit polling.
+    antigravityLimitsOff: AgentId[]
   }
   remote: {
     enabled: boolean // paired devices may connect to this computer; keeps Kettu in the background
@@ -456,7 +458,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   updates: { automatic: 'download', source: 'auto' },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
-  usage: { fromComputer: false, sidebar: 'today', limits: 'used' },
+  usage: { fromComputer: false, sidebar: 'today', limits: 'used', antigravityLimitsOff: [] },
   remote: {
     enabled: false,
     name: null,
@@ -591,7 +593,7 @@ export interface HostSettings {
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
   bots?: BotGlobalSettings
-  usage: { fromComputer: boolean }
+  usage: { fromComputer: boolean; antigravityLimitsOff?: AgentId[] }
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets

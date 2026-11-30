@@ -66,7 +66,7 @@ export const HOST_SETTING_KEYS = {
   startedSessions: 'all',
   updates: 'all',
   diagnostics: 'all',
-  usage: ['fromComputer'],
+  usage: ['fromComputer', 'antigravityLimitsOff'],
   remote: ['name', 'relayRegions'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
@@ -101,7 +101,9 @@ export interface HostSettingsPart {
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
   diagnostics?: SettingsFile['diagnostics']
-  usage: Pick<SettingsFile['usage'], 'fromComputer'>
+  usage: Pick<SettingsFile['usage'], 'fromComputer'> & {
+    antigravityLimitsOff?: SettingsFile['usage']['antigravityLimitsOff']
+  }
   /**
    * `relay` holds the official Kettu relay boolean; `ownRelayEnabled` holds the independent own-relay
    * boolean (absent from older hosts, which encoded both in `relayChoice`). `relayRegions` holds
@@ -288,6 +290,19 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     }
     // A key the host's part leaves out is unset there, as an unpicked shell is.
     const own = pick(next[section] as object, keys, false)
+    if (section === 'usage') {
+      const hostUsage = (value as HostSettingsPart['usage'] | undefined) ?? {
+        fromComputer: DEFAULT_SETTINGS.usage.fromComputer,
+      }
+      next.usage = {
+        ...own,
+        fromComputer: hostUsage.fromComputer,
+        antigravityLimitsOff: Array.isArray(hostUsage.antigravityLimitsOff)
+          ? [...hostUsage.antigravityLimitsOff]
+          : [...DEFAULT_SETTINGS.usage.antigravityLimitsOff],
+      }
+      continue
+    }
     next[section] = { ...own, ...(value as object) }
   }
   next.cloud = cloudOf(part.cloud)

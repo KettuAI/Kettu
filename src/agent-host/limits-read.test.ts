@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from './agents'
+import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { Diagnostics } from './diagnostics'
+import { TextRing } from './ring'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile } from './storage'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
@@ -218,16 +220,76 @@ it('excludes stale and archived sessions from activitySummaries while keeping li
   expect(future.map((s) => s.id)).toContain(liveId)
 })
 
-describe('Google Antigravity plan limits disabled', () => {
-  async function makeAntigravityManager(options?: { envKeySet?: boolean }) {
-    const root = await tempFolder('kettu-agy-no-limits-')
+describe('Google Antigravity plan limits', () => {
+  const usageJson = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon',
+            buckets: [
+              {
+                window: '5h',
+                remaining_fraction: 0.75,
+                reset_time: '2026-12-01T12:00:00Z',
+              },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            description: 'Models within this group: Claude Opus 5.5',
+            buckets: [
+              {
+                window: 'weekly',
+                remaining_fraction: 1,
+                reset_time: '1970-01-01T00:00:00Z',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+
+  async function makeAntigravityManager(options?: {
+    envKeySet?: boolean
+    version?: string
+    antigravityLimitsOff?: HostSettings['usage']['antigravityLimitsOff']
+    baseEnv?: Record<string, string>
+    timings?: { antigravityLimitsMs?: number; antigravityLimitsBackgroundMs?: number }
+    writeDefaultAuthState?: boolean
+    writeWorkToken?: boolean
+  }) {
+    const root = await tempFolder('kettu-agy-limits-')
     const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
     await writeFile(program, '')
     await chmod(program, 0o755)
     const workFolder = path.join(root, 'agents', 'antigravity~work')
+    if (options?.writeDefaultAuthState) {
+      const cacheDir = path.join(root, '.gemini', 'antigravity-cli', 'cache')
+      await mkdir(cacheDir, { recursive: true })
+      await writeFile(
+        path.join(cacheDir, 'acp-auth-state.json'),
+        JSON.stringify({ methodId: 'oauth-personal' }),
+      )
+    }
+    if (options?.writeWorkToken) {
+      const tokenDir = path.join(workFolder, '.gemini', 'antigravity-cli')
+      await mkdir(tokenDir, { recursive: true })
+      await writeFile(
+        path.join(tokenDir, 'antigravity-oauth-token'),
+        JSON.stringify({
+          token: { access_token: 'tok', refresh_token: 'ref' },
+          id_token_email: 'work@example.com',
+        }),
+      )
+    }
     const platform = process.platform === 'win32' ? 'win32' : process.platform
     const nodeRuntime = { command: process.execPath, env: {} }
-    const settings: HostSettings = {
+    let currentSettings: HostSettings = {
       locale: 'en',
       initialSetupDone: true,
       agents: { antigravity: { enabled: true, binaryPath: program } },
@@ -241,7 +303,10 @@ describe('Google Antigravity plan limits disabled', () => {
       idleSessions: DEFAULT_SETTINGS.idleSessions,
       workflow: DEFAULT_SETTINGS.workflow,
       startedSessions: DEFAULT_SETTINGS.startedSessions,
-      usage: { fromComputer: false },
+      usage: {
+        fromComputer: false,
+        antigravityLimitsOff: options?.antigravityLimitsOff ?? [],
+      },
       sessionTitles: true,
       promptSuggestions: true,
       continueAfterLimit: true,
@@ -251,11 +316,20 @@ describe('Google Antigravity plan limits disabled', () => {
       computerUse: DEFAULT_SETTINGS.computerUse,
       downloadService: false,
     }
-    const runProgram = vi.fn(async () => {
-      throw new Error('agy must not be polled for plan limits')
+    const runProgram = vi.fn<(options: ProgramOptions) => Promise<ProgramRun>>(async () => {
+      const output = new TextRing(16 * 1024)
+      output.push(usageJson)
+      return {
+        code: 0,
+        signal: null,
+        stdout: usageJson,
+        output,
+        timedOut: false,
+        aborted: false,
+      }
     })
     const launch = vi.fn(() => {
-      throw new Error('agy must not be launched for plan limits')
+      throw new Error('agy ACP must not be launched when auth is already known')
     })
     const remembered: AgentsFile[] = []
     const agents = new AgentManager({
@@ -266,7 +340,7 @@ describe('Google Antigravity plan limits disabled', () => {
       env: new EnvironmentService({
         platform,
         nodeRuntime,
-        baseEnv: { PATH: '', HOME: root },
+        baseEnv: { PATH: '', HOME: root, ...(options?.baseEnv ?? {}) },
         resolve: async ({ baseEnv }) => ({
           env: baseEnv,
           source: 'inherited',
@@ -278,49 +352,157 @@ describe('Google Antigravity plan limits disabled', () => {
       }),
       diagnostics: new Diagnostics(),
       launcher: { launch },
-      settings: () => settings,
+      settings: () => currentSettings,
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
       runProgram,
-      probeCli: async () => ({ version: '1.5.17' }),
+      probeCli: async () => ({ version: options?.version ?? '1.5.20' }),
       remember: (file) => remembered.push(file),
       envKeyIsSet: () => options?.envKeySet === true,
       status: () => {},
       processes: () => {},
       authCommands: () => {},
+      timings: options?.timings,
     })
-    return { agents, runProgram, launch, remembered }
+    const setSettings = async (next: HostSettings) => {
+      const prev = currentSettings
+      currentSettings = next
+      await agents.settingsChanged(prev, next)
+    }
+    return {
+      agents,
+      runProgram,
+      launch,
+      remembered,
+      workFolder,
+      root,
+      setSettings,
+      getSettings: () => currentSettings,
+    }
   }
 
-  it('reports no plan limits capability and never spawns agy on refreshLimits or refreshAccount', async () => {
-    const { agents, runProgram, launch } = await makeAntigravityManager()
+  it('reads plan limits via agy -p /usage by default with isolated env for added accounts and keyring env for default', async () => {
+    const { agents, runProgram, launch, workFolder, root } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      writeWorkToken: true,
+      baseEnv: {
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+        AGY_LLM_GATEWAY_URL: 'https://ambient.example',
+        GEMINI_API_KEY: 'ambient-key',
+      },
+    })
 
-    expect(agents.hasLimits('antigravity')).toBe(false)
-    expect(agents.hasLimits('antigravity~work')).toBe(false)
+    expect(agents.hasLimits('antigravity')).toBe(true)
+    expect(agents.hasLimits('antigravity~work')).toBe(true)
     expect(agents.status('antigravity')).toMatchObject({
-      limits: [],
-      limitsReason: 'vendor-disallows',
-      capabilities: { reports: false },
+      capabilities: { reports: true },
     })
 
     await agents.refreshLimits('antigravity', { force: true })
     await agents.refreshLimits('antigravity~work', { force: true })
-    await agents.refreshAccount('antigravity', { force: true, afterSignIn: true })
 
-    expect(runProgram).not.toHaveBeenCalled()
     expect(launch).not.toHaveBeenCalled()
-    expect(agents.status('antigravity').limits).toEqual([])
+    expect(runProgram).toHaveBeenCalledTimes(2)
+
+    const defaultCall = runProgram.mock.calls[0]![0]
+    expect(defaultCall.args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(defaultCall.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
+    expect(defaultCall.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
+    expect(defaultCall.env.HOME).toBe(root)
+
+    const workCall = runProgram.mock.calls[1]![0]
+    expect(workCall.args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(workCall.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
+    expect(workCall.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
+    expect(workCall.env.AGY_LLM_GATEWAY_URL).toBeUndefined()
+    expect(workCall.env.GEMINI_API_KEY).toBeUndefined()
+    expect(process.platform === 'win32' ? workCall.env.USERPROFILE : workCall.env.HOME).toBe(
+      workFolder,
+    )
+
+    expect(agents.status('antigravity').limits.map((l) => l.window)).toEqual([
+      'five_hour_gemini_models',
+      'seven_day_claude_and_gpt_models',
+    ])
+    expect(agents.status('antigravity~work').limits[1]!.resetsAt).toBeNull()
   })
 
-  it('clears stale persisted Antigravity plan limits on restore while keeping account tier metadata', async () => {
-    const { agents, remembered } = await makeAntigravityManager()
-    const staleLimit = {
+  it('refuses to spawn agy -p for an isolated account without a local token or with agy < 1.5.16', async () => {
+    const missingToken = await makeAntigravityManager({ writeWorkToken: false })
+    await expect(
+      missingToken.agents.refreshLimits('antigravity~work', { force: true }),
+    ).rejects.toThrow(/signed out/i)
+    expect(missingToken.runProgram).not.toHaveBeenCalled()
+    expect(missingToken.launch).not.toHaveBeenCalled()
+
+    const tooOld = await makeAntigravityManager({ writeWorkToken: true, version: '1.5.15' })
+    await expect(tooOld.agents.refreshLimits('antigravity~work', { force: true })).rejects.toThrow(
+      /1\.5\.16/,
+    )
+    expect(tooOld.runProgram).not.toHaveBeenCalled()
+  })
+
+  it('respects the per-agent off switch, prunes cached limits on toggle off, and stays low-frequency', async () => {
+    const { agents, runProgram, remembered, setSettings, getSettings } =
+      await makeAntigravityManager({
+        writeDefaultAuthState: true,
+        writeWorkToken: true,
+        timings: { antigravityLimitsMs: 15 * 60_000 },
+      })
+
+    await agents.refreshLimits('antigravity', { force: true })
+    await agents.refreshLimits('antigravity~work', { force: true })
+    expect(runProgram).toHaveBeenCalledTimes(2)
+
+    // Non-forced reads within the 15-minute cooldown reuse the cached reading without spawning agy.
+    await agents.refreshLimits('antigravity')
+    await agents.refreshLimits('antigravity~work')
+    expect(runProgram).toHaveBeenCalledTimes(2)
+
+    // Turning off only `antigravity~work` clears its limits and leaves the default agent untouched.
+    await setSettings({
+      ...getSettings(),
+      usage: { ...getSettings().usage, antigravityLimitsOff: ['antigravity~work'] },
+    })
+
+    expect(agents.hasLimits('antigravity')).toBe(true)
+    expect(agents.hasLimits('antigravity~work')).toBe(false)
+    expect(agents.status('antigravity').limits).toHaveLength(2)
+    expect(agents.status('antigravity~work')).toMatchObject({
+      limits: [],
+      capabilities: { reports: false },
+    })
+    const persisted = remembered.at(-1)
+    expect(persisted?.agents['antigravity~work']?.limits).toEqual([])
+
+    await agents.refreshLimits('antigravity~work', { force: true })
+    expect(runProgram).toHaveBeenCalledTimes(2)
+
+    // Turning `antigravity~work` back on triggers a fresh read automatically.
+    await setSettings({
+      ...getSettings(),
+      usage: { ...getSettings().usage, antigravityLimitsOff: [] },
+    })
+    await vi.waitFor(() => {
+      expect(runProgram).toHaveBeenCalledTimes(3)
+    })
+    expect(agents.status('antigravity~work').limits).toHaveLength(2)
+  })
+
+  it('prunes persisted limits on restore only for opted-out Antigravity agents and preserves cooldown for enabled ones', async () => {
+    const { agents, runProgram, remembered } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      writeWorkToken: true,
+      antigravityLimitsOff: ['antigravity~work'],
+      timings: { antigravityLimitsMs: 15 * 60_000 },
+    })
+    const recentLimit = {
       window: 'five_hour_gemini_models',
       label: '5-hour · Gemini Models',
       usedPercent: 42,
-      resetsAt: Date.UTC(2026, 10, 28, 12, 0),
+      resetsAt: Date.now() + 60 * 60_000,
       state: 'ok' as const,
-      observedAt: Date.UTC(2026, 10, 28, 8, 0),
+      observedAt: Date.now() - 60_000,
     }
 
     agents.restore({
@@ -328,43 +510,28 @@ describe('Google Antigravity plan limits disabled', () => {
       agents: {
         antigravity: {
           account: { kind: 'account', label: 'Google AI Ultra', email: null, tier: '20x' },
-          limits: [staleLimit],
+          limits: [recentLimit],
           signIn: 'oauth-personal',
         },
         'antigravity~work': {
           account: { kind: 'account', label: 'Google AI Pro', email: null },
-          limits: [staleLimit],
+          limits: [recentLimit],
           signIn: 'oauth-personal',
         },
       },
     })
 
-    expect(agents.status('antigravity')).toMatchObject({
-      account: { kind: 'account', label: 'Google AI Ultra', email: null, tier: '20x' },
-      limits: [],
-      limitsReason: 'vendor-disallows',
-      capabilities: { reports: false },
-    })
-    expect(agents.status('antigravity~work')).toMatchObject({
-      account: { kind: 'account', label: 'Google AI Pro', email: null },
-      limits: [],
-      limitsReason: 'vendor-disallows',
-      capabilities: { reports: false },
-    })
-    // Pruned limits are written back immediately so stale rings never reappear on restart.
-    const persisted = remembered.at(-1)
-    expect(persisted?.agents.antigravity?.limits).toEqual([])
-    expect(persisted?.agents.antigravity?.account).toEqual({
-      kind: 'account',
-      label: 'Google AI Ultra',
-      email: null,
-      tier: '20x',
-    })
-    expect(persisted?.agents['antigravity~work']?.limits).toEqual([])
+    expect(agents.status('antigravity').limits).toHaveLength(1)
+    expect(agents.status('antigravity~work').limits).toEqual([])
+    expect(remembered.at(-1)?.agents['antigravity~work']?.limits).toEqual([])
+
+    // Restored recent reading honors the 15-minute cooldown across restarts.
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).not.toHaveBeenCalled()
   })
 
-  it('reports console-managed limitsReason when signed in with an API key', async () => {
-    const { agents } = await makeAntigravityManager({ envKeySet: true })
+  it('reports console-managed limitsReason and skips agy -p when signed in with an API key', async () => {
+    const { agents, runProgram } = await makeAntigravityManager({ envKeySet: true })
     agents.restore({
       version: 1,
       agents: {
@@ -378,5 +545,7 @@ describe('Google Antigravity plan limits disabled', () => {
       limitsReason: 'console-managed',
       capabilities: { reports: false },
     })
+    await agents.refreshLimits('antigravity', { force: true })
+    expect(runProgram).not.toHaveBeenCalled()
   })
 })

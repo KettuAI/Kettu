@@ -1167,6 +1167,12 @@
       "terminalRow": "隔离终端命令",
       "terminalRowHint": "在外部终端中使用当前独立账号与目录运行 agy。",
       "openTerminalButton": "打开终端",
+      "planLimitsRow": "读取套餐限额",
+      "planLimitsRiskBadge": "有风险",
+      "planLimitsRiskTooltip": "Google 政策限制第三方应用读取 Antigravity 套餐用量。通过本机 CLI 低频查询可能存在策略变动或账号风控风险，可随时关闭。",
+      "planLimitsHintOn": "通过本机 `agy -p /usage` 低频查询额度（15 分钟冷却，活跃会话每 30 分钟刷新）。",
+      "planLimitsHintOff": "已关闭。开启后将通过本机 `agy -p /usage` 低频查询此账号的套餐限额。",
+      "planLimitsOffFoot": "关闭后不会触发后台查询，侧边栏与用量页也会隐藏此账号的限额卡片。",
       "removeSafeHint": "安全保护：移至废纸篓前会自动解链共享的 ~/.gemini/config 软链接，绝不误删本机配置或系统钥匙串。",
       "loginDialog": {
         "title": "连接 Google 账号 · {{name}}",
