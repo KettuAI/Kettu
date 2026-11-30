@@ -515,6 +515,11 @@ export interface SessionOptions {
    * harnesses such as Pi that enforce tool permissions through Kettu's extension hook).
    */
   enforcePermissions?: boolean
+  /**
+   * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
+   * subagents running) so adapters can distinguish an expected idle recycle from a crash.
+   */
+  afterCleanIdleRelease?: boolean
 }
 
 /** Kettu's memory as a session starts with it. */

@@ -200,6 +200,10 @@
       "title": "Reports from started sessions are paused",
       "description": "{{count}} reports woke this session since your last message. Send a message to let them through again."
     },
+    "botReportsPaused": {
+      "title": "Automatic work reports are paused",
+      "description": "{{count}} consecutive work reports woke this Bot since your last message. Send a message to resume automatic reports."
+    },
     "diskFull": {
       "title": "Kettu can't save this session: the disk is full",
       "description": "Free up space on this computer. Until then the conversation stays in memory, and Kettu saves it once there is room."

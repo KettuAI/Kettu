@@ -44,7 +44,7 @@ const QUERY_CHARS = 200
 const ID_CHARS = 200
 const OPTION_CHARS = 200
 const LAST_REPLY_BYTES = 8 * 1024
-const MAX_REPLY_LIMIT = 32 * 1024
+export const MAX_REPLY_LIMIT = 32 * 1024
 export const HISTORY_LIMIT = 20
 const HISTORY_DEFAULT = 5
 /** One turn, and one page, of the history tool at most. */

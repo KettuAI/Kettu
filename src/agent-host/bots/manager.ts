@@ -81,6 +81,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
+import { t } from '../i18n'
 import type { LogFn } from '../storage'
 import { BotChannelManager, type BotChannelPluginTransport } from './channels/manager'
 import type { ChannelInboundMessage } from './channels/types'
@@ -124,6 +125,18 @@ export interface BotSessionBridge {
   cancelSession?(sessionId: string): Promise<void>
   /** Marks a Bot main session so its next turn injects refreshed Bot context without altering thread display. */
   markBotContextDirty?(sessionId: string): void
+  /** Appends a visible notice entry into a local session thread without starting its agent. */
+  addNotice?(
+    sessionId: string,
+    notice: {
+      severity: 'info' | 'warning' | 'error'
+      title: string
+      description?: string
+      cause?: 'reports_paused'
+    },
+  ): void | Promise<void>
+  /** Re-evaluates idle-release timers for a local session after Bot work state changes. */
+  refreshRelease?(sessionId: string): void
   /** Detaches all historical work and non-empty main sessions of a Bot into regular user sessions. */
   detachBotSessions(botId: string): Promise<number>
   /** Permanently deletes all local work and main sessions owned by a Bot; returns deleted IDs. */
@@ -332,6 +345,8 @@ export class BotManager {
   private readonly requests = new Map<string, BotRequest>()
   /** Consecutive unattended report wakeups since the last user message. */
   private readonly unattendedRounds = new Map<string, number>()
+  /** Bots that already posted the visible pause notice for the current unattended streak. */
+  private readonly unattendedLimitNoticed = new Set<string>()
   /** Coalesced completion reports and debounce timers per Bot. */
   private readonly pendingReports = new Map<string, BotRequest[]>()
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -421,6 +436,8 @@ export class BotManager {
     this.pendingReports.clear()
     this.pendingMainReplies.clear()
     this.temporaryGrants.clear()
+    this.unattendedRounds.clear()
+    this.unattendedLimitNoticed.clear()
     this.mainTurnQueues.clear()
     this.mainTurnArmed.clear()
     await Promise.all([
@@ -436,6 +453,32 @@ export class BotManager {
       if (bot.mainSessionId === sessionId) return bot.id
     }
     return null
+  }
+
+  /** Resets unattended report limits when a real user submits a message in a Bot's main thread. */
+  onMainUserMessage(sessionId: string): void {
+    const botId = this.botIdOfMainSession(sessionId)
+    if (!botId) return
+    this.unattendedRounds.set(botId, 0)
+    this.unattendedLimitNoticed.delete(botId)
+  }
+
+  /**
+   * Whether `sessionId` is a Bot's main conversation with active dispatched work or a pending
+   * completion report debounce, used by SessionManager to hold the main agent warm across idle
+   * release windows until in-flight work settles.
+   */
+  hasActiveWorkForMainSession(sessionId: string): boolean {
+    const botId = this.botIdOfMainSession(sessionId)
+    if (!botId) return false
+    if ((this.pendingReports.get(botId)?.length ?? 0) > 0 || this.reportTimers.has(botId)) {
+      return true
+    }
+    for (const req of this.requests.values()) {
+      if (req.botId !== botId || req.archivedAt !== null) continue
+      if (BOT_WORKING_STATUSES.has(req.status)) return true
+    }
+    return false
   }
 
   /** Finds a Bot by its unique lowercase handle. */
@@ -543,6 +586,7 @@ export class BotManager {
   }
 
   private async emitBotChanged(bot: Bot): Promise<BotView> {
+    if (bot.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
     const view = await this.toView(bot)
     this.deps.emit({ type: 'bot.changed', bot: view })
     return view
@@ -905,6 +949,7 @@ export class BotManager {
     this.pendingMainReplies.delete(botId)
     this.clearTemporaryGrantsForBot(botId)
     this.unattendedRounds.delete(botId)
+    this.unattendedLimitNoticed.delete(botId)
     this.mainTurnQueues.delete(botId)
     this.mainTurnArmed.delete(botId)
     const botHandoffs = [...this.handoffs.values()].filter((h) => h.botId === botId)
@@ -1462,6 +1507,8 @@ export class BotManager {
     const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     await this.storage.saveBot(updated, this.roles.get(botId) ?? '')
     this.bots.set(botId, updated)
+    this.unattendedRounds.delete(botId)
+    this.unattendedLimitNoticed.delete(botId)
     await this.handleMainSessionResetForHandoffs(botId)
     return this.emitBotChanged(updated)
   }
@@ -1554,6 +1601,7 @@ export class BotManager {
         ?.text
     const sessionId = await this.ensureMainSession(bot.id, openingText)
     this.unattendedRounds.set(bot.id, 0)
+    this.unattendedLimitNoticed.delete(bot.id)
 
     const blocks: UserContent[] =
       params.content && params.content.length > 0
@@ -1989,6 +2037,18 @@ export class BotManager {
     return [...this.requests.values()]
       .filter((r) => r.botId === botId)
       .sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /**
+   * Returns the full latest reply text for one work request owned by `botId`, falling back to a
+   * live session read when the ledger has not cached a summary yet.
+   */
+  async readRequestReply(botId: string, requestId: string): Promise<string | null> {
+    await this.load()
+    const request = this.requests.get(requestId)
+    if (!request || request.botId !== botId) return null
+    if (request.summary !== null) return request.summary
+    return this.readWorkReply(request)
   }
 
   /** Archives every finished (delivered/failed/cancelled/expired) work request for a Bot. */
@@ -2787,6 +2847,7 @@ export class BotManager {
 
     const bot = this.bots.get(botId)
     if (!bot || !bot.mainSessionId || bot.paused) {
+      if (bot?.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -2799,6 +2860,25 @@ export class BotManager {
         'warn',
         `Bot ${bot.id} reached unattended report limit (${bot.limits.maxUnattendedRounds}); waiting for user input.`,
       )
+      if (!this.unattendedLimitNoticed.has(bot.id)) {
+        this.unattendedLimitNoticed.add(bot.id)
+        try {
+          await this.deps.sessions.addNotice?.(bot.mainSessionId, {
+            severity: 'info',
+            title: t('notice.botReportsPaused.title'),
+            description: t('notice.botReportsPaused.description', {
+              count: bot.limits.maxUnattendedRounds,
+            }),
+            cause: 'reports_paused',
+          })
+        } catch (error: unknown) {
+          this.deps.log(
+            'warn',
+            `Failed to post unattended limit notice for bot ${bot.id}: ${String(error)}`,
+          )
+        }
+      }
+      this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       for (const handoff of readyHandoffs) {
         await this.settleHandoffFromRequests(handoff)
       }
@@ -2842,6 +2922,8 @@ export class BotManager {
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
         this.removeHandoffFromMainQueue(bot.id, exclusiveHandoff.id)
         await this.settleHandoffFromRequests(exclusiveHandoff)
+      } finally {
+        this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       }
       return
     }
@@ -2859,6 +2941,7 @@ export class BotManager {
       .catch((error: unknown) => {
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
       })
+    this.deps.sessions.refreshRelease?.(bot.mainSessionId)
   }
 
   /** Starts the next queued request(s) for a Bot whenever concurrency slots open up. */

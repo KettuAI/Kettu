@@ -1238,6 +1238,7 @@ export class AgentHost {
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       dispatch: (params) => this.bots.dispatch(params),
       workOf: (botId) => this.bots.workOf(botId),
+      readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       sendToWorkSession: (requestId, text) => this.bots.sendToWorkSession(requestId, text),
       archiveRequest: (requestId) => this.bots.archiveRequest(requestId),
       handoff: (params) => this.bots.handoff(params),
@@ -2309,6 +2310,9 @@ export class AgentHost {
       routine: routineHooks,
       botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
       botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
+      botMainHasActiveWork: (sessionId) =>
+        this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      onUserPrompt: (sessionId) => this.bots?.onMainUserMessage(sessionId),
       task: taskHooks,
       cards: {
         waiting: (sessionId) => this.workflowSuggestions.waitingCount(sessionId),
@@ -2488,10 +2492,12 @@ export class AgentHost {
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         createWorkSession: (params) => this.sessions.createBotWorkSession(params),
-        sendMessage: async (sessionId, content) => {
-          await this.sessions.queue(sessionId, content)
+        sendMessage: async (sessionId, content, options) => {
+          await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
+        addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
+        refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         deleteSession: (sessionId) => this.sessions.delete(sessionId),

@@ -821,6 +821,10 @@ export interface SessionManagerDeps {
   botMainScope?(botId: string, agentId: AgentId): PermissionScope | null
   /** Returns the hidden `<kettu-bot-context>` system block for a Bot main session. */
   botMainContext?(botId: string): Promise<string | null>
+  /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
+  botMainHasActiveWork?(sessionId: string): boolean
+  /** Notifies the host whenever a real user submits a prompt to a session (not `{ kettu: true }`). */
+  onUserPrompt?(sessionId: string): void
   /** What a workflow step hears of its session; set once the task engine exists. */
   task?: TaskSessionHooksRef
   /** The workflow suggestions that wait for the user's answer in a session, which it counts. */
@@ -1858,6 +1862,8 @@ export class SessionManager {
   private limitCheck = false
   /** Sessions let go for idleness since this host started, whose resume the cache guard checks. */
   private readonly idleReleased = new Set<string>()
+  /** Sessions cleanly released while idle (`holdReason === null`), consumed on next attach/resume. */
+  private readonly cleanIdleReleased = new Set<string>()
   /** Transcript reads waiting to run, by session id. */
   private readonly cacheReads = new Map<string, ReturnType<typeof setTimeout>>()
   /** Looks at the shown Claude Code sessions for a program outside Kettu that holds one. */
@@ -4727,6 +4733,54 @@ export class SessionManager {
     }
     this.checkpoint(live)
     this.touch(live.id)
+  }
+
+  /** Appends a visible notice entry to a Bot main session thread, reviving closed threads without starting an agent. */
+  async addBotNotice(
+    sessionId: string,
+    notice: {
+      severity: 'info' | 'warning' | 'error'
+      title: string
+      description?: string
+      cause?: 'reports_paused'
+    },
+  ): Promise<void> {
+    const record = this.records.get(sessionId)
+    if (!record || record.archivedAt !== undefined) return
+    let live = this.live.get(sessionId)
+    if (!live) {
+      try {
+        live = await this.revive(sessionId)
+      } catch {
+        return
+      }
+    }
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: notice.severity,
+          title: notice.title,
+          ...(notice.description ? { description: notice.description } : {}),
+          ...(notice.cause ? { cause: notice.cause } : {}),
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+    if (!this.inFront(live.id)) {
+      live.unread = true
+      this.updateBadge()
+    }
+    this.checkpoint(live)
+    this.touch(live.id)
+  }
+
+  /** Re-evaluates idle-release timers for a live session (e.g. when Bot dispatched work settles). */
+  refreshSessionRelease(sessionId: string): void {
+    const live = this.live.get(sessionId)
+    if (live) this.refreshRelease(live)
   }
 
   /** Returns whether a live session already holds conversation content. */
@@ -9407,7 +9461,11 @@ export class SessionManager {
     } catch (error) {
       throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
     }
-    const attach = await this.attachOptions(live.id, live.record, runtime)
+    const attachBase = await this.attachOptions(live.id, live.record, runtime)
+    const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
+    const attach = afterCleanIdleRelease
+      ? { ...attachBase, afterCleanIdleRelease: true }
+      : attachBase
     // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
     const canRenewEmpty =
       !live.record.imported && live.thread.order.length === 0 && (live.setAside ?? []).length === 0
@@ -10021,6 +10079,7 @@ export class SessionManager {
     if (this.sideRuns.has(live.id)) return 'side question'
     const [first] = this.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
+    if (this.deps.botMainHasActiveWork?.(live.id)) return 'bot work'
     return null
   }
 
@@ -10439,9 +10498,13 @@ export class SessionManager {
   /** Stores the session's thread, closes its agent's session and its subagents, and drops it. */
   private release(live: Live, why: string): void {
     if (this.releasing.has(live.id)) return
+    const cleanIdle = this.holdReason(live) === null
     live.releaseAfterIdle = null
     if (harnessOf(live.record.agentId) === 'claude-code' && why !== ACCOUNT_CHANGED_REASON) {
       this.idleReleased.add(live.id)
+    }
+    if (cleanIdle) {
+      this.cleanIdleReleased.add(live.id)
     }
     const reason = why === 'unused' && live.typed ? 'typed, nothing sent' : why
     this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${reason}`)
@@ -10684,6 +10747,7 @@ export class SessionManager {
     let config: ConfigOption[]
     let version: string | undefined
     let resumed = false
+    const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
     if (record.acpSessionId === '') {
       // An agent taking the session over that never had it.
       config = await this.renew(
@@ -10699,6 +10763,7 @@ export class SessionManager {
     } else if (caps.resumeSession) {
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       try {
         const setup = await connection.resumeSession(
           record.acpSessionId,
@@ -10743,7 +10808,8 @@ export class SessionManager {
         }
       }
     } else if (caps.loadSession) {
-      const attach = await this.attachOptions(live.id, record, runtime)
+      let attach = await this.attachOptions(live.id, record, runtime)
+      if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       try {
         config = (await this.loadQuietly(live, connection, attach)).config
       } catch (error) {
@@ -11391,7 +11457,10 @@ export class SessionManager {
     live.used = true
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession !== true
-    if (live.userTurn) this.deps.options?.used(live.record.agentId, live.thread.session.config)
+    if (live.userTurn) {
+      this.deps.onUserPrompt?.(live.id)
+      this.deps.options?.used(live.record.agentId, live.thread.session.config)
+    }
     const now = this.now()
     const entryId = this.addPrompt(live, content, now, from, device, approval, kettu)
     this.startTurn(live, content, now, entryId, portId, interSession === true)
@@ -12025,36 +12094,44 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
+    options?: { kettu?: true },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
     this.refuseIfCannotSend(sessionId)
-    this.reportsSent.delete(sessionId)
+    const kettu = options?.kettu === true ? (true as const) : undefined
+    if (!kettu) {
+      this.reportsSent.delete(sessionId)
+    }
     const revived = await this.revive(sessionId)
-    const { live, content } = await this.withCommand(revived, this.hydrate(input))
+    const { live, content } = kettu
+      ? { live: revived, content: this.hydrate(input) }
+      : await this.withCommand(revived, this.hydrate(input))
     const { status, queue, queuePaused } = live.thread.session
     if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
       // At once: another prompt waiting on the same revive must see this turn running.
-      this.sendPrompt(live, content, undefined, portId, device)
+      this.sendPrompt(live, content, undefined, portId, device, undefined, kettu)
       return { itemId: null }
     }
     if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
       throw busyError(status)
     }
-    const item = {
+    const item: QueuedPrompt = {
       id: randomUUID(),
       content,
       at: this.now(),
       ...(device ? { device } : {}),
       ...(comments ? { comments } : {}),
+      ...(kettu ? { kettu } : {}),
     }
     // While the agent is idle waiting on background work, steer the follow-up straight in instead
     // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
     if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
       return await this.tryAutoSteer(live, item, portId)
     }
+    if (!kettu) this.deps.onUserPrompt?.(sessionId)
     if (portId !== undefined) live.queuedBy.set(item.id, portId)
     this.stopSuggesting(live.id)
     this.update(live, {
@@ -12106,7 +12183,10 @@ export class SessionManager {
         id: this.nextId(live),
         content: resolved.shown,
         at: now,
+        ...(item.from ? { from: item.from } : {}),
         ...(item.device ? { device: item.device } : {}),
+        ...(item.approval ? { approval: item.approval } : {}),
+        ...(item.kettu ? { kettu: item.kettu } : {}),
       }
       this.emit(live, [{ op: 'entry.add', entry }])
       this.keepOrigin(live, entry)
@@ -12122,7 +12202,8 @@ export class SessionManager {
         live.turn.waitingTurnEndId = null
         live.turn.hadOutput = false
       }
-      live.userTurn = true
+      live.userTurn = !item.approval && !item.kettu && !item.from
+      if (live.userTurn) this.deps.onUserPrompt?.(live.id)
       this.stopSuggesting(live.id)
       this.update(live, {
         waitingBackground: false,
@@ -12234,6 +12315,7 @@ export class SessionManager {
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
       live.userTurn = !item.approval && !item.kettu && !item.from
+      if (live.userTurn) this.deps.onUserPrompt?.(live.id)
     }
     const rest = queue.filter((i) => i.id !== itemId)
     this.stopSuggesting(live.id)
@@ -18657,6 +18739,7 @@ export class SessionManager {
     this.watchers.delete(sessionId)
     this.seqs.delete(sessionId)
     this.idleReleased.delete(sessionId)
+    this.cleanIdleReleased.delete(sessionId)
     this.configQueues.delete(sessionId)
     this.pullRequestsTold.delete(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
