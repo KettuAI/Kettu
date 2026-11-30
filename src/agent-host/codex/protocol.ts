@@ -514,6 +514,17 @@ export interface ListMcpServerStatusResponse {
   nextCursor: string | null
 }
 
+export interface ConfigLayer {
+  name?: { type?: string } | null
+  disabledReason?: string | null
+  config?: { mcp_servers?: Record<string, JsonValue> | null } | null
+}
+
+export interface ConfigReadResponse {
+  config?: { mcp_servers?: Record<string, JsonValue> | null } | null
+  layers?: ConfigLayer[] | null
+}
+
 export interface McpServerStartupNotification {
   /** Null for every thread. */
   threadId: string | null

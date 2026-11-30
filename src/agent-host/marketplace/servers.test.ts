@@ -248,6 +248,44 @@ describe("libraryServers beside the agent's own servers", () => {
       { name: 'context7', replaces: ['proj-docs'] },
     ])
   })
+
+  it('renames away from reserved names and whitespace-normalized clashes when mcpMergesSameName is set', () => {
+    const { access } = router()
+    const clashes: string[] = []
+    const chromeDevtools: MarketServer = {
+      id: 'project:chrome-devtools',
+      name: 'chrome-devtools',
+      title: 'chrome-devtools',
+      source: 'manual',
+      version: null,
+      spec: { type: 'stdio', command: 'npx', args: ['-y', 'chrome-devtools-mcp'], env: [] },
+      agents: 'all',
+      on: true,
+    }
+    const spaced: MarketServer = {
+      ...chromeDevtools,
+      id: 'project:spaced',
+      name: 'my tools',
+    }
+    const servers = libraryServers(
+      [chromeDevtools, spaced],
+      new Map(),
+      'codex',
+      { ...ALL_TRANSPORTS, mcpMergesSameName: true },
+      {
+        platform: 'darwin',
+        router: access,
+        own: [{ name: 'my_tools', endpoint: { type: 'stdio', command: 'other', args: [] } }],
+        reservedNames: ['chrome-devtools', 'my_tools'],
+        conflict: (server, own) => void clashes.push(`${server.name}:${own}`),
+      },
+    )
+    expect(servers.map((server) => ({ name: server.name, replaces: server.replaces }))).toEqual([
+      { name: 'chrome-devtools-kettu', replaces: undefined },
+      { name: 'my tools-kettu', replaces: ['my_tools'] },
+    ])
+    expect(clashes).toEqual(['my tools:my_tools'])
+  })
 })
 
 describe('serverCommand', () => {

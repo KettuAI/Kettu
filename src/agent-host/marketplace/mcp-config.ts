@@ -286,6 +286,81 @@ export function parseMcpConfig(
   }
 }
 
+/**
+ * Every MCP server name declared in `text` for `file.layout`, including entries that are disabled
+ * or fail `configuredMcp` validation. Agents that deep-merge `mcp_servers` by name (such as Codex)
+ * still reject or merge into these keys when Kettu injects a server under the same name.
+ */
+export function parseConfiguredMcpNames(text: string, file: McpConfigFile): string[] {
+  let config: Dictionary
+  try {
+    config = readDocument(text, file.layout)
+  } catch {
+    return []
+  }
+  const names = new Set<string>()
+  const addKeys = (value: unknown): void => {
+    const table = object(value)
+    if (!table) return
+    for (const name of Object.keys(table)) names.add(name)
+  }
+  switch (file.layout) {
+    case 'claude': {
+      const projects = object(config.projects)
+      const disabled = new Set<string>()
+      if (file.respectProjectDisabled) {
+        for (const projectPath of file.projects ?? []) {
+          const list = object(projects?.[projectPath])?.disabledMcpServers
+          if (Array.isArray(list)) {
+            for (const item of list) if (typeof item === 'string') disabled.add(item)
+          }
+        }
+      }
+      addKeys(config.mcpServers)
+      for (const projectPath of file.projects ?? []) {
+        addKeys(object(projects?.[projectPath])?.mcpServers)
+      }
+      for (const name of disabled) names.delete(name)
+      break
+    }
+    case 'codex':
+      if (Array.isArray(config.mcp_servers)) {
+        for (const raw of config.mcp_servers) {
+          const item = object(raw)
+          if (typeof item?.name === 'string') names.add(item.name)
+        }
+      } else {
+        addKeys(config.mcp_servers)
+      }
+      break
+    case 'opencode':
+      addKeys(object(config.mcp)?.servers ?? config.mcp)
+      break
+    case 'vscode':
+      addKeys(config.servers ?? config.mcpServers)
+      break
+    case 'zed':
+      addKeys(config.context_servers)
+      break
+    case 'yaml':
+      addKeys(config.mcpServers ?? config.mcp_servers ?? object(config.mcp)?.servers ?? config.mcp)
+      for (const patch of Array.isArray(config.patches) ? config.patches : []) {
+        const inserted = object(patch)?.insert
+        for (const raw of Array.isArray(inserted) ? inserted : []) {
+          const item = object(raw)
+          if (item?.name !== '@deepseek-ai/dsh-mcp-client') continue
+          const settings = object(item.config)
+          if (typeof settings?.serverName === 'string') names.add(settings.serverName)
+        }
+      }
+      break
+    case 'standard':
+      addKeys(config.mcpServers ?? config.servers)
+      break
+  }
+  return [...names]
+}
+
 export function importedServer(
   id: string,
   configured: ConfiguredMcp,
