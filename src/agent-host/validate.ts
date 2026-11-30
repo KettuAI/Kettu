@@ -1973,6 +1973,36 @@ export function createValidators(platform: Platform): Validators {
       return { agentId: agentId(o), methodId: string(o, 'methodId', ID_CHARS) }
     },
     'agents.cancelSignIn': agent,
+    'agents.startAgyLogin': agent,
+    'agents.finishAgyLogin': (params) => {
+      const o = fields(params)
+      const code = string(o, 'code', 8192)
+      if (!code.trim() || /[\r\n\0]/.test(code)) {
+        throw invalidParams('code must be a single-line authorization code or callback URL')
+      }
+      return { agentId: agentId(o), code }
+    },
+    'agents.cancelAgyLogin': agent,
+    'agents.probeAgyFolder': (params) => {
+      const o = fields(params)
+      return { folder: absolutePath(o, 'folder', platform) }
+    },
+    'agents.probeAgyKeychain': none,
+    'agents.importAgyToken': (params) => {
+      const o = fields(params)
+      const src = fields(o.source)
+      if (src.kind === 'keychain') {
+        return { agentId: agentId(o), source: { kind: 'keychain' as const } }
+      }
+      if (src.kind === 'file') {
+        const content = string(src, 'content', 1024 * 1024)
+        if (!content.trim() || content.includes('\0')) {
+          throw invalidParams('token file content is invalid')
+        }
+        return { agentId: agentId(o), source: { kind: 'file' as const, content } }
+      }
+      throw invalidParams('source.kind must be keychain or file')
+    },
     'agents.logout': agent,
     'agents.providerAction': (params) => {
       const o = fields(params)

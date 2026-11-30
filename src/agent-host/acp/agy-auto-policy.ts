@@ -102,6 +102,8 @@ const SENSITIVE_FILENAMES = new Set([
   '.pypirc',
   '.git-credentials',
   'authstore.enc',
+  'antigravity-oauth-token',
+  'jetski-standalone-oauth-token',
   'id_rsa',
   'id_ed25519',
   'id_ecdsa',
@@ -587,6 +589,7 @@ export function isSensitiveWritePath(
   cwd: string | null,
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
+  agentHome?: string,
 ): { sensitive: boolean; label: string } {
   const norm = normalizePath(rawPath, cwd, platform, homeDir)
   const lower = norm.toLowerCase()
@@ -612,6 +615,17 @@ export function isSensitiveWritePath(
       rel === '.codex/config.toml'
     ) {
       return { sensitive: true, label: `~/${rel}` }
+    }
+  }
+
+  // Protect isolated Antigravity agent settings and hook files under `agentHome`.
+  if (agentHome) {
+    const normAgentHome = normalizePath(agentHome, null, platform, homeDir)
+    if (isInsideDir(norm, normAgentHome, platform)) {
+      const rel = compareKey(norm, platform).slice(compareKey(normAgentHome, platform).length + 1)
+      if (rel === '.gemini/antigravity-cli/settings.json' || rel === '.gemini/config/hooks.json') {
+        return { sensitive: true, label: rel }
+      }
     }
   }
 
@@ -1432,7 +1446,7 @@ export function evaluateAgyCommand(
       }
     }
     for (const writeTarget of clause.writeRedirects) {
-      const sensitive = isSensitiveWritePath(writeTarget, ctx.cwd, platform, home)
+      const sensitive = isSensitiveWritePath(writeTarget, ctx.cwd, platform, home, ctx.agentHome)
       if (sensitive.sensitive) {
         verdict = worseVerdict(verdict, {
           safe: false,
@@ -2310,7 +2324,7 @@ function evaluateSedCommand(args: readonly string[], ctx: AgyEvalContext): Comma
     targets.push(arg)
   }
   for (const candidate of targets) {
-    const sensitive = isSensitiveWritePath(candidate, ctx.cwd, platform, home)
+    const sensitive = isSensitiveWritePath(candidate, ctx.cwd, platform, home, ctx.agentHome)
     if (sensitive.sensitive) {
       return {
         safe: false,
@@ -2379,7 +2393,7 @@ function evaluateFileMutationCommand(
   const writeTargets =
     head === 'mv' || head === 'cp' || head === 'ln' || head === 'install' ? paths.slice(-1) : paths
   for (const target of writeTargets) {
-    const sensitive = isSensitiveWritePath(target, ctx.cwd, platform, home)
+    const sensitive = isSensitiveWritePath(target, ctx.cwd, platform, home, ctx.agentHome)
     if (sensitive.sensitive) {
       return {
         safe: false,
@@ -2500,7 +2514,7 @@ function evaluateNetworkCommand(
     }
     if ((a === '-o' || a === '--output' || a === '-O') && args[i + 1] && a !== '-O') {
       const outFile = args[i + 1]!
-      const sensitive = isSensitiveWritePath(outFile, ctx.cwd, platform, home)
+      const sensitive = isSensitiveWritePath(outFile, ctx.cwd, platform, home, ctx.agentHome)
       if (sensitive.sensitive) {
         return {
           safe: false,
@@ -3094,7 +3108,7 @@ export function evaluateAgyPermission(
       return { action: 'ask', risk: 'risky', sessionGrant: null }
     }
     for (const p of paths) {
-      const sensitive = isSensitiveWritePath(p, ctx.cwd, platform, home)
+      const sensitive = isSensitiveWritePath(p, ctx.cwd, platform, home, ctx.agentHome)
       if (sensitive.sensitive) {
         return {
           action: 'ask',
@@ -3165,9 +3179,11 @@ function evaluateAskMetadata(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
   }
   if (WRITE_TOOLS.has(name)) {
     const paths = extractToolPaths(toolCall)
-    const sensitive = paths.find((p) => isSensitiveWritePath(p, ctx.cwd, platform, home).sensitive)
+    const sensitive = paths.find(
+      (p) => isSensitiveWritePath(p, ctx.cwd, platform, home, ctx.agentHome).sensitive,
+    )
     if (sensitive) {
-      const info = isSensitiveWritePath(sensitive, ctx.cwd, platform, home)
+      const info = isSensitiveWritePath(sensitive, ctx.cwd, platform, home, ctx.agentHome)
       return {
         action: 'ask',
         risk: 'destructive',
@@ -3256,7 +3272,7 @@ function matchesSessionGrant(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
     const paths = extractToolPaths(toolCall)
     if (paths.length === 0) return false
     return paths.every((p) => {
-      if (isSensitiveWritePath(p, ctx.cwd, platform, home).sensitive) return false
+      if (isSensitiveWritePath(p, ctx.cwd, platform, home, ctx.agentHome).sensitive) return false
       return grants.allowsWrite(normalizePath(p, ctx.cwd, platform, home))
     })
   }

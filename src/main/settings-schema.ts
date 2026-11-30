@@ -1640,11 +1640,37 @@ export function withAddedAgent(current: SettingsFile, agent: AddedAgent): Settin
     throw new SettingsError(`The agent "${agent.id}" exists already`)
   }
   const next = structuredClone(current)
+  const sharedConfig = harnessOf(agent.id) === 'antigravity' && agent.sharedConfig === true
   next.addedAgents.push({
-    ...agent,
+    id: agent.id,
     name: agentName(agent.name),
+    configDir: agent.configDir,
+    created: agent.created,
     color: agent.color ?? nextAgentColor(current.addedAgents),
+    ...(sharedConfig ? { sharedConfig: true } : {}),
   })
+  return next
+}
+
+/** Toggles whether an added Antigravity agent links `~/.gemini/config`. */
+export function withAgentSharedConfig(
+  current: SettingsFile,
+  agentId: unknown,
+  sharedConfig: unknown,
+): SettingsFile {
+  const index = current.addedAgents.findIndex((agent) => agent.id === agentId)
+  if (index < 0) throw new SettingsError(`No added agent "${String(agentId)}"`)
+  if (harnessOf(current.addedAgents[index]!.id) !== 'antigravity') {
+    throw new SettingsError(`Agent "${String(agentId)}" does not support shared config`)
+  }
+  if (typeof sharedConfig !== 'boolean') {
+    throw new SettingsError('"sharedConfig" must be a boolean')
+  }
+  const next = structuredClone(current)
+  const entry = { ...next.addedAgents[index]! }
+  if (sharedConfig) entry.sharedConfig = true
+  else delete entry.sharedConfig
+  next.addedAgents[index] = entry
   return next
 }
 
@@ -1942,12 +1968,21 @@ function readAddedAgents(list: unknown[], problems: string[]): AddedAgent[] {
     const color = isAgentColor(entry.color)
       ? entry.color
       : AGENT_COLORS[agents.length % AGENT_COLORS.length]!
+    let sharedConfig = false
+    if (entry.sharedConfig !== undefined) {
+      if (typeof entry.sharedConfig !== 'boolean') {
+        problems.push(`"${path}.sharedConfig" must be a boolean`)
+      } else if (harnessOf(id) === 'antigravity') {
+        sharedConfig = entry.sharedConfig
+      }
+    }
     agents.push({
       id,
       name: stored,
       configDir: configDir as string,
       created: created as boolean,
       color,
+      ...(sharedConfig ? { sharedConfig: true } : {}),
     })
   }
   return agents

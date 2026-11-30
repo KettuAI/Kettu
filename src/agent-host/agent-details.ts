@@ -444,18 +444,27 @@ export function configLocations(
       ]
     }
     case 'antigravity': {
-      // agy 1.5.9's data folder, and the instructions it reads for every project. An added agent's
-      // process takes `<its folder>/.gemini` with `--gemini-dir`.
+      // agy's data folder, CLI settings, and the global instructions it reads for every project.
+      // An added agent's process takes `<its folder>/.gemini` with `--gemini-dir`.
       const base = p.join(chosen ?? home, '.gemini')
       return [
         chosen !== null
           ? { id: 'folder', candidates: [chosen], env: null, chosen: true }
           : { id: 'folder', candidates: [p.join(base, 'antigravity-cli')], env: null },
         {
-          id: 'instructions',
-          candidates: [p.join(base, 'GEMINI.md'), p.join(base, 'AGENTS.md')],
+          id: 'settings',
+          candidates: [p.join(base, 'antigravity-cli', 'settings.json')],
           env: null,
-          fallback: p.join(base, 'GEMINI.md'),
+        },
+        {
+          id: 'instructions',
+          candidates: [
+            p.join(base, 'config', 'AGENTS.md'),
+            p.join(base, 'GEMINI.md'),
+            p.join(base, 'AGENTS.md'),
+          ],
+          env: null,
+          fallback: p.join(base, 'config', 'AGENTS.md'),
         },
       ]
     }

@@ -16,6 +16,7 @@ import {
   withFirstStart,
   withAgentBinary,
   withAgentColor,
+  withAgentSharedConfig,
   withDirectPort,
   withMovedAgent,
   withoutAgent,
@@ -228,6 +229,10 @@ export class SettingsStore {
 
   colorAgent(agentId: unknown, color: unknown): SettingsFile {
     return this.replace(withAgentColor(this.current, agentId, color))
+  }
+
+  setAgentSharedConfig(agentId: unknown, sharedConfig: unknown): SettingsFile {
+    return this.replace(withAgentSharedConfig(this.current, agentId, sharedConfig))
   }
 
   removeAgent(agentId: AgentId): SettingsFile {

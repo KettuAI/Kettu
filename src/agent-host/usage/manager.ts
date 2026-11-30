@@ -169,6 +169,17 @@ export class UsageManager {
     if (agents.length > 0) await this.scan(agents)
   }
 
+  /** Re-reads cached reader environments (e.g. after added agent folders change) and publishes status. */
+  async refreshEnvs(agentIds?: AgentId[]): Promise<void> {
+    const targets = (agentIds ?? this.deps.readers.map((r) => r.agentId)).filter((id) =>
+      this.deps.readers.some((r) => r.agentId === id),
+    )
+    if (targets.length === 0) return
+    await this.readEnvs(targets)
+    this.publish()
+    if (this.fromComputer) void this.scan(targets)
+  }
+
   /** A failure is logged, and the promise resolves with it for the callers that report it. */
   private scan(agents?: AgentId[]): Promise<Error | null> {
     const { store } = this.deps

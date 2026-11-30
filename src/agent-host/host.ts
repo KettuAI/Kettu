@@ -360,6 +360,7 @@ import { consumeUpdateResume } from './update-resume'
 import type { UpdateResumeFile } from '@shared/update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
+import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
 import { UsageStore, type UsageWorkerFactory } from './usage/store'
 import { createValidators } from './validate'
 import {
@@ -1812,7 +1813,13 @@ export class AgentHost {
       home: options.homeDir ?? os.homedir(),
       env: async (agentId) => {
         await this.env.ready()
-        return this.env.agentEnv(agentId)
+        const resolved = this.env.agentEnv(agentId)
+        if (agentId !== 'antigravity') return resolved
+        const extraHomes = this.settings.addedAgents
+          .filter((agent) => harnessOf(agent.id) === 'antigravity')
+          .map((agent) => agent.configDir)
+        if (extraHomes.length === 0) return resolved
+        return { ...resolved, [AGY_EXTRA_HOMES_ENV]: JSON.stringify(extraHomes) }
       },
       isScratch: (folder) => this.scratch.contains(folder),
       worktreeProject: (folder) => this.sessions.worktreeProject(folder),
@@ -3190,6 +3197,12 @@ export class AgentHost {
       this.computer?.settingsChanged()
     }
     this.env.setConfigFolders(configFolders(this.catalog, next))
+    if (
+      JSON.stringify(previous.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity')) !==
+      JSON.stringify(next.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity'))
+    ) {
+      void this.usage.refreshEnvs(['antigravity'])
+    }
     this.startModesChanged(previous, next)
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
@@ -5634,6 +5647,13 @@ export class AgentHost {
             this.hub.send([ctx.portId], { type: 'agents.signInLink', agentId, url }),
         }),
       'agents.cancelSignIn': ({ agentId }) => agents.cancelSignIn(agentId),
+      'agents.startAgyLogin': ({ agentId }) => agents.startAntigravityLogin(agentId),
+      'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
+      'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),
+      'agents.probeAgyFolder': ({ folder }) => agents.probeAntigravityFolder(folder),
+      'agents.probeAgyKeychain': () => agents.probeAntigravityKeychain(),
+      'agents.importAgyToken': ({ agentId, source }) =>
+        agents.importAntigravityToken(agentId, source),
       'agents.logout': ({ agentId }) => agents.logout(agentId),
       'agents.providerAction': (input) => agents.providerAction(input),
       'agents.retry': ({ agentId }) => agents.retry(agentId),

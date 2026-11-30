@@ -256,9 +256,12 @@ const api: KettuApi = {
     get: () => invoke('settings:get'),
     update: (patch) => invoke('settings:update', patch),
     onChanged: onSettingsChanged,
-    addAgent: (harnessId, name, folder) => invoke('settings:add-agent', harnessId, name, folder),
+    addAgent: (harnessId, name, folder, options) =>
+      invoke('settings:add-agent', harnessId, name, folder, options ?? null),
     renameAgent: (agentId, name) => invoke('settings:rename-agent', agentId, name),
     setAgentColor: (agentId, color) => invoke('settings:set-agent-color', agentId, color),
+    setAgentSharedConfig: (agentId, sharedConfig) =>
+      invoke('settings:set-agent-shared-config', agentId, sharedConfig),
     removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
   },
   themes: {
@@ -282,6 +285,7 @@ const api: KettuApi = {
     openProject: () => invoke('dialog:open-project'),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
+    chooseTokenFile: () => invoke('dialog:choose-token-file'),
     chooseShell: () => invoke('dialog:choose-shell'),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
   },

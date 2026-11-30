@@ -296,6 +296,12 @@ export interface AddedAgent {
   configDir: string // Kettu's own new folder, or one picked in a native dialog
   created: boolean // Kettu made the folder, so removing the agent offers to move it to the trash
   color?: AgentColor // the dot on its mark; absent in files from before it, see `agentColor`
+  /**
+   * Google Antigravity only: link `<configDir>/.gemini/config` to `~/.gemini/config` so global
+   * rules, skills and MCP config stay shared while sign-in and sessions remain isolated.
+   * Defaults to false (full environment isolation).
+   */
+  sharedConfig?: boolean
 }
 
 /** The colors of the dot that sets an added agent's mark apart from its harness's default. */

@@ -1,5 +1,6 @@
+import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -550,13 +551,16 @@ export function registerIpcHandlers({
     actionLog.info('settings.update', { patch })
     return next
   })
-  handle('settings:add-agent', 3, (_, harness, name, folder) =>
-    agentFolders.add(harness, name, folder),
+  handle('settings:add-agent', 4, (_, harness, name, folder, options) =>
+    agentFolders.add(harness, name, folder, options),
   )
   handle('settings:rename-agent', 2, (_, id, name) => agentFolders.rename(id, name))
   handle('settings:set-agent-color', 2, (_, id, color) => {
     settings.colorAgent(id, color)
   })
+  handle('settings:set-agent-shared-config', 2, (_, id, sharedConfig) =>
+    agentFolders.setSharedConfig(id, sharedConfig),
+  )
   handle('settings:remove-agent', 2, (_, id, trash) => agentFolders.remove(id, trash))
   handle('login-item:status', 0, () => loginItemStatus())
 
@@ -604,6 +608,23 @@ export function registerIpcHandlers({
     const path = result.canceled ? null : (result.filePaths[0] ?? null)
     if (path) agentFolders.remember(path)
     return path
+  })
+
+  handle('dialog:choose-token-file', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseTokenFile'),
+      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    const file = result.canceled ? null : (result.filePaths[0] ?? null)
+    if (!file) return null
+    const info = await stat(file)
+    if (!info.isFile()) throw new Error('Selected path is not a file')
+    if (info.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
+    const content = await readFile(file, 'utf8')
+    return { name: basename(file), content }
   })
 
   handle('dialog:choose-shell', 0, async ({ window }) => {

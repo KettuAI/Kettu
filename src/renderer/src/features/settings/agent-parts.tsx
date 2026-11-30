@@ -197,6 +197,7 @@ export function SignInNotice({
   page,
   remote,
   onTerminal,
+  onAgyLogin,
   onAuthenticate,
   onCancel,
 }: {
@@ -207,10 +208,38 @@ export function SignInNotice({
   /** This window is a device of the agent's host, which sees no browser the agent opens there. */
   remote: boolean
   onTerminal?: (command: string) => void
+  /** Opens Kettu's in-app Google OAuth login dialog for Google Antigravity. */
+  onAgyLogin?: () => void
   onAuthenticate: (methodId: string) => void
   onCancel: () => void
 }) {
   const { t } = useTranslation(['settings', 'session', 'common'])
+  if (status.harnessId === 'antigravity' && onAgyLogin) {
+    const isolated = status.isolation?.mode === 'file'
+    const unsupported = !status.isDefault && status.isolation && !status.isolation.supported
+    return (
+      <Notice
+        variant="warning"
+        title={t('agents.signInTitle', { name: status.name })}
+        action={
+          <SetButton variant="primary" disabled={busy || !!unsupported} onClick={onAgyLogin}>
+            {t('agents.antigravity.signInButton')}
+          </SetButton>
+        }
+      >
+        {unsupported
+          ? t('agents.antigravity.versionTooOld', {
+              version: status.version ?? '',
+              minVersion: status.isolation!.minVersion,
+            })
+          : t(
+              isolated
+                ? 'agents.antigravity.signInHintFile'
+                : 'agents.antigravity.signInHintKeychain',
+            )}
+      </Notice>
+    )
+  }
   if (page !== null) {
     return (
       <Notice

@@ -57,6 +57,7 @@
     "exportTheme": "Export Theme",
     "exportConversation": "Export Conversation",
     "chooseAgentFolder": "Choose Agent Folder",
+    "chooseTokenFile": "Choose Antigravity Token File",
     "chooseEditor": "Choose Editor",
     "chooseSshKey": "Choose SSH Key File"
   },

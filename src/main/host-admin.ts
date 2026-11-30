@@ -499,13 +499,14 @@ export class HostAdmin {
         return this.hostPart()
       }
       case 'settings.addAgent': {
-        const { harnessId, name, folder } = fields(params)
-        if (folder === null) return agentFolders.add(harnessId, name, null)
+        const { harnessId, name, folder, sharedConfig } = fields(params)
+        const opts = sharedConfig === undefined ? undefined : { sharedConfig }
+        if (folder === null) return agentFolders.add(harnessId, name, null, opts)
         const typed = typedPath(folder, 'folder', platform)
         if (!(await isDirectory(typed))) throw invalid(t('hostAdmin.notFolder', { path: typed }))
         // As the dialog's folder is, once the host has checked it.
         agentFolders.remember(typed)
-        return agentFolders.add(harnessId, name, typed)
+        return agentFolders.add(harnessId, name, typed, opts)
       }
       case 'settings.renameAgent': {
         const { agentId, name } = fields(params)
@@ -515,6 +516,11 @@ export class HostAdmin {
       case 'settings.setAgentColor': {
         const { agentId, color } = fields(params)
         settings.colorAgent(agentId, color)
+        return null
+      }
+      case 'settings.setAgentSharedConfig': {
+        const { agentId, sharedConfig } = fields(params)
+        await agentFolders.setSharedConfig(agentId, sharedConfig)
         return null
       }
       case 'settings.removeAgent': {

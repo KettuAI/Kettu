@@ -62,11 +62,14 @@ import { useWebHostStore } from './web-host'
 
 /** What the host sections ask of their host beyond its agent host. */
 export interface ScopeApi {
-  settings: Pick<KettuApi['settings'], 'addAgent' | 'renameAgent' | 'setAgentColor' | 'removeAgent'>
+  settings: Pick<
+    KettuApi['settings'],
+    'addAgent' | 'renameAgent' | 'setAgentColor' | 'setAgentSharedConfig' | 'removeAgent'
+  >
   remote: KettuApi['remote']
   dialogs: Pick<
     KettuApi['dialogs'],
-    'chooseAgentFolder' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
+    'chooseAgentFolder' | 'chooseTokenFile' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
   >
   /** Shows a file of the host in this computer's file manager, or copies a path it cannot show. */
   showItem(path: string): Promise<void>
@@ -534,16 +537,24 @@ function createScope(hostId: string): OtherScope {
     request,
     api: {
       settings: {
-        addAgent: (harnessId, name, folder) =>
-          admin('settings.addAgent', { harnessId, name, folder }),
+        addAgent: (harnessId, name, folder, options) =>
+          admin('settings.addAgent', {
+            harnessId,
+            name,
+            folder,
+            ...(options?.sharedConfig !== undefined ? { sharedConfig: options.sharedConfig } : {}),
+          }),
         renameAgent: (agentId, name) => done(admin('settings.renameAgent', { agentId, name })),
         setAgentColor: (agentId, color) =>
           done(admin('settings.setAgentColor', { agentId, color })),
+        setAgentSharedConfig: (agentId, sharedConfig) =>
+          done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
         removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
       },
       remote: remoteApi,
       dialogs: {
         chooseAgentFolder: () => askPath('agentFolder', null),
+        chooseTokenFile: () => window.kettu.dialogs.chooseTokenFile(),
         openProject: () => askPath('project', null),
         chooseAgentBinary: (harnessId: HarnessId) =>
           askPath(

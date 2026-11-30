@@ -2,12 +2,13 @@
 // with `--gemini-dir` and keeps agy's token in a file there, never in the keychain entry the
 // default agent and the user's terminal `agy` share.
 
-import { chmod, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from './agents'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { antigravityTokenFile } from './antigravity-token'
 import type { LaunchSpec } from './catalog'
 import type { AgentConnection } from './connection'
 import { Diagnostics } from './diagnostics'
@@ -27,7 +28,12 @@ interface Launch {
 async function manager(
   program: string,
   folder: string,
-  options: { sessionRouterPath?: string | null } = {},
+  options: {
+    sessionRouterPath?: string | null
+    version?: string
+    baseEnv?: Env
+    envKeyIsSet?: (agentId: string, variable: string) => boolean
+  } = {},
 ) {
   const root = await tempFolder('kettu-agy-agents-')
   const platform = process.platform === 'win32' ? 'win32' : process.platform
@@ -69,7 +75,7 @@ async function manager(
     env: new EnvironmentService({
       platform,
       nodeRuntime,
-      baseEnv: { PATH: '', HOME: '/Users/me' },
+      baseEnv: { PATH: '', HOME: '/Users/me', ...options.baseEnv },
       resolve: async ({ baseEnv }) => ({
         env: baseEnv,
         source: 'inherited',
@@ -87,13 +93,14 @@ async function manager(
       },
     },
     settings: () => settings,
+    ...(options.envKeyIsSet ? { envKeyIsSet: options.envKeyIsSet } : {}),
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
     ...(options.sessionRouterPath !== undefined
       ? { sessionRouterPath: options.sessionRouterPath }
       : {}),
     drivers: { acp: noting },
-    probeCli: async () => ({ version: '1.5.17' }),
+    probeCli: async () => ({ version: options.version ?? '1.5.17' }),
     status: () => {},
     processes: () => {},
     authCommands: () => {},
@@ -157,5 +164,95 @@ describe('an added Google Antigravity agent', () => {
       program,
       'acp',
     ])
+  })
+
+  it('blocks isolated launch on agy older than 1.5.16 and exposes unsupported isolation status', async () => {
+    const dir = await tempFolder('kettu-agy-old-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const { agents, launches } = await manager(program, folder, { version: '1.5.15' })
+
+    await expect(agents.ensureReady('antigravity~work')).rejects.toThrow(/1\.5\.16/)
+    expect(launches).toHaveLength(0)
+
+    const status = agents.status('antigravity~work')
+    expect(status.isolation?.supported).toBe(false)
+    expect(status.isolation?.mode).toBe('file')
+    expect(status.isolation?.minVersion).toBe('1.5.16')
+  })
+
+  it('sanitizes conflicting ambient env vars for isolated accounts and strips FILE_TOKEN on default', async () => {
+    const dir = await tempFolder('kettu-agy-env-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const { agents, launches } = await manager(program, folder, {
+      baseEnv: {
+        [FILE_TOKEN]: '1',
+        GEMINI_API_KEY: 'ambient-leak',
+        AGY_LLM_GATEWAY_URL: 'https://leak.example',
+      },
+    })
+
+    await expect(agents.ensureReady('antigravity~work')).rejects.toThrow()
+    await expect(agents.ensureReady('antigravity')).rejects.toThrow()
+
+    const [added, own] = launches
+    expect(added?.env[FILE_TOKEN]).toBe('1')
+    expect(added?.env.GEMINI_API_KEY).toBeUndefined()
+    expect(added?.env.AGY_LLM_GATEWAY_URL).toBeUndefined()
+    expect(own?.env[FILE_TOKEN]).toBeUndefined()
+  })
+
+  it('reads isolated token email, reports file isolation status, and signs out by removing local files', async () => {
+    const dir = await tempFolder('kettu-agy-signout-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const tokenFile = antigravityTokenFile(folder)
+    await mkdir(path.dirname(tokenFile), { recursive: true })
+    await writeFile(
+      tokenFile,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+    )
+
+    const { agents, launches } = await manager(program, folder, { version: '1.5.20' })
+    await agents.detectAll()
+
+    const before = agents.status('antigravity~work')
+    expect(before.signIn).toBe('signed-in')
+    expect(before.account?.email).toBe('work@example.com')
+    expect(before.canLogout).toBe(true)
+    expect(before.isolation?.mode).toBe('file')
+    expect(before.isolation?.tokenPresent).toBe(true)
+    expect(before.isolation?.loginCommands.powershell).toContain(
+      "$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1'",
+    )
+    expect(before.isolation?.loginCommands.cmd).toContain(
+      'set "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"',
+    )
+    expect(before.isolation?.terminalCommand).toContain(FILE_TOKEN)
+
+    // Local file logout succeeds without launching agy.
+    await agents.logout('antigravity~work')
+    expect(launches).toHaveLength(0)
+    await expect(readFile(tokenFile, 'utf8')).rejects.toThrow()
+
+    const after = agents.status('antigravity~work')
+    expect(after.signIn).toBe('required')
+    expect(after.account).toBeNull()
+    expect(after.isolation?.tokenPresent).toBe(false)
   })
 })

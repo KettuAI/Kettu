@@ -817,12 +817,26 @@ export class AcpConnection implements AgentConnection {
         },
       )
       // agy's print mode takes no `--gemini-dir`, so an added agent's runs with its folder as home.
+      // Use `display` rather than the session-router wrapper so `-p /skills` invokes `agy` directly.
       const platform = process.platform as Platform
+      const directProgram = hooks.spec?.display.command ?? hooks.spec?.command
+      const rawArgs = hooks.spec?.display.args ?? hooks.spec?.args ?? []
+      const printArgs: string[] = []
+      for (let i = 0; i < rawArgs.length; i++) {
+        const arg = rawArgs[i]!
+        if (arg === 'acp') continue
+        if (arg === '--gemini-dir') {
+          i++
+          continue
+        }
+        if (arg.startsWith('--gemini-dir=')) continue
+        printArgs.push(arg)
+      }
       const estimator =
         hooks.agyContext ??
         new AgyContextEstimator({
-          program: hooks.spec?.command,
-          args: hooks.spec?.args.filter((arg) => arg !== 'acp'),
+          program: directProgram,
+          args: printArgs,
           env: hooks.home && hooks.env ? withHome(hooks.env, hooks.home, platform) : hooks.env,
           platform,
           ...(hooks.home ? { home: hooks.home } : {}),
