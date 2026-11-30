@@ -57,7 +57,7 @@ struct IslandRoot: View {
       ZStack(alignment: .top) {
         IslandShape(radius: radius)
           .fill(Theme.surface)
-          .shadow(color: .black.opacity(model.mode == .open ? 0.35 : 0), radius: 18, y: 8)
+          .shadow(color: .black.opacity(model.mode == .open ? 0.36 : 0), radius: 20, y: 9)
         ZStack(alignment: .top) {
           switch model.mode {
           case .hidden, .rest:
@@ -72,6 +72,11 @@ struct IslandRoot: View {
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .clipShape(IslandShape(radius: radius, shoulders: false))
+        if model.mode == .open {
+          IslandShape(radius: radius, shoulders: false)
+            .stroke(Theme.cardBorder, lineWidth: 0.5)
+            .allowsHitTesting(false)
+        }
       }
       .frame(width: size.width, height: size.height)
       .opacity(model.mode == .hidden || model.mode == .rest ? 0 : 1)
@@ -85,9 +90,9 @@ struct IslandRoot: View {
     .overlay(alignment: .top) {
       if model.measuring && model.mode != .open {
         PanelBody(model: model)
-          .padding(.horizontal, 10)
-          .padding(.top, 2)
-          .padding(.bottom, 8)
+          .padding(.horizontal, Metrics.bodyInset)
+          .padding(.top, 6)
+          .padding(.bottom, 10)
           .frame(width: model.openWidth)
           .fixedSize(horizontal: false, vertical: true)
           .background(
@@ -109,6 +114,15 @@ struct IslandRoot: View {
 extension IslandModel {
   var openWidth: CGFloat { max(Metrics.openWidth, geometry.notchWidth + Metrics.openWings) }
 
+  /// Height of the expanded panel's header band, tall enough to clear the physical notch cleanly.
+  var headerHeight: CGFloat { max(geometry.notchHeight, 36) }
+
+  /// Header band plus its hairline divider.
+  var openTopBand: CGFloat { headerHeight + 1 }
+
+  /// Short label shown on hovered one-line session rows.
+  var openLabel: String { store.strings["open"] ?? "Open" }
+
   /// The middle of the collapsed island: the notch, or where no notch is in the way the band the
   /// title sits in, so the island keeps one outline on every screen.
   var middleWidth: CGFloat { geometry.hasNotch ? geometry.notchWidth : Metrics.plainMiddle }
@@ -126,8 +140,8 @@ extension IslandModel {
       return CGSize(
         width: max(Metrics.grownWidth, middleWidth + 160), height: g.notchHeight + Metrics.grownBody)
     case .open:
-      let body = min(max(panelHeight, 60), g.maxHeight - g.notchHeight)
-      return CGSize(width: openWidth, height: g.notchHeight + body)
+      let body = min(max(panelHeight, 60), g.maxHeight - openTopBand)
+      return CGSize(width: openWidth, height: openTopBand + body)
     }
   }
 
@@ -139,11 +153,13 @@ extension IslandModel {
     }
   }
 
-  /// The collapsed island's wings: each side's content as laid out, plus its padding; both wings
-  /// take the wider, so the middle stays centred.
+  /// The collapsed island's wings: each side's content as laid out, plus compact padding; both
+  /// wings take the wider so the middle stays centred around the notch without excess black slack.
   func wing() -> CGFloat {
     max(
-      10 + (parts["left"] ?? Metrics.wingMark) + 8, 8 + (parts["right"] ?? 0) + 12, Metrics.wingMin)
+      8 + (parts["left"] ?? Metrics.wingMark) + 4,
+      4 + (parts["right"] ?? 0) + 8.5,
+      Metrics.wingMin)
   }
 }
 
@@ -173,12 +189,12 @@ struct CountBadge: View {
 
   var body: some View {
     Text("\(count)")
-      .font(Fonts.ui(11.5, .semibold))
+      .font(Fonts.ui(11, .semibold))
       .monospacedDigit()
       .foregroundColor(Theme.quote)
-      .padding(.horizontal, 6)
-      .frame(minWidth: 20, minHeight: 20)
-      .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.button))
+      .padding(.horizontal, 5)
+      .frame(minWidth: 18, minHeight: 18)
+      .background(RoundedRectangle(cornerRadius: 5.5, style: .continuous).fill(Theme.button))
       .fixedSize()
   }
 }
@@ -187,12 +203,22 @@ struct CountBadge: View {
 struct LeadMarks: View {
   let collapsed: Collapsed?
   var size: CGFloat = Metrics.wingMark
+  var overlap: CGFloat = Metrics.markOverlap
+  var showBrandName = false
 
   var body: some View {
     if let agents = collapsed?.agents, !agents.isEmpty {
-      MarkStack(agents: agents, size: size)
+      MarkStack(agents: agents, size: size, overlap: overlap)
+    } else if showBrandName {
+      HStack(spacing: 7) {
+        BrandFox(size: size)
+        Text("Kettu")
+          .font(Fonts.ui(12, .semibold))
+          .foregroundColor(Theme.quote)
+          .lineLimit(1)
+      }
     } else {
-      BrandFox(size: size).padding(2)
+      BrandFox(size: size)
     }
   }
 }
@@ -206,14 +232,14 @@ struct FactView: View {
     case .count(let count):
       CountBadge(count: count)
     case .plan(let done, let step, let total):
-      HStack(spacing: 5) {
-        PlanRing(done: done, total: total, size: 13)
+      HStack(spacing: 3.5) {
+        PlanRing(done: done, total: total, size: 11.5)
         Text("\(step)/\(total)")
       }
-      .font(Fonts.ui(13, .semibold))
+      .font(Fonts.ui(11.5, .semibold))
       .foregroundColor(Theme.text)
     case .word(let text):
-      Text(text).font(Fonts.ui(13, .semibold)).foregroundColor(Theme.text)
+      Text(text).font(Fonts.ui(12, .semibold)).foregroundColor(Theme.text)
     }
   }
 }
@@ -224,8 +250,10 @@ struct TrailingStatus: View {
   let reduceMotion: Bool
 
   var body: some View {
-    HStack(spacing: 7) {
-      if let signal = collapsed?.signal { SignalView(signal: signal, reduceMotion: reduceMotion) }
+    HStack(spacing: 5) {
+      if let signal = collapsed?.signal {
+        SignalView(signal: signal, size: 11.5, reduceMotion: reduceMotion)
+      }
       if let fact = collapsed?.fact { FactView(fact: fact).monospacedDigit().lineLimit(1) }
     }
   }
@@ -238,8 +266,8 @@ struct CollapsedContent: View {
     let g = model.geometry
     let c = model.collapsed
     HStack(spacing: 0) {
-      LeadMarks(collapsed: c).fixedSize().measured("left", model).padding(.leading, 10)
-      Spacer(minLength: 8)
+      LeadMarks(collapsed: c).fixedSize().measured("left", model).padding(.leading, 8)
+      Spacer(minLength: 4)
       Group {
         if !g.hasNotch, let title = c?.title {
           Text(title)
@@ -251,11 +279,11 @@ struct CollapsedContent: View {
         }
       }
       .frame(width: model.middleWidth)
-      Spacer(minLength: 8)
+      Spacer(minLength: 4)
       TrailingStatus(collapsed: c, reduceMotion: model.reduceMotion)
         .fixedSize()
         .measured("right", model)
-        .padding(.trailing, 12)
+        .padding(.trailing, 8.5)
     }
     .frame(height: g.notchHeight)
     .contentShape(Rectangle())
@@ -438,46 +466,126 @@ struct UsageRing: View {
 
 // MARK: Expanded
 
+/// Compact status pill shown in the expanded panel's header wing.
+private struct HeaderPill: View {
+  let text: String
+  let foreground: Color
+  let background: Color
+  var dot = false
+
+  var body: some View {
+    HStack(spacing: 5) {
+      if dot { Circle().fill(foreground).frame(width: 5, height: 5) }
+      Text(text).font(Fonts.ui(11, .semibold)).lineLimit(1)
+    }
+    .foregroundColor(foreground)
+    .padding(.horizontal, 7.5)
+    .frame(height: 20)
+    .background(Capsule().fill(background))
+    .fixedSize()
+  }
+}
+
+/// Structured status summary for the expanded header: up to two highest-priority pills so the
+/// right wing never collides with the hardware notch, falling back to today's count.
+private struct HeaderSummary: View {
+  @ObservedObject var model: IslandModel
+
+  private struct Badge: Identifiable {
+    let id: String
+    let text: String
+    let foreground: Color
+    let background: Color
+    let dot: Bool
+  }
+
+  var body: some View {
+    let s = model.store.summary
+    let done = model.rows.filter { $0.status == "unread" }.count
+    var badges: [Badge] = []
+    if s.waiting > 0 {
+      badges.append(
+        Badge(
+          id: "waiting", text: model.text("summary.waiting", ["count": "\(s.waiting)"]),
+          foreground: Theme.headerAmberText, background: Theme.headerAmberTint, dot: true))
+    }
+    if s.failed > 0 {
+      badges.append(
+        Badge(
+          id: "failed", text: model.text("summary.failed", ["count": "\(s.failed)"]),
+          foreground: Theme.danger, background: Theme.headerRedTint, dot: true))
+    }
+    if s.running > 0 {
+      badges.append(
+        Badge(
+          id: "running", text: model.text("summary.running", ["count": "\(s.running)"]),
+          foreground: Theme.quote, background: Theme.headerPillFill, dot: false))
+    }
+    if done > 0 {
+      badges.append(
+        Badge(
+          id: "done", text: model.text("summary.done", ["count": "\(done)"]),
+          foreground: Theme.headerBlueText, background: Theme.headerBlueTint, dot: true))
+    }
+
+    return HStack(spacing: 5) {
+      if !badges.isEmpty {
+        // Keep at most one pill beside a notch when space is tight, or two when both are concise.
+        ForEach(Array(badges.prefix(model.geometry.hasNotch ? 1 : 2))) { badge in
+          HeaderPill(
+            text: badge.text, foreground: badge.foreground, background: badge.background,
+            dot: badge.dot)
+        }
+      } else if let today = s.today, today > 0 {
+        Text(model.text("today", ["count": "\(today)"]))
+          .font(Fonts.ui(11.5, .medium))
+          .foregroundColor(Theme.secondary)
+          .lineLimit(1)
+      }
+    }
+  }
+}
+
 struct PanelContent: View {
   @ObservedObject var model: IslandModel
 
   var body: some View {
-    let g = model.geometry
     VStack(spacing: 0) {
       HStack(spacing: 8) {
         // A request's card names the session; its agent's mark heads the island, once.
         if model.note == nil, let request = model.requests.first {
           if let row = model.row(request.row) {
-            MarkView(agent: row.agent, size: Metrics.wingMark)
+            MarkView(agent: row.agent, size: Metrics.headerMark)
           } else {
-            BrandFox().padding(2)
+            BrandFox(size: Metrics.headerMark)
           }
         } else {
-          LeadMarks(collapsed: model.collapsed)
+          LeadMarks(
+            collapsed: model.collapsed, size: Metrics.headerMark, overlap: 5.2, showBrandName: true)
         }
         if let signal = model.collapsed?.signal {
-          SignalView(signal: signal, reduceMotion: model.reduceMotion)
+          SignalView(signal: signal, size: 13, reduceMotion: model.reduceMotion)
         }
-        Spacer(minLength: model.middleWidth)
-        Text(model.summaryText)
-          .font(Fonts.ui(11.5, .medium))
-          .foregroundColor(Theme.secondary)
-          .lineLimit(1)
+        Spacer(minLength: model.geometry.hasNotch ? model.middleWidth : 12)
+        HeaderSummary(model: model)
       }
-      .padding(.leading, 10)
-      .padding(.trailing, 16)
-      .frame(height: g.notchHeight)
+      .padding(.horizontal, Metrics.panelRail)
+      .frame(height: model.headerHeight)
       .contentShape(Rectangle())
       // The bare top of the island opens Kettu itself.
       .onTapGesture { model.open(row: nil) }
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(model.text("openKettu"))
       .accessibilityAddTraits(.isButton)
+      Rectangle()
+        .fill(Theme.hairline)
+        .frame(height: 1)
+        .padding(.horizontal, Metrics.panelRail)
       ScrollView(.vertical) {
         PanelBody(model: model)
-          .padding(.horizontal, 10)
-          .padding(.top, 2)
-          .padding(.bottom, 8)
+          .padding(.horizontal, Metrics.bodyInset)
+          .padding(.top, 6)
+          .padding(.bottom, 10)
           .background(
             GeometryReader { proxy in
               Color.clear
@@ -486,7 +594,7 @@ struct PanelContent: View {
             })
       }
       .scrollIndicators(.never)
-      .frame(height: max(0, model.frameSize().height - g.notchHeight))
+      .frame(height: max(0, model.frameSize().height - model.openTopBand))
     }
   }
 }
@@ -501,9 +609,13 @@ struct PanelBody: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let note = model.note {
-        NoteView(note: note).padding(.vertical, 4)
+        NoteView(note: note)
+          .padding(.horizontal, Metrics.bodyInset)
+          .padding(.vertical, 2)
       } else if let request = model.requests.first {
-        RequestCard(model: model, request: request).padding(.vertical, 4)
+        RequestCard(model: model, request: request)
+          .padding(.horizontal, Metrics.bodyInset)
+          .padding(.vertical, 2)
       } else {
         if model.rows.isEmpty {
           EmptyPanel(model: model)
@@ -514,18 +626,22 @@ struct PanelBody: View {
               SessionRow(model: model, row: row, oneLine: oneLine)
             }
           }
-          .padding(.top, 2)
           let more = model.rows.count - model.listRows.count
           if more > 0 { MoreRow(model: model, count: more) }
         }
         if !model.notices.isEmpty {
-          VStack(spacing: 1) {
+          VStack(spacing: 2) {
             ForEach(model.notices, id: \.key) { notice in
               NoticeRow(model: model, notice: notice)
             }
           }
           .padding(.top, 6)
-          .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+          .overlay(alignment: .top) {
+            Rectangle()
+              .fill(Theme.hairline)
+              .frame(height: 1)
+              .padding(.horizontal, Metrics.bodyInset)
+          }
           .padding(.top, 6)
         }
         PanelFooter(model: model)
@@ -544,13 +660,13 @@ struct MoreRow: View {
     HStack {
       Text(model.text("moreSessions", ["count": "\(count)"])).foregroundColor(Theme.secondary)
       Spacer(minLength: 8)
-      Text(model.text("viewInKettu") + " ↗").foregroundColor(Theme.tertiary)
+      Text(model.text("viewInKettu") + " ↗").foregroundColor(hover ? Theme.quote : Theme.tertiary)
     }
     .font(Fonts.ui(12, .medium))
-    .padding(.horizontal, 10)
+    .padding(.horizontal, Metrics.bodyInset)
     .frame(height: 30)
     .background(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
         .fill(hover ? Theme.rowHover : Color.clear)
     )
     .contentShape(Rectangle())
@@ -572,10 +688,10 @@ struct NoticeRow: View {
     HStack(spacing: 8) {
       lead
       HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Text(notice.title).font(Fonts.ui(13, .medium)).foregroundColor(Theme.text)
+        Text(notice.title).font(Fonts.ui(12.5, .medium)).foregroundColor(Theme.text)
           .layoutPriority(1)
         if let detail = notice.detail {
-          Text(detail).font(Fonts.ui(12)).foregroundColor(Theme.tertiary)
+          Text(detail).font(Fonts.ui(11.5)).foregroundColor(Theme.tertiary)
         }
       }
       .lineLimit(1)
@@ -586,14 +702,14 @@ struct NoticeRow: View {
           if meter.reached { LimitRing(size: 12) } else { UsageRing(percent: meter.percent) }
           Text(meter.text).monospacedDigit()
         }
-        .font(Fonts.ui(12, .medium))
+        .font(Fonts.ui(11.5, .medium))
         .foregroundColor(Theme.usageRed)
         .fixedSize()
       }
       if let trailing = notice.trailing { TimeText(text: trailing) }
       if let button = notice.button {
         Text(button)
-          .font(Fonts.ui(12, .semibold))
+          .font(Fonts.ui(11.5, .semibold))
           .foregroundColor(Theme.text)
           .padding(.horizontal, 9)
           .frame(height: 22)
@@ -603,13 +719,13 @@ struct NoticeRow: View {
           .fixedSize()
       }
       if let link = notice.link {
-        Text(link + " ↗").font(Fonts.ui(12, .medium)).foregroundColor(Theme.secondary).fixedSize()
+        Text(link + " ↗").font(Fonts.ui(11.5, .medium)).foregroundColor(Theme.secondary).fixedSize()
       }
     }
-    .padding(.horizontal, 10)
+    .padding(.horizontal, Metrics.bodyInset)
     .frame(height: 32)
     .background(
-      RoundedRectangle(cornerRadius: 8, style: .continuous)
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
         .fill(hover ? Theme.rowHover : Color.clear)
     )
     .contentShape(Rectangle())
@@ -625,11 +741,7 @@ struct NoticeRow: View {
     } else if notice.marks.count == 1 {
       MarkView(agent: notice.marks[0].agent, size: 14)
     } else {
-      HStack(spacing: 3) {
-        ForEach(Array(notice.marks.enumerated()), id: \.offset) { _, mark in
-          MarkView(agent: mark.agent, size: 14)
-        }
-      }
+      MarkStack(agents: notice.marks.map(\.agent), size: 14, overlap: Metrics.markOverlapSmall)
     }
   }
 }
@@ -684,49 +796,87 @@ struct SessionRow: View {
 
   var body: some View {
     let status = model.status(of: row)
-    VStack(alignment: .leading, spacing: 5) {
-      HStack(spacing: 8) {
-        MarkView(agent: row.agent, size: 14)
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+    let unread = status == "unread"
+    let highlighted = hover || model.selected == row.key
+    let rowFill: Color =
+      unread
+      ? (highlighted ? Theme.unreadHoverTint : Theme.unreadTint)
+      : (highlighted ? Theme.rowHover : Color.clear)
+    let rowStroke: Color =
+      highlighted ? (unread ? Theme.unreadHoverBorder : Theme.rowHoverBorder) : Color.clear
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 9) {
+        MarkView(agent: row.agent, size: 15)
+        HStack(alignment: .center, spacing: 6) {
           Text(model.title(of: row))
-            .font(Fonts.ui(13, .medium))
-            .foregroundColor(row.group == "idle" ? Theme.quote : Theme.text)
+            .font(Fonts.ui(13, unread ? .semibold : (row.group == "idle" ? .regular : .medium)))
+            .foregroundColor(unread ? Color.white : (row.group == "idle" ? Theme.quote : Theme.text))
+            .lineLimit(1)
+            .truncationMode(.tail)
             .layoutPriority(1)
           if !row.project.isEmpty {
-            Text(row.project).font(Fonts.ui(12)).foregroundColor(Theme.tertiary)
+            // Higher priority than the title keeps project pills readable instead of crushing them
+            // into meaningless prefixes, without claiming extra empty width on short names.
+            let projectPill = Text(row.project)
+              .font(Fonts.ui(11, .medium))
+              .foregroundColor(Theme.pillText)
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1.5)
+              .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.pillFill))
+            if row.project.count > 16 {
+              projectPill
+                .frame(maxWidth: 96, alignment: .leading)
+                .layoutPriority(2)
+            } else {
+              projectPill
+                .fixedSize()
+                .layoutPriority(2)
+            }
           }
           if let host = row.host {
             Text(host.offline ? "\(host.name) · \(model.text("offline"))" : host.name)
-              .font(Fonts.ui(12))
-              .foregroundColor(Theme.tertiary)
+              .font(Fonts.ui(10.5, .medium))
+              .foregroundColor(Theme.secondary)
+              .lineLimit(1)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1.5)
+              .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.card))
+              .fixedSize()
+              .layoutPriority(2)
           }
         }
-        .lineLimit(1)
-        .truncationMode(.tail)
         Spacer(minLength: 8)
         if oneLine { trailingItems(status) }
-        indicator(status).frame(width: 16, height: 16)
+        if hasIndicator(status) {
+          indicator(status).frame(width: 14, height: 14)
+        }
       }
       if !oneLine {
         HStack(spacing: 8) {
           detail(status)
-            .font(Fonts.ui(12))
+            .font(Fonts.ui(11.5))
             .lineLimit(1)
             .truncationMode(.tail)
           Spacer(minLength: 8)
           trailingItems(status)
         }
-        .padding(.leading, 22)
+        .padding(.leading, 24)
       }
     }
-    .padding(.leading, row.parent?.kind == "session" ? 24 : 10)
-    .padding(.trailing, 10)
-    .padding(.top, oneLine ? 0 : 7)
-    .padding(.bottom, oneLine ? 0 : 8)
-    .frame(height: oneLine ? 32 : nil)
+    .padding(.leading, row.parent?.kind == "session" ? 24 : Metrics.bodyInset)
+    .padding(.trailing, Metrics.bodyInset)
+    .padding(.top, oneLine ? 0 : 8)
+    .padding(.bottom, oneLine ? 0 : 9)
+    .frame(height: oneLine ? 34 : nil)
     .background(
-      RoundedRectangle(cornerRadius: oneLine ? 8 : 9, style: .continuous)
-        .fill(hover || model.selected == row.key ? Theme.rowHover : Color.clear)
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .fill(rowFill)
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(rowStroke, lineWidth: 0.5)
+        )
     )
     .opacity(row.host?.offline == true ? 0.5 : 1)
     .contentShape(Rectangle())
@@ -740,7 +890,7 @@ struct SessionRow: View {
 
   /// The sub-agents at work, then the plan's progress or a time.
   @ViewBuilder private func trailingItems(_ status: String) -> some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 7) {
       if let subagents = row.subagents {
         SubagentBadge(subagents: subagents, reduceMotion: model.reduceMotion)
       }
@@ -778,23 +928,42 @@ struct SessionRow: View {
   }
 
   /// The plan's progress while it runs, else how long the turn has run, when a used-up limit
-  /// resets, or how long ago it ended.
+  /// resets, or how long ago it ended. On hovered one-line idle/done rows, swaps to `Open ↗`.
   @ViewBuilder private func trailing(_ status: String) -> some View {
+    let showOpenHint =
+      oneLine && hover && !["running", "starting", "stuck"].contains(status)
+    if showOpenHint {
+      Text(model.openLabel + " ↗")
+        .font(Fonts.ui(11.5, .medium))
+        .foregroundColor(Theme.quote)
+        .lineLimit(1)
+        .fixedSize()
+    } else {
+      switch status {
+      case "running", "starting", "stuck":
+        if let plan = row.plan {
+          PlanProgress(model: model, plan: plan)
+        } else if let time = model.duration(since: row.turnStartedAt ?? row.since) {
+          TimeText(text: time)
+        }
+      case "limited":
+        if let resets = row.limit?.resetsAt {
+          TimeText(text: model.text("resets", ["day": model.resetDay(resets)]))
+        }
+      case "sign_in":
+        EmptyView()
+      default:
+        if let time = model.ago(since: row.since) { TimeText(text: time) }
+      }
+    }
+  }
+
+  private func hasIndicator(_ status: String) -> Bool {
     switch status {
-    case "running", "starting", "stuck":
-      if let plan = row.plan {
-        PlanProgress(model: model, plan: plan)
-      } else if let time = model.duration(since: row.turnStartedAt ?? row.since) {
-        TimeText(text: time)
-      }
-    case "limited":
-      if let resets = row.limit?.resetsAt {
-        TimeText(text: model.text("resets", ["day": model.resetDay(resets)]))
-      }
-    case "sign_in":
-      EmptyView()
+    case "waiting", "sign_in", "failed", "limited", "stuck", "running", "starting", "unread":
+      return true
     default:
-      if let time = model.ago(since: row.since) { TimeText(text: time) }
+      return model.cacheEnding(row.cache) != nil
     }
   }
 
@@ -812,7 +981,10 @@ struct SessionRow: View {
       if let share = model.cacheEnding(row.cache) {
         CacheRing(share: share)
       } else if status == "unread" {
-        Circle().fill(Theme.unread).frame(width: 6, height: 6)
+        Circle()
+          .fill(Theme.unread)
+          .frame(width: 6.5, height: 6.5)
+          .background(Circle().fill(Theme.unread.opacity(0.2)).frame(width: 11.5, height: 11.5))
       }
     }
   }
@@ -824,8 +996,9 @@ struct TimeText: View {
 
   var body: some View {
     Text(text)
-      .font(Fonts.ui(12))
+      .font(Fonts.ui(11.5))
       .foregroundColor(Theme.tertiary)
+      .monospacedDigit()
       .lineLimit(1)
       .fixedSize()
   }
@@ -837,13 +1010,13 @@ struct PlanProgress: View {
   let plan: IslandPlan
 
   var body: some View {
-    HStack(spacing: 5) {
+    HStack(spacing: 4.5) {
       PlanRing(done: plan.done, total: plan.total, size: 12)
       Text(model.text("plan", ["step": "\(plan.step)", "total": "\(plan.total)"]))
         .foregroundColor(Theme.tertiary)
         .monospacedDigit()
     }
-    .font(Fonts.ui(12))
+    .font(Fonts.ui(11.5))
     .fixedSize()
   }
 }
@@ -865,12 +1038,12 @@ struct SubagentBadge: View {
       Text("\(subagents.running)").monospacedDigit()
       if subagents.running > 0 { SpinnerRing(reduceMotion: reduceMotion) }
     }
-    .font(Fonts.ui(11, .medium))
-    .foregroundColor(Theme.secondary)
-    .padding(.leading, 4)
-    .padding(.trailing, 5)
+    .font(Fonts.ui(10.5, .medium))
+    .foregroundColor(Theme.quote)
+    .padding(.leading, 4.5)
+    .padding(.trailing, 5.5)
     .frame(height: 18)
-    .background(Capsule().fill(Theme.card))
+    .background(Capsule().fill(Theme.subagentFill))
     .fixedSize()
   }
 }
@@ -895,17 +1068,28 @@ struct PanelFooter: View {
   @ObservedObject var model: IslandModel
 
   var body: some View {
-    HStack {
-      FooterButton(label: "+ " + model.text("newSession")) { model.newSession() }
-      Spacer()
-      FooterButton(label: model.text("openKettu") + " ↗") { model.open(row: nil) }
+    VStack(spacing: 0) {
+      Rectangle()
+        .fill(Theme.hairline)
+        .frame(height: 1)
+        .padding(.horizontal, Metrics.bodyInset)
+      HStack {
+        FooterButton(label: "+ " + model.text("newSession"), primary: true) { model.newSession() }
+        Spacer()
+        FooterButton(label: model.text("openKettu") + " ↗", primary: false) { model.open(row: nil) }
+          // Optically align the trailing text to the 16 pt rail while letting the hover pill pad out.
+          .padding(.trailing, -8)
+      }
+      .padding(.horizontal, Metrics.bodyInset)
+      .padding(.top, 8)
     }
-    .padding(.top, 6)
+    .padding(.top, 8)
   }
 }
 
 struct FooterButton: View {
   let label: String
+  var primary = false
   let action: () -> Void
   @State private var hover = false
 
@@ -913,12 +1097,15 @@ struct FooterButton: View {
     Button(action: action) {
       Text(label)
         .font(Fonts.ui(11.5, .medium))
-        .foregroundColor(hover ? Theme.text : Theme.secondary)
-        .padding(.horizontal, 10)
+        .foregroundColor(primary ? Theme.text : (hover ? Theme.text : Theme.secondary))
+        .padding(.horizontal, primary ? 10 : 8)
         .frame(height: 26)
         .background(
-          RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(hover ? Theme.rowHover : Color.clear))
+          RoundedRectangle(cornerRadius: primary ? 8 : 7, style: .continuous)
+            .fill(
+              primary
+                ? (hover ? Theme.footerButtonHover : Theme.footerButtonFill)
+                : (hover ? Theme.rowHover : Color.clear)))
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -984,13 +1171,20 @@ struct RequestCard: View {
       if !request.lines.isEmpty {
         if request.code {
           Text(request.lines.joined(separator: "\n"))
-            .font(Fonts.mono(12))
+            .font(Fonts.mono(11.5))
             .foregroundColor(Theme.text)
             .lineLimit(3)
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
+            .background(
+              RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Theme.codeSurface)
+                .overlay(
+                  RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Theme.codeBorder, lineWidth: 0.5)
+                )
+            )
         } else {
           Text(request.lines.joined(separator: "\n"))
             .font(Fonts.ui(12.5))
@@ -1000,7 +1194,7 @@ struct RequestCard: View {
         }
       }
       if request.kind == "question" && !request.options.isEmpty {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
           ForEach(Array(request.options.enumerated()), id: \.element.id) { index, option in
             OptionRow(index: index, option: option, recommended: model.text("recommended")) {
               model.answer(request, option: option)
@@ -1012,18 +1206,18 @@ struct RequestCard: View {
           footer
           Spacer(minLength: 0)
         }
-        .padding(.top, 8)
+        .padding(.top, 9)
       } else {
         // The footer beside the buttons when they fit, else under them; buttons that do not fit
         // in one row stack.
         ViewThatFits(in: .horizontal) {
-          HStack(spacing: 8) {
+          HStack(spacing: 6) {
             footer
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
             buttons
           }
           VStack(alignment: .trailing, spacing: 8) {
-            HStack(spacing: 8) { buttons }
+            HStack(spacing: 6) { buttons }
             HStack {
               footer
               Spacer(minLength: 0)
@@ -1034,11 +1228,19 @@ struct RequestCard: View {
             footer
           }
         }
-        .padding(.top, 10)
+        .padding(.top, 11)
       }
     }
-    .padding(12)
-    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.card))
+    .padding(.horizontal, 14)
+    .padding(.vertical, 13)
+    .background(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(Theme.card)
+        .overlay(
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(Theme.cardBorder, lineWidth: 0.5)
+        )
+    )
     .disabled(pending)
     .opacity(pending ? 0.6 : 1)
     .accessibilityElement(children: .contain)
@@ -1102,11 +1304,15 @@ struct OptionRow: View {
           Text(recommended).font(Fonts.ui(11)).foregroundColor(Theme.success)
         }
       }
-      .padding(.horizontal, 11)
-      .padding(.vertical, 9)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8.5)
       .background(
         RoundedRectangle(cornerRadius: 11, style: .continuous)
-          .fill(hover ? Theme.cardHover : Theme.surface)
+          .fill(hover ? Theme.cardHover : Theme.codeSurface)
+          .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+              .strokeBorder(hover ? Color.white.opacity(0.12) : Theme.codeBorder, lineWidth: 0.5)
+          )
       )
       .contentShape(Rectangle())
     }
@@ -1127,32 +1333,32 @@ struct ActionButton: View {
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 6) {
+      HStack(spacing: 5) {
         switch style {
         case "deny":
-          CrossShape().stroke(Theme.danger, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-            .frame(width: 9, height: 9)
+          CrossShape().stroke(Theme.danger, style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+            .frame(width: 8.5, height: 8.5)
         case "allow_once", "recommended":
           CheckShape().stroke(
-            Color.black, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            Color.black, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
           )
-          .frame(width: 11, height: 9)
+          .frame(width: 10, height: 8.5)
         case "allow_always":
           DoubleCheckShape().stroke(
-            Theme.usageGreen, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            Theme.usageGreen, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
           )
-          .frame(width: 15, height: 9)
+          .frame(width: 14, height: 8.5)
         default:
           EmptyView()
         }
         Text(label).lineLimit(1)
       }
-      .font(Fonts.ui(12.5, .semibold))
+      .font(Fonts.ui(11.5, .semibold))
       .foregroundColor(primary ? .black : Theme.text)
-      .padding(.horizontal, 12)
-      .frame(height: 30)
+      .padding(.horizontal, 10)
+      .frame(height: 29)
       .background(
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
           .fill(
             primary
               ? (hover ? Color.white : Theme.primaryButton)

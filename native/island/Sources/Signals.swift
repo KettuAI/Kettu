@@ -4,6 +4,7 @@ import SwiftUI
 /// An agent's mark from the renderer's SVG, or the PNG Chromium drew of one CoreSVG cannot draw.
 enum MarkImages {
   private static var cache: [String: NSImage] = [:]
+  private static var haloCache: [String: NSImage] = [:]
 
   static func image(_ harness: String) -> NSImage? {
     if let hit = cache[harness] { return hit }
@@ -12,6 +13,55 @@ enum MarkImages {
     guard let data, let image = NSImage(data: data), image.isValid else { return nil }
     cache[harness] = image
     return image
+  }
+
+  /// A shape-hugging dilated silhouette of the mark's alpha channel, drawn once per harness and
+  /// size so stacked marks can punch a crisp transparent breathing gap through the layer behind.
+  static func silhouette(_ harness: String, size: CGFloat, halo: CGFloat) -> NSImage? {
+    let key = "\(harness)@\(Int((size * 10).rounded()))/\(Int((halo * 100).rounded()))"
+    if let hit = haloCache[key] { return hit }
+    guard let source = image(harness) else { return nil }
+    let canvas = size + 2 * halo
+    let scale: CGFloat = 3
+    let px = max(1, Int(ceil(canvas * scale)))
+    guard let rep = NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
+      samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+      bytesPerRow: 0, bitsPerPixel: 0)
+    else { return nil }
+    rep.size = NSSize(width: canvas, height: canvas)
+    NSGraphicsContext.saveGraphicsState()
+    if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+      NSGraphicsContext.current = ctx
+      ctx.imageInterpolation = .high
+      // Preserve aspect fit inside the logical `size x size` square, matching `MarkView`.
+      let aspect = source.size.height > 0 ? source.size.width / source.size.height : 1
+      let drawW = aspect >= 1 ? size : size * aspect
+      let drawH = aspect >= 1 ? size / max(aspect, 0.001) : size
+      let baseX = halo + (size - drawW) / 2
+      let baseY = halo + (size - drawH) / 2
+      let steps = 12
+      for i in 0..<steps {
+        let angle = (2 * CGFloat.pi * CGFloat(i)) / CGFloat(steps)
+        let rect = NSRect(
+          x: baseX + cos(angle) * halo,
+          y: baseY + sin(angle) * halo,
+          width: drawW,
+          height: drawH)
+        source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+      }
+      source.draw(
+        in: NSRect(x: baseX, y: baseY, width: drawW, height: drawH),
+        from: .zero, operation: .sourceOver, fraction: 1)
+      // Fill the combined alpha footprint solid so `destinationOut` erases cleanly at full opacity.
+      NSColor.black.setFill()
+      NSRect(x: 0, y: 0, width: canvas, height: canvas).fill(using: .sourceIn)
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    let result = NSImage(size: NSSize(width: canvas, height: canvas))
+    result.addRepresentation(rep)
+    haloCache[key] = result
+    return result
   }
 
   /// CoreSVG's first drawing in a process takes about 45 ms; one done off the main thread at launch
@@ -72,18 +122,79 @@ struct MarkView: View {
   }
 }
 
-/// Up to three agent marks side by side on a transparent background with compact spacing.
+/// Up to three agent marks overlapping tightly with a frameless shape-hugging cutout around each
+/// foreground glyph (no opaque square tiles, transparent over any row or island surface).
 struct MarkStack: View {
   let agents: [IslandAgent]
   var size: CGFloat = Metrics.wingMark
+  var overlap: CGFloat = Metrics.markOverlap
+  var halo: CGFloat = Metrics.markHaloRadius
 
   var body: some View {
-    HStack(spacing: Metrics.markSpacing) {
-      ForEach(Array(agents.prefix(3).enumerated()), id: \.offset) { _, agent in
-        MarkView(agent: agent, size: size)
+    let items = Array(agents.prefix(3))
+    if items.count <= 1, let first = items.first {
+      MarkView(agent: first, size: size)
+    } else if !items.isEmpty {
+      let step = max(4, size - overlap)
+      let totalWidth = size + CGFloat(items.count - 1) * step
+      let pad = halo + 2
+      ZStack(alignment: .leading) {
+        // Draw back-to-front so the leading (most urgent) agent sits on top and punches a crisp
+        // silhouette gap into the marks behind it.
+        ForEach(Array(items.indices.reversed()), id: \.self) { index in
+          let x = CGFloat(index) * step
+          if index < items.count - 1 {
+            MarkSilhouetteCutout(agent: items[index], size: size, halo: halo)
+              .offset(x: x)
+              .blendMode(.destinationOut)
+          }
+          MarkView(agent: items[index], size: size)
+            .offset(x: x)
+        }
+      }
+      .frame(width: totalWidth, height: size, alignment: .leading)
+      // Give the offscreen compositing group room for the dilated halo and account color dot.
+      .padding(pad)
+      .compositingGroup()
+      .padding(-pad)
+    }
+  }
+}
+
+/// Alpha footprint of a mark plus its optional account color dot, used with `destinationOut` to
+/// carve a shape-hugging breathing gap out of the marks stacked behind it.
+private struct MarkSilhouetteCutout: View {
+  let agent: IslandAgent
+  let size: CGFloat
+  let halo: CGFloat
+
+  var body: some View {
+    ZStack(alignment: .bottomTrailing) {
+      Group {
+        if let mask = MarkImages.silhouette(agent.harness, size: size, halo: halo) {
+          Image(nsImage: mask)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size + 2 * halo, height: size + 2 * halo)
+        } else {
+          RoundedRectangle(cornerRadius: size * 0.28 + halo, style: .continuous)
+            .fill(Color.black)
+            .frame(width: size + 2 * halo, height: size + 2 * halo)
+        }
+      }
+      .frame(width: size, height: size)
+      if let name = agent.color, agentDotHex[name] != nil {
+        let diameter = max(3, min(7, (size / 4).rounded()))
+        let ring = min(1.5, diameter / 4)
+        let cutout = diameter + 2 * halo
+        Circle()
+          .fill(Color.black)
+          .frame(width: cutout, height: cutout)
+          .offset(x: ring, y: ring)
       }
     }
-    .padding(2)
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
   }
 }
 
@@ -245,15 +356,18 @@ final class DotsView: NSView {
 
 struct WaitingDot: View {
   var size: CGFloat = 8
+  var frameSize: CGFloat = 14
 
   var body: some View {
     Circle()
       .fill(Theme.attentionDot)
       .frame(width: size, height: size)
       .background(
-        Circle().fill(Theme.attentionDot.opacity(0.24)).frame(width: size + 6, height: size + 6)
+        Circle()
+          .fill(Theme.attentionDot.opacity(0.24))
+          .frame(width: size + (size >= 8 ? 6 : 4.5), height: size + (size >= 8 ? 6 : 4.5))
       )
-      .frame(width: 14, height: 14)
+      .frame(width: frameSize, height: frameSize)
   }
 }
 
@@ -359,26 +473,31 @@ struct SignalView: View {
   var body: some View {
     switch signal {
     case .waiting:
-      WaitingDot(size: size >= 14 ? 8 : 7)
+      WaitingDot(size: size >= 14 ? 8 : 7, frameSize: max(size, size >= 14 ? 14 : 11.5))
     case .failed:
       Image(systemName: "exclamationmark.triangle")
-        .font(.system(size: size - 2, weight: .medium))
+        .font(.system(size: max(10, size - 2), weight: .medium))
         .foregroundColor(Theme.danger)
         .frame(width: size, height: size)
     case .running(let pattern):
-      TurnDots(pattern: pattern, size: 12, reduceMotion: reduceMotion)
+      let dots = size >= 14 ? 12 : min(11, size)
+      TurnDots(pattern: pattern, size: dots, reduceMotion: reduceMotion)
         .frame(width: size, height: size)
     case .stuck:
       Image(systemName: "clock")
-        .font(.system(size: size - 2, weight: .medium))
+        .font(.system(size: max(10, size - 1.5), weight: .medium))
         .foregroundColor(Theme.warning)
         .frame(width: size, height: size)
     case .limited:
-      LimitRing(size: size - 1)
+      LimitRing(size: max(11, size - 1))
         .frame(width: size, height: size)
     case .unread:
-      let dot: CGFloat = size >= 14 ? 8 : 6
-      Circle().fill(Theme.unread).frame(width: dot, height: dot).frame(width: size, height: size)
+      let dot: CGFloat = size >= 14 ? 7 : 6.5
+      Circle()
+        .fill(Theme.unread)
+        .frame(width: dot, height: dot)
+        .background(Circle().fill(Theme.unread.opacity(0.2)).frame(width: dot + 4.5, height: dot + 4.5))
+        .frame(width: size, height: size)
     }
   }
 }

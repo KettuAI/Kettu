@@ -24,10 +24,29 @@ enum Theme {
   static let card = Color(hex: "#1c1c1f")
   /// The session the expanded island leads with, a step above the panel.
   static let focusCard = Color(hex: "#121215")
+  static let codeSurface = Color(hex: "#0a0a0c")
   static let line = Color(hex: "#232327")
+  static let hairline = Color.white.opacity(0.055)
   static let track = Color(hex: "#2c2c30")
   static let cardHover = Color(hex: "#26262a")
-  static let rowHover = Color(hex: "#151518")
+  static let cardBorder = Color.white.opacity(0.08)
+  static let codeBorder = Color.white.opacity(0.06)
+  static let rowHover = Color(hex: "#17171b")
+  static let rowHoverBorder = Color.white.opacity(0.075)
+  static let unreadTint = Color(hex: "#4f8eff").opacity(0.06)
+  static let unreadHoverTint = Color(hex: "#4f8eff").opacity(0.11)
+  static let unreadHoverBorder = Color(hex: "#4f8eff").opacity(0.24)
+  static let pillFill = Color.white.opacity(0.055)
+  static let pillText = Color(hex: "#7d7d86")
+  static let headerPillFill = Color.white.opacity(0.08)
+  static let headerBlueTint = Color(hex: "#4f8eff").opacity(0.15)
+  static let headerBlueText = Color(hex: "#8ab4ff")
+  static let headerAmberTint = Color(hex: "#f5a623").opacity(0.16)
+  static let headerAmberText = Color(hex: "#fbbf24")
+  static let headerRedTint = Color(hex: "#f87171").opacity(0.16)
+  static let subagentFill = Color.white.opacity(0.08)
+  static let footerButtonFill = Color.white.opacity(0.07)
+  static let footerButtonHover = Color.white.opacity(0.13)
   static let button = Color(hex: "#2a2a2e")
   static let buttonHover = Color(hex: "#333338")
   static let primaryButton = Color(hex: "#f5f5f7")
@@ -56,18 +75,27 @@ enum Theme {
 /// Sizes in points, from the hi-fi.
 enum Metrics {
   static let shoulder: CGFloat = 7
-  static let collapsedRadius: CGFloat = 12
+  static let collapsedRadius: CGFloat = 11
   static let grownWidth: CGFloat = 380
   /// The grown island's text under the band of its marks and state.
   static let grownBody: CGFloat = 44
   static let grownRadius: CGFloat = 20
-  static let openWidth: CGFloat = 460
+  static let openWidth: CGFloat = 432
   /// The panel's wings beside the notch, together.
-  static let openWings: CGFloat = 260
-  static let openRadius: CGFloat = 28
-  static let wingMark: CGFloat = 18
-  static let markSpacing: CGFloat = 4
-  static let wingMin: CGFloat = 30
+  static let openWings: CGFloat = 244
+  static let openRadius: CGFloat = 26
+  /// Unified left/right alignment rail across header, rows, notices, cards and footer.
+  static let panelRail: CGFloat = 16
+  /// Horizontal padding on the panel body; rows add another 8 pt to land on `panelRail`.
+  static let bodyInset: CGFloat = 8
+  static let wingMark: CGFloat = 16.5
+  static let headerMark: CGFloat = 18
+  /// Overlap between stacked agent marks in the collapsed wing and notice rows.
+  static let markOverlap: CGFloat = 4.8
+  static let markOverlapSmall: CGFloat = 4.2
+  /// Shape-hugging silhouette cutout radius around foreground marks in a stack.
+  static let markHaloRadius: CGFloat = 1.35
+  static let wingMin: CGFloat = 28
   static let maxHeightShare: CGFloat = 0.7
   /// Room around the island inside its window, for the shoulders and the shadow.
   static let margin: CGFloat = 28

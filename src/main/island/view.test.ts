@@ -75,27 +75,32 @@ describe('island buildView with waiting_background sessions (#2855)', () => {
   })
 })
 
-describe('native island multi-agent marks (#3234)', () => {
+describe('native island multi-agent marks and layout (#3234, #3353)', () => {
   const islandDir = join(import.meta.dirname, '../../../native/island/Sources')
 
-  it('renders MarkStack on a transparent background with positive spacing instead of black backing tiles', () => {
+  it('renders MarkStack with frameless silhouette cutouts instead of opaque backing tiles', () => {
     const signals = readFileSync(join(islandDir, 'Signals.swift'), 'utf8')
     const theme = readFileSync(join(islandDir, 'Theme.swift'), 'utf8')
     const markStackBlock = /struct MarkStack: View \{[\s\S]*?\n\}/.exec(signals)?.[0] ?? ''
 
-    expect(markStackBlock).toContain('HStack(spacing: Metrics.markSpacing)')
+    expect(markStackBlock).toContain('MarkSilhouetteCutout')
+    expect(markStackBlock).toContain('.blendMode(.destinationOut)')
+    expect(markStackBlock).toContain('.compositingGroup()')
     expect(markStackBlock).not.toContain('Theme.surface')
     expect(markStackBlock).not.toContain('Color.black')
     expect(markStackBlock).not.toContain('RoundedRectangle')
-    expect(theme).toMatch(/static let markSpacing:\s*CGFloat\s*=\s*[1-9]/)
+    expect(theme).toMatch(/static let markOverlap:\s*CGFloat\s*=\s*4\.8/)
+    expect(theme).toMatch(/static let markHaloRadius:\s*CGFloat\s*=\s*1\.35/)
+    expect(theme).toMatch(/static let openWidth:\s*CGFloat\s*=\s*432/)
+    expect(theme).toMatch(/static let panelRail:\s*CGFloat\s*=\s*16/)
   })
 
-  it('renders multi-agent NoticeRow marks without black circular backdrops', () => {
+  it('reuses frameless MarkStack for multi-agent NoticeRow marks without circular backdrops', () => {
     const views = readFileSync(join(islandDir, 'Views.swift'), 'utf8')
     const leadBlock =
       /@ViewBuilder private var lead: some View \{[\s\S]*?\n {2}\}/.exec(views)?.[0] ?? ''
 
-    expect(leadBlock).toContain('HStack(spacing: 3)')
+    expect(leadBlock).toContain('MarkStack(agents: notice.marks.map(\\.agent)')
     expect(leadBlock).not.toContain('Theme.surface')
     expect(leadBlock).not.toContain('Circle()')
   })

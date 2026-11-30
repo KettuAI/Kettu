@@ -28,6 +28,7 @@
     "answeredElsewhere": "已在别处回答",
     "answerFailed": "没能回答：{{message}}",
     "openKettu": "打开 Kettu",
+    "open": "打开",
     "untitled": "新会话",
     "group": {
       "needs_you": "等你处理",
