@@ -3,6 +3,7 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { MessageChannelMain, type MessagePortMain } from 'electron'
 import type {
@@ -989,6 +990,7 @@ export class RemoteHost {
       platform: process.platform,
       locale: currentLocale(),
       hostName: this.deps.hostName(),
+      systemName: hostname(),
       ...(identity ? { privateKey: identity.privateKey } : {}),
       plainTextKey: identity?.plainText ?? false,
       direct: this.initDirect(),

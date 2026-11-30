@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  accountComputers,
   parseReverseHost,
   type DiscoveryRequestEvent,
   type ReverseGrant,
@@ -58,7 +59,13 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base6
  */
 async function setup(
   laptopToken = 'laptop-token',
-  options: { reverse?: boolean; laptopRelay?: { urls: string[]; pin?: string } } = {},
+  options: {
+    reverse?: boolean
+    laptopRelay?: { urls: string[]; pin?: string }
+    hostName?: string
+    systemName?: string
+    hostClientId?: string | null
+  } = {},
 ) {
   const relays = new FakeRelays()
   relays.accounts.set('host-token', 'account')
@@ -97,9 +104,16 @@ async function setup(
     activity: await ActivityLog.load(hostDir, log),
     pairing: new PairingCodes({ hostKey: hostKey.publicKey, addresses: () => [], send: () => {} }),
     discovery,
-    host: { name: 'Studio', platform: 'darwin', version: '0.0.0-test' },
+    host: {
+      name: options.hostName ?? 'Studio',
+      platform: 'darwin',
+      version: '0.0.0-test',
+      ...(options.systemName ? { systemName: options.systemName } : {}),
+    },
     uploads: path.join(hostDir, 'uploads'),
     openAgentPort: async () => memoryPorts()[0],
+    account: () => 'account',
+    ...(options.hostClientId !== undefined ? { clientId: () => options.hostClientId ?? null } : {}),
     relay: () => ({ id: relayId, urls: [MAIN] }),
     relayId: () => relayId,
     reverseHosts: () => options.reverse === true,
@@ -120,7 +134,8 @@ async function setup(
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
       void webSocketTransport(socket, true).then((transport) => server.accept(transport, 'relay')),
-    profile: () => (discovery.on ? hostProfile(hostKey.publicKey, 'Studio', 'darwin') : null),
+    profile: () =>
+      discovery.on ? hostProfile(hostKey.publicKey, server.options.host.name, 'darwin') : null,
     changed: () => {},
     log,
   })
@@ -306,5 +321,94 @@ describe('pairing with a host of the account through the relay', () => {
         relay: { id: t.laptopHost.relayId, urls: [own], pin },
       }),
     ])
+  })
+
+  it('converges without a ghost computer after a paired host is renamed', async () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    const t = await setup('laptop-token', {
+      hostName: 'Miyuu-mini.local',
+      systemName: 'Miyuu-mini.local',
+      hostClientId: family,
+    })
+    t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    t.client.matchPairing(1, true)
+    t.discovery.answer(1, true, 'Laptop')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
+
+    // Host renames itself and refreshes its relay profile while connected.
+    t.server.setHostName('mini')
+    t.relay.profileChanged()
+    await expect
+      .poll(() => t.relays.relay(MAIN).hosts.get(t.relayId)?.profile?.name, POLL)
+      .toBe('mini')
+    await expect.poll(() => t.client.list()[0]?.name, POLL).toBe('mini')
+
+    const known = t.client.list().filter((host) => !host.removed)
+    expect(known[0]).toMatchObject({
+      name: 'mini',
+      clientId: family,
+      aliases: ['Miyuu-mini.local'],
+    })
+
+    const discovered = await t.client.discover(null)
+    expect(discovered).toEqual({ state: 'ok', hosts: [] })
+    const now = Date.now()
+    const computers = accountComputers({
+      listed: discovered.state === 'ok' ? discovered.hosts : [],
+      known,
+      clients: [
+        {
+          id: family,
+          kind: 'desktop',
+          name: 'Miyuu-mini.local',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 30_000,
+          current: false,
+        },
+      ],
+      account: 'account',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
+  })
+
+  it('converges without a ghost computer when a host was renamed before pairing', async () => {
+    const family = '660e8400-e29b-41d4-a716-446655440000'
+    const t = await setup('laptop-token', {
+      hostName: 'mini',
+      systemName: 'Miyuu-mini.local',
+      hostClientId: family,
+    })
+    t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    t.client.matchPairing(1, true)
+    t.discovery.answer(1, true, 'Laptop')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
+
+    const known = t.client.list().filter((host) => !host.removed)
+    expect(known[0]).toMatchObject({
+      name: 'mini',
+      clientId: family,
+      aliases: ['Miyuu-mini.local'],
+    })
+    const now = Date.now()
+    const computers = accountComputers({
+      listed: [],
+      known,
+      clients: [
+        {
+          id: family,
+          kind: 'desktop',
+          name: 'Miyuu-mini.local',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+      ],
+      account: 'account',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
   })
 })

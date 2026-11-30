@@ -3,6 +3,7 @@
 // over or taken by the direct listener; in the desktop app it also connects to other hosts as a
 // device. index.ts runs it in Electron's utility process, node-main.ts under Node.js.
 
+import os from 'node:os'
 import path from 'node:path'
 import type {
   AdminAnswer,
@@ -42,6 +43,7 @@ import {
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
+  relayTokenFamily,
   type HostRelay,
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
@@ -174,6 +176,7 @@ export function startRemoteHost(
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
   let hostName = ''
+  let systemName = ''
   // Whether devices may use the terminal; each server starts with it and hears when it changes.
   let terminal = false
   // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
@@ -187,6 +190,9 @@ export function startRemoteHost(
   /** What the relays get: the relay token, or the access token where they take no other. */
   const relayCredential = (): string | null =>
     relayToken === null ? null : (relayOnlyToken ?? relayToken)
+  /** This host's signed-in client id (`token_family.id`), from its current relay token. */
+  const hostClientId = (): string | null =>
+    account === null || relayToken === null ? null : relayTokenFamily(relayOnlyToken)
   // The owner's own relay runs independently alongside (or instead of) the Kettu relay.
   let ownRelay: OwnRelayInit | null = null
   let ownInfo: OwnRelayStatus | null = null
@@ -339,7 +345,12 @@ export function startRemoteHost(
       activity,
       pairing,
       discovery,
-      host: { name: hostName, platform, version: appVersion },
+      host: {
+        name: hostName,
+        platform,
+        version: appVersion,
+        ...(systemName ? { systemName } : {}),
+      },
       uploads,
       openAgentPort: (device) => deps.openAgentPort(device),
       terminal,
@@ -357,6 +368,7 @@ export function startRemoteHost(
         notifications?.deviceJoined(device)
       },
       account: () => account,
+      clientId: hostClientId,
       regions: {
         offered: () => (relayEnabled ? (regions?.offered ?? false) : false),
         message: () =>
@@ -697,6 +709,10 @@ export function startRemoteHost(
   async function begin(message: Init): Promise<void> {
     init = message
     hostName = message.hostName
+    systemName =
+      typeof message.systemName === 'string' && message.systemName.length > 0
+        ? message.systemName
+        : os.hostname()
     terminal = message.terminal === true
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}

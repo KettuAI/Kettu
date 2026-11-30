@@ -14,7 +14,12 @@ import {
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
-import { accountComputers, parsePairGroup, type DiscoveredHosts } from '@shared/remote/discovery'
+import {
+  accountComputers,
+  attachClientKinds,
+  parsePairGroup,
+  type DiscoveredHosts,
+} from '@shared/remote/discovery'
 import {
   MAX_HOST_ADDRESSES,
   parseIdentityFile,
@@ -965,18 +970,7 @@ export function registerIpcHandlers({
       account: status.account.id,
       now: Date.now(),
     })
-    // Matched by name, as the list of computers is: a renamed one says nothing.
-    const kinds = new Map(
-      clients
-        .filter(
-          (client) => !client.current && (client.kind === 'desktop' || client.kind === 'daemon'),
-        )
-        .map((client) => [client.name, client.kind as 'desktop' | 'daemon']),
-    )
-    const hosts = discovered.hosts.map((host) => {
-      const kind = kinds.get(host.name)
-      return kind ? { ...host, kind } : host
-    })
+    const hosts = attachClientKinds(discovered.hosts, clients)
     return { ...discovered, hosts, computers }
   })
   handle('hosts:pair-discovered', 2, async ({ event }, relayId, value): Promise<HostPairStart> => {

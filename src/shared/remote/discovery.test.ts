@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  accountComputers,
+  attachClientKinds,
   groupCodeOf,
   groupPairCode,
   newPairGroup,
@@ -206,5 +208,282 @@ describe('the reverse grant', () => {
     expect(parseReverseGrant({ ...grant, deviceKey: 'AQ==' })).toBeNull()
     expect(parseReverseGrant({ ...grant, name: '' })).toBeNull()
     expect(parseReverseGrant({ ...grant, account: 'a' })).toBeNull()
+  })
+})
+
+describe('accountComputers', () => {
+  const now = 1_700_000_000_000
+
+  it('does not leave a ghost remote_off entry after a paired host is renamed (matched by clientId)', () => {
+    const computers = accountComputers({
+      listed: [],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'mini',
+          platform: 'darwin',
+          account: 'acc-1',
+          clientId: 'fam-mini',
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-mini',
+          kind: 'desktop',
+          name: 'Miyuu-mini.local',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 30_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
+  })
+
+  it('matches a renamed older host without clientId using its recorded aliases', () => {
+    const computers = accountComputers({
+      listed: [],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'mini',
+          platform: 'darwin',
+          account: 'acc-1',
+          aliases: ['Miyuu-mini.local'],
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-mini',
+          kind: 'desktop',
+          name: 'Miyuu-mini.local',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 30_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
+  })
+
+  it('keeps a distinct computer using the old name when the renamed host is bound by clientId', () => {
+    const computers = accountComputers({
+      listed: [],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'mini',
+          platform: 'darwin',
+          account: 'acc-1',
+          clientId: 'fam-mini',
+          aliases: ['Studio'],
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-mini',
+          kind: 'desktop',
+          name: 'Studio',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+        {
+          id: 'fam-other-studio',
+          kind: 'desktop',
+          name: 'Studio',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 20_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([
+      { name: 'mini', platform: 'darwin', state: 'added' },
+      { name: 'Studio', platform: 'darwin', state: 'remote_off' },
+    ])
+  })
+
+  it('matches names case-insensitively across known hosts, listed hosts and account clients', () => {
+    const computers = accountComputers({
+      listed: [
+        {
+          relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'Build-Box',
+          platform: 'linux',
+        },
+      ],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'Miyuu-Mini.local',
+          platform: 'darwin',
+          account: 'acc-1',
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-linux',
+          kind: 'daemon',
+          name: 'build-box',
+          os: 'Ubuntu 24.04',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+        {
+          id: 'fam-mac',
+          kind: 'desktop',
+          name: 'miyuu-mini.local',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'Miyuu-Mini.local', platform: 'darwin', state: 'added' }])
+  })
+
+  it('recognizes a renamed host without stored account when matched by clientId or alias', () => {
+    const computers = accountComputers({
+      listed: [],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'mini',
+          platform: 'darwin',
+          aliases: ['Miyuu-mini.local'],
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-mini',
+          kind: 'desktop',
+          name: 'Miyuu-mini.local',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 30_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
+  })
+
+  it('folds away hosts belonging to another account even if their clientId or alias matches', () => {
+    const computers = accountComputers({
+      listed: [],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'mini',
+          platform: 'darwin',
+          account: 'acc-other',
+          clientId: 'fam-mini',
+          aliases: ['Miyuu-mini.local'],
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-mini',
+          kind: 'desktop',
+          name: 'Miyuu-mini.local',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 30_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([
+      { name: 'Miyuu-mini.local', platform: 'darwin', state: 'remote_off' },
+    ])
+  })
+
+  it('does not let an older alias swallow another active known or listed computer', () => {
+    const computers = accountComputers({
+      listed: [
+        {
+          relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'Studio',
+          platform: 'darwin',
+        },
+      ],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'Mini',
+          platform: 'darwin',
+          account: 'acc-1',
+          aliases: ['Studio', 'Workstation'],
+        },
+        {
+          id: 'fedcba9876543210fedcba9876543210',
+          name: 'Workstation',
+          platform: 'linux',
+          account: 'acc-1',
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-studio',
+          kind: 'desktop',
+          name: 'Studio',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+        {
+          id: 'fam-workstation',
+          kind: 'daemon',
+          name: 'Workstation',
+          os: 'Linux',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([
+      { name: 'Mini', platform: 'darwin', state: 'added' },
+      { name: 'Workstation', platform: 'linux', state: 'added' },
+    ])
+  })
+})
+
+describe('attachClientKinds', () => {
+  it('matches host names case-insensitively and prefers the first (most recent) client', () => {
+    const hosts = [
+      {
+        relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+        publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+        name: 'Build-Box',
+        platform: 'linux' as const,
+      },
+      {
+        relayId: 'fh7ddx5bksrgcytl7bkai36se4',
+        publicKey: 'BQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+        name: 'Renamed',
+        platform: 'darwin' as const,
+      },
+    ]
+    const result = attachClientKinds(hosts, [
+      { kind: 'desktop', name: 'build-box', current: false },
+      { kind: 'daemon', name: 'Build-Box', current: false },
+      { kind: 'desktop', name: 'Renamed', current: true },
+    ])
+    expect(result).toEqual([{ ...hosts[0], kind: 'desktop' }, hosts[1]])
   })
 })
