@@ -1979,11 +1979,15 @@
 .ks-question-review__row[data-answered] {
   background: var(--control-on-tint);
 }
-.ks-question-review__row:hover {
+.ks-question-review__row:not(:disabled):hover {
   background: var(--thread-hover);
 }
-.ks-question-review__row[data-answered]:hover {
+.ks-question-review__row[data-answered]:not(:disabled):hover {
   background: color-mix(in srgb, var(--control-on-tint) 85%, var(--thread-hover));
+}
+.ks-question-review__row:disabled {
+  cursor: default;
+  opacity: 0.65;
 }
 .ks-question-review__row:focus-visible {
   outline: 2px solid var(--ui-xcc-focus);

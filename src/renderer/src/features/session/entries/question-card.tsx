@@ -107,6 +107,7 @@ export function QuestionCard({
     (s) => s.settings.thread.guidedQuestions ?? DEFAULT_SETTINGS.thread.guidedQuestions,
   )
   const [state, setState] = useState(() => startQuestions(count))
+  if (!guided && state.review) setState(leaveReview)
   const review = guided && count > 1 && state.review
   // The question whose own answer row is picked while it is still empty.
   const [ownOpen, setOwnOpen] = useState<number | null>(null)
@@ -132,7 +133,9 @@ export function QuestionCard({
     next: QuestionState | ((s: QuestionState) => QuestionState),
     mode: 'step' | 'edit' = 'step',
   ) => {
-    refocus.current = root.current?.contains(document.activeElement) ? mode : false
+    setOwnOpen(null)
+    refocus.current =
+      mode === 'edit' || root.current?.contains(document.activeElement) ? mode : false
     setState(next)
   }
   useEffect(() => {
@@ -141,10 +144,10 @@ export function QuestionCard({
     refocus.current = false
     const card = root.current
     if (!card) return
+    const asked = questions[state.step]
+    const draft = state.drafts[state.step]
+    const hasInput = !review && asked && (asked.allowsText || asked.options.length === 0)
     if (mode === 'edit') {
-      const asked = questions[state.step]
-      const draft = state.drafts[state.step]
-      const hasInput = asked && (asked.allowsText || asked.options.length === 0)
       const isOwn = ownOpen === state.step || (draft ? draft.text.trim() !== '' : false)
       if (hasInput && (asked.options.length === 0 || isOwn)) {
         card.querySelector<HTMLElement>('.ui-xcc__input')?.focus({ preventScroll: true })
@@ -152,9 +155,15 @@ export function QuestionCard({
       }
     }
     if (document.activeElement?.closest('.ui-xcc__switch')) return
+    if (hasInput && asked.options.length === 0) {
+      card.querySelector<HTMLElement>('.ui-xcc__input')?.focus({ preventScroll: true })
+      return
+    }
     if (
       !card.contains(document.activeElement) ||
-      document.activeElement instanceof HTMLButtonElement
+      document.activeElement instanceof HTMLButtonElement ||
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement
     ) {
       card.querySelector<HTMLElement>('.ui-xcc__card')?.focus({ preventScroll: true })
     }
@@ -200,6 +209,7 @@ export function QuestionCard({
         className="min-w-0"
         onKeyDown={(e) => {
           if (!review || busy || e.nativeEvent.isComposing || e.keyCode === 229) return
+          if (!root.current?.querySelector('.ui-xcc[data-open]')) return
           if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
           const target = e.target as HTMLElement
           if (['INPUT', 'TEXTAREA'].includes(target.tagName)) return
@@ -326,7 +336,7 @@ export function QuestionCard({
           }
         >
           {review ? (
-            <div className="ks-question-review" role="list" aria-label={t('question.reviewStep')}>
+            <div className="ks-question-review" role="group" aria-label={t('question.reviewStep')}>
               {questions.map((asked, i) => {
                 const answer = answerOf(i)
                 const answered = answer !== null

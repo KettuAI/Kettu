@@ -187,20 +187,32 @@ const PulseIcon = () => (
   </svg>
 );
 
+function useResetOpen(resetKey: string): [boolean, (next: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  const [prevKey, setPrevKey] = useState(resetKey);
+  if (prevKey !== resetKey) {
+    setPrevKey(resetKey);
+    if (open) setOpen(false);
+  }
+  return [open, setOpen];
+}
+
 function OverflowRow({
   children,
   tipTitle,
   tipDesc,
+  tipKey,
   checkChoice,
   className,
   ...props
 }: ComponentPropsWithoutRef<"button"> & {
   tipTitle: string;
   tipDesc?: string;
+  tipKey: string;
   checkChoice: boolean;
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useResetOpen(tipKey);
 
   if (!checkChoice) {
     return (
@@ -244,6 +256,7 @@ function OverflowRow({
 
 function OverflowAction({
   label,
+  tipKey,
   kbd,
   showArrow,
   showTip,
@@ -251,12 +264,13 @@ function OverflowAction({
   ...props
 }: Omit<ComponentPropsWithoutRef<"button">, "children"> & {
   label: string;
+  tipKey: string;
   kbd?: string;
   showArrow: boolean;
   showTip: boolean;
 }) {
   const textRef = useRef<HTMLSpanElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useResetOpen(tipKey);
   const button = (
     <button
       type="button"
@@ -440,6 +454,7 @@ export function ExperimentCard({
       }
       if (
         (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        !disabled &&
         !typing &&
         !mod &&
         !e.altKey &&
@@ -502,10 +517,12 @@ export function ExperimentCard({
   }, [metricNow?.id, metricsKey, isOpen]);
 
   const setMetric = (id: string) => {
+    if (disabled) return;
     setInnerMetric(id);
     onMetricChange?.(id);
   };
   const onSwitchKey = (e: KeyboardEvent) => {
+    if (disabled) return;
     const i = metrics.findIndex((m) => m.id === metricNow?.id);
     const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? metrics.length - 1 : null;
     if (to === null) return;
@@ -599,8 +616,9 @@ export function ExperimentCard({
   }
   const actionFor: ExperimentVariant | undefined = picked ?? variants[0];
   const actionLabel = ready && action ? (typeof action.label === "string" ? action.label : actionFor ? action.label(actionFor) : null) : null;
-  if (captionTipKey !== captionKey) {
-    setCaptionTipKey(captionKey);
+  const fullCaptionKey = `${metricNow?.id ?? ""}:${captionKey}`;
+  if (captionTipKey !== fullCaptionKey) {
+    setCaptionTipKey(fullCaptionKey);
     if (captionTip) setCaptionTip(false);
   }
 
@@ -702,6 +720,7 @@ export function ExperimentCard({
                       aria-checked={m.id === metricNow?.id}
                       tabIndex={m.id === metricNow?.id ? 0 : -1}
                       className="ui-xcc__metric"
+                      disabled={disabled}
                       onClick={() => setMetric(m.id)}
                     >
                       {m.label}
@@ -733,6 +752,7 @@ export function ExperimentCard({
                         checkChoice={choice}
                         tipTitle={v.name}
                         tipDesc={v.description}
+                        tipKey={`${metricNow?.id ?? ""}\0${v.name}\0${v.description ?? ""}`}
                         disabled={disabled}
                         data-hot={hot === v.id ? "" : undefined}
                         data-dim={hot && hot !== v.id ? "" : undefined}
@@ -822,6 +842,7 @@ export function ExperimentCard({
                   key={choice ? "action" : actionFor?.id}
                   className="ui-xcc__action"
                   label={actionLabel}
+                  tipKey={`${metricNow?.id ?? ""}\0${actionLabel}`}
                   kbd={choice ? "↵" : undefined}
                   showArrow={!choice}
                   showTip={choice}
