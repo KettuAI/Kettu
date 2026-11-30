@@ -278,7 +278,7 @@ describe('GitService.searchReferences caching, auth recovery, and coalescing (#2
     }
   })
 
-  it('caches results for 60s and coalesces concurrent identical searches', async () => {
+  it('caches results for 5m and coalesces concurrent identical searches', async () => {
     let clock = 1_000_000
     let resolveApi!: (r: ExecResult) => void
     const apiCalls = vi.fn(
@@ -300,14 +300,14 @@ describe('GitService.searchReferences caching, auth recovery, and coalescing (#2
       expect(ra).toEqual(rb)
       expect(apiCalls).toHaveBeenCalledTimes(1)
 
-      // Still cached 30 seconds later.
-      clock += 30_000
+      // Still cached 4 minutes later (5m heavy-cache tier).
+      clock += 4 * 60_000
       const cached = await service.searchReferences('KettuAI', 'Kettu', '')
       expect(cached).toEqual(ra)
       expect(apiCalls).toHaveBeenCalledTimes(1)
 
-      // Refreshes after 60 seconds.
-      clock += 35_000
+      // Refreshes after 5 minutes.
+      clock += 65_000
       const refreshedPromise = service.searchReferences('KettuAI', 'Kettu', '')
       await new Promise((r) => setTimeout(r, 10))
       resolveApi(samplePayload)

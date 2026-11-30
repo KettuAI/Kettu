@@ -322,6 +322,7 @@ describe('board status priority tiers and folding (#3059)', () => {
 
   it('normalizes persisted board section orders safely', () => {
     expect(normalizeBoardSectionOrder(['status', 'agents', 'invalid', 'status'])).toEqual([
+      'git',
       'status',
       'agents',
       'terminals',

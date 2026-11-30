@@ -80,17 +80,96 @@ body.kb-drag-active * {
 
 .kb-desktop-trash[data-dropped],
 .kb-mobile-trash[data-dropped] {
+  justify-content: center;
+  gap: 0;
+  width: 62px;
+  height: 62px;
+  padding: 11px;
+  overflow: visible;
+  border-radius: 999px;
   border-color: var(--danger);
-  background: color-mix(in srgb, var(--danger-tint) 82%, transparent);
+  background: color-mix(in srgb, var(--danger-tint) 86%, transparent);
   box-shadow:
     0 0 0 2px var(--destructive-ring-color),
     var(--elevation-dialog);
-  animation: kb-trash-discard-out 300ms var(--ease-out-quint) forwards;
+  animation: kb-trash-discard-out 700ms var(--ease-out-quint) forwards;
+}
+
+.kb-mobile-trash[data-dropped] {
+  width: 52px;
+  height: 52px;
+  padding: 7px;
 }
 
 .kb-desktop-trash[data-dropped] .kb-trash__icon,
 .kb-mobile-trash[data-dropped] .kb-trash__icon {
-  animation: kb-trash-pop 280ms var(--ease-out-quint) both;
+  border-radius: 999px;
+  animation: kb-trash-ingest 360ms var(--ease-out-quint) 85ms both;
+}
+
+.kb-desktop-trash[data-dropped] .kb-trash__copy,
+.kb-mobile-trash[data-dropped] .kb-trash__copy {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  animation: kb-trash-copy-collapse 150ms var(--ease) both;
+}
+
+.kb-trash-firework {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.kb-trash-burst-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border: 1.5px solid color-mix(in srgb, var(--attention-dot) 75%, var(--danger));
+  border-radius: 999px;
+  opacity: 0;
+  animation: kb-trash-ring-burst 420ms var(--ease-out-quint) 170ms both;
+}
+
+.kb-trash-spark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--spark-size, 4px);
+  height: var(--spark-size, 4px);
+  margin: calc(var(--spark-size, 4px) / -2) 0 0 calc(var(--spark-size, 4px) / -2);
+  border-radius: 999px;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: kb-trash-spark-pop 440ms cubic-bezier(0.16, 1, 0.3, 1) var(--spark-delay, 170ms) both;
+}
+
+.kb-trash-spark--fox {
+  background: var(--attention-dot);
+}
+
+.kb-trash-spark--warn {
+  background: var(--warning);
+}
+
+.kb-trash-spark--success {
+  background: var(--success);
+}
+
+.kb-trash-spark--focus {
+  background: var(--focus);
+}
+
+.kb-trash-spark--merged {
+  background: var(--merged);
+}
+
+.kb-trash-spark--danger {
+  background: var(--danger);
 }
 
 .kb-trash__copy {
@@ -136,8 +215,10 @@ body.kb-drag-active * {
   -webkit-backdrop-filter: blur(16px) saturate(155%);
   pointer-events: none;
   transform-origin: 50% 14%;
-  will-change: transform;
+  will-change: transform, opacity;
+  opacity: 1;
   transition:
+    opacity 150ms var(--ease-standard),
     border-color var(--duration-fast) ease,
     background-color var(--duration-fast) ease,
     box-shadow var(--duration-fast) ease;
@@ -308,39 +389,93 @@ body.kb-drag-active * {
   }
 }
 
-@keyframes kb-trash-pop {
+@keyframes kb-trash-copy-collapse {
+  from {
+    max-width: 280px;
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    max-width: 0;
+    opacity: 0;
+    transform: scale(0.84);
+  }
+}
+
+@keyframes kb-trash-ingest {
   0% {
-    transform: scale(1.08);
+    transform: scale(1.06) rotate(0deg);
   }
-  38% {
-    transform: scale(1.22) rotate(-8deg);
+  32% {
+    transform: scale(1.24) rotate(-11deg);
   }
-  70% {
-    transform: scale(0.98) rotate(3deg);
+  65% {
+    transform: scale(0.94) rotate(5deg);
   }
   100% {
-    transform: scale(1);
+    transform: scale(1.04) rotate(0deg);
+  }
+}
+
+@keyframes kb-trash-ring-burst {
+  0% {
+    opacity: 0.88;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@keyframes kb-trash-spark-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.3);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(calc(var(--sx) * 0.45), calc(var(--sy) * 0.45), 0) scale(1.2);
+  }
+  72% {
+    opacity: 0.92;
+    transform: translate3d(var(--sx), calc(var(--sy) + 4px), 0) scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--sx) * 1.12), calc(var(--sy) + 11px), 0) scale(0.2);
   }
 }
 
 @keyframes kb-trash-discard-out {
   0% {
     opacity: 1;
-    transform: translateX(-50%) scale(1.04) translateY(2px);
+    transform: translateX(-50%) scale(1.03);
   }
-  42% {
+  26% {
     opacity: 1;
-    transform: translateX(-50%) scale(1) translateY(0);
+    transform: translateX(-50%) scale(0.92);
+  }
+  40% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.08);
+  }
+  74% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
   }
   100% {
     opacity: 0;
-    transform: translateX(-50%) scale(0.92) translateY(-8px);
+    transform: translateX(-50%) scale(0.84) translateY(-6px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .kb-desktop-trash,
   .kb-trash__icon,
+  .kb-trash__copy,
+  .kb-trash-burst-ring,
+  .kb-trash-spark,
   .kb-drag-ghost,
   .kb-mobile-trash,
   .kb-mobile-composer-ring {
@@ -352,6 +487,9 @@ body.kb-drag-active * {
 :root[data-reduce-motion='always'] {
   & .kb-desktop-trash,
   & .kb-trash__icon,
+  & .kb-trash__copy,
+  & .kb-trash-burst-ring,
+  & .kb-trash-spark,
   & .kb-drag-ghost,
   & .kb-mobile-trash,
   & .kb-mobile-composer-ring {

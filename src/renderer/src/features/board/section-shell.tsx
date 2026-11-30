@@ -24,6 +24,8 @@ export interface BoardSectionProps {
   /** Whether the `+N` drawer is currently expanded. */
   drawerOpen?: boolean
   onToggleDrawer?: () => void
+  /** Optional action button placed on the right edge of the section header (e.g. Git fetch). */
+  headerAction?: ReactNode
   /** Main visible rows inside the section. */
   children: ReactNode
   /** Folded/historical rows revealed by the `+N` drawer button. */
@@ -51,6 +53,7 @@ export function BoardSection({
   remainingHasFailure = false,
   drawerOpen = false,
   onToggleDrawer,
+  headerAction,
   children,
   drawerContent,
   sectionRef,
@@ -110,6 +113,7 @@ export function BoardSection({
                 </span>
               )}
             </button>
+            {headerAction}
             {hasDrawer && (
               <button
                 type="button"

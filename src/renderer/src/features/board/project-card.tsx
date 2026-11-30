@@ -230,22 +230,6 @@ export function ProjectCard({
           <span className="kb-proj__path" title={rawPath}>
             {shortPath}
           </span>
-          {(ahead > 0 || behind > 0 || changes > 0) && (
-            <span className="kb-proj__stat">
-              {ahead > 0 && (
-                <span className="kb-proj__diff-add">{t('project.ahead', { count: ahead })}</span>
-              )}
-              {behind > 0 && (
-                <span className="kb-proj__diff-del">{t('project.behind', { count: behind })}</span>
-              )}
-              {changes > 0 && (
-                <span className="kb-proj__diff-mod">
-                  {(ahead > 0 || behind > 0) && '· '}
-                  {t('project.changes', { count: changes })}
-                </span>
-              )}
-            </span>
-          )}
         </div>
       </button>
 

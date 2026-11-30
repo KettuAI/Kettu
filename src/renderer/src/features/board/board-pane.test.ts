@@ -13,6 +13,7 @@ let mockArtifactTitles = new Map<string, string>()
 let mockOutputs: SessionOutputs | null = null
 let mockPullRequests: Record<string, PullRequest> = {}
 let mockIssues: Record<string, Issue> = {}
+let mockGitStatus: Record<string, unknown> = {}
 let mockSectionOrder: BoardSectionId[] = [...BOARD_SECTION_IDS]
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -80,7 +81,9 @@ vi.mock('@renderer/stores/artifacts', () => ({
 vi.mock('@renderer/stores/git', () => ({
   useGitStore: <T>(
     selector: (state: {
-      status: Record<string, never>
+      status: Record<string, unknown>
+      running: Record<string, never>
+      failed: Record<string, never>
       currentPr: Record<string, PullRequest | null>
       byHost: Record<
         string,
@@ -94,7 +97,9 @@ vi.mock('@renderer/stores/git', () => ({
     }) => T,
   ) =>
     selector({
-      status: {},
+      status: mockGitStatus,
+      running: {},
+      failed: {},
       currentPr: {},
       byHost: {
         '': {
@@ -105,6 +110,9 @@ vi.mock('@renderer/stores/git', () => ({
         },
       },
     }),
+  ghStateOf: () => 'ready',
+  openGitDialog: vi.fn(),
+  refreshGitProject: vi.fn(),
   pullRequestOf: (
     s: { byHost: Record<string, { pullRequests: Record<string, PullRequest> }> },
     _hostId: string | null,
@@ -118,6 +126,26 @@ vi.mock('@renderer/stores/git', () => ({
   stackOf: () => undefined,
   loadReference: vi.fn(),
   watchReference: vi.fn(() => () => {}),
+}))
+
+vi.mock('@renderer/features/git/branch-popover', () => ({
+  BranchPopover: () => createElement('div', { 'data-testid': 'branch-popover' }),
+}))
+
+vi.mock('@renderer/features/git/branch-switcher', () => ({
+  BranchSwitcher: () => null,
+}))
+
+vi.mock('@renderer/components/ui/hover-card', () => ({
+  HoverCard: ({ children }: { children: ReactNode }) => createElement('div', null, children),
+  HoverCardTrigger: ({ render, children }: { render?: ReactNode; children?: ReactNode }) => {
+    if (render && typeof render === 'object' && 'type' in render) {
+      const el = render as { type: string; props?: Record<string, unknown> }
+      return createElement(el.type, el.props, children)
+    }
+    return createElement('div', null, children)
+  },
+  HoverCardContent: () => null,
 }))
 
 vi.mock('@renderer/features/sidebar/use-outputs', () => ({
@@ -148,7 +176,7 @@ vi.mock('@renderer/stores/board', () => {
   const state = () => ({
     seen: {},
     sectionOrder: mockSectionOrder,
-    sectionOpen: { agents: true, terminals: true, status: true, artifacts: true },
+    sectionOpen: { git: true, agents: true, terminals: true, status: true, artifacts: true },
     historyOpen: {},
     focusRequest: null,
     desktopDrag: null,
@@ -194,6 +222,7 @@ vi.mock('@renderer/features/git/gh-reference', () => ({
 
 vi.mock('@renderer/features/session/open-link', () => ({
   sessionLinkProps: (url: string) => ({ href: url, onClick: vi.fn() }),
+  LinkSessionContext: ({ children }: { children?: ReactNode }) => children,
 }))
 
 vi.mock('@renderer/features/shell/narrow', () => ({
@@ -364,6 +393,7 @@ beforeEach(() => {
   mockOutputs = null
   mockPullRequests = {}
   mockIssues = {}
+  mockGitStatus = {}
   mockSectionOrder = [...BOARD_SECTION_IDS]
 })
 
@@ -449,7 +479,7 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).toContain('Verify fix')
   })
 
-  it('folds ended child sessions inside the Agents section +N drawer instead of an Earlier section', () => {
+  it('keeps ended child sessions folded inside the Agents +N drawer closed by default unless opened', () => {
     mockSessionsById.done = summary('done', {
       parentId: 'parent',
       origin: 'user',
@@ -465,7 +495,42 @@ describe('BoardPane (#3059, #2917, #2918)', () => {
     expect(html).not.toContain('sections.earlier')
     expect(html).toContain('+1')
     expect(html).toContain('Completed audit')
-    expect(html).toContain('data-open="true"')
+    expect(html).toContain('class="kb-sec-history-btn" aria-expanded="false"')
+    expect(html).toContain(
+      '<div data-testid="fold" data-open="false"><div class="kb-history-drawer">',
+    )
+  })
+
+  it('detects when an item transitions from shown to folded drawer for the 5s auto-peek', async () => {
+    const { detectDrawerAutoPeek, DRAWER_AUTO_PEEK_MS } = await import('./board-model')
+    expect(DRAWER_AUTO_PEEK_MS).toBe(5_000)
+
+    const empty = { shown: new Set<string>(), folded: new Set<string>() }
+    const initial = {
+      agents: { shown: new Set(['ag-1']), folded: new Set<string>() },
+      terminals: { ...empty },
+      status: { shown: new Set(['pr-1']), folded: new Set<string>() },
+      artifacts: { ...empty },
+    }
+    // Initial render (null prev) never triggers auto-peek.
+    expect(
+      detectDrawerAutoPeek(null, {
+        agents: { shown: [], folded: ['ag-done'] },
+        terminals: { shown: [], folded: [] },
+        status: { shown: [], folded: ['pr-done'] },
+        artifacts: { shown: [], folded: [] },
+      }),
+    ).toEqual([])
+
+    // Moving ag-1 from shown -> folded triggers auto-peek for agents only; pr-new appearing already folded does not.
+    expect(
+      detectDrawerAutoPeek(initial, {
+        agents: { shown: [], folded: ['ag-1'] },
+        terminals: { shown: [], folded: [] },
+        status: { shown: ['pr-1'], folded: ['pr-new'] },
+        artifacts: { shown: [], folded: [] },
+      }),
+    ).toEqual(['agents'])
   })
 
   it('renders GitHub status items ranked by priority and folds settled/overflow into +N', () => {
@@ -591,5 +656,95 @@ describe('FloatingBoardRail (#3094)', () => {
     expect(html).not.toContain('data-section="terminals"')
     expect(html).not.toContain('data-section="status"')
     expect(html).toContain('Design Notes')
+  })
+
+  it('renders the Git section right after ProjectCard and above Terminals with branch, worktree and quick actions', () => {
+    mockGitStatus = {
+      '/Users/dev/kettu': {
+        projectPath: '/Users/dev/kettu',
+        repo: { root: '/Users/dev/kettu', gitDir: '/Users/dev/kettu/.git/worktrees/wt-1' },
+        head: { branch: 'feat/board-git', oid: 'abc1234', detached: false },
+        upstream: { name: 'origin/feat/board-git', ahead: 2, behind: 1 },
+        base: { name: 'main', ahead: 2, behind: 0 },
+        changes: {
+          staged: 1,
+          unstaged: 2,
+          untracked: 0,
+          conflicted: 0,
+          insertions: 15,
+          deletions: 3,
+        },
+        operation: null,
+        commits: [],
+        remote: {
+          name: 'origin',
+          url: 'https://github.com/KettuAI/Kettu',
+          github: { owner: 'KettuAI', repo: 'Kettu' },
+        },
+        defaultBranch: 'main',
+        push: {
+          kind: 'remote',
+          remote: 'origin',
+          github: { owner: 'KettuAI', repo: 'Kettu' },
+          branch: 'feat/board-git',
+          setUpstream: false,
+        },
+        lastFetchedAt: 1000,
+        updatedAt: 1000,
+        stale: false,
+      },
+    }
+    mockReplicas.parent = {
+      state: {
+        ...threadWithArtifact('parent', 'art-1', 'Notes'),
+        order: [],
+        byId: {},
+        session: {
+          ...threadWithArtifact('parent', 'art-1', 'Notes').session,
+          background: [
+            {
+              id: 'bg-1',
+              kind: 'shell',
+              title: 'pnpm dev',
+              command: 'pnpm dev',
+              status: 'running',
+              startedAt: 10_000,
+              endedAt: null,
+              summary: null,
+              entryId: undefined,
+            },
+          ],
+        },
+      },
+    }
+
+    const html = renderBoard()
+
+    expect(html).toContain('data-section="git"')
+    expect(html).toContain('kb-git-trigger')
+    expect(html).not.toContain('kb-proj__stat')
+    expect(html).toContain('feat/board-git')
+    expect(html).toContain('git.worktree')
+    expect(html).toContain('git.pull')
+    expect(html).toContain('git.push')
+    expect(html).toContain('git.createPr')
+    expect(html).toContain('git.diffCount')
+    expect(html.indexOf('kb-project-card')).toBeLessThan(html.indexOf('data-section="git"'))
+    expect(html.indexOf('data-section="git"')).toBeLessThan(
+      html.indexOf('data-section="terminals"'),
+    )
+    expect(html).not.toContain('kb-git-unpub')
+
+    // Unpublished branch/repo displays the cloud indicator in the Git section.
+    mockGitStatus = {
+      '/Users/dev/kettu': {
+        ...(mockGitStatus['/Users/dev/kettu'] as Record<string, unknown>),
+        upstream: null,
+        push: { kind: 'publish-branch', remote: 'origin', branch: 'feat/board-git' },
+      },
+    }
+    const unpubHtml = renderBoard()
+    expect(unpubHtml).toContain('kb-git-unpub')
+    expect(unpubHtml).toContain('git.unpublished')
   })
 })

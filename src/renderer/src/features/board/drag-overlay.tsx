@@ -19,7 +19,29 @@ import './drag-overlay.css'
 
 const TOP_TRASH_HEIGHT = 96
 const SETTLE_DURATION_MS = 230
-const DISCARD_DURATION_MS = 240
+const DISCARD_DURATION_MS = 700
+
+interface SparkSpec {
+  x: number
+  y: number
+  delayMs: number
+  sizePx: number
+  tone: 'fox' | 'warn' | 'success' | 'focus' | 'merged' | 'danger'
+}
+
+const TRASH_FIREWORK_SPARKS: readonly SparkSpec[] = [
+  { x: 0, y: -58, delayMs: 155, sizePx: 6, tone: 'fox' },
+  { x: 38, y: -48, delayMs: 175, sizePx: 5, tone: 'warn' },
+  { x: 60, y: -16, delayMs: 165, sizePx: 6, tone: 'focus' },
+  { x: 54, y: 24, delayMs: 195, sizePx: 5, tone: 'success' },
+  { x: 28, y: 48, delayMs: 175, sizePx: 5, tone: 'merged' },
+  { x: -26, y: 50, delayMs: 190, sizePx: 5, tone: 'warn' },
+  { x: -56, y: 22, delayMs: 170, sizePx: 6, tone: 'fox' },
+  { x: -59, y: -20, delayMs: 195, sizePx: 5, tone: 'danger' },
+  { x: -35, y: -49, delayMs: 170, sizePx: 6, tone: 'merged' },
+  { x: 18, y: -44, delayMs: 215, sizePx: 4, tone: 'success' },
+  { x: -18, y: -43, delayMs: 225, sizePx: 4, tone: 'focus' },
+]
 
 interface GhostPose {
   x: number
@@ -45,6 +67,9 @@ interface DiscardingDrop {
   fromCenterY: number
   fromAngle: number
   fromScale: number
+  fromOpacity: number
+  fromTrashWidth?: number
+  fromTrashHeight?: number
   toCenterX: number
   toCenterY: number
   desktopStyle?: { left: number; top: number; maxWidth: number }
@@ -69,7 +94,15 @@ function findThreadBodyRect(sessionId: string): DOMRect | null {
     exact ??
     document.querySelector<HTMLElement>('[data-thread-body]') ??
     document.querySelector<HTMLElement>('.kp-main-col')
-  return node ? node.getBoundingClientRect() : null
+  if (!node) return null
+  const rect = node.getBoundingClientRect()
+  const stage = node.closest<HTMLElement>(
+    '.ks-session-stage[data-floating-board="true"]:not([data-board-overlay="true"])',
+  )
+  const rail = stage?.querySelector<HTMLElement>('.kb-floating-rail')
+  const railWidth = rail && rail.offsetWidth > 0 ? rail.offsetWidth : 0
+  if (railWidth <= 0 || rect.width <= railWidth) return rect
+  return new DOMRect(rect.left, rect.top, rect.width - railWidth, rect.height)
 }
 
 function desktopTrashStyleFor(sessionId: string) {
@@ -170,7 +203,7 @@ function FloatingSwayGhost({
       if (reduced) {
         posX = target.x
         posY = target.y
-        const staticScale = overTrashRef.current ? 0.9 : overComposerRef.current ? 0.62 : 1
+        const staticScale = overTrashRef.current ? 0.52 : overComposerRef.current ? 0.62 : 1
         poseRef.current = { x: posX, y: posY, angle: 0, scale: staticScale }
         el.style.transform = `translate3d(${posX.toFixed(2)}px, ${posY.toFixed(2)}px, 0) scale(${staticScale})`
         raf = requestAnimationFrame(tick)
@@ -185,7 +218,7 @@ function FloatingSwayGhost({
       prevTargetX = target.x
       smoothVx += (rawVx - smoothVx) * (1 - Math.exp(-16 * dt))
 
-      const swayScale = overComposerRef.current ? 0.4 : 1
+      const swayScale = overComposerRef.current ? 0.4 : overTrashRef.current ? 0.55 : 1
       const velocityTilt = Math.max(-14, Math.min(14, smoothVx * 0.015)) * swayScale
       const elapsed = (now - startTime) / 1000
       const idleWeight = Math.max(0.25, 1 - Math.abs(velocityTilt) / 10)
@@ -198,8 +231,8 @@ function FloatingSwayGhost({
       angularVel += angularAccel * dt
       angle += angularVel * dt
 
-      const targetScale = overTrashRef.current ? 0.9 : overComposerRef.current ? 0.62 : 1.02
-      scale += (targetScale - scale) * (1 - Math.exp(-18 * dt))
+      const targetScale = overTrashRef.current ? 0.52 : overComposerRef.current ? 0.62 : 1.02
+      scale += (targetScale - scale) * (1 - Math.exp(-20 * dt))
 
       poseRef.current = { x: posX, y: posY, angle, scale }
       el.style.transform = `translate3d(${posX.toFixed(2)}px, ${posY.toFixed(2)}px, 0) rotate(${angle.toFixed(2)}deg) scale(${scale.toFixed(3)})`
@@ -329,9 +362,12 @@ function SettlingChipGhost({
   )
 }
 
+const INGEST_SUCK_MS = 160
+
 /**
- * Post-drop delete animation that sucks the dragged card into the Trash icon tile while the Trash
- * zone gives a quick confirmation bounce and fades out cleanly.
+ * Post-drop delete animation: finishes dissolving any remaining dragged card silhouette while
+ * morphing the drop banner into a compact circular trash can that gulps it down, pops a gentle
+ * firework burst of sparks, and settles cleanly away.
  */
 function DiscardingTrashGhost({
   discarding,
@@ -349,38 +385,68 @@ function DiscardingTrashGhost({
   onDone: (id: number) => void
 }) {
   const ghostRef = useRef<HTMLDivElement>(null)
+  const trashBoxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    const trashEl = trashBoxRef.current
+    if (
+      trashEl &&
+      typeof trashEl.animate === 'function' &&
+      discarding.fromTrashWidth &&
+      discarding.fromTrashHeight
+    ) {
+      const targetSize = discarding.isMobile ? 52 : 62
+      trashEl.animate(
+        [
+          {
+            width: `${discarding.fromTrashWidth}px`,
+            height: `${discarding.fromTrashHeight}px`,
+            borderRadius: discarding.isMobile ? '14px' : '20px',
+            padding: discarding.isMobile ? '10px 14px' : '14px 22px',
+          },
+          {
+            width: `${targetSize}px`,
+            height: `${targetSize}px`,
+            borderRadius: '999px',
+            padding: discarding.isMobile ? '7px' : '11px',
+          },
+        ],
+        {
+          duration: 210,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'forwards',
+        },
+      )
+    }
+
     const el = ghostRef.current
-    if (!el) {
-      const timer = setTimeout(() => onDone(discarding.id), DISCARD_DURATION_MS)
-      return () => clearTimeout(timer)
-    }
-
     let raf = 0
-    const startTime = performance.now()
-    const step = (now: number) => {
-      const rawT = Math.min(1, (now - startTime) / DISCARD_DURATION_MS)
-      const eased = 1 - Math.pow(1 - rawT, 3)
+    if (el && discarding.fromOpacity > 0.02) {
+      const startTime = performance.now()
+      const step = (now: number) => {
+        const rawT = Math.min(1, (now - startTime) / INGEST_SUCK_MS)
+        const eased = 1 - Math.pow(1 - rawT, 3)
 
-      const x = discarding.fromCenterX + (discarding.toCenterX - discarding.fromCenterX) * eased
-      const y = discarding.fromCenterY + (discarding.toCenterY - discarding.fromCenterY) * eased
-      const angle = discarding.fromAngle + (-12 - discarding.fromAngle) * eased
-      const scale = discarding.fromScale + (0.16 - discarding.fromScale) * eased
-      const fade = Math.pow(Math.max(0, 1 - rawT), 1.4)
+        const x = discarding.fromCenterX + (discarding.toCenterX - discarding.fromCenterX) * eased
+        const y = discarding.fromCenterY + (discarding.toCenterY - discarding.fromCenterY) * eased
+        const angle = discarding.fromAngle + (-12 - discarding.fromAngle) * eased
+        const scale = discarding.fromScale + (0.14 - discarding.fromScale) * eased
+        const fade = discarding.fromOpacity * Math.pow(Math.max(0, 1 - rawT), 1.6)
 
-      el.style.opacity = fade.toFixed(3)
-      el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotate(${angle.toFixed(2)}deg) scale(${scale.toFixed(3)})`
+        el.style.opacity = fade.toFixed(3)
+        el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotate(${angle.toFixed(2)}deg) scale(${scale.toFixed(3)})`
 
-      if (rawT < 1) {
-        raf = requestAnimationFrame(step)
+        if (rawT < 1) {
+          raf = requestAnimationFrame(step)
+        }
       }
+
+      el.style.opacity = discarding.fromOpacity.toFixed(3)
+      el.style.transform = `translate3d(${discarding.fromCenterX.toFixed(2)}px, ${discarding.fromCenterY.toFixed(2)}px, 0) rotate(${discarding.fromAngle.toFixed(2)}deg) scale(${discarding.fromScale.toFixed(3)})`
+      raf = requestAnimationFrame(step)
     }
 
-    el.style.transform = `translate3d(${discarding.fromCenterX.toFixed(2)}px, ${discarding.fromCenterY.toFixed(2)}px, 0) rotate(${discarding.fromAngle.toFixed(2)}deg) scale(${discarding.fromScale.toFixed(3)})`
-    raf = requestAnimationFrame(step)
-
-    const timer = setTimeout(() => onDone(discarding.id), DISCARD_DURATION_MS + 60)
+    const timer = setTimeout(() => onDone(discarding.id), DISCARD_DURATION_MS)
     return () => {
       cancelAnimationFrame(raf)
       clearTimeout(timer)
@@ -390,6 +456,7 @@ function DiscardingTrashGhost({
   return (
     <>
       <div
+        ref={trashBoxRef}
         className={discarding.isMobile ? 'kb-mobile-trash' : 'kb-desktop-trash'}
         data-dropped=""
         style={!discarding.isMobile ? discarding.desktopStyle : undefined}
@@ -402,15 +469,34 @@ function DiscardingTrashGhost({
           <strong>{discarding.isMobile ? mobileTitle : trashTitle}</strong>
           <span>{discarding.isMobile ? mobileHint : trashSubtitle}</span>
         </span>
+        <span className="kb-trash-firework" aria-hidden>
+          <span className="kb-trash-burst-ring" />
+          {TRASH_FIREWORK_SPARKS.map((spark, index) => (
+            <span
+              key={index}
+              className={cn('kb-trash-spark', `kb-trash-spark--${spark.tone}`)}
+              style={
+                {
+                  '--sx': `${spark.x}px`,
+                  '--sy': `${spark.y}px`,
+                  '--spark-delay': `${spark.delayMs}ms`,
+                  '--spark-size': `${spark.sizePx}px`,
+                } as React.CSSProperties
+              }
+            />
+          ))}
+        </span>
       </div>
-      <div
-        ref={ghostRef}
-        className="kb-drag-ghost kb-drag-ghost--settling"
-        data-over-trash
-        aria-hidden
-      >
-        <GhostContents drag={discarding.drag} />
-      </div>
+      {discarding.fromOpacity > 0.02 && (
+        <div
+          ref={ghostRef}
+          className="kb-drag-ghost kb-drag-ghost--settling"
+          data-over-trash
+          aria-hidden
+        >
+          <GhostContents drag={discarding.drag} />
+        </div>
+      )}
     </>
   )
 }
@@ -474,11 +560,12 @@ export function BoardDragOverlay() {
     y: number,
     isMobile: boolean,
   ) => {
-    const ghostRect = ghostRef.current?.getBoundingClientRect() ?? null
-    const iconRect =
-      trashIconRef.current?.getBoundingClientRect() ??
-      trashRef.current?.getBoundingClientRect() ??
-      null
+    const ghostEl = ghostRef.current
+    const ghostRect = ghostEl?.getBoundingClientRect() ?? null
+    const rawOpacity = ghostEl ? Number.parseFloat(getComputedStyle(ghostEl).opacity) : 1
+    const fromOpacity = Number.isFinite(rawOpacity) ? rawOpacity : 1
+    const trashRect = trashRef.current?.getBoundingClientRect() ?? null
+    const iconRect = trashIconRef.current?.getBoundingClientRect() ?? trashRect
     const fromCenterX = ghostRect ? ghostRect.left + ghostRect.width / 2 : x
     const fromCenterY = ghostRect ? ghostRect.top + ghostRect.height / 2 : y
     const toCenterX = iconRect ? iconRect.left + iconRect.width / 2 : x
@@ -494,6 +581,9 @@ export function BoardDragOverlay() {
         fromCenterY,
         fromAngle: angle,
         fromScale: scale,
+        fromOpacity,
+        fromTrashWidth: trashRect ? Math.round(trashRect.width) : undefined,
+        fromTrashHeight: trashRect ? Math.round(trashRect.height) : undefined,
         toCenterX,
         toCenterY,
         desktopStyle: !isMobile ? desktopTrashStyleFor(current.sessionId) : undefined,

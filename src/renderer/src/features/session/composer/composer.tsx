@@ -140,14 +140,18 @@ export function Composer({
   session,
   agentName: ownName,
   mustSwitch = false,
+  floatingBoardVisible = false,
 }: {
   session: SessionView
   agentName: string
   mustSwitch?: boolean
+  /** True while the floating right-hand board is open (not closed, not Side mode, not phone). */
+  floatingBoardVisible?: boolean
 }) {
   const { t, i18n } = useTranslation(['composer', 'session', 'bots'])
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
+  const hideTrayPlace = isBotMain || floatingBoardVisible
   const botsById = useBotsStore((s) => s.byId)
   // Bot 主对话时解析所属 Bot，用于在输入区左下工具栏挂载受管项目速选芯片
   const mainBot = isBotMain && session.bot?.botId ? (botsById[session.bot.botId] ?? null) : null
@@ -1214,7 +1218,7 @@ export function Composer({
         foot={
           <div className="ui-as-composer__tray kettu-tray">
             <TrayStyles />
-            {!isBotMain && (
+            {!hideTrayPlace && (
               <span className="kettu-tray__group">
                 <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
                 <BranchTrayLink projectPath={folder} sessionId={sessionId} />
@@ -1227,7 +1231,7 @@ export function Composer({
             )}
             <span
               className={
-                isBotMain
+                hideTrayPlace
                   ? 'kettu-tray__group kettu-tray__group--end ml-auto'
                   : 'kettu-tray__group kettu-tray__group--end'
               }

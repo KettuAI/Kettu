@@ -23,7 +23,7 @@ import {
   setBoardMobileDrag,
   useBoardStore,
 } from '@renderer/stores/board'
-import { loadReference, watchReference } from '@renderer/stores/git'
+import { BOARD_STALE_MS, loadReference, watchReference } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeSidePanel } from '@renderer/stores/view'
 import { Ago } from './row-parts'
@@ -81,11 +81,11 @@ export function BoardStatusRow({
   const suppressClick = useRef(false)
 
   useEffect(() => {
-    loadReference(reference, false, hostId)
-  }, [reference, hostId])
+    loadReference(reference, !settled, hostId, BOARD_STALE_MS)
+  }, [reference, settled, hostId])
 
   useEffect(
-    () => (!settled ? watchReference(reference.url, hostId) : undefined),
+    () => (!settled ? watchReference(reference.url, hostId, 'board') : undefined),
     [settled, reference.url, hostId],
   )
 

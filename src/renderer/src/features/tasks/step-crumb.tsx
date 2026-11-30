@@ -106,7 +106,7 @@ export function StepSentBack({ summary }: { summary: SessionSummary }) {
   const items = [sent.note, ...sent.comments].filter((text): text is string => !!text?.trim())
   const more = items.length > 1 || (items[0]?.length ?? 0) > 100 || !!items[0]?.includes('\n')
   return (
-    <div className="px-8 pt-3">
+    <div className="ks-sent-back px-8 pt-3">
       <div
         className="mx-auto w-full max-w-(--thread-column) rounded-xl bg-(--shell-chip) px-3.5 py-2.5 text-control text-(--shell-ink)"
         data-selectable=""

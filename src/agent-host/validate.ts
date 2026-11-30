@@ -3700,15 +3700,23 @@ export function createValidators(platform: Platform): Validators {
       return { projectPath: absolutePath(o, 'projectPath', platform), paths: gitPaths(o, 'paths') }
     },
     'git.pullRequest': (params) => {
-      const url = string(fields(params), 'url', URL_CHARS)
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
       if (!GITHUB_PULL_REQUEST_URL.test(url))
         throw invalidParams('url is not a GitHub pull request')
-      return { url }
+      if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+        throw invalidParams('fresh must be a boolean')
+      }
+      return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
     },
     'git.issue': (params) => {
-      const url = string(fields(params), 'url', URL_CHARS)
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
       if (githubReferenceOf(url)?.kind !== 'issue') throw invalidParams('url is not a GitHub issue')
-      return { url }
+      if (o.fresh !== undefined && typeof o.fresh !== 'boolean') {
+        throw invalidParams('fresh must be a boolean')
+      }
+      return o.fresh === undefined ? { url } : { url, fresh: o.fresh }
     },
     'git.stack': (params) => {
       const o = fields(params)
@@ -3734,17 +3742,23 @@ export function createValidators(platform: Platform): Validators {
       return { owner, repo, query }
     },
     'git.watchReferences': (params) => {
-      const value = fields(params).urls
-      if (!Array.isArray(value) || value.length > WATCHED_REFERENCES) {
-        throw invalidParams(`urls must be an array of at most ${WATCHED_REFERENCES} addresses`)
+      const o = fields(params)
+      const parseUrlList = (raw: unknown, fieldName: string): string[] => {
+        if (!Array.isArray(raw) || raw.length > WATCHED_REFERENCES) {
+          throw invalidParams(
+            `${fieldName} must be an array of at most ${WATCHED_REFERENCES} addresses`,
+          )
+        }
+        return raw.map((url: unknown, index) => {
+          const at = `${fieldName}[${index}]`
+          const checked = string({ [at]: url }, at, URL_CHARS)
+          if (!githubReferenceOf(checked)) throw invalidParams(`${at} is not a GitHub reference`)
+          return checked
+        })
       }
-      const urls = value.map((url: unknown, index) => {
-        const at = `urls[${index}]`
-        const checked = string({ [at]: url }, at, URL_CHARS)
-        if (!githubReferenceOf(checked)) throw invalidParams(`${at} is not a GitHub reference`)
-        return checked
-      })
-      return { urls }
+      const urls = parseUrlList(o.urls, 'urls')
+      if (o.boardUrls === undefined) return { urls }
+      return { urls, boardUrls: parseUrlList(o.boardUrls, 'boardUrls') }
     },
     'git.avatarUrl': (params) => {
       const login = string(fields(params), 'login', 128)

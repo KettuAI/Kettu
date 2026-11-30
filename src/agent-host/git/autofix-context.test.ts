@@ -347,7 +347,7 @@ describe('GitService independent AutoFix PR watch poll pool', () => {
 
     service.watchAutoFixPullRequest(url, '/tmp/demo-repo')
 
-    await vi.advanceTimersByTimeAsync(15_100)
+    await vi.advanceTimersByTimeAsync(10_100)
     expect(calls).toHaveLength(1)
     expect(calls[0]!.args).toContain(url)
     expect(calls[0]!.cwd).toBe(homedir())
@@ -355,17 +355,17 @@ describe('GitService independent AutoFix PR watch poll pool', () => {
     expect(refs).toHaveLength(1)
     expect(refs[0]).toMatchObject({ kind: 'pull', pullRequest: { state: 'open' } })
 
-    // Cached read uses memory; fresh=true bypasses 60s cache.
+    // Cached read uses memory; fresh=true bypasses cache.
     const cachedRead = await service.pullRequest(url)
     expect(cachedRead.headOid).toBe('sha-1')
     expect(calls).toHaveLength(1)
 
-    // Second background poll fails -> backs off rather than hammering every 15s (wait checks=pending is 60s->clamped 45s)
-    await vi.advanceTimersByTimeAsync(45_100)
+    // Second background poll fails -> backs off rather than hammering every 10s (steady cadence is 20s)
+    await vi.advanceTimersByTimeAsync(20_100)
     expect(calls).toHaveLength(2)
 
-    // After first failure, backoff delay is 15_000ms before retrying again
-    await vi.advanceTimersByTimeAsync(15_100)
+    // After first failure, backoff delay is 10_000ms before retrying again
+    await vi.advanceTimersByTimeAsync(10_100)
     expect(calls).toHaveLength(3)
     expect(refs.length).toBeGreaterThanOrEqual(2)
 
@@ -374,7 +374,7 @@ describe('GitService independent AutoFix PR watch poll pool', () => {
     expect(freshPr.state).toBe('merged')
 
     // Subsequent poll finds MERGED or unwatch stops polling cleanly
-    await vi.advanceTimersByTimeAsync(45_100)
+    await vi.advanceTimersByTimeAsync(20_100)
     expect(emitted.at(-1)?.state).toBe('merged')
 
     // Non-open PR must stop the poll pool automatically
@@ -384,7 +384,7 @@ describe('GitService independent AutoFix PR watch poll pool', () => {
     await service.dispose()
   })
 
-  it('polls pending checks every 15s and resets slow timer immediately after resetDelay', async () => {
+  it('polls pending checks every 10s and resets slow timer immediately after resetDelay', async () => {
     vi.useFakeTimers()
     const url = 'https://github.com/acme/repo/pull/88'
     let pollCount = 0
@@ -432,23 +432,23 @@ describe('GitService independent AutoFix PR watch poll pool', () => {
     const service = createGitService({ env: process.env, log: () => {} }, { exec })
     service.watchAutoFixPullRequest(url, '/tmp/demo-repo')
 
-    await vi.advanceTimersByTimeAsync(15_100)
+    await vi.advanceTimersByTimeAsync(10_100)
     expect(pollCount).toBe(1)
 
-    // Pending checks stay at 15s cadence instead of being clamped to 45s.
-    await vi.advanceTimersByTimeAsync(15_100)
+    // Pending checks stay at 10s cadence instead of being slowed to 20s.
+    await vi.advanceTimersByTimeAsync(10_100)
     expect(pollCount).toBe(2)
 
-    // After poll 2 returns pending, wait -> poll 3 returns passing (schedules 45s next timer).
-    await vi.advanceTimersByTimeAsync(15_100)
+    // After poll 2 returns pending, wait -> poll 3 returns passing (schedules 20s next timer).
+    await vi.advanceTimersByTimeAsync(10_100)
     expect(pollCount).toBe(3)
 
-    // Advancing only 5s should NOT poll again yet; calling resetDelay schedules 15s immediately.
+    // Advancing only 5s should NOT poll again yet; calling resetDelay schedules 10s immediately.
     await vi.advanceTimersByTimeAsync(5_000)
     expect(pollCount).toBe(3)
     service.watchAutoFixPullRequest(url, '/tmp/demo-repo', { resetDelay: true })
 
-    await vi.advanceTimersByTimeAsync(15_100)
+    await vi.advanceTimersByTimeAsync(10_100)
     expect(pollCount).toBe(4)
 
     await service.dispose()
@@ -536,17 +536,17 @@ describe('GitService independent AutoFix PR watch poll pool', () => {
     const service = createGitService({ env: process.env, log: () => {} }, { exec })
     service.watchAutoFixPullRequest(url, '/tmp/demo-repo')
 
-    await vi.advanceTimersByTimeAsync(15_100)
+    await vi.advanceTimersByTimeAsync(10_100)
     await firstPollEntered
     expect(pollCount).toBe(1)
 
-    // Request resetDelay WHILE poll 1 is still inflight; poll 1 returns passing (normally 45s).
+    // Request resetDelay WHILE poll 1 is still inflight; poll 1 returns passing (normally 20s).
     service.watchAutoFixPullRequest(url, '/tmp/demo-repo', { resetDelay: true })
     finishFirstPoll()
     await Promise.resolve()
     await Promise.resolve()
 
-    await vi.advanceTimersByTimeAsync(15_100)
+    await vi.advanceTimersByTimeAsync(10_100)
     expect(pollCount).toBe(2)
 
     const samplePr = mapPullRequest({

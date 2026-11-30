@@ -2422,9 +2422,9 @@ export interface HostContract {
   }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   'git.discardChanges': { params: { projectPath: string; paths: string[] }; result: GitOperation }
-  'git.pullRequest': { params: { url: string }; result: PullRequest }
+  'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
-  'git.issue': { params: { url: string }; result: IssueLookup }
+  'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
   // A github.com pull request stack URL; degrades cleanly when unsupported or unreadable.
   'git.stack': { params: { url: string; fresh?: boolean }; result: PullRequestStackLookup }
   // Lists recent issues/PRs for a GitHub repository, or searches them by number or title.
@@ -2432,7 +2432,7 @@ export interface HostContract {
     params: { owner: string; repo: string; query: string }
     result: RepositoryReferenceSearchResult
   }
-  'git.watchReferences': { params: { urls: string[] }; result: void }
+  'git.watchReferences': { params: { urls: string[]; boardUrls?: string[] }; result: void }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }

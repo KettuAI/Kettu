@@ -1,8 +1,8 @@
 // Board section layout, bounded status priority tiers and extension slot contracts shared by
 // the renderer and plugin integrations.
 
-/** The four flat sections of a session's board, in their default display order. */
-export const BOARD_SECTION_IDS = ['agents', 'terminals', 'status', 'artifacts'] as const
+/** The five flat sections of a session's board, in their default display order. */
+export const BOARD_SECTION_IDS = ['git', 'agents', 'terminals', 'status', 'artifacts'] as const
 
 export type BoardSectionId = (typeof BOARD_SECTION_IDS)[number]
 
@@ -111,7 +111,10 @@ export function normalizeBoardSectionOrder(order: unknown): BoardSectionId[] {
     }
   }
   for (const id of BOARD_SECTION_IDS) {
-    if (!seen.has(id)) out.push(id)
+    if (!seen.has(id)) {
+      if (id === 'git') out.unshift(id)
+      else out.push(id)
+    }
   }
   return out
 }

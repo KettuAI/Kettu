@@ -531,9 +531,9 @@ export function mapBranchPullRequests(raw: unknown): Map<string, BranchPullReque
   return byBranch
 }
 
-/** How long to wait before asking again: checks that are running change quickly. */
+/** How long a live session/board waits before polling its branch PR again. */
 export function nextPollDelayMs(pr: PullRequest | null): number {
-  return pr?.checks.state === 'pending' ? 60_000 : 300_000
+  return pr?.checks.state === 'pending' ? 30_000 : 60_000
 }
 
 const RECENT_REFERENCES_QUERY = `query($owner: String!, $repo: String!) {
