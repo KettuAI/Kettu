@@ -4365,7 +4365,10 @@ export class AgentManager {
     const wasRequired = slot.signIn === 'required'
     const before = slot.account
     const enriched =
-      slot.def.id === 'antigravity' && !account.email && slot.agyEmail
+      slot.def.id === 'antigravity' &&
+      !account.email &&
+      slot.agyEmail &&
+      (this.ownHome(slot) || !slot.runtime?.init.capabilities.authStatus)
         ? { ...account, email: slot.agyEmail }
         : account
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
@@ -5130,7 +5133,7 @@ export class AgentManager {
           changed = true
         }
       }
-    } else if (!slot.account?.email) {
+    } else if (!slot.account?.email && !slot.runtime?.init.capabilities.authStatus) {
       // Default Antigravity agent: read-only log lookup fallback when the process reports no email,
       // so we never trigger OS keychain prompts or override live `auth/status` identity.
       const logInfo = await readAgyLogIdentity(home, this.deps.platform).catch(() => ({
@@ -5601,6 +5604,7 @@ export class AgentManager {
         const ownHome = this.ownHome(slot)
         const canReadLimits =
           this.hasLimits(agentId) &&
+          (afterSignIn || slot.signIn !== 'required') &&
           (ownHome ? slot.agyTokenPresent : antigravityLimitsRead(slot.signInMethod) === 'read')
         if (canReadLimits) {
           if (afterSignIn) slot.limitsReadAt = 0
