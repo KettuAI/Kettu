@@ -2,7 +2,7 @@
 // processes and whether the last run ended unexpectedly.
 
 import { app, crashReporter, type WebContents } from 'electron'
-import { promises as fs, rmSync } from 'node:fs'
+import { promises as fs, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   flushLogSync,
@@ -33,6 +33,8 @@ let noticeClosed = false
 // Set once Kettu enters an irreversible clean exit or OS shutdown, so the next run does not
 // report an unexpected end even if the OS or an installer terminates the process before exit.
 let quitCleanly = false
+// Set between Windows WM_QUERYENDSESSION and either WM_ENDSESSION(TRUE) or cancellation.
+let sessionEndingPending = false
 let runningMarker: string | null = null
 let exitListenerAttached = false
 
@@ -69,20 +71,54 @@ export function isStaleUpdateMarker(
 function removeRunningMarkerSync(): void {
   if (!runningMarker) return
   try {
-    rmSync(runningMarker, { force: true })
+    rmSync(runningMarker, { force: true, maxRetries: 3, retryDelay: 10 })
   } catch {
     // The next run reports an unexpected end, which is better than none.
   }
 }
 
 /**
+ * Temporarily removes the running marker when Windows sends WM_QUERYENDSESSION so an aggressive
+ * OS shutdown that terminates the process before WM_ENDSESSION does not trigger a false crash
+ * banner. Restored by `cancelPendingSessionEnd()` if the user cancels the shutdown.
+ */
+export function markPendingSessionEnd(reasons?: readonly string[]): void {
+  if (quitCleanly) return
+  sessionEndingPending = true
+  removeRunningMarkerSync()
+  log.info(
+    'Windows session end queried',
+    reasons && reasons.length > 0 ? { reasons: [...reasons] } : undefined,
+  )
+  flushLogSync()
+}
+
+/**
+ * Restores the running marker if a Windows shutdown or logoff was cancelled after
+ * WM_QUERYENDSESSION, preserving real crash detection for the rest of the run.
+ */
+export function cancelPendingSessionEnd(): void {
+  if (quitCleanly || !sessionEndingPending) return
+  sessionEndingPending = false
+  if (runningMarker) {
+    try {
+      writeFileSync(runningMarker, formatRunningMarker(process.pid, app.getVersion()))
+    } catch {
+      // Ignore write failures; the next run only skips the crash notice at worst.
+    }
+  }
+  log.info('Windows session end cancelled; restored running marker')
+}
+
+/**
  * Marks this run as exiting cleanly, removes the running marker immediately, and flushes buffered
- * main-process logs. Calling this on `session-end`, `will-quit`, and once `QuitFlow` completes
- * shutdown avoids false unexpected-exit warnings when Windows shutdown or an updater ends the
- * process before Node's `exit` event fires.
+ * main-process logs. Calling this on `session-end`, `will-quit`, and once `QuitFlow` enters an
+ * irreversible shutdown avoids false unexpected-exit warnings when Windows shutdown or an updater
+ * ends the process before Node's `exit` event fires.
  */
 export function markCleanExit(): void {
   quitCleanly = true
+  sessionEndingPending = false
   removeRunningMarkerSync()
   flushLogSync()
 }
@@ -132,12 +168,12 @@ export async function markRunning(argv: readonly string[] = process.argv): Promi
       log.warn('The last run ended unexpectedly', { since: new Date(stat.mtimeMs).toISOString() })
     }
   }
-  if (quitCleanly) {
+  if (quitCleanly || sessionEndingPending) {
     removeRunningMarkerSync()
     return
   }
   await fs.writeFile(marker, formatRunningMarker(process.pid, app.getVersion()))
-  if (quitCleanly) {
+  if (quitCleanly || sessionEndingPending) {
     removeRunningMarkerSync()
     return
   }

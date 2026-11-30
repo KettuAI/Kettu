@@ -3,7 +3,13 @@ import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { WindowsSessionEndWatcher, type SessionEndWindow } from './windows-session-end'
+import {
+  attachWindowsSessionEndListeners,
+  isZeroWinParam,
+  WM_ENDSESSION,
+  WindowsSessionEndWatcher,
+  type SessionEndWindow,
+} from './windows-session-end'
 
 const state = vi.hoisted(() => ({
   userData: '',
@@ -146,6 +152,67 @@ describe('app-log running marker and clean exit handling', () => {
     expect(existsSync(join(dir, 'running'))).toBe(false)
   })
 
+  it('removes the running marker on query-session-end so forced Windows shutdown does not false-positive', async () => {
+    const dir = ensureUserData()
+    const mod = await loadAppLog()
+    await mod.markRunning(['Kettu.exe'])
+
+    const marker = join(dir, 'running')
+    expect(existsSync(marker)).toBe(true)
+
+    mod.markPendingSessionEnd(['shutdown'])
+    expect(existsSync(marker)).toBe(false)
+    expect(state.flushLogSync).toHaveBeenCalledTimes(1)
+
+    // Process is terminated before WM_ENDSESSION arrives: next launch must not warn.
+    const nextRun = await loadAppLog()
+    await nextRun.markRunning(['Kettu.exe'])
+    expect(nextRun.lastUnexpectedExit()).toBeNull()
+    expect(nextRun.unexpectedExitNotice()).toBeNull()
+  })
+
+  it('restores the running marker if Windows shutdown is cancelled after query-session-end', async () => {
+    const dir = ensureUserData()
+    const mod = await loadAppLog()
+    await mod.markRunning(['Kettu.exe'])
+
+    const marker = join(dir, 'running')
+    mod.markPendingSessionEnd(['shutdown'])
+    expect(existsSync(marker)).toBe(false)
+
+    // User cancels OS shutdown -> WM_ENDSESSION(FALSE) restores crash detection.
+    mod.cancelPendingSessionEnd()
+    expect(existsSync(marker)).toBe(true)
+    expect(readFileSync(marker, 'utf8')).toBe(`${process.pid}\n0.1.28`)
+
+    // A later hard crash is still detected accurately.
+    const nextRun = await loadAppLog()
+    await nextRun.markRunning(['Kettu.exe'])
+    expect(nextRun.lastUnexpectedExit()).not.toBeNull()
+  })
+
+  it('does not restore the running marker once markCleanExit confirms session shutdown', async () => {
+    const dir = ensureUserData()
+    const mod = await loadAppLog()
+    await mod.markRunning(['Kettu.exe'])
+
+    const marker = join(dir, 'running')
+    mod.markPendingSessionEnd(['logoff'])
+    mod.markCleanExit()
+    mod.cancelPendingSessionEnd()
+
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it('does not write a marker if query-session-end fires before markRunning finishes', async () => {
+    const dir = ensureUserData()
+    const mod = await loadAppLog()
+    mod.markPendingSessionEnd(['shutdown'])
+    await mod.markRunning(['Kettu.exe'])
+
+    expect(existsSync(join(dir, 'running'))).toBe(false)
+  })
+
   it('still detects real crashes when the previous run leaves a marker without clean exit', async () => {
     const dir = ensureUserData()
     const firstRun = await loadAppLog()
@@ -224,6 +291,7 @@ describe('app-log running marker and clean exit handling', () => {
 describe('WindowsSessionEndWatcher', () => {
   class FakeSessionWindow extends EventEmitter implements SessionEndWindow {
     destroyed = false
+    private readonly hooks = new Map<number, (wParam: Buffer, lParam: Buffer) => void>()
 
     isDestroyed(): boolean {
       return this.destroyed
@@ -234,7 +302,82 @@ describe('WindowsSessionEndWatcher', () => {
       this.destroyed = true
       this.emit('closed')
     }
+
+    hookWindowMessage(message: number, callback: (wParam: Buffer, lParam: Buffer) => void): void {
+      this.hooks.set(message, callback)
+    }
+
+    triggerHook(message: number, wParam: Buffer, lParam = Buffer.alloc(8)): void {
+      this.hooks.get(message)?.(wParam, lParam)
+    }
   }
+
+  it('classifies zero and non-zero Win32 WPARAM buffers across 32-bit and 64-bit widths', () => {
+    expect(isZeroWinParam(Buffer.alloc(4, 0))).toBe(true)
+    expect(isZeroWinParam(Buffer.alloc(8, 0))).toBe(true)
+    expect(isZeroWinParam(Buffer.from([1, 0, 0, 0]))).toBe(false)
+    expect(isZeroWinParam(Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]))).toBe(false)
+    expect(isZeroWinParam(Buffer.alloc(0))).toBe(false)
+  })
+
+  it('attaches query-session-end, session-end, and WM_ENDSESSION cancel hooks on win32', () => {
+    const win = new FakeSessionWindow()
+    const onQuerySessionEnd = vi.fn()
+    const onSessionEnd = vi.fn()
+    const onSessionEndCancelled = vi.fn()
+
+    attachWindowsSessionEndListeners(
+      win,
+      { onQuerySessionEnd, onSessionEnd, onSessionEndCancelled },
+      'win32',
+    )
+
+    win.emit('query-session-end', { reasons: ['shutdown'] })
+    expect(onQuerySessionEnd).toHaveBeenCalledWith(['shutdown'])
+
+    // wParam = 0 means Windows shutdown was cancelled.
+    win.triggerHook(WM_ENDSESSION, Buffer.alloc(8, 0))
+    expect(onSessionEndCancelled).toHaveBeenCalledTimes(1)
+
+    // wParam = 1 means Windows shutdown is proceeding; cancel handler must not fire.
+    win.triggerHook(WM_ENDSESSION, Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]))
+    expect(onSessionEndCancelled).toHaveBeenCalledTimes(1)
+
+    win.emit('session-end', { reasons: ['shutdown'] })
+    expect(onSessionEnd).toHaveBeenCalledWith(['shutdown'])
+  })
+
+  it('forwards query-session-end and WM_ENDSESSION(FALSE) cancellation from the hidden tray watcher', () => {
+    const created: FakeSessionWindow[] = []
+    const onQuerySessionEnd = vi.fn()
+    const onSessionEnd = vi.fn()
+    const onSessionEndCancelled = vi.fn()
+    const watcher = new WindowsSessionEndWatcher({
+      platform: 'win32',
+      onQuerySessionEnd,
+      onSessionEnd,
+      onSessionEndCancelled,
+      createWindow: () => {
+        const win = new FakeSessionWindow()
+        created.push(win)
+        return win
+      },
+    })
+
+    watcher.ensureHiddenWatcher()
+    expect(created).toHaveLength(1)
+
+    created[0].emit('query-session-end', { reasons: ['logoff'] })
+    expect(onQuerySessionEnd).toHaveBeenCalledWith(['logoff'])
+
+    created[0].triggerHook(WM_ENDSESSION, Buffer.alloc(8, 0))
+    expect(onSessionEndCancelled).toHaveBeenCalledTimes(1)
+
+    created[0].emit('session-end', { reasons: ['logoff'] })
+    expect(onSessionEnd).toHaveBeenCalledWith(['logoff'])
+    // Must not destroy the window synchronously inside its own WM_ENDSESSION handler.
+    expect(created[0].isDestroyed()).toBe(false)
+  })
 
   it('does nothing on non-Windows platforms', () => {
     const createWindow = vi.fn(() => new FakeSessionWindow())

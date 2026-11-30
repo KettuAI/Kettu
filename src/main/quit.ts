@@ -41,6 +41,12 @@ export interface QuitDeps {
   captureUpdateResume?(timeoutMs: number): Promise<void>
   /** Clears any staged update-resume file when an update restart fails, cancels, or is skipped. */
   clearUpdateResume?(): Promise<void>
+  /**
+   * Runs as soon as quitting becomes irreversible (before `shutDown()` or right when a Windows
+   * update installer launches), clearing the running marker early so an OS or installer kill
+   * mid-shutdown does not trigger a false unexpected-exit notice.
+   */
+  onExitCommitted?(): void
   /** Runs once shutdown is finished and quitting is irreversible, before handing off to quit/update. */
   onCleanExit?(): void
   installUpdate(): Promise<void>
@@ -65,6 +71,7 @@ export interface QuitDeps {
   onUpdateRestarting?(info: {
     requestId: string | null
     initiator: UpdateInitiator
+    onInstallerLaunched?: () => void
   }): Promise<UpdateRestartPrepareResult> | UpdateRestartPrepareResult | void
 }
 
@@ -407,9 +414,19 @@ export class QuitFlow {
     } else {
       await this.deps.clearUpdateResume?.().catch(() => {})
     }
+    let exitCommitted = false
+    const commitExit = (): void => {
+      if (exitCommitted) return
+      exitCommitted = true
+      this.deps.onExitCommitted?.()
+    }
     let prepareResult: UpdateRestartPrepareResult = 'proceed'
     if (reason === 'update' && !this.systemShuttingDown && this.deps.onUpdateRestarting) {
-      const prepared = await this.deps.onUpdateRestarting({ requestId, initiator })
+      const prepared = await this.deps.onUpdateRestarting({
+        requestId,
+        initiator,
+        onInstallerLaunched: commitExit,
+      })
       if (prepared) prepareResult = prepared
       if (prepareResult === 'aborted') {
         if (capturedUpdateResume) await this.deps.clearUpdateResume?.().catch(() => {})
@@ -417,6 +434,7 @@ export class QuitFlow {
         return
       }
     }
+    commitExit()
     const started = performance.now()
     await this.deps.shutDown()
     log.info(`Hosts stopped and state flushed in ${(performance.now() - started).toFixed(1)} ms`)

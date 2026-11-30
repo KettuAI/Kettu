@@ -253,6 +253,9 @@ function createHarness(options: HarnessOptions = {}) {
   const shutDown = vi.fn(async () => {
     order.push('shutDown')
   })
+  const onExitCommitted = vi.fn(() => {
+    order.push('onExitCommitted')
+  })
   const onCleanExit = vi.fn(() => {
     order.push('onCleanExit')
   })
@@ -292,6 +295,7 @@ function createHarness(options: HarnessOptions = {}) {
     busyTerminals: async () => busyTerminals,
     captureUpdateResume,
     clearUpdateResume,
+    onExitCommitted,
     shutDown,
     onCleanExit,
     installUpdate: async () => {
@@ -347,6 +351,7 @@ function createHarness(options: HarnessOptions = {}) {
     order,
     captureUpdateResume,
     clearUpdateResume,
+    onExitCommitted,
     shutDown,
     onCleanExit,
     flushRemoteEvents,
@@ -566,6 +571,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(h.order).toEqual([
       'captureUpdateResume',
       'flushRemoteEvents',
+      'onExitCommitted',
       'shutDown',
       'onCleanExit',
       'installUpdate',
@@ -862,6 +868,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     })
     expect(cancelled.state.kind).toBe('ready')
     expect(h.clearUpdateResume).toHaveBeenCalledTimes(1)
+    expect(h.onExitCommitted).not.toHaveBeenCalled()
     expect(h.shutDown).not.toHaveBeenCalled()
     expect(mockState.quit).not.toHaveBeenCalled()
   })
@@ -893,9 +900,15 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(phases).toContain('awaiting_host_confirmation')
     expect(phases).toContain('restarting')
     expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
+    expect(h.onExitCommitted).toHaveBeenCalledTimes(1)
     expect(h.shutDown).toHaveBeenCalledTimes(1)
     expect(h.onCleanExit).toHaveBeenCalledTimes(1)
     expect(mockState.quit).toHaveBeenCalledTimes(1)
+    // Clean exit must be committed right after the installer launches, before the final flushRemoteEvents and shutDown.
+    expect(h.order.indexOf('onExitCommitted')).toBeLessThan(
+      h.order.lastIndexOf('flushRemoteEvents'),
+    )
+    expect(h.order.indexOf('onExitCommitted')).toBeLessThan(h.order.indexOf('shutDown'))
     // Because Windows installer was already launched via elevation, quitAndInstall must not run a second time.
     expect(mockState.autoUpdater!.quitAndInstall).not.toHaveBeenCalled()
   })
@@ -933,6 +946,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       by: 'host',
     })
     expect(h.clearUpdateResume).toHaveBeenCalledTimes(1)
+    expect(h.onExitCommitted).not.toHaveBeenCalled()
     expect(h.shutDown).not.toHaveBeenCalled()
     expect(mockState.quit).not.toHaveBeenCalled()
   })
