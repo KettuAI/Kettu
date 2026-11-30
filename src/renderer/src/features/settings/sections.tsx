@@ -21,10 +21,13 @@ import { originLabel } from '@shared/browser'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
+  AUTO_EXPAND_DEPTHS,
+  AUTO_EXPAND_TOOLS,
   CODE_SIZES,
   DEFAULT_SETTINGS,
   NEW_SESSION_LISTS,
   RUNNING_SENDS,
+  THOUGHT_EXPAND_MODES,
   ZOOM_LEVELS,
   stepZoom,
   type LightModel,
@@ -460,6 +463,67 @@ export function PromptCacheDropNotice({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(v) => apply({ thread: { promptCacheDropNotice: v } })}
+      />
+    </>
+  )
+}
+
+export function ThoughtExpandChoice({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().thread.thoughtExpand
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={label}
+        value={value}
+        options={THOUGHT_EXPAND_MODES.map((mode) => ({
+          value: mode,
+          label: t(`general.thoughtExpand.${mode}`),
+        }))}
+        onChange={(v) => apply({ thread: { thoughtExpand: v } })}
+      />
+    </>
+  )
+}
+
+export function AutoExpandToolsChoice({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().thread.autoExpandTools
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={label}
+        value={value}
+        options={AUTO_EXPAND_TOOLS.map((mode) => ({
+          value: mode,
+          label: t(`general.autoExpandTools.${mode}`),
+        }))}
+        onChange={(v) => apply({ thread: { autoExpandTools: v } })}
+      />
+    </>
+  )
+}
+
+export function AutoExpandDepthChoice({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const { autoExpandTools, autoExpandDepth } = useSettings().thread
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={label}
+        value={autoExpandDepth}
+        disabled={autoExpandTools === 'none'}
+        options={AUTO_EXPAND_DEPTHS.map((depth) => ({
+          value: depth,
+          label: t(`general.autoExpandDepth.${depth}`),
+        }))}
+        onChange={(v) => apply({ thread: { autoExpandDepth: v } })}
       />
     </>
   )

@@ -30,7 +30,12 @@ import {
 import { StepCard, StepStub } from './tool-call'
 import { useToolCallLabels, type StepFacts } from './tool-call-model'
 import { cachedStats, useDiffStats } from './use-diff-stats'
-import { useOpenedOnce } from './use-opened'
+import {
+  expandPrefsKey,
+  shouldAutoExpandRun,
+  useAutoExpand,
+  useThreadExpandPrefs,
+} from './use-opened'
 
 interface RunGroupProps {
   sessionId: string
@@ -159,7 +164,14 @@ export const RunGroup = memo(function RunGroup({
   const snapshot = useRunSnapshot(sessionId, entryIds, latest)
   // Loads the counts of every edit's diffs, which the line then reads from the cache.
   useDiffStats(snapshot.diffs)
-  const [opened, onOpenChange, opening] = useOpenedOnce()
+  const prefs = useThreadExpandPrefs()
+  const autoOpen = snapshot.items.length > 1 && shouldAutoExpandRun(snapshot.items, prefs)
+  const {
+    open: groupOpen,
+    opened,
+    onOpenChange,
+    opening,
+  } = useAutoExpand(autoOpen, expandPrefsKey(prefs))
   // A first open mounts the steps a window can show, with their entrance; the rest follow in a
   // transition, without one.
   const [shownSteps, setShownSteps] = useState(Number.POSITIVE_INFINITY)
@@ -285,6 +297,7 @@ export const RunGroup = memo(function RunGroup({
       duration={computed.summary.running ? undefined : computed.total}
       icons={computed.icons}
       trail={trail}
+      open={groupOpen}
       onOpenChange={open}
     >
       {snapshot.items.map((item, index) => card(item, index, !opened || index >= shownSteps))}

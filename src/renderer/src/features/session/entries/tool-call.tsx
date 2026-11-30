@@ -14,7 +14,12 @@ import { entryPictures } from './row-pictures'
 import { RowThumbs } from './row-thumbs'
 import { ThoughtBody, ToolBody, ToolSummary } from './tool-call-parts'
 import { toolHasBody, type StepFacts } from './tool-call-model'
-import { useOpenedOnce } from './use-opened'
+import {
+  expandPrefsKey,
+  shouldAutoExpandStep,
+  useAutoExpand,
+  useThreadExpandPrefs,
+} from './use-opened'
 
 /**
  * Stands in for a step's card while its group is folded. The group's line reads the icon, status
@@ -60,7 +65,10 @@ export function StepCard({
   const { t } = useTranslation('session')
   // A step that arrived while shown draws its part of a run's timeline in (session.css).
   const [fresh] = useState(() => isFresh(sessionId, entry.id))
-  const [opened, onOpenChange, opening] = useOpenedOnce(status)
+  const prefs = useThreadExpandPrefs()
+  const autoOpen = shouldAutoExpandStep(entry, status, prefs)
+  const { open, opened, onOpenChange, opening } = useAutoExpand(autoOpen, expandPrefsKey(prefs))
+  const openOnError = prefs.autoExpandTools !== 'none' && prefs.autoExpandDepth !== 'groups'
   const facts = {
     status,
     startedAt,
@@ -84,6 +92,8 @@ export function StepCard({
     return (
       <ToolCallCard
         {...facts}
+        open={open}
+        openOnError={openOnError}
         name={label.verb ?? label.target ?? entry.title}
         summary={
           label.verb && label.target ? (
@@ -110,7 +120,15 @@ export function StepCard({
     return <MemoryStep sessionId={sessionId} entry={entry} card={facts} />
   }
   if (entry.kind === 'thought') {
-    return <ThoughtStepCard sessionId={sessionId} entry={entry} facts={facts} opened={opened} />
+    return (
+      <ThoughtStepCard
+        sessionId={sessionId}
+        entry={entry}
+        facts={facts}
+        open={open}
+        opened={opened}
+      />
+    )
   }
   return null
 }
@@ -119,11 +137,13 @@ function ThoughtStepCard({
   sessionId,
   entry,
   facts,
+  open,
   opened,
 }: {
   sessionId: string
   entry: Extract<ThreadEntry, { kind: 'thought' }>
   facts: Omit<Parameters<typeof ToolCallCard>[0], 'name' | 'summary' | 'children'>
+  open: boolean
   opened: boolean
 }) {
   const { t, i18n } = useTranslation('session')
@@ -140,6 +160,8 @@ function ThoughtStepCard({
   return (
     <ToolCallCard
       {...facts}
+      open={open}
+      openOnError={false}
       name={t('summary.thought')}
       summary={thoughtTitle(summarySource) ?? undefined}
     >

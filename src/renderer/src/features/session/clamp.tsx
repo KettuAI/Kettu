@@ -61,6 +61,8 @@ export function Clamp({
   maxHeight,
   more,
   less,
+  defaultOpen = false,
+  resetKey,
   children,
   className,
   buttonClassName,
@@ -70,6 +72,10 @@ export function Clamp({
   more?: string
   /** The button's label while open; defaults to "Show less". */
   less?: string
+  /** Whether to start expanded instead of clamped. */
+  defaultOpen?: boolean
+  /** Resets open state to `defaultOpen` when changed (e.g. a setting preference). */
+  resetKey?: string
   children: ReactNode
   className?: string
   buttonClassName?: string
@@ -77,7 +83,14 @@ export function Clamp({
   const { t } = useTranslation('session')
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
+  const [seenKey, setSeenKey] = useState(resetKey)
+  const [seenDefault, setSeenDefault] = useState(defaultOpen)
+  if (resetKey !== seenKey || defaultOpen !== seenDefault) {
+    setSeenKey(resetKey)
+    setSeenDefault(defaultOpen)
+    setOpen(defaultOpen)
+  }
 
   useLayoutEffect(() => {
     const el = ref.current

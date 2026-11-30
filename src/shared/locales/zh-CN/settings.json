@@ -140,6 +140,30 @@
       "description": "回合结束后，若实测提示词缓存命中率明显下降，则显示提醒。",
       "keywords": "提示词 缓存 命中 下降 提醒 警告 费用 prompt cache hit miss drop notice"
     },
+    "thoughtExpand": {
+      "name": "思考过程默认状态",
+      "description": "推理与思考块在对话中默认折叠还是展开。",
+      "keywords": "思考 推理 初始状态 默认展开 折叠 展开 thinking reasoning",
+      "collapsed": "折叠",
+      "expanded": "展开"
+    },
+    "autoExpandTools": {
+      "name": "工具调用默认展开",
+      "description": "对话中哪些工具调用默认展开。",
+      "keywords": "自动展开 默认展开 折叠 工具 调用 失败 全部 无 auto expand tool",
+      "none": "无",
+      "failed": "失败项",
+      "all": "全部"
+    },
+    "autoExpandDepth": {
+      "name": "自动展开程度",
+      "description": "自动展开时打开到哪一层：仅展开分组列表、展开步骤详情，或连同长输出与 diff 完整展开。",
+      "descriptionDisabled": "开启上方的默认展开后，可选择展开程度。",
+      "keywords": "展开程度 粒度 分组 详情 完整 全文 输出 diff depth full details",
+      "groups": "仅分组",
+      "details": "步骤详情",
+      "full": "完整内容"
+    },
     "cloud": {
       "name": "使用 Kettu 云服务",
       "note": "Kettu 运行的服务，用一个免费的 Kettu 账号：在任何地方连回这台电脑的中继、iPhone 通知、网页版、发布到 Kettu 和问题报告。",
