@@ -223,8 +223,9 @@ export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTa
   return !!pane && SINGLE_TABS.includes(pane)
 }
 
-// No session id takes this form, so New session's panel in a project has a key of its own.
+// No session id takes these forms, so New session's and task pages' panels have keys of their own.
 const NEW_SESSION_PANEL = 'new-session:'
+const TASK_PANEL = 'task:'
 
 /** How many sessions' open panes a restart brings back; the most recently changed win. */
 const REMEMBERED_PANELS = 200
@@ -695,9 +696,24 @@ export function newSessionPanel(projectPath: string): string {
   return `${NEW_SESSION_PANEL}${projectPath}`
 }
 
-/** The session a panel belongs to; null for New session's. */
+/** Whether `panel` belongs to a New session draft screen rather than an existing session. */
+export function isNewSessionPanel(panel: string): boolean {
+  return panel.startsWith(NEW_SESSION_PANEL)
+}
+
+/** The project path encoded in a New session side panel key, or null for other panels. */
+export function newSessionPanelPath(panel: string): string | null {
+  return panel.startsWith(NEW_SESSION_PANEL) ? panel.slice(NEW_SESSION_PANEL.length) : null
+}
+
+/** Whether `panel` belongs to a task page rather than a session or New session screen. */
+export function isTaskPanel(panel: string): boolean {
+  return panel.startsWith(TASK_PANEL)
+}
+
+/** The session a panel belongs to; null for New session's and task pages'. */
 export function panelSession(panel: string): string | null {
-  return panel.startsWith(NEW_SESSION_PANEL) ? null : panel
+  return panel.startsWith(NEW_SESSION_PANEL) || panel.startsWith(TASK_PANEL) ? null : panel
 }
 
 /**
@@ -1152,7 +1168,7 @@ export function setTaskFlow(taskId: string, flow: boolean): void {
 
 /** The side panel of a task's page, where the documents its steps hand in open. */
 export function taskPanel(taskId: string): string {
-  return `task:${taskId}`
+  return `${TASK_PANEL}${taskId}`
 }
 
 /** The Artifacts page from the sidebar, with its whole list. */

@@ -32,9 +32,11 @@ const FROM_PANEL = { fromPanel: true }
  */
 export function DiffPreview({
   projectPath,
+  panel,
   tab,
 }: {
   projectPath: string
+  panel?: string
   tab: Extract<DocTab, { kind: 'diff' }>
 }) {
   const { path, oldPath, ref, projectFile, repoPath } = tab
@@ -54,6 +56,7 @@ export function DiffPreview({
         <Changes
           key={`${drawn.path}\0${ref ?? ''}`}
           projectPath={projectPath}
+          panel={panel}
           diff={tab}
           result={drawn}
         />
@@ -166,10 +169,12 @@ function Body({ result, error }: DiffView) {
 
 function Changes({
   projectPath,
+  panel,
   diff,
   result,
 }: {
   projectPath: string
+  panel?: string
   diff: DiffTarget
   result: FileDiff
 }) {
@@ -188,7 +193,7 @@ function Changes({
 
   const mention = (): void => {
     if (!lines || diff.projectFile === null) return
-    const missed = mentionLines(projectPath, diff.projectFile, lines)
+    const missed = mentionLines(projectPath, diff.projectFile, lines, panel)
     setMiss(missed)
     if (!missed) setSelected(null)
   }

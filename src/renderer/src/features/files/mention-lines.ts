@@ -1,14 +1,214 @@
-// Mentions lines picked in the Files pane's diff in the composer of the session the pane serves,
-// as typing `@name#L4-5` would, with the file attached as a chosen mention attaches it; and
+// Mentions files, folders, and lines picked in the Files pane in the composer of the session or
+// New session screen the pane serves, with the file attached as a chosen mention attaches it; and
 // quotes a passage selected in an open file there.
 
+import { useMemo } from 'react'
 import { EditorView } from '@codemirror/view'
 import type { SelectedLineRange } from '@pierre/diffs'
+import type { Project, SessionSummary } from '@shared/agent-host'
+import type { SessionView } from '@shared/thread'
+import { usePendingSession } from '@renderer/app/actions'
 import { attachMention } from '@renderer/features/session/composer/attachments'
 import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
-import { allPanes, focusedPane } from '@renderer/features/split/layout'
-import { useViewStore } from '@renderer/stores/view'
+import { allPanes, findPane, focusedPane, type Layout } from '@renderer/features/split/layout'
+import { hostOfPath } from '@renderer/lib/host-paths'
+import { isAway, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
+import {
+  findProjectForSession,
+  isProjectArchived,
+  useProjectsStore,
+} from '@renderer/stores/projects'
+import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
+import {
+  isNewSessionPanel,
+  isTaskPanel,
+  newSessionPanelPath,
+  panelOf,
+  panelSession,
+  sessionsShown,
+  useViewStore,
+  type MainView,
+} from '@renderer/stores/view'
 import { nameOf } from './paths'
+
+/** Resolved editable composer target for Files pane mention and quote actions. */
+export interface ComposerTarget {
+  /** Draft/session key used for attachments and draft state: a session id or `NEW_SESSION_DRAFT`. */
+  draft: string
+  /** Split pane id hosting the target composer so multi-pane layouts route precisely. */
+  paneId: string
+}
+
+/** Input accepted by composer delivery helpers: a resolved target or a raw draft/session key. */
+export type ComposerDestination = string | ComposerTarget
+
+/** Store snapshot used to determine whether a side panel has an active editable composer. */
+export interface ComposerTargetSnapshot {
+  main: MainView
+  layout: Layout
+  selectedProjectPath: string | null
+  projects: readonly Project[]
+  pendingPaneId: string | null
+  sessionsById: Record<string, SessionSummary>
+  threadSession?: Pick<SessionView, 'status'> | null
+  hostAway?: boolean
+}
+
+function findComposerPaneId(
+  panel: string,
+  main: MainView,
+  layout: Layout,
+  selectedProjectPath: string | null,
+  projects: readonly Project[],
+  pendingPaneId: string | null,
+): string | null {
+  if (!sessionsShown(main) || isTaskPanel(panel)) return null
+  const focused = focusedPane(layout)
+  const candidates = [focused, ...allPanes(layout).filter((p) => p.id !== focused.id)]
+  if (isNewSessionPanel(panel)) {
+    const pane = candidates.find((candidate) => {
+      if (candidate.view.kind !== 'new' || candidate.view.noProject) return false
+      if (pendingPaneId !== null && candidate.id === pendingPaneId) return false
+      return panelOf(candidate.view, selectedProjectPath, projects) === panel
+    })
+    return pane?.id ?? null
+  }
+  const sessionId = panelSession(panel)
+  if (!sessionId) return null
+  const pane = candidates.find(
+    (candidate) => candidate.view.kind === 'session' && candidate.view.sessionId === sessionId,
+  )
+  return pane?.id ?? null
+}
+
+function isSessionComposerEditable(input: {
+  summary: SessionSummary | undefined
+  archivedSession: boolean
+  projects: readonly Project[]
+  threadStatus: SessionView['status'] | null
+  hostAway: boolean
+}): boolean {
+  const { summary, archivedSession, projects, threadStatus, hostAway } = input
+  if (!summary || hostAway || summary.origin === 'subagent' || archivedSession) return false
+  if (!summary.scratch) {
+    const owner = findProjectForSession(projects, summary)
+    if (owner && isProjectArchived(owner)) return false
+  }
+  if (summary.worktree?.state === 'gone') return false
+  return threadStatus !== null && threadStatus !== 'starting'
+}
+
+/**
+ * Resolves the editable composer target owned by `panel`, or null when the panel belongs to a
+ * non-session page, a pending creation screen, or a read-only/unavailable session.
+ */
+export function resolveComposerTarget(
+  panel: string,
+  snapshot: ComposerTargetSnapshot,
+): ComposerTarget | null {
+  const paneId = findComposerPaneId(
+    panel,
+    snapshot.main,
+    snapshot.layout,
+    snapshot.selectedProjectPath,
+    snapshot.projects,
+    snapshot.pendingPaneId,
+  )
+  if (!paneId) return null
+  if (isNewSessionPanel(panel)) {
+    return snapshot.hostAway ? null : { draft: NEW_SESSION_DRAFT, paneId }
+  }
+  const sessionId = panelSession(panel)
+  if (!sessionId) return null
+  const editable = isSessionComposerEditable({
+    summary: snapshot.sessionsById[sessionId],
+    archivedSession: sessionArchived(snapshot.sessionsById, sessionId),
+    projects: snapshot.projects,
+    threadStatus: snapshot.threadSession?.status ?? null,
+    hostAway: snapshot.hostAway === true,
+  })
+  return editable ? { draft: sessionId, paneId } : null
+}
+
+/** Reads the current editable composer target for `panel` from the live renderer stores. */
+export function currentComposerTarget(panel: string): ComposerTarget | null {
+  const view = useViewStore.getState()
+  const projects = useProjectsStore.getState().projects
+  const pendingPaneId = usePendingSession.getState().pending?.paneId ?? null
+  const sessionsById = useSessionsStore.getState().byId
+  const isNew = isNewSessionPanel(panel)
+  const sessionId = isNew || isTaskPanel(panel) ? null : panelSession(panel)
+  const summary = sessionId ? sessionsById[sessionId] : undefined
+  const threadSession = sessionId
+    ? (useThreadsStore.getState().replicas[sessionId]?.state?.session ?? null)
+    : null
+  const newPath = isNew ? newSessionPanelPath(panel) : null
+  const hostId = isNew
+    ? newPath !== null
+      ? hostOfPath(newPath)
+      : null
+    : summary
+      ? hostOfSession(summary)
+      : null
+  const otherHost =
+    hostId === null
+      ? null
+      : (otherHosts(useHostsStore.getState()).find((h) => h.id === hostId) ?? null)
+  return resolveComposerTarget(panel, {
+    main: view.main,
+    layout: view.layout,
+    selectedProjectPath: view.projectPath,
+    projects,
+    pendingPaneId,
+    sessionsById,
+    threadSession,
+    hostAway: !!(otherHost && isAway(otherHost.connection)),
+  })
+}
+
+/** Subscribes to the editable composer target for `panel`, returning null when none can receive mentions. */
+export function useComposerTarget(panel: string): ComposerTarget | null {
+  const isNew = isNewSessionPanel(panel)
+  const isTask = isTaskPanel(panel)
+  const sessionId = isNew || isTask ? null : panelSession(panel)
+  const projects = useProjectsStore((s) => s.projects)
+  const pendingPaneId = usePendingSession((s) => s.pending?.paneId ?? null)
+  const paneId = useViewStore((s) =>
+    findComposerPaneId(panel, s.main, s.layout, s.projectPath, projects, pendingPaneId),
+  )
+  const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
+  const archivedSession = useSessionsStore((s) =>
+    sessionId ? sessionArchived(s.byId, sessionId) : false,
+  )
+  const threadStatus = useThreadsStore((s) =>
+    sessionId ? (s.replicas[sessionId]?.state?.session?.status ?? null) : null,
+  )
+  const newPath = isNew ? newSessionPanelPath(panel) : null
+  const hostId = isNew
+    ? newPath !== null
+      ? hostOfPath(newPath)
+      : null
+    : summary
+      ? hostOfSession(summary)
+      : null
+  const otherHost = useOtherHost(hostId)
+  const hostAway = !!(otherHost && isAway(otherHost.connection))
+
+  return useMemo(() => {
+    if (isTask || !paneId) return null
+    if (isNew) return hostAway ? null : { draft: NEW_SESSION_DRAFT, paneId }
+    if (!sessionId) return null
+    const editable = isSessionComposerEditable({
+      summary,
+      archivedSession,
+      projects,
+      threadStatus,
+      hostAway,
+    })
+    return editable ? { draft: sessionId, paneId } : null
+  }, [isTask, paneId, isNew, hostAway, sessionId, summary, archivedSession, projects, threadStatus])
+}
 
 /** The new file's lines a selection covers, or null when it holds only removed lines. */
 export function selectedLines(range: SelectedLineRange | null): [number, number] | null {
@@ -23,22 +223,47 @@ export function mentionText(path: string, [start, end]: [number, number]): strin
   return `@${nameOf(path)}#L${start}${end > start ? `-${end}` : ''}`
 }
 
-/** Why lines were not mentioned: no session in the focused pane, or its attachments are full. */
+/** Why lines were not mentioned: no editable composer in the target pane, or its attachments are full. */
 export type MentionMiss = 'no-composer' | 'full'
 
-/** The composer's editor of the pane that shows the session or New session, or null when none shows it. */
-function composerOf(sessionId: string): EditorView | null {
+function draftOf(target: ComposerDestination): string {
+  return typeof target === 'string' ? target : target.draft
+}
+
+function editorInPane(paneId: string): EditorView | null {
+  const escaped = CSS.escape(paneId)
+  const editor =
+    document.querySelector<HTMLElement>(
+      `[data-split-pane="${escaped}"] [data-composer] .cm-editor`,
+    ) ?? document.querySelector<HTMLElement>(`[data-split-pane="${escaped}"] .cm-editor`)
+  const view = editor ? EditorView.findFromDOM(editor) : null
+  return view && !view.state.readOnly ? view : null
+}
+
+/** The editable composer editor of the target pane or session, or null when none is mounted. */
+function composerOf(target: ComposerDestination): EditorView | null {
   const { layout } = useViewStore.getState()
-  const pane = allPanes(layout).find((candidate) =>
-    sessionId === NEW_SESSION_DRAFT
-      ? candidate.view.kind === 'new'
-      : candidate.view.kind === 'session' && candidate.view.sessionId === sessionId,
-  )
-  if (!pane) return null
-  const editor = document.querySelector<HTMLElement>(
-    `[data-split-pane="${CSS.escape(pane.id)}"] .cm-editor`,
-  )
-  return editor ? EditorView.findFromDOM(editor) : null
+  if (typeof target !== 'string') {
+    const pane = findPane(layout, target.paneId)
+    if (!pane) return null
+    const matches =
+      target.draft === NEW_SESSION_DRAFT
+        ? pane.view.kind === 'new'
+        : pane.view.kind === 'session' && pane.view.sessionId === target.draft
+    return matches ? editorInPane(pane.id) : null
+  }
+  const focused = focusedPane(layout)
+  const candidates = [focused, ...allPanes(layout).filter((p) => p.id !== focused.id)]
+  for (const candidate of candidates) {
+    const matches =
+      target === NEW_SESSION_DRAFT
+        ? candidate.view.kind === 'new'
+        : candidate.view.kind === 'session' && candidate.view.sessionId === target
+    if (!matches) continue
+    const view = editorInPane(candidate.id)
+    if (view) return view
+  }
+  return null
 }
 
 /** Types `text` at the caret, after a space when a word ends there, and focuses the composer. */
@@ -53,12 +278,11 @@ function typeMention(view: EditorView, text: string): void {
 }
 
 /**
- * Puts `quote` in the composer of the session `sessionId` as a block of its own at the caret, with
- * the caret on a line after it, which an empty line keeps out of a Markdown quote; null once it is
- * there.
+ * Puts `quote` in the composer of `target` as a block of its own at the caret, with the caret on a
+ * line after it, which an empty line keeps out of a Markdown quote; null once it is there.
  */
-export function quoteInComposer(sessionId: string, quote: string): MentionMiss | null {
-  const view = composerOf(sessionId)
+export function quoteInComposer(target: ComposerDestination, quote: string): MentionMiss | null {
+  const view = composerOf(target)
   if (!view) return 'no-composer'
   const { from, to } = view.state.selection.main
   const before = view.state.sliceDoc(0, from)
@@ -75,19 +299,20 @@ export function quoteInComposer(sessionId: string, quote: string): MentionMiss |
 }
 
 /**
- * Mentions files and folders of the project in the composer of the session `sessionId`, each
- * attached as a chosen mention attaches it; null once they are there.
+ * Mentions files and folders of the project in the composer of `target`, each attached as a chosen
+ * mention attaches it; null once they are there.
  */
 export function mentionPaths(
-  sessionId: string,
+  target: ComposerDestination,
   projectPath: string,
   entries: readonly { path: string; folder: boolean; displayPath?: string }[],
 ): MentionMiss | null {
-  const view = composerOf(sessionId)
+  const view = composerOf(target)
   if (!view) return 'no-composer'
+  const draft = draftOf(target)
   const names: string[] = []
   for (const { path, folder, displayPath } of entries) {
-    if (attachMention(sessionId, projectPath, path, folder, displayPath) > 0) break
+    if (attachMention(draft, projectPath, path, folder, displayPath) > 0) break
     const token = displayPath ?? nameOf(path)
     names.push(`@${token}${folder ? '/' : ''}`)
   }
@@ -95,21 +320,32 @@ export function mentionPaths(
   return names.length < entries.length ? 'full' : null
 }
 
-/** Puts the mention in the focused pane's composer; null once it is there. */
+/** Puts the line mention in the panel's (or focused pane's) composer; null once it is there. */
 export function mentionLines(
   projectPath: string,
   path: string,
   lines: [number, number],
+  panel?: string,
 ): MentionMiss | null {
-  const { layout } = useViewStore.getState()
-  const pane = focusedPane(layout)
-  if (pane.view.kind !== 'session') return 'no-composer'
-  const editor = document.querySelector<HTMLElement>(
-    `[data-split-pane="${CSS.escape(pane.id)}"] .cm-editor`,
-  )
-  const view = editor ? EditorView.findFromDOM(editor) : null
+  let target: ComposerTarget | null = null
+  if (panel !== undefined) {
+    target = currentComposerTarget(panel)
+  } else {
+    const { main, layout } = useViewStore.getState()
+    if (sessionsShown(main)) {
+      const pane = focusedPane(layout)
+      if (pane.view.kind === 'session') {
+        target = { draft: pane.view.sessionId, paneId: pane.id }
+      } else if (pane.view.kind === 'new') {
+        const pendingPaneId = usePendingSession.getState().pending?.paneId ?? null
+        if (pendingPaneId !== pane.id) target = { draft: NEW_SESSION_DRAFT, paneId: pane.id }
+      }
+    }
+  }
+  if (!target) return 'no-composer'
+  const view = composerOf(target)
   if (!view) return 'no-composer'
-  if (attachMention(pane.view.sessionId, projectPath, path, false) > 0) return 'full'
+  if (attachMention(target.draft, projectPath, path, false) > 0) return 'full'
   typeMention(view, mentionText(path, lines))
   return null
 }

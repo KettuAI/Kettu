@@ -31,13 +31,12 @@ import {
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { sameRepoPath } from '@renderer/stores/project-repos'
-import { panelSession } from '@renderer/stores/view'
 import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
 import { FileTypeIcon } from './file-type-icon'
-import { mentionPaths } from './mention-lines'
+import { mentionPaths, useComposerTarget } from './mention-lines'
 import { parseRootFileTabId, type WorkspaceRoot } from './multi-root'
 import { copyPaths, hostFilePath, openTerminalIn, showFileInManager } from './operations'
 import {
@@ -167,7 +166,7 @@ export function MultiRootFileTree({
   const byProject = useFilesStore((s) => s.byProject)
   const folderReads = useFilesStore((s) => s.folderReads)
   const terminal = useTerminalAllowed(projectPath)
-  const sessionId = panelSession(panel)
+  const composerTarget = useComposerTarget(panel)
 
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
     const saved = columnOf(columnKey).expanded
@@ -372,10 +371,10 @@ export function MultiRootFileTree({
   }
 
   const mentionRow = (row: Extract<MultiRow, { kind: 'entry' }>) => {
-    if (!sessionId) return
+    if (!composerTarget) return
     const isExternal = !sameRepoPath(row.root.path, projectPath)
     const label = isExternal ? `${row.root.label}/${row.path}` : undefined
-    const missed = mentionPaths(sessionId, row.root.path, [
+    const missed = mentionPaths(composerTarget, row.root.path, [
       { path: row.path, folder: row.folder, ...(label ? { displayPath: label } : {}) },
     ])
     if (missed === 'no-composer') toast(t('tree.noComposer'))
@@ -550,7 +549,7 @@ export function MultiRootFileTree({
             {t('tree.openTerminal')}
           </ContextMenuItem>
         )}
-        {sessionId && menuRow?.kind === 'entry' && (
+        {composerTarget && menuRow?.kind === 'entry' && (
           <ContextMenuItem
             onClick={() => {
               const target = menuRow
