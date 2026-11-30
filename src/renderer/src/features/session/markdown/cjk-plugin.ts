@@ -1,5 +1,6 @@
 import { cjk, type CjkPlugin } from '@streamdown/cjk'
 import { defaultRemarkPlugins, type StreamdownProps } from 'streamdown'
+import { remarkCjkAutolinkBoundary } from './cjk-autolink'
 
 type RemarkPlugins = NonNullable<StreamdownProps['remarkPlugins']>
 type Pluggable = CjkPlugin['remarkPluginsAfter'][number]
@@ -32,7 +33,10 @@ function withSingleTildeDisabled(plugin: Pluggable): Pluggable {
  * keeping CJK emphasis, CJK autolink splitting, and `~~...~~` CJK strikethrough intact.
  */
 export function createSingleTildeSafeCjkPlugin(base: CjkPlugin = cjk): CjkPlugin {
-  const remarkPluginsAfter = base.remarkPluginsAfter.map(withSingleTildeDisabled)
+  const remarkPluginsAfter = [
+    remarkCjkAutolinkBoundary as unknown as Pluggable,
+    ...base.remarkPluginsAfter.map(withSingleTildeDisabled),
+  ]
   return {
     ...base,
     remarkPluginsAfter,
