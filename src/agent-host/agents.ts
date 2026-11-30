@@ -199,8 +199,10 @@ import {
   type GlobalInstall,
   type InstallPlan,
   type ProgramVersionCheck,
+  type UpdatePlan,
 } from './binary-install'
 import {
+  binaryProgramOf,
   carriesAgents,
   detectAgent,
   displayCommand,
@@ -267,6 +269,12 @@ import {
   type CliProbe,
   type CliVersion,
 } from './installed-cli'
+import {
+  installManifestBinary,
+  manifestUpdateCommand,
+  type InstalledManifestBinary,
+  type ManifestBinaryInstallOptions,
+} from './manifest-binary-update'
 import { OpenCodeClient } from './opencode/client'
 import { OpenCodeFolders } from './opencode/folders'
 import type { OpenCodeSessions } from './model-requests/opencode'
@@ -453,6 +461,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   install?(options: InstallOptions): Promise<InstalledAdapter>
   /** Downloads and extracts a binary agent's release archive. */
   installArchive?(options: ArchiveInstallOptions): Promise<InstalledArchive>
+  /** Downloads and atomically replaces a single-binary CLI from its official release manifest. */
+  installManifestBinary?(options: ManifestBinaryInstallOptions): Promise<InstalledManifestBinary>
   /** Asks npm for an adapter's newest version and the CLI it carries. */
   fetchLatest?(options: LatestOptions): Promise<LatestFound>
   /** Reads a vendor's official HTTP release version endpoint for standalone/script installs. */
@@ -1209,13 +1219,17 @@ export class AgentManager {
     // A routed program's launch command is the runtime the router runs on, not the program.
     const program =
       h.def.launch.kind === 'binary' && effective.state === 'available'
-        ? (effective.cli?.path ?? effective.spec?.command ?? null)
+        ? binaryProgramOf(h.def, effective)
         : null
     if (program !== h.binaryProgram) {
       h.binaryProgram = program
       h.binaryVersion = null
       h.binaryVersionFailure = null
       h.binaryVersionAsked = null
+    }
+    if (program && effective.cli?.version) {
+      h.binaryVersion = effective.cli.version
+      h.binaryVersionFailure = null
     }
     for (const slot of this.agentsOf(h)) {
       // A running, installing, failed or recovering agent keeps its lifecycle state.
@@ -1254,7 +1268,7 @@ export class AgentManager {
     const found =
       detection.cli?.path ??
       (h.def.launch.kind === 'binary' && detection.state === 'available'
-        ? detection.spec?.command
+        ? (binaryProgramOf(h.def, detection) ?? undefined)
         : undefined)
     if (!found) return none
     const routeOf = (file: string) => {
@@ -2657,7 +2671,8 @@ export class AgentManager {
     if (h.def.launch.kind !== 'binary' || detection?.state !== 'available' || !detection.spec) {
       return null
     }
-    return { path: detection.spec.command, version: h.binaryVersion }
+    const program = binaryProgramOf(h.def, detection)
+    return program ? { path: program, version: h.binaryVersion } : null
   }
 
   /**
@@ -3629,7 +3644,7 @@ export class AgentManager {
     const { h } = this.slot(agentId)
     await this.detectAll()
     const plan = await this.cliUpdatePlan(h)
-    if (!plan?.run) {
+    if (!plan || (!plan.run && !plan.manifest)) {
       throw invalidParams(
         plan
           ? t('agent.binaryInstall.unavailable', { command: plan.command })
@@ -3637,9 +3652,36 @@ export class AgentManager {
       )
     }
     this.assertNoInstall(h)
-    const run = plan.run
     const { platform, diagnostics } = this.deps
     const timeoutMs = this.timings.installMs
+    if (plan.manifest) {
+      const { spec, targetPath } = plan.manifest
+      await this.runTask(
+        h,
+        'update',
+        plan.command,
+        async (signal, onOutput) => {
+          diagnostics.event(h.def.id, 'update', plan.command)
+          await (this.deps.installManifestBinary ?? installManifestBinary)({
+            name: h.def.name,
+            spec,
+            targetPath,
+            platform,
+            env: this.deps.env.agentEnv(h.def.id),
+            timeoutMs,
+            signal,
+            fetch: this.net,
+            onOutput,
+          })
+          await this.refreshHarnesses([h], true)
+          h.cliSkipped = null
+        },
+        (message) => t('agent.updateFailed', { agent: h.def.name, message }),
+        h.cliMethod,
+      )
+      return
+    }
+    const run = plan.run!
     await this.runTask(
       h,
       'update',
@@ -3674,19 +3716,29 @@ export class AgentManager {
   }
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
-  private async cliUpdatePlan(
-    h: Harness,
-  ): Promise<{ command: string; run: { program: string; args: string[] } | null } | null> {
+  private async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
     const mine = this.userProgram(h)
-    const method = h.cliMethod
-    if (!mine || !method) return null
+    if (!mine) return null
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
+    const platform = this.deps.platform
+    const manifestSpec = installs.manifestUpdate
+    if (manifestSpec && (h.cliMethod === null || h.cliMethod === 'script')) {
+      const manifestUrl = manifestSpec.urls(platform, process.arch)[0]
+      if (manifestUrl) {
+        return {
+          command: manifestUpdateCommand(manifestUrl, mine.path),
+          run: null,
+          manifest: { spec: manifestSpec, targetPath: mine.path },
+        }
+      }
+    }
+    const method = h.cliMethod
+    if (!method) return null
     const global = h.cliGlobal
     // A copy npm installed outside a global prefix, such as into a project, is not what
     // `npm install -g` updates.
     if (method === 'npm' && !global?.dir) return null
-    const platform = this.deps.platform
     // Within a range, the version on offer, since the package's newest may lie outside it.
     const version = this.ownRange(h) ? this.cliUpdateVersion(h) : null
     return updatePlan(installs, method, {
@@ -3911,6 +3963,55 @@ export class AgentManager {
       throw invalidParams(t('agent.binaryInstall.unavailable', { command: plan.command }))
     }
     if (plan.id === 'archive') return this.installArchive(h, plan)
+    if (plan.manifest) {
+      const manifest = plan.manifest
+      this.assertNoInstall(h)
+      const { platform, diagnostics } = this.deps
+      const home = os.homedir()
+      const env = this.deps.env.agentEnv(h.def.id)
+      const targetPath =
+        this.deps.settings().agents[h.def.id]?.binaryPath ??
+        manifest.spec.defaultTarget(env, platform, home)
+      const timeoutMs = this.timings.installMs
+      await this.runTask(
+        h,
+        'install',
+        manifestUpdateCommand(manifest.url, targetPath),
+        async (signal, onOutput) => {
+          diagnostics.event(h.def.id, 'install', manifestUpdateCommand(manifest.url, targetPath))
+          await (this.deps.installManifestBinary ?? installManifestBinary)({
+            name: agent,
+            spec: manifest.spec,
+            targetPath,
+            platform,
+            env,
+            timeoutMs,
+            signal,
+            fetch: this.net,
+            onOutput,
+          })
+          this.cliVersions.clear()
+          await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
+          if (this.programRuns(h)) return
+          const folder = await installedFolder(plan, installs, {
+            platform,
+            home,
+            npmPrefix: () => this.npmPrefix(plan.tool),
+          })
+          const { launch } = h.def
+          const own = launch.kind === 'binary' || launch.kind === 'package' ? launch.command : null
+          const command = h.def.cli?.command ?? own ?? agent
+          throw new Error(
+            folder
+              ? t('agent.binaryInstall.notOnPath', { agent, command, folder })
+              : t('agent.binaryInstall.notFound', { agent, command }),
+          )
+        },
+        (message) => t('agent.installFailed', { agent, message }),
+        plan.id,
+      )
+      return
+    }
     const run = plan.run
     if (!run) {
       throw invalidParams(t('agent.binaryInstall.unavailable', { command: plan.command }))
@@ -6892,6 +6993,7 @@ export class AgentManager {
     const unused = detection?.unused
     const resolvedVersion =
       (this.running(slot) ? init?.version : null) ??
+      detection?.cli?.version ??
       h.binaryVersion ??
       init?.version ??
       installed?.version ??
@@ -7034,7 +7136,7 @@ export class AgentManager {
           : null,
       binaryPath:
         launch.kind === 'binary' && detection?.state === 'available'
-          ? (detection.spec?.command ?? null)
+          ? binaryProgramOf(slot.def, detection)
           : null,
       update,
       updateCheckedAt: this.checkedAt(h),

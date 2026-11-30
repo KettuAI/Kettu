@@ -179,7 +179,7 @@ function planRoute(input: OfferInput, plan: InstallPlan): InstallRoute {
         ...base,
         details: {
           ...details,
-          source: { kind: 'vendor', url: installs.script ?? plan.command },
+          source: { kind: 'vendor', url: plan.manifest?.url ?? installs.script ?? plan.command },
           needs: [],
         },
       }

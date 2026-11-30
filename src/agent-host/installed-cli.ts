@@ -206,7 +206,8 @@ export const CODEX_CLI: AdapterCli = {
 }
 
 // The Antigravity CLI's own ACP mode, `agy acp`. Its installer puts `agy` in `~/.local/bin`, or in
-// `%LOCALAPPDATA%\agy\bin` on Windows, and adds that folder to PATH in the shell profiles.
+// `%LOCALAPPDATA%\agy\bin` on Windows, and adds that folder to PATH in the shell profiles; some
+// setups also keep `agy` under `~/.gemini/bin` (`%USERPROFILE%\.gemini\bin`).
 export const AGY_CLI: AdapterCli = {
   command: 'agy',
   pinsVersion: false,
@@ -218,10 +219,15 @@ export const AGY_CLI: AdapterCli = {
   },
   installedAt: (env, platform) => {
     if (platform === 'win32') {
+      const paths: string[] = []
       const local = getEnv(env, 'LOCALAPPDATA', platform)
-      return local ? [path.win32.join(local, 'agy', 'bin', 'agy')] : []
+      if (local) paths.push(path.win32.join(local, 'agy', 'bin', 'agy'))
+      const profile = getEnv(env, 'USERPROFILE', platform)
+      if (profile) paths.push(path.win32.join(profile, '.gemini', 'bin', 'agy'))
+      return paths
     }
-    return [localBin(env, platform, 'agy')]
+    const home = getEnv(env, 'HOME', platform) ?? os.homedir()
+    return [localBin(env, platform, 'agy'), path.posix.join(home, '.gemini', 'bin', 'agy')]
   },
 }
 

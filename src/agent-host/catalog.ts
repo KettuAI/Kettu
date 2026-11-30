@@ -448,6 +448,8 @@ export interface LaunchSpec {
   /** True only for a resolved `.cmd` or `.bat` on Windows. */
   shell: boolean
   display: CommandWords
+  /** The resolved binary executable when `command` is the runtime hosting the session router. */
+  program?: string
   /** The user's own CLI this launch passes to the SDK, or runs itself. */
   cli?: string
   /** The version of Kettu's own install it runs: a package, a release archive or a uvx package. */
@@ -572,6 +574,19 @@ export type Detection =
     }
 
 /**
+ * The actual executable for a binary harness, avoiding the Node/Electron runtime that hosts the
+ * per-session router.
+ */
+export function binaryProgramOf(def: AgentDefinition, detection: Detection | null): string | null {
+  if (!detection) return null
+  if (detection.cli) return detection.cli.path
+  if (def.launch.kind !== 'binary' || detection.state !== 'available' || !detection.spec) {
+    return null
+  }
+  return detection.spec.program ?? detection.spec.command
+}
+
+/**
  * Whether detection found the user's own program: their CLI, or a binary outside `kettuDir`, where
  * Kettu keeps the programs it installs. One that is found but cannot run, such as a CLI too old or
  * a package harness's program at a version Kettu does not run, counts.
@@ -583,7 +598,7 @@ export function userProgramFound(
 ): boolean {
   if (detection.cli || detection.unused) return true
   if (detection.state !== 'available') return false
-  const command = def.launch.kind === 'binary' ? detection.spec?.command : undefined
+  const command = binaryProgramOf(def, detection)
   if (!command) return false
   const relative = path.relative(kettuDir, command)
   return relative === '' || relative.startsWith('..') || path.isAbsolute(relative)
@@ -735,6 +750,7 @@ function routedDetection(
       env: { ...runtime.env, ...env },
       shell: false,
       display: { ...display, env },
+      program,
     },
     adapter: null,
   }
@@ -1206,10 +1222,19 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         if (!(await ctx.isExecutable(ctx.binaryOverride))) {
           return chosenUnusable(def, ctx.binaryOverride)
         }
-        if (launch.perSession && ctx.sessionRouterPath) {
-          return routedDetection(ctx.binaryOverride, launch, ctx, display, env)
+        // Probe the chosen executable with `--version` so Settings and update checks see its real
+        // version even when launched through the per-session router.
+        let cli: InstalledCli | undefined
+        if (ctx.probeCli) {
+          const asked = await ctx.probeCli(ctx.binaryOverride, ctx.env)
+          const version = 'version' in asked ? asked.version : null
+          cli = { path: ctx.binaryOverride, version, variable: null, problem: null }
         }
-        return binaryDetection(ctx.binaryOverride, launch.args, ctx.platform, display, env)
+        const detected =
+          launch.perSession && ctx.sessionRouterPath
+            ? routedDetection(ctx.binaryOverride, launch, ctx, display, env)
+            : binaryDetection(ctx.binaryOverride, launch.args, ctx.platform, display, env)
+        return cli ? { ...detected, cli } : detected
       }
       const program = await findCommand(launch.command, ctx)
       if (program) {

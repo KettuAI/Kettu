@@ -454,6 +454,7 @@
       "downloadError": "无法下载 {{name}}：{{reason}}",
       "downloadTimedOut": "{{name}} 没有在 {{seconds}} 秒内下载完成。",
       "hashMismatch": "下载的文件与其 SHA-256 不符：应为 {{expected}}，实际为 {{actual}}。",
+      "sha512Mismatch": "下载的文件与其 SHA-512 不符：应为 {{expected}}，实际为 {{actual}}。",
       "extracting": "正在解压…",
       "methodMissing": "{{agent}} 在这个系统上没有 {{method}} 安装方式",
       "noArchive": "{{agent}} 没有可下载的压缩包"

@@ -9,6 +9,7 @@ import type { AgentInstallMethod, ProgramMethod } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { findCommand, type Env } from './find-command'
+import type { ManifestBinarySpec } from './manifest-binary-update'
 import { formatCommand } from './quote'
 
 /** One platform's release archive, as the ACP Registry lists it. */
@@ -68,6 +69,8 @@ export interface BinaryInstalls {
   selfUpdate?: string[]
   /** Official release version endpoint for standalone/script installs. */
   versionCheck?: ProgramVersionCheck
+  /** Direct release-manifest download/update spec for standalone single-binary CLIs. */
+  manifestUpdate?: ManifestBinarySpec
   /** The WinGet package id, on Windows. */
   winget?: string
   /** The npm package, installed globally. */
@@ -122,6 +125,8 @@ export interface InstallPlan extends AgentInstallMethod {
   /** The tool found for it: brew, bash or npm. */
   tool: string | null
   archive?: ArchivePlan
+  /** Direct release-manifest installation when no shell script route applies (e.g. Windows). */
+  manifest?: { spec: ManifestBinarySpec; url: string }
 }
 
 export interface PlanContext {
@@ -239,6 +244,20 @@ export async function installPlans(
       plans.push(scriptPlan(installs.script, shellName, shell, curl, platform, installs.scriptArgs))
     }
   }
+  if (platform === 'win32' && installs.manifestUpdate) {
+    const manifestUrl = installs.manifestUpdate.urls(platform, process.arch)[0]
+    if (manifestUrl) {
+      plans.push({
+        id: 'script',
+        label: archiveFileName(manifestUrl),
+        command: manifestUrl,
+        available: true,
+        run: null,
+        tool: null,
+        manifest: { spec: installs.manifestUpdate, url: manifestUrl },
+      })
+    }
+  }
   if (platform === 'win32' && installs.winget) {
     const winget = await findCommand('winget', ctx)
     const words = ['install', '--id', installs.winget, '-e']
@@ -308,8 +327,13 @@ export function routeFolder(
     case 'brew':
       // Formulas link their programs beside brew itself, into `<prefix>/bin`.
       return plan.tool ? p.dirname(plan.tool) : null
-    case 'script':
-      return installs.scriptBin ? p.join(ctx.home, ...installs.scriptBin) : null
+    case 'script': {
+      const folder =
+        ctx.platform === 'win32'
+          ? (installs.scriptHomeWin ?? installs.scriptBin)
+          : installs.scriptBin
+      return folder ? p.join(ctx.home, ...folder) : null
+    }
     case 'npm':
       if (!ctx.npmPrefix) return null
       // npm links global programs into the prefix itself on Windows, and into its bin elsewhere.
@@ -422,10 +446,11 @@ export function npmPrefixOf(
   return at > 0 ? file.slice(0, at) : null
 }
 
-/** How a program is updated: the command shown, and what runs it, or null while its tool is missing. */
+/** How a program is updated: the command shown, and what runs it, or a direct manifest update. */
 export interface UpdatePlan {
   command: string
   run: { program: string; args: string[] } | null
+  manifest?: { spec: ManifestBinarySpec; targetPath: string }
 }
 
 /**
