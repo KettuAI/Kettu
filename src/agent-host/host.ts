@@ -5415,6 +5415,7 @@ export class AgentHost {
           title,
           endedAt: s.lastTurn?.endedAt ?? s.updatedAt,
           ...(s.lastTurn?.error ? { body: s.lastTurn.error } : {}),
+          ...(s.lastTurn?.exitCode !== undefined ? { exitCode: s.lastTurn.exitCode } : {}),
           ...(project ? { project } : {}),
         })
       } else if (
@@ -5430,6 +5431,11 @@ export class AgentHost {
           agentId: s.agentId,
           title,
           endedAt: s.lastTurn.endedAt,
+          ...(s.lastTurn.summary ? { body: s.lastTurn.summary } : {}),
+          ...(s.lastTurn.workedMs !== undefined ? { workedMs: s.lastTurn.workedMs } : {}),
+          ...(s.lastTurn.changedFiles !== undefined
+            ? { changedFiles: s.lastTurn.changedFiles }
+            : {}),
           ...(project ? { project } : {}),
         })
       }
@@ -5444,8 +5450,10 @@ export class AgentHost {
     error.sort((a, b) => b.endedAt - a.endedAt)
     ended.sort((a, b) => b.endedAt - a.endedAt)
 
+    // Surface plan limits on the Live Activity only when at least one session was recently paused
+    // by a reached window; idle background accounts with exhausted weekly windows stay in Usage.
     let limit: HostActivityLimit | null = null
-    if (latestLimitSession?.lastTurn?.limit) {
+    if (latestLimitSession?.lastTurn?.limit && limitPausedCount > 0) {
       const lim = latestLimitSession.lastTurn.limit
       limit = {
         agentId: latestLimitSession.agentId,
@@ -5453,25 +5461,7 @@ export class AgentHost {
         ...(lim.account ? { planLabel: lim.account } : {}),
         ...(lim.resetsAt !== null ? { resetsAt: lim.resetsAt } : {}),
         pausedSessions: limitPausedCount,
-      }
-    } else {
-      for (const agent of this.agents.statuses()) {
-        const reached = agent.limits.find(
-          (l) => l.state === 'reached' && l.resetsAt !== null && l.resetsAt > now,
-        )
-        if (reached) {
-          limit = {
-            agentId: agent.id,
-            label: reached.label,
-            ...(agent.account?.kind === 'account' && agent.account.label
-              ? { planLabel: agent.account.label }
-              : agent.name
-                ? { planLabel: agent.name }
-                : {}),
-            ...(reached.resetsAt !== null ? { resetsAt: reached.resetsAt } : {}),
-          }
-          break
-        }
+        pausedAt: latestLimitSession.lastTurn.endedAt,
       }
     }
 

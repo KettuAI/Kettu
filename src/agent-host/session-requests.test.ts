@@ -145,13 +145,16 @@ it("says in the session's summary how its last turn ended", async () => {
   expect(window.summary(id)?.lastTurn).toBeNull()
   await window.untilStatus(id, 'ready')
   const ended = window.summary(id)?.lastTurn
-  expect(ended).toEqual({ reason: 'end_turn', endedAt: expect.any(Number) })
+  expect(ended).toMatchObject({ reason: 'end_turn', endedAt: expect.any(Number) })
   expect(ended?.endedAt).toBeGreaterThanOrEqual(before)
+  if (ended?.workedMs !== undefined) {
+    expect(ended.workedMs).toBeGreaterThanOrEqual(0)
+  }
 
   await say('/error --hold 100')
   expect(window.summary(id)?.lastTurn).toBeNull()
   await window.until(() => window.summary(id)?.lastTurn?.reason === 'failed')
-  expect(window.summary(id)?.lastTurn).toEqual({
+  expect(window.summary(id)?.lastTurn).toMatchObject({
     reason: 'failed',
     endedAt: expect.any(Number),
     error: 'Internal error: The fake agent failed this turn on purpose',
@@ -161,7 +164,7 @@ it("says in the session's summary how its last turn ended", async () => {
   expect(window.summary(id)?.lastTurn).toBeNull()
   await window.request('sessions.cancel', { sessionId: id })
   await window.until(() => window.summary(id)?.lastTurn?.reason === 'cancelled')
-  expect(window.summary(id)?.lastTurn).toEqual({ reason: 'cancelled', endedAt: expect.any(Number) })
+  expect(window.summary(id)?.lastTurn).toMatchObject({ reason: 'cancelled', endedAt: expect.any(Number) })
 })
 
 it('names the window that stopped a turn at a plan limit, and when it resets', async () => {

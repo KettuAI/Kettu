@@ -988,6 +988,18 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
       endedAt: value.endedAt,
+      ...(typeof value.workedMs === 'number' && Number.isFinite(value.workedMs) && value.workedMs >= 0
+        ? { workedMs: value.workedMs }
+        : {}),
+      ...(typeof value.changedFiles === 'number' &&
+      Number.isInteger(value.changedFiles) &&
+      value.changedFiles > 0
+        ? { changedFiles: value.changedFiles }
+        : {}),
+      ...(isString(value.summary) ? { summary: value.summary } : {}),
+      ...(typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)
+        ? { exitCode: value.exitCode }
+        : {}),
       ...(isString(value.error) ? { error: value.error } : {}),
       ...(isNullable(isTime)(value.continuesAt) ? { continuesAt: value.continuesAt } : {}),
       ...(isRecord(limit) &&

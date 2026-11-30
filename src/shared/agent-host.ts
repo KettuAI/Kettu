@@ -1167,6 +1167,14 @@ export interface LastTurn {
   reason: StopReason | 'failed' | 'limit'
   /** When it ended, in ms since the epoch. */
   endedAt: number
+  /** How long the turn worked, in ms, when known. */
+  workedMs?: number
+  /** Count of files modified during the turn, when known. */
+  changedFiles?: number
+  /** Plain one-line reply summary for completed turns, when available. */
+  summary?: string
+  /** Process exit code extracted from a failed turn, when known. */
+  exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
   /** The window that stopped it, for `limit`. */

@@ -5,12 +5,14 @@
 // which device and why, never the content, the tokens or the target.
 
 import {
-  MAX_ACTIVITY_STALE_S,
+  LIVE_ACTIVITY_V1,
+  LIVE_ACTIVITY_V2,
   MAX_PUSH_BODY_TEXT,
   MAX_PUSH_TITLE,
   MAX_SEALED,
   MIN_ACTIVITY_STALE_S,
   PUSH_PATH,
+  decodeActivityKey,
   encodeSealed,
   pushRequestHeaders,
   pushTag,
@@ -19,6 +21,8 @@ import {
   type ApnsEnvironment,
   type GatewayPush,
   type DevicePush,
+  type LiveQuickOptions,
+  type PushActions,
   type PushContent,
   type PushEvent,
   type PushRefusal,
@@ -47,12 +51,16 @@ const MAX_TRANSIENT_ACTIVITY_AGE_MS = 45_000
 export const TURN_ALERT_TTL_S = 10 * 60
 /** APNs expiration TTL (seconds) for high-priority alerts (approvals, errors, limits, device requests). */
 export const IMPORTANT_ALERT_TTL_S = 60 * 60
-/** Default Live Activity stale-date horizon (seconds) for waiting/running states. */
+/** Default Live Activity stale-date horizon (seconds) for waiting/running updates. */
 export const ACTIVE_ACTIVITY_STALE_S = 30 * 60
+/** Shorter stale-date horizon (seconds) for remote push-to-start without an update token yet. */
+export const START_ACTIVITY_STALE_S = 10 * 60
 /** Live Activity stale-date horizon (seconds) for error states (matches host 15m window). */
 export const ERROR_ACTIVITY_STALE_S = 15 * 60
 /** Live Activity stale-date horizon (seconds) for turn-ended states (matches host 2m window). */
 export const ENDED_ACTIVITY_STALE_S = 2 * 60
+/** Maximum Live Activity stale-date horizon (seconds) for session-blocking plan limits. */
+export const LIMIT_ACTIVITY_STALE_S = 30 * 60
 
 /** Chooses the APNs expiration window in seconds for an alert event. */
 export function alertTtlSeconds(event: PushEvent): number {
@@ -70,19 +78,26 @@ export function alertTtlSeconds(event: PushEvent): number {
 export function activityStaleSeconds(
   payload: LiveActivityPayload | undefined,
   nowMs: number,
+  action: 'start' | 'update' = 'update',
 ): number {
-  if (!payload) return ACTIVE_ACTIVITY_STALE_S
+  if (!payload) return action === 'start' ? START_ACTIVITY_STALE_S : ACTIVE_ACTIVITY_STALE_S
   switch (payload.kind) {
     case 'turn-ended':
       return ENDED_ACTIVITY_STALE_S
     case 'error':
       return ERROR_ACTIVITY_STALE_S
     case 'limit': {
-      if (payload.resetsAt === undefined) return ACTIVE_ACTIVITY_STALE_S
+      const cap =
+        payload.pausedAt !== undefined
+          ? Math.ceil((payload.pausedAt + LIMIT_ACTIVITY_STALE_S * 1000 - nowMs) / 1000)
+          : LIMIT_ACTIVITY_STALE_S
+      const boundedCap = Math.min(LIMIT_ACTIVITY_STALE_S, Math.max(MIN_ACTIVITY_STALE_S, cap))
+      if (payload.resetsAt === undefined) return boundedCap
       const remaining = Math.ceil((payload.resetsAt - nowMs) / 1000)
-      return Math.min(MAX_ACTIVITY_STALE_S, Math.max(MIN_ACTIVITY_STALE_S, remaining))
+      return Math.min(boundedCap, Math.max(MIN_ACTIVITY_STALE_S, remaining))
     }
     case 'waiting':
+      return action === 'start' ? START_ACTIVITY_STALE_S : ACTIVE_ACTIVITY_STALE_S
     case 'running':
       return ACTIVE_ACTIVITY_STALE_S
   }
@@ -139,13 +154,30 @@ interface Entry {
 const activityEndKey = (token: string): string => `activity-end:${token}`
 
 function isUnsupportedRichActivity(job: PushJob, push: DevicePush): boolean {
-  return (
-    job.type === 'activity' &&
-    job.action !== 'end' &&
-    job.payload !== undefined &&
-    job.payload.kind !== 'waiting' &&
-    !supportsRichLiveActivity(push)
-  )
+  if (job.type !== 'activity' || job.action === 'end' || !job.payload) return false
+  if (job.payload.kind === 'waiting') return false
+  const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
+  if (version < LIVE_ACTIVITY_V2) return true
+  // v2 devices in needs-you-only mode (`liveActivityProgress === false`) still receive `error`
+  // alongside `waiting`, while suppressing `running`, `turn-ended`, and `limit`.
+  if (job.payload.kind === 'error') return false
+  return !supportsRichLiveActivity(push)
+}
+
+function clipActions(actions: PushActions, maxLabel: number): PushActions {
+  return {
+    allow: { optionId: actions.allow.optionId, label: clip(actions.allow.label, maxLabel) },
+    ...(actions.deny
+      ? { deny: { optionId: actions.deny.optionId, label: clip(actions.deny.label, maxLabel) } }
+      : {}),
+  }
+}
+
+function clipQuickOptions(quick: LiveQuickOptions, maxLabel: number): LiveQuickOptions {
+  return {
+    ...quick,
+    items: quick.items.map((item) => ({ ...item, label: clip(item.label, maxLabel) })),
+  }
 }
 
 /** Why a try failed: to try again, maybe after a wait the gateway asked for, or to give up. */
@@ -455,7 +487,13 @@ export class PushSender {
   ): Promise<GatewayPush | null> {
     const { hostId, key } = this.options
     const details = push.choices.details
-    const tag = await pushTag(devicePublicKey, hostId, job.subject)
+    // Seal Live Activity envelopes to the device's dedicated Live Activity X25519 key when
+    // advertised, falling back to the primary device key for older iOS builds.
+    const recipientKey =
+      job.type === 'activity'
+        ? (decodeActivityKey(push.target?.activity?.key) ?? devicePublicKey)
+        : devicePublicKey
+    const tag = await pushTag(recipientKey, hostId, job.subject)
     const contentAt = job.type === 'alert' ? (job.occurredAt ?? at) : at
     const base = {
       v: 1 as const,
@@ -465,7 +503,7 @@ export class PushSender {
       tag,
     }
     const seal = async (content: PushContent): Promise<string | null> => {
-      const sealed = encodeSealed(await sealPush(content, devicePublicKey, key))
+      const sealed = encodeSealed(await sealPush(content, recipientKey, key))
       return sealed.length <= MAX_SEALED ? sealed : null
     }
     switch (job.type) {
@@ -495,7 +533,11 @@ export class PushSender {
           const sealed = await seal({ ...base, kind: 'waiting', count: 0 })
           return sealed ? { type: 'liveactivity', event: 'end', sealed } : null
         }
-        const buildState = (compact: boolean): PushContent => {
+        // Graduated compression tiers (0 = full, 1 = trim text, 2 = trim option labels + drop
+        // secondary metadata, 3 = drop body while preserving interactive buttons, 4 = drop quick
+        // options while keeping requestId/actions, 5 = minimal fallback). Interactive buttons are
+        // never silently stripped just because body/title text pushed the envelope past MAX_SEALED.
+        const buildState = (tier: 0 | 1 | 2 | 3 | 4 | 5): PushContent => {
           const p = job.payload
           if (!p) {
             return {
@@ -506,77 +548,106 @@ export class PushSender {
               ...(job.sessionId ? { sessionId: job.sessionId } : {}),
             }
           }
+          const titleLimit =
+            tier === 0 ? MAX_PUSH_TITLE : tier === 1 ? 80 : tier === 2 ? 50 : 40
+          const bodyLimit = tier === 0 ? MAX_PUSH_BODY_TEXT : tier === 1 ? 140 : 80
           switch (p.kind) {
-            case 'waiting':
+            case 'waiting': {
+              const includeBody = details && tier <= 2 && Boolean(p.body)
+              const includeSecondary = details && tier <= 1
+              const includeRequest = details && tier <= 4 && Boolean(p.requestId)
+              const includeActions = details && tier <= 4 && Boolean(p.actions)
+              const includeQuick = details && tier <= 3 && Boolean(p.quickOptions)
+              const labelLimit = tier <= 1 ? 64 : tier === 2 ? 24 : 16
               return {
                 ...base,
                 kind: 'waiting',
                 count: p.count,
                 ...(details && p.sessionId ? { sessionId: p.sessionId } : {}),
-                ...(details && p.title ? { title: clip(p.title, MAX_PUSH_TITLE) } : {}),
-                ...(details && !compact && p.body
-                  ? { body: clip(p.body, MAX_PUSH_BODY_TEXT) }
-                  : {}),
+                ...(details && p.title ? { title: clip(p.title, titleLimit) } : {}),
+                ...(includeBody && p.body ? { body: clip(p.body, bodyLimit) } : {}),
                 ...(details && p.agentId ? { agentId: p.agentId } : {}),
-                ...(details && !compact && p.requestId ? { requestId: p.requestId } : {}),
-                ...(details && !compact && p.actions ? { actions: p.actions } : {}),
-                ...(details && p.since !== undefined ? { since: p.since } : {}),
-                ...(details && !compact && p.actionKind ? { actionKind: p.actionKind } : {}),
-                ...(details && !compact && p.quickOptions ? { quickOptions: p.quickOptions } : {}),
+                ...(includeRequest && p.requestId ? { requestId: p.requestId } : {}),
+                ...(includeActions && p.actions
+                  ? { actions: tier <= 1 ? p.actions : clipActions(p.actions, labelLimit) }
+                  : {}),
+                ...(includeSecondary && p.since !== undefined ? { since: p.since } : {}),
+                ...(details && p.actionKind ? { actionKind: p.actionKind } : {}),
+                ...(includeSecondary && p.diffAdded !== undefined
+                  ? { diffAdded: p.diffAdded }
+                  : {}),
+                ...(includeSecondary && p.diffRemoved !== undefined
+                  ? { diffRemoved: p.diffRemoved }
+                  : {}),
+                ...(includeQuick && p.quickOptions
+                  ? {
+                      quickOptions:
+                        tier <= 1
+                          ? p.quickOptions
+                          : clipQuickOptions(p.quickOptions, labelLimit),
+                    }
+                  : {}),
               }
-            case 'running':
+            }
+            case 'running': {
+              const planTextLimit = tier === 0 ? 120 : 64
               return {
                 ...base,
                 kind: 'running',
                 sessionId: p.sessionId,
-                ...(details && p.title ? { title: clip(p.title, MAX_PUSH_TITLE) } : {}),
-                ...(details && !compact && p.body
-                  ? { body: clip(p.body, MAX_PUSH_BODY_TEXT) }
-                  : {}),
+                ...(details && p.title ? { title: clip(p.title, titleLimit) } : {}),
+                ...(details && tier <= 2 && p.body ? { body: clip(p.body, bodyLimit) } : {}),
                 ...(details && p.agentId ? { agentId: p.agentId } : {}),
                 ...(p.turnStartedAt !== undefined ? { turnStartedAt: p.turnStartedAt } : {}),
                 ...(p.runningCount !== undefined ? { runningCount: p.runningCount } : {}),
                 ...(details && p.phase ? { phase: p.phase } : {}),
-                ...(details && !compact && p.activityKind ? { activityKind: p.activityKind } : {}),
+                ...(details && tier <= 2 && p.activityKind
+                  ? { activityKind: p.activityKind }
+                  : {}),
                 ...(details && p.plan
                   ? {
-                      plan: compact
-                        ? { done: p.plan.done, total: p.plan.total }
-                        : {
-                            done: p.plan.done,
-                            total: p.plan.total,
-                            ...(p.plan.current ? { current: clip(p.plan.current, 120) } : {}),
-                            ...(p.plan.lastCompleted
-                              ? { lastCompleted: clip(p.plan.lastCompleted, 120) }
-                              : {}),
-                          },
+                      plan:
+                        tier >= 3
+                          ? { done: p.plan.done, total: p.plan.total }
+                          : {
+                              done: p.plan.done,
+                              total: p.plan.total,
+                              ...(p.plan.current
+                                ? { current: clip(p.plan.current, planTextLimit) }
+                                : {}),
+                              ...(tier <= 1 && p.plan.lastCompleted
+                                ? { lastCompleted: clip(p.plan.lastCompleted, planTextLimit) }
+                                : {}),
+                            },
                     }
                   : {}),
-                ...(details && !compact && p.project ? { project: clip(p.project, 80) } : {}),
+                ...(details && tier <= 1 && p.project ? { project: clip(p.project, 80) } : {}),
               }
+            }
             case 'error':
               return {
                 ...base,
                 kind: 'error',
                 sessionId: p.sessionId,
-                ...(details && p.title ? { title: clip(p.title, MAX_PUSH_TITLE) } : {}),
-                ...(details && !compact && p.body
-                  ? { body: clip(p.body, MAX_PUSH_BODY_TEXT) }
-                  : {}),
+                ...(details && p.title ? { title: clip(p.title, titleLimit) } : {}),
+                ...(details && tier <= 2 && p.body ? { body: clip(p.body, bodyLimit) } : {}),
                 ...(details && p.agentId ? { agentId: p.agentId } : {}),
-                ...(details && !compact && p.project ? { project: clip(p.project, 80) } : {}),
+                ...(details && p.exitCode !== undefined ? { exitCode: p.exitCode } : {}),
+                ...(details && tier <= 1 && p.project ? { project: clip(p.project, 80) } : {}),
               }
             case 'turn-ended':
               return {
                 ...base,
                 kind: 'turn-ended',
                 sessionId: p.sessionId,
-                ...(details && p.title ? { title: clip(p.title, MAX_PUSH_TITLE) } : {}),
-                ...(details && !compact && p.body
-                  ? { body: clip(p.body, MAX_PUSH_BODY_TEXT) }
-                  : {}),
+                ...(details && p.title ? { title: clip(p.title, titleLimit) } : {}),
+                ...(details && tier <= 2 && p.body ? { body: clip(p.body, bodyLimit) } : {}),
                 ...(details && p.agentId ? { agentId: p.agentId } : {}),
-                ...(details && !compact && p.project ? { project: clip(p.project, 80) } : {}),
+                ...(details && p.workedMs !== undefined ? { workedMs: p.workedMs } : {}),
+                ...(details && p.changedFiles !== undefined
+                  ? { changedFiles: p.changedFiles }
+                  : {}),
+                ...(details && tier <= 1 && p.project ? { project: clip(p.project, 80) } : {}),
               }
             case 'limit':
               return {
@@ -590,10 +661,13 @@ export class PushSender {
               }
           }
         }
-        // Seal the full payload first; fall back to compact fields if the envelope exceeds MAX_SEALED.
-        const sealed = (await seal(buildState(false))) ?? (await seal(buildState(true)))
+        let sealed: string | null = null
+        for (const tier of [0, 1, 2, 3, 4, 5] as const) {
+          sealed = await seal(buildState(tier))
+          if (sealed) break
+        }
         if (!sealed) return null
-        const staleAfter = activityStaleSeconds(job.payload, at)
+        const staleAfter = activityStaleSeconds(job.payload, at, job.action)
         if (job.action !== 'start') {
           return { type: 'liveactivity', event: job.action, sealed, staleAfter }
         }

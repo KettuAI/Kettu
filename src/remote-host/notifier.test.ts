@@ -351,6 +351,8 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
       limit: {
         agentId: 'codex',
         label: '5-hour',
+        pausedSessions: 1,
+        pausedAt: now,
         resetsAt: now + 30_000,
       },
     })
@@ -418,7 +420,7 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
     expect(jobs).toHaveLength(1)
   })
 
-  it('用户回到电脑前时对开启 onlyAway 的后台设备收尾，但不干扰正在前台查看的手机', () => {
+  it('keeps an active phone-owned Live Activity updating when returning to desktop under onlyAway, and ends once idle (D1)', () => {
     vi.useFakeTimers()
     let inForeground = false
     const device = makeDevice({
@@ -437,7 +439,7 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
       mergeMs: 10,
     })
 
-    // 离开电脑时，后台手机正常更新运行中灵动岛。
+    // While away, the background phone receives running Live Activity updates.
     notifier.setPresent(false)
     notifier.setActivity({
       ...EMPTY_ACTIVITY,
@@ -455,18 +457,28 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
     expect(jobs).toHaveLength(1)
     expect(jobs[0]).toMatchObject({ type: 'activity', action: 'update' })
 
-    // 手机切到前台时用户回到电脑前：不误发 end 干扰本地灵动岛。
+    // Returning to the desktop while the phone is foregrounded does not disrupt the local island.
     inForeground = true
     notifier.setPresent(true)
     vi.advanceTimersByTime(20)
     expect(jobs).toHaveLength(1)
 
-    // 手机退到后台后，主机自动对残留活动发 end 收尾。
+    // Backgrounding the phone while the session still runs continues updating instead of force-killing.
     inForeground = false
     notifier.deviceChanged()
     vi.advanceTimersByTime(20)
     expect(jobs).toHaveLength(2)
-    expect(jobs[1]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
+    expect(jobs[1]).toMatchObject({
+      type: 'activity',
+      action: 'update',
+      payload: { kind: 'running', sessionId: 's-1' },
+    })
+
+    // Once the session finishes and nothing remains, the host sends end cleanly.
+    notifier.setActivity(EMPTY_ACTIVITY)
+    vi.advanceTimersByTime(20)
+    expect(jobs).toHaveLength(3)
+    expect(jobs[2]).toMatchObject({ type: 'activity', action: 'end', count: 0 })
 
     notifier.stop()
   })

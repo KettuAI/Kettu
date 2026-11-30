@@ -19,7 +19,7 @@ import {
   type PushEvent,
 } from '@shared/remote/push'
 
-/** 推送到移动端灵动岛与锁屏实时活动的 5 态语义负载。 */
+/** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
 export type LiveActivityPayload =
   | {
       kind: 'waiting'
@@ -32,6 +32,8 @@ export type LiveActivityPayload =
       actions?: PushActions
       since?: number
       actionKind?: 'execute' | 'edit' | 'review' | 'question'
+      diffAdded?: number
+      diffRemoved?: number
       quickOptions?: LiveQuickOptions
     }
   | {
@@ -40,6 +42,7 @@ export type LiveActivityPayload =
       title: string | null
       body?: string
       agentId?: string
+      exitCode?: number
       project?: string
     }
   | {
@@ -61,6 +64,8 @@ export type LiveActivityPayload =
       title: string | null
       body?: string
       agentId?: string
+      workedMs?: number
+      changedFiles?: number
       project?: string
     }
   | {
@@ -70,6 +75,7 @@ export type LiveActivityPayload =
       planLabel?: string
       resetsAt?: number
       pausedSessions?: number
+      pausedAt?: number
     }
 
 export type AttentionKind =
@@ -81,9 +87,9 @@ export interface Attention {
   /** Every kind except `routine-paused` and `plan-limit`, which name their agent instead. */
   sessionId?: string
   agentId?: string
-  /** 回合完成时改动的文件数量，供移动端锁屏通知副标题呈现。 */
+  /** Number of modified files on turn completion for mobile subtitles. */
   changedFiles?: number
-  /** 套餐额度通知的告警级别与去重键。 */
+  /** Plan limit alert severity and deduplication key. */
   limitLevel?: 'warning' | 'reached' | 'reset'
   limitKey?: string
   title: string
@@ -92,9 +98,12 @@ export interface Attention {
   requestId?: string
   /** The one-time answers a notification may offer, when the request fits in one. */
   actions?: PushActions
-  /** 移动端实时活动与锁屏通知的请求语义分类与 2–3 项快捷选项。 */
+  /** Request semantic kind and 2-3 quick options for mobile Live Activities and alerts. */
   actionKind?: 'execute' | 'edit' | 'review' | 'question'
   quickOptions?: LiveQuickOptions
+  /** Line diff counts for file edit approvals. */
+  diffAdded?: number
+  diffRemoved?: number
   /** The session was in front of a window or a device when this happened. */
   inFront: boolean
   /** The devices that had it in front then. */
@@ -170,12 +179,13 @@ const MERGE_MS = 1000
 export const RUNNING_UPDATE_MIN_INTERVAL_MS = 20_000
 const ERROR_ACTIVITY_MS = 15 * 60_000
 const ENDED_ACTIVITY_MS = 2 * 60_000
+const LIMIT_ACTIVITY_MS = 30 * 60_000
 /** Maximum age for non-blocking terminal notices (`turn-ended`, `error`, `routine-ended`) when catching up on away transition. */
 export const AWAY_CATCHUP_MAX_AGE_MS = 5 * 60_000
 /** Maximum age after which non-blocking turn/routine completion alerts are dropped instead of delivered late. */
 export const STALE_TURN_ALERT_MS = 15 * 60_000
-/** Maximum retention window waiting for an update token to send a deferred Live Activity `end`. */
-const PENDING_END_TTL_MS = 5 * 60_000
+/** Maximum retention window waiting for an update token to send a deferred Live Activity `end` (matches iOS 8h Live Activity lifetime). */
+const PENDING_END_TTL_MS = 8 * 60 * 60_000
 /** Node.js setTimeout caps delays at 2^31 - 1 ms (~24.8 days); chain longer waits. */
 const MAX_ACTIVITY_TIMER_MS = 2_147_483_647
 
@@ -316,6 +326,8 @@ export class Notifier {
   private order: string[] = []
   /** Per subject, what a device may still need to hear: a request that waits or a recent turn not seen. */
   private readonly open = new Map<string, OpenAttention>()
+  /** Per session, all unresolved permission requests keyed by `requestId` (insertion order = oldest first). */
+  private readonly openRequests = new Map<string, Map<string, OpenAttention>>()
   /** Per device, what its notification of each subject is about. */
   private readonly told = new Map<string, Map<string, Told>>()
   /** Per device and subject, the notification waiting to merge with a newer one. */
@@ -355,6 +367,12 @@ export class Notifier {
     const subject = subjectOf(attention)
     if (!agentScoped) this.open.set(subject, { attention, at: now })
     if (attention.kind === 'permission') {
+      if (attention.requestId) {
+        const byReq = this.openRequests.get(subject) ?? new Map<string, OpenAttention>()
+        byReq.delete(attention.requestId)
+        byReq.set(attention.requestId, { attention, at: now })
+        this.openRequests.set(subject, byReq)
+      }
       this.order = [...this.order.filter((id) => id !== subject), subject]
     }
     for (const device of this.options.devices()) this.consider(device, subject, attention, now)
@@ -369,9 +387,25 @@ export class Notifier {
         .map(([sessionId, ids]) => [sessionId, new Set(ids)]),
     )
     this.order = this.order.filter((sessionId) => this.waiting.has(sessionId))
+    for (const [sessionId, byReq] of this.openRequests) {
+      const liveIds = this.waiting.get(sessionId)
+      if (!liveIds) {
+        this.openRequests.delete(sessionId)
+        continue
+      }
+      for (const reqId of byReq.keys()) {
+        if (!liveIds.has(reqId)) byReq.delete(reqId)
+      }
+      if (byReq.size === 0) this.openRequests.delete(sessionId)
+    }
     for (const [subject, entry] of this.open) {
       if (entry.attention.kind === 'permission' && !this.stillWaiting(entry.attention)) {
-        this.open.delete(subject)
+        const remaining = this.latestOpenRequest(subject)
+        if (remaining) {
+          this.open.set(subject, remaining)
+        } else {
+          this.open.delete(subject)
+        }
       }
     }
     for (const [key, queued] of this.queued) {
@@ -451,8 +485,8 @@ export class Notifier {
     if (job.type === 'background') return true
     if (job.type === 'activity' && job.action === 'end') return true
     const { choices } = device.push
-    if (this.held(choices)) return false
     if (job.type === 'alert') {
+      if (this.held(choices)) return false
       const { event } = job
       if (event.kind === 'permission') {
         const ids = this.waiting.get(event.sessionId)
@@ -470,11 +504,22 @@ export class Notifier {
       }
       return true
     }
+    // `onlyAway` blocks remote push-to-start while the user is at the desktop, but lets an
+    // already-active Live Activity (with an update token from the phone) keep updating until done.
+    if (this.held(choices) && (job.action === 'start' || !device.push.target?.activity?.update)) {
+      return false
+    }
     // Suppress remote push-to-start and updates while the foreground app drives the Live Activity locally.
     if (this.options.foreground?.(job.deviceId)) return false
     const allowRich = supportsRichLiveActivity(device.push)
-    if (!allowRich && job.payload && job.payload.kind !== 'waiting') return false
-    const current = this.pickActivityPayload(choices, allowRich)
+    const supportsV2 = Boolean(
+      device.push.target?.activity?.version && device.push.target.activity.version >= 2,
+    )
+    if (job.payload && job.payload.kind !== 'waiting') {
+      if (!supportsV2) return false
+      if (job.payload.kind !== 'error' && !allowRich) return false
+    }
+    const current = this.pickActivityPayload(choices, allowRich, supportsV2)
     if (!current) return false
     if (job.action === 'start') {
       if (!canStartActivity(current)) return false
@@ -676,6 +721,23 @@ export class Notifier {
     this.activityExpiryTimer = null
   }
 
+  /** Returns the latest still-waiting permission attention for `sessionId`, if any. */
+  private latestOpenRequest(sessionId: string): OpenAttention | undefined {
+    const byReq = this.openRequests.get(sessionId)
+    if (!byReq || byReq.size === 0) return undefined
+    let latest: OpenAttention | undefined
+    for (const entry of byReq.values()) {
+      if (this.stillWaiting(entry.attention)) latest = entry
+    }
+    return latest
+  }
+
+  private limitExpiry(limit: NonNullable<HostActivitySnapshot['limit']>, now: number): number | null {
+    const cap = (limit.pausedAt ?? now) + LIMIT_ACTIVITY_MS
+    if (limit.resetsAt === undefined) return cap
+    return Math.min(cap, limit.resetsAt)
+  }
+
   /** Earliest future timestamp at which a timed activity entry expires, or null if none remain. */
   private nextActivityExpiry(now: number): number | null {
     const snap = this.hostActivity
@@ -687,7 +749,10 @@ export class Notifier {
     }
     for (const item of snap.error) consider(item.endedAt + ERROR_ACTIVITY_MS)
     for (const item of snap.ended) consider(item.endedAt + ENDED_ACTIVITY_MS)
-    if (snap.limit?.resetsAt !== undefined) consider(snap.limit.resetsAt)
+    if (snap.limit && (snap.limit.pausedSessions ?? 0) > 0) {
+      const limitEnd = this.limitExpiry(snap.limit, now)
+      if (limitEnd !== null) consider(limitEnd)
+    }
     return earliest
   }
 
@@ -728,6 +793,7 @@ export class Notifier {
   private pickActivityPayload(
     choices: NotificationChoices,
     allowRich: boolean,
+    supportsV2 = allowRich,
   ): LiveActivityPayload | null {
     const snap = this.hostActivity
     const now = this.now()
@@ -744,7 +810,9 @@ export class Notifier {
           this.order.findLast((sessionId) => !isMuted(sessionId)) ??
           [...this.waiting.keys()].find((sessionId) => !isMuted(sessionId)) ??
           null
-        const att = latest ? this.open.get(latest)?.attention : undefined
+        const att = latest
+          ? (this.latestOpenRequest(latest)?.attention ?? this.open.get(latest)?.attention)
+          : undefined
         const meta = latest ? snap?.waitingMeta[latest] : undefined
         const body = att?.body
         const actionKind: 'execute' | 'edit' | 'review' | 'question' | undefined =
@@ -762,19 +830,21 @@ export class Notifier {
           sessionId: latest,
           title: att?.title ?? meta?.title ?? null,
           ...(body ? { body } : {}),
-          ...(meta?.agentId ? { agentId: meta.agentId } : {}),
+          ...(meta?.agentId ? { agentId: meta.agentId } : att?.agentId ? { agentId: att.agentId } : {}),
           ...(att?.requestId ? { requestId: att.requestId } : {}),
           ...(att?.actions ? { actions: att.actions } : {}),
           ...(meta?.since ? { since: meta.since } : {}),
           ...(actionKind ? { actionKind } : {}),
+          ...(att?.diffAdded !== undefined ? { diffAdded: att.diffAdded } : {}),
+          ...(att?.diffRemoved !== undefined ? { diffRemoved: att.diffRemoved } : {}),
           ...(att?.quickOptions ? { quickOptions: att.quickOptions } : {}),
         }
       }
     }
 
-    if (!allowRich || !snap) return null
+    if (!supportsV2 || !snap) return null
 
-    // P2: recent unread error session within the 15-minute window
+    // P2: recent unread error session within the 15-minute window (shown even in needs-you-only mode on v2 devices).
     if (choices.errors) {
       const err = snap.error.find(
         (item) => !isMuted(item.sessionId) && now - item.endedAt < ERROR_ACTIVITY_MS,
@@ -786,10 +856,13 @@ export class Notifier {
           title: err.title,
           agentId: err.agentId,
           ...(err.body ? { body: err.body } : {}),
+          ...(err.exitCode !== undefined ? { exitCode: err.exitCode } : {}),
           ...(err.project ? { project: err.project } : {}),
         }
       }
     }
+
+    if (!allowRich) return null
 
     // P3: running session (prefer top-level session over subagent)
     const activeRunning = snap.running.filter((item) => !isMuted(item.sessionId))
@@ -810,19 +883,7 @@ export class Notifier {
       }
     }
 
-    // P4: reached plan limit that has not reset yet
-    if (snap.limit && (snap.limit.resetsAt === undefined || snap.limit.resetsAt > now)) {
-      return {
-        kind: 'limit',
-        agentId: snap.limit.agentId,
-        label: snap.limit.label,
-        ...(snap.limit.planLabel ? { planLabel: snap.limit.planLabel } : {}),
-        ...(snap.limit.resetsAt !== undefined ? { resetsAt: snap.limit.resetsAt } : {}),
-        ...(snap.limit.pausedSessions ? { pausedSessions: snap.limit.pausedSessions } : {}),
-      }
-    }
-
-    // P5: recently finished unread turn within the 2-minute window
+    // P4: recently finished unread turn within the 2-minute window (outranks plan limits)
     if (choices.turnEnded) {
       const done = snap.ended.find(
         (item) => !isMuted(item.sessionId) && now - item.endedAt < ENDED_ACTIVITY_MS,
@@ -834,8 +895,29 @@ export class Notifier {
           title: done.title,
           agentId: done.agentId,
           ...(done.body ? { body: done.body } : {}),
+          ...(done.workedMs !== undefined ? { workedMs: done.workedMs } : {}),
+          ...(done.changedFiles !== undefined ? { changedFiles: done.changedFiles } : {}),
           ...(done.project ? { project: done.project } : {}),
         }
+      }
+    }
+
+    // P5: plan limit only when at least one session was paused within the 30-minute window
+    if (
+      snap.limit &&
+      (snap.limit.pausedSessions ?? 0) > 0 &&
+      choices.planLimits !== false &&
+      (snap.limit.resetsAt === undefined || snap.limit.resetsAt > now) &&
+      (snap.limit.pausedAt === undefined || now - snap.limit.pausedAt < LIMIT_ACTIVITY_MS)
+    ) {
+      return {
+        kind: 'limit',
+        agentId: snap.limit.agentId,
+        label: snap.limit.label,
+        ...(snap.limit.planLabel ? { planLabel: snap.limit.planLabel } : {}),
+        ...(snap.limit.resetsAt !== undefined ? { resetsAt: snap.limit.resetsAt } : {}),
+        ...(snap.limit.pausedSessions ? { pausedSessions: snap.limit.pausedSessions } : {}),
+        ...(snap.limit.pausedAt !== undefined ? { pausedAt: snap.limit.pausedAt } : {}),
       }
     }
 
@@ -862,8 +944,15 @@ export class Notifier {
     const held = Boolean(choices && this.held(choices))
     const inForeground = Boolean(this.options.foreground?.(deviceId))
     const allowRich = Boolean(device && supportsRichLiveActivity(device.push))
-    const payload =
-      enabled && choices && !held ? this.pickActivityPayload(choices, allowRich) : null
+    const supportsV2 = Boolean(target?.activity?.version && target.activity.version >= 2)
+    // D1: `onlyAway` blocks remote push-to-start while the user is at the desktop, but does not
+    // forcibly end an already-active Live Activity with an update token started from the phone.
+    const canKeepWhenHeld = Boolean(tokens?.update)
+    const rawPayload =
+      enabled && choices && (!held || canKeepWhenHeld)
+        ? this.pickActivityPayload(choices, allowRich, supportsV2)
+        : null
+    const payload = rawPayload
 
     if (inForeground) {
       // While foregrounded the app updates the Live Activity locally over the live channel.
@@ -998,7 +1087,9 @@ export class Notifier {
     }
     // State cleared before the device reported an update token: record pendingEnd before
     // cancelling so a synchronous unsent-start callback clears it cleanly, while an already-sent
-    // start still ends as soon as the device reports its update token.
+    // start still ends as soon as the device reports its update token. Also send a best-effort
+    // silent withdraw once so suspended iOS apps can dismiss orphan push-to-start islands early.
+    const alreadyPendingEnd = Boolean(state?.pendingEnd)
     this.activities.set(deviceId, {
       running: false,
       fingerprint: state?.fingerprint ?? '',
@@ -1008,5 +1099,13 @@ export class Notifier {
       pendingEndAt: state?.pendingEndAt ?? now,
     })
     this.options.cancel?.(deviceId, ACTIVITY_SUBJECT)
+    if (!alreadyPendingEnd && target?.apns) {
+      this.options.send({
+        deviceId,
+        subject: ACTIVITY_SUBJECT,
+        type: 'background',
+        event: { kind: 'withdraw' },
+      })
+    }
   }
 }

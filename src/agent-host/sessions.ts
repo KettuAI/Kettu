@@ -216,7 +216,9 @@ import {
 import {
   allowOnceOption,
   changedFiles,
+  extractExitCode,
   liveQuickOptions,
+  permissionDiffCounts,
   replySummary,
   requestText,
 } from './attention'
@@ -13640,7 +13642,11 @@ export class SessionManager {
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
     this.reportTurn(live, turn, stopReason)
     // A turn ended by an error has no stop reason; its failure sets the ending.
-    if (stopReason) live.record.lastTurn = { reason: stopReason, endedAt: this.now() }
+    if (stopReason) {
+      const endedAt = this.now()
+      const workedMs = Math.max(0, endedAt - turn.startedAt)
+      live.record.lastTurn = { reason: stopReason, endedAt, workedMs }
+    }
     this.closeOpenEntries(live)
     live.interruptibleWaits.clear()
     if (live.thread.session.waitingBackground) this.update(live, { waitingBackground: false })
@@ -13702,12 +13708,26 @@ export class SessionManager {
    */
   private failedTurn(live: Live, message: string, now: number): LastTurn {
     const error = firstLine(message)
+    const exitCode = extractExitCode(message)
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
     const model = live.thread.session.config.find((option) => option.category === 'model')
     const limit = reachedLimit(status, model, now)
-    if (!limit || !status) return { reason: 'failed', endedAt: now, error }
-    return { reason: 'limit', endedAt: now, error, limit: lastTurnLimit(status, limit) }
+    if (!limit || !status) {
+      return {
+        reason: 'failed',
+        endedAt: now,
+        error,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }
+    }
+    return {
+      reason: 'limit',
+      endedAt: now,
+      error,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      limit: lastTurnLimit(status, limit),
+    }
   }
 
   /**
@@ -14031,6 +14051,10 @@ export class SessionManager {
       }
       const reply = stopReason === 'end_turn' ? replySummary(live.thread) : null
       const changed = stopReason === 'end_turn' ? changedFiles(live.thread) : 0
+      if (live.record.lastTurn && live.record.lastTurn.reason === stopReason) {
+        if (changed > 0) live.record.lastTurn.changedFiles = changed
+        if (reply) live.record.lastTurn.summary = reply.slice(0, 140)
+      }
       const text = reply ?? turnEndText(stopReason)
       this.deps.events.attention(
         live.id,
@@ -16211,6 +16235,7 @@ export class SessionManager {
         const allow = request.options.find((option) => option.id === optionId)
         const deny = request.options.find((option) => option.kind === 'reject_once')
         const quick = liveQuickOptions(tool, request.options, request.questions, risky)
+        const diff = permissionDiffCounts(tool)
         const body =
           request.questions && request.questions.length > 0 && request.questions[0]!.question
             ? request.questions[0]!.question
@@ -16226,6 +16251,8 @@ export class SessionManager {
             ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
             ...(quick.actionKind ? { actionKind: quick.actionKind } : {}),
             ...(quick.quickOptions ? { quickOptions: quick.quickOptions } : {}),
+            ...(diff.diffAdded !== undefined ? { diffAdded: diff.diffAdded } : {}),
+            ...(diff.diffRemoved !== undefined ? { diffRemoved: diff.diffRemoved } : {}),
           },
           requestFacts(tool),
         )
