@@ -10,6 +10,7 @@ import type { RuntimeCall, RuntimeCallName, RuntimeCalls } from '../artifacts/ru
 import { translate, type HostMessage } from '../i18n'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
+import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
 import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
@@ -466,6 +467,14 @@ export class ThreadStore {
     params: TaskCalls[K]['params'],
   ): Promise<TaskCalls[K]['result']> {
     return this.request({ op: 'task', call: { name, params } as TaskCall })
+  }
+
+  /** A call on the PR AutoFix watch table, which shares the database. */
+  autofix<K extends AutoFixCallName>(
+    name: K,
+    params: AutoFixCalls[K]['params'],
+  ): Promise<AutoFixCalls[K]['result']> {
+    return this.request({ op: 'autofix', call: { name, params } as AutoFixCall })
   }
 
   /** Settles once every request made so far is answered, whatever the answer. */

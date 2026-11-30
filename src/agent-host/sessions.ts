@@ -1768,6 +1768,15 @@ export class SessionManager {
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
   /** Pending Bot Just-In-Time target authorization cards, indexed by entry id. */
   private readonly botTargetWaits = new Map<string, (answer: BotTargetAccessAnswer) => void>()
+  /** Turn completion waiters registered by automated PR AutoFix runs, indexed by session id. */
+  private readonly autoFixTurnWaits = new Map<
+    string,
+    (outcome: { ok: boolean; error: string | null }) => void
+  >()
+  /** Hard timeout handles for headless AutoFix turns so an unresponsive agent cannot wedge a slot. */
+  private readonly autoFixTurnTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Active headless AutoFix sessions whose out-of-scope permission requests auto-deny instead of hanging. */
+  private readonly autoFixSessions = new Set<string>()
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
   private readonly dirtyBotContextSessions = new Set<string>()
   /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
@@ -9775,6 +9784,7 @@ export class SessionManager {
           (turn
             ? this.reportRun(live, { stopReason: null, error: stopped, usage: null, turn })
             : false) || this.reportStep(live)
+        this.resolveAutoFixTurn(live.id, { ok: false, error: stopped.message })
         if (!routineTurn) {
           this.deps.events.attention(
             live.id,
@@ -13819,6 +13829,10 @@ export class SessionManager {
         usage: turnTokens ?? null,
         turn,
       }) || this.reportStep(live)
+    this.resolveAutoFixTurn(live.id, {
+      ok: stopReason === 'end_turn',
+      error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
+    })
     // A run's end notifies as the routine's, once, and a step's as its task's, so its session
     // sends nothing here.
     if (!routineTurn) {
@@ -13995,6 +14009,168 @@ export class SessionManager {
       changedFiles: result.turn ? this.turnChanges(live, result.turn) : [],
     })
     return true
+  }
+
+  private resolveAutoFixTurn(
+    sessionId: string,
+    outcome: { ok: boolean; error: string | null },
+  ): void {
+    const timer = this.autoFixTurnTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.autoFixTurnTimers.delete(sessionId)
+    }
+    const resolve = this.autoFixTurnWaits.get(sessionId)
+    if (!resolve) return
+    this.autoFixTurnWaits.delete(sessionId)
+    resolve(outcome)
+  }
+
+  hasActiveWritesInProject(projectPath: string): boolean {
+    const targetKey = pathKey(projectPath, this.deps.platform)
+    for (const live of this.live.values()) {
+      if (!live.turn) continue
+      if (pathKey(workDir(live.record), this.deps.platform) === targetKey) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Starts a headless workspace-scoped session for PR AutoFix and awaits its first turn outcome.
+   */
+  async runAutoFixTurn(params: {
+    agentId: AgentId
+    projectPath: string
+    title: string
+    prompt: string
+    signal?: AbortSignal
+    timeoutMs?: number
+  }): Promise<{ ok: boolean; sessionId: string | null; error: string | null }> {
+    const { agents, projects } = this.deps
+    if (this.stopped || params.signal?.aborted) {
+      return { ok: false, sessionId: null, error: 'AutoFix run cancelled' }
+    }
+    if (!agents.has(params.agentId)) {
+      return { ok: false, sessionId: null, error: t('agent.unknown', { agent: params.agentId }) }
+    }
+    agents.assertEnabled(params.agentId)
+    const projectPath = await projects.resolveDirectory(params.projectPath)
+    if (this.stopped || params.signal?.aborted) {
+      return { ok: false, sessionId: null, error: 'AutoFix run cancelled' }
+    }
+    const now = this.now()
+    const record: SessionRecord = {
+      id: randomUUID(),
+      agentId: params.agentId,
+      acpSessionId: '',
+      projectPath,
+      title: params.title,
+      titleSource: 'given',
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      parentId: null,
+      origin: 'task',
+      description: null,
+      branch: null,
+    }
+    const live = this.makeLive(record, false, 'starting')
+    live.unread = false
+    live.used = true
+    live.routineScope = STEP_SCOPE
+    live.routineMode = askingModeForScope(params.agentId, STEP_SCOPE.level)
+    live.startedMode =
+      live.routineMode === null
+        ? { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+        : null
+    const content: UserContent[] = [{ type: 'text', text: params.prompt }]
+    const entryId = this.addPrompt(live, content, now, undefined, undefined, undefined, true)
+    live.first = { content, entryId, kettu: true }
+    this.touch(live.id)
+
+    this.autoFixSessions.add(live.id)
+    const waitTurn = new Promise<{ ok: boolean; error: string | null }>((resolve) => {
+      this.autoFixTurnWaits.set(live.id, resolve)
+    })
+
+    const timeoutMs = params.timeoutMs ?? 10 * 60_000
+    const timeoutTimer = setTimeout(() => {
+      live.closing = true
+      this.resolveAutoFixTurn(live.id, { ok: false, error: 'AutoFix agent turn timed out' })
+      void this.cancel(live.id).catch(() => {})
+    }, timeoutMs)
+    timeoutTimer.unref?.()
+    this.autoFixTurnTimers.set(live.id, timeoutTimer)
+
+    const onAbort = (): void => {
+      live.closing = true
+      this.resolveAutoFixTurn(live.id, { ok: false, error: 'AutoFix run cancelled' })
+      void this.cancel(live.id).catch(() => {})
+    }
+    params.signal?.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      if (params.signal?.aborted) {
+        live.closing = true
+        return { ok: false, sessionId: live.id, error: 'AutoFix run cancelled' }
+      }
+      let earlyOutcome: { ok: boolean; error: string | null } | null = null
+      try {
+        earlyOutcome = await Promise.race([this.startNew(live).then(() => null), waitTurn])
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.resolveAutoFixTurn(live.id, { ok: false, error: message })
+        return {
+          ok: false,
+          sessionId: live.id,
+          error: message,
+        }
+      }
+      if (earlyOutcome !== null) {
+        return { ...earlyOutcome, sessionId: live.id }
+      }
+
+      const active = this.live.get(live.id)
+      if (
+        this.stopped ||
+        params.signal?.aborted ||
+        !active ||
+        active.thread.session.queuePaused ||
+        !active.turn
+      ) {
+        const reason = params.signal?.aborted
+          ? 'AutoFix run cancelled'
+          : 'AutoFix session could not start turn'
+        this.resolveAutoFixTurn(live.id, { ok: false, error: reason })
+        if (active?.turn) {
+          void this.cancel(live.id).catch(() => {})
+        }
+      }
+
+      const outcome = await waitTurn
+      return { ...outcome, sessionId: live.id }
+    } finally {
+      params.signal?.removeEventListener('abort', onAbort)
+      this.autoFixSessions.delete(live.id)
+      const timer = this.autoFixTurnTimers.get(live.id)
+      if (timer) {
+        clearTimeout(timer)
+        this.autoFixTurnTimers.delete(live.id)
+      }
+      this.autoFixTurnWaits.delete(live.id)
+      if (!this.stopped) {
+        if (this.live.has(live.id)) {
+          await this.closeAll([live.record], false).catch(() => {})
+        }
+        if (this.has(live.id)) {
+          this.forget(live.id)
+          this.saveIndex()
+          this.removeThreads([live.id])
+        }
+      }
+    }
   }
 
   /** Tells the task engine a step's turn ended; true for a step's session, which stays quiet. */
@@ -14185,6 +14361,7 @@ export class SessionManager {
         usage: null,
         turn,
       }) || this.reportStep(live)
+    this.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
     if (!routineTurn) {
       this.deps.events.attention(
         live.id,
@@ -15708,6 +15885,25 @@ export class SessionManager {
         this.touch(live.id)
         return Promise.resolve({ optionId })
       }
+    }
+    // Headless AutoFix sessions have no interactive UI prompt; anything outside their workspace
+    // permission scope must be rejected immediately rather than hanging indefinitely.
+    if (this.autoFixSessions.has(live.id)) {
+      const deny = request.options.find((option) => option.kind === 'reject_once')
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: request.toolEntryId,
+          changes: {
+            permission: null,
+            permissionResult: deny
+              ? { optionId: deny.id, kind: 'reject_once', by: 'routine' }
+              : 'cancelled',
+          },
+        },
+      ])
+      this.touch(live.id)
+      return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
     const requestId = `${this.requestPrefix}${++this.requestCounter}`
     const { elicitation } = request
@@ -18465,6 +18661,7 @@ export class SessionManager {
     this.pullRequestsTold.delete(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
+    this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined
     if (known && !portIds && this.isListedOrigin(record?.origin)) {
       const projectKey = record?.projectPath
@@ -19005,12 +19202,17 @@ export class SessionManager {
     const told = this.pullRequestsTold.get(sessionId) ?? new Map<string, string>()
     this.pullRequestsTold.set(sessionId, told)
     const summary = this.summary(sessionId)
+    const git = this.deps.git()
     for (const pr of summary.prs ?? []) {
       const now = `${pr.state ?? ''} ${pr.failing}`
       const before = told.get(pr.url)
       told.set(pr.url, now)
       if (before === now || (before === undefined && !opened.includes(pr.url))) continue
       const [state = '', failing = 'false'] = before?.split(' ') ?? []
+      const cached = git?.cachedPullRequest?.(pr.url)
+      const failedRuns = cached?.checks.runs
+        .filter((run) => run.outcome === 'failed')
+        .map((run) => run.name)
       this.deps.plugins.emit('session.pullRequestChanged', summary, {
         pullRequest: {
           url: pr.url,
@@ -19019,6 +19221,8 @@ export class SessionManager {
           number: pr.number,
           state: pr.state,
           failing: pr.failing,
+          ...(cached?.headOid ? { headSha: cached.headOid } : {}),
+          ...(failedRuns && failedRuns.length > 0 ? { failedRuns } : {}),
         },
         previous:
           before === undefined
@@ -19335,6 +19539,13 @@ export class SessionManager {
       }
       this.checkpoint(live, { afterShutdown: true, final: true })
     }
+    for (const timer of this.autoFixTurnTimers.values()) clearTimeout(timer)
+    this.autoFixTurnTimers.clear()
+    for (const resolve of this.autoFixTurnWaits.values()) {
+      resolve({ ok: false, error: 'Host shutting down' })
+    }
+    this.autoFixTurnWaits.clear()
+    this.autoFixSessions.clear()
     for (const timer of this.cacheReads.values()) clearTimeout(timer)
     this.cacheReads.clear()
     for (const timer of this.continues.values()) clearTimeout(timer)

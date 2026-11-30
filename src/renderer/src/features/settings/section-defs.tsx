@@ -136,6 +136,7 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
+  AutoFixMaxFailures,
   BackgroundFetch,
   BoardPlacement,
   ClearBrowsingData,
@@ -941,6 +942,12 @@ export function useGitSection(): SectionDef {
         setting: 'git.worktree-root',
         group: group('worktrees', t('git.groups.worktrees')),
         render: () => <WorktreeLocation />,
+      },
+      {
+        id: 'autofix-max-failures',
+        setting: 'git.autofix-max-failures',
+        group: group('autofix', t('git.groups.autofix')),
+        render: () => <AutoFixMaxFailures />,
       },
     ],
   }

@@ -2,6 +2,7 @@ import type { McpConfigSource } from '@shared/mcp-discovery'
 // Pure validation and merging of settings.json and of the renderer's patches.
 
 import { isStartMode, START_MODE_CHARS, takesStartMode } from '@shared/agents'
+import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import {
   AGENT_NAME_CHARS,
   APP_ICONS,
@@ -248,6 +249,15 @@ function isWorktreeRoot(value: unknown, path: string): string | null {
   )
 }
 
+function isAutoFixMaxFailures(value: unknown, path: string): string | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= AUTOFIX_FAILURES_MIN &&
+    value <= AUTOFIX_FAILURES_MAX
+    ? null
+    : `"${path}" must be an integer between ${AUTOFIX_FAILURES_MIN} and ${AUTOFIX_FAILURES_MAX}`
+}
+
 const SECTION_FIELDS = {
   general: {
     language: oneOf(...LANGUAGE_SETTINGS),
@@ -299,7 +309,11 @@ const SECTION_FIELDS = {
     badge: isBoolean,
     island: isBoolean,
   },
-  git: { backgroundFetch: isBoolean, worktreeRoot: isWorktreeRoot },
+  git: {
+    backgroundFetch: isBoolean,
+    worktreeRoot: isWorktreeRoot,
+    autoFixMaxFailures: isAutoFixMaxFailures,
+  },
   updates: {
     automatic: oneOf('download', 'restart', 'notify', 'off'),
     source: oneOf('auto', 'github'),

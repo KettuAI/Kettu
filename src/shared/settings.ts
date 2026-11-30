@@ -1,4 +1,5 @@
 import type { ComputerUseSettings } from './computer-use'
+import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
 import type { LanguageSetting, Locale } from './locale'
@@ -127,7 +128,8 @@ export interface SettingsFile {
     fontFamily?: string // an installed face tried before the theme's code font
   }
   // worktreeRoot: where sessions' worktrees go; null puts them beside each project.
-  git: { backgroundFetch: boolean; worktreeRoot: string | null }
+  // autoFixMaxFailures: default consecutive AutoFix failure threshold before circuit-breaking.
+  git: { backgroundFetch: boolean; worktreeRoot: string | null; autoFixMaxFailures: number }
   mcp: { kettu: { off: AgentId[] } } // the agents whose sessions get no Kettu MCP server
   // What the Marketplace installed that Kettu keeps and hands to agents; keys live apart.
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[] }
@@ -417,7 +419,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   disabledAgents: [],
   proxy: { mode: 'environment' },
   terminal: { fontSize: 13 },
-  git: { backgroundFetch: false, worktreeRoot: null },
+  git: { backgroundFetch: false, worktreeRoot: null, autoFixMaxFailures: AUTOFIX_MAX_FAILURES },
   mcp: { kettu: { off: [] } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},

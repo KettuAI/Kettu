@@ -77,15 +77,7 @@ export const HOST_SETTING_KEYS = {
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
   computerUse: 'all',
-  remote: [
-    'enabled',
-    'terminal',
-    'direct',
-    'relay',
-    'ownRelayEnabled',
-    'ownRelay',
-    'discoverable',
-  ],
+  remote: ['enabled', 'terminal', 'direct', 'relay', 'ownRelayEnabled', 'ownRelay', 'discoverable'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /** The host's part of the settings file. */
@@ -277,9 +269,21 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       continue
     }
     if (keys === 'all') {
-      // A host older than a section has none, and works as its default.
+      // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
-      next[section] = structuredClone(value === undefined ? fallback : value)
+      if (
+        section === 'git' &&
+        typeof value === 'object' &&
+        value !== null &&
+        !Array.isArray(value)
+      ) {
+        next[section] = {
+          ...(fallback as unknown as Record<string, unknown>),
+          ...structuredClone(value as Record<string, unknown>),
+        }
+      } else {
+        next[section] = structuredClone(value === undefined ? fallback : value)
+      }
       continue
     }
     // A key the host's part leaves out is unset there, as an unpicked shell is.

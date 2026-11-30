@@ -1,5 +1,6 @@
 // Runs the read-only GitHub CLI commands. Nothing here ever writes to GitHub.
 
+import type { AutoFixContext, AutoFixFailedCheckLog } from '@shared/autofix'
 import type {
   GitTools,
   Issue,
@@ -22,14 +23,20 @@ import {
 } from './exec'
 import {
   AUTH_STATUS_ARGS,
+  classifyCheckFailure,
+  extractRunIdFromUrl,
   issueArgs,
   LIST_ARGS,
+  logFailedArgs,
   mapAvatarUrl,
   mapBranchPullRequests,
   mapIssue,
   mapPullRequest,
+  mapPullRequestReviewContext,
   mapPullRequestStack,
   mapRepositoryReferences,
+  parseFailedRunLog,
+  reviewContextArgs,
   searchReferencesArgs,
   stackArgs,
   userArgs,
@@ -286,5 +293,56 @@ export async function probeTools(exec: Exec, cwd: string): Promise<GitTools> {
   return {
     git,
     gh: { state: 'ready', version, account: parseGhAccount(`${auth.stdout}\n${auth.stderr}`) },
+  }
+}
+
+/** Reads and classifies `--log-failed` for a failing check run URL; degrades gracefully when unavailable. */
+export async function fetchFailedRunLog(
+  exec: Exec,
+  cwd: string,
+  owner: string,
+  repo: string,
+  runName: string,
+  url: string | null,
+): Promise<AutoFixFailedCheckLog> {
+  const runId = extractRunIdFromUrl(url)
+  if (!runId) {
+    return {
+      name: runName,
+      url,
+      runId: null,
+      kind: classifyCheckFailure(runName, ''),
+      summary: `${runName} failed (external check run URL)`,
+      logExcerpt: '',
+    }
+  }
+  const args = logFailedArgs(owner, repo, runId)
+  const result = await exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  if (result.failure !== null || result.code !== 0) {
+    const rawFallback = [result.stdout, result.stderr, failureText(result)]
+      .filter(Boolean)
+      .join('\n')
+    return parseFailedRunLog(runName, url, runId, rawFallback || `${runName} failed`)
+  }
+  return parseFailedRunLog(runName, url, runId, result.stdout || result.stderr)
+}
+
+/** Fetches PR head OID, latest reviews, unresolved review threads, and PR comments via GraphQL. */
+export async function fetchPullRequestReviewContext(
+  exec: Exec,
+  cwd: string,
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<Omit<AutoFixContext, 'prUrl' | 'failedCheckLogs' | 'collectedAt'> | null> {
+  const args = reviewContextArgs(owner, repo, number)
+  const result = await exec('gh', args, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  if (result.failure !== null || result.code !== 0) return null
+  const json = parseJson(result.stdout)
+  if (!json.ok) return null
+  try {
+    return mapPullRequestReviewContext(json.value)
+  } catch {
+    return null
   }
 }

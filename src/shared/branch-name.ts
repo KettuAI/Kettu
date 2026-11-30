@@ -54,13 +54,9 @@ export type BranchProblem =
   | 'componentDot'
   | 'componentLock'
 
-/**
- * Why `git check-ref-format --branch` would refuse the name, or a leading `-`, which git would read
- * as an option, or more than 100 characters; null when it is usable.
- */
-export function branchProblem(name: string): BranchProblem | null {
+/** Syntax problems with a git branch name (all `git check-ref-format --branch` rules and leading `-`, without length truncation). */
+export function branchFormatProblem(name: string): Exclude<BranchProblem, 'tooLong'> | null {
   if (name === '') return 'empty'
-  if (name.length > MAX_BRANCH_LENGTH) return 'tooLong'
   if (name.startsWith('-')) return 'dash'
   if (name === '@' || name === 'HEAD') return 'reserved'
   // eslint-disable-next-line no-control-regex
@@ -74,6 +70,14 @@ export function branchProblem(name: string): BranchProblem | null {
     if (component.endsWith('.lock')) return 'componentLock'
   }
   return null
+}
+
+/**
+ * Why `git check-ref-format --branch` would refuse the name, or a leading `-`, which git would read
+ * as an option, or more than 100 characters; null when it is usable.
+ */
+export function branchProblem(name: string): BranchProblem | null {
+  return branchFormatProblem(name) ?? (name.length > MAX_BRANCH_LENGTH ? 'tooLong' : null)
 }
 
 function templateOf(template: string): string {

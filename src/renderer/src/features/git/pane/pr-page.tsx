@@ -259,7 +259,7 @@ function ChecksCard({ pr, onFix }: { pr: PullRequest; onFix: () => void }) {
           <RunRow key={`${i}:${run.name}`} run={run} />
         ))}
       </ul>
-      {failing && (
+      {failing && pr.state === 'open' && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-danger-tint px-2.5 py-2 shadow-[inset_0_0_0_var(--hairline)_var(--danger-border)]">
           <span className="min-w-0 flex-1 text-control [overflow-wrap:anywhere]">
             <span className="font-medium">{failing.name}</span> {t('prPart.failedWord')}

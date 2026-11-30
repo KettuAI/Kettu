@@ -97,7 +97,18 @@
     "comments_other": "{{count}} 条评论",
     "installGh": "安装 <cli>GitHub CLI</cli> 后即可查看它的状态和作者。",
     "signInGh": "登录 GitHub CLI 后即可查看它的状态和作者：",
-    "unreadable": "Kettu 读不到它。它可能是 GitHub CLI 没登录的账号下的私有内容，或者已被删除。"
+    "unreadable": "Kettu 读不到它。它可能是 GitHub CLI 没登录的账号下的私有内容，或者已被删除。",
+    "autofix": {
+      "isolated": "Worktree 隔离",
+      "retry": "重试",
+      "disable": "关闭监听",
+      "phase": {
+        "watching": "AutoFix 监听中",
+        "fixing": "AutoFix 修复中",
+        "pushed": "AutoFix 已推送",
+        "halted": "AutoFix 已熔断"
+      }
+    }
   },
   "popover": {
     "notPublished": "未发布",

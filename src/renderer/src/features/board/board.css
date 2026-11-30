@@ -1049,6 +1049,41 @@
   color: var(--danger);
 }
 
+.kb-trail-btn--autofix {
+  position: relative;
+}
+
+.kb-trail-btn--autofix.is-watching {
+  color: var(--info);
+  background: var(--info-tint);
+}
+
+.kb-trail-btn--autofix.is-fixing {
+  color: var(--send);
+  background: color-mix(in srgb, var(--send) 14%, transparent);
+  animation: kb-af-pulse 1.4s var(--ease-standard) infinite;
+}
+
+.kb-trail-btn--autofix.is-pushed {
+  color: var(--success);
+  background: var(--success-tint);
+}
+
+.kb-trail-btn--autofix.is-halted {
+  color: var(--danger);
+  background: var(--danger-tint);
+}
+
+.kb-af-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--danger);
+}
+
 /* Row 3 Col 2 ONLY: optional plugin single-line summary */
 .kb-st-subother {
   grid-row: 3;
@@ -1064,6 +1099,41 @@
   color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.kb-st-subother:has(.kb-st-af-note) {
+  margin-top: 2px;
+  padding: 0;
+  border-left: none;
+  background: transparent;
+}
+
+.kb-st-af-note.is-fixing {
+  color: var(--send);
+}
+
+.kb-st-af-note.is-pushed {
+  color: var(--success);
+}
+
+.kb-st-af-note.is-halted {
+  color: var(--danger);
+}
+
+@keyframes kb-af-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-trail-btn--autofix.is-fixing {
+    animation: none;
+  }
 }
 
 .kb-item__error {

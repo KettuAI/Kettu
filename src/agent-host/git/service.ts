@@ -2,6 +2,7 @@
 
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
+import type { AutoFixContext } from '@shared/autofix'
 import {
   GITHUB_ISSUE_URL,
   GITHUB_LOGIN,
@@ -40,6 +41,8 @@ import { readBranchGraph } from './graph'
 import { canChangeRepository, computeGitEvents, listNewCommits } from './events'
 import { CommandError, createExec, failureText, FETCH_TIMEOUT_MS, type Exec } from './exec'
 import {
+  fetchFailedRunLog,
+  fetchPullRequestReviewContext,
   listBranchPullRequests,
   probeTools,
   searchRepositoryReferences,
@@ -84,6 +87,9 @@ const REFERENCE_SEARCH_CACHE_SIZE = 100
 const AVATAR_URL_CACHE_SIZE = 200
 const UNREADABLE_RETRY_MS = 10 * 60_000
 const BACKGROUND_FETCH_INTERVAL_MS = 5 * 60_000
+const AUTOFIX_POLL_MIN_MS = 15_000
+const AUTOFIX_POLL_MAX_MS = 45_000
+const AUTOFIX_MAX_FAILED_LOG_RUNS = 5
 // A tool call that never ended, such as one of a crashed agent, stops blocking attribution.
 const STALE_CALL_MS = 30 * 60_000
 const EMPTY_BRANCH_PULL_REQUESTS: ReadonlyMap<string, BranchPullRequest> = new Map()
@@ -266,8 +272,124 @@ export function createGitService(
   const pullRequestChanged = createEmitter<[string, PullRequest | null]>(reportListenerError)
   const branchPullRequestsChanged = createEmitter<[string]>(reportListenerError)
   const referenceChanged = createEmitter<[string, ReferenceLookup]>(reportListenerError)
+  const autoFixPullRequestChanged = createEmitter<[PullRequest, string]>(reportListenerError)
   const sessionEvents = createEmitter<[string, GitEventDraft[]]>(reportListenerError)
   const toolsChanged = createEmitter<[GitTools]>(reportListenerError)
+
+  interface AutoFixWatchEntry {
+    projectPath: string
+    timer: ReturnType<typeof setTimeout> | null
+    inflight: boolean
+    failures: number
+    resetRequested: boolean
+  }
+  const autoFixWatches = new Map<string, AutoFixWatchEntry>()
+
+  function autoFixDelayMs(pr: PullRequest | null, failures = 0): number {
+    if (failures > 0) {
+      return Math.min(AUTOFIX_POLL_MIN_MS * 2 ** (failures - 1), AUTOFIX_POLL_MAX_MS * 4)
+    }
+    if (!pr || pr.checks.state === 'pending') return AUTOFIX_POLL_MIN_MS
+    return AUTOFIX_POLL_MAX_MS
+  }
+
+  function clearAutoFixTimer(entry: AutoFixWatchEntry): void {
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer)
+      entry.timer = null
+    }
+  }
+
+  function syncWatchedPullRequestStates(nextPr: PullRequest): void {
+    for (const state of uniqueStates()) {
+      const github = state.status?.remote?.github ?? null
+      const sameRepo =
+        github !== null &&
+        github.owner.toLowerCase() === nextPr.owner.toLowerCase() &&
+        github.repo.toLowerCase() === nextPr.repo.toLowerCase()
+      const exactMatch = state.pullRequest?.value?.url === nextPr.url
+      const currentLive =
+        state.pullRequest?.value != null && isLivePullRequest(state.pullRequest.value)
+      const matchesCurrentPr =
+        exactMatch ||
+        (sameRepo &&
+          nextPr.crossRepository !== true &&
+          isLivePullRequest(nextPr) &&
+          !currentLive &&
+          state.status?.head.branch === nextPr.head)
+      if (matchesCurrentPr) {
+        applyCurrentPullRequest(
+          state,
+          state.pullRequest?.branch ?? state.status?.head.branch ?? nextPr.head,
+          nextPr,
+        )
+      }
+
+      const branchEntry = state.branchPullRequests.get(nextPr.head)
+      if (branchEntry && branchEntry.url === nextPr.url) {
+        const failing = nextPr.state === 'open' && nextPr.checks.state === 'failing'
+        if (branchEntry.state !== nextPr.state || branchEntry.failing !== failing) {
+          const nextMap = new Map(state.branchPullRequests)
+          nextMap.set(nextPr.head, { ...branchEntry, state: nextPr.state, failing })
+          setBranchPullRequests(state, nextMap)
+        }
+      }
+    }
+  }
+
+  function scheduleAutoFixWatch(url: string, delayMs: number): void {
+    if (disposed) return
+    const entry = autoFixWatches.get(url)
+    if (!entry) return
+    clearAutoFixTimer(entry)
+    entry.timer = setTimeout(() => {
+      entry.timer = null
+      void track(pollAutoFixWatch(url))
+    }, delayMs)
+    entry.timer.unref()
+  }
+
+  async function pollAutoFixWatch(url: string): Promise<void> {
+    if (disposed) return
+    const entry = autoFixWatches.get(url)
+    if (!entry || entry.inflight) return
+    entry.inflight = true
+    let nextPr: PullRequest | null = null
+    try {
+      const outcome = await viewPullRequestByUrl(exec, url, homedir())
+      if (disposed || !autoFixWatches.has(url)) return
+      if (outcome.ok) {
+        entry.failures = 0
+        nextPr = outcome.value
+        const previous = pullRequestCache.get(url)?.value
+        pullRequestCache.set(url, { at: now(), value: nextPr })
+        trimCache(pullRequestCache)
+        if (!previous || !sameJson(previous, nextPr)) {
+          referenceChanged.emit(url, { kind: 'pull', pullRequest: nextPr })
+          syncWatchedPullRequestStates(nextPr)
+        }
+        autoFixPullRequestChanged.emit(nextPr, entry.projectPath)
+        if (nextPr.state !== 'open') {
+          clearAutoFixTimer(entry)
+          autoFixWatches.delete(url)
+          return
+        }
+      } else {
+        entry.failures += 1
+      }
+    } catch {
+      entry.failures += 1
+    } finally {
+      entry.inflight = false
+    }
+    if (!disposed && autoFixWatches.has(url)) {
+      const delay = entry.resetRequested
+        ? AUTOFIX_POLL_MIN_MS
+        : autoFixDelayMs(nextPr, entry.failures)
+      entry.resetRequested = false
+      scheduleAutoFixWatch(url, delay)
+    }
+  }
 
   // Fire-and-forget work must never leave a rejection unhandled in the host.
   function background(promise: Promise<unknown>): void {
@@ -729,6 +851,7 @@ export function createGitService(
     trimCache(pullRequestCache)
     if (!previous || !sameJson(previous, outcome.value)) {
       referenceChanged.emit(url, { kind: 'pull', pullRequest: outcome.value })
+      syncWatchedPullRequestStates(outcome.value)
     }
     return outcome.value
   }
@@ -1166,6 +1289,90 @@ export function createGitService(
       )
     },
 
+    async fetchAutoFixContext(projectPath, pr): Promise<AutoFixContext> {
+      const cwd = projectFor(projectPath).projectPath
+      const failingRuns = pr.checks.runs
+        .filter((run) => run.outcome === 'failed')
+        .slice(0, AUTOFIX_MAX_FAILED_LOG_RUNS)
+
+      const [reviewContext, ...failedCheckLogs] = await Promise.all([
+        fetchPullRequestReviewContext(exec, cwd, pr.owner, pr.repo, pr.number),
+        ...failingRuns.map((run) =>
+          fetchFailedRunLog(exec, cwd, pr.owner, pr.repo, run.name, run.url),
+        ),
+      ])
+
+      return {
+        prUrl: pr.url,
+        ...(reviewContext?.isCrossRepository || pr.crossRepository
+          ? { isCrossRepository: true }
+          : {}),
+        reviewContextLoaded: reviewContext !== null,
+        headOid: reviewContext?.headOid ?? pr.headOid ?? null,
+        latestReviews: reviewContext?.latestReviews ?? [],
+        reviewThreads: reviewContext?.reviewThreads ?? [],
+        issueComments: reviewContext?.issueComments ?? [],
+        failedCheckLogs,
+        collectedAt: now(),
+      }
+    },
+
+    watchAutoFixPullRequest(url, projectPath, watchOptions) {
+      if (disposed || !GITHUB_PULL_REQUEST_URL.test(url)) return
+      const existing = autoFixWatches.get(url)
+      if (existing) {
+        existing.projectPath = projectPath
+        existing.failures = 0
+        if (watchOptions?.resetDelay) {
+          existing.resetRequested = true
+          if (!existing.inflight) {
+            existing.resetRequested = false
+            clearAutoFixTimer(existing)
+            scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
+          }
+          return
+        }
+        if (existing.timer === null && !existing.inflight) {
+          scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
+        }
+        return
+      }
+      autoFixWatches.set(url, {
+        projectPath,
+        timer: null,
+        inflight: false,
+        failures: 0,
+        resetRequested: false,
+      })
+      scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
+    },
+
+    unwatchAutoFixPullRequest(url) {
+      const entry = autoFixWatches.get(url)
+      if (!entry) return
+      clearAutoFixTimer(entry)
+      autoFixWatches.delete(url)
+    },
+
+    setAutoFixWatches(watches) {
+      const nextUrls = new Set<string>()
+      for (const item of watches) {
+        if (!GITHUB_PULL_REQUEST_URL.test(item.url)) continue
+        nextUrls.add(item.url)
+        api.watchAutoFixPullRequest(item.url, item.projectPath)
+      }
+      for (const url of [...autoFixWatches.keys()]) {
+        if (!nextUrls.has(url)) api.unwatchAutoFixPullRequest(url)
+      }
+    },
+
+    onAutoFixPullRequest: autoFixPullRequestChanged.on,
+
+    cachedPullRequest(url) {
+      if (disposed || !GITHUB_PULL_REQUEST_URL.test(url)) return null
+      return pullRequestCache.get(url)?.value ?? null
+    },
+
     referenceWatchers: references.watchers,
 
     releaseAll(subscriberId) {
@@ -1365,11 +1572,11 @@ export function createGitService(
       return readBranchGraph(exec, status.repo.root, options)
     },
 
-    async pullRequest(url) {
+    async pullRequest(url, fresh = false) {
       if (disposed) throw new Error('The git service is disposed')
       if (!GITHUB_PULL_REQUEST_URL.test(url)) throw new Error('Not a GitHub pull request URL')
       const cached = pullRequestCache.get(url)
-      if (cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
+      if (!fresh && cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
       let load = pullRequestLoads.get(url)
       if (!load) {
         load = track(loadPullRequest(url)).finally(() => pullRequestLoads.delete(url))
@@ -1607,6 +1814,8 @@ export function createGitService(
     async dispose() {
       disposed = true
       references.stop()
+      for (const entry of autoFixWatches.values()) clearAutoFixTimer(entry)
+      autoFixWatches.clear()
       if (backgroundFetch !== null) clearInterval(backgroundFetch)
       backgroundFetch = null
       for (const state of uniqueStates()) {

@@ -18,6 +18,7 @@ import {
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { originLabel } from '@shared/browser'
+import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
   CODE_SIZES,
@@ -998,6 +999,74 @@ export function WorktreeLocation() {
           {t('git.worktreeRoot.reset')}
         </SetButton>
       )}
+    </>
+  )
+}
+
+function parseAutoFixMaxFailures(text: string): number | null {
+  const trimmed = text.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const value = Number(trimmed)
+  return Number.isInteger(value) && value >= AUTOFIX_FAILURES_MIN && value <= AUTOFIX_FAILURES_MAX
+    ? value
+    : null
+}
+
+/** Default consecutive PR AutoFix failure threshold before halting. */
+export function AutoFixMaxFailures() {
+  const { t } = useTranslation('settings')
+  const value = useSettings().git.autoFixMaxFailures
+  const [draft, setDraft] = useState<string | null>(null)
+  const [apply, error] = useApply()
+  const shown = String(value)
+  const invalid = draft !== null && draft.trim() !== '' && parseAutoFixMaxFailures(draft) === null
+
+  const commit = (): void => {
+    if (draft === null) return
+    const next = parseAutoFixMaxFailures(draft)
+    if (draft.trim() !== '' && next === null) return
+    setDraft(null)
+    if (next !== null && next !== value) {
+      apply({ git: { autoFixMaxFailures: next } })
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Enter') event.currentTarget.blur()
+    else if (event.key === 'Escape') {
+      event.stopPropagation()
+      setDraft(null)
+      event.currentTarget.blur()
+    }
+  }
+
+  return (
+    <>
+      <ControlError
+        error={
+          invalid
+            ? t('git.autoFixMaxFailures.invalid', {
+                min: AUTOFIX_FAILURES_MIN,
+                max: AUTOFIX_FAILURES_MAX,
+              })
+            : error
+        }
+      />
+      <SetInput
+        aria-label={t('git.autoFixMaxFailures.name')}
+        aria-invalid={invalid || undefined}
+        value={draft ?? shown}
+        inputMode="numeric"
+        maxLength={2}
+        spellCheck={false}
+        autoComplete="off"
+        className="k-input--short"
+        onFocus={() => setDraft((current) => current ?? shown)}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={onKeyDown}
+      />
     </>
   )
 }

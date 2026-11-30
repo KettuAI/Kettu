@@ -1,5 +1,6 @@
 // The git service's interface, as the rest of the agent host uses it.
 
+import type { AutoFixContext } from '@shared/autofix'
 import type {
   BranchGraphPage,
   BranchList,
@@ -116,7 +117,7 @@ export interface GitServiceApi {
   /** Read-only paginated commit history graph across branches, tags, and HEAD. */
   graph(projectPath: string, options?: { limit?: number; skip?: number }): Promise<BranchGraphPage>
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
-  pullRequest(url: string): Promise<PullRequest>
+  pullRequest(url: string, fresh?: boolean): Promise<PullRequest>
   /** Details for an issue reference; `url` matches GITHUB_ISSUE_URL. */
   issue(url: string): Promise<IssueLookup>
   /** Details for a pull request stack reference; `url` matches GITHUB_STACK_URL. */
@@ -129,6 +130,19 @@ export interface GitServiceApi {
   ): Promise<RepositoryReferenceSearchResult>
   /** What is known of a session row's pull request without asking gh; asks in the background. */
   knownPullRequest(url: string): { state: PullRequestState; failing: boolean } | null
+  /** Last cached full PullRequest object for `url`, if available. */
+  cachedPullRequest(url: string): PullRequest | null
+  /** Collects failed CI logs and unresolved review context for PR AutoFix. */
+  fetchAutoFixContext(projectPath: string, pr: PullRequest): Promise<AutoFixContext>
+  /** Independent background poll pool for PRs with AutoFix enabled. */
+  watchAutoFixPullRequest(
+    url: string,
+    projectPath: string,
+    options?: { resetDelay?: boolean },
+  ): void
+  unwatchAutoFixPullRequest(url: string): void
+  setAutoFixWatches(watches: ReadonlyArray<{ url: string; projectPath: string }>): void
+  onAutoFixPullRequest(listener: (pr: PullRequest, projectPath: string) => void): () => void
   /**
    * Replaces the pull request and issue URLs a subscriber shows. The open ones are read again
    * while watched, and a change is announced to onReferenceChanged.

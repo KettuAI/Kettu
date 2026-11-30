@@ -125,6 +125,7 @@ export const PLUGIN_HOOK_EVENTS = {
   'session.pullRequestChanged': 'sessions.summary',
   'task.stepStarted': 'sessions.summary',
   'task.stepEnded': 'sessions.summary',
+  'autofix.changed': 'sessions.summary',
 } as const satisfies Record<string, FixedPermission>
 
 export type PluginHookEvent = keyof typeof PLUGIN_HOOK_EVENTS

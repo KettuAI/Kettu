@@ -92,6 +92,11 @@ import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@rende
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
+import {
+  autoFixHostClosed,
+  loadAutoFixSnapshot,
+  receiveAutoFixWatch,
+} from '@renderer/stores/autofix'
 import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/host-load'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -222,6 +227,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'git.tools':
       receiveGitTools(hostId, event.tools)
+      return
+    case 'autofix.changed':
+      receiveAutoFixWatch(hostId, event.watch)
       return
     case 'agent.status':
       if (hostId === null) useAgentsStore.getState().setOne(event.status)
@@ -389,6 +397,7 @@ export async function loadHostState(): Promise<void> {
     loadSessionState(),
     loadAgents(),
     loadGitTools(),
+    loadAutoFixSnapshot(null),
     loadGitHubStar(),
     loadUsageStatus(),
     loadToday(),
@@ -593,6 +602,7 @@ export function bootstrap(): Promise<unknown> {
         showFront(true)
         rewatchGit(hostId)
         void loadGitTools(hostId)
+        void loadAutoFixSnapshot(hostId)
         rewatchFiles(hostId)
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
         handleCrossHostOpened(hostId)
@@ -605,6 +615,7 @@ export function bootstrap(): Promise<unknown> {
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
         gitHostClosed(hostId)
+        autoFixHostClosed(hostId)
         const hosts = useHostsStore.getState().status?.hosts ?? null
         if (goneHosts([hostId], hosts).length > 0) {
           handleCrossHostGone(hostId)
@@ -645,6 +656,7 @@ export function bootstrap(): Promise<unknown> {
   const sessionState = loadSessionState()
   void loadAgents()
   void loadGitTools()
+  void loadAutoFixSnapshot(null)
   void loadGitHubStar()
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.

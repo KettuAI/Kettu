@@ -180,7 +180,14 @@ describe('where worktrees go', () => {
     expect((await SettingsStore.load(dir)).get().git).toEqual({
       backgroundFetch: true,
       worktreeRoot: root,
+      autoFixMaxFailures: 3,
     })
+    expect(validateSettingsPatch({ git: { autoFixMaxFailures: 5 } })).toEqual({
+      git: { autoFixMaxFailures: 5 },
+    })
+    for (const badLimit of [0, 21, 2.5, '3', null]) {
+      expect(() => validateSettingsPatch({ git: { autoFixMaxFailures: badLimit } })).toThrow()
+    }
     for (const bad of ['relative/worktrees', '', 7, `${root}\0x`]) {
       await save({ version: 1, git: { worktreeRoot: bad } })
       expect((await SettingsStore.load(dir)).get().git.worktreeRoot).toBeNull()
@@ -1149,9 +1156,10 @@ describe('the relay a host uses', () => {
     expect(effectiveDirect(noRelay, false)).toMatchObject({ enabled: true, web: false })
 
     // Host settings sync carries `direct.web` and defaults missing older hosts to false.
-    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(enabled)).remote.direct.web).toBe(
-      true,
-    )
+    expect(
+      withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(enabled)).remote.direct
+        .web,
+    ).toBe(true)
     const legacyPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete (legacyPart.remote.direct as { web?: boolean }).web
     expect(withHostSettings(enabled, legacyPart).remote.direct.web).toBe(false)

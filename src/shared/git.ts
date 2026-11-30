@@ -79,6 +79,8 @@ export interface PullRequest {
   state: PullRequestState
   head: string
   base: string
+  headOid?: string | null
+  crossRepository?: boolean
   checks: {
     state: 'none' | 'pending' | 'passing' | 'failing'
     passed: number
