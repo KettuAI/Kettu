@@ -1,6 +1,6 @@
-// 侧边栏 Bots 分组（挂载在 Projects 之上）。
-// 加载完成后常驻显示，方便用户直接创建第一个 Bot；行样式严格复用 Kettu 原生 .ui-as-side__item，
-// 保持与 Overview / Artifacts / Projects 完全一致的选中态与扁平层次。
+// Sidebar Bots section mounted above Pinned and Projects.
+// Persistent Bots carry a larger two-line presence card (32px avatar, 46px row height)
+// so they read as always-on coordinators rather than ephemeral 30px session rows.
 
 import { useMemo, useState } from 'react'
 import {
@@ -11,7 +11,7 @@ import {
   WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { BotRequest, BotRequestSourceKind, BotView } from '@shared/bots'
+import type { BotChannelView, BotRequest, BotRequestSourceKind, BotView } from '@shared/bots'
 import { BOT_TERMINAL_STATUSES } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -22,8 +22,9 @@ import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { openBot, openBotEditor, openSession, useViewStore } from '@renderer/stores/view'
+import { botSidebarSubtitle, connectedChannelLabels } from './bot-group-model'
 
-/** 外部渠道插件或定时任务触发的 Bot 工作会话来源微标。 */
+/** Compact provenance badge for Bot work sessions triggered by a channel plugin or Routine. */
 export function SourceKindBadge({ kind, label }: { kind?: BotRequestSourceKind; label?: string }) {
   const { t } = useTranslation('bots')
   if (!kind || kind === 'main' || kind === 'mention' || kind === 'handoff') return null
@@ -45,11 +46,12 @@ export function SourceKindBadge({ kind, label }: { kind?: BotRequestSourceKind; 
   )
 }
 
-/** 侧边栏 Bots 分组：加载后常驻显示新建入口与所有 Bot 列表。 */
+/** Persistent sidebar Bots section showing the create button and all Home Host Bots. */
 export function BotsGroup() {
   const { t } = useTranslation('bots')
   const byId = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
+  const channels = useBotsStore((s) => s.channels)
   const loaded = useBotsStore((s) => s.loaded)
   const main = useViewStore((s) => s.main)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -76,7 +78,7 @@ export function BotsGroup() {
     setExpanded((prev) => ({ ...prev, [botId]: !(prev[botId] ?? true) }))
 
   return (
-    <section aria-label={t('sidebar.section')} className="ui-as-side__group">
+    <section aria-label={t('sidebar.section')} className="ui-as-side__group kettu-bots-group">
       <div className="ui-as-side__label kettu-projects-label">
         <span className="inline-flex items-center gap-1.5">
           <span>{t('sidebar.section')}</span>
@@ -91,7 +93,7 @@ export function BotsGroup() {
                 size="icon-xs"
                 aria-label={t('sidebar.add')}
                 onClick={() => openBotEditor(null)}
-                className="size-5 rounded-md text-tertiary hover:text-primary"
+                className="kettu-bot-add size-5 rounded-md text-tertiary hover:text-primary"
               />
             }
           >
@@ -106,10 +108,10 @@ export function BotsGroup() {
           type="button"
           onClick={() => openBotEditor(null)}
           aria-current={main.kind === 'bot-edit' && main.botId === null ? 'page' : undefined}
-          className="ui-as-side__item flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors"
+          className="ui-as-side__item kettu-bot-empty flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors"
         >
           <Glyph icon={Add01Icon} size={14} className="shrink-0 text-tertiary" />
-          <span className="truncate">{t('sidebar.add')}</span>
+          <span className="ui-as-side__text truncate">{t('sidebar.add')}</span>
         </button>
       ) : (
         <ul className="flex flex-col gap-0.5">
@@ -124,6 +126,7 @@ export function BotsGroup() {
               <BotSidebarRow
                 key={bot.id}
                 bot={bot}
+                channels={channels}
                 active={active}
                 items={items}
                 open={isOpen}
@@ -139,12 +142,14 @@ export function BotsGroup() {
 
 function BotSidebarRow({
   bot,
+  channels,
   active,
   items,
   open,
   onToggle,
 }: {
   bot: BotView
+  channels: BotChannelView[]
   active: boolean
   items: BotRequest[]
   open: boolean
@@ -156,49 +161,73 @@ function BotSidebarRow({
   )
   const hasChildren = activeItems.length > 0
 
+  const connectedChannels = useMemo(() => connectedChannelLabels(bot, channels), [bot, channels])
+  const subtitle = botSidebarSubtitle(bot, connectedChannels, t)
+
   return (
     <li className="flex flex-col">
       <div
         aria-current={active ? 'page' : undefined}
         className={cn(
-          'ui-as-side__item group flex h-8 items-center gap-1 rounded-lg px-2 text-[13px] transition-colors',
-          active
-            ? 'bg-(--bg-selected) font-medium text-primary'
-            : 'hover:bg-(--bg-hover) hover:text-primary',
+          'kettu-bot-row group flex min-h-[46px] items-center gap-1 rounded-[10px] px-2 py-[7px] transition-colors',
+          active ? 'bg-(--bg-selected) text-primary' : 'hover:bg-(--bg-hover) hover:text-primary',
         )}
       >
         <button
           type="button"
+          title={bot.name}
           onClick={() => openBot(bot.id)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+          className="kettu-bot-row__main flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none"
         >
           <BotAvatar
             avatar={bot.avatar}
             name={bot.name}
             botId={bot.id}
-            size={20}
+            size={32}
             status={bot.status}
+            surface="sidebar"
           />
-          <span className="min-w-0 flex-1 truncate">{bot.name}</span>
-          {bot.needsYouCount > 0 ? (
-            <span className="inline-flex h-[17px] shrink-0 items-center rounded bg-(--attention-dot)/15 px-1.5 text-[10.5px] font-semibold text-(--attention) tabular-nums">
-              {bot.needsYouCount}
+          <span className="kettu-bot-row__body flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={cn(
+                  'min-w-0 flex-1 truncate text-[13.5px] leading-[17px] text-primary',
+                  active ? 'font-semibold' : 'font-medium',
+                )}
+              >
+                {bot.name}
+              </span>
+              {bot.needsYouCount > 0 ? (
+                <span className="inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded bg-(--attention-dot)/15 px-1.5 text-[10.5px] font-semibold text-(--attention) tabular-nums">
+                  {bot.needsYouCount}
+                </span>
+              ) : bot.pendingHostCount > 0 ? (
+                <span
+                  title={t('sidebar.pendingHost', { count: bot.pendingHostCount })}
+                  className="inline-flex h-[17px] shrink-0 items-center gap-0.5 rounded bg-(--warning-tint) px-1.5 text-[10.5px] font-medium text-(--warning) tabular-nums"
+                >
+                  <Glyph icon={WifiDisconnected01Icon} size={10} />
+                  {bot.pendingHostCount}
+                </span>
+              ) : bot.activeCount > 0 ? (
+                <span className="shrink-0 text-[11.5px] font-medium text-tertiary tabular-nums">
+                  {bot.activeCount}
+                </span>
+              ) : null}
             </span>
-          ) : bot.pendingHostCount > 0 ? (
             <span
-              title={t('sidebar.pendingHost', { count: bot.pendingHostCount })}
-              className="inline-flex h-[17px] shrink-0 items-center gap-0.5 rounded bg-(--warning-tint) px-1.5 text-[10.5px] font-medium text-(--warning) tabular-nums"
+              className={cn(
+                'truncate text-[11.5px] leading-[15px]',
+                subtitle.tone === 'attention'
+                  ? 'font-medium text-(--attention)'
+                  : subtitle.tone === 'warning'
+                    ? 'text-(--warning)'
+                    : 'text-tertiary',
+              )}
             >
-              <Glyph icon={WifiDisconnected01Icon} size={10} />
-              {bot.pendingHostCount}
+              {subtitle.text}
             </span>
-          ) : bot.activeCount > 0 ? (
-            <span className="shrink-0 text-[11.5px] text-tertiary tabular-nums">
-              {bot.activeCount}
-            </span>
-          ) : bot.paused ? (
-            <span className="shrink-0 text-[10.5px] text-tertiary">{t('paused')}</span>
-          ) : null}
+          </span>
         </button>
 
         {hasChildren && (
@@ -208,7 +237,7 @@ function BotSidebarRow({
             aria-expanded={open}
             onClick={onToggle}
             className={cn(
-              'grid size-4 shrink-0 place-items-center rounded text-tertiary transition-transform hover:text-primary',
+              'kettu-bot-row__toggle grid size-[18px] shrink-0 place-items-center rounded-[5px] text-tertiary transition-transform hover:bg-(--bg-hover) hover:text-primary',
               open && 'rotate-90',
             )}
           >
@@ -218,7 +247,7 @@ function BotSidebarRow({
       </div>
 
       {hasChildren && open && (
-        <ul className="mt-0.5 ml-[18px] flex flex-col gap-0.5 border-l border-(--border-subtle) pl-2">
+        <ul className="kettu-bot-children mt-0.5 ml-[23px] flex flex-col gap-0.5 border-l border-(--border-subtle) pl-2">
           {activeItems.map((req) => (
             <li key={req.id}>
               <button

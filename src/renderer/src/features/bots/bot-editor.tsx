@@ -527,7 +527,7 @@ export default function BotEditorPage({
             name={displayName}
             botId={existing?.id}
             imageDataUrl={pendingUpload?.previewUrl ?? null}
-            size={22}
+            size={28}
           />
           <input
             type="text"
@@ -1423,10 +1423,15 @@ export default function BotEditorPage({
                         name={displayName}
                         botId={existing?.id}
                         imageDataUrl={pendingUpload?.previewUrl ?? null}
-                        size={16}
+                        size={32}
+                        surface="sidebar"
                       />
-                      <span className="truncate">{displayName}</span>
-                      <span className="kbe-preview-siderow__state">{t('status.idle')}</span>
+                      <div className="kbe-preview-siderow__body">
+                        <span className="kbe-preview-siderow__name">{displayName}</span>
+                        <span className="kbe-preview-siderow__sub">
+                          {description.trim() || `${t('sidebar.subReady')} · @${displayHandle}`}
+                        </span>
+                      </div>
                     </div>
                   </div>
 

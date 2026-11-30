@@ -22,7 +22,7 @@ import shibaWebp from '@renderer/assets/bots/shiba.webp'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 
-export type BotAvatarSize = 14 | 16 | 20 | 22 | 24 | 32 | 40 | 44 | 56 | 64
+export type BotAvatarSize = 14 | 16 | 20 | 22 | 24 | 26 | 28 | 32 | 36 | 40 | 44 | 56 | 64
 
 /** Maps each preset ID to its flagship origami animal portrait asset. */
 const BOT_PRESET_IMAGE: Record<BotAvatarPreset, string> = {
@@ -83,6 +83,8 @@ export interface BotAvatarProps {
   imageDataUrl?: string | null
   size?: BotAvatarSize
   status?: BotStatus
+  /** Surface behind the avatar so status badge rings blend seamlessly into sidebar or app canvas. */
+  surface?: 'app' | 'sidebar'
   className?: string
 }
 
@@ -94,6 +96,7 @@ export function BotAvatar({
   imageDataUrl,
   size = 32,
   status,
+  surface = 'app',
   className,
 }: BotAvatarProps) {
   const imageKey = botId && avatar.kind === 'image' ? `${botId}:${avatar.file}` : null
@@ -111,6 +114,7 @@ export function BotAvatar({
   const paletteStyle = avatar.kind === 'image' ? PALETTE_STYLE.slate : PALETTE_STYLE[avatar.palette]
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
+  const ringSurface = surface === 'sidebar' ? 'ring-(--bg-sidebar)' : 'ring-(--bg-app)'
 
   return (
     <span
@@ -120,6 +124,7 @@ export function BotAvatar({
       <span
         className={cn(
           'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
+          size >= 28 && 'shadow-2xs',
           paused && 'opacity-55 grayscale',
         )}
         style={{
@@ -160,8 +165,9 @@ export function BotAvatar({
         <span
           aria-hidden
           className={cn(
-            'absolute -right-0.5 -bottom-0.5 rounded-full bg-(--attention-dot) ring-2 ring-(--bg-app)',
-            size <= 24 ? 'size-[7px]' : 'size-[9px]',
+            'absolute -right-0.5 -bottom-0.5 rounded-full bg-(--attention-dot) ring-2',
+            ringSurface,
+            size <= 24 ? 'size-[7px]' : size <= 36 ? 'size-[9px]' : 'size-[10px]',
           )}
         />
       )}
@@ -182,7 +188,8 @@ export function BotAvatar({
         <span
           aria-hidden
           className={cn(
-            'absolute -right-0.5 -bottom-0.5 grid place-items-center rounded-full bg-(--bg-subtle) text-(--text-tertiary) ring-2 ring-(--bg-app)',
+            'absolute -right-0.5 -bottom-0.5 grid place-items-center rounded-full bg-(--bg-subtle) text-(--text-tertiary) ring-2',
+            ringSurface,
             size <= 24 ? 'size-[9px]' : 'size-[11px]',
           )}
         >
