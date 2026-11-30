@@ -4,6 +4,7 @@ import {
   applyPatches,
   coalescePatches,
   entryMessageId,
+  hasTrailingRetryableNotice,
   isThreadEntry,
   outOfCreditTurn,
   parseAgyInlineWarning,
@@ -1253,6 +1254,20 @@ describe('retryableTurn', () => {
   it('leaves the out-of-credit turn to a notice of its own', () => {
     expect(outOfCreditTurn(state([user, failed]))).toBeNull()
     expect(outOfCreditTurn(state([user, unpaid]))?.prompt.id).toBe('e:1')
+  })
+
+  it('detects a trailing retryable notice when a long turn page was cut before its user prompt', () => {
+    expect(hasTrailingRetryableNotice(state([done, failed]))).toBe(true)
+    expect(hasTrailingRetryableNotice(state([done, unpaid]))).toBe(true)
+    expect(
+      hasTrailingRetryableNotice(
+        state([done, failed, { kind: 'notice', id: 'e:10', severity: 'info', title: 'FYI' }]),
+      ),
+    ).toBe(true)
+    expect(hasTrailingRetryableNotice(state([user, done, failed]))).toBe(false)
+    expect(hasTrailingRetryableNotice(state([done, failed, { ...done, id: 'm:2' }]))).toBe(false)
+    const stopped: ThreadEntry = { ...failed, cause: 'agent_stopped' }
+    expect(hasTrailingRetryableNotice(state([done, stopped]))).toBe(false)
   })
 })
 

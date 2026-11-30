@@ -6111,3 +6111,216 @@ describe('in-place failure notice upgrade', () => {
     })
   })
 })
+
+describe('sessions.retry error recovery and subagent guard', () => {
+  it('rejects direct retry on a failed subagent instead of silently no-oping', async () => {
+    const repo = path.join(dir, 'repo-subagent-retry')
+    await mkdir(repo, { recursive: true })
+
+    let parentTarget: SessionTarget | null = null
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }))
+    const connection = {
+      isClosed: false,
+      register: (id: string, target: SessionTarget) => {
+        if (id === 'acp-parent') parentTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-parent', config: [] }),
+      prompt,
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    await sessions.open(parent.id)
+    expect(parentTarget).not.toBeNull()
+
+    // Simulate a Claude Code subagent failing early with an upstream HTTP 503 API error.
+    parentTarget!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'sub-task-503',
+          title: 'Implement calculator',
+          description: 'general-purpose',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    parentTarget!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'sub-task-503',
+          state: {
+            kind: 'idle',
+            stopReason: 'error',
+            error: {
+              message:
+                'Agent terminated early due to an API error: Service temporarily unavailable (HTTP 503, api_error)',
+            },
+            tokens: null,
+          },
+        },
+      ],
+    })
+
+    const sub = sessions.list().find((s) => s.origin === 'subagent' && s.parentId === parent.id)!
+    expect(sub.status).toBe('failed')
+
+    await expect(sessions.retry(sub.id)).rejects.toMatchObject({ code: 'restricted' })
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed turn after release even when the latest stored page cuts off the user prompt', async () => {
+    const repo = path.join(dir, 'repo-paged-retry')
+    await mkdir(repo, { recursive: true })
+
+    const promptCalls: unknown[] = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (_acpId: string, blocks: unknown) => {
+        promptCalls.push(blocks)
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const userEntry: ThreadEntry = {
+      kind: 'user',
+      id: 'u:1',
+      content: [{ type: 'text', text: 'Retry this long turn' }],
+    }
+    const middleWork: ThreadEntry = {
+      kind: 'agent',
+      id: 'a:501',
+      markdown: 'Partial progress before API failure',
+      attachments: [],
+      streaming: false,
+    }
+    const failedNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'n:502',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'API Error: HTTP 503 service temporarily unavailable',
+      cause: 'turn_failed',
+    }
+    const stored: StoredThread = {
+      head: { agentId: 'claude-code', acpSessionId: 'acp-long-1' },
+      session: EMPTY_SESSION,
+      entries: [
+        { pos: 0, entry: userEntry },
+        { pos: 501, entry: middleWork },
+        { pos: 502, entry: failedNotice },
+      ],
+      setAside: [],
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async () => ({
+        head: stored.head,
+        session: stored.session,
+        // Simulates a PAGE_LIMIT cut that omits the turn's opening user prompt at pos 0.
+        entries: [middleWork, failedNotice],
+        from: 501,
+        older: 501,
+        plan: null,
+      }),
+      load: async () => stored,
+      write: async () => undefined,
+    }
+
+    const seed = manager({}, { threads })
+    const now = Date.now()
+    seed.file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-paged-retry',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-long-1',
+          projectPath: repo,
+          title: 'Long failed turn',
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await seed.file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    await sessions.retry('sess-paged-retry')
+    await vi.waitFor(() => {
+      expect(promptCalls).toHaveLength(1)
+    })
+    expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Retry this long turn' }])
+  })
+})

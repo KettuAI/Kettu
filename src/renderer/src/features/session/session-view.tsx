@@ -197,6 +197,7 @@ function SessionBody({
     openHostSettings(hostId)
     openAgentSettings(agentId)
   }
+  const isSubagent = summary.origin === 'subagent'
   const retry = () => {
     setActionError(null)
     host('sessions.retry', { sessionId }).catch(fail)
@@ -207,7 +208,7 @@ function SessionBody({
   usePermissionKeys(sessionId, focused)
   useEscapeToCancel(sessionId, !!session && running, focused, fail)
   const drop = useFileDrop(
-    session && !archived && summary.origin !== 'subagent' ? sessionId : null,
+    session && !archived && !isSubagent ? sessionId : null,
     status === 'starting',
   )
 
@@ -238,7 +239,7 @@ function SessionBody({
           <ThreadSkeleton />
         </ColumnScroller>
       )
-  } else if (status === 'auth_required' && empty) {
+  } else if (status === 'auth_required' && empty && !isSubagent) {
     body = (
       <ColumnScroller className="flex items-center justify-center">
         <SignIn agentId={summary.agentId} hostId={hostId} panel={summary.id} onRetry={retry} />
@@ -621,7 +622,7 @@ function SessionBody({
                       message={
                         session.error?.message ?? t('view.couldNotContinue', { agent: name })
                       }
-                      onRetry={retry}
+                      onRetry={isSubagent ? undefined : retry}
                       onOpen={() => {
                         openHostSettings(hostId)
                         openHarnessSettings(movedTo)
@@ -634,7 +635,7 @@ function SessionBody({
                         session.error?.message ?? t('view.couldNotContinue', { agent: name })
                       }
                       detail={session.error?.detail}
-                      onRetry={retry}
+                      onRetry={isSubagent ? undefined : retry}
                       action={
                         missingCopy ? (
                           <InstallCopyButton missing={missingCopy} />
@@ -657,9 +658,11 @@ function SessionBody({
                       <AlertTitle>{t('view.signInToContinue', { agent: name })}</AlertTitle>
                       <AlertDescription>{t('view.historyStays')}</AlertDescription>
                       <AlertAction className="flex gap-1.5">
-                        <Button size="xs" variant="outline" onClick={retry}>
-                          {t('common:actions.retry')}
-                        </Button>
+                        {!isSubagent && (
+                          <Button size="xs" variant="outline" onClick={retry}>
+                            {t('common:actions.retry')}
+                          </Button>
+                        )}
                         <Button size="xs" onClick={() => openAgents(summary.agentId)}>
                           {t('view.signIn')}
                         </Button>
