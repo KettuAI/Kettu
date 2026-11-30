@@ -81,6 +81,7 @@ export interface SettingsFile {
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
+    guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoExpandTools: AutoExpandTools // which tool steps and runs open by default
     autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
     thoughtExpand: ThoughtExpandMode // whether thinking blocks start collapsed or expanded
@@ -398,6 +399,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   thread: {
     outlineSummaries: true,
     promptCacheDropNotice: false,
+    guidedQuestions: false,
     autoExpandTools: 'failed',
     autoExpandDepth: 'details',
     thoughtExpand: 'collapsed',

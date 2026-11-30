@@ -9,11 +9,16 @@ export interface QuestionDraft {
 
 export interface QuestionState {
   step: number
+  review: boolean
   drafts: QuestionDraft[]
 }
 
 export function startQuestions(count: number): QuestionState {
-  return { step: 0, drafts: Array.from({ length: count }, () => ({ choices: [], text: '' })) }
+  return {
+    step: 0,
+    review: false,
+    drafts: Array.from({ length: count }, () => ({ choices: [], text: '' })),
+  }
 }
 
 export function isAnswered(draft: QuestionDraft): boolean {
@@ -60,7 +65,29 @@ export function typeText(
 }
 
 export function goTo(state: QuestionState, step: number): QuestionState {
-  return { ...state, step: Math.min(Math.max(step, 0), state.drafts.length - 1) }
+  return {
+    ...state,
+    step: Math.min(Math.max(step, 0), state.drafts.length - 1),
+    review: false,
+  }
+}
+
+/** Moves to the final summary step when there is more than one question. */
+export function goReview(state: QuestionState): QuestionState {
+  return state.drafts.length > 1 ? { ...state, review: true } : state
+}
+
+/** Returns from the final summary step to the active question. */
+export function leaveReview(state: QuestionState): QuestionState {
+  return { ...state, review: false }
+}
+
+/** Moves forward one question, or into the final summary step when `withReview` is set. */
+export function advance(state: QuestionState, withReview = true): QuestionState {
+  if (state.step < state.drafts.length - 1) {
+    return { ...state, step: state.step + 1, review: false }
+  }
+  return withReview ? goReview(state) : state
 }
 
 /** The answered questions only, which is what a submit gives the agent. */

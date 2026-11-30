@@ -1473,7 +1473,13 @@
     "typing": "Type your answer",
     "separator": ", ",
     "of": "{{agent}} · question {{number}} of {{count}}",
-    "otherTell": "Something else? Tell {{agent}}"
+    "otherTell": "Something else? Tell {{agent}}",
+    "reviewStep": "Review",
+    "reviewAction": "Review",
+    "review": "Send these answers to {{agent}}?",
+    "reviewHint": "Click a question to change it",
+    "back": "Back",
+    "edit": "Edit"
   },
   "reply": {
     "button": "Reply",

@@ -1849,3 +1849,37 @@ describe('thread auto-expand settings', () => {
     expect(() => validateSettingsPatch({ thread: { thoughtExpand: true } })).toThrow()
   })
 })
+
+describe('guided questions setting', () => {
+  it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(false)
+    await save({ version: 1, thread: { guidedQuestions: true } })
+    expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(true)
+    await save({ version: 1, thread: { guidedQuestions: false } })
+    expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(false)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, thread: { guidedQuestions: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ thread: { guidedQuestions: true } })
+    expect(patch).toEqual({ thread: { guidedQuestions: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.guidedQuestions).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.guidedQuestions).toBe(
+      true,
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.guidedQuestions).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { guidedQuestions: bad } })).toThrow()
+    }
+  })
+})

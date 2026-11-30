@@ -639,6 +639,17 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
+  'conversation.guided-questions': {
+    section: 'conversation',
+    row: 'guided-questions',
+    group: 'conversation.groups.question',
+    name: 'conversation.guidedQuestions.name',
+    description: 'conversation.guidedQuestions.description',
+    keywords: 'conversation.guidedQuestions.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
+  },
 
   // ---- Appearance
   'appearance.theme': {
