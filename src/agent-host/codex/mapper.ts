@@ -956,8 +956,12 @@ export class ThreadMapper {
   }
 
   private usage(ctx: MapperContext, out: MapperOutput, usage: ThreadTokenUsage): void {
+    const { last } = usage
+    // A compaction reports a total with no input or output; leave context and cache untouched.
+    if (!last || (last.inputTokens === 0 && last.outputTokens === 0)) return
     const previous = ctx.thread.session.usage
-    const used = usage.last.totalTokens
+    const used = last.totalTokens
+    if (used === 0 && previous?.pending) return
     const request = !ctx.replaying && !ctx.cancelling && used !== previous?.used
     const cache = request
       ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }

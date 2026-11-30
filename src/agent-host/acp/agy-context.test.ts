@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProgramRun } from '../adapter-install'
 import type { McpServer } from '../connection'
@@ -11,8 +12,10 @@ import {
   estimateMcpToolList,
   mapAgyContextBreakdown,
   parseAgySkillsReply,
+  readAgyContextBreakdown,
   type FetchFn,
 } from './agy-context'
+import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
 
 function finished(stdout: string, extra: Partial<ProgramRun> = {}): ProgramRun {
   return {
@@ -573,5 +576,248 @@ describe('agy-context', () => {
       Messages: 45_000,
       'Free space': 457_000,
     })
+  })
+})
+
+function pbVarint(value: number | bigint): Buffer {
+  let remaining = BigInt.asUintN(64, BigInt(value))
+  const bytes: number[] = []
+  while (remaining >= 0x80n) {
+    bytes.push(Number((remaining & 0x7fn) | 0x80n))
+    remaining >>= 7n
+  }
+  bytes.push(Number(remaining))
+  return Buffer.from(bytes)
+}
+
+function pbVarintField(field: number, value: number | bigint): Buffer {
+  return Buffer.concat([pbVarint((BigInt(field) << 3n) | 0n), pbVarint(value)])
+}
+
+function pbBytesField(field: number, payload: Buffer): Buffer {
+  return Buffer.concat([pbVarint((BigInt(field) << 3n) | 2n), pbVarint(payload.length), payload])
+}
+
+function encodeStepMeta(stepIndex: number, genMetadataIdx: number | null): Buffer {
+  const parts = [pbVarintField(2, stepIndex)]
+  if (genMetadataIdx !== null) parts.push(pbVarintField(3, genMetadataIdx))
+  return pbBytesField(20, Buffer.concat(parts))
+}
+
+function encodeGenData(opts: {
+  input: number
+  cacheRead: number
+  output: number
+  maxContextTokens: number
+}): Buffer {
+  const modelUsage = Buffer.concat([
+    pbVarintField(2, opts.input),
+    pbVarintField(3, opts.output),
+    pbVarintField(5, opts.cacheRead),
+  ])
+  const groupTokens = opts.input + opts.cacheRead
+  const group = Buffer.concat([
+    pbBytesField(1, Buffer.from('Chat Messages', 'utf8')),
+    pbVarintField(2, 7),
+    pbVarintField(3, 0),
+    pbVarintField(4, groupTokens),
+  ])
+  const tokenBreakdown = Buffer.concat([pbBytesField(1, group), pbVarintField(2, groupTokens)])
+  const windowMeta = Buffer.concat([
+    pbVarintField(1, groupTokens),
+    pbBytesField(3, tokenBreakdown),
+    pbVarintField(4, opts.maxContextTokens),
+  ])
+  const chatModel = Buffer.concat([
+    pbVarintField(3, 1),
+    pbBytesField(4, modelUsage),
+    pbBytesField(9, pbBytesField(10, windowMeta)),
+  ])
+  return pbBytesField(1, chatModel)
+}
+
+describe('readAgyContextBreakdown', () => {
+  it('returns null after CHECKPOINT until a post-compaction PLANNER_RESPONSE writes gen_metadata', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-ctx-'))
+    tempDirs.push(home)
+    const sessionId = '11111111-1111-1111-1111-111111111111'
+    const dbFile = agyConversationDbFile(sessionId, home, DEFAULT_AGY_APP_DATA_DIR)!
+    await mkdir(path.dirname(dbFile), { recursive: true })
+    const db = new DatabaseSync(dbFile)
+    try {
+      db.exec(`
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status TEXT, metadata BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      `)
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        3,
+        encodeGenData({
+          input: 40_000,
+          cacheRead: 450_000,
+          output: 500,
+          maxContextTokens: 512_000,
+        }),
+      )
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(
+        10,
+        15,
+        'DONE',
+        encodeStepMeta(10, 3),
+      )
+      // Manual or automatic compaction writes CHECKPOINT (step_type 23) with next slot 4, no gen_metadata yet.
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(
+        11,
+        23,
+        'DONE',
+        encodeStepMeta(11, 4),
+      )
+    } finally {
+      db.close()
+    }
+
+    expect(
+      await readAgyContextBreakdown(sessionId, home, DEFAULT_AGY_APP_DATA_DIR, 1000),
+    ).toBeNull()
+
+    // Even a post-checkpoint PLANNER_RESPONSE still waiting on its gen_metadata flush must not leak row 3.
+    const db2 = new DatabaseSync(dbFile)
+    try {
+      db2
+        .prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)')
+        .run(12, 15, 'DONE', encodeStepMeta(12, 4))
+    } finally {
+      db2.close()
+    }
+    expect(
+      await readAgyContextBreakdown(sessionId, home, DEFAULT_AGY_APP_DATA_DIR, 2000),
+    ).toBeNull()
+
+    // Once row 4 lands in gen_metadata, readAgyContextBreakdown returns the fresh post-compaction count.
+    const db3 = new DatabaseSync(dbFile)
+    try {
+      db3.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        4,
+        encodeGenData({
+          input: 12_000,
+          cacheRead: 6_000,
+          output: 200,
+          maxContextTokens: 512_000,
+        }),
+      )
+    } finally {
+      db3.close()
+    }
+    const post = await readAgyContextBreakdown(sessionId, home, DEFAULT_AGY_APP_DATA_DIR, 3000)
+    expect(post).toMatchObject({ used: 18_000, size: 512_000 })
+  })
+
+  it('returns null when CHECKPOINT has null genMetadataIdx or when a newer PLANNER_RESPONSE lags on gen_metadata', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-ctx-legacy-'))
+    tempDirs.push(home)
+    const sessionId = '22222222-2222-2222-2222-222222222222'
+    const dbFile = agyConversationDbFile(sessionId, home, DEFAULT_AGY_APP_DATA_DIR)!
+    await mkdir(path.dirname(dbFile), { recursive: true })
+    const db = new DatabaseSync(dbFile)
+    try {
+      db.exec(`
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status TEXT, metadata BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      `)
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        1,
+        encodeGenData({
+          input: 80_000,
+          cacheRead: 400_000,
+          output: 100,
+          maxContextTokens: 512_000,
+        }),
+      )
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(
+        5,
+        15,
+        'DONE',
+        encodeStepMeta(5, 1),
+      )
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(
+        6,
+        23,
+        'DONE',
+        encodeStepMeta(6, null),
+      )
+    } finally {
+      db.close()
+    }
+
+    expect(
+      await readAgyContextBreakdown(sessionId, home, DEFAULT_AGY_APP_DATA_DIR, 1000),
+    ).toBeNull()
+  })
+
+  it('returns null when both legacy CHECKPOINT and post-compaction PLANNER_RESPONSE have NULL metadata, or when CHECKPOINT owns row N ahead of N+1', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-ctx-nullmeta-'))
+    tempDirs.push(home)
+    const legacyId = '33333333-3333-3333-3333-333333333333'
+    const legacyDb = agyConversationDbFile(legacyId, home, DEFAULT_AGY_APP_DATA_DIR)!
+    await mkdir(path.dirname(legacyDb), { recursive: true })
+    const db1 = new DatabaseSync(legacyDb)
+    try {
+      db1.exec(`
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status TEXT, metadata BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      `)
+      db1.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        1,
+        encodeGenData({
+          input: 80_000,
+          cacheRead: 400_000,
+          output: 100,
+          maxContextTokens: 512_000,
+        }),
+      )
+      db1
+        .prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)')
+        .run(1, 15, 'DONE', null)
+      // Pre-planner, CHECKPOINT, and subsequent PLANNER_RESPONSE all lack metadata completely (meta === null).
+      db1
+        .prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)')
+        .run(2, 23, 'DONE', null)
+      db1
+        .prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)')
+        .run(3, 15, 'DONE', null)
+    } finally {
+      db1.close()
+    }
+    expect(await readAgyContextBreakdown(legacyId, home, DEFAULT_AGY_APP_DATA_DIR, 1000)).toBeNull()
+
+    // Case 2: CHECKPOINT wrote its own gen_metadata idx 2, a post-compaction PLANNER_RESPONSE points to idx 3,
+    // and an even newer post-compaction step has NULL metadata (so laggingGenIdx is null, oldestPostWithIdx is 3).
+    const ownRowId = '44444444-4444-4444-4444-444444444444'
+    const ownRowDb = agyConversationDbFile(ownRowId, home, DEFAULT_AGY_APP_DATA_DIR)!
+    await mkdir(path.dirname(ownRowDb), { recursive: true })
+    const db2 = new DatabaseSync(ownRowDb)
+    try {
+      db2.exec(`
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status TEXT, metadata BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      `)
+      db2
+        .prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)')
+        .run(
+          2,
+          encodeGenData({ input: 420_000, cacheRead: 0, output: 100, maxContextTokens: 512_000 }),
+        )
+      db2
+        .prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)')
+        .run(1, 23, 'DONE', encodeStepMeta(1, 2))
+      db2
+        .prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)')
+        .run(2, 15, 'DONE', encodeStepMeta(2, 3))
+      db2
+        .prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)')
+        .run(3, 15, 'DONE', null)
+    } finally {
+      db2.close()
+    }
+    expect(await readAgyContextBreakdown(ownRowId, home, DEFAULT_AGY_APP_DATA_DIR, 1000)).toBeNull()
   })
 })

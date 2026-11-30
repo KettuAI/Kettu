@@ -143,8 +143,8 @@ export interface SessionView {
   waitingBackground?: boolean
   /** Ephemeral: how fast the model writes, for an agent whose stream times its requests. */
   speed?: OutputSpeed
-  /** Ephemeral: the main thread's latest request, for an agent whose stream counts its tokens. */
-  lastRequest?: LastRequest
+  /** Latest main-thread request, used for real cache hit rate and usage details. */
+  lastRequest?: LastRequest | null
   /**
    * Ephemeral: measured prompt cache hit drop after the latest completed turn, compared against
    * the prior comparable baseline; null once the next turn starts or when no drop occurred.
@@ -440,6 +440,8 @@ export interface SessionUsage {
   cost: { amount: number; currency: string } | null
   tokens: TokenTotals | null // session totals, when the agent reports them
   cache?: PromptCache // the main thread's prompt cache, from its first request on
+  /** True right after compaction while waiting for the next model request's fresh count. */
+  pending?: boolean
 }
 
 export interface PromptCache {

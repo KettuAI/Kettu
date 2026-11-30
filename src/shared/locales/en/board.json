@@ -52,6 +52,8 @@
     "noProject": "No project",
     "isolatedWorkspace": "Bot workspace",
     "contextTitle": "Session context window usage",
+    "contextPendingTitle": "Context compacted · waiting for next reply",
+    "contextPendingDetail": "Waiting for next reply ({{cap}})",
     "changes_one": "{{count}} change",
     "changes_other": "{{count}} changes",
     "ahead": "↑{{count}}",

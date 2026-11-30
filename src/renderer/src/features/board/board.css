@@ -205,6 +205,10 @@
   color: var(--danger);
 }
 
+.kb-ctx-pill[data-pending] {
+  color: var(--text-tertiary);
+}
+
 .kb-meter {
   display: inline-flex;
   flex-shrink: 0;

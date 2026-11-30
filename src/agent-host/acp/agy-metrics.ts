@@ -77,10 +77,14 @@ interface SessionState {
   lastStepIndex: number | null
   /** 会话开始一轮前的基线读取 Promise，避免把历史残留步骤误算作当前轮。 */
   baseline: Promise<void> | null
-  /** 串行化同一会话的尾读与重试，保证顺序一致。 */
+  /** Serializes SQLite and transcript reads per session in arrival order. */
   chain: Promise<void>
-  /** 取消/关闭时递增，中止在途重试。 */
+  /** Incremented when resetting, cancelling, or closing so in-flight retries bail out. */
   generation: number
+  /** Monotonic per-step counter so delayed CHECKPOINT reads never overwrite a newer model step. */
+  captureSeq: number
+  /** Latest non-compaction stepIndex awaiting contextRefresh when a newer capture was queued mid-read. */
+  pendingContextRefreshStep: number | null
 }
 
 /** Returns the path to an agy session's `transcript.jsonl`, or null for an unsafe session id. */
@@ -306,6 +310,8 @@ export class AgyMetrics {
         baseline: null,
         chain: Promise.resolve(),
         generation: 0,
+        captureSeq: 0,
+        pendingContextRefreshStep: null,
       }
       this.states.set(sessionId, state)
     }
@@ -317,6 +323,8 @@ export class AgyMetrics {
     const state = this.stateOf(sessionId)
     state.lastStepIndex = -1
     state.baseline = null
+    state.captureSeq = 0
+    state.pendingContextRefreshStep = null
   }
 
   /** 为已恢复/加载的既有会话预读历史最新 step_index，避免把历史步骤算作本轮新请求。 */
@@ -343,6 +351,7 @@ export class AgyMetrics {
     }
     if (state.baseline) await state.baseline
     const now = this.now()
+    state.captureSeq++
     state.sentAt = now
     state.firstOutputAt = null
     state.firstToolAt = null
@@ -395,11 +404,13 @@ export class AgyMetrics {
           endedAt: state.firstToolAt ?? now,
         }
         // 本步已采样，准备进入下一步计时。
+        state.captureSeq++
+        const seq = state.captureSeq
         state.sentAt = state.nextSentAt ?? now
         state.firstOutputAt = null
         state.firstToolAt = null
         state.nextSentAt = null
-        this.enqueueCapture(sessionId, state, snapshot)
+        this.enqueueCapture(sessionId, state, snapshot, seq)
         return
       }
     }
@@ -411,6 +422,8 @@ export class AgyMetrics {
     if (!state) return
     if (stopReason === 'cancelled') {
       state.generation++
+      state.captureSeq++
+      state.pendingContextRefreshStep = null
       state.sentAt = null
       state.firstOutputAt = null
       state.firstToolAt = null
@@ -425,11 +438,13 @@ export class AgyMetrics {
         firstOutputAt: state.firstOutputAt,
         endedAt: state.firstToolAt ?? now,
       }
+      state.captureSeq++
+      const seq = state.captureSeq
       state.sentAt = now
       state.firstOutputAt = null
       state.firstToolAt = null
       state.nextSentAt = null
-      this.enqueueCapture(sessionId, state, snapshot)
+      this.enqueueCapture(sessionId, state, snapshot, seq)
     }
   }
 
@@ -447,10 +462,15 @@ export class AgyMetrics {
     this.states.clear()
   }
 
-  private enqueueCapture(sessionId: string, state: SessionState, snapshot: StepSnapshot): void {
+  private enqueueCapture(
+    sessionId: string,
+    state: SessionState,
+    snapshot: StepSnapshot,
+    seq: number,
+  ): void {
     const generation = state.generation
     state.chain = state.chain
-      .then(() => this.capture(sessionId, state, snapshot, generation))
+      .then(() => this.capture(sessionId, state, snapshot, generation, seq))
       .catch(() => {})
   }
 
@@ -459,6 +479,7 @@ export class AgyMetrics {
     state: SessionState,
     snapshot: StepSnapshot,
     generation: number,
+    seq: number,
   ): Promise<void> {
     if (state.baseline) await state.baseline
     if (state.generation !== generation) return
@@ -472,21 +493,64 @@ export class AgyMetrics {
         break
       }
     }
-    if (!step || state.generation !== generation) return
+    if (!step || state.generation !== generation) {
+      if (
+        !step &&
+        state.generation === generation &&
+        state.captureSeq === seq &&
+        state.pendingContextRefreshStep !== null
+      ) {
+        state.pendingContextRefreshStep = null
+        const target = this.host.target(sessionId)
+        const ctx = target?.context()
+        if (target && ctx && !ctx.replaying && !ctx.cancelling) {
+          target.apply({ patches: [], effects: [{ kind: 'contextRefresh' }] })
+        }
+      }
+      return
+    }
     state.lastStepIndex = step.stepIndex
     const target = this.host.target(sessionId)
     if (!target) return
     const ctx = target.context()
     if (ctx.replaying || ctx.cancelling) return
     const session = ctx.thread.session
+    if (step.isCompaction) {
+      state.pendingContextRefreshStep = null
+      // Never record compaction summaries as cache hit rates or overwrite a newer post-compaction step.
+      if (state.captureSeq !== seq) return
+      const previous = session.usage
+      target.apply({
+        patches: [
+          {
+            op: 'session.update',
+            changes: {
+              context: { key: '', breakdown: null, loading: false, error: null },
+              lastRequest: null,
+              ...(previous
+                ? {
+                    usage: {
+                      used: 0,
+                      size: previous.size,
+                      cost: previous.cost,
+                      tokens: previous.tokens,
+                      pending: true,
+                    },
+                  }
+                : {}),
+            },
+          },
+        ],
+        effects: [],
+      })
+      return
+    }
     const sentAt = latestTime(snapshot.sentAt, session.turnStartedAt)
     const nativeStreamMs =
       typeof step.streamingMs === 'number' && step.streamingMs > 0 ? step.streamingMs : null
     const nativeTtftMs = typeof step.ttftMs === 'number' && step.ttftMs >= 0 ? step.ttftMs : null
-    // 自动压缩步骤不参与正常对话的生成速度统计，避免压缩耗时拉偏会话均速。
-    const sample = step.isCompaction
-      ? null
-      : nativeStreamMs !== null && step.output > 0
+    const sample =
+      nativeStreamMs !== null && step.output > 0
         ? {
             tokens: step.output,
             ms: nativeStreamMs,
@@ -506,6 +570,8 @@ export class AgyMetrics {
         nativeTotalMs ??
         (sentAt !== null && snapshot.endedAt >= sentAt ? snapshot.endedAt - sentAt : null),
     }
+    const latestSeq = state.captureSeq === seq
+    state.pendingContextRefreshStep = latestSeq ? null : step.stepIndex
     target.apply({
       patches: [
         {
@@ -513,7 +579,7 @@ export class AgyMetrics {
           changes: { ...(speed ? { speed } : {}), lastRequest },
         },
       ],
-      effects: [],
+      effects: latestSeq ? [{ kind: 'contextRefresh' }] : [],
     })
   }
 }

@@ -104,6 +104,7 @@
     "title": "用量",
     "contextPercent": "上下文已使用 {{percent}}%",
     "contextPercentStale": "上次读取的上下文用量为 {{percent}}%，正在重试",
+    "contextPending": "上下文 · 等待下次回复",
     "shortWindow": {
       "five_hour": "5 小时",
       "seven_day": "7 天",
@@ -140,6 +141,7 @@
     },
     "breakdown": {
       "loading": "正在读取上下文明细",
+      "pending": "正在等待下一次模型响应，完成后更新压缩后的上下文占比",
       "error": "无法获取上下文明细：{{error}}",
       "betweenTurns": "上下文明细仅在两轮对话之间显示",
       "stale": "本轮开始前读取",
@@ -233,6 +235,7 @@
       "explain": "输出的 tokens（含思考）除以它们到达这台电脑所用的时间。回复一次性到达时（经过某些代理，或智能体本身如此），时间从请求发出算起、含等待，速度前标「约」。"
     },
     "contextShort": "<word>上下文</word> {{percent}}%",
+    "contextPendingShort": "<word>上下文</word> —",
     "window": {
       "free": "剩余 {{n}}",
       "left": "仅剩 {{n}}",

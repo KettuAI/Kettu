@@ -487,12 +487,65 @@ describe('the usage', () => {
       cost: { amount: 0.0123, currency: 'USD' },
       tokens: null,
     })
-    // Right after a compaction pi has no count yet, and the last one stays.
+    // Right after a compaction pi reports null tokens, so usage enters pending until the next reply.
     const after = mapper.stats(
       { contextUsage: { tokens: null, contextWindow: 512_000, percent: null } },
       ctx(),
     )
-    expect(applyPatches(thread, after!.patches).session.usage).toMatchObject({ used: 6291 })
+    const afterCompaction = applyPatches(thread, after!.patches).session.usage
+    expect(afterCompaction).toMatchObject({ used: 0, size: 512_000, pending: true })
+    expect(afterCompaction?.cache).toBeUndefined()
+
+    // compaction_end also marks existing usage pending and clears lastRequest immediately.
+    const compactionOut = run([
+      { type: 'compaction_start', reason: 'manual' },
+      { type: 'compaction_end', reason: 'manual', result: { summary: 'Earlier.' } },
+    ])
+    expect(compactionOut.thread.session.lastRequest).toBeNull()
+    const mapperWithUsage = new SessionMapper('/repo')
+    let t2 = applyPatches(
+      thread,
+      mapperWithUsage.stats(
+        { cost: 0.05, contextUsage: { tokens: 120_000, contextWindow: 200_000, percent: 60 } },
+        ctx(),
+      )!.patches,
+    )
+    const endPatches = mapperWithUsage.event(
+      { type: 'compaction_end', reason: 'manual', result: { summary: 'Compacted.' } },
+      { ...ctx(), thread: t2 },
+    )!.patches
+    t2 = applyPatches(t2, endPatches)
+    expect(t2.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
+    expect(t2.session.lastRequest).toBeNull()
+
+    // Fallback stats() transition to pending (null tokens with prior positive usage) also clears lastRequest.
+    const mapperFallback = new SessionMapper('/repo')
+    const withLastReq = applyPatches(thread, [
+      ...mapperFallback.stats(
+        { contextUsage: { tokens: 120_000, contextWindow: 200_000, percent: 60 } },
+        ctx(),
+      )!.patches,
+      {
+        op: 'session.update',
+        changes: {
+          lastRequest: {
+            at: 1_000,
+            input: 1_000,
+            cacheRead: 9_000,
+            cacheWrite: null,
+            output: 100,
+            ms: 500,
+          },
+        },
+      },
+    ])
+    const fallbackOut = mapperFallback.stats(
+      { contextUsage: { tokens: null, contextWindow: 200_000, percent: null } },
+      { ...ctx(), thread: withLastReq },
+    )
+    const fallbackState = applyPatches(withLastReq, fallbackOut!.patches)
+    expect(fallbackState.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
+    expect(fallbackState.session.lastRequest).toBeNull()
     expect(mapper.stats({}, ctx())).toBeNull()
   })
 })
@@ -650,6 +703,53 @@ describe('a replay of stored entries', () => {
       { kind: 'tool', toolKind: 'execute', title: 'ls', status: 'completed' },
     ])
     expect(effects).toEqual([{ kind: 'title', title: 'Named' }])
+  })
+
+  it('marks replayed usage pending when stored history ends with a compaction entry', () => {
+    const mapper = new SessionMapper(CWD)
+    mapper.setContextWindow(200_000)
+    const entries: PiEntry[] = [
+      {
+        type: 'message',
+        id: 'a1',
+        parentId: null,
+        timestamp: '2026-11-30T10:00:00Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Before compact' }],
+          usage: {
+            input: 50_000,
+            output: 100,
+            cacheRead: 100_000,
+            cacheWrite: 0,
+            totalTokens: 150_100,
+          },
+        },
+      },
+      {
+        type: 'compaction',
+        id: 'c1',
+        parentId: 'a1',
+        summary: 'Compacted context',
+        firstKeptEntryId: 'a1',
+      },
+    ]
+    const out = run(entries, { replaying: true })
+    expect(out.entries.some((entry) => entry.kind === 'compaction')).toBe(true)
+    const manualThread = entries.reduce((acc, entry, idx) => {
+      const res = mapper.entry(entry, {
+        thread: acc,
+        replaying: true,
+        cancelling: false,
+        scope: newTurnScope(),
+        now: 1_000 + idx,
+        nextId: () => `e:${idx}`,
+        sessionIdFor: () => null,
+      })
+      return res ? applyPatches(acc, res.patches) : acc
+    }, fresh())
+    expect(manualThread.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
+    expect(manualThread.session.lastRequest).toBeNull()
   })
 })
 

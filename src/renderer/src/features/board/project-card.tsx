@@ -102,8 +102,11 @@ export function ProjectCard({
     : 0
 
   const effectiveUsage = shownUsage(usage, context?.breakdown ?? null)
+  const ctxPending = Boolean(effectiveUsage?.pending && effectiveUsage.size > 0)
   const ctx =
-    effectiveUsage && effectiveUsage.size > 0 ? contextSummary(effectiveUsage, null) : null
+    effectiveUsage && effectiveUsage.size > 0 && !ctxPending
+      ? contextSummary(effectiveUsage, null)
+      : null
   const clampedPercent = ctx ? Math.min(100, Math.max(0, ctx.percent)) : null
 
   const gitDetailParts: string[] = []
@@ -156,7 +159,7 @@ export function ProjectCard({
     observer.observe(tags)
     observer.observe(end)
     return () => observer.disconnect()
-  }, [projectName, scopeText, branch, ctx?.percent])
+  }, [projectName, scopeText, branch, ctx?.percent, ctxPending])
 
   const nameStyle =
     rowLayout.overflowPx > 0
@@ -210,15 +213,19 @@ export function ProjectCard({
             )}
           </span>
           <span ref={endRef} className="kb-proj__end">
-            {ctx && clampedPercent !== null && (
+            {(ctx || ctxPending) && (
               <span
                 className="kb-ctx-pill"
-                data-level={ctx.level}
-                title={t('project.contextTitle')}
+                data-level={ctx ? ctx.level : 'ok'}
+                data-pending={ctxPending ? '' : undefined}
+                title={t(ctxPending ? 'project.contextPendingTitle' : 'project.contextTitle')}
               >
-                <span>{ctx.percent}%</span>
+                <span>{ctx ? `${ctx.percent}%` : '—'}</span>
                 <span className="kb-meter" aria-hidden>
-                  <span className="kb-meter__fill" style={{ width: `${clampedPercent}%` }} />
+                  <span
+                    className="kb-meter__fill"
+                    style={{ width: `${ctx && clampedPercent !== null ? clampedPercent : 0}%` }}
+                  />
                 </span>
               </span>
             )}
@@ -248,15 +255,19 @@ export function ProjectCard({
                 <dd>{gitDetail}</dd>
               </>
             )}
-            {ctx && (
+            {(ctx || ctxPending) && effectiveUsage && (
               <>
                 <dt>{t('project.context')}</dt>
                 <dd>
-                  {t('project.contextDetail', {
-                    percent: ctx.percent,
-                    used: tokens(ctx.used),
-                    cap: tokens(ctx.cap),
-                  })}
+                  {ctx
+                    ? t('project.contextDetail', {
+                        percent: ctx.percent,
+                        used: tokens(ctx.used),
+                        cap: tokens(ctx.cap),
+                      })
+                    : t('project.contextPendingDetail', {
+                        cap: tokens(effectiveUsage.size),
+                      })}
                 </dd>
               </>
             )}

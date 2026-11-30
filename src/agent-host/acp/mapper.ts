@@ -597,7 +597,7 @@ function parseTime(value: string | null | undefined, fallback: number): number {
  * end does, so none counts.
  */
 function isRequest(ctx: MapperContext, used: number, rateLimit: boolean): boolean {
-  if (ctx.replaying || ctx.cancelling || rateLimit) return false
+  if (ctx.replaying || ctx.cancelling || rateLimit || used <= 0) return false
   return used !== ctx.thread.session.usage?.used
 }
 
@@ -972,20 +972,25 @@ export function mapSessionUpdate(
       const previous = ctx.thread.session.usage
       const rateLimit = update._meta?.['_claude/rateLimit']
       const request = isRequest(ctx, update.used, rateLimit !== undefined)
-      const cache = request
-        ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
-        : previous?.cache
+      // Preserve pending post-compaction state until a real model call reports non-zero usage.
+      const keepPending = Boolean(previous?.pending && update.used === 0 && !request)
+      const cache = keepPending
+        ? undefined
+        : request
+          ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
+          : previous?.cache
       out.patches.push({
         op: 'session.update',
         changes: {
           usage: {
-            used: update.used,
+            used: keepPending ? 0 : update.used,
             size: update.size,
             cost: update.cost
               ? { amount: update.cost.amount, currency: update.cost.currency }
               : null,
             tokens: previous?.tokens ?? null,
             ...(cache ? { cache } : {}),
+            ...(keepPending ? { pending: true } : {}),
           },
         },
       })

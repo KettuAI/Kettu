@@ -323,6 +323,89 @@ describe('Cline mapper', () => {
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({ kind: 'agent', markdown: expect.stringMatching(/^tick 0 /) })
   })
+
+  it('keeps pending post-compaction usage on zero-token usage events until a real call arrives', () => {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'cline',
+        projectPath: CWD,
+        acpSessionId: '1_kettu',
+        status: 'running',
+        title: null,
+        config: [],
+        commands: [],
+        usage: { used: 0, size: 400_000, cost: null, tokens: null, pending: true },
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new SessionMapper(CWD)
+    mapper.window(400_000)
+    const scope = newTurnScope()
+    let n = 0
+    const feed = (event: ClineEvent) => {
+      const ctx: MapperContext = {
+        thread,
+        replaying: false,
+        cancelling: false,
+        scope,
+        now: 2_000,
+        nextId: () => `e:${++n}`,
+        sessionIdFor: () => null,
+      }
+      const out = mapper.event(event, ctx)
+      if (!out) return []
+      thread = applyPatches(thread, out.patches)
+      return out.effects
+    }
+
+    expect(
+      feed({
+        type: 'usage',
+        inputTokens: 0,
+        outputTokens: 0,
+        cost: 0.02,
+      } as unknown as ClineEvent),
+    ).toEqual([])
+    expect(thread.session.usage).toMatchObject({
+      used: 0,
+      size: 400_000,
+      cost: { amount: 0.02, currency: 'USD' },
+      pending: true,
+    })
+
+    expect(
+      feed({
+        type: 'usage',
+        inputTokens: 1_200,
+        outputTokens: 50,
+      } as unknown as ClineEvent),
+    ).toContainEqual({ kind: 'request' })
+    expect(thread.session.usage?.used).toBe(1_250)
+    expect(thread.session.usage?.pending).toBeUndefined()
+
+    // Non-pending zero-token usage must not overwrite existing usage or forge request/cache.
+    expect(
+      feed({
+        type: 'usage',
+        inputTokens: 0,
+        outputTokens: 0,
+      } as unknown as ClineEvent),
+    ).toEqual([])
+    expect(thread.session.usage?.used).toBe(1_250)
+  })
 })
 
 describe('Cline tool facts', () => {

@@ -104,6 +104,7 @@
     "title": "Usage",
     "contextPercent": "Context {{percent}}% used",
     "contextPercentStale": "Context {{percent}}% used at last reading; retrying",
+    "contextPending": "Context · waiting for next reply",
     "shortWindow": {
       "five_hour": "5h",
       "seven_day": "7d",
@@ -140,6 +141,7 @@
     },
     "breakdown": {
       "loading": "Reading what fills the context",
+      "pending": "Waiting for the next model response to measure the compacted context",
       "error": "Couldn't break the context down: {{error}}",
       "betweenTurns": "What fills the context shows between turns",
       "stale": "Read before this turn",
@@ -241,6 +243,7 @@
       "explain": "Output tokens, thinking included, over the time they took to arrive on this computer. A reply that arrives all at once, through some proxies or from some agents, is timed from sending its request, waiting included, and marked ~."
     },
     "contextShort": "{{percent}}% <word>context</word>",
+    "contextPendingShort": "— <word>context</word>",
     "window": {
       "free": "{{n}} free",
       "left": "{{n}} left",

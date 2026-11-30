@@ -641,13 +641,28 @@ export class SessionMapper {
   private usage(ctx: MapperContext, out: MapperOutput, usage: ClineUsage): void {
     const { session } = ctx.thread
     const previous = session.usage
-    const live = !ctx.replaying && !ctx.cancelling
+    const used = usage.inputTokens + usage.outputTokens
     const cost = typeof usage.cost === 'number' ? usage.cost : null
+    if (used === 0) {
+      if (cost !== null && cost > 0 && previous) {
+        out.patches.push({
+          op: 'session.update',
+          changes: {
+            usage: {
+              ...previous,
+              cost: { amount: (previous.cost?.amount ?? 0) + cost, currency: 'USD' },
+            },
+          },
+        })
+      }
+      return
+    }
+    const live = !ctx.replaying && !ctx.cancelling
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
-          used: usage.inputTokens + usage.outputTokens,
+          used,
           size: this.contextWindow ?? previous?.size ?? 0,
           cost:
             cost === null

@@ -6324,3 +6324,446 @@ describe('sessions.retry error recovery and subagent guard', () => {
     expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Retry this long turn' }])
   })
 })
+
+describe('compaction and context synchronization', () => {
+  it('ignores unchanged mid-turn breakdowns after newer usage_update and enters pending state on compaction', async () => {
+    const repo = path.join(dir, 'repo-context-sync')
+    await mkdir(repo, { recursive: true })
+
+    let registeredTarget: {
+      apply: (out: { patches: unknown[]; effects: unknown[] }) => void
+      context: () => {
+        nextId: () => string
+        thread: { session: { usage: unknown; lastRequest?: unknown; context?: unknown } }
+      }
+    } | null = null
+    let diskBreakdown: {
+      model: string | null
+      used: number
+      size: number
+      categories: { name: string; tokens: number; share: number }[]
+      lists: []
+      observedAt: number
+    } | null = {
+      model: 'gemini-4-neon',
+      used: 50_000,
+      size: 512_000,
+      categories: [{ name: 'Messages', tokens: 50_000, share: 9.8 }],
+      lists: [],
+      observedAt: 1_000,
+    }
+    let promptStep = 0
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: typeof registeredTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-sync', config: [] }),
+      readContext: async () => diskBreakdown,
+      prompt: async () => {
+        promptStep += 1
+        if (promptStep === 1) {
+          // Turn 1: Step 1 finishes at 50K and matches disk breakdown.
+          registeredTarget!.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  usage: {
+                    used: 50_000,
+                    size: 512_000,
+                    cost: null,
+                    tokens: null,
+                    cache: { lastRequestAt: 1_000, ttl: null },
+                  },
+                },
+              },
+            ],
+            effects: [{ kind: 'request' }],
+          })
+          return {
+            stopReason: 'end_turn' as StopReason,
+            tokens: {
+              total: 120,
+              input: 100,
+              output: 20,
+              thought: null,
+              cacheRead: 80,
+              cacheWrite: 0,
+            },
+            models: [],
+          }
+        }
+        if (promptStep === 2) {
+          // Turn 2: Step 2 sends newer usage_update (85K) while disk breakdown is still Step 1 (50K).
+          registeredTarget!.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  usage: {
+                    used: 85_000,
+                    size: 512_000,
+                    cost: null,
+                    tokens: null,
+                    cache: { lastRequestAt: 2_000, ttl: null },
+                  },
+                },
+              },
+            ],
+            effects: [{ kind: 'request' }],
+          })
+          await new Promise((resolve) => setTimeout(resolve, 40))
+          expect(registeredTarget!.context().thread.session.usage).toMatchObject({ used: 85_000 })
+          // Once Step 2 flushes to disk and signals contextRefresh, breakdown updates cleanly.
+          diskBreakdown = {
+            model: 'gemini-4-neon',
+            used: 84_500,
+            size: 512_000,
+            categories: [{ name: 'Messages', tokens: 84_500, share: 16.5 }],
+            lists: [],
+            observedAt: 2_500,
+          }
+          registeredTarget!.apply({
+            patches: [],
+            effects: [{ kind: 'contextRefresh' }],
+          })
+          return {
+            stopReason: 'end_turn' as StopReason,
+            tokens: {
+              total: 200,
+              input: 150,
+              output: 50,
+              thought: null,
+              cacheRead: 100,
+              cacheWrite: 0,
+            },
+            models: [],
+          }
+        }
+        // Turn 3: Compaction completes; stale breakdown is gone on disk and summary call returns tokens.
+        diskBreakdown = null
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'compaction',
+                id: 'c:1',
+                status: 'completed',
+                summary: '',
+              },
+            },
+          ],
+          effects: [],
+        })
+        return {
+          stopReason: 'end_turn' as StopReason,
+          tokens: {
+            total: 500,
+            input: 450,
+            output: 50,
+            thought: null,
+            cacheRead: 400,
+            cacheWrite: 0,
+          },
+          models: [],
+        }
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        timings: { contextDebounceMs: 10 },
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          hasContext: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'step 1' }],
+    })
+    sessions.show([created.id], 'port-1')
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.context?.breakdown?.used).toBe(50_000)
+    })
+
+    await sessions.prompt(created.id, [{ type: 'text', text: 'step 2' }])
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.usage).toMatchObject({ used: 84_500, size: 512_000 })
+      expect(snap.session.context?.breakdown?.used).toBe(84_500)
+    })
+
+    await sessions.prompt(created.id, [{ type: 'text', text: '/compact' }])
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.usage).toMatchObject({ used: 0, size: 512_000, pending: true })
+      expect(snap.session.usage?.cache).toBeUndefined()
+      expect(snap.session.context?.breakdown ?? null).toBeNull()
+      expect(snap.session.lastRequest ?? null).toBeNull()
+    })
+  })
+
+  it('rejects stale revision breakdowns without advancing contextUsageVersion, clears breakdown on setConfigOption model switch, and drops pending across seedCache/switchAgent', async () => {
+    const repo = path.join(dir, 'repo-context-races')
+    await mkdir(repo, { recursive: true })
+
+    let registeredTarget: {
+      apply: (out: { patches: unknown[]; effects: unknown[] }) => void
+      context: () => {
+        nextId: () => string
+        thread: { session: { usage: unknown; config: unknown[] } }
+      }
+    } | null = null
+    let resolveSlowRead: ((value: unknown) => void) | null = null
+    let holdFirstContextRead = false
+    const makeBreakdown = (used: number, model = 'gemini-4-neon') => ({
+      model,
+      used,
+      size: 512_000,
+      categories: [
+        { name: 'Messages', tokens: used, share: Math.round((used / 512_000) * 1000) / 10 },
+      ],
+      lists: [],
+      observedAt: 1_000,
+    })
+    let diskBreakdown = makeBreakdown(50_000)
+    let currentModel = 'gemini-4-neon'
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: typeof registeredTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      loadSession: async () => {
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                usage: { used: 0, size: 512_000, cost: null, tokens: null, pending: true },
+              },
+            },
+          ],
+          effects: [],
+        })
+        return {
+          config: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model' as const,
+              type: 'select' as const,
+              value: currentModel,
+              choices: [
+                { value: 'gemini-4-neon', name: 'Neon' },
+                { value: 'claude-200k', name: 'Claude 200K' },
+              ],
+            },
+          ],
+        }
+      },
+      newSession: async () => ({
+        sessionId: 'acp-races',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            value: currentModel,
+            choices: [
+              { value: 'gemini-4-neon', name: 'Neon' },
+              { value: 'claude-200k', name: 'Claude 200K' },
+            ],
+          },
+        ],
+      }),
+      setConfigOption: async (_id: string, optionId: string, value: string | boolean) => {
+        if (optionId === 'model' && typeof value === 'string') currentModel = value
+        return [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            value: currentModel,
+            choices: [
+              { value: 'gemini-4-neon', name: 'Neon' },
+              { value: 'claude-200k', name: 'Claude 200K' },
+            ],
+          },
+        ]
+      },
+      readContext: async () => {
+        if (holdFirstContextRead) {
+          holdFirstContextRead = false
+          return await new Promise((resolve) => {
+            resolveSlowRead = resolve
+          })
+        }
+        return diskBreakdown
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+    }
+    const agyRuntime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const claudeRuntime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: {
+        ...connection,
+        newSession: async () => ({ sessionId: 'claude-next', config: [] }),
+        prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      },
+    }
+    const agents = {
+      name: (id: string) => (id === 'claude-code' ? 'Claude Code' : 'Google Antigravity'),
+      has: () => true,
+      hasContext: () => true,
+      isDisabled: () => false,
+      status: (id: string) => ({
+        state: 'ready',
+        capabilities: (id === 'claude-code' ? claudeRuntime : agyRuntime).init.capabilities,
+        limits: [],
+      }),
+      runtime: (id: string) => (id === 'claude-code' ? claudeRuntime : agyRuntime),
+      ensureReady: async (id: string) => (id === 'claude-code' ? claudeRuntime : agyRuntime),
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      signedIn: () => {},
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const { sessions } = manager({}, { timings: { contextDebounceMs: 10 }, agents })
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'step 1' }],
+    })
+    sessions.show([created.id], 'port-1')
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.context?.breakdown?.used).toBe(50_000)
+    })
+
+    // M1: Start a slow read while context is 50K, then advance usage_update to 85K before it resolves.
+    diskBreakdown = makeBreakdown(55_000)
+    holdFirstContextRead = true
+    const slowRead = sessions.context(created.id, true)
+    await vi.waitFor(() => expect(resolveSlowRead).not.toBeNull())
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            usage: {
+              used: 85_000,
+              size: 512_000,
+              cost: null,
+              tokens: null,
+              cache: { lastRequestAt: 2_000, ttl: null },
+            },
+          },
+        },
+      ],
+      effects: [{ kind: 'request' }],
+    })
+    resolveSlowRead!(diskBreakdown)
+    await slowRead
+    // A subsequent read returning the same un-flushed 55K breakdown must NOT overwrite 85K!
+    await sessions.context(created.id, true)
+    expect((await sessions.open(created.id)).session.usage).toMatchObject({ used: 85_000 })
+
+    // Advance disk to match 85K cleanly, then verify M4: UI setConfigOption clears breakdown immediately.
+    diskBreakdown = makeBreakdown(85_000)
+    await sessions.context(created.id, true)
+    expect((await sessions.open(created.id)).session.context?.breakdown?.used).toBe(85_000)
+
+    await sessions.setConfigOption(created.id, 'model', 'claude-200k')
+    expect((await sessions.open(created.id)).session.context?.breakdown ?? null).toBeNull()
+
+    // M5: Compaction deletes persisted record.cache so reload/seedCache never brings old cache onto pending.
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: { kind: 'compaction', id: 'c:1', status: 'completed', summary: '' },
+        },
+      ],
+      effects: [],
+    })
+    await sessions.flush()
+    const saved = await index()
+    const stored = saved?.sessions.find((r) => r.id === created.id)
+    expect(stored?.cache).toBeUndefined()
+
+    // Even if an old stored record still carried cache on disk, seedCache ignores usage.pending.
+    if (saved && stored) {
+      stored.cache = { lastRequestAt: 2_000, ttl: null }
+      await writeFile(path.join(dir, 'state', 'sessions.json'), JSON.stringify(saved))
+    }
+    const { sessions: reloaded } = manager({}, { timings: { contextDebounceMs: 10 }, agents })
+    await reloaded.load()
+    const reopened = await reloaded.open(created.id)
+    expect(reopened.session.usage).toMatchObject({ used: 0, pending: true })
+    expect(reopened.session.usage?.cache).toBeUndefined()
+
+    // M5: Switching agents after compaction clears pending instead of carrying it into the new agent.
+    await reloaded.switchAgent({
+      sessionId: created.id,
+      agentId: 'claude-code',
+      content: [{ type: 'text', text: 'handoff' }],
+    })
+    const afterSwitch = await reloaded.open(created.id)
+    expect(afterSwitch.session.usage?.pending).toBeUndefined()
+    expect(afterSwitch.session.usage?.used).toBe(0)
+  })
+})

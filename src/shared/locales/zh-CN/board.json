@@ -40,6 +40,8 @@
     "noProject": "无项目",
     "isolatedWorkspace": "Bot 独立工作区",
     "contextTitle": "当前会话上下文窗口占比",
+    "contextPendingTitle": "上下文已压缩 · 等待下次回复",
+    "contextPendingDetail": "等待下次回复（{{cap}}）",
     "changes_other": "{{count}} 改动",
     "ahead": "↑{{count}}",
     "behind": "↓{{count}}",

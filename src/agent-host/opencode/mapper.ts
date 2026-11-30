@@ -819,7 +819,7 @@ export class SessionMapper {
     const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
     this.firstOutputAt = null
     this.sentAt = ctx.now
-    if (!step || ctx.replaying) return
+    if (!step || step.total === 0 || ctx.replaying) return
     const previous = ctx.thread.session.usage
     const request = !ctx.cancelling
     const cache = request

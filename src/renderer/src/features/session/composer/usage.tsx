@@ -173,7 +173,7 @@ export function CacheButton({
 }: {
   cache: CacheExpiry | null
   /** Latest main-thread request, used for real hit rate when there is no fixed countdown. */
-  lastRequest?: LastRequest
+  lastRequest?: LastRequest | null
   /** A turn runs, which keeps the cache in use, so the time is not a warning yet. */
   running: boolean
   /** The context the next message reads again once the cache has expired. */
@@ -429,17 +429,18 @@ export function ContextButton({
   const pushed = closed ? undefined : context
   const read = pushed ?? (closed ? closedReport(context, cached) : cached)
   const shown = shownUsage(usage, read?.breakdown ?? null)
+  const pending = Boolean(shown?.pending)
   // Older hosts answer on demand; current hosts push every direct snapshot with the session. A
   // closed session's agent is asked only from the popover, since a read starts it.
-  const key = usage && usage.size > 0 ? `${usage.used}/${usage.size}` : null
+  const key = !pending && usage && usage.size > 0 ? `${usage.used}/${usage.size}` : null
   const waiting = !!key && (!read || (!read.loading && read.key !== key))
   const readNow = direct && !closed && !context && key !== null && !read?.error && waiting
   useEffect(() => {
     if (readNow && key) loadContext(sessionId, key)
   }, [readNow, sessionId, key])
   if (!usage && !warning) return null
-  const share = shown && shown.size > 0 ? shown.used / shown.size : 0
-  const tone = contextTone(share)
+  const share = !pending && shown && shown.size > 0 ? shown.used / shown.size : 0
+  const tone = pending ? 'low' : contextTone(share)
   const percent = Math.round(share * 100)
   const onOpenChange = (next: boolean) => {
     setOpen(next)
@@ -447,6 +448,7 @@ export function ContextButton({
     refreshLimits(agentId, sessionHost(sessionId)).catch((error: unknown) =>
       console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
     )
+    if (pending) return
     const own = closed ? read : context
     const stale =
       !own?.breakdown || own.error || Date.now() - own.breakdown.observedAt >= CONTEXT_REFRESH_MS
@@ -461,14 +463,17 @@ export function ContextButton({
           render={
             <button
               type="button"
+              data-pending={pending ? '' : undefined}
               aria-label={
                 usage
-                  ? t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', {
-                      percent,
-                    })
+                  ? pending
+                    ? t('usage.contextPending')
+                    : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', {
+                        percent,
+                      })
                   : t('usage.title')
               }
-              title={read?.error ? t('usage.breakdown.refreshFailed') : undefined}
+              title={!pending && read?.error ? t('usage.breakdown.refreshFailed') : undefined}
               className="ui-as-tray-link kettu-tray-link--meter"
             />
           }
@@ -487,10 +492,10 @@ export function ContextButton({
             <>
               <MeterRing share={share} level={METER[tone]} />
               <span className="tabular kettu-tray-meter__percent">
-                {read?.error && '≈'}
+                {!pending && read?.error && '≈'}
                 <Trans
                   t={t}
-                  i18nKey="usage.contextShort"
+                  i18nKey={pending ? 'usage.contextPendingShort' : 'usage.contextShort'}
                   values={{ percent }}
                   components={{ word: <span className="kettu-tray-meter__word" /> }}
                 />
@@ -950,11 +955,14 @@ function ContextPart({
   const [expanded, setExpanded] = useState(false)
   const [hot, setHot] = useState<string | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
-  const key = `${usage.used}/${usage.size}`
-  const view = breakdownView(report, key, { reports, idle, live })
+  const pending = Boolean(usage.pending)
+  const key = pending ? '' : `${usage.used}/${usage.size}`
+  const view = pending
+    ? ({ kind: 'none' } as const)
+    : breakdownView(report, key, { reports, idle, live })
   // Managed reports are refreshed by the host, independently of this popover's lifetime.
-  const waiting = !report || (!report.loading && report.key !== key)
-  const readNow = reports && !managed && (idle || live) && waiting
+  const waiting = !pending && (!report || (!report.loading && report.key !== key))
+  const readNow = !pending && reports && !managed && (idle || live) && waiting
   useEffect(() => {
     if (readNow) loadContext(sessionId, key)
   }, [readNow, sessionId, key])
@@ -963,40 +971,44 @@ function ContextPart({
   const busy = view.kind === 'rows' && view.dimmed
   const retry = () => loadContext(sessionId, key, true)
   const listOf = (name: string) => lists.find((l) => l.name.toLowerCase() === name.toLowerCase())
-  const summary = contextSummary(usage, rows)
-  const tone = contextTone(summary.share)
-  const segments = barSegments(rows, summary.used, summary.cap)
+  const summary = contextSummary(pending ? { used: 0, size: usage.size } : usage, rows)
+  const tone = pending ? 'low' : contextTone(summary.share)
+  const segments = pending ? [] : barSegments(rows, summary.used, summary.cap)
   const breakdownRows = rows ? rows.filter((row) => row.part.kind !== 'free') : null
   const hotRow = breakdownRows?.find((row) => row.name === hot) ?? null
   const unlisted = lists.filter(
     (l) => !rows?.some((r) => r.name.toLowerCase() === l.name.toLowerCase()),
   )
-  const showEstimates = showContextEstimates(estimates, view)
+  const showEstimates = !pending && showContextEstimates(estimates, view)
   const hasBreakdownRows = Boolean(breakdownRows && breakdownRows.length > 0)
   const showStaleNote =
-    view.kind === 'rows' && view.stale && Boolean(report?.error || (!live && !idle))
-  const showSubagentNote = Boolean(subagent && view.kind === 'none')
+    !pending && view.kind === 'rows' && view.stale && Boolean(report?.error || (!live && !idle))
+  const showSubagentNote = !pending && Boolean(subagent && view.kind === 'none')
   const hasDetails =
-    hasBreakdownRows ||
-    showEstimates ||
-    view.kind === 'loading' ||
-    view.kind === 'error' ||
-    view.kind === 'betweenTurns' ||
-    unlisted.length > 0 ||
-    showSubagentNote ||
-    showStaleNote
-  const freeText =
-    summary.level === 'full'
+    !pending &&
+    (hasBreakdownRows ||
+      showEstimates ||
+      view.kind === 'loading' ||
+      view.kind === 'error' ||
+      view.kind === 'betweenTurns' ||
+      unlisted.length > 0 ||
+      showSubagentNote ||
+      showStaleNote)
+  const freeText = pending
+    ? ''
+    : summary.level === 'full'
       ? summary.over > 0
         ? t('usage.window.over', { n: tokens(summary.over) })
         : t('usage.window.full')
       : summary.level === 'warn'
         ? t('usage.window.left', { n: tokens(summary.free) })
         : t('usage.window.free', { n: tokens(summary.free) })
-  const statusTone = summary.level !== 'ok' ? summary.level : undefined
-  const statTitle = `${t('usage.context.tokens', {
-    tokens: `${exactCount(summary.used)} / ${exactCount(summary.cap)}`,
-  })} · ${freeText}`
+  const statusTone = !pending && summary.level !== 'ok' ? summary.level : undefined
+  const statTitle = pending
+    ? t('usage.contextPending')
+    : `${t('usage.context.tokens', {
+        tokens: `${exactCount(summary.used)} / ${exactCount(summary.cap)}`,
+      })} · ${freeText}`
   const toggleDetails = () => {
     if (expanded) setHot(null)
     setExpanded((isOpen) => !isOpen)
@@ -1025,13 +1037,18 @@ function ContextPart({
           className="kettu-ctx__bar"
           role="meter"
           aria-valuemin={0}
-          aria-valuemax={summary.cap}
-          aria-valuenow={Math.min(summary.used, summary.cap)}
-          aria-label={t('usage.window.used', {
-            used: tokens(summary.used),
-            cap: tokens(summary.cap),
-            percent: summary.percent,
-          })}
+          aria-valuemax={pending ? undefined : summary.cap}
+          aria-valuenow={pending ? undefined : Math.min(summary.used, summary.cap)}
+          aria-valuetext={pending ? t('usage.contextPending') : undefined}
+          aria-label={
+            pending
+              ? t('usage.contextPending')
+              : t('usage.window.used', {
+                  used: tokens(summary.used),
+                  cap: tokens(summary.cap),
+                  percent: summary.percent,
+                })
+          }
           data-hot={hotRow ? '' : undefined}
           onPointerLeave={() => setHot(null)}
         >
@@ -1073,6 +1090,16 @@ function ContextPart({
                 {tokens(hotRow.tokens)} ({formatPartShare(hotRow.tokens, summary.cap)})
               </span>
             </span>
+          ) : pending ? (
+            <span className="kettu-ctx__stat" title={statTitle}>
+              <strong className="kettu-ctx__percent">—</strong>
+              <span className="kettu-ctx__sep" aria-hidden>
+                ·
+              </span>
+              <span className="kettu-ctx__counts">
+                {t('usage.window.of', { n: tokens(summary.cap) })}
+              </span>
+            </span>
           ) : (
             <span className="kettu-ctx__stat" title={statTitle}>
               <strong className="kettu-ctx__percent">{summary.percent}%</strong>
@@ -1099,12 +1126,13 @@ function ContextPart({
                 className={cn('kettu-ctx__details-chevron', expanded && 'rotate-180')}
               />
             </button>
-          ) : (
+          ) : pending ? null : (
             <span className="kettu-ctx__free" data-tone={statusTone} title={freeText}>
               {freeText}
             </span>
           )}
         </div>
+        {pending && <p className="kettu-ctx__note">{t('usage.breakdown.pending')}</p>}
       </div>
 
       {hasDetails && expanded && (
