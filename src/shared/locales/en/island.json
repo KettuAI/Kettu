@@ -28,6 +28,7 @@
     "answeredElsewhere": "Already answered somewhere else",
     "answerFailed": "Could not answer: {{message}}",
     "openKettu": "Open Kettu",
+    "open": "Open",
     "untitled": "New session",
     "group": {
       "needs_you": "Needs you",
