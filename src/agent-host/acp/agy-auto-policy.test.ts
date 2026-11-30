@@ -460,4 +460,34 @@ describe('agy-auto-policy: 第三方 MCP、网页读取与用户 settings.json �
       sessionGrant: null,
     })
   })
+
+  it('blocks reads and writes to Antigravity plaintext token files and isolated agentHome settings', () => {
+    const agentHome = '/Users/me/.kettu/agents/antigravity~work'
+    const ctx = makeCtx({ agentHome })
+
+    const tokenPath = `${agentHome}/.gemini/antigravity-cli/antigravity-oauth-token`
+    const legacyTokenPath = `${agentHome}/.gemini/jetski-standalone-oauth-token`
+    const isolatedSettings = `${agentHome}/.gemini/antigravity-cli/settings.json`
+    const isolatedHooks = `${agentHome}/.gemini/config/hooks.json`
+
+    expect(evaluateAgyPermission(call('read_file', { Path: tokenPath }), ctx)).toMatchObject({
+      action: 'ask',
+    })
+    expect(evaluateAgyPermission(call('read_file', { Path: legacyTokenPath }), ctx)).toMatchObject({
+      action: 'ask',
+    })
+    expect(evaluateAgyPermission(call('edit_file', { Path: tokenPath }), ctx)).toMatchObject({
+      action: 'ask',
+      risk: 'destructive',
+      sessionGrant: null,
+    })
+    expect(evaluateAgyPermission(call('edit_file', { Path: isolatedSettings }), ctx)).toMatchObject(
+      { action: 'ask', risk: 'destructive', sessionGrant: null },
+    )
+    expect(evaluateAgyPermission(call('edit_file', { Path: isolatedHooks }), ctx)).toMatchObject({
+      action: 'ask',
+      risk: 'destructive',
+      sessionGrant: null,
+    })
+  })
 })

@@ -3,8 +3,8 @@
 // 当 `.db` 缺失或尚未就绪时安全回退读取 `brain/<id>/.system_generated/logs/transcript.jsonl`。
 // 仅提取 token 数、模型、时间、会话 ID 与工作区路径，不读取对话正文。
 
-import { existsSync, type Dirent } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
+import { existsSync, realpathSync, type Dirent } from 'node:fs'
+import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import {
@@ -34,6 +34,11 @@ import {
 } from '../model'
 
 const AGENT_ID = 'antigravity'
+/**
+ * JSON-encoded array of isolated Antigravity agent home folders passed by the agent host so
+ * usage scanning covers both `~/.gemini` and every added `antigravity~*` folder.
+ */
+export const AGY_EXTRA_HOMES_ENV = 'KETTU_ANTIGRAVITY_EXTRA_HOMES'
 const SESSION_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db$/i
 const SESSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** 单个 transcript.jsonl 回退文件的最大读取上限（24 MiB），避免异常大文件拖慢扫描。 */
@@ -69,10 +74,71 @@ function geminiBaseDir(env: ScanContext['env'], home: string, platform: Platform
   return pathModule(platform).join(home, '.gemini')
 }
 
-function productRoots(env: ScanContext['env'], home: string, platform: Platform): string[] {
+function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): string[] {
+  const raw = env[AGY_EXTRA_HOMES_ENV]
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    const p = pathModule(platform)
+    const dirs: string[] = []
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim()
+      if (!trimmed) continue
+      dirs.push(p.join(trimmed, '.gemini'))
+    }
+    return dirs
+  } catch {
+    return []
+  }
+}
+
+function dedupeKey(dir: string, platform: Platform): string {
+  return platform === 'win32' ? dir.toLowerCase() : dir
+}
+
+function productRootsSync(env: ScanContext['env'], home: string, platform: Platform): string[] {
   const p = pathModule(platform)
-  const base = geminiBaseDir(env, home, platform)
-  return AGY_APP_DATA_DIRS.map((dir) => p.join(base, dir))
+  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const seen = new Set<string>()
+  const roots: string[] = []
+  for (const base of bases) {
+    let canonical: string
+    try {
+      canonical = realpathSync(base)
+    } catch {
+      canonical = p.resolve(base)
+    }
+    const key = dedupeKey(canonical, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const dir of AGY_APP_DATA_DIRS) {
+      roots.push(p.join(base, dir))
+    }
+  }
+  return roots
+}
+
+async function productRoots(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+): Promise<string[]> {
+  const p = pathModule(platform)
+  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const seen = new Set<string>()
+  const roots: string[] = []
+  for (const base of bases) {
+    const canonical = await realpath(base).catch(() => p.resolve(base))
+    const key = dedupeKey(canonical, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const dir of AGY_APP_DATA_DIRS) {
+      roots.push(p.join(base, dir))
+    }
+  }
+  return roots
 }
 
 function isMissing(error: unknown): boolean {
@@ -385,7 +451,7 @@ export const antigravityReader: LogReader = {
 
   locations(env, home) {
     const p = pathModule(process.platform)
-    const roots = productRoots(env, home, process.platform)
+    const roots = productRootsSync(env, home, process.platform)
     const existing = roots
       .map((root) => p.join(root, 'conversations'))
       .filter((dir) => existsSync(dir))
@@ -398,7 +464,7 @@ export const antigravityReader: LogReader = {
   },
 
   async scan(context) {
-    const roots = productRoots(context.env, context.home, context.platform)
+    const roots = await productRoots(context.env, context.home, context.platform)
     let foundAnyRoot = false
     const pending: PendingItem[] = []
     const readyDbSessions = new Set<string>()

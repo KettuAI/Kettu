@@ -492,13 +492,17 @@ export interface HostAdminContract {
   'settings.get': { params: undefined; result: HostSettingsPart }
   /** Refused unless every key it sets is the host's. */
   'settings.update': { params: { patch: SettingsPatch }; result: HostSettingsPart }
-  /** Adds an agent to Claude Code or Codex, in a folder on the host or a new one. */
+  /** Adds an agent to a multi-agent harness, in a folder on the host or a new one. */
   'settings.addAgent': {
-    params: { harnessId: HarnessId; name: string; folder: string | null }
+    params: { harnessId: HarnessId; name: string; folder: string | null; sharedConfig?: boolean }
     result: AgentId
   }
   'settings.renameAgent': { params: { agentId: AgentId; name: string }; result: null }
   'settings.setAgentColor': { params: { agentId: AgentId; color: AgentColor }; result: null }
+  'settings.setAgentSharedConfig': {
+    params: { agentId: AgentId; sharedConfig: boolean }
+    result: null
+  }
   'settings.removeAgent': { params: { agentId: AgentId; trash: boolean }; result: null }
   /** A program on the host for the harness; the host checks it is a file it may run. */
   'settings.setAgentBinary': {
@@ -650,6 +654,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'settings.addAgent': true,
   'settings.renameAgent': true,
   'settings.setAgentColor': true,
+  'settings.setAgentSharedConfig': true,
   'settings.removeAgent': true,
   'settings.setAgentBinary': true,
   'settings.setShellPath': true,

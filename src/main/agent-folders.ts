@@ -6,9 +6,11 @@
 import { cp, mkdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
+import { detachSharedAgyConfig, ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import type { AddedAgent } from '@shared/settings'
 import {
   addedAgentId,
+  harnessOf,
   isAgentId,
   isHarnessId,
   MULTI_AGENT_HARNESSES,
@@ -49,6 +51,7 @@ export class AgentFolders {
     /** Moves a folder Kettu made out of the way: to the trash, or where the daemon keeps them. */
     private readonly trash: (folder: string) => Promise<void>,
     private readonly log: (message: string) => void = (message) => console.warn(message),
+    private readonly homeDir: string = os.homedir(),
   ) {}
 
   /**
@@ -96,9 +99,20 @@ export class AgentFolders {
    * Adds an agent to a harness that carries agents, with a new folder when `folder` is null.
    * Resolves to the new agent's id.
    */
-  async add(harness: unknown, name: unknown, folder: unknown): Promise<AgentId> {
+  async add(harness: unknown, name: unknown, folder: unknown, options?: unknown): Promise<AgentId> {
     if (!isHarnessId(harness) || !MULTI_AGENT_HARNESSES.includes(harness)) {
       throw new SettingsError(`Agents cannot be added to "${String(harness)}"`)
+    }
+    let sharedConfig = false
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' || Array.isArray(options)) {
+        throw new SettingsError('Add agent options must be an object')
+      }
+      const raw = (options as Record<string, unknown>).sharedConfig
+      if (raw !== undefined && typeof raw !== 'boolean') {
+        throw new SettingsError('"sharedConfig" must be a boolean')
+      }
+      if (harness === 'antigravity' && raw === true) sharedConfig = true
     }
     const shown = agentName(name)
     const current = this.settings.get()
@@ -121,9 +135,40 @@ export class AgentFolders {
       configDir = folder
       created = false
     }
-    const agent: AddedAgent = { id, name: shown, configDir, created }
+    if (harness === 'antigravity') {
+      await mkdir(join(configDir, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 })
+      if (sharedConfig) {
+        await ensureSharedAgyConfig(configDir, { homeDir: this.homeDir })
+      }
+    }
+    const agent: AddedAgent = {
+      id,
+      name: shown,
+      configDir,
+      created,
+      ...(sharedConfig ? { sharedConfig: true } : {}),
+    }
     this.settings.addAgent(agent)
     return id
+  }
+
+  /** Switches an added Antigravity agent between isolated and shared `~/.gemini/config`. */
+  async setSharedConfig(agentId: unknown, sharedConfig: unknown): Promise<void> {
+    if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
+    if (typeof sharedConfig !== 'boolean') {
+      throw new SettingsError('"sharedConfig" must be a boolean')
+    }
+    const agent = this.settings.get().addedAgents.find((candidate) => candidate.id === agentId)
+    if (!agent) throw new SettingsError(`No added agent "${agentId}"`)
+    if (harnessOf(agent.id) !== 'antigravity') {
+      throw new SettingsError(`Agent "${agentId}" does not support shared config`)
+    }
+    if (sharedConfig) {
+      await ensureSharedAgyConfig(agent.configDir, { homeDir: this.homeDir })
+    } else {
+      await detachSharedAgyConfig(agent.configDir, { recreateEmptyDir: true })
+    }
+    this.settings.setAgentSharedConfig(agentId, sharedConfig)
   }
 
   rename(agentId: unknown, name: unknown): void {
@@ -142,6 +187,10 @@ export class AgentFolders {
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
     this.settings.removeAgent(agentId)
     if (trash && agent?.created && this.inRoot(agent.configDir)) {
+      if (harnessOf(agent.id) === 'antigravity') {
+        // Always unlink a shared `~/.gemini/config` symlink/junction before trashing the folder.
+        await detachSharedAgyConfig(agent.configDir).catch(() => {})
+      }
       await this.trash(agent.configDir)
     }
   }
@@ -164,7 +213,7 @@ export class AgentFolders {
       { folder: string; name: string },
     ][]) {
       const moved = current.agents[id]?.configDir
-      const own = moved ?? join(os.homedir(), home)
+      const own = moved ?? join(this.homeDir, home)
       if ((await resolved(own)) === wanted) {
         throw new SettingsError(t('agents.folderTaken', { agent: name }))
       }
@@ -173,7 +222,7 @@ export class AgentFolders {
       throw new SettingsError(t('agents.folderTaken', { agent: 'Kettu' }))
     }
     // An Antigravity agent's files go in `.gemini` of its folder, the default agent's in the home's.
-    if (harness === 'antigravity' && wanted === (await resolved(os.homedir()))) {
+    if (harness === 'antigravity' && wanted === (await resolved(this.homeDir))) {
       throw new SettingsError(t('agents.folderTaken', { agent: 'Google Antigravity' }))
     }
   }

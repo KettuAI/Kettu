@@ -1,10 +1,15 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { FileCursor, ScanContext, UsageRow } from '../model'
-import { antigravityReader, decodeWorkspaceUri, parseWorkspaceUris } from './antigravity'
+import {
+  AGY_EXTRA_HOMES_ENV,
+  antigravityReader,
+  decodeWorkspaceUri,
+  parseWorkspaceUris,
+} from './antigravity'
 
 const dirs: string[] = []
 
@@ -247,5 +252,59 @@ describe('antigravity usage log reader', () => {
     }
     expect(await antigravityReader.scan(secondContext)).toBe(true)
     expect(commits).toBe(0)
+  })
+
+  it('scans extra isolated Antigravity agent directories and deduplicates symlinked paths (#3314)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-multi-usage-'))
+    dirs.push(root)
+    const home = path.join(root, 'home')
+    const isolatedHome = path.join(root, 'agents', 'antigravity~work')
+    const aliasHome = path.join(root, 'agents', 'alias-work')
+
+    const isolatedConv = path.join(isolatedHome, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(isolatedConv, { recursive: true })
+    await symlink(isolatedHome, aliasHome, 'dir')
+
+    const cidIso = '33333333-3333-3333-3333-333333333333'
+    const db = new DatabaseSync(path.join(isolatedConv, `${cidIso}.db`))
+    try {
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+      `)
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+        0,
+        makeGenMeta('gemini-4-argon-high'),
+      )
+      db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(
+        1,
+        1,
+        makeStepMeta({
+          sec: 1_760_000_000,
+          stepIndex: 1,
+          genIdx: 0,
+          originCid: cidIso,
+          input: 900,
+          output: 300,
+          cacheRead: 1000,
+        }),
+      )
+    } finally {
+      db.close()
+    }
+
+    const env = { [AGY_EXTRA_HOMES_ENV]: JSON.stringify([isolatedHome, aliasHome]) }
+    const locs = antigravityReader.locations(env, home)
+    expect(locs).toEqual([isolatedConv])
+
+    const harness = createScanHarness(home)
+    const ctx: ScanContext = { ...harness.context, env }
+    expect(await antigravityReader.scan(ctx)).toBe(true)
+    expect([...harness.committed.keys()]).toEqual([`antigravity:${cidIso}:1`])
+    expect(harness.committed.get(`antigravity:${cidIso}:1`)).toMatchObject({
+      input: 900,
+      output: 300,
+      cacheRead: 1000,
+    })
   })
 })

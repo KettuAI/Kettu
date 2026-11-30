@@ -16,6 +16,10 @@ import type {
   AgentStatus,
   AgentTask,
   AgentUpdate,
+  AgyFolderProbe,
+  AgyIsolationInfo,
+  AgyKeychainProbe,
+  AgyTokenImportSource,
   AutoCompactChange,
   AutoCompactSettings,
   ClaudeSettingChange,
@@ -64,6 +68,23 @@ import {
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
 import { savedGoogleSignIn } from './antigravity-sign-in'
+import { AntigravityLoginManager } from './antigravity-login'
+import {
+  AGY_FILE_TOKEN_ENV,
+  AGY_ISOLATION_MIN_VERSION,
+  antigravityTokenFile,
+  importAgyTokenText,
+  probeAntigravityFolder,
+  probeSystemKeychainAgyAccount,
+  readAgyLogIdentity,
+  readAgyTokenSummary,
+  removeAgyLocalSignIn,
+  sanitizeAgyIsolatedEnv,
+  snapshotKeychainToFolder,
+  stripAgyFileTokenEnv,
+  supportsAgyIsolation,
+} from './antigravity-token'
+import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
@@ -250,7 +271,7 @@ import { readProviderUsage, type ProviderUsage } from './opencode/provider-usage
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
-import { formatCommand } from './quote'
+import { formatCommand, formatCommandForShell, type CommandLine } from './quote'
 import {
   fetchRegistry,
   followsRegistry,
@@ -628,6 +649,10 @@ class Slot {
   signInAnswered = false
   /** The sign-in method the agent's own auth state file named when last read. */
   signInFile: string | null = null
+  /** Whether an isolated Antigravity agent currently holds a usable file-backed OAuth token. */
+  agyTokenPresent = false
+  /** Observed Google account email for an Antigravity agent (from file token or read-only log). */
+  agyEmail: string | null = null
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
   accountRefused = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -983,6 +1008,7 @@ export class AgentManager {
   private signInEndTimer: ReturnType<typeof setInterval> | null = null
   private stopped = false
   private readonly cliVersions: CliVersions
+  private readonly agyLogin = new AntigravityLoginManager()
   /** The update command for each harness's user program, and what it was worked out for. */
   private readonly cliCommands = new Map<Harness, string>()
   private readonly cliCommandKeys = new Map<Harness, string>()
@@ -1195,6 +1221,11 @@ export class AgentManager {
         if (this.has(slot.id)) await this.readGlmSignIn(slot)
       }
     }
+    if (h.def.id === 'antigravity') {
+      for (const slot of this.agentsOf(h)) {
+        if (this.has(slot.id)) await this.readSignInMethod(slot)
+      }
+    }
     this.emit(this.home(h))
     if (program) h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
   }
@@ -1354,11 +1385,22 @@ export class AgentManager {
     }
     await Promise.all(
       removed.map(async (agentId) => {
+        this.agyLogin.cancel(agentId)
         const slot = previousSlots.get(agentId)
         if (slot) await this.stopProcess(slot)
       }),
     )
     for (const agentId of removed) this.deps.removed?.(agentId)
+    // Refresh file-backed token state for newly added or reconfigured Antigravity accounts.
+    for (const added of next.addedAgents) {
+      const slot = this.slots.get(added.id)
+      if (!slot || slot.def.id !== 'antigravity') continue
+      const prev = previous.addedAgents.find((item) => item.id === added.id)
+      if (!prev || prev.configDir !== added.configDir || prev.sharedConfig !== added.sharedConfig) {
+        void this.readSignInMethod(slot)
+        this.emit(slot)
+      }
+    }
     // Turning an agent off stops its process and deletes nothing.
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
     await Promise.all(
@@ -1600,6 +1642,17 @@ export class AgentManager {
     // Kettu's sessions, which hands the server itself.
     const base = { ...this.deps.env.agentEnv(slot.id), KETTU_MCP_SESSION: '1' }
     const launchEnv = this.deps.launchEnv?.(slot.id, base) ?? base
+    if (slot.def.id === 'antigravity') {
+      if (slot.added) {
+        const keep = new Set<string>(Object.keys(slot.def.addedEnv ?? {}))
+        const keyVar = slot.def.keySignIn?.variable
+        if (keyVar && this.deps.envKeyIsSet?.(slot.id, keyVar) === true) {
+          keep.add(keyVar)
+        }
+        return sanitizeAgyIsolatedEnv(launchEnv, this.deps.platform, keep)
+      }
+      return stripAgyFileTokenEnv(launchEnv, this.deps.platform)
+    }
     return slot.added && slot.def.addedEnv ? { ...launchEnv, ...slot.def.addedEnv } : launchEnv
   }
 
@@ -1608,8 +1661,31 @@ export class AgentManager {
     const agentId = slot.id
     // A program picked in Settings is asked its version in the background, and a driver that
     // goes by the version would take one not answered yet for the oldest.
-    if (this.driver(slot).kind === 'hosted' && !slot.h.detection?.cli) {
+    if (
+      (this.driver(slot).kind === 'hosted' && !slot.h.detection?.cli) ||
+      (slot.def.id === 'antigravity' && slot.added)
+    ) {
       await slot.h.binaryVersionAsked
+    }
+    if (slot.def.id === 'antigravity' && slot.added) {
+      const knownVersion = this.programVersion(slot.h, spec)
+      if (knownVersion && !supportsAgyIsolation(knownVersion)) {
+        throw new HostError(
+          'agent_unavailable',
+          t('agent.agyIsolationTooOld', {
+            version: knownVersion,
+            minVersion: AGY_ISOLATION_MIN_VERSION,
+          }),
+        )
+      }
+      const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+      await mkdir(p.join(slot.added.configDir, '.gemini', 'antigravity-cli'), {
+        recursive: true,
+        mode: 0o700,
+      })
+      if (slot.added.sharedConfig) {
+        await ensureSharedAgyConfig(slot.added.configDir, { platform: this.deps.platform })
+      }
     }
     const baseEnv = this.startEnv(slot)
     const env =
@@ -1663,6 +1739,20 @@ export class AgentManager {
         }),
       ])
       this.registeredSlot(agentId)
+      if (
+        slot.def.id === 'antigravity' &&
+        slot.added &&
+        init.version &&
+        !supportsAgyIsolation(init.version)
+      ) {
+        throw new HostError(
+          'agent_unavailable',
+          t('agent.agyIsolationTooOld', {
+            version: init.version,
+            minVersion: AGY_ISOLATION_MIN_VERSION,
+          }),
+        )
+      }
       const runtime: AgentRuntime = {
         agentId,
         connection,
@@ -4102,6 +4192,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.stopped = true
+    this.agyLogin.dispose()
     this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
     this.updateTimer = null
@@ -4205,11 +4296,15 @@ export class AgentManager {
     const beforeSnapshot = accountSnapshot(slot)
     const wasRequired = slot.signIn === 'required'
     const before = slot.account
+    const enriched =
+      slot.def.id === 'antigravity' && !account.email && slot.agyEmail
+        ? { ...account, email: slot.agyEmail }
+        : account
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
     const named =
-      account.label || before?.kind !== account.kind || before.email !== account.email
-        ? account
-        : { ...account, label: before.label }
+      enriched.label || before?.kind !== enriched.kind || before.email !== enriched.email
+        ? enriched
+        : { ...enriched, label: before.label }
     const same =
       before?.kind === named.kind && before.label === named.label && before.email === named.email
     slot.account = same && before.tier ? { ...named, tier: before.tier } : named
@@ -4793,10 +4888,84 @@ export class AgentManager {
    */
   private async readSignInMethod(slot: Slot): Promise<string | null> {
     if (slot.def.id !== 'antigravity') return null
-    const home = this.ownHome(slot) ?? os.homedir()
+    const ownHome = this.ownHome(slot)
+    const defaultHome =
+      getEnv(
+        this.deps.env.agentEnv(slot.id),
+        this.deps.platform === 'win32' ? 'USERPROFILE' : 'HOME',
+        this.deps.platform,
+      ) || os.homedir()
+    const home = ownHome ?? defaultHome
     const text = await readFile(antigravityAuthStateFile(home), 'utf8').catch(() => '')
     slot.signInFile = antigravitySignInMethod(text)
-    return this.decideSignIn(slot)
+    const method = this.decideSignIn(slot)
+    let changed = false
+
+    if (ownHome) {
+      const tokenPath = antigravityTokenFile(ownHome, this.deps.platform)
+      const summary = await readAgyTokenSummary(tokenPath)
+      let email = summary.email
+      if (!email) {
+        const logInfo = await readAgyLogIdentity(ownHome, this.deps.platform).catch(() => ({
+          email: null,
+          usesFileStorage: null,
+        }))
+        email = logInfo.email
+      }
+      if (slot.agyTokenPresent !== summary.usable) {
+        slot.agyTokenPresent = summary.usable
+        changed = true
+      }
+      if (slot.agyEmail !== email) {
+        slot.agyEmail = email
+        changed = true
+      }
+      const hasExplicitApiKey =
+        !!slot.def.keySignIn &&
+        this.deps.envKeyIsSet?.(slot.id, slot.def.keySignIn.variable) === true
+      if (summary.usable) {
+        if (slot.signIn !== 'signed-in') {
+          slot.signIn = 'signed-in'
+          changed = true
+        }
+        if (slot.account) {
+          if (email && slot.account.email !== email) {
+            slot.account = { ...slot.account, email }
+            changed = true
+          }
+        } else if (!hasExplicitApiKey) {
+          slot.account = { kind: 'account', label: '', email }
+          changed = true
+        }
+      } else if (!hasExplicitApiKey) {
+        if (slot.signIn !== 'required') {
+          slot.signIn = 'required'
+          changed = true
+        }
+        if (slot.account && slot.account.kind !== 'api_key') {
+          slot.account = null
+          changed = true
+        }
+      }
+    } else if (!slot.account?.email) {
+      // Default Antigravity agent: read-only log lookup fallback when the process reports no email,
+      // so we never trigger OS keychain prompts or override live `auth/status` identity.
+      const logInfo = await readAgyLogIdentity(home, this.deps.platform).catch(() => ({
+        email: null,
+        usesFileStorage: null,
+      }))
+      if (logInfo.email && slot.agyEmail !== logInfo.email) {
+        slot.agyEmail = logInfo.email
+        changed = true
+      }
+      if (logInfo.email && slot.account && !slot.account.email) {
+        slot.account = { ...slot.account, email: logInfo.email }
+        changed = true
+      }
+    }
+
+    if (changed) this.emit(slot)
+    return method
   }
 
   /**
@@ -4890,8 +5059,8 @@ export class AgentManager {
     const gateway = throughGateway(slot)
     if (usage.tier && !gateway) {
       slot.account = slot.account
-        ? { ...slot.account, label: usage.tier }
-        : { kind: 'account', label: usage.tier, email: null }
+        ? { ...slot.account, label: usage.tier, email: slot.account.email ?? slot.agyEmail }
+        : { kind: 'account', label: usage.tier, email: slot.agyEmail }
     }
     slot.limitsReadAt = now
     slot.limitsError = null
@@ -5661,6 +5830,28 @@ export class AgentManager {
   }
 
   async logout(agentId: AgentId): Promise<void> {
+    const slot = this.registeredSlot(agentId)
+    const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
+    if (ownHome) {
+      this.agyLogin.cancel(agentId)
+      if (slot.runtime?.init.capabilities.logout) {
+        await slot.runtime.connection.logout().catch(() => {})
+      }
+      await removeAgyLocalSignIn(ownHome, this.deps.platform)
+      if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
+        await this.stopProcess(slot)
+      }
+      slot.signIn = 'required'
+      slot.account = null
+      slot.agyTokenPresent = false
+      slot.agyEmail = null
+      slot.signInFile = null
+      slot.answeredSignIn = null
+      slot.limits.clear()
+      this.emit(slot)
+      await this.hooks.accountChanged(agentId)
+      return
+    }
     const runtime = await this.ensureReady(agentId)
     if (!runtime.init.capabilities.logout) {
       throw new HostError('agent_unavailable', t('agent.noLogout', { agent: this.name(agentId) }))
@@ -5670,7 +5861,6 @@ export class AgentManager {
     } catch (error) {
       throw agentError(error)
     }
-    const slot = this.slot(agentId)
     slot.signIn = 'required'
     slot.account = null
     slot.limits.clear()
@@ -5678,6 +5868,137 @@ export class AgentManager {
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
     void this.readSignInMethod(slot)
+  }
+
+  /** Starts an in-app `agy acp --login` flow for an Antigravity agent and returns its Google OAuth URL. */
+  async startAntigravityLogin(agentId: AgentId): Promise<{ url: string }> {
+    const slot = this.registeredSlot(agentId)
+    if (slot.def.id !== 'antigravity') {
+      throw invalidParams(t('agent.agyOnly', { agent: slot.name }))
+    }
+    await this.detectAll()
+    await slot.h.binaryVersionAsked
+    const detection = slot.h.detection
+    if (!detection || detection.state !== 'available') {
+      throw new HostError(
+        'agent_unavailable',
+        detection?.detail ?? t('agent.notInstalled', { agent: slot.name }),
+      )
+    }
+    const ownHome = this.ownHome(slot)
+    const version = this.programVersion(slot.h, detection.spec)
+    if (ownHome && version && !supportsAgyIsolation(version)) {
+      throw new HostError(
+        'agent_unavailable',
+        t('agent.agyIsolationTooOld', {
+          version,
+          minVersion: AGY_ISOLATION_MIN_VERSION,
+        }),
+      )
+    }
+    if (ownHome && slot.added?.sharedConfig) {
+      await ensureSharedAgyConfig(ownHome, { platform: this.deps.platform })
+    }
+    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const program = slot.h.binaryProgram ?? this.display(slot).command
+    const geminiDir = ownHome ? p.join(ownHome, '.gemini') : null
+    return await this.agyLogin.start({
+      agentId,
+      program,
+      geminiDir,
+      env: this.startEnv(slot),
+      platform: this.deps.platform,
+    })
+  }
+
+  /** Completes an in-app `agy acp --login` flow by delivering the authorization code or callback URL. */
+  async finishAntigravityLogin(agentId: AgentId, code: string): Promise<{ email: string | null }> {
+    const slot = this.registeredSlot(agentId)
+    if (slot.def.id !== 'antigravity') {
+      throw invalidParams(t('agent.agyOnly', { agent: slot.name }))
+    }
+    await this.agyLogin.finish(agentId, code)
+    const ownHome = this.ownHome(slot)
+    if (ownHome) {
+      const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+      await rm(p.join(ownHome, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'), {
+        force: true,
+      }).catch(() => {})
+    }
+    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
+      await this.stopProcess(slot)
+    }
+    slot.accountRefused = false
+    slot.signIn = 'signed-in'
+    await this.readSignInMethod(slot)
+    this.emit(slot)
+    await this.hooks.accountChanged(agentId)
+    this.hooks.signedIn(agentId)
+    return { email: slot.agyEmail }
+  }
+
+  /** Cancels an active in-app `agy acp --login` process for `agentId`. */
+  cancelAntigravityLogin(agentId: AgentId): void {
+    this.agyLogin.cancel(agentId)
+  }
+
+  /** Probes an existing folder for Antigravity OAuth tokens, config and sessions. */
+  async probeAntigravityFolder(folder: string): Promise<AgyFolderProbe> {
+    return await probeAntigravityFolder(folder, this.deps.platform)
+  }
+
+  /** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
+  async probeAntigravityKeychain(): Promise<AgyKeychainProbe> {
+    return await probeSystemKeychainAgyAccount({
+      platform: this.deps.platform,
+      home: os.homedir(),
+    })
+  }
+
+  /**
+   * Imports a file-backed OAuth token into an isolated Antigravity agent folder from either a
+   * read-only system keyring snapshot or a user-selected `antigravity-oauth-token` file.
+   */
+  async importAntigravityToken(
+    agentId: AgentId,
+    source: AgyTokenImportSource,
+  ): Promise<{ email: string | null }> {
+    const slot = this.registeredSlot(agentId)
+    const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
+    if (!ownHome) {
+      throw invalidParams(t('agent.agyIsolatedOnly', { agent: slot.name }))
+    }
+    await this.detectAll()
+    await slot.h.binaryVersionAsked
+    const version = this.programVersion(
+      slot.h,
+      slot.h.detection?.state === 'available' ? slot.h.detection.spec : null,
+    )
+    if (version && !supportsAgyIsolation(version)) {
+      throw new HostError(
+        'agent_unavailable',
+        t('agent.agyIsolationTooOld', {
+          version,
+          minVersion: AGY_ISOLATION_MIN_VERSION,
+        }),
+      )
+    }
+    const imported =
+      source.kind === 'keychain'
+        ? await snapshotKeychainToFolder(ownHome, {
+            platform: this.deps.platform,
+            home: os.homedir(),
+          })
+        : await importAgyTokenText(ownHome, source.content, { platform: this.deps.platform })
+    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
+      await this.stopProcess(slot)
+    }
+    slot.accountRefused = false
+    await this.readSignInMethod(slot)
+    this.emit(slot)
+    await this.hooks.accountChanged(agentId)
+    this.hooks.signedIn(agentId)
+    return { email: slot.agyEmail ?? imported.email }
   }
 
   // Status.
@@ -6334,6 +6655,56 @@ export class AgentManager {
     const cliCommandName =
       slot.def.cli?.command ?? own?.command ?? (replaces ? program?.command : undefined)
     const unused = detection?.unused
+    const resolvedVersion =
+      (this.running(slot) ? init?.version : null) ??
+      h.binaryVersion ??
+      init?.version ??
+      installed?.version ??
+      null
+    const agyOwnHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
+    const isolation: AgyIsolationInfo | undefined =
+      slot.def.id === 'antigravity'
+        ? (() => {
+            const p = platform === 'win32' ? path.win32 : path.posix
+            const loginLine: CommandLine = {
+              command: display.command,
+              args: [
+                'acp',
+                '--login',
+                ...(agyOwnHome ? ['--gemini-dir', p.join(agyOwnHome, '.gemini')] : []),
+              ],
+              ...(agyOwnHome ? { env: { [AGY_FILE_TOKEN_ENV]: '1' } } : {}),
+            }
+            const terminalCommand = agyOwnHome
+              ? formatCommand(
+                  {
+                    command: display.command,
+                    args: [],
+                    env: {
+                      [AGY_FILE_TOKEN_ENV]: '1',
+                      ...(platform === 'win32'
+                        ? { USERPROFILE: agyOwnHome }
+                        : { HOME: agyOwnHome }),
+                    },
+                  },
+                  platform,
+                )
+              : null
+            return {
+              mode: agyOwnHome ? 'file' : 'keychain',
+              supported: resolvedVersion === null ? true : supportsAgyIsolation(resolvedVersion),
+              minVersion: AGY_ISOLATION_MIN_VERSION,
+              sharedConfig: slot.added?.sharedConfig === true,
+              tokenPresent: agyOwnHome ? slot.agyTokenPresent : slot.signIn === 'signed-in',
+              terminalCommand,
+              loginCommands: {
+                posix: formatCommandForShell(loginLine, 'posix'),
+                powershell: formatCommandForShell(loginLine, 'powershell'),
+                cmd: formatCommandForShell(loginLine, 'cmd'),
+              },
+            }
+          })()
+        : undefined
     return {
       id: slot.id,
       name: slot.name,
@@ -6358,12 +6729,7 @@ export class AgentManager {
       // A running process reports the version it started on; once stopped, the binary's current
       // version on disk takes over so external upgrades show without waiting for another start.
       // Kettu's own install names its release when the program reports no version of its own.
-      version:
-        (this.running(slot) ? init?.version : null) ??
-        h.binaryVersion ??
-        init?.version ??
-        installed?.version ??
-        null,
+      version: resolvedVersion,
       // None runs while the user's own program runs in its place.
       package:
         launch.kind === 'package' && !replaces
@@ -6383,7 +6749,7 @@ export class AgentManager {
         : null,
       signIn: slot.signIn,
       authMethods,
-      canLogout: capabilities?.logout ?? false,
+      canLogout: (capabilities?.logout ?? false) || (agyOwnHome !== null && slot.agyTokenPresent),
       account: slot.account,
       ...(slot.def.id === 'opencode'
         ? {
@@ -6396,6 +6762,7 @@ export class AgentManager {
       ...(slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
+      ...(slot.def.id === 'antigravity' && isolation ? { isolation } : {}),
       ...(slot.def.sharesSignIn && !this.ownHome(slot) ? { sharesSignIn: true } : {}),
       ...(slot.def.movedAccounts
         ? {

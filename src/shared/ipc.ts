@@ -74,6 +74,17 @@ import type { AgentId, HarnessId } from './thread'
 import type { TrayHostAgents, TrayTarget } from './tray'
 import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
 
+/** Optional configuration passed when creating an added agent. */
+export interface AddAgentOptions {
+  sharedConfig?: boolean
+}
+
+/** A small UTF-8 file picked by the user (e.g. an Antigravity OAuth token file). */
+export interface PickedTextFile {
+  name: string
+  content: string
+}
+
 /** How a host of the account is connected to: alone, or in a batch under one code. */
 export interface DiscoveredPairOptions {
   group?: PairGroup
@@ -296,13 +307,24 @@ export interface IpcInvokeContract {
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
+  // A small UTF-8 credential file (e.g. antigravity-oauth-token); null when cancelled.
+  'dialog:choose-token-file': { args: []; result: PickedTextFile | null }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
-    args: [harnessId: HarnessId, name: string, folder: string | null]
+    args: [
+      harnessId: HarnessId,
+      name: string,
+      folder: string | null,
+      options: AddAgentOptions | null,
+    ]
     result: AgentId
   }
   'settings:rename-agent': { args: [agentId: AgentId, name: string]; result: void }
   'settings:set-agent-color': { args: [agentId: AgentId, color: AgentColor]; result: void }
+  'settings:set-agent-shared-config': {
+    args: [agentId: AgentId, sharedConfig: boolean]
+    result: void
+  }
   // `trash`: move the folder Kettu made for the agent to the trash.
   'settings:remove-agent': { args: [agentId: AgentId, trash: boolean]; result: void }
   'dialog:choose-shell': { args: []; result: string | null }
@@ -989,11 +1011,18 @@ export interface KettuApi {
     get(): Promise<SettingsFile>
     update(patch: SettingsPatch): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
-    /** Adds an agent to Claude Code or Codex, in a folder from `chooseAgentFolder` or a new one. */
-    addAgent(harnessId: HarnessId, name: string, folder: string | null): Promise<AgentId>
+    /** Adds an agent to a multi-agent harness, in a folder from `chooseAgentFolder` or a new one. */
+    addAgent(
+      harnessId: HarnessId,
+      name: string,
+      folder: string | null,
+      options?: AddAgentOptions,
+    ): Promise<AgentId>
     renameAgent(agentId: AgentId, name: string): Promise<void>
     /** The dot on an added agent's mark. */
     setAgentColor(agentId: AgentId, color: AgentColor): Promise<void>
+    /** Toggles whether an added Antigravity agent links `~/.gemini/config`. */
+    setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
     removeAgent(agentId: AgentId, trash: boolean): Promise<void>
   }
   /** The themes folder, which main reads and checks; the page never names a path. */
@@ -1028,6 +1057,8 @@ export interface KettuApi {
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
+    /** Picks a small UTF-8 credential file (e.g. `antigravity-oauth-token`) and reads its text. */
+    chooseTokenFile(): Promise<PickedTextFile | null>
     chooseShell(): Promise<string | null>
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path

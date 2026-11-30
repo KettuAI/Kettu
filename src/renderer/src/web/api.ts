@@ -502,10 +502,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       get: () => settings.get(),
       update: (patch) => settings.update(patch),
       onChanged: (listener) => settings.onChanged(listener),
-      addAgent: (harnessId, name, folder) =>
-        admin('settings.addAgent', { harnessId, name, folder }),
+      addAgent: (harnessId, name, folder, options) =>
+        admin('settings.addAgent', {
+          harnessId,
+          name,
+          folder,
+          ...(options?.sharedConfig !== undefined ? { sharedConfig: options.sharedConfig } : {}),
+        }),
       renameAgent: (agentId, name) => done(admin('settings.renameAgent', { agentId, name })),
       setAgentColor: (agentId, color) => done(admin('settings.setAgentColor', { agentId, color })),
+      setAgentSharedConfig: (agentId, sharedConfig) =>
+        done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
       removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
     },
     themes: webThemes({
@@ -534,6 +541,24 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         )
       },
       chooseAgentFolder: () => askPath('agentFolder', null),
+      chooseTokenFile: async () => {
+        const file = await new Promise<File | null>((resolve) => {
+          const input = document.createElement('input')
+          input.type = 'file'
+          let settled = false
+          const finish = (picked: File | null): void => {
+            if (settled) return
+            settled = true
+            resolve(picked)
+          }
+          input.onchange = () => finish(input.files?.[0] ?? null)
+          input.oncancel = () => finish(null)
+          input.click()
+        })
+        if (!file) return null
+        if (file.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
+        return { name: file.name, content: await file.text() }
+      },
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
