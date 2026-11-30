@@ -825,8 +825,27 @@ li[data-row-exit='dust'] > * {
   margin-right: 4px;
 }
 /* The collapsed rail shows a title as a short line only. */
-.ui-as-app[data-collapsed] .kettu-add-project {
+.ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-bot-add,
+.ui-as-app[data-collapsed] .kettu-bot-row__body,
+.ui-as-app[data-collapsed] .kettu-bot-row__toggle,
+.ui-as-app[data-collapsed] .kettu-bot-children {
   display: none;
+}
+/* Collapsed rail keeps the 32px persistent Bot avatar centered inside the 48px rail width. */
+.ui-as-app[data-collapsed] .kettu-bot-row {
+  width: fit-content;
+  min-height: 36px;
+  padding: 2px;
+  border-radius: 10px;
+}
+.ui-as-app[data-collapsed] .kettu-bot-row__main {
+  flex: none;
+  gap: 0;
+}
+.kettu-bot-row:has(.kettu-bot-row__main:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 /* The account menu on Profile Menu (features/account/account-menu.tsx), as wide as the sidebar and
    at least 260 px. */

@@ -1343,22 +1343,38 @@
 .kbe-preview-siderow {
   display: flex;
   align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 7px;
-  border-radius: 6px;
+  gap: 10px;
+  min-height: 46px;
+  padding: 7px 8px;
+  border-radius: 10px;
   background: var(--bg-selected);
-  font-size: 12.5px;
-  font-weight: 500;
+}
+
+.kbe-preview-siderow__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.kbe-preview-siderow__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  line-height: 17px;
+  font-weight: 600;
   color: var(--shell-strong);
 }
 
-.kbe-preview-siderow__state {
-  margin-left: auto;
-  flex: none;
-  font-size: 11px;
-  font-weight: 450;
-  color: var(--shell-faint);
+.kbe-preview-siderow__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--text-tertiary);
 }
 
 .kbe-summon-box {

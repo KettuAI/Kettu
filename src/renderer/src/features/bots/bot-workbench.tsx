@@ -325,7 +325,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             avatar={bot.avatar}
             name={bot.name}
             botId={bot.id}
-            size={22}
+            size={28}
             status={bot.status}
           />
           <h1 className="shrink-0 truncate text-[13.5px] font-semibold text-primary">{bot.name}</h1>
