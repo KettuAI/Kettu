@@ -101,7 +101,7 @@ import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
-import { mentionPaths, quoteInComposer } from './mention-lines'
+import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
 import { resolveFilePath } from './file-location'
 import { copyPaths, isLocalProject } from './operations'
 import { openInEditor } from './open-in-editor'
@@ -160,6 +160,7 @@ export function FilePreview({
   const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
   const local = isLocalProject(fileRoot)
   const sessionId = panelSession(panel)
+  const composerTarget = useComposerTarget(panel)
   const page =
     useHtmlPreview(sessionId, projectPath) && !file.agent && !file.root && isHtmlFile(relPath)
   const root = useRef<HTMLDivElement>(null)
@@ -238,11 +239,11 @@ export function FilePreview({
   }
   // With a passage selected, only that passage goes, not the whole file.
   const mention = (): void => {
-    if (!sessionId) return
+    if (!composerTarget) return
     const passage = passageIn(root.current, projectPath, file, source)
     const missed = passage
-      ? quoteInComposer(sessionId, fileQuote(displayPath, passage))
-      : mentionPaths(sessionId, fileRoot, [
+      ? quoteInComposer(composerTarget, fileQuote(displayPath, passage))
+      : mentionPaths(composerTarget, fileRoot, [
           { path: relPath, folder: false, ...(file.root ? { displayPath } : {}) },
         ])
     if (missed === 'no-composer') toast(t('tree.noComposer'))
@@ -269,7 +270,7 @@ export function FilePreview({
         if (key === 's') {
           event.preventDefault()
           void saveFile(projectPath, file.path)
-        } else if (key === 'l' && sessionId && !file.agent) {
+        } else if (key === 'l' && composerTarget && !file.agent) {
           event.preventDefault()
           mention()
         }
@@ -338,7 +339,7 @@ export function FilePreview({
                 <PaneIcon icon={Comment01Icon} />
               </PanelButton>
             )}
-            {sessionId && !file.agent && (
+            {composerTarget && !file.agent && (
               <PanelButton label={referenceLabel} onClick={mention}>
                 <PaneIcon icon={MessageAdd01Icon} />
               </PanelButton>

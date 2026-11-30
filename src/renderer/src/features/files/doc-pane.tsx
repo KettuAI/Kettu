@@ -22,7 +22,7 @@ export default function DocPane({ projectPath, panel }: { projectPath: string; p
   if (tab?.kind === 'diff') {
     return (
       <PaneBody>
-        <DiffPreview key={tab.id} projectPath={projectPath} tab={tab} />
+        <DiffPreview key={tab.id} projectPath={projectPath} panel={panel} tab={tab} />
       </PaneBody>
     )
   }

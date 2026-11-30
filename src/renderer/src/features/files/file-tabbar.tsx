@@ -60,7 +60,7 @@ const fileTabSensors = [
   }),
 ]
 import { FileTypeIcon } from './file-type-icon'
-import { mentionPaths } from './mention-lines'
+import { mentionPaths, useComposerTarget } from './mention-lines'
 import { copyPaths } from './operations'
 import { folderOf, nameOf } from './paths'
 
@@ -88,6 +88,7 @@ export function FileTabBar({
   const { t } = useTranslation(['files', 'composer', 'browser'])
   const hostId = hostOfPath(projectPath)
   const sessionId = panelSession(panel)
+  const composerTarget = useComposerTarget(panel)
   const openFiles = useFilesStore((s) => s.open[projectPath])
   const reviews = useFileReviews(panel)
   const hover = useAnchoredFileHover()
@@ -159,13 +160,21 @@ export function FileTabBar({
   )
 
   const mention = useCallback(
-    (path: string) => {
-      if (!sessionId) return
-      const missed = mentionPaths(sessionId, projectPath, [{ path, folder: false }])
+    (tab: FileDocTab) => {
+      if (!composerTarget) return
+      const fileRoot = tab.root ?? projectPath
+      const path = tabFilePath(tab)
+      const displayPath =
+        tab.root && tab.root !== projectPath
+          ? `${nameOf(tab.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${path}`
+          : undefined
+      const missed = mentionPaths(composerTarget, fileRoot, [
+        { path, folder: false, ...(displayPath ? { displayPath } : {}) },
+      ])
       if (missed === 'no-composer') toast(t('files:tree.noComposer'))
       else if (missed === 'full') toast(t('composer:attachments.limit'))
     },
-    [projectPath, sessionId, t],
+    [composerTarget, projectPath, t],
   )
 
   const onDragStart = (event: DragStartEvent) => {
@@ -175,7 +184,7 @@ export function FileTabBar({
     if (!data?.path || data.agent) return
     startFileComposerDrag(
       {
-        sessionId,
+        sessionId: composerTarget?.draft ?? sessionId,
         projectPath: data.root ?? projectPath,
         entries: [{ path: data.path, folder: false }],
       },
@@ -243,7 +252,8 @@ export function FileTabBar({
                   selected={tab.id === activePath}
                   dirty={dirty}
                   reviewCount={reviewCount}
-                  canMention={!!sessionId && !tab.agent}
+                  canMention={!!composerTarget && !tab.agent}
+                  canCopyRelative={!tab.agent}
                   onSelect={() => switchTo(tab)}
                   onKeep={() => keepDoc(panel, docKey(tab))}
                   onClose={() => requestClose(tab)}
@@ -255,7 +265,7 @@ export function FileTabBar({
                   onCloseRight={
                     index < tabs.length - 1 ? () => closeBatch(tabs.slice(index + 1)) : null
                   }
-                  onMention={() => mention(filePath)}
+                  onMention={() => mention(tab)}
                   onCopyRelative={() => copyPaths(tab.root ?? projectPath, [filePath], true)}
                   onHoverEnter={(event) =>
                     hover.enter({
@@ -309,6 +319,7 @@ function FileTabItem({
   dirty,
   reviewCount,
   canMention,
+  canCopyRelative,
   onSelect,
   onKeep,
   onClose,
@@ -331,6 +342,7 @@ function FileTabItem({
   dirty: boolean
   reviewCount: number
   canMention: boolean
+  canCopyRelative: boolean
   onSelect: () => void
   onKeep: () => void
   onClose: () => void
@@ -432,16 +444,20 @@ function FileTabItem({
         </button>
       </ContextMenuTrigger>
       <ContextMenuContent className="min-w-44">
-        {canMention && (
+        {(canMention || canCopyRelative) && (
           <>
-            <ContextMenuItem onClick={onMention}>
-              <PaneIcon icon={AtIcon} size={15} />
-              {t('files:tree.mention')}
-            </ContextMenuItem>
-            <ContextMenuItem onClick={onCopyRelative}>
-              <PaneIcon icon={Link01Icon} size={15} />
-              {t('files:tree.copyRelativePath')}
-            </ContextMenuItem>
+            {canMention && (
+              <ContextMenuItem onClick={onMention}>
+                <PaneIcon icon={AtIcon} size={15} />
+                {t('files:tree.mention')}
+              </ContextMenuItem>
+            )}
+            {canCopyRelative && (
+              <ContextMenuItem onClick={onCopyRelative}>
+                <PaneIcon icon={Link01Icon} size={15} />
+                {t('files:tree.copyRelativePath')}
+              </ContextMenuItem>
+            )}
             <ContextMenuSeparator />
           </>
         )}

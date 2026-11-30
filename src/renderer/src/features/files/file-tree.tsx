@@ -67,7 +67,7 @@ import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
 import { FileTypeIcon } from './file-type-icon'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
-import { mentionPaths } from './mention-lines'
+import { mentionPaths, useComposerTarget } from './mention-lines'
 import {
   copyEntries,
   copyPaths,
@@ -347,6 +347,7 @@ export function FileTree({
   const cut = useMemo(() => new Set(clipboard?.cut ? clipboard.paths : []), [clipboard])
   const terminal = useTerminalAllowed(projectPath)
   const sessionId = panelSession(panel)
+  const composerTarget = useComposerTarget(panel)
   const previews = useHtmlPreview(sessionId, projectPath)
 
   const adding = edit?.kind === 'new' ? edit : null
@@ -538,9 +539,9 @@ export function FileTree({
   const reveal = (path: string) => showFileInManager(hostFilePath(projectPath, path))
 
   const mention = (paths: string[]) => {
-    if (!sessionId) return
+    if (!composerTarget) return
     const missed = mentionPaths(
-      sessionId,
+      composerTarget,
       projectPath,
       paths.map((path) => ({ path, folder: isFolder(path) })),
     )
@@ -702,7 +703,7 @@ export function FileTree({
     setDragged(top)
     startFileComposerDrag(
       {
-        sessionId,
+        sessionId: composerTarget?.draft ?? sessionId,
         projectPath,
         entries: top.map((entry) => ({ path: entry, folder: isFolder(entry) })),
       },
@@ -924,7 +925,7 @@ export function FileTree({
               {t('tree.openTerminal')}
             </ContextMenuItem>
           )}
-          {sessionId && menuTargets.length > 0 && (
+          {composerTarget && menuTargets.length > 0 && (
             <ContextMenuItem onClick={() => queue(() => mention(menuTargets))}>
               <PaneIcon icon={AtIcon} size={16} />
               {t('tree.mention')}
