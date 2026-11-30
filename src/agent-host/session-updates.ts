@@ -119,6 +119,8 @@ export type MapperEffect =
   // The session's own thread sent a request to its model, which renews its prompt cache, with what
   // it read from and wrote to that cache when the agent says.
   | { kind: 'request'; cache?: RequestCache }
+  // Signals that disk-backed context breakdown (such as agy SQLite) flushed for the latest step.
+  | { kind: 'contextRefresh' }
   // An image replayed by `session/load`, whose bytes the session keeps in its thread store.
   | {
       kind: 'replayImage'

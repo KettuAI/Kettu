@@ -12,7 +12,7 @@ export function shownUsage(
   usage: SessionUsage | null,
   breakdown: ContextBreakdown | null,
 ): SessionUsage | null {
-  if (!usage || usage.used > 0 || !breakdown || breakdown.size <= 0) return usage
+  if (!usage || usage.pending || usage.used > 0 || !breakdown || breakdown.size <= 0) return usage
   return { ...usage, used: breakdown.used, size: breakdown.size }
 }
 

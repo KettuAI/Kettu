@@ -7065,6 +7065,9 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-as-tray-link[data-tone='warn'] {
   color: var(--warning);
 }
+.ui-as-tray-link[data-pending] {
+  color: var(--composer-muted);
+}
 .ui-as-tray-link > :is(.kettu-tray-link__text, .kettu-branch__name) {
   min-width: 0;
   overflow: hidden;

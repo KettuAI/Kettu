@@ -215,4 +215,23 @@ describe('context-bar', () => {
     expect(showContextEstimates(false, { kind: 'none' })).toBe(false)
     expect(showContextEstimates(undefined, { kind: 'none' })).toBe(false)
   })
+
+  it('keeps pending post-compaction usage instead of falling back to a stale breakdown', () => {
+    const staleBreakdown: ContextBreakdown = {
+      model: 'Gemini 4 Neon',
+      used: 491_520,
+      size: 512_000,
+      categories: SAMPLE_CATEGORIES,
+      lists: [],
+      observedAt: 1_000,
+    }
+    const pendingUsage = {
+      used: 0,
+      size: 512_000,
+      tokens: null,
+      cost: null,
+      pending: true,
+    }
+    expect(shownUsage(pendingUsage, staleBreakdown)).toEqual(pendingUsage)
+  })
 })

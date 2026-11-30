@@ -274,7 +274,7 @@ vi.mock('@renderer/stores/view', () => ({
   toggleSidePane: vi.fn(),
 }))
 
-import { ContextButton } from './usage'
+import { CacheButton, ContextButton } from './usage'
 
 // Minimal DOM harness so React 19 `createRoot` interaction tests run directly in Node.
 class FakeNodeBase {
@@ -1326,5 +1326,29 @@ describe('ContextButton popover', () => {
     expect(overHtml).toContain('data-level="full"')
     expect(overHtml).toContain('data-tone="full"')
     expect(overHtml).toContain('8K over the limit')
+  })
+
+  it('shows a pending placeholder and clears cache pill right after compaction', () => {
+    const pendingHtml = renderContextButton({
+      reports: true,
+      direct: true,
+      live: true,
+      usage: { used: 0, size: 512_000, cost: null, tokens: null, pending: true } as SessionUsage,
+    })
+    expect(pendingHtml).toContain('data-pending=""')
+    expect(pendingHtml).not.toContain('data-tone="warn"')
+    expect(pendingHtml).not.toContain('data-tone="full"')
+    expect(pendingHtml).not.toContain('0%')
+    expect(pendingHtml).toContain('—')
+
+    const emptyCacheHtml = renderToStaticMarkup(
+      createElement(CacheButton, {
+        cache: null,
+        lastRequest: null,
+        running: false,
+        used: 0,
+      }),
+    )
+    expect(emptyCacheHtml).toBe('')
   })
 })

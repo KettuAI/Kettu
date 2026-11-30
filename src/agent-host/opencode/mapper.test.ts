@@ -402,6 +402,60 @@ describe('a request', () => {
     ])
     expect(thread.state.session.subagent?.model).toBe('deepseek/deepseek-flash')
   })
+
+  it('keeps pending post-compaction usage across zero-token steps and cost updates until a real step ends', () => {
+    const mapper = new SessionMapper(CWD)
+    mapper.window(128_000)
+    const thread = new TestThread()
+    thread.state = {
+      ...thread.state,
+      session: {
+        ...thread.state.session,
+        usage: { used: 0, size: 128_000, cost: null, tokens: null, pending: true },
+      },
+    }
+    step(thread, mapper, [
+      { type: 'session.usage.updated', data: { cost: 0.05 } },
+      {
+        type: 'session.step.ended',
+        data: {
+          assistantMessageID: 'msg_0',
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      },
+    ])
+    expect(thread.state.session.usage).toMatchObject({
+      used: 0,
+      size: 128_000,
+      cost: { amount: 0.05, currency: 'USD' },
+      pending: true,
+    })
+    expect(thread.state.session.usage?.cache).toBeUndefined()
+    expect(thread.effects.filter((effect) => effect.kind === 'request')).toEqual([])
+
+    step(thread, mapper, [
+      { type: 'session.step.started', data: { assistantMessageID: 'msg_1', model } },
+      { type: 'session.step.ended', data: { assistantMessageID: 'msg_1', tokens } },
+    ])
+    expect(thread.state.session.usage?.used).toBe(410)
+    expect(thread.state.session.usage?.pending).toBeUndefined()
+
+    // A non-pending zero-token step must not overwrite known usage or forge cache/request.
+    const effectsBefore = thread.effects.length
+    step(thread, mapper, [
+      {
+        type: 'session.step.ended',
+        data: {
+          assistantMessageID: 'msg_2',
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      },
+    ])
+    expect(thread.state.session.usage?.used).toBe(410)
+    expect(
+      thread.effects.slice(effectsBefore).filter((effect) => effect.kind === 'request'),
+    ).toEqual([])
+  })
 })
 
 describe('a command’s own answer', () => {

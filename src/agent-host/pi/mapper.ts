@@ -377,6 +377,7 @@ export class SessionMapper {
   private contextWindow: number | null = null
   private compaction: string | null = null
   private compactions = 0
+  private compactedPending = false
 
   constructor(private readonly cwd: string) {}
 
@@ -681,6 +682,7 @@ export class SessionMapper {
   }
 
   private used(ctx: MapperContext, out: MapperOutput, used: number, usage: PiUsage): void {
+    this.compactedPending = false
     const previous = ctx.thread.session.usage
     const live = !ctx.replaying && !ctx.cancelling
     out.patches.push({
@@ -715,7 +717,15 @@ export class SessionMapper {
     const context = stats.contextUsage
     if (!context || !(context.contextWindow > 0)) return null
     const previous = ctx.thread.session.usage
-    const used = typeof context.tokens === 'number' ? context.tokens : (previous?.used ?? 0)
+    if (typeof context.tokens === 'number') this.compactedPending = false
+    const pending =
+      typeof context.tokens !== 'number' &&
+      (this.compactedPending ||
+        previous?.pending === true ||
+        (previous !== null && previous.used > 0))
+    const used =
+      typeof context.tokens === 'number' ? context.tokens : pending ? 0 : (previous?.used ?? 0)
+    const cache = pending ? undefined : previous?.cache
     const cost =
       typeof stats.cost === 'number' && stats.cost > 0
         ? { amount: stats.cost, currency: 'USD' }
@@ -730,8 +740,10 @@ export class SessionMapper {
               size: context.contextWindow,
               cost,
               tokens: previous?.tokens ?? null,
-              ...(previous?.cache ? { cache: previous.cache } : {}),
+              ...(cache ? { cache } : {}),
+              ...(pending ? { pending: true } : {}),
             },
+            ...(pending ? { lastRequest: null } : {}),
           },
         },
       ],
@@ -922,9 +934,31 @@ export class SessionMapper {
     const existing = id ? ctx.thread.byId[id] : undefined
     if (existing?.kind === 'compaction') {
       out.patches.push({ op: 'entry.update', id: existing.id, changes: { status, summary } })
-      return
+    } else {
+      addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary })
     }
-    addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary })
+    if (status === 'completed') {
+      this.compactedPending = true
+      const previous = ctx.thread.session.usage
+      out.patches.push({
+        op: 'session.update',
+        changes: {
+          context: { key: '', breakdown: null, loading: false, error: null },
+          lastRequest: null,
+          ...(previous
+            ? {
+                usage: {
+                  used: 0,
+                  size: previous.size,
+                  cost: previous.cost,
+                  tokens: previous.tokens,
+                  pending: true,
+                },
+              }
+            : {}),
+        },
+      })
+    }
   }
 
   /** What an extension put into the conversation, when it means it to be seen. */
@@ -955,14 +989,35 @@ export class SessionMapper {
       case 'message':
         if (!entry.message || !this.stored(ctx, out, entry.message, entry.id)) return null
         break
-      case 'compaction':
+      case 'compaction': {
+        this.compactedPending = true
         addEntry(ctx, out, {
           kind: 'compaction',
           id: `c:${entry.id}-${++this.compactions}`,
           status: 'completed',
           summary: entry.summary ?? '',
         })
+        const previous = ctx.thread.session.usage
+        if (previous && (!previous.pending || previous.used > 0 || previous.cache)) {
+          out.patches.push({
+            op: 'session.update',
+            changes: {
+              context: { key: '', breakdown: null, loading: false, error: null },
+              lastRequest: null,
+              usage: {
+                used: 0,
+                size: previous.size,
+                cost: previous.cost,
+                tokens: previous.tokens,
+                pending: true,
+              },
+            },
+          })
+        } else if (ctx.thread.session.lastRequest) {
+          out.patches.push({ op: 'session.update', changes: { lastRequest: null } })
+        }
         break
+      }
       case 'custom_message':
         this.custom(ctx, out, entry.content, entry.display !== false)
         break

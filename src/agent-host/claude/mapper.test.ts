@@ -7,7 +7,7 @@ import { newTurnScope, type MapperContext, type MapperEffect } from '../session-
 import { ClaudeMapper } from './mapper'
 import type { SdkMessage, StoredMessage } from './sdk'
 
-function run(messages: Record<string, unknown>[]) {
+function run(messages: Record<string, unknown>[], usage: ThreadState['session']['usage'] = null) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 's',
@@ -18,7 +18,7 @@ function run(messages: Record<string, unknown>[]) {
       title: null,
       config: [],
       commands: [],
-      usage: null,
+      usage,
       error: null,
       turnStartedAt: null,
       turnStartUsed: null,
@@ -56,7 +56,7 @@ function run(messages: Record<string, unknown>[]) {
       thread = applyPatches(thread, out.patches)
     }
   }
-  return { entries: threadEntries(thread), patches, effects }
+  return { thread, entries: threadEntries(thread), patches, effects }
 }
 
 const status = (uuid: string, extra: Record<string, unknown> = {}) => ({
@@ -130,6 +130,84 @@ describe('a compaction', () => {
     expect(entries).toMatchObject([
       { kind: 'compaction', id: 'c:a', status: 'failed', summary: 'too long' },
     ])
+  })
+
+  it('keeps pending post-compaction usage across zero-token and missing-usage events until a real request', () => {
+    const { thread, effects } = run(
+      [
+        {
+          type: 'stream_event',
+          uuid: 's1',
+          event: {
+            type: 'message_start',
+            message: {
+              id: 'm1',
+              usage: {
+                input_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          },
+        },
+        {
+          type: 'stream_event',
+          uuid: 's2',
+          event: {
+            type: 'message_start',
+            message: { id: 'm2' },
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a1',
+          message: {
+            id: 'm2',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: 'ok' }],
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+            },
+          },
+        },
+      ],
+      { used: 0, size: 200_000, cost: null, tokens: null, pending: true },
+    )
+    expect(thread.session.usage).toEqual({
+      used: 0,
+      size: 200_000,
+      cost: null,
+      tokens: null,
+      pending: true,
+    })
+    expect(thread.session.lastRequest).toBeUndefined()
+    expect(effects).toEqual([])
+
+    const next = run(
+      [
+        {
+          type: 'stream_event',
+          uuid: 's3',
+          event: {
+            type: 'message_start',
+            message: {
+              id: 'm3',
+              usage: {
+                input_tokens: 400,
+                cache_read_input_tokens: 1_200,
+                cache_creation_input_tokens: 50,
+              },
+            },
+          },
+        },
+      ],
+      thread.session.usage,
+    )
+    expect(next.thread.session.usage).toMatchObject({ used: 1_650, size: 200_000 })
+    expect(next.thread.session.usage?.pending).toBeUndefined()
   })
 })
 

@@ -10,6 +10,7 @@
 import { open, readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
 import type {
   ContextBreakdown,
   ContextDefinitionEstimate,
@@ -24,6 +25,7 @@ import { frontmatter } from '../marketplace/frontmatter'
 import { proxyFetch } from '../proxy-fetch'
 import {
   decodeAgyGenMetadata,
+  decodeAgyStepMetadata,
   resolveAgyModelName,
   type AgyContextTokenGroup,
   type AgyProtoGenMetadata,
@@ -296,35 +298,211 @@ export function mapAgyContextBreakdown(
   }
 }
 
+export interface AgyContextReadOptions {
+  /** Minimum `gen_metadata.idx` required to treat stored breakdown rows as current. */
+  minGenIdx?: number | null
+}
+
+export interface AgyContextSnapshot {
+  breakdown: ContextBreakdown | null
+  maxGenIdx: number | null
+}
+
+const AGY_PLANNER_STEP_TYPE = 15
+const AGY_CHECKPOINT_STEP_TYPE = 23
+
+function maxOptionalInt(a: number | null, b: number | null): number | null {
+  if (a === null) return b
+  if (b === null) return a
+  return Math.max(a, b)
+}
+
+function readMaxGenMetadataIdx(db: DatabaseSync): number | null {
+  try {
+    const row = db.prepare('SELECT MAX(idx) AS maxIdx FROM gen_metadata').get() as
+      { maxIdx?: unknown } | undefined
+    return typeof row?.maxIdx === 'number' && Number.isFinite(row.maxIdx) ? row.maxIdx : null
+  } catch {
+    return null
+  }
+}
+
+interface AgyStepsGuard {
+  compactedWithoutReply: boolean
+  floorGenIdx: number | null
+  laggingGenIdx: number | null
+}
+
+function inspectAgyStepsGuard(db: DatabaseSync): AgyStepsGuard {
+  const empty: AgyStepsGuard = {
+    compactedWithoutReply: false,
+    floorGenIdx: null,
+    laggingGenIdx: null,
+  }
+  try {
+    const table = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1")
+      .get()
+    if (!table) return empty
+  } catch {
+    return empty
+  }
+
+  const stepRows = db
+    .prepare(
+      `SELECT idx, step_type, metadata FROM steps WHERE step_type IN (${AGY_PLANNER_STEP_TYPE}, ${AGY_CHECKPOINT_STEP_TYPE}) ORDER BY idx DESC LIMIT 16`,
+    )
+    .all() as { idx?: unknown; step_type?: unknown; metadata?: unknown }[]
+  if (stepRows.length === 0) return empty
+
+  const parsed = stepRows
+    .filter(
+      (r): r is { idx: number; step_type: number; metadata?: unknown } =>
+        typeof r.idx === 'number' && typeof r.step_type === 'number',
+    )
+    .map((r) => ({
+      idx: r.idx,
+      stepType: r.step_type,
+      meta: r.metadata ? decodeAgyStepMetadata(r.metadata, r.idx) : null,
+    }))
+  if (parsed.length === 0) return empty
+
+  const latestCheckpoint = parsed.find((r) => r.stepType === AGY_CHECKPOINT_STEP_TYPE) ?? null
+  let floorGenIdx: number | null = null
+  if (latestCheckpoint) {
+    const postPlanners = parsed.filter(
+      (r) => r.stepType === AGY_PLANNER_STEP_TYPE && r.idx > latestCheckpoint.idx,
+    )
+    if (postPlanners.length === 0) {
+      // Compaction ran (manual or auto CHECKPOINT) and no post-compaction planner step exists yet.
+      return { compactedWithoutReply: true, floorGenIdx: null, laggingGenIdx: null }
+    }
+    const oldestPostWithIdx = [...postPlanners]
+      .reverse()
+      .find((r) => r.meta?.genMetadataIdx !== null && r.meta?.genMetadataIdx !== undefined)
+    const checkpointGenIdx =
+      latestCheckpoint.meta?.genMetadataIdx !== null &&
+      latestCheckpoint.meta?.genMetadataIdx !== undefined
+        ? latestCheckpoint.meta.genMetadataIdx
+        : null
+    const postGenIdx =
+      oldestPostWithIdx?.meta?.genMetadataIdx !== null &&
+      oldestPostWithIdx?.meta?.genMetadataIdx !== undefined
+        ? oldestPostWithIdx.meta.genMetadataIdx
+        : null
+    if (checkpointGenIdx !== null || postGenIdx !== null) {
+      floorGenIdx =
+        checkpointGenIdx !== null && postGenIdx !== null
+          ? Math.max(checkpointGenIdx, postGenIdx)
+          : (postGenIdx ?? checkpointGenIdx)
+    } else {
+      const prePlanner = parsed.find(
+        (r) => r.stepType === AGY_PLANNER_STEP_TYPE && r.idx < latestCheckpoint.idx,
+      )
+      if (
+        prePlanner?.meta?.genMetadataIdx !== null &&
+        prePlanner?.meta?.genMetadataIdx !== undefined
+      ) {
+        floorGenIdx = prePlanner.meta.genMetadataIdx + 1
+      } else {
+        // Legacy rows lack genMetadataIdx on both CHECKPOINT and PLANNER_RESPONSE: require a flushed post-cp step.
+        const anyPostGen = postPlanners.some((r) => r.meta?.genMetadataIdx != null)
+        if (!anyPostGen && latestCheckpoint.meta?.genMetadataIdx == null) {
+          return { compactedWithoutReply: true, floorGenIdx: null, laggingGenIdx: null }
+        }
+      }
+    }
+  }
+
+  const latestPlanner = parsed.find((r) => r.stepType === AGY_PLANNER_STEP_TYPE) ?? null
+  const laggingGenIdx =
+    latestPlanner?.meta?.genMetadataIdx !== null &&
+    latestPlanner?.meta?.genMetadataIdx !== undefined
+      ? latestPlanner.meta.genMetadataIdx
+      : null
+  return { compactedWithoutReply: false, floorGenIdx, laggingGenIdx }
+}
+
+/** Reads the newest valid `gen_metadata.idx` currently persisted for an agy conversation. */
+export async function readAgyMaxGenIdx(
+  sessionId: string,
+  home = os.homedir(),
+  appDataDir = DEFAULT_AGY_APP_DATA_DIR,
+): Promise<number | null> {
+  const dbFile = agyConversationDbFile(sessionId, home, appDataDir)
+  if (!dbFile) return null
+  try {
+    return await withAgySqliteReadOnly(dbFile, (db) => readMaxGenMetadataIdx(db))
+  } catch {
+    return null
+  }
+}
+
 /**
- * 从会话本地 `conversations/<sessionId>.db` 的最新 `gen_metadata` 中读取官方精确上下文构成。
- * 当会话尚无轨迹库或不含 breakdown 字段时返回 null（上层平滑回退到估算区）。
+ * Reads an agy session's newest non-stale `ContextBreakdown` together with the current max `gen_metadata.idx`.
+ * Ignores pre-compaction rows right after a CHECKPOINT and refuses lagging reads when a newer PLANNER_RESPONSE
+ * in `steps` is still waiting on its `gen_metadata` flush.
+ */
+export async function readAgyContextSnapshot(
+  sessionId: string,
+  home = os.homedir(),
+  appDataDir = DEFAULT_AGY_APP_DATA_DIR,
+  now = Date.now(),
+  options: AgyContextReadOptions = {},
+): Promise<AgyContextSnapshot> {
+  const dbFile = agyConversationDbFile(sessionId, home, appDataDir)
+  if (!dbFile) return { breakdown: null, maxGenIdx: null }
+  try {
+    return (
+      (await withAgySqliteReadOnly(dbFile, (db) => {
+        const maxGenIdx = readMaxGenMetadataIdx(db)
+        const guard = inspectAgyStepsGuard(db)
+        if (guard.compactedWithoutReply) return { breakdown: null, maxGenIdx }
+        if (
+          guard.laggingGenIdx !== null &&
+          (maxGenIdx === null || maxGenIdx < guard.laggingGenIdx)
+        ) {
+          return { breakdown: null, maxGenIdx }
+        }
+        const floor = maxOptionalInt(guard.floorGenIdx, options.minGenIdx ?? null)
+        if (floor !== null && (maxGenIdx === null || maxGenIdx < floor)) {
+          return { breakdown: null, maxGenIdx }
+        }
+        const rows = db
+          .prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 8')
+          .all() as {
+          idx?: unknown
+          data?: unknown
+        }[]
+        for (const row of rows) {
+          if (floor !== null && typeof row.idx === 'number' && row.idx < floor) break
+          if (!row.data) continue
+          const gen = decodeAgyGenMetadata(row.data, { includeContext: true })
+          if (!gen) continue
+          const breakdown = mapAgyContextBreakdown(gen, now)
+          if (breakdown) return { breakdown, maxGenIdx }
+        }
+        return { breakdown: null, maxGenIdx }
+      })) ?? { breakdown: null, maxGenIdx: null }
+    )
+  } catch {
+    return { breakdown: null, maxGenIdx: null }
+  }
+}
+
+/**
+ * Reads the official context breakdown from the latest `gen_metadata` in `conversations/<sessionId>.db`.
+ * Returns null when the conversation database is absent or lacks breakdown fields.
  */
 export async function readAgyContextBreakdown(
   sessionId: string,
   home = os.homedir(),
   appDataDir = DEFAULT_AGY_APP_DATA_DIR,
   now = Date.now(),
+  options: AgyContextReadOptions = {},
 ): Promise<ContextBreakdown | null> {
-  const dbFile = agyConversationDbFile(sessionId, home, appDataDir)
-  if (!dbFile) return null
-  try {
-    return await withAgySqliteReadOnly(dbFile, (db) => {
-      const rows = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 8').all() as {
-        data?: unknown
-      }[]
-      for (const row of rows) {
-        if (!row.data) continue
-        const gen = decodeAgyGenMetadata(row.data, { includeContext: true })
-        if (!gen) continue
-        const breakdown = mapAgyContextBreakdown(gen, now)
-        if (breakdown) return breakdown
-      }
-      return null
-    })
-  } catch {
-    return null
-  }
+  const snapshot = await readAgyContextSnapshot(sessionId, home, appDataDir, now, options)
+  return snapshot.breakdown
 }
 
 const estimatedTokens = (bytes: number): number => Math.ceil(bytes / UTF8_BYTES_PER_TOKEN)

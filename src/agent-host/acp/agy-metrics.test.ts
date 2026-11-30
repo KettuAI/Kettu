@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import type { SessionTarget } from '../connection'
 import { newTurnScope } from '../session-updates'
@@ -394,7 +394,24 @@ describe('AgyMetrics', () => {
     })
     expect(session().lastRequest?.ms).toBe(3_700)
 
-    // 紧接着来一条 CHECKPOINT 自动压缩步：只更新 lastRequest，不改写 speed 均值。
+    // A CHECKPOINT auto-compaction step must clear stale cache/context state instead of updating speed or lastRequest.
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            usage: {
+              used: 490_000,
+              size: 512_000,
+              cost: null,
+              tokens: null,
+              cache: { lastRequestAt: 9_000, ttl: null },
+            },
+          },
+        },
+      ],
+      effects: [],
+    })
     clock = 15_000
     latest = {
       stepIndex: 2,
@@ -414,6 +431,136 @@ describe('AgyMetrics', () => {
     await flush()
 
     expect(session().speed?.session.requests).toBe(1)
-    expect(session().lastRequest?.output).toBe(3_000)
+    expect(session().lastRequest).toBeNull()
+    expect(session().usage).toMatchObject({ used: 0, size: 512_000, pending: true })
+    expect(session().usage?.cache).toBeUndefined()
+    expect(session().context?.breakdown ?? null).toBeNull()
+  })
+
+  it('ignores stale CHECKPOINT delayed capture when a post-compaction model step has already started', async () => {
+    const { target, session } = createTarget(1_000)
+    let clock = 2_000
+    let readCalls = 0
+    let resolveCapture!: (step: AgyStepUsage | null) => void
+    const metrics = new AgyMetrics(
+      () => {
+        readCalls += 1
+        return new Promise<AgyStepUsage | null>((resolve) => {
+          resolveCapture = resolve
+        })
+      },
+      {
+        target: () => target,
+        now: () => clock,
+      },
+      [],
+    )
+
+    metrics.onNewSession('conv-race')
+    await metrics.preparePrompt('conv-race')
+    metrics.onUpdate(
+      'conv-race',
+      { sessionUpdate: 'usage_update', used: 490_000, size: 512_000 },
+      false,
+    )
+    // Allow queued capture #1 to start and invoke reader().
+    await vi.waitFor(() => expect(readCalls).toBe(1))
+    // Simulate step 2 completing synchronously before step 1 (CHECKPOINT) SQLite read resolves.
+    clock = 5_000
+    const nextStep: AgyStepUsage = {
+      stepIndex: 2,
+      model: 'gemini-4-neon',
+      createdAt: 4_500,
+      input: 12_000,
+      cacheRead: 6_000,
+      cacheWrite: null,
+      output: 200,
+    }
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: { usage: { used: 18_200, size: 512_000, cost: null, tokens: null } },
+        },
+      ],
+      effects: [],
+    })
+    metrics.onUpdate(
+      'conv-race',
+      { sessionUpdate: 'usage_update', used: 18_200, size: 512_000 },
+      false,
+    )
+    // Resolve capture #1 with CHECKPOINT: must NOT overwrite step 2's usage.
+    resolveCapture({
+      stepIndex: 1,
+      model: null,
+      createdAt: 2_000,
+      input: 490_000,
+      cacheRead: 0,
+      cacheWrite: null,
+      output: 500,
+      isCompaction: true,
+    })
+    await vi.waitFor(() => expect(readCalls).toBe(2))
+    expect(session().usage).toMatchObject({ used: 18_200, size: 512_000 })
+    expect(session().usage?.pending).toBeUndefined()
+    // Resolve capture #2 with the real post-compaction step.
+    resolveCapture(nextStep)
+    await vi.waitFor(() =>
+      expect(session().lastRequest).toMatchObject({ input: 12_000, cacheRead: 6_000, output: 200 }),
+    )
+  })
+
+  it('still emits contextRefresh when capture #1 consumes step 2 while capture #2 is already queued', async () => {
+    const step2: AgyStepUsage = {
+      stepIndex: 2,
+      model: 'gemini-4-neon-xhigh',
+      createdAt: 5_000,
+      input: 12_000,
+      cacheRead: 6_000,
+      cacheWrite: null,
+      output: 200,
+    }
+    const pendingReads: ((step: AgyStepUsage | null) => void)[] = []
+    const { target, session } = createTarget(1_000)
+    const effects: unknown[] = []
+    const origApply = target.apply.bind(target)
+    target.apply = (out) => {
+      effects.push(...out.effects)
+      origApply(out)
+    }
+
+    const metrics = new AgyMetrics(
+      async () =>
+        new Promise<AgyStepUsage | null>((resolve) => {
+          pendingReads.push(resolve)
+        }),
+      { target: () => target, now: () => 5_000 },
+      [0, 0],
+    )
+
+    metrics.onNewSession('conv-burst')
+    await metrics.preparePrompt('conv-burst')
+    metrics.onUpdate(
+      'conv-burst',
+      { sessionUpdate: 'usage_update', used: 1_000, size: 512_000 },
+      false,
+    )
+    metrics.onUpdate(
+      'conv-burst',
+      { sessionUpdate: 'usage_update', used: 18_200, size: 512_000 },
+      false,
+    )
+
+    await vi.waitFor(() => expect(pendingReads).toHaveLength(1))
+    // Capture #1 sees step 2 on disk because step 1 + step 2 flushed together before read #1 ran.
+    pendingReads[0]!(step2)
+    // Capture #2 finds no step > 2 across its retries; contextRefresh must still fire once capture #2 finishes.
+    for (const expectedCount of [2, 3, 4]) {
+      await vi.waitFor(() => expect(pendingReads).toHaveLength(expectedCount))
+      pendingReads[expectedCount - 1]!(step2)
+    }
+    await vi.waitFor(() => expect(effects).toContainEqual({ kind: 'contextRefresh' }))
+    expect(session().lastRequest).toMatchObject({ input: 12_000, cacheRead: 6_000, output: 200 })
   })
 })

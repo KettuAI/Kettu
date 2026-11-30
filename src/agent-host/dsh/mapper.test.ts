@@ -275,6 +275,89 @@ describe('dsh mapper', () => {
     expect(effects.some((effect) => effect.kind === 'request')).toBe(true)
   })
 
+  it('keeps pending post-compaction usage on zero-token messages until a real call arrives', () => {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'deepseek',
+        projectPath: CWD,
+        acpSessionId: 'kettu-1',
+        status: 'running',
+        title: null,
+        config: [],
+        commands: [],
+        usage: { used: 0, size: 1048576, cost: null, tokens: null, pending: true },
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new SessionMapper(CWD)
+    const scope = newTurnScope()
+    const effects: MapperEffect[] = []
+    let n = 0
+    const feed = (type: string, data: unknown, seq: number) => {
+      const ctx: MapperContext = {
+        thread,
+        replaying: false,
+        cancelling: false,
+        scope,
+        now: 1_000 + seq,
+        nextId: () => `e:${++n}`,
+        sessionIdFor: () => null,
+      }
+      const out = mapper.event({ type, seq, time: 0, data } as SessionEvent, ctx)
+      if (out) {
+        thread = applyPatches(thread, out.patches)
+        effects.push(...out.effects)
+      }
+    }
+
+    feed(
+      assistant('m0', [{ type: 'text', text: '' }], { inputTokens: 0, outputTokens: 0 })[0],
+      assistant('m0', [{ type: 'text', text: '' }], { inputTokens: 0, outputTokens: 0 })[1],
+      0,
+    )
+    expect(thread.session.usage).toMatchObject({ used: 0, size: 1048576, pending: true })
+    expect(effects).toEqual([])
+
+    feed(
+      assistant('m1', [{ type: 'text', text: 'hi' }], {
+        inputTokens: 1200,
+        outputTokens: 42,
+        cacheReadTokens: 300,
+      })[0],
+      assistant('m1', [{ type: 'text', text: 'hi' }], {
+        inputTokens: 1200,
+        outputTokens: 42,
+        cacheReadTokens: 300,
+      })[1],
+      1,
+    )
+    expect(thread.session.usage?.used).toBe(1542)
+    expect(thread.session.usage?.pending).toBeUndefined()
+    expect(effects.some((effect) => effect.kind === 'request')).toBe(true)
+
+    const countBefore = effects.length
+    feed(
+      assistant('m2', [{ type: 'text', text: '' }], { inputTokens: 0, outputTokens: 0 })[0],
+      assistant('m2', [{ type: 'text', text: '' }], { inputTokens: 0, outputTokens: 0 })[1],
+      2,
+    )
+    expect(thread.session.usage?.used).toBe(1542)
+    expect(effects.slice(countBefore)).toEqual([])
+  })
+
   it('keeps cache reads out of input, as dsh’s counts do not overlap', () => {
     expect(
       tokenTotals({

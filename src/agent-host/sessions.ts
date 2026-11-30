@@ -1161,6 +1161,12 @@ interface Live {
   contextRevision: number
   contextFailures: number
   contextReadAt: number
+  /** Incremented whenever the agent directly reports usage or rewinds it; prevents stale context reads from reverting it. */
+  usageVersion: number
+  /** The usageVersion that the current `context.breakdown` was measured against. */
+  contextUsageVersion: number
+  /** Latest accepted disk breakdown, preserved across pending clears to detect stale pre-compaction reads. */
+  lastBreakdown: ContextBreakdown | null
   /** The agent that asked for this session to be archived once its running turn ends. */
   archiveAfterTurn: string | null
   /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
@@ -5387,7 +5393,7 @@ export class SessionManager {
         ...(!('turnStartedAt' in changes) && live.turn && !live.turn.ended
           ? {
               turnStartedAt: now,
-              turnStartUsed: live.thread.session.usage?.used ?? null,
+              turnStartUsed: knownUsed(live.thread.session.usage),
             }
           : {}),
       }
@@ -6463,6 +6469,9 @@ export class SessionManager {
       contextRevision: 0,
       contextFailures: 0,
       contextReadAt: 0,
+      usageVersion: 0,
+      contextUsageVersion: 0,
+      lastBreakdown: null,
       archiveAfterTurn: null,
       sendNext: false,
       sendNextInterSession: false,
@@ -7026,6 +7035,7 @@ export class SessionManager {
     }
     // Until the stored thread is read, the view has neither, and the record keeps what it had.
     if (session.usage?.cache) live.record.cache = session.usage.cache
+    else if (session.usage?.pending) delete live.record.cache
     const model = modelOf(session.config)
     if (model !== null) live.record.model = model
     this.records.set(live.id, live.record)
@@ -7087,6 +7097,8 @@ export class SessionManager {
 
   private applyOutput(live: Live, output: MapperOutput): void {
     if (live.closing) return
+    const modelBefore =
+      live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const keepTitle = live.record.titleSource === 'given'
     const patches =
       this.deps.toolSkills || keepTitle
@@ -7109,7 +7121,11 @@ export class SessionManager {
           })
         : output.patches
     const finished = this.deps.plugins ? this.finishedTools(live, patches) : []
+    const hadUsagePatch =
+      !live.replaying &&
+      patches.some((patch) => patch.op === 'session.update' && 'usage' in patch.changes)
     if (patches.length > 0) this.emit(live, patches)
+    if (hadUsagePatch) live.usageVersion++
     for (const tool of finished) {
       this.tellPlugins(
         live,
@@ -7118,14 +7134,49 @@ export class SessionManager {
         { title: tool.title },
       )
     }
+    if (!live.replaying) {
+      const modelAfter =
+        live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
+      if (modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore) {
+        this.update(live, { context: { key: '', breakdown: null, loading: false, error: null } })
+      }
+    }
     // A compacted context lost what went ahead of a prompt, so the next prompt sends it again.
     if (!live.replaying && output.patches.some((patch) => compacted(live.thread, patch))) {
       live.compactedSinceBaseline = true
       if (live.turn) live.turn.cacheCheck.compacted = true
-      if (live.record.memorySentTo !== undefined) {
-        delete live.record.memorySentTo
-        this.persist(live)
+      const compactedAt = output.patches.findLastIndex((patch) => compacted(live.thread, patch))
+      const hasPostCompactionUsage = output.patches
+        .slice(compactedAt + 1)
+        .some(
+          (patch) =>
+            patch.op === 'session.update' &&
+            Boolean(patch.changes.usage && !patch.changes.usage.pending),
+        )
+      if (!hasPostCompactionUsage) {
+        const previous = live.thread.session.usage
+        this.update(live, {
+          context: { key: '', breakdown: null, loading: false, error: null },
+          lastRequest: null,
+          ...(previous
+            ? {
+                usage: {
+                  used: 0,
+                  size: previous.size,
+                  cost: previous.cost,
+                  tokens: previous.tokens,
+                  pending: true,
+                },
+              }
+            : {}),
+        })
+        live.usageVersion++
       }
+      const clearedCache = live.record.cache !== undefined
+      if (clearedCache) delete live.record.cache
+      const clearedMemory = live.record.memorySentTo !== undefined
+      if (clearedMemory) delete live.record.memorySentTo
+      if (clearedCache || clearedMemory) this.persist(live)
       if (live.pendingInterSession.length > 0 && this.canSteerInterSession(live)) {
         this.scheduleInterSessionDelivery(live, true)
       }
@@ -7282,6 +7333,9 @@ export class SessionManager {
           this.persist(live)
           this.scheduleCacheRead(live)
         }
+        break
+      case 'contextRefresh':
+        if (this.contextCurrent(live)) this.refreshContext(live, 0, true)
         break
       case 'replayImage': {
         // A replayed image has no file the host may read, so its bytes come with the replay and
@@ -9387,7 +9441,7 @@ export class SessionManager {
   private seedCache(live: Live): void {
     const usage = live.thread.session.usage
     const cache = live.record.cache
-    if (!usage || usage.cache || !cache) return
+    if (!usage || usage.pending || usage.cache || !cache) return
     this.update(live, { usage: { ...usage, cache } })
   }
 
@@ -11200,6 +11254,7 @@ export class SessionManager {
     // answers directly, as Claude Code's does; a report in a fork waits for the turn to end.
     if (status === 'starting') throw busyError(status)
     const revision = live?.contextRevision
+    const usageVersionAtStart = live?.usageVersion
     if (live && this.contextCurrent(live)) {
       const previous = live.thread.session.context
       this.update(live, {
@@ -11264,7 +11319,7 @@ export class SessionManager {
       }
     }
     if (breakdown) {
-      this.applyContextUsage(live, breakdown, revision)
+      this.applyContextUsage(live, breakdown, revision, usageVersionAtStart)
     } else if (live && this.contextCurrent(live)) {
       const previous = live.thread.session.context
       this.update(live, {
@@ -11293,10 +11348,29 @@ export class SessionManager {
     live: Live | undefined,
     breakdown: ContextBreakdown,
     revision?: number,
+    usageVersionAtStart?: number,
   ): void {
     if (!live || breakdown.size <= 0 || !this.contextCurrent(live)) return
     live.contextFailures = 0
+    if (revision !== undefined && live.contextRevision !== revision) {
+      // Remember the pre-step snapshot without advancing contextUsageVersion so later un-flushed reads stay flagged stale.
+      live.lastBreakdown = breakdown
+      const current = live.thread.session.context
+      if (current?.loading) this.update(live, { context: { ...current, loading: false } })
+      return
+    }
     const usage = live.thread.session.usage
+    const previousBreakdown = live.lastBreakdown ?? live.thread.session.context?.breakdown ?? null
+    const unchangedSnapshot =
+      previousBreakdown !== null && sameContextBreakdown(previousBreakdown, breakdown)
+    const staleAgainstAgentUsage = unchangedSnapshot && live.usageVersion > live.contextUsageVersion
+    if (staleAgainstAgentUsage) {
+      const current = live.thread.session.context
+      if (current?.loading) this.update(live, { context: { ...current, loading: false } })
+      return
+    }
+    live.contextUsageVersion = usageVersionAtStart ?? live.usageVersion
+    live.lastBreakdown = breakdown
     const changes: Partial<SessionView> = {
       context: {
         key: `${breakdown.used}/${breakdown.size}`,
@@ -11305,11 +11379,8 @@ export class SessionManager {
         error: null,
       },
     }
-    // A usage event newer than the read must not be replaced by the older snapshot's count.
-    if (
-      live.contextRevision === revision &&
-      (usage?.used !== breakdown.used || usage.size !== breakdown.size)
-    ) {
+    // Never overwrite a newer agent usage event with an unchanged pre-step disk breakdown.
+    if (!usage || usage.pending || usage.used !== breakdown.used || usage.size !== breakdown.size) {
       changes.usage = {
         used: breakdown.used,
         size: breakdown.size,
@@ -11639,13 +11710,15 @@ export class SessionManager {
     this.stopSuggesting(live.id)
     live.lastCacheSample = null
     live.compactedSinceBaseline = false
+    live.lastBreakdown = null
+    delete live.record.cache
     this.update(live, {
       agentId,
       acpSessionId: record.acpSessionId,
       config: chosenConfig(cached, values),
       commands: [],
       // The totals stay the session's; the context is the new agent's, unknown until it reports.
-      usage: usage ? { ...usage, used: 0, size: 0, cache: undefined } : null,
+      usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,
       context: undefined,
       // The new agent says whether it reports background tasks once it attaches.
       background: undefined,
@@ -12222,7 +12295,7 @@ export class SessionManager {
       this.update(live, {
         waitingBackground: false,
         turnStartedAt: now,
-        turnStartUsed: live.thread.session.usage?.used ?? null,
+        turnStartUsed: knownUsed(live.thread.session.usage),
         updatedAt: now,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
       })
@@ -12341,7 +12414,7 @@ export class SessionManager {
         ? {
             waitingBackground: false,
             turnStartedAt: now,
-            turnStartUsed: live.thread.session.usage?.used ?? null,
+            turnStartUsed: knownUsed(live.thread.session.usage),
             updatedAt: now,
           }
         : live.thread.session.waitingBackground
@@ -12562,7 +12635,7 @@ export class SessionManager {
     this.update(live, {
       status: 'running',
       turnStartedAt: now,
-      turnStartUsed: live.thread.session.usage?.used ?? null,
+      turnStartUsed: knownUsed(live.thread.session.usage),
       error: null,
       updatedAt: now,
       // Always clear explicitly so replicas that held a suggestion or drop notice drop it.
@@ -13400,7 +13473,8 @@ export class SessionManager {
     turn.settledByWait = true
     const id = this.nextId(live)
     turn.waitingTurnEndId = id
-    const used = live.thread.session.usage?.used
+    const currentUsage = live.thread.session.usage
+    const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
     this.emit(live, [
       {
         op: 'entry.add',
@@ -13459,7 +13533,7 @@ export class SessionManager {
     this.update(live, {
       waitingBackground: false,
       turnStartedAt: activeTurn ? now : null,
-      turnStartUsed: activeTurn ? (live.thread.session.usage?.used ?? null) : null,
+      turnStartUsed: activeTurn ? knownUsed(live.thread.session.usage) : null,
       updatedAt: now,
     })
     this.touch(live.id)
@@ -13588,7 +13662,8 @@ export class SessionManager {
     // skip adding a second `end_turn` if the prompt later resolves without new wakeup output.
     if (turn.settledByWait && stopReason === 'end_turn') return null
     const id = this.nextId(live)
-    const used = live.thread.session.usage?.used
+    const currentUsage = live.thread.session.usage
+    const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
     const durationMs = turn.settledByWait ? 0 : Math.max(0, this.now() - turn.segmentStartedAt)
     this.emit(live, [
       {
@@ -13846,10 +13921,12 @@ export class SessionManager {
     const turnTokens = models.length > 0 ? sumModelTokens(models, tokens) : tokens
     if (turnTokens) {
       const usage = live.thread.session.usage
+      const pending = usage?.pending === true
       // An agent that reports a turn's tokens only in its response made its last request just
       // before it. A cancelled turn can end long after its last request, as when a command ran.
-      const cache =
-        !turn.requested && stopReason !== 'cancelled'
+      const cache = pending
+        ? undefined
+        : !turn.requested && stopReason !== 'cancelled'
           ? { lastRequestAt: now, ttl: usage?.cache?.ttl ?? null }
           : usage?.cache
       changes.usage = {
@@ -13858,6 +13935,7 @@ export class SessionManager {
         cost: usage?.cost ?? null,
         tokens: addTokenTotals(usage?.tokens ?? null, turnTokens),
         ...(cache ? { cache } : {}),
+        ...(pending ? { pending: true } : {}),
       }
     }
     const recordedTurnId = turnEntryId ?? waitingTurnEndId
@@ -13876,13 +13954,13 @@ export class SessionManager {
         }),
       )
     }
-    if (stopReason !== 'cancelled') {
+    const effectiveUsage = changes.usage ?? live.thread.session.usage
+    if (stopReason !== 'cancelled' && !effectiveUsage?.pending) {
       const currentSample = turnCacheSample(turn, live.thread.session, tokens, models, now)
       if (currentSample) {
         const account = this.deps.agents.has(live.record.agentId)
           ? (this.deps.agents.status(live.record.agentId).account ?? null)
           : null
-        const effectiveUsage = changes.usage ?? live.thread.session.usage
         const known = knownExpiry(
           cacheExpiry({ ...live.thread.session, usage: effectiveUsage }, account),
         )
@@ -13903,6 +13981,8 @@ export class SessionManager {
       } else {
         changes.cacheDrop = null
       }
+    } else if (effectiveUsage?.pending) {
+      changes.cacheDrop = null
     }
     this.update(live, changes)
     if (live.thread.session.usage?.cache) this.scheduleCacheRead(live)
@@ -14602,11 +14682,12 @@ export class SessionManager {
     const lastTurn = prior ? prior.lastTurn : live.record.lastTurn
     const stowed = lastTurn ? { ...lastTurn } : undefined
     if (stowed) delete stowed.continuesAt
+    const currentUsage = live.thread.session.usage
     live.record.rewound = {
       entryId: afterPrior ? prior.entryId : entryId,
       turns: turnsFrom(live.thread, at) + (prior?.turns ?? 0),
       draft: prior?.draft ?? draft,
-      used: prior ? prior.used : (live.thread.session.usage?.used ?? null),
+      used: prior ? prior.used : currentUsage && !currentUsage.pending ? currentUsage.used : null,
       point: afterPrior ? prior.point : point,
       ...(carry ? { carry } : {}),
       ...(stowed ? { lastTurn: stowed } : {}),
@@ -14621,11 +14702,24 @@ export class SessionManager {
     this.emit(live, [{ op: 'thread.truncate', id: entryId }])
     const used = usedAtEnd(live.thread)
     const usage = live.thread.session.usage
+    const nextUsage =
+      usage && used !== null
+        ? {
+            used,
+            size: usage.size,
+            cost: usage.cost,
+            tokens: usage.tokens,
+            ...(usage.cache ? { cache: usage.cache } : {}),
+          }
+        : null
+    if (nextUsage) live.usageVersion++
+    live.lastBreakdown = null
+    live.contextRevision++
     this.stopSuggesting(live.id)
     this.update(live, {
       ...(live.thread.session.status === 'failed' ? { status: 'closed' } : {}),
       rewound: { turns: live.record.rewound.turns },
-      ...(usage && used !== null ? { usage: { ...usage, used } } : {}),
+      ...(nextUsage ? { usage: nextUsage } : {}),
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
       context: undefined,
       error: null,
@@ -14754,9 +14848,22 @@ export class SessionManager {
     delete live.record.rewound
     if (rewound.lastTurn) live.record.lastTurn = rewound.lastTurn
     const usage = live.thread.session.usage
+    const nextUsage =
+      usage && rewound.used !== null
+        ? {
+            used: rewound.used,
+            size: usage.size,
+            cost: usage.cost,
+            tokens: usage.tokens,
+            ...(usage.cache ? { cache: usage.cache } : {}),
+          }
+        : null
+    if (nextUsage) live.usageVersion++
+    live.lastBreakdown = null
+    live.contextRevision++
     this.update(live, {
       rewound: null,
-      ...(usage && rewound.used !== null ? { usage: { ...usage, used: rewound.used } } : {}),
+      ...(nextUsage ? { usage: nextUsage } : {}),
       context: undefined,
       updatedAt: this.now(),
     })
@@ -15052,6 +15159,7 @@ export class SessionManager {
       delete live.record.memorySentAt
       live.lastCacheSample = null
       live.compactedSinceBaseline = false
+      live.lastBreakdown = null
       live.failure = null
       this.stopSuggesting(live.id)
       this.update(live, {
@@ -16516,8 +16624,18 @@ export class SessionManager {
             )
           }
           if (live.closing || this.live.get(sessionId) !== live) return
+          const modelBefore = modelOf(live.thread.session.config)
           const next = mergeConfig(live.thread.session.config, config)
-          this.update(live, { config: next })
+          const modelAfter = modelOf(next)
+          const modelChanged =
+            modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+          if (modelChanged) live.contextRevision++
+          this.update(live, {
+            config: next,
+            ...(modelChanged
+              ? { context: { key: '', breakdown: null, loading: false, error: null } }
+              : {}),
+          })
           this.deps.options?.chose(live.record.agentId, option, value, next)
         }
         // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中
@@ -17740,7 +17858,7 @@ export class SessionManager {
         ? {
             waitingBackground: false,
             turnStartedAt: now,
-            turnStartUsed: live.thread.session.usage?.used ?? null,
+            turnStartUsed: knownUsed(live.thread.session.usage),
             updatedAt: now,
           }
         : live.thread.session.waitingBackground
@@ -19948,6 +20066,11 @@ function modelOf(config: readonly ConfigOption[]): string | null {
   return typeof option?.value === 'string' ? option.value : null
 }
 
+/** Returns confirmed token usage for `turnStartUsed`, omitting pending post-compaction zeroes. */
+function knownUsed(usage: SessionView['usage'] | undefined): number | null {
+  return usage && !usage.pending ? usage.used : null
+}
+
 /** Resolves the session's model id for usage pricing, preferring a choice's explicit `modelId`. */
 function usageModelOf(config: readonly ConfigOption[]): string | null {
   const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
@@ -20193,5 +20316,16 @@ function isConversationEntry(entry: ThreadEntry | undefined): boolean {
   return (
     entry !== undefined &&
     (entry.kind === 'user' || entry.kind === 'agent' || entry.kind === 'bot_dispatch')
+  )
+}
+
+/** Compares two context breakdowns excluding `observedAt` so identical stale reads are recognized. */
+function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean {
+  if (a.used !== b.used || a.size !== b.size || a.model !== b.model) return false
+  if (a.categories.length !== b.categories.length) return false
+  return a.categories.every(
+    (category, index) =>
+      category.name === b.categories[index]?.name &&
+      category.tokens === b.categories[index]?.tokens,
   )
 }

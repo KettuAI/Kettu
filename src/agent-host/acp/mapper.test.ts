@@ -1047,6 +1047,17 @@ describe('notices and compactions', () => {
       { kind: 'compaction', id: 'c:f', status: 'failed', summary: 'Too long' },
     ])
   })
+
+  it('does not treat initial or zero-token usage updates as model requests', () => {
+    const { thread, effects } = run([{ sessionUpdate: 'usage_update', used: 0, size: 200_000 }])
+    expect(thread.session.usage).toEqual({
+      used: 0,
+      size: 200_000,
+      cost: null,
+      tokens: null,
+    })
+    expect(effects).toEqual([])
+  })
 })
 
 describe('subagents', () => {

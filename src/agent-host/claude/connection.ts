@@ -2773,6 +2773,7 @@ function usageOutput(ctx: MapperContext, cost: number, window: number | undefine
               : (previous?.cost ?? null),
             tokens: previous?.tokens ?? null,
             ...(previous?.cache ? { cache: previous.cache } : {}),
+            ...(previous?.pending ? { pending: true } : {}),
           },
         },
       },

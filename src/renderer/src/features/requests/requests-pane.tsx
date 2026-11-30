@@ -305,7 +305,7 @@ function RequestList({
                     {turn.requests.map((request) => {
                       const live =
                         request.status === 'running' && session?.status === 'running'
-                          ? session.lastRequest
+                          ? (session.lastRequest ?? undefined)
                           : undefined
                       return (
                         <RequestRow

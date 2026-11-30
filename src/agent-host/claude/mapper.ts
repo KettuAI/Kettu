@@ -424,6 +424,8 @@ export class ClaudeMapper {
     const previous = ctx.thread.session.usage
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
     const counted = usage ? contextTokens(usage) : null
+    // Preserve pending post-compaction usage until real non-zero request tokens arrive.
+    if (previous?.pending && (counted === null || counted === 0)) return out
     const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
@@ -626,7 +628,7 @@ export class ClaudeMapper {
     const previous = ctx.thread.session.usage
     const counted = contextTokens(usage)
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
-    if (counted === 0 && (previous?.used ?? 0) > 0) return out
+    if (counted === 0 && ((previous?.used ?? 0) > 0 || previous?.pending)) return out
     const used = counted + (usage.output_tokens ?? 0)
     const size = window ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
     if (previous?.used === used && previous.size === size) return out
