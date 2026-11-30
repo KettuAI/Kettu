@@ -436,7 +436,37 @@ export interface BotHostTarget {
   self: boolean
   projects: { path: string; name: string }[]
   agents: { id: AgentId; name: string; ready: boolean; mcp: boolean }[]
+  /**
+   * Live host load snapshot. `workingSessions` counts all listed sessions on this host
+   * (excluding prepared, routine, and task sessions) whose status is starting, running,
+   * or awaiting_permission, identically across the local Home Host and remote hosts.
+   */
   load: { cpuPct: number | null; memPct: number | null; workingSessions: number } | null
+}
+
+/**
+ * Returns whether a session status counts toward `BotHostTarget.load.workingSessions`
+ * (active turn starting, running, or awaiting user approval).
+ */
+export function isWorkingSessionStatus(status: string | undefined): boolean {
+  return status === 'starting' || status === 'running' || status === 'awaiting_permission'
+}
+
+/**
+ * Counts active sessions on a host using one unified definition for both local and remote
+ * `BotHostTarget.load.workingSessions`: listed sessions (excluding prepared, routine, and
+ * task sessions) whose status is starting, running, or awaiting_permission.
+ */
+export function countHostWorkingSessions(
+  sessions: readonly { status: string; origin?: string; prepared?: unknown }[],
+): number {
+  let count = 0
+  for (const session of sessions) {
+    if (session.prepared) continue
+    if (session.origin === 'routine' || session.origin === 'task') continue
+    if (isWorkingSessionStatus(session.status)) count++
+  }
+  return count
 }
 
 /** Bot ownership metadata carried on a SessionSummary / SessionView. */

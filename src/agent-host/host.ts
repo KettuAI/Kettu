@@ -2533,6 +2533,7 @@ export class AgentHost {
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
+        countWorkingSessions: () => this.sessions.countWorkingSessions(),
         upsertDispatchEntry: (sessionId, entry) =>
           this.sessions.upsertBotDispatchEntry(sessionId, entry),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
@@ -2558,6 +2559,15 @@ export class AgentHost {
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       emit: (event) => this.broadcast(event),
       log,
+    })
+    this.memory.onChange((scope) => {
+      if (scope?.layer !== 'bot') return
+      void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
+        log(
+          'warn',
+          `Failed to refresh Bot memory count for ${scope.botId}: ${(error as Error).message}`,
+        )
+      })
     })
     routineHooks.current = this.routines.hooks
     const threads = this.threads

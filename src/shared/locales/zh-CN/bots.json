@@ -117,6 +117,8 @@
     "emptyTitle": "还没有派发工作",
     "emptyBody": "在左侧直接告诉「{{name}}」，或接入渠道插件与定时任务自动触发工作会话。",
     "empty": "还没有派发工作。在左侧对话里直接告诉 Bot，或通过 Telegram、飞书、GitHub、定时任务触发它。",
+    "mainWorkingTitle": "主对话正在处理中",
+    "mainWorkingBody": "「{{name}}」正在左侧主对话中处理，派发到具体项目的工作会话会显示在这里。",
     "dispatchNow": "立即派发",
     "cancel": "取消",
     "openSession": "查看会话",

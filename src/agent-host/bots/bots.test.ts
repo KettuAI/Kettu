@@ -2791,4 +2791,138 @@ describe('BotManager & BotTools', () => {
     expect(manager.hasActiveWorkForMainSession(mainId)).toBe(false)
     expect(sessions.refreshReleases).toContain(mainId)
   })
+
+  it('refreshes bot.memoryCount and emits bot.changed when Bot-scoped memory changes or is undone (#3306)', async () => {
+    const memory = new MemoryService({
+      root: path.join(tmpDir, 'bot-memory-sync'),
+      log: () => {},
+      projects: () => [],
+      claudeAgents: () => [],
+    })
+    await memory.load()
+
+    const localEvents: HostEvent[] = []
+    const localSessions = makeFakeSessionBridge()
+    const localManager = new BotManager({
+      userDataPath: path.join(tmpDir, 'bot-memory-sync-data'),
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [],
+      sessions: localSessions.bridge,
+      memoryCount: async (botId) => (await memory.list({ layer: 'bot', botId })).length,
+      memoryIndex: (botId) => memory.botIndex(botId),
+      emit: (event) => localEvents.push(event),
+      log: () => {},
+    })
+    memory.onChange((scope) => {
+      if (scope?.layer === 'bot') {
+        void localManager.onBotMemoryChanged(scope.botId)
+      }
+    })
+
+    const bot = await localManager.create({
+      name: 'Memory Bot',
+      handle: 'membot',
+      agentId: 'claude-code',
+    })
+    const { sessionId: mainId } = await localManager.sendMain({ botId: bot.id, text: 'Hello' })
+    expect(bot.memoryCount).toBe(0)
+
+    const waitForBotEventCount = async (minCount: number) => {
+      for (let i = 0; i < 40; i++) {
+        const count = localEvents.filter(
+          (e) => e.type === 'bot.changed' && e.bot.id === bot.id,
+        ).length
+        if (count >= minCount) return
+        await new Promise((r) => setTimeout(r, 5))
+      }
+    }
+
+    localEvents.length = 0
+    localSessions.dirtyMainSessions.length = 0
+
+    // Adding a Bot-scoped memory updates bot.memoryCount and emits bot.changed immediately.
+    const saved = await memory.save(
+      { layer: 'bot', botId: bot.id },
+      null,
+      { title: 'Build host', description: 'Prefer Linux box', body: 'Use Linux Build Box for CI.' },
+      { agentId: 'claude-code', sessionId: mainId },
+    )
+    await waitForBotEventCount(1)
+    const afterSave = localEvents
+      .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
+      .at(-1)
+    expect(afterSave?.bot.memoryCount).toBe(1)
+    expect(localSessions.dirtyMainSessions).toContain(mainId)
+
+    // Undoing outside a turn end also recomputes bot.memoryCount back to 0 and emits bot.changed.
+    localEvents.length = 0
+    expect(await memory.undo(saved.undo)).toBe('undone')
+    await waitForBotEventCount(1)
+    const afterUndo = localEvents
+      .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
+      .at(-1)
+    expect(afterUndo?.bot.memoryCount).toBe(0)
+
+    // Removing a Bot memory directly also decrements bot.memoryCount.
+    const saved2 = await memory.save(
+      { layer: 'bot', botId: bot.id },
+      null,
+      { title: 'Release note style', description: 'Keep concise', body: 'Two sentences max.' },
+      { agentId: null, sessionId: null },
+    )
+    await waitForBotEventCount(2)
+    localEvents.length = 0
+    await memory.remove({ layer: 'bot', botId: bot.id }, saved2.entry.id, {
+      agentId: null,
+      sessionId: null,
+    })
+    await waitForBotEventCount(1)
+    const afterRemove = localEvents
+      .filter((e): e is Extract<HostEvent, { type: 'bot.changed' }> => e.type === 'bot.changed')
+      .at(-1)
+    expect(afterRemove?.bot.memoryCount).toBe(0)
+
+    // Non-Bot memory changes must not trigger bot.changed for this Bot.
+    localEvents.length = 0
+    await memory.save(
+      { layer: 'global' },
+      null,
+      { title: 'Global note', description: 'User preference', body: 'Short answers.' },
+      { agentId: null, sessionId: null },
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(localEvents.filter((e) => e.type === 'bot.changed')).toHaveLength(0)
+  })
+
+  it('computes local BotHostTarget.load.workingSessions from host-wide active sessions (#3272)', async () => {
+    let hostWorkingCount = 0
+    const localSessions = makeFakeSessionBridge()
+    localSessions.bridge.countWorkingSessions = () => hostWorkingCount
+
+    const localManager = new BotManager({
+      userDataPath: path.join(tmpDir, 'bot-working-count-data'),
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [],
+      sessions: localSessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+
+    // With no dispatched Bot requests, an active Bot main thread or regular session still reports workingSessions.
+    hostWorkingCount = 2
+    const targetsRunning = await localManager.listTargets()
+    const selfRunning = targetsRunning.find((t) => t.self)
+    expect(selfRunning?.load?.workingSessions).toBe(2)
+
+    hostWorkingCount = 0
+    const targetsIdle = await localManager.listTargets()
+    const selfIdle = targetsIdle.find((t) => t.self)
+    expect(selfIdle?.load?.workingSessions).toBe(0)
+  })
 })

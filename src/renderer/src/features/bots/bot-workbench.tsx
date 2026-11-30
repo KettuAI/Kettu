@@ -160,6 +160,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     void refreshChannels()
   }, [botId, refreshTargets, refreshChannels])
 
+  // Refresh host load snapshots (workingSessions) when the Bot or its main conversation changes state.
+  const targetLoadSignal = `${bot?.status ?? ''}:${bot?.activeCount ?? 0}:${currentMainSummary?.status ?? ''}`
+  const lastTargetLoadSignal = useRef<{ botId: string; signal: string } | null>(null)
+  useEffect(() => {
+    const prev = lastTargetLoadSignal.current
+    lastTargetLoadSignal.current = { botId, signal: targetLoadSignal }
+    if (!prev || prev.botId !== botId || prev.signal === targetLoadSignal) return
+    void refreshTargets()
+  }, [botId, targetLoadSignal, refreshTargets])
+
   const layout = useDefaultLayout({
     id: 'bot-work-panel',
     panelIds: !phone && panelOpen ? ['bot-main', 'bot-panel'] : ['bot-main'],
@@ -199,7 +209,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   if (!bot) {
     return (
-      <div className={cn('flex h-full flex-col items-center justify-center gap-3 p-6 text-center', SHEET)}>
+      <div
+        className={cn(
+          'flex h-full flex-col items-center justify-center gap-3 p-6 text-center',
+          SHEET,
+        )}
+      >
         <p className="text-small text-secondary">{t('sidebar.empty')}</p>
         <Button type="button" size="sm" onClick={() => openBotEditor(null)}>
           {t('newBot')}
@@ -315,7 +330,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           />
           <h1 className="shrink-0 truncate text-[13.5px] font-semibold text-primary">{bot.name}</h1>
           <span className="shrink-0 font-mono text-[12px] text-tertiary">@{bot.handle}</span>
-          <span aria-hidden className="hidden shrink-0 text-[12px] text-(--text-disabled) sm:inline">
+          <span
+            aria-hidden
+            className="hidden shrink-0 text-[12px] text-(--text-disabled) sm:inline"
+          >
             ·
           </span>
           <span className="hidden min-w-0 truncate text-[12px] text-tertiary sm:inline">
@@ -474,10 +492,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           </DropdownMenu>
 
           {!panelOpen && (
-            <PanelButton
-              label={t('workbench.openPanel')}
-              onClick={() => setPanelOpen(true)}
-            >
+            <PanelButton label={t('workbench.openPanel')} onClick={() => setPanelOpen(true)}>
               <PaneIcon icon={SidebarRightIcon} size={15} />
             </PanelButton>
           )}
@@ -604,9 +619,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                     className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium text-secondary transition-colors hover:bg-(--bg-hover) hover:text-primary"
                   >
                     <AgentMark agent={bot.agentId} size={14} hostId={null} />
-                    <span className="truncate">
-                      {bot.model || agentName(bot.agentId, null)}
-                    </span>
+                    <span className="truncate">{bot.model || agentName(bot.agentId, null)}</span>
                   </button>
                 }
                 voice={false}

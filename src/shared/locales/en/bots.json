@@ -117,6 +117,8 @@
     "emptyTitle": "No work dispatched yet",
     "emptyBody": "Ask {{name}} in chat, or connect a channel plugin or Routine to trigger sessions automatically.",
     "empty": "No work dispatched yet. Ask this Bot in chat, or trigger it from Telegram, Feishu, GitHub or a Routine.",
+    "mainWorkingTitle": "Working in main chat",
+    "mainWorkingBody": "{{name}} is handling this in the main conversation. Dispatched project sessions will appear here when created.",
     "dispatchNow": "Dispatch now",
     "cancel": "Cancel",
     "openSession": "Open session",

@@ -95,6 +95,7 @@ import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/pl
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  isWorkingSessionStatus,
   normalizeBotProjectPath,
   type Bot,
   type BotChangeAction,
@@ -4972,8 +4973,21 @@ export class SessionManager {
   isSessionWorking(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     if (!live) return false
-    const status = live.thread.session.status
-    return status === 'starting' || status === 'running' || status === 'awaiting_permission'
+    return isWorkingSessionStatus(live.thread.session.status)
+  }
+
+  /**
+   * Counts listed live sessions currently working on this host using the same definition as
+   * remote `BotHostTarget.load.workingSessions` (excluding prepared, routine, and task sessions).
+   */
+  countWorkingSessions(): number {
+    let count = 0
+    for (const live of this.live.values()) {
+      if (live.prepared) continue
+      if (live.record.origin === 'routine' || live.record.origin === 'task') continue
+      if (isWorkingSessionStatus(live.thread.session.status)) count++
+    }
+    return count
   }
 
   /**

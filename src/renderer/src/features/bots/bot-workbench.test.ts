@@ -107,4 +107,10 @@ describe('BotWorkbench native shell & design system alignment', () => {
     ) as Record<string, unknown>
     expect(collectKeys(zh)).toEqual(collectKeys(en))
   })
+
+  it('subscribes MemoryTab to memory.changed and auto-refreshes FilesTab on main turn completion (#3306)', () => {
+    expect(panel).toContain('useMemoryChanges(null)')
+    expect(panel).toContain('[bot.id, memoryChanges]')
+    expect(panel).toContain('mainSessionLastTurnEndedAt')
+  })
 })
