@@ -141,6 +141,30 @@
       "description": "Show a notice after a turn when measured prompt cache hits drop sharply.",
       "keywords": "prompt cache hit miss drop notice warning tokens cost"
     },
+    "thoughtExpand": {
+      "name": "Thinking blocks",
+      "description": "Whether reasoning and thinking blocks start collapsed or expanded.",
+      "keywords": "thinking reasoning thought expand collapse initial state",
+      "collapsed": "Collapsed",
+      "expanded": "Expanded"
+    },
+    "autoExpandTools": {
+      "name": "Auto-expand tool calls",
+      "description": "Which tool steps and runs open by default in a thread.",
+      "keywords": "auto expand tool calls default open failed all none collapse",
+      "none": "None",
+      "failed": "Failed",
+      "all": "All"
+    },
+    "autoExpandDepth": {
+      "name": "Expansion depth",
+      "description": "How far auto-expanded steps open: the step list, card details, or full output and diffs.",
+      "descriptionDisabled": "Turn on auto-expand above to choose how far steps open.",
+      "keywords": "expand depth detail full clamp output diff group steps",
+      "groups": "Step list",
+      "details": "Details",
+      "full": "Full"
+    },
     "cloud": {
       "name": "Use Kettu cloud",
       "note": "The services Kettu runs, with a free Kettu account: the relay that reaches this computer from anywhere, iPhone notifications, the web app, sharing to Kettu and problem reports.",

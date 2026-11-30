@@ -19,9 +19,10 @@ import { commandOutput, toolLabel } from './helpers'
 import { fenceBody, numberedRead } from './read-code'
 import { ShellBlock } from './shell-block'
 import { ThoughtSummaryView } from './thought-translation'
-import { useToolCallLabels } from './tool-call-model'
+import { toolCallStatus, useToolCallLabels } from './tool-call-model'
 import { ContentBlock, ToolMedia } from './tool-parts'
 import { useDiffStats } from './use-diff-stats'
+import { expandPrefsKey, shouldAutoExpandFull, useThreadExpandPrefs } from './use-opened'
 
 /**
  * A tool call's details, as sections of its step's card: its command and what it printed, its text
@@ -54,6 +55,9 @@ export const ToolBody = memo(function ToolBody({
   }, [needsFull, sessionId, entryId, attempt])
   const activeError = loadError?.attempt === attempt ? loadError.message : null
   const media = useMemo(() => (entry ? toolMedia(entry) : []), [entry])
+  const prefs = useThreadExpandPrefs()
+  const full = entry ? shouldAutoExpandFull(toolCallStatus(entry.status), prefs) : false
+  const fullKey = expandPrefsKey(prefs)
   if (!entry) return null
   if (needsFull) {
     return activeError ? (
@@ -89,6 +93,8 @@ export const ToolBody = memo(function ToolBody({
               command={command}
               output={output}
               status={entry.status}
+              full={full}
+              fullKey={fullKey}
             />
           </ContextMenuTrigger>
           <ContextMenuContent>
@@ -112,6 +118,8 @@ export const ToolBody = memo(function ToolBody({
             index={output === null ? i : i + 1}
             content={shown}
             projectPath={projectPath}
+            full={full}
+            fullKey={fullKey}
           />
         )
         if (c.type === 'markdown') {
@@ -180,7 +188,9 @@ export const ThoughtBody = memo(function ThoughtBody({
   entryId: string
 }) {
   const entry = useEntry(sessionId, entryId, 'thought')
+  const prefs = useThreadExpandPrefs()
   if (!entry) return null
+  const fullThought = prefs.thoughtExpand === 'expanded' || prefs.autoExpandDepth === 'full'
   return (
     <ThoughtSummaryView
       sessionId={sessionId}
@@ -188,6 +198,8 @@ export const ThoughtBody = memo(function ThoughtBody({
       markdown={entry.markdown}
       streaming={entry.streaming}
       maxHeight={180}
+      defaultOpen={fullThought}
+      resetKey={expandPrefsKey(prefs)}
     />
   )
 })

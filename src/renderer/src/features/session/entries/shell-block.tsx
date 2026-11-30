@@ -48,16 +48,27 @@ export function ShellBlock({
   command,
   output,
   status,
+  full = false,
+  fullKey,
 }: {
   sessionId: string
   projectPath: string
   command: string
   output: string | null
   status: ToolEntry['status']
+  full?: boolean
+  fullKey?: string
 }) {
   const { t } = useTranslation('session')
   const labels = useToolCallLabels()
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useState(full)
+  const [seenKey, setSeenKey] = useState(fullKey)
+  const [seenFull, setSeenFull] = useState(full)
+  if (fullKey !== seenKey || full !== seenFull) {
+    setSeenKey(fullKey)
+    setSeenFull(full)
+    setAll(full)
+  }
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const harness = agentId && isAgentId(agentId) ? harnessOf(agentId) : null
   const exit = useMemo(() => exitOf(output, status, harness), [output, status, harness])
@@ -77,7 +88,12 @@ export function ShellBlock({
     <div data-selectable="" className="ks-shell">
       {whole && (
         <ToolCallSection label={t('toolCall.section.command')} copy={command} labels={labels}>
-          <Clamp maxHeight={COMMAND_MAX_HEIGHT} more={t('tool.showAll')}>
+          <Clamp
+            maxHeight={COMMAND_MAX_HEIGHT}
+            more={t('tool.showAll')}
+            defaultOpen={full}
+            resetKey={fullKey}
+          >
             <pre className="ks-shell-command">{command}</pre>
           </Clamp>
         </ToolCallSection>

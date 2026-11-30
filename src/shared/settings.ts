@@ -33,6 +33,18 @@ export type NewSessionList = (typeof NEW_SESSION_LISTS)[number]
 export const RUNNING_SENDS = ['queue', 'steer'] as const
 export type RunningSend = (typeof RUNNING_SENDS)[number]
 
+/** Which tool calls and runs open by default in a session's thread. */
+export const AUTO_EXPAND_TOOLS = ['none', 'failed', 'all'] as const
+export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
+
+/** How far auto-expanded work in a thread opens: step list, card details, or full content. */
+export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
+export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
+
+/** Whether thinking blocks in a thread start collapsed or expanded. */
+export const THOUGHT_EXPAND_MODES = ['collapsed', 'expanded'] as const
+export type ThoughtExpandMode = (typeof THOUGHT_EXPAND_MODES)[number]
+
 /**
  * The model the requests Kettu makes itself ask: session titles, branch names, outline titles,
  * commit messages and problem report drafts. `small`: a small model of the task's agent, else the
@@ -69,6 +81,9 @@ export interface SettingsFile {
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
+    autoExpandTools: AutoExpandTools // which tool steps and runs open by default
+    autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
+    thoughtExpand: ThoughtExpandMode // whether thinking blocks start collapsed or expanded
     confirmLinks: boolean // ask before opening a site that has no `alwaysOpenIn` entry
     openLinksIn: OpenLinksIn // where a click on a link in a reply opens it
     // By site: its registrable domain, or the whole host when that is the domain. Replaced whole.
@@ -383,6 +398,9 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   thread: {
     outlineSummaries: true,
     promptCacheDropNotice: false,
+    autoExpandTools: 'failed',
+    autoExpandDepth: 'details',
+    thoughtExpand: 'collapsed',
     confirmLinks: true,
     openLinksIn: 'browser',
     alwaysOpenIn: {},

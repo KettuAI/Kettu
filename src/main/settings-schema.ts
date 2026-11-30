@@ -6,6 +6,8 @@ import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import {
   AGENT_NAME_CHARS,
   APP_ICONS,
+  AUTO_EXPAND_DEPTHS,
+  AUTO_EXPAND_TOOLS,
   applyListEdit,
   CODE_SIZES,
   CONFIG_VARIABLES,
@@ -26,6 +28,7 @@ import {
   ONBOARDING_STEPS,
   RUNNING_SENDS,
   SIDEBAR_PAGES,
+  THOUGHT_EXPAND_MODES,
   type AddedAgent,
   type HostSettings,
   type ListEdit,
@@ -278,6 +281,9 @@ const SECTION_FIELDS = {
   thread: {
     outlineSummaries: isBoolean,
     promptCacheDropNotice: isBoolean,
+    autoExpandTools: oneOf(...AUTO_EXPAND_TOOLS),
+    autoExpandDepth: oneOf(...AUTO_EXPAND_DEPTHS),
+    thoughtExpand: oneOf(...THOUGHT_EXPAND_MODES),
     confirmLinks: isBoolean,
     openLinksIn: oneOf('browser', 'session', 'ask'),
     alwaysOpenIn: isLinkSites,

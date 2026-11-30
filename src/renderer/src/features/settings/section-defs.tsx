@@ -136,6 +136,8 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
+  AutoExpandDepthChoice,
+  AutoExpandToolsChoice,
   AutoFixMaxFailures,
   BackgroundFetch,
   BoardPlacement,
@@ -168,6 +170,7 @@ import {
   SidebarHover,
   WebNotificationsNote,
   TextSize,
+  ThoughtExpandChoice,
   WorktreeLocation,
   Zoom,
 } from './sections'
@@ -195,6 +198,7 @@ export function useGeneralSection(): SectionDef {
     noteFor: 'background',
   })
   const thread = group('thread', t('general.groups.thread'))
+  const autoExpandTools = useSettingsStore((s) => s.settings.thread.autoExpandTools)
   const startup = group('startup', t('general.groups.startup'))
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
@@ -321,6 +325,26 @@ export function useGeneralSection(): SectionDef {
         setting: 'general.prompt-cache-drop-notice',
         group: thread,
         render: () => <PromptCacheDropNotice label={t('general.promptCacheDropNotice.name')} />,
+      },
+      {
+        id: 'thought-expand',
+        setting: 'general.thought-expand',
+        group: thread,
+        render: () => <ThoughtExpandChoice label={t('general.thoughtExpand.name')} />,
+      },
+      {
+        id: 'auto-expand-tools',
+        setting: 'general.auto-expand-tools',
+        group: thread,
+        render: () => <AutoExpandToolsChoice label={t('general.autoExpandTools.name')} />,
+      },
+      {
+        id: 'auto-expand-depth',
+        setting: 'general.auto-expand-depth',
+        description:
+          autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
+        group: thread,
+        render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
       },
       {
         id: 'open-at-login',

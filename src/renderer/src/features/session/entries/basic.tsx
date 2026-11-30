@@ -32,6 +32,7 @@ import { PANEL } from './helpers'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { ConfirmedLink } from '../link-confirm'
 import { Markdown } from '../markdown'
@@ -255,6 +256,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
 export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: EntryProps) {
   const entry = useEntry(sessionId, entryId, 'thought')
   const animation = useEntryAnimation(sessionId, entryId)
+  const thoughtExpand = useSettingsStore((s) => s.settings.thread.thoughtExpand)
   if (!entry) return null
   return (
     <ThoughtSummaryView
@@ -263,6 +265,8 @@ export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: E
       markdown={entry.markdown}
       streaming={entry.streaming}
       maxHeight={90}
+      defaultOpen={thoughtExpand === 'expanded'}
+      resetKey={thoughtExpand}
       className={animation}
     />
   )
