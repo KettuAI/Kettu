@@ -3,14 +3,18 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import type { ComputerUseStatus } from '@shared/computer-use'
+import type { Platform } from '@shared/platform'
 import type { HostInfo, HostSettingsPart } from '@shared/remote/host-admin'
 import { hostSettingsPart } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 
+const MAC_PERMISSION_NOTE =
+  'macOS asks for these for Kettu. If screenshots still fail after allowing Screen Recording, quit and reopen Kettu.'
+
 const hostRequests = vi.hoisted(() => vi.fn())
 const localUpdate = vi.hoisted(() => vi.fn())
 
-function stubWindow(client: 'desktop' | 'web') {
+function stubWindow(client: 'desktop' | 'web', hostOs: Platform = 'darwin') {
   const storage = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -27,10 +31,10 @@ function stubWindow(client: 'desktop' | 'web') {
       removeEventListener: () => {},
     }),
     kettu: {
-      platform: 'darwin',
+      platform: hostOs,
       client,
       systemLocale: 'en',
-      hostPlatform: () => 'darwin',
+      hostPlatform: () => hostOs,
       agents: {
         request: vi.fn(() => neverSettle),
         onEvent: () => () => {},
@@ -185,6 +189,7 @@ describe('Computer use section read-only remote and editable local rendering', (
       expect(enHtml).toContain(
         'Computer use settings and permissions can only be changed on Studio Mac.',
       )
+      expect(enHtml).toContain(MAC_PERMISSION_NOTE)
       // Strictly read-only: no switches, no grant/remove/edit buttons anywhere.
       expect(enHtml).not.toContain('<button')
       expect(enHtml).not.toContain('role="switch"')
@@ -311,6 +316,7 @@ describe('Computer use section read-only remote and editable local rendering', (
       expect(localHtml).toContain('Allow…')
       expect(localHtml).toContain('Remove')
       expect(localHtml).toContain('Change the shortcut')
+      expect(localHtml).toContain(MAC_PERMISSION_NOTE)
       expect(localHtml).not.toContain('can only be changed on')
     })
 
@@ -401,7 +407,38 @@ describe('Computer use section read-only remote and editable local rendering', (
       )
       expect(windowsHtml).toContain('Nothing to allow')
       expect(windowsHtml).toContain('No apps yet')
+      expect(windowsHtml).not.toContain(MAC_PERMISSION_NOTE)
       expect(windowsHtml).not.toContain('<button')
+
+      const linuxHtml = renderSection(
+        {
+          t: i18nMod.i18n.getFixedT('en', 'settings'),
+          readOnly: true,
+          support: 'supported',
+          hostName: 'Ubuntu Box',
+          hostParams: { context: 'web', host: 'Ubuntu Box' },
+          targetPlatform: 'linux',
+          knownRemotePlatform: 'linux',
+          enabled: true,
+          pauseOnUse: true,
+          allowedApps: [],
+          status: {
+            driver: true,
+            accessibility: null,
+            screenRecording: null,
+            sessionType: 'wayland',
+            desktop: 'KDE',
+          },
+          statusFailed: false,
+          removeError: null,
+          onReload: () => {},
+          onRemoveApp: () => {},
+        },
+        hostScopeMod.LOCAL_SCOPE,
+      )
+      expect(linuxHtml).toContain('KDE on Wayland')
+      expect(linuxHtml).not.toContain(MAC_PERMISSION_NOTE)
+      expect(linuxHtml).not.toContain('<button')
 
       const linuxFailedHtml = renderSection(
         {
@@ -425,7 +462,160 @@ describe('Computer use section read-only remote and editable local rendering', (
       )
       expect(linuxFailedHtml).toContain('Could not read permissions from Ubuntu Box.')
       expect(linuxFailedHtml).toContain('On')
+      expect(linuxFailedHtml).not.toContain(MAC_PERMISSION_NOTE)
       expect(linuxFailedHtml).not.toContain('<button')
+    })
+  })
+
+  describe('macOS permission note visibility across platforms', () => {
+    async function renderForPlatform(
+      clientOs: Platform,
+      options: {
+        readOnly: boolean
+        targetPlatform: Platform
+        knownRemotePlatform: Platform | null
+        hostName?: string
+        status: ComputerUseStatus | null
+        statusFailed?: boolean
+      },
+    ): Promise<string> {
+      vi.resetModules()
+      stubWindow('desktop', clientOs)
+      const [i18nMod, hostScopeMod, settingsStoreMod, computerSectionMod, rowsMod] =
+        await Promise.all([
+          import('@renderer/lib/i18n'),
+          import('@renderer/stores/host-scope'),
+          import('@renderer/stores/settings'),
+          import('./computer-section'),
+          import('./rows'),
+        ])
+      settingsStoreMod.useSettingsStore.setState({
+        settings: structuredClone(DEFAULT_SETTINGS),
+        loaded: true,
+      })
+      await i18nMod.i18n.changeLanguage('en')
+
+      const hostName = options.hostName ?? ''
+      const section = computerSectionMod.buildComputerUseSection({
+        t: i18nMod.i18n.getFixedT('en', 'settings'),
+        readOnly: options.readOnly,
+        support: 'supported',
+        hostName,
+        hostParams: hostName ? { context: 'web', host: hostName } : {},
+        targetPlatform: options.targetPlatform,
+        knownRemotePlatform: options.knownRemotePlatform,
+        enabled: true,
+        pauseOnUse: true,
+        allowedApps: [],
+        status: options.status,
+        statusFailed: options.statusFailed ?? false,
+        removeError: null,
+        onReload: () => {},
+        onRemoveApp: () => {},
+      })
+      return renderToStaticMarkup(
+        createElement(
+          hostScopeMod.HostScopeContext.Provider,
+          { value: hostScopeMod.LOCAL_SCOPE },
+          createElement(rowsMod.SectionBody, { section }),
+        ),
+      )
+    }
+
+    it('shows the macOS permission note on local macOS only when macOS permissions are displayed', async () => {
+      const macWithPermissions = await renderForPlatform('darwin', {
+        readOnly: false,
+        targetPlatform: 'darwin',
+        knownRemotePlatform: null,
+        status: {
+          driver: true,
+          accessibility: 'granted',
+          screenRecording: 'not-determined',
+          sessionType: null,
+          desktop: null,
+        },
+      })
+      expect(macWithPermissions).toContain('Accessibility')
+      expect(macWithPermissions).toContain('Screen Recording')
+      expect(macWithPermissions).toContain(MAC_PERMISSION_NOTE)
+
+      const macWithoutStatus = await renderForPlatform('darwin', {
+        readOnly: false,
+        targetPlatform: 'darwin',
+        knownRemotePlatform: null,
+        status: null,
+      })
+      expect(macWithoutStatus).not.toContain('Accessibility')
+      expect(macWithoutStatus).not.toContain(MAC_PERMISSION_NOTE)
+    })
+
+    it('hides the macOS permission note on local Linux', async () => {
+      const linuxHtml = await renderForPlatform('linux', {
+        readOnly: false,
+        targetPlatform: 'linux',
+        knownRemotePlatform: null,
+        status: {
+          driver: true,
+          accessibility: null,
+          screenRecording: null,
+          sessionType: 'wayland',
+          desktop: 'KDE',
+        },
+      })
+      expect(linuxHtml).toContain('KDE on Wayland')
+      expect(linuxHtml).not.toContain('Accessibility')
+      expect(linuxHtml).not.toContain('Screen Recording')
+      expect(linuxHtml).not.toContain(MAC_PERMISSION_NOTE)
+    })
+
+    it('hides the macOS permission note on local Windows', async () => {
+      const windowsHtml = await renderForPlatform('win32', {
+        readOnly: false,
+        targetPlatform: 'win32',
+        knownRemotePlatform: null,
+        status: {
+          driver: true,
+          accessibility: null,
+          screenRecording: null,
+          sessionType: null,
+          desktop: null,
+        },
+      })
+      expect(windowsHtml).toContain('Nothing to allow')
+      expect(windowsHtml).not.toContain('Accessibility')
+      expect(windowsHtml).not.toContain('Screen Recording')
+      expect(windowsHtml).not.toContain(MAC_PERMISSION_NOTE)
+    })
+
+    it('shows the macOS permission note for read-only remote macOS hosts from non-macOS clients only when permissions are present', async () => {
+      const remoteMacHtml = await renderForPlatform('linux', {
+        readOnly: true,
+        targetPlatform: 'darwin',
+        knownRemotePlatform: 'darwin',
+        hostName: 'Studio Mac',
+        status: {
+          driver: true,
+          accessibility: 'granted',
+          screenRecording: 'denied',
+          sessionType: null,
+          desktop: null,
+        },
+      })
+      expect(remoteMacHtml).toContain('Accessibility')
+      expect(remoteMacHtml).toContain('Screen Recording')
+      expect(remoteMacHtml).toContain(MAC_PERMISSION_NOTE)
+
+      const remoteMacUnavailableHtml = await renderForPlatform('linux', {
+        readOnly: true,
+        targetPlatform: 'darwin',
+        knownRemotePlatform: 'darwin',
+        hostName: 'Studio Mac',
+        status: null,
+        statusFailed: true,
+      })
+      expect(remoteMacUnavailableHtml).toContain('Could not read permissions from Studio Mac.')
+      expect(remoteMacUnavailableHtml).not.toContain('Accessibility')
+      expect(remoteMacUnavailableHtml).not.toContain(MAC_PERMISSION_NOTE)
     })
   })
 })
