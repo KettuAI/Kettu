@@ -116,7 +116,8 @@ import {
   FULL_ACCESS,
   HELD_MODE,
   SESSION_FLAG_META,
-  lacks,
+  mergePreservedConfig,
+  needsRestore,
   offersFullAccess,
   restoreOrder,
   withAgyModes,
@@ -1850,14 +1851,18 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.onExistingSession(sessionId)
     // Its process started again, without the sub-agents it ran.
     this.subagents?.restarted(sessionId)
+    const previousAccess = this.agy ? this.agyAccess.get(sessionId) : undefined
+    const resumedConfig = this.config(response.configOptions, response.modes)
+    const preserved = previousAccess
+      ? mergePreservedConfig(
+          previousAccess.rawMode !== null
+            ? withModeValue(previousAccess.config, previousAccess.rawMode)
+            : previousAccess.config,
+          resumedConfig,
+        )
+      : resumedConfig
     return {
-      config: this.opened(
-        sessionId,
-        cwd,
-        options,
-        this.config(response.configOptions, response.modes),
-        full,
-      ),
+      config: this.opened(sessionId, cwd, options, preserved, full),
     }
   }
 
@@ -2432,7 +2437,9 @@ export class AcpConnection implements AgentConnection {
         return config
       }
       access.rawMode = currentMode(config) ?? access.rawMode
-      access.config = this.formatAgyConfig(config, access, this.pendingState(sessionId, access))
+      const nextBase =
+        optionId === MODE_OPTION ? mergePreservedConfig(access.config, config) : config
+      access.config = this.formatAgyConfig(nextBase, access, this.pendingState(sessionId, access))
       const pendingSync = this.syncAgyWindowModel(sessionId, access.config, true)
       if (pendingSync) await pendingSync
       return access.config
@@ -2522,10 +2529,9 @@ export class AcpConnection implements AgentConnection {
       // 重启进程期间 agy 会在 session/resume 完成前推送 default 模式，保持重启前模式值与 restarting 提示。
       if (access.switching !== null) {
         const keptMode = currentMode(access.config)
+        const preserved = mergePreservedConfig(access.config, patch.changes.config)
         const stabilized =
-          keptMode !== null && !access.full
-            ? withModeValue(patch.changes.config, keptMode)
-            : patch.changes.config
+          keptMode !== null && !access.full ? withModeValue(preserved, keptMode) : preserved
         patch.changes.config = this.formatAgyConfig(stabilized, access, pending)
         continue
       }
@@ -2602,6 +2608,12 @@ export class AcpConnection implements AgentConnection {
     return win.maxGenPromise
   }
 
+  /** Returns the richest known config for an agy session across connection and target state. */
+  private knownAgyConfig(sessionId: string, access: AgyAccess): ConfigOption[] {
+    const targetConfig = this.targets.get(sessionId)?.context().thread.session.config ?? []
+    return mergePreservedConfig(targetConfig, access.config)
+  }
+
   /**
    * 处理支持完全访问的 agy 会话模式切换：空闲时立即重启进程，有回合或后台任务时挂起并返回待切换状态。
    */
@@ -2615,12 +2627,12 @@ export class AcpConnection implements AgentConnection {
       const hadPending = access.pending !== null
       access.pending = null
       if (full) {
-        access.config = this.formatAgyConfig(access.config, access)
+        access.config = this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access)
         return access.config
       }
       // 取消之前挂起的完全访问切换（重新选中当前已生效模式）时直接清掉 pending，无需再发 RPC。
       if (hadPending && currentMode(access.config) === mode) {
-        access.config = this.formatAgyConfig(access.config, access)
+        access.config = this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access)
         return access.config
       }
       return null
@@ -2708,7 +2720,7 @@ export class AcpConnection implements AgentConnection {
       full: access.full,
       managedAuto: access.managedAuto,
       rawMode: access.rawMode,
-      config: this.formatAgyConfig(access.config, access),
+      config: this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access),
     }
     const was = currentMode(before.config)
     access.switching = mode
@@ -2778,6 +2790,7 @@ export class AcpConnection implements AgentConnection {
       await this.agySessionArgsMeta(sessionId, true),
       full ? { [SESSION_FLAG_META]: true } : undefined,
     )
+    const beforeRawMode = access.rawMode
     this.agyCleanResumes.add(sessionId)
     this.agySuppressedMessages.delete(sessionId)
     let response
@@ -2799,10 +2812,20 @@ export class AcpConnection implements AgentConnection {
     this.readPlan(response._meta)
     this.allowWithoutAsking(sessionId, access.options)
     let config = this.config(response.configOptions, response.modes)
+    const omitted = restoreOrder(values)
+      .filter((option) => !config.some((candidate) => candidate.id === option.id))
+      .map((option) => option.id)
+    if (omitted.length > 0) {
+      this.hooks.log(
+        'warn',
+        `agy session ${sessionId} resume omitted config options (${omitted.join(', ')}); attempting restore`,
+      )
+    }
     for (const option of restoreOrder(values)) {
-      if (!lacks(config, option)) continue
+      if (!needsRestore(config, option)) continue
       try {
-        config = await this.requestConfig(sessionId, option.id, option.value)
+        const updated = await this.requestConfig(sessionId, option.id, option.value)
+        config = mergePreservedConfig(config, updated)
       } catch (error) {
         this.hooks.log(
           'warn',
@@ -2812,10 +2835,28 @@ export class AcpConnection implements AgentConnection {
     }
     const wanted = full || managedAuto ? HELD_MODE : mode
     if (currentMode(config) !== wanted) {
-      config = await this.requestConfig(sessionId, MODE_OPTION, wanted)
+      const modeMissing = currentMode(config) === null
+      try {
+        const updated = await this.requestConfig(sessionId, MODE_OPTION, wanted)
+        config = mergePreservedConfig(config, updated)
+      } catch (error) {
+        if (!(modeMissing && wanted === HELD_MODE && beforeRawMode === HELD_MODE)) {
+          throw error
+        }
+        this.hooks.log(
+          'warn',
+          `agy session ${sessionId} resume omitted mode option and refused ${wanted}: ${(error as Error).message}`,
+        )
+      }
+    }
+    const hadMode = currentMode(config) !== null
+    config = mergePreservedConfig(values, config)
+    if (!hadMode) {
+      config = withModeValue(config, wanted)
     }
     access.rawMode = currentMode(config) ?? wanted
     access.config = this.formatAgyConfig(config, access)
+    this.syncAgyWindowModel(sessionId, access.config, true)
     return access.config
   }
 

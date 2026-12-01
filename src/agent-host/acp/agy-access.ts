@@ -117,3 +117,38 @@ export function lacks(config: readonly ConfigOption[], option: ConfigOption): bo
   const now = config.find((candidate) => candidate.id === option.id)
   return !!now && now.value !== option.value && isConfigValue(now, option.value)
 }
+
+/**
+ * Whether `option` should be re-applied after an Antigravity `session/resume`: either `config`
+ * lists it at a different value (`lacks`), or `session/resume` omitted the option altogether and
+ * we should still attempt to restore the previously selected value.
+ */
+export function needsRestore(config: readonly ConfigOption[], option: ConfigOption): boolean {
+  const now = config.find((candidate) => candidate.id === option.id)
+  if (!now) return true
+  return now.value !== option.value && isConfigValue(now, option.value)
+}
+
+/**
+ * Merges `next` over `previous`, preserving previously known options that `next` omitted.
+ * Matching options are replaced in place to keep their order, and new options are appended.
+ */
+export function mergePreservedConfig(
+  previous: readonly ConfigOption[],
+  next: readonly ConfigOption[],
+): ConfigOption[] {
+  if (previous.length === 0) return [...next]
+  if (next.length === 0) return [...previous]
+  const byId = new Map<string, ConfigOption>()
+  for (const option of next) byId.set(option.id, option)
+  const merged: ConfigOption[] = []
+  const seen = new Set<string>()
+  for (const option of previous) {
+    merged.push(byId.get(option.id) ?? option)
+    seen.add(option.id)
+  }
+  for (const option of next) {
+    if (!seen.has(option.id)) merged.push(option)
+  }
+  return merged
+}

@@ -927,7 +927,13 @@ function flaggedAgy(
   let turn: Promise<void> = Promise.resolve()
   let during: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
   let resuming: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
-  let settingConfig: ((configId: string, value: string) => Promise<void> | void) | null = null
+  let resumeConfig: (() => ReturnType<typeof options> | undefined) | null = null
+  let settingConfig:
+    | ((
+        configId: string,
+        value: string,
+      ) => Promise<ReturnType<typeof options> | void> | ReturnType<typeof options> | void)
+    | null = null
   let stopReason: 'end_turn' | 'cancelled' = 'end_turn'
   const baseValues = {
     model: defaults.model ?? 'gemini',
@@ -985,14 +991,15 @@ function flaggedAgy(
       }
       Object.assign(values, baseValues)
       await resuming?.(ctx.client, ctx.params.sessionId)
-      return { configOptions: options() }
+      const override = resumeConfig ? resumeConfig() : options()
+      return override === undefined ? {} : { configOptions: override }
     })
     .onRequest(methods.agent.session.setConfigOption, async (ctx) => {
       const { configId, value } = ctx.params as { configId: keyof typeof values; value: string }
       sent.push({ method: `set ${configId}=${value}`, params: ctx.params as never })
-      await settingConfig?.(configId, value)
+      const override = await settingConfig?.(configId, value)
       values[configId] = value
-      return { configOptions: options() }
+      return { configOptions: override ?? options() }
     })
     .onRequest(methods.agent.session.prompt, async (ctx) => {
       sent.push({ method: 'prompt', params: ctx.params as never })
@@ -1019,7 +1026,17 @@ function flaggedAgy(
   const onResume = (run: (client: AgentContext, sessionId: string) => Promise<void>) => {
     resuming = run
   }
-  const onSetConfig = (run: ((configId: string, value: string) => Promise<void> | void) | null) => {
+  const onResumeConfig = (run: (() => ReturnType<typeof options> | undefined) | null) => {
+    resumeConfig = run
+  }
+  const onSetConfig = (
+    run:
+      | ((
+          configId: string,
+          value: string,
+        ) => Promise<ReturnType<typeof options> | void> | ReturnType<typeof options> | void)
+      | null,
+  ) => {
     settingConfig = run
   }
   const setStopReason = (reason: 'end_turn' | 'cancelled') => {
@@ -1031,6 +1048,7 @@ function flaggedAgy(
     hold,
     send,
     onResume,
+    onResumeConfig,
     onSetConfig,
     setStopReason,
     methods: () => sent.map((item) => item.method),
@@ -1472,6 +1490,98 @@ describe("agy's full access", () => {
     const finalConfig = target.context().thread.session.config
     expect(valueOf(finalConfig, 'thought_level')).toBe('high')
     expect(valueOf(finalConfig, 'mode')).toBe(FULL)
+    connection.close()
+  })
+
+  it('re-applies and restores model and thought_level when session/resume omits them (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo', { mcpServers: MCP })
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'medium')
+    sent.length = 0
+
+    // Reproduce upstream agy 1.5.20 session/resume returning only the mode option.
+    agy.onResumeConfig(() => [agyModes('default')])
+
+    const full = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(agy.methods()).toEqual(['resume', 'set model=claude', 'set thought_level=medium'])
+    expect([valueOf(full, 'model'), valueOf(full, 'thought_level'), valueOf(full, 'mode')]).toEqual(
+      ['claude', 'medium', FULL],
+    )
+    connection.close()
+  })
+
+  it('preserves previously known config options when session/resume omits them and setConfigOption refuses (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo', { mcpServers: MCP })
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'medium')
+    sent.length = 0
+
+    agy.onResumeConfig(() => [agyModes('default')])
+    agy.onSetConfig((configId) => {
+      if (configId === 'model' || configId === 'thought_level') {
+        throw new RequestError(-32602, `invalid_params: ${configId}`)
+      }
+      return [agyModes('default')]
+    })
+
+    const full = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(agy.methods()).toEqual(['resume', 'set model=claude', 'set thought_level=medium'])
+    expect([valueOf(full, 'model'), valueOf(full, 'thought_level'), valueOf(full, 'mode')]).toEqual(
+      ['claude', 'medium', FULL],
+    )
+    expect(full.find((option) => option.id === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'gemini',
+      'claude',
+    ])
+    connection.close()
+  })
+
+  it('preserves previously known config options when session/resume returns empty configOptions (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo', { mcpServers: MCP })
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'low')
+    sent.length = 0
+
+    agy.onResumeConfig(() => [])
+    agy.onSetConfig(() => [])
+
+    const full = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(agy.methods()).toEqual([
+      'resume',
+      'set model=claude',
+      'set thought_level=low',
+      'set mode=default',
+    ])
+    expect([valueOf(full, 'model'), valueOf(full, 'thought_level'), valueOf(full, 'mode')]).toEqual(
+      ['claude', 'low', FULL],
+    )
+    connection.close()
+  })
+
+  it('preserves previously known config options on direct resumeSession when upstream omits them (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'medium')
+
+    agy.onResumeConfig(() => [agyModes('default')])
+    const { config } = await connection.resumeSession(sessionId, '/repo', { fullAccess: true })
+    expect([
+      valueOf(config, 'model'),
+      valueOf(config, 'thought_level'),
+      valueOf(config, 'mode'),
+    ]).toEqual(['claude', 'medium', FULL])
     connection.close()
   })
 })
