@@ -20,7 +20,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
-import { sortedBots, useBotsStore } from '@renderer/stores/bots'
+import { sortedBots, useBotsStore, type BotChannelGraceMap } from '@renderer/stores/bots'
 import { openBot, openBotEditor, openSession, useViewStore } from '@renderer/stores/view'
 import { botSidebarSubtitle, connectedChannelLabels } from './bot-group-model'
 
@@ -52,6 +52,7 @@ export function BotsGroup() {
   const byId = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
   const channels = useBotsStore((s) => s.channels)
+  const channelGrace = useBotsStore((s) => s.channelGrace)
   const loaded = useBotsStore((s) => s.loaded)
   const main = useViewStore((s) => s.main)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -127,6 +128,7 @@ export function BotsGroup() {
                 key={bot.id}
                 bot={bot}
                 channels={channels}
+                channelGrace={channelGrace}
                 active={active}
                 items={items}
                 open={isOpen}
@@ -143,6 +145,7 @@ export function BotsGroup() {
 function BotSidebarRow({
   bot,
   channels,
+  channelGrace,
   active,
   items,
   open,
@@ -150,6 +153,7 @@ function BotSidebarRow({
 }: {
   bot: BotView
   channels: BotChannelView[]
+  channelGrace: BotChannelGraceMap
   active: boolean
   items: BotRequest[]
   open: boolean
@@ -161,7 +165,10 @@ function BotSidebarRow({
   )
   const hasChildren = activeItems.length > 0
 
-  const connectedChannels = useMemo(() => connectedChannelLabels(bot, channels), [bot, channels])
+  const connectedChannels = useMemo(
+    () => connectedChannelLabels(bot, channels, channelGrace),
+    [bot, channels, channelGrace],
+  )
   const subtitle = botSidebarSubtitle(bot, connectedChannels, t)
 
   return (
