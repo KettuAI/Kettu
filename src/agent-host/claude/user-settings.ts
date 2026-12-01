@@ -14,7 +14,7 @@ import {
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import { isObject, readSettings, writeSettings } from '../settings-file'
-import { availableModes, defaultModeFromSettings } from './config'
+import { allowsBypassPermissions, availableModes, defaultModeFromSettings } from './config'
 import type { PermissionMode } from './sdk'
 
 /** A model the agent lists: its id as the settings key it, and the name it shows. */
@@ -208,7 +208,7 @@ async function readSettingsQuiet(file: string): Promise<Record<string, unknown>>
 export async function readClaudeDefaultMode(
   userSettingsFile: string,
   cwd: string | null = null,
-  allowBypass: boolean = process.getuid?.() !== 0,
+  allowBypass: boolean = allowsBypassPermissions(),
 ): Promise<PermissionMode> {
   const modes = availableModes(allowBypass)
   let current = defaultModeFromSettings(await readSettingsQuiet(userSettingsFile), allowBypass)

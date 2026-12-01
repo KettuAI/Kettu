@@ -176,6 +176,7 @@ import {
   writeGlmKey,
 } from './glm/credentials'
 import { readAccountBalance, type AccountBalance } from './dsh/balance'
+import { allowsBypassPermissions } from './claude/config'
 import {
   readClaudeDefaultMode,
   readClaudeSettings,
@@ -6910,13 +6911,18 @@ export class AgentManager {
 
   /**
    * Whether `agentId` can offer Full access on this host right now. Claude Code disables
-   * `bypassPermissions` when running as root; Antigravity depends on the initialized session
-   * router flag.
+   * `bypassPermissions` when running as root unless `IS_SANDBOX=1` is set in its environment;
+   * Antigravity depends on the initialized session router flag.
    */
   offersFullAccess(agentId: AgentId): boolean {
     const harness = harnessOf(agentId)
     if (!isRanked(harness)) return false
-    if (harness === 'claude-code') return process.getuid?.() !== 0
+    if (harness === 'claude-code') {
+      const slot = this.slots.get(agentId)
+      const live = slot?.runtime?.connection
+      if (live?.offersFullAccess) return live.offersFullAccess()
+      return allowsBypassPermissions(slot ? this.startEnv(slot) : this.deps.env.agentEnv(agentId))
+    }
     if (harness === 'antigravity') {
       const live = this.slots.get(agentId)?.runtime?.connection
       if (live?.offersFullAccess) return live.offersFullAccess()
@@ -6944,7 +6950,11 @@ export class AgentManager {
       }
     }
     try {
-      return await readClaudeDefaultMode(this.settingsFile(slot), cwd)
+      return await readClaudeDefaultMode(
+        this.settingsFile(slot),
+        cwd,
+        this.offersFullAccess(agentId),
+      )
     } catch {
       return harnessDefaultMode(harness)
     }
