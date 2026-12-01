@@ -357,4 +357,15 @@ describe('side-panel glide DOM geometry and compositor contract', () => {
     expect(areaTsx).toContain('kp-glide-wing-clip')
     expect(areaTsx).toContain('cancelGlide()')
   })
+
+  it('locks split-close panel width with !important over react-resizable-panels inline width', () => {
+    const css = readRenderer('src/styles/affect.css')
+    const match = css.match(
+      /\.kettu-pane-area\[data-glide='close'\]\[data-glide-ready='split'\]\s*>\s*\[data-panel\]:not\(#content\)\s*\{([^}]*)\}/,
+    )
+    expect(match).not.toBeNull()
+    const body = match![1]!
+    expect(body).toMatch(/\bflex:\s*none\s*!important;/)
+    expect(body).toMatch(/\bwidth:\s*var\(--kp-glide-w,\s*0px\)\s*!important;/)
+  })
 })

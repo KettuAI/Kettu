@@ -1299,7 +1299,8 @@ li[data-row-exit='dust'] > * {
   inset: 0 0 0 auto;
   z-index: 2;
   flex: none !important;
-  width: var(--kp-glide-w, 0px);
+  /* Override react-resizable-panels' inline width: auto so wide content cannot expand the panel. */
+  width: var(--kp-glide-w, 0px) !important;
   pointer-events: none;
   will-change: transform;
   animation: kp-glide-close-panel 420ms var(--ease) both;
