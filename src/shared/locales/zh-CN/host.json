@@ -2000,6 +2000,13 @@
     "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
     "nameTooLong": "项目名称最多 {{max}} 个字符"
   },
+  "paths": {
+    "alreadyExists": "这里已经存在名为“{{name}}”的文件夹或文件",
+    "permissionDenied": "无法在 {{path}} 中创建文件夹：没有权限",
+    "parentNotFound": "上级文件夹不存在：{{path}}",
+    "parentNotFolder": "不是文件夹：{{path}}",
+    "invalidName": "无效的文件夹名称：{{name}}"
+  },
   "process": {
     "toolTimedOut": "{{name}} 没有在 {{ms}} 毫秒内完成"
   },

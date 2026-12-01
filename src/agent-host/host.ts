@@ -256,7 +256,7 @@ import type { GitServiceApi, GitServiceDeps } from './git/api'
 import { createExec, type ExecRunner } from './git/exec'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
-import { completePath, listDrives } from './path-completion'
+import { completePath, createDirectory, listDrives } from './path-completion'
 import { folderName, pathKey, samePath } from './paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
@@ -5945,6 +5945,8 @@ export class AgentHost {
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.drives': () => listDrives(this.options.platform),
+      'paths.mkdir': ({ parent, name }) =>
+        createDirectory(parent, name, this.options.platform, this.options.homeDir ?? os.homedir()),
       'sessions.list': ({ projectPath, since }) =>
         since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
       'sessions.create': async (params, { portId, device }) => {

@@ -110,7 +110,7 @@ export function isProjectMenuItemDisabled(
 export type NoProjectMenuItem = 'newSession' | 'pin' | 'showArchived'
 
 export interface NoProjectMenuContext {
-  /** Scratch sessions start on this computer only. */
+  /** True when the No project group belongs to this computer. */
   local: boolean
   /** Whether the host supports pinning the No project group. */
   canPin: boolean
@@ -121,7 +121,7 @@ export interface NoProjectMenuContext {
 /** The groups a No project row's menu shows, with no empty groups. */
 export function noProjectMenuGroups(ctx: NoProjectMenuContext): NoProjectMenuItem[][] {
   const groups: NoProjectMenuItem[][] = [
-    [...(ctx.local ? (['newSession'] as const) : []), ...(ctx.canPin ? (['pin'] as const) : [])],
+    ['newSession', ...(ctx.canPin ? (['pin'] as const) : [])],
     ['showArchived'],
   ]
   return groups.filter((group) => group.length > 0)
@@ -134,7 +134,6 @@ export function isNoProjectMenuItemDisabled(
 ): boolean {
   switch (item) {
     case 'newSession':
-      return false
     case 'pin':
     case 'showArchived':
       return ctx.away

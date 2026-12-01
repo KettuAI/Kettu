@@ -36,6 +36,10 @@ export function AddProjectButton({ hostId = null }: { hostId?: string | null }) 
             setBrowsing(false)
             newSession(path)
           }}
+          onNoProject={() => {
+            setBrowsing(false)
+            newSession(null, true, hostId)
+          }}
         />
       )}
     </>

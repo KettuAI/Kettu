@@ -536,14 +536,11 @@ function ProjectGroup({
   const folderLabel = folderSummary ? folderStatusText(t, folderSummary.counts) : undefined
   if (!project && tree.length === 0) return null
   const limited = limitRows(rows, allShown, (row) => rowInSight(row, shownId))
-  const local = hostId === null
-
   const toggle = () => toggleGroup(key)
   const groupStop = stop?.kind === 'group' && stop.key === key
   const tabStopId = stop?.kind === 'session' ? stop.id : null
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
-  // New session starts No project sessions on this computer only.
-  const canStart = !project?.missing && !away && (!!project || local)
+  const canStart = !project?.missing && !away
 
   const row = (
     <button
@@ -727,7 +724,7 @@ function ProjectGroup({
               tabIndex={-1}
               aria-label={newLabel}
               title={newLabel}
-              onClick={() => newSession(projectPath, !project)}
+              onClick={() => newSession(projectPath, !project, hostId)}
               className="ui-as-chat-row__tool"
             >
               <Glyph icon={Add01Icon} size={14} />

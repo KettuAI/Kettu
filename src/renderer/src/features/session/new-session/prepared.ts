@@ -192,13 +192,16 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
   })
   const picks = picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
   try {
-    const summary = await host('sessions.prepare', {
+    const prepareParams = {
       agentId: t.agentId,
       projectPath: t.projectPath,
       ...(t.parentId ? { parentId: t.parentId } : {}),
       ...(picks && Object.keys(picks).length > 0 ? { options: picks } : {}),
       ...(replace ? { replace: true } : {}),
-    })
+    }
+    const summary = await (t.projectPath === null && !t.parentId && t.hostId !== null
+      ? hostAt(t.hostId, 'sessions.prepare', prepareParams)
+      : host('sessions.prepare', prepareParams))
     if (token !== prepareToken || useAgentOptionsStore.getState().prepared?.key !== key) {
       // Left for another agent or folder meanwhile, or superseded by a newer prepare/discard.
       discard(summary.id)

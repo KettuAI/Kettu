@@ -37,7 +37,14 @@ import {
 } from '@renderer/features/session/composer/attachments'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
 import { toast } from '@renderer/components/ui/toast'
-import { errorCode, errorMessage, forgetSessionHost, host, hostAt } from '@renderer/lib/host'
+import {
+  errorCode,
+  errorMessage,
+  forgetSessionHost,
+  host,
+  hostAt,
+  sessionHost,
+} from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { sessionStarted } from '@renderer/features/session/new-session/prepared'
@@ -92,6 +99,8 @@ export interface PendingSession {
   /** The pane that showed New session and shows the session, wherever the focus goes. */
   paneId: string
   agentId: AgentId
+  /** The host the session is being created on (null for this computer). */
+  hostId?: string | null
   projectPath: string | null // null: No project, whose folder the host makes
   parentId: string | null
   /** The first message, from the New session screen, sent once the session exists. */
@@ -133,32 +142,48 @@ export async function openProjectDialog(): Promise<void> {
  * The New session screen, with the default agent, in the given project or the selected one; with
  * No project when asked, or when the selected folder is a scratch session's.
  */
-export function newSession(projectPath: string | null = null, noProject = false): void {
-  openNewSession(...newSessionStart(projectPath, noProject))
+export function newSession(
+  projectPath: string | null = null,
+  noProject = false,
+  hostId?: string | null,
+): void {
+  openNewSession(...newSessionStart(projectPath, noProject, hostId))
 }
 
 /**
  * New session as `newSession` opens it, in place of what the main area showed, such as a session
  * that went; Settings stays as it is.
  */
-export function newSessionInPlace(projectPath: string | null = null, noProject = false): void {
-  placeNewSession(...newSessionStart(projectPath, noProject))
+export function newSessionInPlace(
+  projectPath: string | null = null,
+  noProject = false,
+  hostId?: string | null,
+): void {
+  placeNewSession(...newSessionStart(projectPath, noProject, hostId))
 }
 
 function newSessionStart(
   projectPath: string | null,
   noProject: boolean,
-): [string | null, AgentId | null, boolean] {
+  hostId?: string | null,
+): [string | null, AgentId | null, boolean, string | null | undefined] {
   const { projectPath: selected, newSessionDraft } = useViewStore.getState()
   const inScratch =
     !newSessionDraft &&
     projectPath === null &&
     selected !== null &&
     isScratchFolder(useSessionsStore.getState().byId, selected)
+  const resolvedHost =
+    hostId !== undefined
+      ? hostId
+      : inScratch && selected !== null
+        ? hostOfPath(selected)
+        : undefined
   return [
     projectPath,
     useSettingsStore.getState().settings.general.defaultAgent,
     noProject || inScratch,
+    resolvedHost,
   ]
 }
 
@@ -207,7 +232,7 @@ function removedWhileStarting(error: unknown): boolean {
   return errorCode(error) === 'not_found' && data?.reason === REMOVED_WHILE_STARTING
 }
 
-/** Starts a session in the project, or with a null `projectPath` in a scratch folder. */
+/** Starts a session in the project, or with a null `projectPath` in a scratch folder on `targetHostId`. */
 export async function createSession(
   agentId: AgentId,
   projectPath: string | null,
@@ -218,11 +243,15 @@ export async function createSession(
   paneId: string = newSessionAt() ?? '',
   worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
   role: string | null = null,
+  targetHostId: string | null = null,
 ): Promise<void> {
+  const hostId =
+    projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
   usePendingSession.setState({
     pending: {
       paneId,
       agentId,
+      hostId,
       projectPath,
       parentId,
       prompt,
@@ -251,7 +280,7 @@ export async function createSession(
     setDraftArtifactAttachments(NEW_SESSION_DRAFT, [])
   }
   try {
-    const summary = await host('sessions.create', {
+    const createParams = {
       agentId,
       projectPath,
       ...(parentId ? { parentId } : {}),
@@ -260,8 +289,10 @@ export async function createSession(
       ...(preparedId ? { preparedId } : {}),
       ...(worktree ? { worktree } : {}),
       ...(role ? { role } : {}),
-    })
-    const hostId = projectPath === null ? null : hostOfPath(projectPath)
+    }
+    const summary = await (projectPath === null && !parentId && hostId !== null
+      ? hostAt(hostId, 'sessions.create', createParams)
+      : host('sessions.create', createParams))
     // Drop the prepared session once a session starts: if adopted it is now that session, and if
     // a fresh session started instead (such as a new worktree or role), discard it without keeping
     // one-off choices like permission mode for the next New session.
@@ -315,10 +346,12 @@ export async function createSession(
       pending: {
         paneId,
         agentId,
+        hostId,
         projectPath,
         parentId,
         prompt,
         options,
+        ...(role ? { role } : {}),
         error: { message: errorMessage(error), code: errorCode(error) },
       },
     })
@@ -453,6 +486,7 @@ export function startNewSession(
   preparedId: string | null = null,
   worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
   role: string | null = null,
+  hostId: string | null = null,
 ): Promise<void> {
   const { main } = useViewStore.getState()
   const parent =
@@ -481,6 +515,7 @@ export function startNewSession(
         undefined,
         worktree,
         role,
+        hostId,
       )
 }
 
@@ -526,6 +561,7 @@ export function retryPendingSession(): void {
       pending.paneId,
       null,
       pending.role ?? null,
+      pending.hostId ?? null,
     )
   }
 }
@@ -711,7 +747,7 @@ export async function removeEmptySessions(): Promise<void> {
 
 /** After the shown session goes: New session where it ran, with No project for a scratch one. */
 export function leaveSession(summary: SessionSummary | undefined): void {
-  if (summary?.scratch) newSessionInPlace(null, true)
+  if (summary?.scratch) newSessionInPlace(null, true, hostOfSession(summary))
   else newSessionInPlace(summary?.projectPath ?? null)
 }
 

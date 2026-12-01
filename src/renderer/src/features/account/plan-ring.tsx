@@ -144,7 +144,7 @@ function useShownAgent(): {
     if (main.kind === 'new') {
       if (!main.agentId) return { hasAgent: true, agent: null }
       const hostId = main.noProject
-        ? null
+        ? (main.hostId ?? null)
         : projectPath
           ? hostOfPath(projectPath)
           : (main.hostId ?? null)

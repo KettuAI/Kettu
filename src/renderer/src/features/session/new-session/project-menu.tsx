@@ -20,80 +20,29 @@ import {
 } from '@renderer/components/ui/combobox'
 import { InputGroupAddon } from '@renderer/components/ui/input-group'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { isAway, useOtherHost, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
-import { activeProjects, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { isAway, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
+import {
+  activeProjects,
+  noProjectKey,
+  projectFolders,
+  useProjectsStore,
+} from '@renderer/stores/projects'
 import { chooseNewSessionProject } from '@renderer/stores/view'
 import { projectNameHints } from '../project-names'
 import { HostFolderDialog } from './host-folder-dialog'
-
-// The values of the No project and Open project… items, which no project's path can take.
-const NO_PROJECT = '\0no-project'
-const OPEN_PROJECT = '\0open-project'
-// Open project on <host>..., followed by the host's id.
-const OPEN_ON = '\0open-on:'
-
-interface ProjectGroup {
-  value: 'none' | 'recent' | 'open' | `host:${string}`
-  /** With other hosts added, the host of a group of projects, null being this computer. */
-  hostId?: string | null
-  items: string[]
-}
-
-/**
- * The groups of the menu: No project, the projects, by host once there are others, and Open. With
- * `scope`, one host's projects alone (null being this computer), and No project only on this one.
- */
-function projectGroups(
-  projects: readonly Project[],
-  hosts: readonly OtherHost[],
-  scope?: string | null,
-): ProjectGroup[] {
-  if (scope !== undefined) {
-    const online = hosts.some((h) => h.id === scope && h.connection.state === 'online')
-    const scoped: ProjectGroup[] = [
-      ...(scope === null ? [{ value: 'none' as const, items: [NO_PROJECT] }] : []),
-      {
-        value: 'recent',
-        items: projects.filter((p) => hostOfPath(p.path) === scope).map((p) => p.path),
-      },
-      {
-        value: 'open',
-        items: scope === null ? [OPEN_PROJECT] : online ? [`${OPEN_ON}${scope}`] : [],
-      },
-    ]
-    return scoped.filter((group) => group.items.length > 0)
-  }
-  if (hosts.length === 0) {
-    return [
-      { value: 'none', items: [NO_PROJECT] },
-      { value: 'recent', items: projects.map((p) => p.path) },
-      { value: 'open', items: [OPEN_PROJECT] },
-    ]
-  }
-  const of = (hostId: string | null) =>
-    projects.filter((p) => hostOfPath(p.path) === hostId).map((p) => p.path)
-  const byHost: ProjectGroup[] = [
-    { value: 'host:', hostId: null, items: of(null) },
-    ...hosts.map((h): ProjectGroup => ({ value: `host:${h.id}`, hostId: h.id, items: of(h.id) })),
-  ]
-  return [
-    { value: 'none', items: [NO_PROJECT] },
-    ...byHost.filter((group) => group.items.length > 0),
-    {
-      value: 'open',
-      items: [
-        OPEN_PROJECT,
-        ...hosts.filter((h) => h.connection.state === 'online').map((h) => `${OPEN_ON}${h.id}`),
-      ],
-    },
-  ]
-}
+import {
+  NO_PROJECT,
+  OPEN_ON,
+  OPEN_PROJECT,
+  projectGroups,
+  type ProjectGroup,
+} from './project-menu-model'
 
 /**
  * The route line's project: No project, then the projects by name, most recently opened first,
@@ -169,6 +118,22 @@ export function ProjectMenu({
     }
   }
 
+  const syncRemoteNoProject = (targetHost: string | null) => {
+    if (!targetHost) return
+    const store = useProjectsStore.getState()
+    if (store.noProjects[noProjectKey(targetHost)] !== undefined) return
+    void hostAt(targetHost, 'projects.noProject', undefined)
+      .then((noProjectState) =>
+        useProjectsStore.getState().setNoProject(targetHost, noProjectState),
+      )
+      .catch(() => {})
+  }
+  const selectNoProject = (targetHost: string | null) => {
+    syncRemoteNoProject(targetHost)
+    if (onChoose) onChoose(null)
+    else chooseNewSessionProject(null, targetHost)
+  }
+
   return (
     <Combobox
       items={groups}
@@ -178,7 +143,7 @@ export function ProjectMenu({
         else if (value?.startsWith(OPEN_ON)) {
           onError(null)
           setBrowsing({ hostId: value.slice(OPEN_ON.length), open: true })
-        } else if (value === NO_PROJECT) choose(null)
+        } else if (value === NO_PROJECT) selectNoProject(host ?? null)
         else if (value) choose(value)
       }}
       itemToStringLabel={label}
@@ -274,7 +239,7 @@ export function ProjectMenu({
               <ComboboxGroup key={group.value} items={group.items}>
                 <ComboboxCollection>
                   {(value: string) => (
-                    <ComboboxItem key={value} value={value}>
+                    <ComboboxItem key={value} value={value} disabled={scopeAway}>
                       <Glyph icon={NO_PROJECT_ICON} className="kettu-menu-mark" />
                       {t('newSession.noProject')}
                     </ComboboxItem>
@@ -365,6 +330,15 @@ export function ProjectMenu({
           setBrowsing((b) => (b ? { ...b, open: false } : b))
           choose(path)
         }}
+        onNoProject={
+          !onChoose || host !== undefined
+            ? () => {
+                const targetHost = browsing?.hostId ?? host ?? null
+                setBrowsing((b) => (b ? { ...b, open: false } : b))
+                selectNoProject(targetHost)
+              }
+            : undefined
+        }
       />
     </Combobox>
   )

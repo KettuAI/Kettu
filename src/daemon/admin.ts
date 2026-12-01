@@ -182,6 +182,7 @@ export async function startDaemonAdmin({
         partThumbnails: false,
         pinnedModels: true,
         drives: true,
+        mkdir: true,
         computerUse: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],

@@ -408,7 +408,7 @@ describe('ProjectMenuItems', () => {
 })
 
 describe('NoProjectMenuItems', () => {
-  it('opens the remote host archived page from a remote No project row', async () => {
+  it('starts a remote No project session and opens the remote host archived page from a remote No project row', async () => {
     const { NoProjectMenuItems } = await import('./project-menu')
 
     renderToStaticMarkup(
@@ -421,16 +421,20 @@ describe('NoProjectMenuItems', () => {
     )
 
     expect(recordedItems.map((item) => item.text)).toEqual([
+      'project.menu.newSessionMod+N',
       'project.menu.pinNoProject',
       'project.menu.showArchived',
     ])
     expect(recordedItems.every((item) => !item.disabled)).toBe(true)
 
+    recordedItems.find((item) => item.text.startsWith('project.menu.newSession'))!.onClick?.()
+    expect(newSessionMock).toHaveBeenCalledWith(null, true, HOST_A)
+
     recordedItems.find((item) => item.text === 'project.menu.showArchived')!.onClick?.()
     expect(openHostSettingsItemMock).toHaveBeenCalledWith(HOST_A, 'archived', null)
   })
 
-  it('keeps showArchived available for older remote hosts without No project pinning and disables when away', async () => {
+  it('keeps newSession and showArchived available for older remote hosts without No project pinning and disables when away', async () => {
     const { NoProjectMenuItems } = await import('./project-menu')
 
     renderToStaticMarkup(
@@ -442,8 +446,10 @@ describe('NoProjectMenuItems', () => {
       }),
     )
 
-    expect(recordedItems).toHaveLength(1)
-    expect(recordedItems[0]!.text).toBe('project.menu.showArchived')
-    expect(recordedItems[0]!.disabled).toBe(true)
+    expect(recordedItems.map((item) => item.text)).toEqual([
+      'project.menu.newSessionMod+N',
+      'project.menu.showArchived',
+    ])
+    expect(recordedItems.every((item) => item.disabled)).toBe(true)
   })
 })

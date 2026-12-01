@@ -37,10 +37,13 @@ import { SignIn } from './sign-in'
 export function PendingSessionView({ pending }: { pending: PendingSession }) {
   const { t } = useTranslation('session')
   // The host the create goes to.
-  const hostId = routeOf('sessions.create', {
-    projectPath: pending.projectPath,
-    parentId: pending.parentId,
-  })
+  const hostId =
+    pending.hostId !== undefined
+      ? pending.hostId
+      : routeOf('sessions.create', {
+          projectPath: pending.projectPath,
+          parentId: pending.parentId,
+        })
   const name = agentName(pending.agentId, hostId)
   const installing = useAgentsStore(
     (s) => agentsOn(s, hostId).byId[pending.agentId]?.state === 'installing',

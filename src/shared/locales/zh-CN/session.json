@@ -991,7 +991,24 @@
       "open": "打开",
       "thisPc": "此电脑",
       "drives": "驱动器",
-      "noDrives": "没有找到驱动器。"
+      "noDrives": "没有找到驱动器。",
+      "newFolder": "新建文件夹",
+      "newFolderLabel": "新文件夹名称",
+      "newFolderPlaceholder": "文件夹名称",
+      "createFolder": "创建",
+      "cancelNewFolder": "取消",
+      "noProjectHint": "在 {{host}} 的临时工作区中开始",
+      "folderError": {
+        "empty": "请输入文件夹名称。",
+        "dot": "文件夹名称不能为“.”或“..”。",
+        "separator": "文件夹名称不能包含路径分隔符。",
+        "nul": "文件夹名称无效。",
+        "control": "文件夹名称不能包含控制字符。",
+        "tooLong": "文件夹名称过长。",
+        "windowsChars": "Windows 下文件夹名称不能包含 < > : \" | ? *。",
+        "windowsTrailing": "Windows 下文件夹名称不能以句点或空格结尾。",
+        "windowsReserved": "该名称为 Windows 保留名称。"
+      }
     },
     "role": {
       "group": "角色",

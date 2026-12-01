@@ -1764,6 +1764,9 @@ export interface HostContract {
   // A Windows host's drives that answer now, by their roots (`C:\`), to go up past a drive's root;
   // other systems list none. Older hosts lack it, as their info's `drives` says.
   'paths.drives': { params: void; result: string[] }
+  // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
+  // lack it, as their info's `mkdir` says.
+  'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
   // 省略 `since` 时保持兼容返回全量数组；传入 `since` 时返回增量同步结构（含当前修订号与删除墓碑）。
   'sessions.list': {
     params: { projectPath?: string; since?: number }
@@ -3093,6 +3096,7 @@ export const HOST_METHODS = [
   'projects.setWorktreeSettings',
   'paths.complete',
   'paths.drives',
+  'paths.mkdir',
   'sessions.list',
   'sessions.create',
   'sessions.prepare',

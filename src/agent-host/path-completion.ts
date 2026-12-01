@@ -1,12 +1,16 @@
 // `paths.complete`: what a device typing a path on the host is offered, the entries of the folder
 // the typed path's last part is in that start with it. It only reads, and lists nothing where the
-// folder cannot be read. `paths.drives`: the drives of a Windows host, to go up past a drive's root.
+// folder cannot be read. `paths.drives`: the drives of a Windows host, to go up past a drive's
+// root. `paths.mkdir`: creates a single folder inside an existing parent directory on the host.
 
-import { readdir, stat } from 'node:fs/promises'
+import { mkdir, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { folderNameErrorMessage, validateFolderName } from '@shared/folder-name'
 import type { Platform } from '@shared/platform'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { isExecutableFile } from '../main/executable'
+import { HostError, invalidParams, notFound } from './errors'
+import { t } from './i18n'
 import { isAbsolutePath } from './paths'
 
 /** The most entries one completion lists. */
@@ -137,4 +141,85 @@ async function answers(
   } finally {
     clearTimeout(timer)
   }
+}
+
+export interface CreateDirectoryDeps {
+  stat?: (target: string) => Promise<{ isDirectory(): boolean }>
+  mkdir?: (target: string) => Promise<unknown>
+}
+
+function fsErrorCode(error: unknown): string | null {
+  return typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code: unknown }).code)
+    : null
+}
+
+/**
+ * Creates a single folder named `name` directly inside `parent` without creating intermediate
+ * directories. Validates both `parent` and `name`, checks that `parent` exists and is a folder,
+ * and surfaces conflict/permission/not-found errors cleanly.
+ */
+export async function createDirectory(
+  parent: string,
+  name: string,
+  platform: Platform,
+  home: string,
+  deps: CreateDirectoryDeps = {},
+): Promise<{ path: string }> {
+  if (parent.includes('\0') || !isCompletablePath(parent, platform)) {
+    throw invalidParams('parent must be an absolute path or start with ~')
+  }
+  const nameProblem = validateFolderName(name, platform)
+  if (nameProblem !== null) {
+    throw invalidParams(folderNameErrorMessage(nameProblem))
+  }
+
+  const p = api(platform)
+  const written = isHomePath(parent, platform) ? home + parent.slice(1) : parent
+  const resolvedParent = p.resolve(written)
+  const statFn = deps.stat ?? stat
+  const mkdirFn = deps.mkdir ?? mkdir
+
+  let parentInfo: { isDirectory(): boolean }
+  try {
+    parentInfo = await statFn(resolvedParent)
+  } catch (error) {
+    const code = fsErrorCode(error)
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw notFound(t('paths.parentNotFound', { path: resolvedParent }))
+    }
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+      throw new HostError('restricted', t('paths.permissionDenied', { path: resolvedParent }))
+    }
+    throw error
+  }
+  if (!parentInfo.isDirectory()) {
+    throw invalidParams(t('paths.parentNotFolder', { path: resolvedParent }))
+  }
+
+  const target = p.join(resolvedParent, name)
+  if (p.dirname(target) !== resolvedParent || p.basename(target) !== name) {
+    throw invalidParams(t('paths.invalidName', { name }))
+  }
+
+  try {
+    await mkdirFn(target)
+  } catch (error) {
+    const code = fsErrorCode(error)
+    if (code === 'EEXIST') {
+      throw new HostError('conflict', t('paths.alreadyExists', { name }))
+    }
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+      throw new HostError('restricted', t('paths.permissionDenied', { path: resolvedParent }))
+    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw notFound(t('paths.parentNotFound', { path: resolvedParent }))
+    }
+    if (code === 'ENAMETOOLONG' || code === 'EINVAL') {
+      throw invalidParams(t('paths.invalidName', { name }))
+    }
+    throw error
+  }
+
+  return { path: target }
 }
