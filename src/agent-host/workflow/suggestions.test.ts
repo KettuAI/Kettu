@@ -291,9 +291,11 @@ describe('a workflow card', () => {
     const { view, done } = await h.suggestions.start(card.id, {
       agentId: 'claude-code',
       options: { model: 'opus' },
+      language: 'zh-CN',
     })
     expect(view.answer.kind).toBe('starting')
     const ended = await done
+    expect(h.started[0]?.params.language).toBe('zh-CN')
     expect(ended.answer).toMatchObject({
       kind: 'started',
       taskId: 't-1',

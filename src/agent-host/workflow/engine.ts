@@ -179,7 +179,7 @@ export interface TaskEngineDeps {
   library: WorkflowLibrary
   sessions: TaskSessions
   /** Writes a suggested task title, with the source session as its fallback. */
-  titleTask(sessionId: string, text: string): Promise<string | null>
+  titleTask(sessionId: string, text: string, language?: string): Promise<string | null>
   /** Null on a host that makes no worktrees: every step works in the project folder. */
   worktrees: TaskWorktrees | null
   git: TaskGit
@@ -485,7 +485,9 @@ export class TaskEngine implements TaskSessionHooks {
     const [title, worktree] = await Promise.all([
       explicitTitle ||
         (from
-          ? this.deps.titleTask(from.sessionId, params.text).then((title) => title ?? resolved.name)
+          ? this.deps
+              .titleTask(from.sessionId, params.text, params.language)
+              .then((title) => title ?? resolved.name)
           : firstLine(params.text)),
       hasWorktree
         ? worktrees.create(

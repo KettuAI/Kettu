@@ -1848,7 +1848,7 @@ describe('agent-given session titles', () => {
       sessionId: `${options?.hidden ? 'hidden' : 'acp'}-${++seq}`,
       config: defaultConfig(),
     }))
-    const collect = vi.fn(async () => {
+    const collect = vi.fn<(sessionId: string, prompt: string) => Promise<string[]>>(async () => {
       const title = opts.holdWrite ? await opts.holdWrite() : (opts.writtenTitle ?? 'Written title')
       return [JSON.stringify({ '0': title })]
     })
@@ -2101,6 +2101,134 @@ describe('agent-given session titles', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(s3.summary(untitled3).title).toBe('Chosen mid-flight')
     await s3.flush()
+  })
+
+  it('writes session and task titles in the sending client UI language and falls back to host locale', async () => {
+    // 1. Chinese client connecting to an English host with an English-heavy first message.
+    const zhAgent = titleAgent({ ownTitles: null, writtenTitle: '排查 React 登录报错' })
+    const { sessions: zhSessions } = manager(
+      {},
+      { agents: zhAgent.agents, settings: { ...titleSettings, locale: 'en' } },
+    )
+    await zhSessions.load()
+    const createdZh = await zhSessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [
+        {
+          type: 'text',
+          text: 'See https://example.com/logs/123\nTypeError: Cannot read properties of undefined at src/app.tsx:12',
+        },
+      ],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() =>
+      expect(zhSessions.summary(createdZh.id).title).toBe('排查 React 登录报错'),
+    )
+    expect(zhAgent.collect).toHaveBeenCalledTimes(1)
+    expect(zhAgent.collect.mock.calls[0]?.[1]).toContain('Simplified Chinese (BCP 47 tag zh-CN)')
+
+    // Follow-up prompts from a client in another language never rewrite an already titled session.
+    await zhSessions.queue(
+      createdZh.id,
+      [{ type: 'text', text: 'Now write a follow-up PR summary' }],
+      undefined,
+      undefined,
+      undefined,
+      { language: 'en' },
+    )
+    await vi.waitFor(() => expect(zhAgent.prompt).toHaveBeenCalledTimes(2))
+    expect(zhAgent.collect).toHaveBeenCalledTimes(1)
+    expect(zhSessions.summary(createdZh.id).title).toBe('排查 React 登录报错')
+
+    // titleTask honors an explicit client language over the English host locale.
+    const taskTitleZh = await zhSessions.titleTask(
+      createdZh.id,
+      'Fix ECONNREFUSED in src/api/auth.ts',
+      'zh-CN',
+    )
+    expect(taskTitleZh).toBe('排查 React 登录报错')
+    expect(zhAgent.collect.mock.calls[1]?.[1]).toContain('Simplified Chinese (BCP 47 tag zh-CN)')
+    await zhSessions.flush()
+
+    // 2. English client sending the first prompt via sessions.queue on a Chinese host.
+    const enAgent = titleAgent({ ownTitles: null, writtenTitle: 'Fix login API timeout' })
+    const { sessions: enSessions } = manager(
+      {},
+      { agents: enAgent.agents, settings: { ...titleSettings, locale: 'zh-CN' } },
+    )
+    await enSessions.load()
+    const emptySession = await enSessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    await enSessions.queue(
+      emptySession.id,
+      [{ type: 'text', text: '帮忙修复登录接口超时的问题' }],
+      undefined,
+      undefined,
+      undefined,
+      { language: 'en' },
+    )
+    await vi.waitFor(() =>
+      expect(enSessions.summary(emptySession.id).title).toBe('Fix login API timeout'),
+    )
+    expect(enAgent.collect).toHaveBeenCalledTimes(1)
+    expect(enAgent.collect.mock.calls[0]?.[1]).toContain('English (BCP 47 tag en)')
+    await enSessions.flush()
+
+    // 3. Older client omitting `language` falls back to the host's resolved locale.
+    const fallbackAgent = titleAgent({ ownTitles: null, writtenTitle: '修复构建脚本错误' })
+    const { sessions: fallbackSessions } = manager(
+      {},
+      { agents: fallbackAgent.agents, settings: { ...titleSettings, locale: 'zh-CN' } },
+    )
+    await fallbackSessions.load()
+    const legacySession = await fallbackSessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'npm run build fails with TS2345 in src/index.ts' }],
+    })
+    await vi.waitFor(() =>
+      expect(fallbackSessions.summary(legacySession.id).title).toBe('修复构建脚本错误'),
+    )
+    expect(fallbackAgent.collect).toHaveBeenCalledTimes(1)
+    expect(fallbackAgent.collect.mock.calls[0]?.[1]).toContain(
+      'Simplified Chinese (BCP 47 tag zh-CN)',
+    )
+
+    // titleTask without client language also falls back to the host's resolved locale.
+    const fallbackTaskTitle = await fallbackSessions.titleTask(
+      legacySession.id,
+      'Fix build error in CI pipeline',
+    )
+    expect(fallbackTaskTitle).toBe('修复构建脚本错误')
+    expect(fallbackAgent.collect.mock.calls[1]?.[1]).toContain(
+      'Simplified Chinese (BCP 47 tag zh-CN)',
+    )
+    await fallbackSessions.flush()
+  })
+
+  it('keeps the first-line fallback title when lightweight title generation fails and preserves manual renames', async () => {
+    const failing = titleAgent({
+      ownTitles: null,
+      holdWrite: () => Promise.reject(new Error('model timeout')),
+    })
+    const { sessions } = manager(
+      {},
+      { agents: failing.agents, settings: { ...titleSettings, locale: 'zh-CN' } },
+    )
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Check error logs in src/server.ts\nSecond line details' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(failing.collect).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sessions.summary(created.id).title).toBe('Check error logs in src/server.ts')
+
+    sessions.rename(created.id, '手动标题')
+    expect(sessions.summary(created.id).title).toBe('手动标题')
+    await sessions.flush()
   })
 
   it('preserves a given title across reload when replay emits a generated title', async () => {

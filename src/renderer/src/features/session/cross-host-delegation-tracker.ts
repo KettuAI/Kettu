@@ -38,6 +38,7 @@ const defaultTracker = createCrossHostDelegationTracker({
       ? crypto.randomUUID()
       : `rdel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
   now: () => Date.now(),
+  language: () => i18n.language || undefined,
   messages: {
     get emptyTask() {
       return i18n.t('composer:crossHostDelegation.emptyTask')

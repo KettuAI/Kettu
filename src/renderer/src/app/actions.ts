@@ -280,12 +280,13 @@ export async function createSession(
     setDraftArtifactAttachments(NEW_SESSION_DRAFT, [])
   }
   try {
+    const language = i18n.language || undefined
     const createParams = {
       agentId,
       projectPath,
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
-      ...(prompt !== null ? { prompt } : {}),
+      ...(prompt !== null ? { prompt, ...(language ? { language } : {}) } : {}),
       ...(preparedId ? { preparedId } : {}),
       ...(worktree ? { worktree } : {}),
       ...(role ? { role } : {}),

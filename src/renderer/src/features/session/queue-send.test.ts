@@ -1212,6 +1212,7 @@ describe('Composer empty-box Cmd/Ctrl+Enter queue sendNow interaction (#3005)', 
     expect(hostMock).toHaveBeenCalledWith('sessions.queue', {
       sessionId: 'sess-1',
       content: [{ type: 'text', text: 'Steer this draft' }],
+      language: 'en',
     })
     expect(hostMock).toHaveBeenCalledWith('sessions.steer', {
       sessionId: 'sess-1',

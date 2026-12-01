@@ -2602,7 +2602,7 @@ export class AgentHost {
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
       },
-      titleTask: (sessionId, text) => this.sessions.titleTask(sessionId, text),
+      titleTask: (sessionId, text, language) => this.sessions.titleTask(sessionId, text, language),
       worktrees: {
         create: (projectPath, request, first) =>
           first
@@ -5995,9 +5995,9 @@ export class AgentHost {
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
       'sessions.show': ({ sessionIds }, { portId }) => sessions.show(sessionIds, portId),
-      'sessions.prompt': ({ sessionId, content }, { portId, device }) => {
+      'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
         this.shareSurfaces(sessionId, content)
-        return sessions.prompt(sessionId, content, portId, fromDevice(device))
+        return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -6067,9 +6067,16 @@ export class AgentHost {
       'sessions.recordRemoteDelegation': (params) => sessions.recordRemoteDelegation(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-      'sessions.queue': ({ sessionId, content, comments }, { portId, device }) => {
+      'sessions.queue': ({ sessionId, content, comments, language }, { portId, device }) => {
         this.shareSurfaces(sessionId, content)
-        return sessions.queue(sessionId, content, portId, fromDevice(device), comments)
+        return sessions.queue(
+          sessionId,
+          content,
+          portId,
+          fromDevice(device),
+          comments,
+          language === undefined ? undefined : { language },
+        )
       },
       'sessions.runCommand': (params, { portId, device }) =>
         this.runReplyCommand(params, portId, device),
@@ -6228,13 +6235,17 @@ export class AgentHost {
       'workflows.suggestionFile': async ({ id }) => ({
         text: await this.workflowSuggestions.file(id),
       }),
-      'workflows.answerSuggestion': async ({ id, answer, agentId, options }, { device }) => {
+      'workflows.answerSuggestion': async (
+        { id, answer, agentId, options, language },
+        { device },
+      ) => {
         const from = fromDevice(device)
         switch (answer) {
           case 'start': {
             const first = {
               ...(agentId ? { agentId } : {}),
               ...(options ? { options } : {}),
+              ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)
             void done.catch((error: unknown) =>

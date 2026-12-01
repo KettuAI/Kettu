@@ -2462,6 +2462,137 @@ describe('worktree requests', () => {
     )
   })
 
+  it('accepts optional BCP 47 language on session and task start/prompt methods and rejects invalid tags', () => {
+    expect(
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'hello' }],
+        language: 'zh-CN',
+      }),
+    ).toEqual({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'hello' }],
+      language: 'zh-CN',
+    })
+    expect(
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+      }),
+    ).toEqual({
+      agentId: 'codex',
+      projectPath: '/repo',
+    })
+    expect(
+      posix['sessions.prompt']({
+        sessionId: 's1',
+        content: [{ type: 'text', text: 'hello' }],
+        language: 'en',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      content: [{ type: 'text', text: 'hello' }],
+      language: 'en',
+    })
+    expect(
+      posix['sessions.queue']({
+        sessionId: 's1',
+        content: [{ type: 'text', text: 'hello' }],
+        language: 'zh-CN',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      content: [{ type: 'text', text: 'hello' }],
+      language: 'zh-CN',
+    })
+    expect(
+      posix['sessions.switchAgent']({
+        sessionId: 's1',
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'hello' }],
+        language: 'zh-CN',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      agentId: 'codex',
+      content: [{ type: 'text', text: 'hello' }],
+      language: 'zh-CN',
+    })
+    expect(
+      posix['sessions.delegate']({
+        sessionId: 's1',
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'hello' }],
+        language: 'zh-CN',
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      agentId: 'codex',
+      content: [{ type: 'text', text: 'hello' }],
+      language: 'zh-CN',
+    })
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        language: 'zh-CN',
+      }),
+    ).toMatchObject({ language: 'zh-CN' })
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        language: 'zh-CN',
+      }),
+    ).toEqual({
+      id: 'wfs-aaaaaaaaaaaa',
+      answer: 'start',
+      language: 'zh-CN',
+    })
+
+    for (const bad of ['', 'zh_CN; rm -rf /', 'zh\nCN', 'a'.repeat(36), 123]) {
+      rejects(() =>
+        posix['sessions.create']({ agentId: 'codex', projectPath: '/repo', language: bad }),
+      )
+      rejects(() =>
+        posix['sessions.prompt']({
+          sessionId: 's1',
+          content: [{ type: 'text', text: 'hi' }],
+          language: bad,
+        }),
+      )
+      rejects(() =>
+        posix['sessions.queue']({
+          sessionId: 's1',
+          content: [{ type: 'text', text: 'hi' }],
+          language: bad,
+        }),
+      )
+      rejects(() =>
+        posix['tasks.start']({
+          projectPath: '/repo',
+          workflowId: 'reviewed',
+          text: 'Ship feature',
+          pace: 'balanced',
+          agentId: 'codex',
+          language: bad,
+        }),
+      )
+      rejects(() =>
+        posix['workflows.answerSuggestion']({
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          language: bad,
+        }),
+      )
+    }
+  })
+
   it('validates sessions.recordRemoteDelegation payloads strictly', () => {
     const valid = posix['sessions.recordRemoteDelegation']
     expect(
