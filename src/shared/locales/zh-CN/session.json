@@ -2201,6 +2201,7 @@
     "original": "原文",
     "translation": "译文",
     "translated": "译文",
+    "translatedBy": "由 {{agent}} 翻译",
     "switchLabel": "思考摘要原文与译文切换",
     "failed": "翻译失败",
     "empty": "没有返回译文。"

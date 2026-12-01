@@ -1,0 +1,601 @@
+import { act, createElement, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { create } from 'zustand'
+import type { AgentStatus, LightAgent } from '@shared/agent-host'
+import enSession from '@shared/locales/en/session.json'
+import enSettings from '@shared/locales/en/settings.json'
+import zhSession from '@shared/locales/zh-CN/session.json'
+import zhSettings from '@shared/locales/zh-CN/settings.json'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import type { AgentId } from '@shared/thread'
+
+vi.hoisted(() => {
+  if (typeof globalThis.window === 'undefined') {
+    Object.assign(globalThis, {
+      window: {
+        kettu: { platform: 'darwin' },
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    })
+  }
+})
+
+vi.mock('@renderer/components/ui/dropdown-menu', () => ({
+  DropdownMenu: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-menu': '' }, children),
+  DropdownMenuTrigger: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) =>
+    createElement('button', { type: 'button', ...rest }, children),
+  DropdownMenuContent: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-content': '' }, children),
+  DropdownMenuGroup: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-group': '' }, children),
+  DropdownMenuLabel: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-label': '' }, children),
+  DropdownMenuItem: ({ children, disabled }: { children?: ReactNode; disabled?: boolean }) =>
+    createElement(
+      'div',
+      { 'data-dropdown-item': '', 'data-disabled': String(!!disabled) },
+      children,
+    ),
+  DropdownMenuRadioGroup: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-radio-group': '' }, children),
+  DropdownMenuRadioItem: ({ children, value }: { children?: ReactNode; value?: string }) =>
+    createElement('div', { 'data-dropdown-radio-item': value ?? '' }, children),
+  DropdownMenuSeparator: () => createElement('hr', { 'data-dropdown-separator': '' }),
+  DropdownMenuSub: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-sub': '' }, children),
+  DropdownMenuSubTrigger: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-sub-trigger': '' }, children),
+  DropdownMenuSubContent: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-dropdown-sub-content': '' }, children),
+}))
+
+vi.mock('@renderer/components/agents/agent-mark', () => ({
+  AgentMark: ({ agent }: { agent: string }) => createElement('span', { 'data-agent-mark': agent }),
+}))
+
+import { i18n } from '@renderer/lib/i18n'
+import { createAgentsStore } from '@renderer/stores/agents'
+import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
+import type { SettingsStore } from '@renderer/stores/settings'
+import { matches, type RowDef } from './model'
+import { LightModelChoice } from './sections'
+
+interface FakeNode {
+  nodeType: number
+  nodeName: string
+  tagName?: string
+  namespaceURI?: string
+  nodeValue?: string
+  childNodes: FakeNode[]
+  parentNode: FakeNode | null
+  ownerDocument: FakeDocument | null
+  style: Record<string, string>
+  dataset: Record<string, string>
+  attributes: Map<string, string>
+  setAttribute(name: string, value: string): void
+  removeAttribute(name: string): void
+  getAttribute(name: string): string | null
+  hasAttribute(name: string): boolean
+  appendChild(child: FakeNode): FakeNode
+  insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode
+  removeChild(child: FakeNode): FakeNode
+  addEventListener(): void
+  removeEventListener(): void
+  readonly firstChild: FakeNode | null
+  readonly lastChild: FakeNode | null
+  textContent: string
+  [key: string]: unknown
+}
+
+interface FakeDocument {
+  nodeType: number
+  nodeName: string
+  documentElement: FakeNode
+  head: FakeNode
+  body: FakeNode
+  defaultView: FakeWindow
+  createElement(tag: string): FakeNode
+  createElementNS(ns: string, tag: string): FakeNode
+  createTextNode(text: string): FakeNode
+  createComment(text: string): FakeNode
+  querySelector(): FakeNode | null
+  querySelectorAll(): FakeNode[]
+  addEventListener(): void
+  removeEventListener(): void
+}
+
+interface FakeWindow {
+  document: FakeDocument
+  navigator: { userAgent: string }
+  HTMLElement: typeof FakeElementBase
+  SVGElement: typeof FakeElementBase
+  Element: typeof FakeElementBase
+  Node: typeof FakeNodeBase
+  Document: typeof FakeDocumentBase
+  HTMLIFrameElement: typeof FakeElementBase
+  matchMedia(query: string): { matches: boolean }
+  setTimeout: typeof globalThis.setTimeout
+  clearTimeout: typeof globalThis.clearTimeout
+  addEventListener(): void
+  removeEventListener(): void
+}
+
+class FakeNodeBase {
+  static ELEMENT_NODE = 1
+  static TEXT_NODE = 3
+  static COMMENT_NODE = 8
+  static DOCUMENT_NODE = 9
+}
+
+class FakeElementBase extends FakeNodeBase {}
+class FakeDocumentBase extends FakeNodeBase {}
+
+class FakeDomNode extends FakeElementBase implements FakeNode {
+  nodeType: number
+  nodeName: string
+  tagName?: string
+  namespaceURI?: string
+  nodeValue?: string
+  childNodes: FakeNode[] = []
+  parentNode: FakeNode | null = null
+  ownerDocument: FakeDocument | null
+  style: Record<string, string> = {}
+  dataset: Record<string, string> = {}
+  attributes = new Map<string, string>();
+  [key: string]: unknown
+
+  constructor(name: string, nodeType: number, owner: FakeDocument | null) {
+    super()
+    this.nodeType = nodeType
+    this.nodeName = nodeType === 1 ? name.toUpperCase() : name
+    this.tagName = nodeType === 1 ? name.toUpperCase() : undefined
+    this.namespaceURI = nodeType === 1 ? 'http://www.w3.org/1999/xhtml' : undefined
+    this.nodeValue = nodeType === 3 || nodeType === 8 ? '' : undefined
+    this.ownerDocument = owner
+  }
+
+  setAttribute(attr: string, value: string): void {
+    this.attributes.set(attr, String(value))
+  }
+
+  removeAttribute(attr: string): void {
+    this.attributes.delete(attr)
+  }
+
+  getAttribute(attr: string): string | null {
+    return this.attributes.get(attr) ?? null
+  }
+
+  getAttributeNames(): string[] {
+    return [...this.attributes.keys()]
+  }
+
+  hasAttribute(attr: string): boolean {
+    return this.attributes.has(attr)
+  }
+
+  appendChild(child: FakeNode): FakeNode {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    this.childNodes.push(child)
+    return child
+  }
+
+  insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    const idx = ref ? this.childNodes.indexOf(ref) : -1
+    if (idx < 0) this.childNodes.push(child)
+    else this.childNodes.splice(idx, 0, child)
+    return child
+  }
+
+  removeChild(child: FakeNode): FakeNode {
+    const idx = this.childNodes.indexOf(child)
+    if (idx >= 0) this.childNodes.splice(idx, 1)
+    child.parentNode = null
+    return child
+  }
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+
+  getRootNode(): FakeDocument | FakeNode {
+    return this.ownerDocument ?? this
+  }
+
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null
+  }
+
+  get lastChild(): FakeNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null
+  }
+
+  get textContent(): string {
+    if (this.nodeType === 3) return this.nodeValue ?? ''
+    if (this.tagName === 'STYLE') return ''
+    return this.childNodes.map((child) => child.textContent).join('')
+  }
+
+  set textContent(value: string) {
+    for (const child of this.childNodes) child.parentNode = null
+    this.childNodes = []
+    if (value !== '' && this.ownerDocument) {
+      const text = this.ownerDocument.createTextNode(String(value))
+      text.parentNode = this
+      this.childNodes.push(text)
+    }
+  }
+}
+
+function createFakeDom(): { window: FakeWindow; document: FakeDocument } {
+  const makeNode = (name: string, nodeType: number, owner: FakeDocument | null): FakeNode =>
+    new FakeDomNode(name, nodeType, owner)
+  const doc: FakeDocument = {
+    nodeType: 9,
+    nodeName: '#document',
+    documentElement: null as unknown as FakeNode,
+    head: null as unknown as FakeNode,
+    body: null as unknown as FakeNode,
+    defaultView: null as unknown as FakeWindow,
+    createElement(tag: string) {
+      return makeNode(tag, 1, doc)
+    },
+    createElementNS(ns: string, tag: string) {
+      const node = makeNode(tag, 1, doc)
+      node.namespaceURI = ns
+      return node
+    },
+    createTextNode(text: string) {
+      const node = makeNode('#text', 3, doc)
+      node.nodeValue = String(text)
+      return node
+    },
+    createComment(text: string) {
+      const node = makeNode('#comment', 8, doc)
+      node.nodeValue = String(text)
+      return node
+    },
+    querySelector() {
+      return null
+    },
+    querySelectorAll() {
+      return []
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const html = makeNode('html', 1, doc)
+  const head = makeNode('head', 1, doc)
+  const body = makeNode('body', 1, doc)
+  html.appendChild(head)
+  html.appendChild(body)
+  doc.documentElement = html
+  doc.head = head
+  doc.body = body
+  const win: FakeWindow = {
+    document: doc,
+    navigator: { userAgent: 'node' },
+    HTMLElement: FakeElementBase,
+    SVGElement: FakeElementBase,
+    Element: FakeElementBase,
+    Node: FakeNodeBase,
+    Document: FakeDocumentBase,
+    HTMLIFrameElement: FakeElementBase,
+    matchMedia: () => ({ matches: false }),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  doc.defaultView = win
+  return { window: win, document: doc }
+}
+
+function findAll(root: FakeNode, predicate: (node: FakeNode) => boolean): FakeNode[] {
+  const matches: FakeNode[] = []
+  const walk = (node: FakeNode): void => {
+    if (predicate(node)) matches.push(node)
+    for (const child of node.childNodes) walk(child)
+  }
+  walk(root)
+  return matches
+}
+
+function findByAttr(root: FakeNode, attr: string): FakeNode | undefined {
+  return findAll(root, (node) => node.hasAttribute(attr))[0]
+}
+
+async function flushEffects(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+function makeAgent(id: AgentId, name: string, overrides: Partial<AgentStatus> = {}): AgentStatus {
+  return {
+    id,
+    name,
+    harnessId: id as AgentStatus['harnessId'],
+    harnessName: name,
+    isDefault: true,
+    registered: true,
+    hidden: false,
+    apiKey: null,
+    state: 'ready',
+    version: null,
+    package: null,
+    signIn: 'signed-in',
+    authMethods: [],
+    canLogout: false,
+    account: null,
+    limits: [],
+    detail: null,
+    installUrl: null,
+    progress: [],
+    launchCommand: id,
+    binaryOverride: null,
+    binaryCommand: null,
+    update: null,
+    updateCheckedAt: null,
+    updateSkipped: false,
+    task: null,
+    installMethods: [],
+    cli: null,
+    configDir: null,
+    kettuServer: { runs: true, active: true },
+    capabilities: {
+      loadSession: false,
+      listSessions: false,
+      resumeSession: false,
+      closeSession: false,
+      deleteSession: false,
+      forkSession: false,
+      forkAtMessage: false,
+      steering: false,
+      reports: false,
+      context: false,
+      liveContext: false,
+      account: false,
+      mcpHttp: null,
+      prompt: null,
+    },
+    ...overrides,
+  }
+}
+
+function makeScope(
+  statuses: AgentStatus[],
+  lightAgents: () => Promise<{ agents: LightAgent[] }>,
+): HostScope {
+  const request = vi.fn((method: string) => {
+    if (method === 'agents.lightAgents') return lightAgents()
+    return Promise.reject(new Error(`Unexpected host request: ${method}`))
+  }) as unknown as HostScope['request']
+  const useScopedAgentsStore = createAgentsStore(request)
+  useScopedAgentsStore.getState().setAll(statuses)
+  const settings: SettingsFile = structuredClone(DEFAULT_SETTINGS)
+  const useScopedSettingsStore = create<SettingsStore>()(() => ({
+    settings,
+    loaded: true,
+    update: vi.fn(async () => {}),
+  }))
+  return {
+    ...LOCAL_SCOPE,
+    request,
+    useAgentsStore: useScopedAgentsStore,
+    useSettingsStore: useScopedSettingsStore,
+  }
+}
+
+describe('general.lightModel search keywords and bilingual copy (#3470)', () => {
+  const lightModelRow: RowDef = {
+    id: 'light-model',
+    setting: 'general.light-model',
+    render: () => null,
+  }
+
+  afterEach(async () => {
+    await i18n.changeLanguage('en')
+  })
+
+  it('finds general.lightModel for English thought translation queries', async () => {
+    await i18n.changeLanguage('en')
+    for (const query of [
+      'thought translation',
+      'thinking translation',
+      'translate',
+      'thought',
+      'thinking',
+      'reasoning',
+    ]) {
+      expect(matches(lightModelRow, query), `en query "${query}"`).toBe(true)
+    }
+    expect(enSettings.general.lightModel.description).toContain('thinking translations')
+    expect(enSession.thoughtTranslation.translatedBy).toContain('{{agent}}')
+  })
+
+  it('finds general.lightModel for Simplified Chinese thought translation queries', async () => {
+    await i18n.changeLanguage('zh-CN')
+    for (const query of ['思考翻译', '思考 翻译', '翻译', '思考', '推理', '译文', 'translate']) {
+      expect(matches(lightModelRow, query), `zh-CN query "${query}"`).toBe(true)
+    }
+    expect(zhSettings.general.lightModel.description).toContain('思考翻译')
+    expect(zhSession.thoughtTranslation.translatedBy).toContain('{{agent}}')
+  })
+})
+
+describe('LightModelChoice hidden-agents note (#3468)', () => {
+  const savedWindow = globalThis.window
+  const savedDocument = globalThis.document
+  const savedGlobals = {
+    HTMLElement: globalThis.HTMLElement,
+    HTMLButtonElement: globalThis.HTMLButtonElement,
+    SVGElement: globalThis.SVGElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    Document: globalThis.Document,
+  }
+  let container: FakeNode
+  let root: Root | null = null
+
+  beforeEach(async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    await i18n.changeLanguage('en')
+    const dom = createFakeDom()
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.document,
+      HTMLElement: FakeElementBase,
+      HTMLButtonElement: FakeElementBase,
+      SVGElement: FakeElementBase,
+      Element: FakeElementBase,
+      Node: FakeNodeBase,
+      Document: FakeDocumentBase,
+    })
+    container = dom.document.createElement('div')
+    dom.document.body.appendChild(container)
+    root = createRoot(container as unknown as Element)
+  })
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount()
+      })
+      root = null
+    }
+    await i18n.changeLanguage('en')
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+    Object.assign(globalThis, {
+      window: savedWindow,
+      document: savedDocument,
+      ...savedGlobals,
+    })
+  })
+
+  it('explains why filtered enabled agents are hidden in English and Simplified Chinese', async () => {
+    const scope = makeScope(
+      [
+        makeAgent('claude-code', 'Claude Code'),
+        makeAgent('antigravity', 'Google Antigravity'),
+        makeAgent('omp', 'OMP'),
+        // Disabled, uninstalled, unregistered, hidden and fake agents should not be listed as hidden.
+        makeAgent('codex', 'Codex', { disabled: true }),
+        makeAgent('gemini', 'Gemini CLI', { state: 'not-installed' }),
+        makeAgent('cursor', 'Cursor', { registered: false }),
+        makeAgent('opencode', 'OpenCode', { hidden: true }),
+        makeAgent('fake-agent', 'Fake agent'),
+      ],
+      () => Promise.resolve({ agents: [{ agentId: 'claude-code', name: 'Claude Code' }] }),
+    )
+
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: scope },
+          createElement(LightModelChoice, { label: 'Model for lightweight tasks' }),
+        ),
+      )
+    })
+    await flushEffects()
+
+    const enNote = findByAttr(container, 'data-light-model-hidden-note')
+    expect(enNote).toBeDefined()
+    expect(enNote!.textContent).toContain(enSettings.general.lightModel.hiddenAgentsNote)
+    expect(enNote!.textContent).toContain('Not shown: Google Antigravity, OMP')
+    expect(enNote!.textContent).not.toContain('Codex')
+    expect(enNote!.textContent).not.toContain('Gemini CLI')
+    expect(enNote!.textContent).not.toContain('Cursor')
+    expect(enNote!.textContent).not.toContain('OpenCode')
+    expect(enNote!.textContent).not.toContain('Fake agent')
+
+    await act(async () => {
+      await i18n.changeLanguage('zh-CN')
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: scope },
+          createElement(LightModelChoice, { label: '轻量任务的模型' }),
+        ),
+      )
+    })
+
+    const zhNote = findByAttr(container, 'data-light-model-hidden-note')
+    expect(zhNote).toBeDefined()
+    expect(zhNote!.textContent).toContain(zhSettings.general.lightModel.hiddenAgentsNote)
+    expect(zhNote!.textContent).toContain('未显示：Google Antigravity、OMP')
+  })
+
+  it('keeps the pinned group visible with the explanation when every enabled agent is filtered out', async () => {
+    const scope = makeScope([makeAgent('antigravity', 'Google Antigravity')], () =>
+      Promise.resolve({ agents: [] }),
+    )
+
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: scope },
+          createElement(LightModelChoice, { label: 'Model for lightweight tasks' }),
+        ),
+      )
+    })
+    await flushEffects()
+
+    expect(findByAttr(container, 'data-dropdown-label')?.textContent).toBe(
+      enSettings.general.lightModel.pinned,
+    )
+    const note = findByAttr(container, 'data-light-model-hidden-note')
+    expect(note).toBeDefined()
+    expect(note!.textContent).toContain('Not shown: Google Antigravity')
+  })
+
+  it('omits the hidden-agents note when all enabled agents are eligible or loading fails', async () => {
+    const allEligible = makeScope(
+      [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
+      () =>
+        Promise.resolve({
+          agents: [
+            { agentId: 'claude-code', name: 'Claude Code' },
+            { agentId: 'codex', name: 'Codex' },
+          ],
+        }),
+    )
+
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: allEligible },
+          createElement(LightModelChoice, { label: 'Model for lightweight tasks' }),
+        ),
+      )
+    })
+    await flushEffects()
+    expect(findByAttr(container, 'data-light-model-hidden-note')).toBeUndefined()
+
+    const failed = makeScope([makeAgent('antigravity', 'Google Antigravity')], () =>
+      Promise.reject(new Error('host offline')),
+    )
+
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: failed },
+          createElement(LightModelChoice, { label: 'Model for lightweight tasks' }),
+        ),
+      )
+    })
+    await flushEffects()
+    expect(findByAttr(container, 'data-light-model-hidden-note')).toBeUndefined()
+  })
+})

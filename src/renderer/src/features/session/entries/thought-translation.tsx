@@ -60,6 +60,10 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
     record.status === 'translated' &&
     record.view === 'translation' &&
     record.translation !== null
+  const translationAgent = record.agent?.trim() || null
+  const translationSource = translationAgent
+    ? t('thoughtTranslation.translatedBy', { agent: translationAgent })
+    : null
   const displayedMarkdown = showingTranslation ? record.translation! : markdown
 
   const handleTranslate = useCallback(() => {
@@ -83,9 +87,20 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
       {canTranslate && (
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
           {showingTranslation && (
-            <Badge variant="neutral" data-thought-translated-badge="">
-              {t('thoughtTranslation.translated')}
-            </Badge>
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Badge variant="neutral" data-thought-translated-badge="">
+                {t('thoughtTranslation.translated')}
+              </Badge>
+              {translationSource && (
+                <span
+                  data-thought-translated-source=""
+                  className="min-w-0 truncate text-caption text-tertiary"
+                  title={translationSource}
+                >
+                  {translationSource}
+                </span>
+              )}
+            </span>
           )}
           {record.status !== 'error' && (
             <div className="ml-auto flex items-center gap-1.5">
