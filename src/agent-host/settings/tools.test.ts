@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import zhSettings from '@shared/locales/zh-CN/settings.json'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { CatalogPlugin } from '@shared/settings-catalog'
@@ -243,6 +242,28 @@ describe('find_settings', () => {
     expect(toggled.isError).toBeUndefined()
     expect(file().appearance.codeBlockWrap).toBe(true)
     expect(file().appearance.codeBlockExpand).toBe(true)
+  })
+
+  it('finds and toggles general.web-link-previews in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })
+    expect(text(en)).toContain('general.web-link-previews')
+    expect(text(en)).toContain('value: On')
+
+    setLocale('zh-CN')
+    const zhName = (zhSettings.general as Record<string, { name?: string }>).webLinkPreviews?.name
+    expect(zhName).toBeTruthy()
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: zhName! })
+    expect(text(zh)).toContain('general.web-link-previews')
+    expect(text(zh)).toContain(`${zhName!} (Automatic web link previews)`)
+
+    const disabled = await change(tools, [{ id: 'general.web-link-previews', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().thread.webLinkPreviews).toBe(false)
+
+    const reenabled = await change(tools, [{ id: 'general.web-link-previews', value: true }])
+    expect(reenabled.isError).toBeUndefined()
+    expect(file().thread.webLinkPreviews).toBe(true)
   })
 
   it('finds and updates optional Chinese fonts independently of primary fonts in English and Chinese', async () => {

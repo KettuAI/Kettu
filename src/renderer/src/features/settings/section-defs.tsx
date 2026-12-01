@@ -173,6 +173,7 @@ import {
   ShellPicker,
   SidebarHover,
   TerminalCtrlCopyPaste,
+  WebLinkPreviews,
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
@@ -350,6 +351,12 @@ export function useGeneralSection(): SectionDef {
           autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
         group: thread,
         render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
+      },
+      {
+        id: 'web-link-previews',
+        setting: 'general.web-link-previews',
+        group: thread,
+        render: () => <WebLinkPreviews label={t('general.webLinkPreviews.name')} />,
       },
       {
         id: 'open-at-login',

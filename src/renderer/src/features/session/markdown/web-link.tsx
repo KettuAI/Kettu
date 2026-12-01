@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
 import type { DefaultBrowser } from '@shared/ipc'
 import type { PluginLinkCard } from '@shared/plugin-refs'
-import type { LinkDestination } from '@shared/settings'
+import { DEFAULT_SETTINGS, type LinkDestination } from '@shared/settings'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -356,8 +356,13 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
     failure: pluginFailure,
     matched: pluginMatched,
   } = usePluginLink(url, link)
+  const webLinkPreviews = thread.webLinkPreviews ?? DEFAULT_SETTINGS.thread.webLinkPreviews
   // Ordinary public web links auto-render metadata cards; failures keep the plain link & tooltip.
-  const webPreview = useWebPreview(url, link, !reference && !pluginMatched && !isLocalLink(url))
+  const webPreview = useWebPreview(
+    url,
+    link,
+    webLinkPreviews && !reference && !pluginMatched && !isLocalLink(url),
+  )
   const primary = defaultDestination(url, thread, context)
   const browserName = browser.name ?? t('link.yourBrowser')
 

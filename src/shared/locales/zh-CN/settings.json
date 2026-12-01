@@ -164,6 +164,11 @@
       "details": "步骤详情",
       "full": "完整内容"
     },
+    "webLinkPreviews": {
+      "name": "自动网页链接预览",
+      "description": "当回复中的公开网页链接滚动到视野内时，自动获取页面标题、摘要和封面图。关闭后仅显示纯链接，不发起后台请求。",
+      "keywords": "网页 链接 预览 自动 卡片 封面 元数据 隐私 web link preview previews open graph og card"
+    },
     "cloud": {
       "name": "使用 Kettu 云服务",
       "note": "Kettu 运行的服务，用一个免费的 Kettu 账号：在任何地方连回这台电脑的中继、iPhone 通知、网页版、发布到 Kettu 和问题报告。",
