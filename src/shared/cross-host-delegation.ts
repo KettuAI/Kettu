@@ -35,28 +35,32 @@ export function promptPreviewOf(task: string): string {
 }
 
 /**
- * Constructs `sessions.create` parameters for the target computer.
- *
- * Security boundary (#2581 / #2727):
- * - Always creates a normal top-level visible session (`parentId` omitted).
- * - NEVER passes `options` or any permission mode from the origin session, so the target session
- *   always starts with the target computer's own permission settings for `agentId`.
+ * 构造在目标电脑创建可见普通会话的 `sessions.create` 参数。
+ * 同账号已配对电脑之间默认互通，允许按需传递完整权限模式（含 Full access）与独立 worktree。
  */
 export function buildTargetSessionCreateParams(input: {
   agentId: AgentId
-  /** Target project path (qualified for `hostAt` or unqualified on local host), or null for No project. */
+  /** 目标项目路径（远程时为 `hostAt` 路径，本机为原始路径），无项目时为 null。 */
   projectPath: string | null
   promptText: string
-  /** Optional BCP 47 UI language tag of the client initiating the delegation. */
+  /** 可选的目标权限模式（如 `full-access` 或目标 Harness 对应的模式 ID）。 */
+  mode?: string
+  /** 是否在目标项目下以独立 Git worktree 启动。 */
+  worktree?: boolean
+  /** 发起端 UI 语言标签（BCP 47）。 */
   language?: string
 }): HostParams<'sessions.create'> {
   const text = input.promptText.trim()
   const prompt: UserContent[] = [{ type: 'text', text }]
   const language = input.language?.trim()
+  const mode = input.mode?.trim()
+  const worktree = input.worktree && input.projectPath !== null ? { base: 'HEAD' } : undefined
   return {
     agentId: input.agentId,
     projectPath: input.projectPath,
     prompt,
+    ...(mode ? { options: { mode } } : {}),
+    ...(worktree ? { worktree } : {}),
     ...(language ? { language } : {}),
   }
 }
@@ -96,6 +100,10 @@ export interface ExecuteCrossHostDelegationInput {
   taskText: string
   /** Final confirmed prompt sent to the target computer (task + optional reviewed context). */
   promptText: string
+  /** 可选目标权限模式（如 `full-access`；省略时沿用目标机默认模式）。 */
+  mode?: string
+  /** 是否在目标项目中创建独立 worktree。 */
+  worktree?: boolean
 }
 
 export interface CrossHostDelegationOutcomeDetail {
@@ -447,13 +455,13 @@ export function createCrossHostDelegationTracker(
         throw new Error(messages.emptyTask)
       }
 
-      // Security boundary: create a normal visible top-level session on the target host without
-      // passing any origin permission mode or options, so the target computer's own defaults apply.
       const language = deps.language?.()
       const createParams = buildTargetSessionCreateParams({
         agentId: input.targetAgentId,
         projectPath: input.targetProjectPath,
         promptText,
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(input.worktree ? { worktree: true } : {}),
         ...(language ? { language } : {}),
       })
       const created = await deps.requestAt(input.targetHostId, 'sessions.create', createParams)

@@ -424,8 +424,20 @@ describe('WebSettings host computerUse sync', () => {
   function fakeLink(initialPart: HostSettingsPart) {
     let adminListener: ((event: HostAdminEvent) => void) | null = null
     let stateListener: ((state: LinkState) => void) | null = null
-    const request = vi.fn(async (method: string) => {
+    const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === 'settings.get') return initialPart
+      if (method === 'settings.update') {
+        const patch = (
+          params as { patch?: { computerUse?: Partial<typeof DEFAULT_SETTINGS.computerUse> } }
+        )?.patch
+        return {
+          ...initialPart,
+          computerUse: {
+            ...(initialPart.computerUse ?? DEFAULT_SETTINGS.computerUse),
+            ...(patch?.computerUse ?? {}),
+          },
+        }
+      }
       throw new Error(`Unexpected method: ${method}`)
     })
     const link: SettingsLink = {
@@ -455,7 +467,7 @@ describe('WebSettings host computerUse sync', () => {
     }
   }
 
-  it('reads computerUse from settings.get, follows settings.changed live, ignores browser storage, and rejects writes', async () => {
+  it('reads computerUse from settings.get, follows settings.changed live, ignores browser storage, and forwards remote writes', async () => {
     // Stale browser storage cannot force computerUse on.
     const storage = memoryStorage({
       'kettu.settings': JSON.stringify({
@@ -493,9 +505,12 @@ describe('WebSettings host computerUse sync', () => {
     await web.update({ appearance: { codeSize: 'large' } })
     expect(JSON.parse(storage.getItem('kettu.settings') ?? '{}')).not.toHaveProperty('computerUse')
 
-    // Attempting to update read-only computerUse locally is rejected without calling the host.
-    await expect(web.update({ computerUse: { enabled: true } })).rejects.toThrow(/computerUse/)
-    expect(fake.request).toHaveBeenCalledTimes(1)
+    // 远程客户端可直接通过 settings.update 开启目标主机的 computerUse，且不落盘到浏览器 localStorage
+    await web.update({ computerUse: { enabled: true } })
+    expect(fake.request).toHaveBeenLastCalledWith('settings.update', {
+      patch: { computerUse: { enabled: true } },
+    })
+    expect(JSON.parse(storage.getItem('kettu.settings') ?? '{}')).not.toHaveProperty('computerUse')
   })
 
   it('defaults computerUse to off when an older host omits it from settings.get', async () => {
@@ -685,14 +700,14 @@ describe('WebSettings host remote read-only vs writable sync', () => {
       'kettu.settings': JSON.stringify({
         remote: {
           enabled: true,
-          terminal: true,
+          terminal: false,
           discoverable: false,
           relayPreference: 'official:gz-1',
         },
       }),
     })
     const web = new WebSettings(storage)
-    expect(web.current().remote.terminal).toBe(false)
+    expect(web.current().remote.terminal).toBe(true)
     expect(web.current().remote.relayPreference).toBe('official:gz-1')
 
     const hostFile = structuredClone(DEFAULT_SETTINGS)

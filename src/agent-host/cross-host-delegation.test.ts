@@ -481,12 +481,22 @@ describe('manual cross-host delegation (#2581)', () => {
     expect(targetMode).not.toBe('danger-full-access')
   })
 
-  it('does not expose any cross-host delegation MCP tool to agents (#2700 boundary)', () => {
-    const toolNames = SESSION_TOOLS.map((tool) => tool.name)
-    for (const name of toolNames) {
-      expect(name.toLowerCase()).not.toContain('host')
-      expect(name.toLowerCase()).not.toContain('remote')
-      expect(name.toLowerCase()).not.toContain('computer')
+  it('exposes unified cross-host session tools (list_targets and host-scoped session primitives)', () => {
+    const byName = new Map(SESSION_TOOLS.map((tool) => [tool.name, tool]))
+    expect(byName.has('list_targets')).toBe(true)
+    for (const name of [
+      'list_agents',
+      'list_sessions',
+      'get_session',
+      'start_session',
+      'send_message',
+      'stop_session',
+      'archive_session',
+      'rename_session',
+      'read_session_history',
+    ]) {
+      const schema = byName.get(name)?.inputSchema as { properties?: Record<string, unknown> }
+      expect(schema?.properties).toHaveProperty('host')
     }
   })
 })

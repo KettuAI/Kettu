@@ -289,12 +289,6 @@ vi.mock('@renderer/features/settings/host-requests', () => ({
   hostRequestsClosed: vi.fn(),
   hostRequestsOpened: vi.fn(),
 }))
-vi.mock('@renderer/features/session/cross-host-delegation-tracker', () => ({
-  handleCrossHostGone: vi.fn(),
-  handleCrossHostOpened: vi.fn(),
-  handleCrossHostSessionRemoved: vi.fn(),
-  initCrossHostDelegationTracker: vi.fn(),
-}))
 
 function makeSession(overrides: Partial<SessionSummary>): SessionSummary {
   return {

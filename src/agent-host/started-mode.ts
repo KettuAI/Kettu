@@ -87,6 +87,43 @@ export function isRanked(harness: HarnessId): harness is RankedHarness {
   return isRankedHarness(harness)
 }
 
+/** 返回该 Harness 对应的真实 Full access 权限模式 ID。 */
+export function fullAccessModeId(harness: RankedHarness): string {
+  switch (harness) {
+    case 'claude-code':
+      return 'bypassPermissions'
+    case 'codex':
+      return 'agent-full-access'
+    case 'deepseek':
+      return 'danger-full-access'
+    case 'antigravity':
+      return ANTIGRAVITY_FULL_ACCESS
+  }
+}
+
+const FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
+  'full-access',
+  'full_access',
+  'full access',
+  'fullaccess',
+  'bypasspermissions',
+  'agent-full-access',
+  'danger-full-access',
+])
+
+/**
+ * 将跨 Harness 常用的模式别名归一化为目标 Harness 的原生模式 ID（例如把任意 Full access
+ * 别名自动映射为目标 Harness 对应的真实 Full access 模式 ID）。
+ */
+export function normalizeModeAlias(harness: RankedHarness, value: string): string {
+  const trimmed = value.trim()
+  if (modeRank(harness, trimmed) !== null) return trimmed
+  if (FULL_ACCESS_ALIASES.has(trimmed.toLowerCase())) {
+    return fullAccessModeId(harness)
+  }
+  return trimmed
+}
+
 /** A mode's rank, or null for one Kettu does not know. */
 export function modeRank(harness: RankedHarness, mode: string): ModeRank | null {
   return permissionModeRank(harness, mode)

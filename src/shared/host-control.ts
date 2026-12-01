@@ -8,6 +8,7 @@ import type { ArtifactImportResult } from './artifacts'
 import type { ArtifactExportFormat, ArtifactTypeInfo, ExportedFile } from './artifact-types'
 import type { AttachmentGrant } from './attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from './bots'
+import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from './host-dispatch'
 import type {
   BrowserForward,
   BrowserOriginAnswer,
@@ -137,6 +138,8 @@ export type MainToHost =
       accountId?: string | null
       // Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups.
       canResolveSystemProxy?: boolean
+      // 当前宿主主进程是否自带内置浏览器（桌面应用为 true，无头 daemon 为 false），用于远端桌面端断线后回退本机浏览器
+      hasMainBrowser?: boolean
     }
   | { type: 'host:connect'; windowId: number } // the port travels in the transfer list
   // A paired device's session, which may do less than a window. In the desktop app the port
@@ -261,6 +264,10 @@ export type MainToHost =
   | { type: 'bot-remote-result'; callId: number; answer: BotRemoteAnswer }
   // Remote host online/offline and session state updates forwarded from main to BotManager.
   | { type: 'host:bot-remote-event'; event: BotRemoteEvent }
+  // 通用跨机调度桥的调用结果（主进程返回给 AgentHost）。
+  | { type: 'host-bridge-result'; callId: number; answer: HostBridgeAnswer }
+  // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
+  | { type: 'host:bridge-event'; event: HostBridgeEvent }
   | { type: 'host:shutdown' }
 
 /**
@@ -540,6 +547,10 @@ export type HostToMain =
   | { type: 'host:bot-remote-call'; callId: number; call: BotRemoteCall }
   // Whether local Bots currently need remote host/session events forwarded from main.
   | { type: 'host:bot-remote-events'; needed: boolean }
+  // 通用跨机调度桥调用，经主进程 HostSessions 路由到已配对远端主机。
+  | { type: 'host:bridge-call'; callId: number; call: HostBridgeCall }
+  // 告知主进程 AgentHost 当前是否有活跃跨机追踪需要转发远端事件。
+  | { type: 'host:bridge-events'; needed: boolean }
   // The turn of a session whose agent used a device ended: its devices are nobody's now.
   | { type: 'host:device-turn-ended'; sessionId: string }
   // An agent's terminal tool call for the terminal host; answered by terminal-result.

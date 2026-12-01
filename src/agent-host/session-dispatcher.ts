@@ -1,0 +1,1016 @@
+// 统一跨会话与跨主机调度内核（SessionDispatcher）：
+// 驻留在 AgentHost 中，负责已配对主机与项目目标发现、跨主机新建与协同会话（含 Full access）、
+// 持久化跨机派发账本、事件驱动完成/失败回报唤醒，以及收编主机侧手动跨机委派（#2581）。
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile } from 'node:fs/promises'
+import path from 'node:path'
+import type {
+  AgentOptions,
+  AgentStatus,
+  KettuRole,
+  Project,
+  RemoteDelegationRecordParams,
+  SessionSummary,
+} from '@shared/agent-host'
+import { harnessOf, type AgentId } from '@shared/agents'
+import { countHostWorkingSessions } from '@shared/bots'
+import {
+  ACTIVE_DISPATCH_STATUSES,
+  type HostBridgeAnswer,
+  type HostBridgeCall,
+  type HostBridgeCreateSessionParams,
+  type HostBridgeEvent,
+  type HostBridgeTarget,
+  type HostTargetAgent,
+  type RemoteAgentCatalog,
+  type RemoteDispatchParams,
+  type RemoteDispatchResult,
+  type RemoteHistoryTurn,
+  type RemoteSessionInspect,
+  type RemoteToolDelivery,
+  type RemoteToolStopResult,
+} from '@shared/host-dispatch'
+import type { Platform } from '@shared/platform'
+import type { FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
+import { HostError, invalidParams } from './errors'
+import { isRanked, normalizeModeAlias } from './started-mode'
+import { writeFileAtomic, type LogFn } from './storage'
+
+const LEDGER_VERSION = 1
+const MAX_KEPT_DISPATCHES = 200
+const MAX_PREVIEW_CHARS = 200
+const MAX_SUMMARY_CHARS = 320
+const MAX_ERROR_CHARS = 320
+
+/** 持久化在主机磁盘上的单条跨机派发追踪记录。 */
+export interface PersistedRemoteDispatch {
+  id: string
+  kind: 'agent' | 'manual'
+  originSessionId: string
+  targetHostId: string
+  targetHostName: string
+  targetHostPlatform?: Platform
+  targetSessionId: string
+  targetProjectPath: string | null
+  targetProjectName: string | null
+  targetAgentId: AgentId
+  targetAgentName: string
+  targetTitle: string
+  report: boolean
+  startedAt: number
+  sawActive: boolean
+  /** 发起派发或发送消息前目标会话的上一轮结束时间，用于识别已有会话的新一轮完结。 */
+  baseLastTurnAt: number | null
+  settled: boolean
+  settledAt?: number
+  status: SessionStatus
+  round: number
+}
+
+interface PersistedLedgerFile {
+  version: number
+  dispatches: PersistedRemoteDispatch[]
+}
+
+export interface SessionDispatcherDeps {
+  userDataPath: string
+  platform: Platform
+  hostId(): string
+  hostName(): string
+  projects(): readonly Project[]
+  agents(): readonly AgentStatus[]
+  localWorkingSessions(): number
+  agentOptions?(agentId: AgentId): AgentOptions | null
+  roles?(): Promise<KettuRole[]>
+  /** 调用主进程通用跨机桥（Daemon 未配置时可省略，仅本地可用）。 */
+  bridge?(call: HostBridgeCall): Promise<HostBridgeAnswer>
+  /** 通知主进程是否需要持续向本机转发远端主机/会话事件。 */
+  onEventsNeeded?(needed: boolean): void
+  /** 读取本机源会话标题。 */
+  sessionTitle(sessionId: string): string
+  /** 在本机源会话记录跨机派发 started / report 卡片。 */
+  recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
+  /** 向本机源会话投递跨主机完成/失败结构化回报，自动唤醒源会话。 */
+  deliverRemoteReport(params: {
+    originSessionId: string
+    targetHostId: string
+    targetHostName: string
+    targetSessionId: string
+    targetTitle: string
+    targetAgentName: string
+    stopReason: StopReason | null
+    round: number
+  }): Promise<void>
+  /** 在本机直接创建会话（供手动委派目标为本机跨项目时复用）。 */
+  createLocalSession(params: {
+    agentId: AgentId
+    projectPath: string | null
+    options?: Record<string, string | boolean>
+    prompt: UserContent[]
+    worktree?: { base: string; branch?: string }
+    title?: string
+    language?: string
+    from?: FromSession
+  }): Promise<SessionSummary>
+  log: LogFn
+  now?(): number
+}
+
+function clampLine(text: string, maxChars: number): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (cleaned.length <= maxChars) return cleaned
+  return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`
+}
+
+function localAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
+  if (status.registered === false || status.disabled || status.hidden) return null
+  switch (status.state) {
+    case 'not-installed':
+    case 'node-missing':
+    case 'node-outdated':
+      return 'not_installed'
+    case 'installing':
+      return 'installing'
+    case 'failed':
+      return 'failed'
+  }
+  if (status.uninstalled || (status.package && !status.package.installed && !status.cli)) {
+    return 'not_installed'
+  }
+  return status.signIn === 'required' ? 'needs_sign_in' : 'ready'
+}
+
+function basenameOf(filePath: string): string {
+  const trimmed = filePath.replace(/[\\/]+$/, '')
+  const sep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return sep >= 0 ? trimmed.slice(sep + 1) : trimmed
+}
+
+function isLocalHostRef(value: string | null | undefined, localName: string): boolean {
+  if (value === undefined || value === null) return true
+  const norm = value.trim().toLowerCase()
+  if (norm === '' || norm === 'local' || norm === 'self' || norm === 'this') return true
+  return localName.trim() !== '' && norm === localName.trim().toLowerCase()
+}
+
+export class SessionDispatcher {
+  private readonly now: () => number
+  private readonly ledgerFile: string
+  private readonly dispatches = new Map<string, PersistedRemoteDispatch>()
+  /** 短时缓存刚刚到达的远端摘要，消除 create/send RPC 返回晚于首批 session_update 事件的竞态。 */
+  private readonly recentSummaries = new Map<string, { summary: SessionSummary; at: number }>()
+  private loaded = false
+  private eventsNeeded = false
+  private saveChain: Promise<void> = Promise.resolve()
+
+  private summaryCacheKey(hostId: string, sessionId: string): string {
+    return `${hostId}\0${sessionId}`
+  }
+
+  private replayCachedSummary(hostId: string, sessionId: string): void {
+    const cached = this.recentSummaries.get(this.summaryCacheKey(hostId, sessionId))
+    if (!cached) return
+    if (this.now() - cached.at > 15_000) {
+      this.recentSummaries.delete(this.summaryCacheKey(hostId, sessionId))
+      return
+    }
+    void this.handleRemoteSessionSummary(hostId, cached.summary)
+  }
+
+  constructor(private readonly deps: SessionDispatcherDeps) {
+    this.now = deps.now ?? Date.now
+    this.ledgerFile = path.join(deps.userDataPath, 'state', 'dispatches.json')
+  }
+
+  /** 启动时加载持久化跨机账本，并按是否存在未结项任务决定是否订阅远端事件。 */
+  async load(): Promise<void> {
+    if (this.loaded) return
+    this.loaded = true
+    try {
+      const raw = await readFile(this.ledgerFile, 'utf8')
+      const parsed = JSON.parse(raw) as Partial<PersistedLedgerFile>
+      if (parsed && Array.isArray(parsed.dispatches)) {
+        for (const item of parsed.dispatches) {
+          if (
+            item &&
+            typeof item.id === 'string' &&
+            typeof item.originSessionId === 'string' &&
+            typeof item.targetHostId === 'string' &&
+            typeof item.targetSessionId === 'string'
+          ) {
+            this.dispatches.set(item.id, item)
+          }
+        }
+      }
+    } catch {
+      // 首次启动或账本文件不存在时保持为空。
+    }
+    this.syncEventsNeeded()
+  }
+
+  /** 列出本机与所有已配对远程主机的统一目标快照（已配对即互通，不隐藏项目与 Agent）。 */
+  async listTargets(): Promise<HostBridgeTarget[]> {
+    const localProjects = this.deps
+      .projects()
+      .filter((project) => !project.missing && !project.archivedAt)
+      .map((project) => ({ path: project.path, name: project.name }))
+    const localAgents: HostTargetAgent[] = this.deps.agents().flatMap((agent) => {
+      const status = localAgentStatus(agent)
+      if (!status) return []
+      return [
+        {
+          id: agent.id,
+          name: agent.name,
+          harnessId: agent.harnessId,
+          harnessName: agent.harnessName,
+          ready: status === 'ready',
+          status,
+          mcp: agent.kettuServer?.runs !== false && agent.capabilities?.mcpHttp !== false,
+        },
+      ]
+    })
+    const localTarget: HostBridgeTarget = {
+      hostId: null,
+      name: this.deps.hostName(),
+      platform: this.deps.platform,
+      online: true,
+      self: true,
+      projects: localProjects,
+      agents: localAgents,
+      load: {
+        cpuPct: null,
+        memPct: null,
+        workingSessions: this.deps.localWorkingSessions(),
+      },
+    }
+    if (!this.deps.bridge) return [localTarget]
+    const answer = await this.deps.bridge({ kind: 'list_targets' })
+    if (!answer.ok || !Array.isArray(answer.data)) {
+      return [localTarget]
+    }
+    const remotes = answer.data as HostBridgeTarget[]
+    return [localTarget, ...remotes]
+  }
+
+  /** 将 host 参数（ID、显示名称、local/null）解析为具体目标主机。 */
+  async resolveHost(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
+    const targets = await this.listTargets()
+    const local = targets[0]!
+    if (isLocalHostRef(hostRef, local.name)) return local
+    const clean = hostRef!.trim()
+    const exactId = targets.find((item) => item.hostId === clean)
+    if (exactId) return exactId
+    const lower = clean.toLowerCase()
+    const byName = targets.find((item) => item.name.trim().toLowerCase() === lower)
+    if (byName) return byName
+    const available = targets
+      .map((item) => `${item.name} (${item.hostId ?? 'local'}, ${item.online ? 'online' : 'offline'})`)
+      .join(', ')
+    throw new HostError(
+      'not_found',
+      `Unknown host "${clean}". Available hosts: ${available || 'local'}. Call list_targets to inspect hosts.`,
+    )
+  }
+
+  /** 将项目参数（路径、项目名或 null）解析到目标主机上的绝对路径或 null（无项目）。 */
+  resolveProject(
+    host: HostBridgeTarget,
+    projectRef: string | null | undefined,
+    fallbackLocalPath: string | null,
+  ): { path: string | null; name: string | null } {
+    if (projectRef === null) return { path: null, name: null }
+    if (projectRef === undefined) {
+      if (host.self) {
+        if (fallbackLocalPath === null) return { path: null, name: null }
+        const matched = host.projects.find((p) => p.path === fallbackLocalPath)
+        return { path: fallbackLocalPath, name: matched?.name ?? basenameOf(fallbackLocalPath) }
+      }
+      if (host.projects.length === 1) {
+        return { path: host.projects[0]!.path, name: host.projects[0]!.name }
+      }
+      throw invalidParams(
+        `Specify project (path or project name, or null for no project) when targeting remote host "${host.name}".`,
+      )
+    }
+    const clean = projectRef.trim()
+    if (clean === '') return { path: null, name: null }
+    const exactPath = host.projects.find((p) => p.path === clean)
+    if (exactPath) return exactPath
+    const lower = clean.toLowerCase()
+    const byName = host.projects.find(
+      (p) =>
+        p.name.trim().toLowerCase() === lower ||
+        basenameOf(p.path).toLowerCase() === lower,
+    )
+    if (byName) return byName
+    // 允许传入目标主机上的显式绝对路径（例如未预先登记的目录）。
+    if (clean.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(clean) || clean.startsWith('\\\\')) {
+      return { path: clean, name: basenameOf(clean) }
+    }
+    const known = host.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
+    throw new HostError(
+      'not_found',
+      `Project "${clean}" was not found on "${host.name}". Registered projects: ${known}.`,
+    )
+  }
+
+  /** 调用远端桥并在失败时抛出清晰错误。 */
+  private async callBridge<T>(call: HostBridgeCall): Promise<T> {
+    if (!this.deps.bridge) {
+      throw new HostError('unavailable', 'Cross-host dispatch bridge is not available on this host.')
+    }
+    const answer = await this.deps.bridge(call)
+    if (!answer.ok) {
+      const code =
+        answer.code === 'not_found'
+          ? 'not_found'
+          : answer.code === 'offline'
+            ? 'unavailable'
+            : 'internal'
+      throw new HostError(code, answer.message)
+    }
+    return answer.data as T
+  }
+
+  async listRemoteAgents(hostId: string, agentId?: AgentId): Promise<RemoteAgentCatalog> {
+    return this.callBridge<RemoteAgentCatalog>({
+      kind: 'list_agents',
+      hostId,
+      ...(agentId ? { agentId } : {}),
+    })
+  }
+
+  async listRemoteSessions(hostId: string, projectPath?: string): Promise<SessionSummary[]> {
+    return this.callBridge<SessionSummary[]>({
+      kind: 'list_sessions',
+      hostId,
+      ...(projectPath ? { projectPath } : {}),
+    })
+  }
+
+  async inspectRemoteSession(hostId: string, sessionId: string): Promise<RemoteSessionInspect> {
+    return this.callBridge<RemoteSessionInspect>({
+      kind: 'inspect_session',
+      hostId,
+      sessionId,
+    })
+  }
+
+  async readRemoteHistory(hostId: string, sessionId: string): Promise<RemoteHistoryTurn[]> {
+    return this.callBridge<RemoteHistoryTurn[]>({
+      kind: 'read_history',
+      hostId,
+      sessionId,
+    })
+  }
+
+  /** 返回某源会话发起的全部跨机派发记录（供并发与自然日限额统计统一计入）。 */
+  remoteStartedCandidates(
+    originSessionId: string,
+  ): { status: SessionStatus; createdAt: number; startedBy: string | null }[] {
+    const out: { status: SessionStatus; createdAt: number; startedBy: string | null }[] = []
+    for (const item of this.dispatches.values()) {
+      if (item.kind !== 'agent' || item.originSessionId !== originSessionId) continue
+      out.push({
+        status: item.settled ? 'ready' : item.status,
+        createdAt: item.startedAt,
+        startedBy: originSessionId,
+      })
+    }
+    return out
+  }
+
+  /** 判断目标远端会话是否由本机 `originSessionId` 派生。 */
+  isRemoteStartedBy(originSessionId: string, hostId: string, sessionId: string): boolean {
+    for (const item of this.dispatches.values()) {
+      if (
+        item.originSessionId === originSessionId &&
+        item.targetHostId === hostId &&
+        item.targetSessionId === sessionId
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** 通过 Agent 工具在远端已配对主机新建会话并纳入主机持久化追踪。 */
+  async startRemoteFromTool(params: {
+    originSessionId: string
+    targetHost: HostBridgeTarget
+    targetProjectPath: string | null
+    targetProjectName: string | null
+    agentId: AgentId
+    agentName: string
+    prompt: string
+    title?: string
+    options?: Record<string, string | boolean>
+    role?: string
+    worktree?: boolean
+    report: boolean
+  }): Promise<{ summary: SessionSummary; delegationId: string }> {
+    await this.load()
+    if (!params.targetHost.hostId) {
+      throw invalidParams('startRemoteFromTool requires a remote hostId.')
+    }
+    if (!params.targetHost.online) {
+      throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
+    }
+    const localHostId = this.deps.hostId()
+    const localHostName = this.deps.hostName()
+    const originTitle = this.deps.sessionTitle(params.originSessionId)
+    const from: FromSession = {
+      sessionId: params.originSessionId,
+      title: originTitle,
+      hostId: localHostId,
+      hostName: localHostName,
+      ...(params.report ? {} : { report: false }),
+    }
+    const createParams: HostBridgeCreateSessionParams = {
+      agentId: params.agentId,
+      projectPath: params.targetProjectPath,
+      prompt: [{ type: 'text', text: params.prompt }],
+      ...(params.options && Object.keys(params.options).length > 0
+        ? { options: params.options }
+        : {}),
+      ...(params.role ? { role: params.role } : {}),
+      ...(params.title ? { title: params.title } : {}),
+      ...(params.worktree && params.targetProjectPath !== null
+        ? { worktree: { base: 'HEAD' } }
+        : {}),
+      from,
+      remoteStartedBy: {
+        hostId: localHostId,
+        hostName: localHostName,
+        sessionId: params.originSessionId,
+      },
+    }
+    const created = await this.callBridge<SessionSummary>({
+      kind: 'create_session',
+      hostId: params.targetHost.hostId,
+      params: createParams,
+    })
+
+    const delegationId = `rdisp-${randomUUID()}`
+    const now = this.now()
+    const entry: PersistedRemoteDispatch = {
+      id: delegationId,
+      kind: 'agent',
+      originSessionId: params.originSessionId,
+      targetHostId: params.targetHost.hostId,
+      targetHostName: params.targetHost.name,
+      targetHostPlatform: params.targetHost.platform,
+      targetSessionId: created.id,
+      targetProjectPath: params.targetProjectPath,
+      targetProjectName: params.targetProjectName,
+      targetAgentId: params.agentId,
+      targetAgentName: params.agentName,
+      targetTitle: created.title ?? params.title ?? clampLine(params.prompt, 80),
+      report: params.report,
+      startedAt: now,
+      sawActive: ACTIVE_DISPATCH_STATUSES.has(created.status),
+      baseLastTurnAt: created.lastTurn?.endedAt ?? null,
+      settled: false,
+      status: created.status,
+      round: 1,
+    }
+    this.dispatches.set(entry.id, entry)
+    this.pruneAndPersist()
+    this.syncEventsNeeded()
+
+    // 在源会话写入统一的跨机派发卡片，方便用户一眼看到并一键跳转目标会话。
+    await this.deps
+      .recordDelegation({
+        sessionId: params.originSessionId,
+        delegationId,
+        phase: 'started',
+        targetHostId: params.targetHost.hostId,
+        targetHostName: params.targetHost.name,
+        targetHostPlatform: params.targetHost.platform,
+        targetSessionId: created.id,
+        targetProjectPath: params.targetProjectPath,
+        targetProjectName: params.targetProjectName,
+        targetAgentId: params.agentId,
+        targetAgentName: params.agentName,
+        targetTitle: entry.targetTitle,
+        promptPreview: clampLine(params.prompt, MAX_PREVIEW_CHARS),
+        at: now,
+      })
+      .catch((error: unknown) => {
+        this.deps.log('warn', `Failed to record remote dispatch notice: ${String(error)}`)
+      })
+
+    this.replayCachedSummary(params.targetHost.hostId, created.id)
+    return { summary: created, delegationId }
+  }
+
+  /** 向远端已配对主机的任意已有会话发送消息或紧急插话，并按需追踪新一轮完成回报。 */
+  async sendRemoteFromTool(params: {
+    originSessionId: string
+    targetHost: HostBridgeTarget
+    targetSessionId: string
+    text: string
+    now: boolean
+    report: boolean
+  }): Promise<RemoteToolDelivery> {
+    await this.load()
+    if (!params.targetHost.hostId) {
+      throw invalidParams('sendRemoteFromTool requires a remote hostId.')
+    }
+    if (!params.targetHost.online) {
+      throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
+    }
+    const localHostId = this.deps.hostId()
+    const localHostName = this.deps.hostName()
+    const originTitle = this.deps.sessionTitle(params.originSessionId)
+    const from: FromSession = {
+      sessionId: params.originSessionId,
+      title: originTitle,
+      hostId: localHostId,
+      hostName: localHostName,
+      ...(params.report ? {} : { report: false }),
+    }
+    let inspectBefore: RemoteSessionInspect | null = null
+    if (params.report) {
+      inspectBefore = await this.inspectRemoteSession(
+        params.targetHost.hostId,
+        params.targetSessionId,
+      ).catch(() => null)
+    }
+    const delivery = await this.callBridge<RemoteToolDelivery>({
+      kind: 'send_session',
+      hostId: params.targetHost.hostId,
+      sessionId: params.targetSessionId,
+      text: params.text,
+      from,
+      now: params.now,
+    })
+
+    if (params.report) {
+      const existing = [...this.dispatches.values()].find(
+        (item) =>
+          item.kind === 'agent' &&
+          item.originSessionId === params.originSessionId &&
+          item.targetHostId === params.targetHost.hostId &&
+          item.targetSessionId === params.targetSessionId,
+      )
+      const now = this.now()
+      const nextRound = existing ? existing.round + 1 : 1
+      const targetSummary = inspectBefore?.summary
+      const record: PersistedRemoteDispatch = {
+        id: existing ? `${existing.id}-r${nextRound}` : `rsend-${randomUUID()}`,
+        kind: 'agent',
+        originSessionId: params.originSessionId,
+        targetHostId: params.targetHost.hostId,
+        targetHostName: params.targetHost.name,
+        targetHostPlatform: params.targetHost.platform,
+        targetSessionId: params.targetSessionId,
+        targetProjectPath: targetSummary?.projectPath ?? existing?.targetProjectPath ?? null,
+        targetProjectName:
+          existing?.targetProjectName ??
+          (targetSummary?.projectPath ? basenameOf(targetSummary.projectPath) : null),
+        targetAgentId: targetSummary?.agentId ?? existing?.targetAgentId ?? ('claude-code' as AgentId),
+        targetAgentName:
+          existing?.targetAgentName ??
+          params.targetHost.agents.find((a) => a.id === targetSummary?.agentId)?.name ??
+          targetSummary?.agentId ??
+          'Agent',
+        targetTitle: targetSummary?.title ?? existing?.targetTitle ?? 'Untitled session',
+        report: true,
+        startedAt: now,
+        sawActive: true,
+        baseLastTurnAt: targetSummary?.lastTurn?.endedAt ?? null,
+        settled: false,
+        status: 'running',
+        round: nextRound,
+      }
+      this.dispatches.set(record.id, record)
+      this.pruneAndPersist()
+      this.syncEventsNeeded()
+      this.replayCachedSummary(params.targetHost.hostId, params.targetSessionId)
+    }
+
+    return delivery
+  }
+
+  async stopRemoteSession(
+    hostId: string,
+    sessionId: string,
+    cascade: boolean,
+  ): Promise<RemoteToolStopResult> {
+    return this.callBridge<RemoteToolStopResult>({
+      kind: 'stop_session',
+      hostId,
+      sessionId,
+      cascade,
+    })
+  }
+
+  async archiveRemoteSession(
+    originSessionId: string,
+    hostId: string,
+    sessionId: string,
+    byAgent: string,
+  ): Promise<void> {
+    await this.callBridge<null>({
+      kind: 'archive_session',
+      hostId,
+      sessionId,
+      byAgent,
+    })
+    // 归档后将对应的未结项追踪标为已结项，不再唤醒源会话。
+    let changed = false
+    for (const item of this.dispatches.values()) {
+      if (
+        !item.settled &&
+        item.originSessionId === originSessionId &&
+        item.targetHostId === hostId &&
+        item.targetSessionId === sessionId
+      ) {
+        item.settled = true
+        item.settledAt = this.now()
+        changed = true
+      }
+    }
+    if (changed) {
+      this.pruneAndPersist()
+      this.syncEventsNeeded()
+    }
+  }
+
+  async renameRemoteSession(hostId: string, sessionId: string, title: string): Promise<void> {
+    await this.callBridge<null>({
+      kind: 'rename_session',
+      hostId,
+      sessionId,
+      title,
+    })
+  }
+
+  /**
+   * 主机侧统一手动跨机委派入口（收编 #2581）：
+   * 支持完整权限模式（含 Full access）与独立 worktree，追踪与回报完全持久化在主机侧。
+   */
+  async dispatchRemoteManual(params: RemoteDispatchParams): Promise<RemoteDispatchResult> {
+    await this.load()
+    const taskText = params.taskText.trim()
+    const promptText = params.promptText.trim() || taskText
+    if (!promptText) {
+      throw invalidParams('Task description cannot be empty.')
+    }
+    const localHostId = this.deps.hostId()
+    const localHostName = this.deps.hostName()
+    const originTitle = this.deps.sessionTitle(params.originSessionId)
+    const from: FromSession = {
+      sessionId: params.originSessionId,
+      title: originTitle,
+      hostId: localHostId,
+      hostName: localHostName,
+    }
+    const harness = harnessOf(params.targetAgentId)
+    const normalizedMode =
+      params.mode && isRanked(harness)
+        ? normalizeModeAlias(harness, params.mode)
+        : params.mode
+    const options = normalizedMode ? { mode: normalizedMode } : undefined
+    const worktree =
+      params.worktree && params.targetProjectPath !== null ? { base: 'HEAD' } : undefined
+
+    const now = this.now()
+    const delegationId = `rdel-${randomUUID()}`
+
+    if (params.targetHostId === null) {
+      const created = await this.deps.createLocalSession({
+        agentId: params.targetAgentId,
+        projectPath: params.targetProjectPath,
+        ...(options ? { options } : {}),
+        prompt: [{ type: 'text', text: promptText }],
+        ...(worktree ? { worktree } : {}),
+        ...(params.language ? { language: params.language } : {}),
+        from,
+      })
+      await this.deps.recordDelegation({
+        sessionId: params.originSessionId,
+        delegationId,
+        phase: 'started',
+        targetHostId: null,
+        targetHostName: params.targetHostName ?? localHostName,
+        targetHostPlatform: params.targetHostPlatform ?? this.deps.platform,
+        targetSessionId: created.id,
+        targetProjectPath: params.targetProjectPath,
+        targetProjectName:
+          params.targetProjectName ??
+          (params.targetProjectPath ? basenameOf(params.targetProjectPath) : null),
+        targetAgentId: params.targetAgentId,
+        targetAgentName: params.targetAgentName ?? params.targetAgentId,
+        targetTitle: created.title ?? clampLine(taskText || promptText, 80),
+        promptPreview: clampLine(taskText || promptText, MAX_PREVIEW_CHARS),
+        at: now,
+      })
+      return { delegationId, summary: created }
+    }
+
+    const host = await this.resolveHost(params.targetHostId)
+    if (!host.online || !host.hostId) {
+      throw new HostError('unavailable', `Host "${params.targetHostName ?? host.name}" is offline.`)
+    }
+    const created = await this.callBridge<SessionSummary>({
+      kind: 'create_session',
+      hostId: host.hostId,
+      params: {
+        agentId: params.targetAgentId,
+        projectPath: params.targetProjectPath,
+        prompt: [{ type: 'text', text: promptText }],
+        ...(options ? { options } : {}),
+        ...(worktree ? { worktree } : {}),
+        ...(params.language ? { language: params.language } : {}),
+        from,
+      },
+    })
+
+    const targetHostName = params.targetHostName?.trim() || host.name
+    const targetProjectName =
+      params.targetProjectName ??
+      (params.targetProjectPath ? basenameOf(params.targetProjectPath) : null)
+    const targetAgentName =
+      params.targetAgentName ??
+      host.agents.find((a) => a.id === params.targetAgentId)?.name ??
+      params.targetAgentId
+    const targetTitle = created.title ?? clampLine(taskText || promptText, 80)
+
+    const record: PersistedRemoteDispatch = {
+      id: delegationId,
+      kind: 'manual',
+      originSessionId: params.originSessionId,
+      targetHostId: host.hostId,
+      targetHostName,
+      targetHostPlatform: params.targetHostPlatform ?? host.platform,
+      targetSessionId: created.id,
+      targetProjectPath: params.targetProjectPath,
+      targetProjectName,
+      targetAgentId: params.targetAgentId,
+      targetAgentName,
+      targetTitle,
+      report: false,
+      startedAt: now,
+      sawActive: ACTIVE_DISPATCH_STATUSES.has(created.status),
+      baseLastTurnAt: created.lastTurn?.endedAt ?? null,
+      settled: false,
+      status: created.status,
+      round: 1,
+    }
+    this.dispatches.set(record.id, record)
+    this.pruneAndPersist()
+    this.syncEventsNeeded()
+
+    await this.deps.recordDelegation({
+      sessionId: params.originSessionId,
+      delegationId,
+      phase: 'started',
+      targetHostId: host.hostId,
+      targetHostName,
+      targetHostPlatform: record.targetHostPlatform,
+      targetSessionId: created.id,
+      targetProjectPath: params.targetProjectPath,
+      targetProjectName,
+      targetAgentId: params.targetAgentId,
+      targetAgentName,
+      targetTitle,
+      promptPreview: clampLine(taskText || promptText, MAX_PREVIEW_CHARS),
+      at: now,
+    })
+
+    this.replayCachedSummary(host.hostId, created.id)
+
+    return { delegationId, summary: created }
+  }
+
+  /** 处理来自主进程 HostSessions 的跨机主机上下线与远端会话事件。 */
+  async onHostBridgeEvent(event: HostBridgeEvent): Promise<void> {
+    await this.load()
+    if (event.kind === 'session_update') {
+      const now = this.now()
+      this.recentSummaries.set(this.summaryCacheKey(event.hostId, event.summary.id), {
+        summary: event.summary,
+        at: now,
+      })
+      if (this.recentSummaries.size > 128) {
+        for (const [k, v] of this.recentSummaries) {
+          if (now - v.at > 15_000) this.recentSummaries.delete(k)
+        }
+      }
+      await this.handleRemoteSessionSummary(event.hostId, event.summary)
+      return
+    }
+    if (event.kind === 'session_removed') {
+      const affected = [...this.dispatches.values()].filter(
+        (item) =>
+          !item.settled &&
+          item.targetHostId === event.hostId &&
+          item.targetSessionId === event.sessionId,
+      )
+      for (const item of affected) {
+        await this.settleDispatch(item, 'failed', null, 'The delegated session was removed on the target host.')
+      }
+      return
+    }
+    if (event.kind === 'host_online') {
+      // 主机重新上线后主动对账所有未结项记录，防止断网期间完成但错失推送。
+      const pending = [...this.dispatches.values()].filter(
+        (item) => !item.settled && item.targetHostId === event.hostId,
+      )
+      if (pending.length === 0) return
+      const sessions = await this.listRemoteSessions(event.hostId).catch(() => null)
+      if (!sessions) return
+      const byId = new Map(sessions.map((s) => [s.id, s]))
+      for (const item of pending) {
+        const live = byId.get(item.targetSessionId)
+        if (!live) {
+          await this.settleDispatch(
+            item,
+            'failed',
+            null,
+            'The delegated session is no longer present on the target host.',
+          )
+        } else {
+          await this.handleRemoteSessionSummary(event.hostId, live)
+        }
+      }
+    }
+  }
+
+  private async handleRemoteSessionSummary(
+    hostId: string,
+    summary: SessionSummary,
+  ): Promise<void> {
+    const matched = [...this.dispatches.values()].filter(
+      (item) =>
+        !item.settled &&
+        item.targetHostId === hostId &&
+        item.targetSessionId === summary.id,
+    )
+    if (matched.length === 0) return
+
+    let dirty = false
+    for (const item of matched) {
+      if (summary.title && summary.title !== item.targetTitle) {
+        item.targetTitle = summary.title
+        dirty = true
+      }
+      if (summary.status !== item.status) {
+        item.status = summary.status
+        dirty = true
+      }
+      if (ACTIVE_DISPATCH_STATUSES.has(summary.status)) {
+        if (!item.sawActive) {
+          item.sawActive = true
+          dirty = true
+        }
+        continue
+      }
+      const turnEndedAt = summary.lastTurn?.endedAt ?? null
+      const hasNewTurn =
+        summary.lastTurn != null &&
+        (item.baseLastTurnAt === null ||
+          (turnEndedAt !== null && turnEndedAt > item.baseLastTurnAt))
+      if (
+        summary.status === 'failed' ||
+        summary.status === 'auth_required' ||
+        summary.attention === 'error' ||
+        summary.lastTurn?.reason === 'failed'
+      ) {
+        const errorText =
+          summary.status === 'auth_required'
+            ? `${item.targetAgentName} needs sign-in on ${item.targetHostName}.`
+            : 'The remote turn failed.'
+        await this.settleDispatch(item, 'failed', null, errorText)
+        continue
+      }
+      if (summary.lastTurn?.reason === 'cancelled' && (item.sawActive || hasNewTurn)) {
+        await this.settleDispatch(item, 'stopped', 'cancelled', 'The remote turn was stopped.')
+        continue
+      }
+      if (
+        (summary.status === 'ready' || summary.status === 'closed') &&
+        (item.sawActive || hasNewTurn)
+      ) {
+        await this.settleDispatch(item, 'completed', 'end_turn', null)
+      }
+    }
+    if (dirty) {
+      this.pruneAndPersist()
+    }
+  }
+
+  private async settleDispatch(
+    item: PersistedRemoteDispatch,
+    outcome: 'completed' | 'failed' | 'stopped',
+    stopReason: StopReason | null,
+    errorText: string | null,
+  ): Promise<void> {
+    if (item.settled) return
+    item.settled = true
+    item.settledAt = this.now()
+    item.status = outcome === 'failed' ? 'failed' : 'ready'
+    this.pruneAndPersist()
+    this.syncEventsNeeded()
+
+    let excerpt: string | undefined
+    if (outcome === 'completed') {
+      const inspected = await this.inspectRemoteSession(
+        item.targetHostId,
+        item.targetSessionId,
+      ).catch(() => null)
+      if (inspected?.lastReply) {
+        excerpt = clampLine(inspected.lastReply, MAX_SUMMARY_CHARS)
+      }
+    }
+
+    // 1. 写入/更新源会话的跨机派发完成/失败卡片（manual 和新建 agent 均写卡片）。
+    if (item.kind === 'manual' || item.id.startsWith('rdisp-')) {
+      await this.deps
+        .recordDelegation({
+          sessionId: item.originSessionId,
+          delegationId: item.id,
+          phase: 'report',
+          targetHostId: item.targetHostId,
+          targetHostName: item.targetHostName,
+          targetHostPlatform: item.targetHostPlatform,
+          targetSessionId: item.targetSessionId,
+          targetProjectPath: item.targetProjectPath,
+          targetProjectName: item.targetProjectName,
+          targetAgentId: item.targetAgentId,
+          targetAgentName: item.targetAgentName,
+          targetTitle: item.targetTitle,
+          outcome,
+          ...(excerpt ? { summary: excerpt } : {}),
+          ...(errorText ? { error: clampLine(errorText, MAX_ERROR_CHARS) } : {}),
+          at: item.settledAt,
+        })
+        .catch((error: unknown) => {
+          this.deps.log('warn', `Failed to record remote dispatch report: ${String(error)}`)
+        })
+    }
+
+    // 2. 若由 Agent 发起且要求回报，自动向源会话发送结构化完成回报唤醒模型。
+    if (item.kind === 'agent' && item.report) {
+      await this.deps
+        .deliverRemoteReport({
+          originSessionId: item.originSessionId,
+          targetHostId: item.targetHostId,
+          targetHostName: item.targetHostName,
+          targetSessionId: item.targetSessionId,
+          targetTitle: item.targetTitle,
+          targetAgentName: item.targetAgentName,
+          stopReason,
+          round: item.round,
+        })
+        .catch((error: unknown) => {
+          this.deps.log('warn', `Failed to deliver remote report to ${item.originSessionId}: ${String(error)}`)
+        })
+    }
+  }
+
+  private syncEventsNeeded(): void {
+    const needed = [...this.dispatches.values()].some((item) => !item.settled)
+    if (needed === this.eventsNeeded) return
+    this.eventsNeeded = needed
+    this.deps.onEventsNeeded?.(needed)
+  }
+
+  private pruneAndPersist(): void {
+    if (this.dispatches.size > MAX_KEPT_DISPATCHES) {
+      const sorted = [...this.dispatches.values()].sort((a, b) => b.startedAt - a.startedAt)
+      const keep = new Set(
+        sorted
+          .filter((item) => !item.settled)
+          .concat(sorted.filter((item) => item.settled).slice(0, MAX_KEPT_DISPATCHES))
+          .slice(0, MAX_KEPT_DISPATCHES)
+          .map((item) => item.id),
+      )
+      for (const id of [...this.dispatches.keys()]) {
+        if (!keep.has(id)) this.dispatches.delete(id)
+      }
+    }
+    const payload: PersistedLedgerFile = {
+      version: LEDGER_VERSION,
+      dispatches: [...this.dispatches.values()],
+    }
+    this.saveChain = this.saveChain
+      .then(async () => {
+        await mkdir(path.dirname(this.ledgerFile), { recursive: true })
+        await writeFileAtomic(this.ledgerFile, JSON.stringify(payload, null, 2))
+      })
+      .catch((error: unknown) => {
+        this.deps.log('warn', `Failed to persist dispatch ledger: ${String(error)}`)
+      })
+  }
+
+  /** 测试或关闭前等待所有写盘完成。 */
+  async flush(): Promise<void> {
+    await this.saveChain
+  }
+}
+
+export { countHostWorkingSessions }

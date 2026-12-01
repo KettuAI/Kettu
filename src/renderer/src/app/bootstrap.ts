@@ -158,12 +158,6 @@ import {
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { followWindowTitle } from './window-title'
-import {
-  handleCrossHostGone,
-  handleCrossHostOpened,
-  handleCrossHostSessionRemoved,
-  initCrossHostDelegationTracker,
-} from '@renderer/features/session/cross-host-delegation-tracker'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
 export function refreshHostPlugins(
@@ -220,7 +214,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       forgetViewers(event.sessionId)
       forgetSessionBrowserTabs(event.sessionId)
       if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
-      handleCrossHostSessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
       return
     case 'session.returned':
@@ -638,7 +631,6 @@ export function bootstrap(): Promise<unknown> {
     initHosts()
     initFleetUpdates()
     void loadHosts()
-    initCrossHostDelegationTracker()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
       opened: (hostId) => {
@@ -660,7 +652,6 @@ export function bootstrap(): Promise<unknown> {
         void loadAutoFixSnapshot(hostId)
         rewatchFiles(hostId)
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
-        handleCrossHostOpened(hostId)
       },
       closed: (hostId) => {
         clearHostSessionBrowserTabs(hostId)
@@ -672,10 +663,6 @@ export function bootstrap(): Promise<unknown> {
         fleetHostClosed(hostId)
         gitHostClosed(hostId)
         autoFixHostClosed(hostId)
-        const hosts = useHostsStore.getState().status?.hosts ?? null
-        if (goneHosts([hostId], hosts).length > 0) {
-          handleCrossHostGone(hostId)
-        }
       },
       resync: (hostId) => rewatchAll((sessionId) => sessionHost(sessionId) === hostId),
     })

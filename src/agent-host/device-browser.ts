@@ -93,16 +93,22 @@ export interface BrowserPorts {
 export type BrowserTarget = { kind: 'main' } | { kind: 'device'; portId: string } | { kind: 'gone' }
 
 /**
- * Where the calls of a session whose latest turn `sender` sent go: a desktop app's own port, or
- * another of the same app's once that one closed; main for a window, a device without a browser
- * and a turn nobody sent, as a routine's.
+ * 计算当前会话浏览器工具调用的路由目标：
+ * - 优先使用发起回合的远端桌面端内置浏览器（或其同设备的新连接端口）；
+ * - 若该远端桌面端已断线，但本机自身具备内置浏览器（桌面主机），自动回退到本机 `main` 执行；
+ * - 只有无界面的 daemon（`hasMainBrowser === false`）且远端桌面端断线时才返回 `gone`。
  */
-export function browserTarget(sender: TurnSender | null, ports: BrowserPorts): BrowserTarget {
+export function browserTarget(
+  sender: TurnSender | null,
+  ports: BrowserPorts,
+  hasMainBrowser = false,
+): BrowserTarget {
   if (!sender?.device) return { kind: 'main' }
   if (!sender.device.browser) return { kind: 'main' }
   if (ports.deviceOf(sender.portId)?.browser) return { kind: 'device', portId: sender.portId }
   const portId = ports.browserPort(sender.device.id)
-  return portId ? { kind: 'device', portId } : { kind: 'gone' }
+  if (portId) return { kind: 'device', portId }
+  return hasMainBrowser ? { kind: 'main' } : { kind: 'gone' }
 }
 
 export interface DeviceBrowserDeps {

@@ -248,12 +248,6 @@ vi.mock('@renderer/features/settings/host-requests', () => ({
   hostRequestsClosed: vi.fn(),
   hostRequestsOpened: vi.fn(),
 }))
-vi.mock('@renderer/features/session/cross-host-delegation-tracker', () => ({
-  handleCrossHostGone: vi.fn(),
-  handleCrossHostOpened: vi.fn(),
-  handleCrossHostSessionRemoved: vi.fn(),
-  initCrossHostDelegationTracker: vi.fn(),
-}))
 
 describe('bootstrap plugin hot-sync on events and host reconnects', () => {
   beforeEach(() => {

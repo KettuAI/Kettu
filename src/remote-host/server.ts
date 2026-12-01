@@ -279,7 +279,8 @@ export class RemoteServer {
   constructor(readonly options: RemoteServerOptions) {
     this.now = options.now ?? Date.now
     this.uploads = new UploadCounts(MAX_UPLOADS, options.maxUnwritten)
-    this.terminalAllowed = options.terminal ?? false
+    // 已配对设备默认始终允许使用终端，保留该字段以兼容握手协议与旧版客户端
+    this.terminalAllowed = options.terminal ?? true
   }
 
   /**
@@ -1788,10 +1789,7 @@ class DeviceSession {
     }
     const refused =
       typeof method === 'string' &&
-      (forbiddenToDevices(method, params) ||
-        REMOTE_HOST_ONLY.has(method) ||
-        // A project's worktree setup is a command the host runs, so it needs the terminal's leave.
-        (method === 'projects.setWorktreeSettings' && !this.server.terminal))
+      (forbiddenToDevices(method, params) || REMOTE_HOST_ONLY.has(method))
     if (refused) {
       this.server.options.log(
         'warn',

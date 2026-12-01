@@ -2295,3 +2295,128 @@ describe('BrowserViews session teardown on archive or end (#3326)', () => {
     expect(views.owns(liveView!.webContents as never)).toBe(true)
   })
 })
+
+describe('BrowserViews hidden host window fallback & handoff', () => {
+  function makeFakeWindow() {
+    let destroyed = false
+    const children = new Set<unknown>()
+    const emitter = new EventEmitter()
+    return {
+      children,
+      isDestroyed: () => destroyed,
+      isVisible: () => false,
+      isMinimized: () => false,
+      destroy: vi.fn(() => {
+        if (destroyed) return
+        destroyed = true
+        emitter.emit('closed')
+      }),
+      once: (event: string, listener: () => void) => emitter.once(event, listener),
+      contentView: {
+        addChildView: vi.fn((view: unknown) => {
+          children.add(view)
+        }),
+        removeChildView: vi.fn((view: unknown) => {
+          children.delete(view)
+        }),
+      },
+      webContents: { focus: vi.fn() },
+    }
+  }
+
+  it('lazily creates a hidden host window when no visible desktop window exists and migrates views on attachWindow', async () => {
+    let visibleWin: ReturnType<typeof makeFakeWindow> | null = null
+    let hiddenWin: ReturnType<typeof makeFakeWindow> | null = null
+    const ensureWindow = vi.fn(() => {
+      hiddenWin = makeFakeWindow()
+      return hiddenWin as never
+    })
+    const views = new BrowserViews({
+      window: () => visibleWin as never,
+      ensureWindow,
+      send: () => {},
+      control: () => IDLE_CONTROL,
+      settings: () => ({ appearance: { zoom: 1 } }) as never,
+      themes: () => ({}) as never,
+      origins: { read: () => ({}), write: async () => {} } as never,
+    })
+
+    // 无可见窗口时 hasWindow() 仍为 true，且不会提前创建隐藏窗口
+    expect(views.hasWindow()).toBe(true)
+    expect(ensureWindow).not.toHaveBeenCalled()
+
+    // 远程或后台回合触发 load 时按需创建隐藏宿主窗口并成功加载页面
+    const result = await views.load('s-bg', 'http://localhost:3000/bg')
+    expect(result).toMatchObject({ ok: true })
+    expect(ensureWindow).toHaveBeenCalledTimes(1)
+    expect(createdViews).toHaveLength(1)
+    expect(hiddenWin!.children.has(createdViews[0])).toBe(true)
+
+    // 用户随后打开真实可见主窗口，attachWindow 无损迁入已有 WebContentsView 并销毁隐藏宿主窗口
+    visibleWin = makeFakeWindow()
+    views.attachWindow(visibleWin as never)
+    expect(hiddenWin!.contentView.removeChildView).toHaveBeenCalledWith(createdViews[0])
+    expect(visibleWin.contentView.addChildView).toHaveBeenCalledWith(createdViews[0])
+    expect(hiddenWin!.destroy).toHaveBeenCalledTimes(1)
+    expect(createdViews[0]!.webContents.isDestroyed()).toBe(false)
+  })
+
+  it('parks driving views into a hidden host window when the last visible window closes and cleans up on closeAll', async () => {
+    let visibleWin: ReturnType<typeof makeFakeWindow> | null = makeFakeWindow()
+    let hiddenWin: ReturnType<typeof makeFakeWindow> | null = null
+    const views = new BrowserViews({
+      window: () => visibleWin as never,
+      ensureWindow: () => {
+        hiddenWin = makeFakeWindow()
+        return hiddenWin as never
+      },
+      send: () => {},
+      control: () => IDLE_CONTROL,
+      settings: () => ({ appearance: { zoom: 1 } }) as never,
+      themes: () => ({}) as never,
+      origins: { read: () => ({}), write: async () => {} } as never,
+    })
+
+    await views.load('s-driving', 'http://localhost:3000/active')
+    views.setDriving('s-driving', true)
+    await views.load('s-idle', 'http://localhost:3000/idle')
+
+    const [drivingView, idleView] = createdViews
+    const closingWindow = visibleWin
+    // 关闭最后一个主窗口前停靠正在被 Agent 驱动的浏览器视图
+    views.parkDrivingViews(closingWindow as never)
+    expect(hiddenWin).not.toBeNull()
+    expect(hiddenWin!.children.has(drivingView)).toBe(true)
+    expect(hiddenWin!.children.has(idleView)).toBe(false)
+
+    // 主窗口销毁后 detachWindow 清理非驱动普通会话，保留隐藏宿主中的活跃会话
+    visibleWin = null
+    views.detachWindow(closingWindow as never)
+    expect(drivingView!.webContents.isDestroyed()).toBe(false)
+    expect(idleView!.webContents.isDestroyed()).toBe(true)
+
+    // 应用退出时 closeAll 销毁全部视图与隐藏宿主窗口
+    views.closeAll()
+    expect(drivingView!.webContents.isDestroyed()).toBe(true)
+    expect(hiddenWin!.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns BROWSER_NO_WINDOW when canEnsureWindow denies hidden host creation (e.g. quitting)', async () => {
+    const ensureWindow = vi.fn()
+    const views = new BrowserViews({
+      window: () => null,
+      ensureWindow,
+      canEnsureWindow: () => false,
+      send: () => {},
+      control: () => IDLE_CONTROL,
+      settings: () => ({ appearance: { zoom: 1 } }) as never,
+      themes: () => ({}) as never,
+      origins: { read: () => ({}), write: async () => {} } as never,
+    })
+
+    expect(views.hasWindow()).toBe(false)
+    const result = await views.load('s-quitting', 'http://localhost:3000/')
+    expect(result).toMatchObject({ ok: false, code: 'unavailable' })
+    expect(ensureWindow).not.toHaveBeenCalled()
+  })
+})

@@ -70,6 +70,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       ...(message.userAgent ? { userAgent: message.userAgent } : {}),
       accountId: message.accountId ?? null,
       canResolveSystemProxy: message.canResolveSystemProxy === true,
+      hasMainBrowser: message.hasMainBrowser === true,
       send,
       git: (deps) => createGitService(deps),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
@@ -264,6 +265,16 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:bot-remote-event':
         if (typeof message.event === 'object' && message.event !== null) {
           withHost((h) => h.botRemoteEvent(message.event))
+        }
+        break
+      case 'host-bridge-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
+          withHost((h) => h.hostBridgeResult(message.callId, message.answer))
+        }
+        break
+      case 'host:bridge-event':
+        if (typeof message.event === 'object' && message.event !== null) {
+          withHost((h) => h.hostBridgeEvent(message.event))
         }
         break
       case 'host:browser-waiting':

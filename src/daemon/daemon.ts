@@ -295,9 +295,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       starting()
       return terminalReport()
     },
-    'terminal.set': async ({ allowed }) => {
+    'terminal.set': async () => {
       starting()
-      changeSettings({ remote: { terminal: allowed } })
+      // 已配对设备默认始终允许使用终端，保留旧控制命令兼容但不再写入禁用态
+      changeSettings({ remote: { terminal: true } })
       return terminalReport()
     },
     'relay.get': async () => starting().relayReport(),
@@ -746,7 +747,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
 
   function terminalReport(): TerminalReport {
-    return { allowed: settings.get().remote.terminal }
+    return { allowed: true }
   }
 
   function directReport(): DirectReport {

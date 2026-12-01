@@ -233,15 +233,15 @@ describe('what the guide says about reading another session', () => {
 })
 
 describe('what the guide says about browser availability in windowless sessions', () => {
-  it('documents that the built-in browser requires an open Kettu desktop window in browser and routines topics', () => {
+  it('documents hidden host window support on desktop hosts and unavailable on headless daemons', () => {
     const browser = guideText('browser', ALL)!
-    expect(browser).toMatch(/open Kettu desktop window/i)
+    expect(browser).toMatch(/hidden host window/i)
     expect(browser).toMatch(/Routine/i)
     expect(browser).toContain('unavailable')
 
     const routines = guideText('routines', ALL)!
     expect(routines).toMatch(/browser_\*/i)
-    expect(routines).toMatch(/open Kettu desktop window/i)
+    expect(routines).toMatch(/hidden host window/i)
     expect(routines).toContain('unavailable')
   })
 })

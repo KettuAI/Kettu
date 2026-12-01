@@ -48,6 +48,7 @@ import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { dispatchRemoteBotSession, listRemoteBotTargets } from './bot-remote-dispatch'
+import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -69,6 +70,7 @@ import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
@@ -169,8 +171,10 @@ import {
   applyZoom,
   appWindows,
   configureWindows,
+  createHiddenBrowserHostWindow,
   createMainWindow,
   currentWindow,
+  isHiddenBrowserHostWindow,
   isOverlayWindow,
   showMainWindow,
   watchTheme,
@@ -407,8 +411,12 @@ async function start(): Promise<void> {
     reportRemote: (hostId, sessionId, tabs) =>
       hostSessionsRef.current?.request(hostId, 'browser.reportTabs', { sessionId, tabs }) ?? false,
   })
+  // 延迟绑定退出状态，避免在 quitFlow 初始化前产生 TDZ 引用
+  let isAppQuitting = (): boolean => false
   const browserViews = new BrowserViews({
     window: currentWindow,
+    ensureWindow: () => (isAppQuitting() ? null : createHiddenBrowserHostWindow()),
+    canEnsureWindow: () => !isAppQuitting(),
     send: (state) => {
       broadcast('browser:state', state)
       browserTabsReporter.update(state.sessionId, sessionBrowserTabsOf(state))
@@ -601,6 +609,11 @@ async function start(): Promise<void> {
     code: 'offline',
     message: 'Remote host sessions are still starting.',
   })
+  let hostBridgeHandler: (call: HostBridgeCall) => Promise<HostBridgeAnswer> = async () => ({
+    ok: false,
+    code: 'offline',
+    message: 'Remote host sessions are still starting.',
+  })
   const agentHost = new AgentHost({
     settings: () => hostSettings(settings.get(), systemLocale),
     colorMode,
@@ -674,6 +687,7 @@ async function start(): Promise<void> {
     onTerminalTurnEnded: (sessionId) => terminalHost.turnEnded(sessionId),
     terminal: (call) => terminalHost.call(call),
     botRemote: (call) => botRemoteHandler(call),
+    hostBridge: (call) => hostBridgeHandler(call),
     onBrowserTurnEnded: (sessionId) => {
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.turnEnded(sessionId)
     },
@@ -949,34 +963,58 @@ async function start(): Promise<void> {
       island.remoteClosed(hostId)
       trayHostAgents?.ended(hostId)
       agentHost.pushBotRemoteEvent({ kind: 'host_offline', hostId })
+      agentHost.pushHostBridgeEvent({ kind: 'host_offline', hostId })
     },
     opened: (hostId) => {
       browserTabsReporter.hostOpened(hostId)
       island.remoteOpened(hostId)
       trayHostAgents?.opened(hostId)
       const known = remoteHost.hosts?.find((h) => h.id === hostId)
+      const name = known ? hostDisplayName(known) : hostId
       agentHost.pushBotRemoteEvent({
         kind: 'host_online',
         hostId,
-        hostName: known ? hostDisplayName(known) : hostId,
+        hostName: name,
+      })
+      agentHost.pushHostBridgeEvent({
+        kind: 'host_online',
+        hostId,
+        hostName: name,
       })
     },
     event: (hostId, event) => {
       island.remoteEvent(hostId, event)
       trayHostAgents?.event(hostId, event)
-      if (!agentHost.wantsBotRemoteEvents) return
+      const wantsBot = agentHost.wantsBotRemoteEvents
+      const wantsBridge = agentHost.wantsHostBridgeEvents
+      if (!wantsBot && !wantsBridge) return
       const typed = event as HostEvent
       if (typed?.type === 'session.summary') {
         const s = typed.summary
-        agentHost.pushBotRemoteEvent({
-          kind: 'session_update',
+        if (wantsBot) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'session_update',
+            hostId,
+            sessionId: s.id,
+            status: s.status,
+            permissionCount: s.permissionCount,
+            title: s.title,
+            branch: s.branch,
+            archivedAt: s.archivedAt,
+          })
+        }
+        if (wantsBridge) {
+          agentHost.pushHostBridgeEvent({
+            kind: 'session_update',
+            hostId,
+            summary: s,
+          })
+        }
+      } else if (typed?.type === 'session.removed' && wantsBridge) {
+        agentHost.pushHostBridgeEvent({
+          kind: 'session_removed',
           hostId,
-          sessionId: s.id,
-          status: s.status,
-          permissionCount: s.permissionCount,
-          title: s.title,
-          branch: s.branch,
-          archivedAt: s.archivedAt,
+          sessionId: typed.sessionId,
         })
       }
     },
@@ -1065,6 +1103,14 @@ async function start(): Promise<void> {
       const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
       return { ok: false, code: offline ? 'offline' : 'failed', message }
     }
+  }
+  hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+    return handleHostBridgeCall({
+      call,
+      hosts: remoteHost.hosts ?? [],
+      openHostIds: new Set(hostSessions.openHosts()),
+      callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+    })
   }
   const remoteArtifactsDir = join(userDataPath, 'artifacts', 'remote')
   const remoteArtifacts = new RemoteArtifacts({
@@ -1166,7 +1212,8 @@ async function start(): Promise<void> {
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
     direct: () => effectiveDirect(settings.get(), accountInUse()),
-    terminal: () => settings.get().remote.terminal,
+    // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
+    terminal: () => true,
     openPort: (device) => agentHost.connectDevice(device),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
@@ -1355,6 +1402,7 @@ async function start(): Promise<void> {
     onUpdateRestarting: (info) => updater.prepareRestartForInstall(info),
   })
   const quitFlow = quit
+  isAppQuitting = () => quitFlow.quitting
   configurePageRecovery({
     restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun())),
     quit: () => app.quit(),
@@ -1543,8 +1591,7 @@ async function start(): Promise<void> {
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
     }
-    // After the remote host, so devices hear why their terminals close; it reads `remote.terminal`.
-    if (changed.has('terminal') || changed.has('remote')) {
+    if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
     }
     if (changed.has('appearance') || changed.has('general') || changed.has('computerUse')) {
@@ -1630,7 +1677,10 @@ async function start(): Promise<void> {
     onSessionEnd: handleSystemShutdown,
     onSessionEndCancelled: handleSessionEndCancelled,
   })
-  app.on('will-quit', () => windowsSessionEnd?.stop())
+  app.on('will-quit', () => {
+    windowsSessionEnd?.stop()
+    browserViews.closeAll()
+  })
 
   // Pace remote hosts down while every desktop window is hidden or minimized; restore 0ms when visible.
   const syncRemotePace = (): void => {
@@ -1644,9 +1694,16 @@ async function start(): Promise<void> {
   }
 
   app.on('browser-window-created', (_, window) => {
-    // The thumbnails' offscreen windows load no app page and keep their own guards, and computer
-    // use's windows over the desktop are none of the app's windows.
-    if (window.webContents.isOffscreen() || isOverlayWindow(window)) return
+    // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
+    if (
+      window.webContents.isOffscreen() ||
+      isOverlayWindow(window) ||
+      isHiddenBrowserHostWindow(window)
+    ) {
+      return
+    }
+    // 真实主窗口打开后，将后台隐藏宿主窗口中存活的内置浏览器视图平滑迁回可见窗口
+    browserViews.attachWindow(window)
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
     // F12 toggles DevTools in development; reload shortcuts are disabled in production. Without
@@ -1655,6 +1712,15 @@ async function start(): Promise<void> {
     if (isDebugRun() && app.isPackaged) watchDevToolsKeys(window)
     watchConsole(window.webContents, 'renderer')
     quitFlow.watchWindow(window)
+    // 在 quitFlow 之后监听 close：若最后一个主窗口真实关闭且应用留在后台，则先将活跃 Agent 浏览器迁入隐藏宿主
+    window.on('close', (event) => {
+      if (event.defaultPrevented) return
+      const staysAlive =
+        !quitFlow.quitting && (process.platform === 'darwin' || quitFlow.staysInBackground)
+      if (staysAlive && appWindows().filter((w) => w !== window).length === 0) {
+        browserViews.parkDrivingViews(window)
+      }
+    })
     watchSubframes(window.webContents, {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(window.webContents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(window.webContents, url),
@@ -1675,7 +1741,13 @@ async function start(): Promise<void> {
     window.on('restore', syncRemotePace)
     window.on('closed', () => {
       if (appWindows().length === 0) {
-        browserViews.closeAll()
+        const shouldCloseAll =
+          quitFlow.quitting || (process.platform !== 'darwin' && !quitFlow.staysInBackground)
+        if (shouldCloseAll) {
+          browserViews.closeAll()
+        } else {
+          browserViews.detachWindow(window)
+        }
         browserTabsReporter.windowDetached()
         if (process.platform === 'win32' && quitFlow.staysInBackground && !quitFlow.quitting) {
           windowsSessionEnd?.ensureHiddenWatcher()

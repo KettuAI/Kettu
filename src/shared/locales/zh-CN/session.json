@@ -105,6 +105,7 @@
     "resolve_comment": "解决评论",
     "read_artifact_data": "读取产物数据",
     "write_artifact_data": "写入产物数据",
+    "list_targets": "列出可用电脑和项目",
     "list_agents": "列出智能体",
     "list_sessions": "列出会话",
     "get_session": "查看会话",

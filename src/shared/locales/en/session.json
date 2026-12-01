@@ -120,6 +120,7 @@
     "resolve_comment": "Resolve comment",
     "read_artifact_data": "Read artifact data",
     "write_artifact_data": "Write artifact data",
+    "list_targets": "List computers and projects",
     "list_agents": "List agents",
     "list_sessions": "List sessions",
     "get_session": "Read session",

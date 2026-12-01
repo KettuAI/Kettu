@@ -54,6 +54,13 @@ import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import type {
+  HostBridgeAnswer,
+  HostBridgeCall,
+  HostBridgeEvent,
+  RemoteAgentCatalog,
+  RemoteHistoryTurn,
+} from '@shared/host-dispatch'
 import {
   siteOf,
   type BrowserCallAnswer,
@@ -123,6 +130,10 @@ import type {
 } from '@shared/thread'
 import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
+import { formatHistoryTurn } from './carried-context'
+import { SessionDispatcher } from './session-dispatcher'
+import { toolAgentStatus } from './session-tools'
+import { offered } from './started-options'
 import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
@@ -518,6 +529,8 @@ export interface HostOptions {
   threadWorker?: ThreadWorkerFactory
   /** Starts the worker that owns the usage database; without it no usage is kept. */
   usageWorker?: UsageWorkerFactory
+  /** 可选跨机调度桥覆盖（测试可直接直连另一台 TestHost，无需经过 Electron 主进程）。 */
+  hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
   usageTimings?: Partial<UsageTimings>
   /** The agents' log readers, for the manager; the worker has its own. */
   usageReaders?: readonly LogReader[]
@@ -541,6 +554,8 @@ export interface HostOptions {
   canResolveSystemProxy?: boolean
   /** Optional injected OS system proxy resolver (primarily for tests); defaults to `host:resolve-proxy`. */
   resolveSystemProxy?: SystemProxyResolver
+  /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
+  hasMainBrowser?: boolean
 }
 
 /** What the desktop app gives the host for computer use. */
@@ -698,6 +713,8 @@ export class AgentHost {
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
   private nextBotRemoteCall = 1
+  private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
+  private nextHostBridgeCall = 1
   private nextTerminalCall = 1
   // Sessions whose running turn used a terminal, told to the terminal host when the turn ends.
   private readonly terminalTurns = new Set<string>()
@@ -808,6 +825,8 @@ export class AgentHost {
   /** Long-lived cross-computer Bot coordinator and MCP tool group. */
   readonly bots: BotManager
   private readonly botTools: BotTools
+  /** 统一跨会话与跨主机调度内核。 */
+  readonly dispatcher: SessionDispatcher
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   private readonly genuiTools: GenUiTools
   /** What was put off or refused, to publish later. */
@@ -1682,6 +1701,24 @@ export class AgentHost {
       }),
       log,
     })
+    this.dispatcher = new SessionDispatcher({
+      userDataPath: options.userDataPath,
+      platform,
+      hostId: () => os.hostname(),
+      hostName: () => os.hostname(),
+      projects: () => this.projects.list(),
+      agents: () => this.agents.statuses(),
+      localWorkingSessions: () => this.sessions.countWorkingSessions(),
+      agentOptions: (agentId) => this.agentOptions.get(agentId),
+      roles: () => this.roles.list(),
+      bridge: (call) => this.hostBridgeCall(call),
+      onEventsNeeded: (needed) => this.options.send({ type: 'host:bridge-events', needed }),
+      sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
+      recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
+      deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
+      createLocalSession: (params) => this.sessions.create(params),
+      log,
+    })
     this.artifactService = new ArtifactService({
       workflow: {
         library: this.workflowLibrary,
@@ -1790,6 +1827,7 @@ export class AgentHost {
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
+        listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
         rename: (sessionId, title) => this.sessions.renameByAgent(sessionId, title),
         work: (sessionId) => this.sessions.runningWork([sessionId]),
@@ -1821,6 +1859,30 @@ export class AgentHost {
         startMode: (agentId) => startModeIn(this.settings, agentId),
         defaultMode: (agentId, callerId) =>
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
+        dispatcher: this.dispatcher,
+        botIdOfSession: (sessionId) => this.bots.botIdOfMainSession(sessionId),
+        botDispatch: async (params) => {
+          const req = await this.bots.dispatch({
+            botId: params.botId,
+            targetHostId: params.hostId,
+            projectPath: params.projectPath,
+            title: params.title,
+            prompt: params.prompt,
+            ...(params.agentId ? { agentId: params.agentId } : {}),
+            ...(params.model !== undefined ? { model: params.model } : {}),
+            worktree: params.worktree === true,
+            source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null },
+          })
+          return {
+            requestId: req.id,
+            sessionId: req.sessionId,
+            status: req.status,
+            targetHostName: req.targetHostName,
+            projectName: req.projectName,
+            branch: req.branch,
+            error: req.error,
+          }
+        },
       },
       log,
       appVersion: options.appVersion,
@@ -2925,6 +2987,8 @@ export class AgentHost {
     // After sessions and plugins have loaded, so persisted handoff recovery can write back to
     // source threads and Bot channel plugins are already registered.
     await host.bots.load()
+    // After sessions have loaded, so persisted cross-host dispatch tracking can reconcile and report back.
+    await host.dispatcher.load()
     // After the sessions, whose step sessions it messages when it resumes.
     await host.tasks.load()
     await host.autofix.load()
@@ -5090,7 +5154,11 @@ export class AgentHost {
     caller = request.sessionId,
   ): Promise<BrowserCallAnswer> {
     const page = request.sessionId
-    const target = browserTarget(this.sessions.browserSender(page), this.hub)
+    const target = browserTarget(
+      this.sessions.browserSender(page),
+      this.hub,
+      this.options.hasMainBrowser === true,
+    )
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
@@ -5186,7 +5254,11 @@ export class AgentHost {
   }
 
   private browserTabSource(sessionId: string): string | null {
-    const target = browserTarget(this.sessions.browserSender(sessionId), this.hub)
+    const target = browserTarget(
+      this.sessions.browserSender(sessionId),
+      this.hub,
+      this.options.hasMainBrowser === true,
+    )
     if (target.kind === 'main') return MAIN_BROWSER_SOURCE
     if (target.kind === 'device') return target.portId
     return null
@@ -5349,6 +5421,31 @@ export class AgentHost {
     void this.bots.onRemoteEvent(event)
   }
 
+  /** 向主进程转发通用跨机调度桥调用。 */
+  hostBridgeCall(call: HostBridgeCall): Promise<HostBridgeAnswer> {
+    if (this.options.hostBridge) {
+      return this.options.hostBridge(call)
+    }
+    const callId = this.nextHostBridgeCall++
+    return new Promise<HostBridgeAnswer>((resolve) => {
+      this.hostBridgeCalls.set(callId, resolve)
+      this.options.send({ type: 'host:bridge-call', callId, call })
+    })
+  }
+
+  /** `host-bridge-result`: 接收主进程返回的通用跨机调用结果。 */
+  hostBridgeResult(callId: number, answer: HostBridgeAnswer): void {
+    const resolve = this.hostBridgeCalls.get(callId)
+    if (!resolve) return
+    this.hostBridgeCalls.delete(callId)
+    resolve(answer)
+  }
+
+  /** `host:bridge-event`: 接收主进程转发的跨机主机上下线与远端会话事件。 */
+  hostBridgeEvent(event: HostBridgeEvent): void {
+    void this.dispatcher.onHostBridgeEvent(event)
+  }
+
   /** `host:terminal-handed-back`: the user handed a terminal back; the thread says for how long. */
   terminalHandedBack(sessionId: string, durationMs: number): void {
     this.sessions.controlHandedBack(sessionId, 'terminal', durationMs)
@@ -5403,6 +5500,14 @@ export class AgentHost {
       })
     }
     this.botRemoteCalls.clear()
+    for (const resolve of this.hostBridgeCalls.values()) {
+      resolve({
+        ok: false,
+        code: 'offline',
+        message: 'Kettu stopped before the remote host answered.',
+      })
+    }
+    this.hostBridgeCalls.clear()
     for (const resolve of this.marketCalls.values()) {
       resolve({
         error: { code: 'network', status: null, message: 'Kettu stopped before it answered.' },
@@ -5573,6 +5678,7 @@ export class AgentHost {
       this.autofix.beginShutdown()
       await this.routines.shutdown()
       await this.bots.dispose()
+      await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
       this.sessions.shutdown()
       this.idleRelease.stop()
@@ -6133,6 +6239,56 @@ export class AgentHost {
         return summary
       },
       'sessions.recordRemoteDelegation': (params) => sessions.recordRemoteDelegation(params),
+      'sessions.toolCatalog': async ({ agentId }): Promise<RemoteAgentCatalog> => {
+        const listed = this.agents
+          .statuses()
+          .filter((status) => agentId === undefined || status.id === agentId)
+          .flatMap((status) => {
+            const state = toolAgentStatus(status)
+            return state ? [{ status, state }] : []
+          })
+        if (agentId !== undefined && listed[0]?.state === 'ready' && !this.agentOptions.get(agentId)) {
+          await this.agents.readFirstOptions(agentId).catch(() => {})
+        }
+        const agents = listed.map(({ status, state }) => ({
+          id: status.id,
+          name: status.name,
+          harnessId: status.harnessId,
+          harnessName: status.harnessName,
+          status: state,
+          offersFullAccess: this.agents.offersFullAccess(status.id),
+          ...(startModeIn(this.settings, status.id) !== undefined
+            ? { startMode: startModeIn(this.settings, status.id) }
+            : {}),
+          ...offered(this.agentOptions.get(status.id)),
+        }))
+        const roles = (await this.roles.list()).map((role) => ({
+          id: role.ref,
+          name: role.title,
+          description: role.description,
+          ...role.suggests,
+        }))
+        return { agents, roles }
+      },
+      'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
+      'sessions.toolHistory': async ({ sessionId }): Promise<{ turns: RemoteHistoryTurn[] }> => {
+        const rawTurns = await sessions.historyTurns(sessionId)
+        const turns: RemoteHistoryTurn[] = rawTurns.map((turn) => {
+          const agentName = this.agents.name(turn.agentId)
+          return {
+            number: turn.number,
+            agentId: turn.agentId,
+            agentName,
+            text: formatHistoryTurn(turn, agentName, 24 * 1024),
+          }
+        })
+        return { turns }
+      },
+      'sessions.toolSend': ({ sessionId, text, from, now }) =>
+        sessions.sendFromTool(sessionId, text, from, now === true),
+      'sessions.toolStop': ({ sessionId, cascade }) =>
+        sessions.stopFromTool(sessionId, cascade !== false),
+      'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
       'sessions.queue': ({ sessionId, content, comments, language }, { portId, device }) => {
@@ -6790,7 +6946,11 @@ export class AgentHost {
       'browser.origin': ({ sessionId, requestId, origin }, ctx) => {
         browserApp(ctx)
         // Only the app the session's calls go to asks for its page.
-        const target = browserTarget(sessions.browserSender(sessionId), this.hub)
+        const target = browserTarget(
+          sessions.browserSender(sessionId),
+          this.hub,
+          this.options.hasMainBrowser === true,
+        )
         if (target.kind !== 'device' || target.portId !== ctx.portId) {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }
