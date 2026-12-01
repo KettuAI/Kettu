@@ -250,6 +250,7 @@ import {
 } from './attachments'
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
+import { mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
   DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL,
@@ -278,6 +279,7 @@ import {
   type ProjectHooksGate,
   type PromptBlock,
   type ListedSession,
+  type OpenedSession,
   type SessionMemory,
   type SessionOptions,
   type SessionTarget,
@@ -9034,7 +9036,7 @@ export class SessionManager {
       resend?: ReadonlySet<string>
     } = {},
   ): Promise<ConfigOption[]> {
-    const { agentId, acpSessionId } = live.record
+    const { agentId } = live.record
     let held = from
     const current = (): ConfigOption[] => held ?? live.thread.session.config
     for (const id of startOrder(current(), Object.keys(options))) {
@@ -9065,10 +9067,18 @@ export class SessionManager {
       try {
         let next: ConfigOption[]
         if (id === SYNTHETIC_MODE_ID) {
-          await connection.setMode(acpSessionId, value as string)
+          await connection.setMode(live.record.acpSessionId, value as string)
           next = config.map((o): ConfigOption => (o.id === id ? { ...o, value } : o))
+        } else if (this.shouldRecreatePreparedAgyMode(live, connection, option, value)) {
+          next = mergeConfig(
+            config,
+            await this.recreatePreparedAgyMode(live, connection, option, value),
+          )
         } else {
-          next = mergeConfig(config, await connection.setConfigOption(acpSessionId, id, value))
+          next = mergeConfig(
+            config,
+            await connection.setConfigOption(live.record.acpSessionId, id, value),
+          )
         }
         // Gone meanwhile: what the agent answered no longer belongs to a session.
         if (stop?.()) break
@@ -10917,13 +10927,63 @@ export class SessionManager {
     const wanted = takeover
       ? this.takeoverValues(record.agentId, config, carry)
       : carryMode(desiredOwn, config)
+    const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
+    const attemptedOmitted = new Set<string>()
+    if (isAgyResumed) {
+      const missingNonMode = restoreOrder(
+        desiredOwn.filter(
+          (option) =>
+            option.category !== 'mode' && !config.some((candidate) => candidate.id === option.id),
+        ),
+      )
+      if (missingNonMode.length > 0) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Session ${live.id} (${record.agentId}): session/resume omitted config options (${missingNonMode.map((o) => o.id).join(', ')}); attempting restore`,
+        )
+        if (typeof connection.setConfigOption === 'function') {
+          for (const option of missingNonMode) {
+            if (gone() || connection.isClosed) break
+            if (config.some((candidate) => candidate.id === option.id)) continue
+            attemptedOmitted.add(option.id)
+            try {
+              const updated = await connection.setConfigOption(
+                record.acpSessionId,
+                option.id,
+                option.value,
+              )
+              config = mergePreservedConfig(config, updated)
+            } catch (error) {
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} (${record.agentId}): could not restore omitted ${option.id}: ${agentError(error).message}`,
+              )
+            }
+          }
+        }
+      }
+    }
     const values = agentValues(wanted)
+    for (const id of attemptedOmitted) {
+      if (!config.some((candidate) => candidate.id === id)) delete values[id]
+    }
     config = await this.applyStartOptions(live, connection, values, {
       restore: !takeover,
       from: config,
       stop: () => gone() || connection.isClosed,
       resend: resumed ? resentOnResume(record.agentId, values) : undefined,
     })
+    if (isAgyResumed) {
+      // Preserve previously known non-mode options (such as model and thought_level) if upstream
+      // still omits them, while keeping mode loss detection intact.
+      const preservedBase = desiredOwn.filter(
+        (option) =>
+          option.category !== 'mode' || config.some((candidate) => candidate.id === option.id),
+      )
+      if (preservedBase.some((option) => !config.some((candidate) => candidate.id === option.id))) {
+        config = mergePreservedConfig(preservedBase, config)
+      }
+    }
     if (gone()) {
       await this.closeUnseen(live, runtime)
       throw new HostError('busy', t('session.openFirst'))
@@ -16657,22 +16717,35 @@ export class SessionManager {
             ),
           })
         } else {
+          const previousConfig = live.thread.session.config
           let config: ConfigOption[]
-          try {
-            config = await connection.setConfigOption(live.record.acpSessionId, optionId, value)
-          } catch (error) {
-            // A model its agent process did not list when it attached is new to that process.
-            if (!this.listedAfterAttach(live, option, value)) throw error
-            live = await this.attachAgain(live)
-            config = await live.connection!.setConfigOption(
-              live.record.acpSessionId,
-              optionId,
-              value,
-            )
+          let recreated = false
+          if (this.shouldRecreatePreparedAgyMode(live, connection, option, value)) {
+            recreated = true
+            config = await this.recreatePreparedAgyMode(live, connection, option, value)
+          } else {
+            try {
+              config = await connection.setConfigOption(live.record.acpSessionId, optionId, value)
+            } catch (error) {
+              // A model its agent process did not list when it attached is new to that process.
+              if (!this.listedAfterAttach(live, option, value)) throw error
+              live = await this.attachAgain(live)
+              config = await live.connection!.setConfigOption(
+                live.record.acpSessionId,
+                optionId,
+                value,
+              )
+            }
           }
           if (live.closing || this.live.get(sessionId) !== live) return
-          const modelBefore = modelOf(live.thread.session.config)
-          const next = mergeConfig(live.thread.session.config, config)
+          const modelBefore = modelOf(previousConfig)
+          const merged =
+            !recreated &&
+            harnessOf(live.record.agentId) === 'antigravity' &&
+            option.category === 'mode'
+              ? mergePreservedConfig(previousConfig, config)
+              : config
+          const next = mergeConfig(previousConfig, merged)
           const modelAfter = modelOf(next)
           const modelChanged =
             modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
@@ -16702,6 +16775,117 @@ export class SessionManager {
       } catch (error) {
         throw agentError(error)
       }
+    })
+  }
+
+  /**
+   * Whether switching `option` to `value` on this unused prepared Antigravity session crosses the
+   * full-access boundary and should recreate the session via `session/new` rather than restarting
+   * through `session/resume`.
+   */
+  private shouldRecreatePreparedAgyMode(
+    live: Live,
+    connection: AgentConnection,
+    option: ConfigOption,
+    value: string | boolean,
+  ): value is string {
+    if (!live.prepared || live.turn !== null || live.thread.order.length > 0) return false
+    if (harnessOf(live.record.agentId) !== 'antigravity') return false
+    if (option.category !== 'mode' || typeof value !== 'string') return false
+    if (connection.offersFullAccess?.() !== true) return false
+    const currentFull = typeof option.value === 'string' && isFullAccessMode(option.value)
+    return isFullAccessMode(value) !== currentFull
+  }
+
+  /**
+   * Replaces an unused prepared Antigravity session with a clean `session/new` when entering or
+   * leaving full access, closing the old prepared session and re-applying previously selected
+   * config options (such as model and thought level) instead of going through `session/resume`.
+   */
+  private async recreatePreparedAgyMode(
+    live: Live,
+    connection: AgentConnection,
+    modeOption: ConfigOption,
+    targetMode: string,
+  ): Promise<ConfigOption[]> {
+    const { agentId } = live.record
+    const oldAcpSessionId = live.record.acpSessionId
+    const beforeConfig = live.thread.session.config
+    const wantFull = isFullAccessMode(targetMode)
+    const gone = (): boolean => live.closing || !live.prepared || this.live.get(live.id) !== live
+    const runtime =
+      this.deps.agents.runtime(agentId) ?? (await this.deps.agents.ensureReady(agentId))
+    const activeConnection = runtime.connection
+    if (gone()) return beforeConfig
+
+    this.update(live, {
+      config: beforeConfig.map((item) =>
+        item.id === modeOption.id
+          ? { ...item, pending: { value: targetMode, wait: 'restarting' } }
+          : item,
+      ),
+    })
+
+    const cwd = await this.cwdOf(live)
+    if (gone()) return beforeConfig
+    let attach = await this.attachOptions(live.id, live.record, runtime)
+    if (wantFull) attach = { ...attach, fullAccess: true }
+    if (gone()) return beforeConfig
+
+    let setup: OpenedSession
+    try {
+      setup = await activeConnection.newSession(cwd, attach)
+    } catch (error) {
+      if (!gone()) this.update(live, { config: beforeConfig })
+      throw error
+    }
+
+    if (gone()) {
+      await this.removeUnlisted(live.id, runtime, setup.sessionId)
+      return beforeConfig
+    }
+
+    // `AcpConnection.newSession` falls back to opening without the flag when agy refuses it;
+    // reject an explicit switch to full access rather than silently falling back to default.
+    const openedMode = setup.config.find((item) => item.id === modeOption.id)?.value
+    if (wantFull && !(typeof openedMode === 'string' && isFullAccessMode(openedMode))) {
+      await this.removeUnlisted(live.id, runtime, setup.sessionId)
+      this.update(live, { config: beforeConfig })
+      throw new HostError('agent_error', t('antigravity.fullAccess.enterFailed'))
+    }
+
+    this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd })
+    if (oldAcpSessionId) {
+      connection.unregister(oldAcpSessionId, live.target)
+    }
+    live.record.acpSessionId = setup.sessionId
+    this.noteSystemPrompt(live.record, attach, setup.sessionId)
+    this.stampConfig(live.record)
+    this.attach(live, activeConnection)
+    this.attachedOn(live, setup.harnessVersion, false)
+    this.update(live, { acpSessionId: setup.sessionId })
+
+    if (oldAcpSessionId && oldAcpSessionId !== setup.sessionId) {
+      await this.removeUnlisted(live.id, runtime, oldAcpSessionId)
+      this.deps.prepared?.remove(agentId, oldAcpSessionId)
+    }
+
+    if (gone()) return beforeConfig
+
+    const restoreValues: Record<string, string | boolean> = {}
+    for (const item of beforeConfig) {
+      if (item.id === modeOption.id) continue
+      restoreValues[item.id] = item.value
+    }
+    if (!wantFull) {
+      restoreValues[modeOption.id] = targetMode
+    }
+
+    return this.applyStartOptions(live, activeConnection, restoreValues, {
+      restore: true,
+      remember: false,
+      from: setup.config,
+      stop: () => gone() || activeConnection.isClosed,
     })
   }
 

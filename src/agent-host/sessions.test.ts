@@ -1,8 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
+import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager } from './agents'
 import { CLAUDE_CODE } from './catalog'
@@ -3430,6 +3432,482 @@ describe('SessionManager.setConfigOption serialization', () => {
     )
     await sessions.flush()
     await optionsStore.flush()
+  })
+
+  it('recreates an unused prepared Antigravity session via session/new instead of session/resume when toggling full access (#3387)', async () => {
+    const repo = path.join(dir, 'repo-agy-prepared-full')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    const preparedRecords = new PreparedRecords(preparedFile(dir, log))
+    await preparedRecords.load()
+
+    const sent: { method: string; params: Record<string, unknown> }[] = []
+    const sessionState = new Map<string, { model: string; thought_level: string; mode: string }>()
+    let nextSessionNum = 0
+    const modeOptionFor = (mode: string) => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: mode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    })
+    const fullOptionsFor = (s: { model: string; thought_level: string; mode: string }) => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: s.model,
+        options: [
+          { value: 'gemini-default', name: 'Gemini Default' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        currentValue: s.thought_level,
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      modeOptionFor(s.mode),
+    ]
+
+    const app = agent({ name: 'agy-3387' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.new, (ctx) => {
+        sent.push({ method: 'new', params: ctx.params as never })
+        const sessionId = `agy-${++nextSessionNum}`
+        const state = { model: 'gemini-default', thought_level: 'high', mode: 'default' }
+        sessionState.set(sessionId, state)
+        return { sessionId, configOptions: fullOptionsFor(state) }
+      })
+      .onRequest(methods.agent.session.resume, (ctx) => {
+        sent.push({ method: 'resume', params: ctx.params as never })
+        // Upstream agy 1.5.20 drops model and thought_level on session/resume.
+        return { configOptions: [modeOptionFor('default')] }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        sent.push({ method: 'close', params: ctx.params as never })
+        return {}
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params as {
+          sessionId: string
+          configId: 'model' | 'thought_level' | 'mode'
+          value: string
+        }
+        sent.push({ method: `set ${configId}=${value}`, params: ctx.params as never })
+        const state = sessionState.get(sessionId)!
+        state[configId] = value
+        return { configOptions: fullOptionsFor(state) }
+      })
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        sent.push({ method: 'prompt', params: ctx.params as never })
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection }
+    const agents = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => connection.offersFullAccess(),
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents, options: optionsStore, prepared: preparedRecords })
+    await sessions.load()
+
+    const prep = await sessions.prepare({ agentId: 'antigravity', projectPath: repo }, 'win-1')
+    expect(prep.acpSessionId).toBe('agy-1')
+
+    await sessions.setConfigOption(prep.id, 'model', 'gemini-4-hydrogen')
+    await sessions.setConfigOption(prep.id, 'thought_level', 'medium')
+    sent.length = 0
+
+    // Switching the unused prepared session to Full Access must close agy-1 and open a fresh
+    // session/new with sh.kettu/session-flag instead of calling session/resume.
+    await sessions.setConfigOption(prep.id, 'mode', 'dangerously-skip-permissions')
+
+    expect(sent.map((item) => item.method)).not.toContain('resume')
+    expect(sent.map((item) => item.method)).toEqual([
+      'new',
+      'close',
+      'set model=gemini-4-hydrogen',
+      'set thought_level=medium',
+    ])
+    expect(
+      (sent[0]!.params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-flag'],
+    ).toBe(true)
+    expect(sent[1]!.params.sessionId).toBe('agy-1')
+    expect(sent[2]!.params.sessionId).toBe('agy-2')
+    expect(sent[3]!.params.sessionId).toBe('agy-2')
+
+    const afterFull = sessions.summary(prep.id)
+    expect(afterFull.acpSessionId).toBe('agy-2')
+    expect(afterFull.prepared?.config.find((o) => o.id === 'model')?.value).toBe(
+      'gemini-4-hydrogen',
+    )
+    expect(afterFull.prepared?.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+    expect(afterFull.prepared?.config.find((o) => o.id === 'mode')?.value).toBe(
+      'dangerously-skip-permissions',
+    )
+
+    // Leaving Full Access on the still-unused prepared session also recreates via session/new.
+    sent.length = 0
+    await sessions.setConfigOption(prep.id, 'mode', 'plan')
+    expect(sent.map((item) => item.method)).not.toContain('resume')
+    expect(sent.map((item) => item.method)).toEqual([
+      'new',
+      'close',
+      'set model=gemini-4-hydrogen',
+      'set thought_level=medium',
+      'set mode=plan',
+    ])
+    expect(
+      (sent[0]!.params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-flag'],
+    ).toBeUndefined()
+    expect(sent[1]!.params.sessionId).toBe('agy-2')
+    expect(sessions.summary(prep.id).acpSessionId).toBe('agy-3')
+    expect(sessions.summary(prep.id).prepared?.config.find((o) => o.id === 'mode')?.value).toBe(
+      'plan',
+    )
+
+    // Switch back to Full Access and adopt the prepared session with the first prompt.
+    sent.length = 0
+    await sessions.setConfigOption(prep.id, 'mode', 'dangerously-skip-permissions')
+    expect(sessions.summary(prep.id).acpSessionId).toBe('agy-4')
+    sent.length = 0
+
+    const created = await sessions.create(
+      {
+        agentId: 'antigravity',
+        projectPath: repo,
+        preparedId: prep.id,
+        prompt: [{ type: 'text', text: 'hello' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(sent.some((item) => item.method === 'prompt')).toBe(true))
+    expect(created.id).toBe(prep.id)
+    expect(sent.find((item) => item.method === 'prompt')?.params.sessionId).toBe('agy-4')
+
+    connection.close()
+    await sessions.flush()
+    await optionsStore.flush()
+  })
+
+  it('keeps the original prepared Antigravity session intact when full-access session/new refuses the flag (#3387)', async () => {
+    const repo = path.join(dir, 'repo-agy-prepared-refused')
+    await mkdir(repo, { recursive: true })
+    const sent: { method: string; params: Record<string, unknown> }[] = []
+    let nextSessionNum = 0
+    const modeOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: 'default',
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    }
+    const baseConfig = () => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: 'gemini-4-hydrogen',
+        options: [
+          { value: 'gemini-default', name: 'Gemini Default' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        currentValue: 'medium',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      modeOption,
+    ]
+    const app = agent({ name: 'agy-refused' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.new, (ctx) => {
+        sent.push({ method: 'new', params: ctx.params as never })
+        const meta = ctx.params._meta as Record<string, unknown> | undefined
+        if (meta?.['sh.kettu/session-flag']) {
+          throw new RequestError(-32603, 'flag refused')
+        }
+        return { sessionId: `agy-${++nextSessionNum}`, configOptions: baseConfig() }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        sent.push({ method: 'close', params: ctx.params as never })
+        return {}
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection }
+    const agents = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => connection.offersFullAccess(),
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const prep = await sessions.prepare({ agentId: 'antigravity', projectPath: repo }, 'win-1')
+    expect(prep.acpSessionId).toBe('agy-1')
+    sent.length = 0
+
+    await expect(
+      sessions.setConfigOption(prep.id, 'mode', 'dangerously-skip-permissions'),
+    ).rejects.toThrow()
+
+    // The fallback session opened without the flag must be closed, leaving agy-1 untouched.
+    expect(sent.filter((item) => item.method === 'close').map((i) => i.params.sessionId)).toEqual([
+      'agy-2',
+    ])
+    const kept = sessions.summary(prep.id)
+    expect(kept.acpSessionId).toBe('agy-1')
+    expect(kept.prepared?.config.find((o) => o.id === 'model')?.value).toBe('gemini-4-hydrogen')
+    expect(kept.prepared?.config.find((o) => o.id === 'mode')?.value).toBe('default')
+    expect(kept.prepared?.config.find((o) => o.id === 'mode')?.pending).toBeUndefined()
+
+    connection.close()
+    await sessions.flush()
+  })
+
+  it('preserves and attempts to restore omitted config options when resuming a stored Antigravity session (#3387)', async () => {
+    const repo = path.join(dir, 'repo-agy-resume-stored')
+    await mkdir(repo, { recursive: true })
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      write: async (id, change) => {
+        db.write(id, change)
+      },
+      remove: async (ids) => {
+        db.remove(ids)
+      },
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
+
+    const sent: { method: string; params: Record<string, unknown> }[] = []
+    let sessionModel = 'gemini-default'
+    let sessionThought = 'high'
+    let sessionMode = 'default'
+    let resumedOnce = false
+    const modeOption = () => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: sessionMode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    })
+    const fullOptions = () => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: sessionModel,
+        options: [
+          { value: 'gemini-default', name: 'Gemini Default' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        currentValue: sessionThought,
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      modeOption(),
+    ]
+
+    const app = agent({ name: 'agy-resume-stored' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.new, (ctx) => {
+        sent.push({ method: 'new', params: ctx.params as never })
+        return { sessionId: 'agy-hist-1', configOptions: fullOptions() }
+      })
+      .onRequest(methods.agent.session.resume, (ctx) => {
+        sent.push({ method: 'resume', params: ctx.params as never })
+        resumedOnce = true
+        sessionMode = 'default'
+        // Upstream omits model and thought_level on resume.
+        return { configOptions: [modeOption()] }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { configId, value } = ctx.params as {
+          configId: 'model' | 'thought_level' | 'mode'
+          value: string
+        }
+        sent.push({ method: `set ${configId}=${value}`, params: ctx.params as never })
+        if (configId === 'model') sessionModel = value
+        else if (configId === 'thought_level') sessionThought = value
+        else sessionMode = value
+        return { configOptions: resumedOnce ? [modeOption()] : fullOptions() }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        sent.push({ method: 'close', params: ctx.params as never })
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        sent.push({ method: 'prompt', params: ctx.params as never })
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection }
+    const agents = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => connection.offersFullAccess(),
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents, threads })
+    await sessions.load()
+
+    try {
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        options: { model: 'gemini-4-hydrogen', thought_level: 'medium' },
+        prompt: [{ type: 'text', text: 'first turn' }],
+      })
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap?.session.status).toBe('ready')
+      })
+
+      // Simulate idle release so the session re-attaches via session/resume on the next mutation.
+      await sessions.close(created.id)
+      sent.length = 0
+
+      await sessions.setConfigOption(created.id, 'mode', 'dangerously-skip-permissions')
+      expect(sent.map((item) => item.method)).toContain('resume')
+      expect(sent.map((item) => item.method)).toContain('set model=gemini-4-hydrogen')
+      expect(sent.map((item) => item.method)).toContain('set thought_level=medium')
+
+      const snap = await sessions.snapshot(created.id)
+      expect(snap?.session.config.find((o) => o.id === 'model')?.value).toBe('gemini-4-hydrogen')
+      expect(snap?.session.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+      expect(snap?.session.config.find((o) => o.id === 'mode')?.value).toBe(
+        'dangerously-skip-permissions',
+      )
+
+      // A subsequent full-access restart via resumeAgy also keeps model and thought_level.
+      sent.length = 0
+      await sessions.setConfigOption(created.id, 'mode', 'auto')
+      expect(sent.map((item) => item.method)).toEqual([
+        'resume',
+        'set model=gemini-4-hydrogen',
+        'set thought_level=medium',
+      ])
+      const afterAuto = await sessions.snapshot(created.id)
+      expect(afterAuto?.session.config.find((o) => o.id === 'model')?.value).toBe(
+        'gemini-4-hydrogen',
+      )
+      expect(afterAuto?.session.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+      expect(afterAuto?.session.config.find((o) => o.id === 'mode')?.value).toBe('auto')
+    } finally {
+      connection.close()
+      await sessions.flush()
+      db.close()
+    }
   })
 })
 
