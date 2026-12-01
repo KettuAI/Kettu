@@ -11,7 +11,7 @@ import {
   type CSSProperties,
   type Ref,
 } from 'react'
-import { history, insertNewline, redo, standardKeymap, undo } from '@codemirror/commands'
+import { history, redo, standardKeymap, undo } from '@codemirror/commands'
 import {
   Annotation,
   Compartment,
@@ -26,6 +26,7 @@ import { cjkWordKeymap } from './cjk-words'
 import { chipHooks, chips, keepAsText, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
 import { markdownPreview } from './markdown-preview'
+import { insertComposerNewline, orderedListContinuationObserver } from './ordered-list'
 import { clampTriggerRect, type BoxRect } from './popover-position'
 
 export interface ComposerEditorHandle {
@@ -332,10 +333,12 @@ export function ComposerEditor({
               },
             }),
           ),
+          orderedListContinuationObserver,
           history(),
           keymap.of([
-            // A text field's newline, with no indentation carried from the line above.
-            { key: 'Enter', run: insertNewline, shift: insertNewline },
+            // A text field's newline: continues or exits Markdown ordered lists, otherwise inserts
+            // a plain newline with no indentation carried from the line above.
+            { key: 'Enter', run: insertComposerNewline, shift: insertComposerNewline },
             // The composer sends or steers with these; where it does not, they type nothing.
             { key: 'Mod-Enter', run: () => true, shift: () => true },
             { key: 'Tab', run: takeSuggestion },
@@ -343,7 +346,7 @@ export function ComposerEditor({
             { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
             { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
             ...cjkWordKeymap,
-            ...standardKeymap,
+            ...standardKeymap.filter((binding) => binding.key !== 'Enter'),
           ]),
           markdownPreview,
           EditorView.lineWrapping,
