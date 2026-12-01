@@ -150,6 +150,26 @@ describe('downloadDiskImage', () => {
     expect(asked).toEqual([at(KETTU), at(MIRROR)])
   })
 
+  it('moves on from a source that only repeats identical progress ticks without advancing', async () => {
+    const asked: string[] = []
+    const download: DownloadFile = async (url, destination, { signal, onProgress }) => {
+      asked.push(url)
+      if (url === at(KETTU)) {
+        onProgress(25)
+        const interval = setInterval(() => onProgress(25), 10)
+        try {
+          await untilAborted(signal)
+        } finally {
+          clearInterval(interval)
+        }
+      }
+      await writeFile(destination, GOOD)
+    }
+    const run = new SourceRun([KETTU, MIRROR], 0, 35)
+    await downloadDiskImage(job(download, { run }))
+    expect(asked).toEqual([at(KETTU), at(MIRROR)])
+  })
+
   it('tries no further source once the user cancels', async () => {
     const user = new AbortController()
     const asked: string[] = []

@@ -122,13 +122,15 @@ export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
     job.signal.addEventListener('abort', stop, { once: true })
     let stalled = false
     let left = false
+    let maxPercent = 0
+    let finalized = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const watch = (): void => {
+    const watch = (timeoutMs = stallMs): void => {
       clearTimeout(timer)
       timer = setTimeout(() => {
         stalled = true
         attempt.abort()
-      }, stallMs)
+      }, timeoutMs)
     }
     job.setLeave(
       source === GITHUB_SOURCE
@@ -143,10 +145,20 @@ export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
     try {
       await job.download(releaseFileUrl(source, job.version, image.name), partial, {
         signal: attempt.signal,
-        // After the last byte come only the local steps.
+        // Reset the stall timer only when progress actually advances; after 100% keep a bounded
+        // finalization guard until the download stream resolves.
         onProgress: (percent) => {
-          if (percent >= 100) clearTimeout(timer)
-          else watch()
+          if (Number.isFinite(percent)) {
+            if (percent >= 100) {
+              if (!finalized) {
+                finalized = true
+                watch(Math.max(stallMs, 60_000))
+              }
+            } else if (percent > maxPercent) {
+              maxPercent = percent
+              watch(stallMs)
+            }
+          }
           job.progress(percent)
         },
       })
