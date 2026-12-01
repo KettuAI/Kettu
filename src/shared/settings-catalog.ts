@@ -684,6 +684,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
   },
+  'conversation.timeline-rail': {
+    section: 'conversation',
+    row: 'timeline-rail',
+    group: 'conversation.groups.timeline',
+    name: 'conversation.timelineRail.name',
+    description: 'conversation.timelineRail.description',
+    keywords: 'conversation.timelineRail.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'timelineRail', (file) => file.thread.timelineRail),
+  },
 
   // ---- Appearance
   'appearance.theme': {

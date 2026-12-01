@@ -22,10 +22,12 @@ import {
   useMessageScrollerScrollable,
   MessageScrollerViewport,
 } from '@renderer/components/ui/message-scroller'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
@@ -53,6 +55,7 @@ import {
   type ViewportScrollFollowState,
 } from './reading-position'
 import { playEntrance } from './thread-entrance'
+import { buildRailProfile, railSignatureOf, sameRailMeta, type ItemRailMeta } from './timeline-rail'
 import { TurnStatus } from './turn-status'
 import {
   buildItems,
@@ -165,6 +168,7 @@ interface ThreadItemProps {
   virtualizedHeight: number | null
   isTail: boolean
   isLatestRun: boolean
+  railMeta?: ItemRailMeta
 }
 
 function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
@@ -179,6 +183,7 @@ function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
     a.virtualizedHeight === b.virtualizedHeight &&
     a.isTail === b.isTail &&
     a.isLatestRun === b.isLatestRun &&
+    sameRailMeta(a.railMeta, b.railMeta) &&
     sameItem(a.item, b.item)
   )
 }
@@ -195,7 +200,23 @@ const ThreadItem = memo(function ThreadItem({
   virtualizedHeight,
   isTail,
   isLatestRun,
+  railMeta,
 }: ThreadItemProps) {
+  const isChained = Boolean(railMeta?.chain)
+  const isInterim = Boolean(railMeta?.interim)
+  const rendered = !gapPlaceholder && virtualizedHeight === null
+  // Historical chained nodes mount settled; a lone tool/run/git node that gains a neighbor live
+  // animates right, pops its dot, and draws the connecting rail just like intermediate text.
+  const [seenUnchained, setSeenUnchained] = useState(!isChained)
+  const [animateChain, setAnimateChain] = useState(false)
+  if (rendered) {
+    if (!isChained && (!seenUnchained || animateChain)) {
+      if (!seenUnchained) setSeenUnchained(true)
+      if (animateChain) setAnimateChain(false)
+    } else if (isChained && !isInterim && seenUnchained && !animateChain) {
+      setAnimateChain(true)
+    }
+  }
   if (gapPlaceholder) {
     return (
       <MessageScrollerItem
@@ -214,10 +235,29 @@ const ThreadItem = memo(function ThreadItem({
       />
     )
   }
+  const railPt =
+    spacingClass === 'pt-1.5'
+      ? '6'
+      : spacingClass === 'pt-3.5'
+        ? '14'
+        : spacingClass === 'pt-[22px]'
+          ? '22'
+          : undefined
   return (
     <MessageScrollerItem
       messageId={item.key}
       data-reply-key={replyKey ?? undefined}
+      data-rail-chain={isChained ? 'true' : undefined}
+      data-rail-chain-animate={isChained && !isInterim && animateChain ? 'true' : undefined}
+      data-rail-head={isChained ? railMeta?.headTone : undefined}
+      data-rail-tail={isChained ? railMeta?.tailTone : undefined}
+      data-rail-prev={railMeta?.prevTone ?? undefined}
+      data-rail-next={railMeta?.nextTone ?? undefined}
+      data-rail-run-last={isChained ? (railMeta?.runLastTone ?? undefined) : undefined}
+      data-rail-interim={isInterim ? 'true' : undefined}
+      data-rail-git={isChained && railMeta?.gitEvent ? 'true' : undefined}
+      data-rail-permission={isChained && railMeta?.permission ? 'true' : undefined}
+      data-rail-pt={isChained ? railPt : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
         // content-visibility's paint containment clips at the item's edge, but fold
@@ -272,6 +312,7 @@ const ThreadItem = memo(function ThreadItem({
           endId={item.endId}
           projectPath={projectPath}
           agentName={agentName}
+          interim={Boolean(railMeta?.interim)}
         />
       )}
     </MessageScrollerItem>
@@ -575,6 +616,17 @@ export const Thread = memo(function Thread({
     [allOrder, allSignature],
   )
   const items = useMemo(() => buildItems(order, signature, working), [order, signature, working])
+  const timelineRail = useSettingsStore(
+    (s) => s.settings.thread.timelineRail ?? DEFAULT_SETTINGS.thread.timelineRail,
+  )
+  const railSig = useThreadsStore((s) =>
+    timelineRail ? railSignatureOf(items, s.replicas[sessionId]?.state?.byId) : '',
+  )
+  const railProfile = useMemo(() => {
+    void railSig
+    if (!timelineRail) return null
+    return buildRailProfile(items, useThreadsStore.getState().replicas[sessionId]?.state?.byId)
+  }, [timelineRail, items, railSig, sessionId])
   const statusLast = useMemo(() => items.at(-1)?.type === 'status', [items])
   const replies = useMemo(() => replyKeys(items), [items])
   // Another session's footer may share a key, so a switch made from the keyboard starts clear.
@@ -1035,7 +1087,10 @@ export const Thread = memo(function Thread({
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
       <ScrollOnSend sent={sent} onSend={resumeFollowBottom} />
-      <MessageScroller className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay">
+      <MessageScroller
+        className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"
+        data-timeline-rail={timelineRail ? 'beta' : undefined}
+      >
         <MessageScrollerViewport
           ref={viewport}
           onScroll={onViewportScroll}
@@ -1090,6 +1145,7 @@ export const Thread = memo(function Thread({
                     virtualizedHeight={virtualizedHeight}
                     isTail={isTail}
                     isLatestRun={isLatestRun}
+                    railMeta={railProfile ? railProfile[index] : undefined}
                   />
                 )
               })}

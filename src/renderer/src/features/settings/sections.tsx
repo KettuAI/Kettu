@@ -1016,6 +1016,21 @@ export function GuidedQuestions({ label }: { label: string }) {
   )
 }
 
+export function TimelineRail({ label }: { label: string }) {
+  const checked = useSettings().thread.timelineRail ?? DEFAULT_SETTINGS.thread.timelineRail
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { timelineRail: v } })}
+      />
+    </>
+  )
+}
+
 export function ReduceMotion() {
   const { t } = useTranslation('settings')
   const value = useSettings().appearance.reduceMotion

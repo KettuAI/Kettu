@@ -49,6 +49,7 @@ export const Entry = memo(function Entry({
   endId,
   projectPath,
   agentName,
+  interim = false,
 }: {
   sessionId: string
   entryId: string
@@ -56,6 +57,7 @@ export const Entry = memo(function Entry({
   endId?: string
   projectPath: string
   agentName: string
+  interim?: boolean
 }) {
   const kind = useThreadsStore((s) => s.replicas[sessionId]?.state?.byId[entryId]?.kind)
   const props = { sessionId, entryId }
@@ -63,7 +65,7 @@ export const Entry = memo(function Entry({
     case 'user':
       return <UserEntry {...props} endId={endId} />
     case 'agent':
-      return <AgentEntry {...props} />
+      return <AgentEntry {...props} interim={interim} />
     case 'thought':
       return <ThoughtEntry {...props} />
     case 'tool':

@@ -9,6 +9,7 @@ import {
   useThoughtTranslationsStore,
 } from '@renderer/stores/thought-translations'
 import { isFresh } from '@renderer/stores/threads'
+import { isGitCommand } from '../timeline-rail'
 import { thoughtTitle, toolLabel } from './helpers'
 import { MemoryStep } from './memory-entry'
 import { entryPictures } from './row-pictures'
@@ -85,7 +86,12 @@ export function StepCard({
     labels,
     chevron: rail ? ('after' as const) : ('before' as const),
     className:
-      cn(fresh && 'ks-step-new', opening && 'ks-step-opening', late && 'ks-step-late') || undefined,
+      cn(
+        fresh && 'ks-step-new',
+        opening && 'ks-step-opening',
+        late && 'ks-step-late',
+        entry.kind === 'tool' && isGitCommand(entry) && status !== 'error' && 'ks-step-git',
+      ) || undefined,
     shine: true,
     onOpenChange,
   }
