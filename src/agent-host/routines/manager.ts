@@ -24,7 +24,12 @@ import {
   type RunStatus,
   type RunView,
 } from '@shared/routines'
-import { limitsForModel, resetTimeText, windowParts } from '@shared/plan-limits'
+import {
+  limitsForModel,
+  modelOptionForValue,
+  resetTimeText,
+  windowParts,
+} from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { currentLocale, t } from '../i18n'
@@ -455,8 +460,8 @@ export class RoutinesManager {
   /** The agent's plan limits that hold back `model`. */
   private limitsFor(agentId: AgentId, model: string | null): readonly PlanLimit[] {
     const limits = this.deps.agents.limits(agentId)
-    const option = this.deps.agents.modelOption(agentId)
-    return option && model !== null ? limitsForModel(limits, { ...option, value: model }) : limits
+    const option = modelOptionForValue(this.deps.agents.modelOption(agentId), model)
+    return option ? limitsForModel(limits, option) : limits
   }
 
   /** Whether the agent's limits were last read longer ago than a scheduled run trusts. */

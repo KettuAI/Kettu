@@ -299,6 +299,8 @@ const SECTION_FIELDS = {
     textSize: oneOf('small', 'default', 'large'),
     codeSize: oneOf(...CODE_SIZES),
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
+    codeBlockWrap: isBoolean,
+    codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
     zoom: oneOf(...ZOOM_LEVELS),
     sidebarHover: isBoolean,
@@ -1384,6 +1386,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
               '"terminal.shellPath" can only be cleared with null; choose a program in the dialog',
             )
           }
+        } else if (key === 'ctrlCopyPaste') {
+          const problem = isBoolean(fieldValue, 'terminal.ctrlCopyPaste')
+          if (problem) problems.push(problem)
         } else {
           problems.push(`Unknown setting "terminal.${key}"`)
         }
@@ -1552,6 +1557,9 @@ export function mergeSettings(
       next.terminal.fontFamily = patch.terminal.fontFamily
     }
     if (patch.terminal.shellPath === null) delete next.terminal.shellPath
+    if (patch.terminal.ctrlCopyPaste !== undefined) {
+      next.terminal.ctrlCopyPaste = patch.terminal.ctrlCopyPaste
+    }
   }
   if (patch.remote) {
     const {
@@ -1904,7 +1912,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.terminal !== undefined) {
     if (!isRecord(raw.terminal)) problems.push('"terminal" must be an object')
     else {
-      const { fontSize, fontFamily, shellPath } = raw.terminal
+      const { fontSize, fontFamily, shellPath, ctrlCopyPaste } = raw.terminal
       if (fontSize !== undefined) {
         const problem = oneOf(...FONT_SIZES)(fontSize, 'terminal.fontSize')
         if (problem) problems.push(problem)
@@ -1919,6 +1927,11 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         const problem = checkStoredPath(shellPath, 'terminal.shellPath')
         if (problem) problems.push(problem)
         else settings.terminal.shellPath = shellPath as string
+      }
+      if (ctrlCopyPaste !== undefined) {
+        const problem = isBoolean(ctrlCopyPaste, 'terminal.ctrlCopyPaste')
+        if (problem) problems.push(problem)
+        else settings.terminal.ctrlCopyPaste = ctrlCopyPaste as boolean
       }
     }
   }

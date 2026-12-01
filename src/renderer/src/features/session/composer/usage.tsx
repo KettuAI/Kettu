@@ -103,10 +103,14 @@ const contextTone = (share: number): UsageTone =>
   usageTone({ usedPercent: share * 100, state: 'ok' })
 
 /** The limit to warn about in the control row: a reached one first, then the fullest warning. */
-function warningLimit(limits: PlanLimit[]): PlanLimit | null {
-  const reached = limits.find((l) => l.state === 'reached')
+function warningLimit(limits: PlanLimit[], now: number): PlanLimit | null {
+  const active = limits.filter((l) => l.resetsAt === null || l.resetsAt > now)
+  const resets = (l: PlanLimit): number => l.resetsAt ?? Infinity
+  const reached = active
+    .filter((l) => l.state === 'reached')
+    .sort((a, b) => resets(b) - resets(a))[0]
   if (reached) return reached
-  const warnings = limits.filter((l) => l.state === 'warning')
+  const warnings = active.filter((l) => l.state === 'warning')
   return warnings.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0] ?? null
 }
 
@@ -419,8 +423,9 @@ export function ContextButton({
   const [open, setOpen] = useState(false)
   // The review dialog lives outside the popover, which would otherwise stack over it.
   const [reviewing, setReviewing] = useState<SessionMcpServer | null>(null)
+  const now = useNow()
   // The tray names a limit only from 70% on; below that it stays in the popover.
-  const nearest = warningLimit(holding)
+  const nearest = warningLimit(holding, now)
   const warning = nearest && limitLevel(nearest) !== 'ok' ? nearest : null
   // An account of another kind has no plan; an unknown one shows the limits the agent reports.
   const subscribed = account ? account.kind === 'account' : limits.length > 0

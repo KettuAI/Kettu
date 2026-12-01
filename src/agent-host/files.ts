@@ -25,6 +25,8 @@ import {
   FILE_MATCH_CHARS,
   FILE_READ_LIMIT,
   FILE_SEARCH_LIMIT,
+  HTML_PREVIEW_LIMIT,
+  fileReadLimit,
   type DeviceFileContent,
   type FileContent,
   type FileList,
@@ -44,6 +46,8 @@ import { isAbsolutePath, pathKey } from './paths'
 export interface FilesLimits {
   list: number
   read: number
+  /** Read and write limit in bytes for HTML files (`.html` / `.htm`). */
+  htmlRead: number
   search: number
   matchChars: number
   /** Files the search reads when the project is not in a repository. */
@@ -59,6 +63,7 @@ export interface FilesLimits {
 const DEFAULT_LIMITS: FilesLimits = {
   list: FILE_LIST_LIMIT,
   read: FILE_READ_LIMIT,
+  htmlRead: HTML_PREVIEW_LIMIT,
   search: FILE_SEARCH_LIMIT,
   matchChars: FILE_MATCH_CHARS,
   scanFiles: 5_000,
@@ -234,13 +239,14 @@ export class FilesService {
   }
 
   /**
-   * Lists a git repository's files, entering nested repositories that git reports with a trailing
-   * slash instead of dropping them. Returns null when `root` is not in a git repository or git is
-   * unavailable.
+   * Lists a git repository's files, entering nested repositories (both untracked repositories
+   * reported with a trailing slash and tracked gitlink submodules) instead of dropping them.
+   * Returns null when `root` is not in a git repository or git is unavailable.
    */
   private async listGit(root: string, limit: number, depth: number): Promise<FileList | null> {
-    const [listed, deleted, untracked, excluded] = await Promise.all([
-      this.git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']),
+    const [staged, others, deleted, untracked, excluded] = await Promise.all([
+      this.git(root, ['ls-files', '-z', '--stage']),
+      this.git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
       this.git(root, ['ls-files', '-z', '--deleted']),
       // Untracked folders, each once as `name/` however much it holds, where empty ones may be.
       this.git(root, ['ls-files', '-z', '--others', '--directory', '--exclude-standard']),
@@ -254,17 +260,38 @@ export class FilesService {
         '--exclude-standard',
       ]),
     ])
-    const files = gitOutput('git ls-files', listed)
+    const cached = gitOutput('git ls-files --stage', staged)
+    const extra = gitOutput('git ls-files --others', others)
     const gone = gitOutput('git ls-files --deleted', deleted)
     const folders = gitOutput('git ls-files --directory', untracked)
     const ignored = gitOutput('git ls-files --ignored', excluded)
-    if (files === null || gone === null || folders === null || ignored === null) {
+    if (
+      cached === null ||
+      extra === null ||
+      gone === null ||
+      folders === null ||
+      ignored === null
+    ) {
       return null
     }
     const missing = new Set(gone.split('\0'))
     const rawFiles: string[] = []
     const nestedRaw: string[] = []
-    for (const entry of files.split('\0')) {
+    for (const entry of cached.split('\0')) {
+      if (entry === '') continue
+      const tab = entry.indexOf('\t')
+      if (tab <= 0) continue
+      const filePath = entry.slice(tab + 1)
+      if (filePath === '' || missing.has(filePath)) continue
+      if (entry.startsWith('160000 ')) {
+        if (filePath !== '.' && !filePath.split('/').includes('..')) {
+          nestedRaw.push(filePath)
+        }
+        continue
+      }
+      rawFiles.push(filePath)
+    }
+    for (const entry of extra.split('\0')) {
       if (entry === '') continue
       if (entry.endsWith('/')) {
         const prefix = entry.slice(0, -1)
@@ -309,7 +336,9 @@ export class FilesService {
         try {
           const info = await lstat(subRoot)
           if (!info.isDirectory()) return null
-          const sub = await this.listGit(subRoot, subLimit, depth + 1)
+          const sub = (await this.hasGitMarker(subRoot))
+            ? await this.listGit(subRoot, subLimit, depth + 1)
+            : await this.walk(subRoot, subLimit, depth + 1)
           return sub ? { prefix, sub } : null
         } catch {
           return null
@@ -323,6 +352,14 @@ export class FilesService {
         for (const f of sub.folders) nestedFolders.push(withPrefix(f))
         for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
         for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+        if (
+          sub.paths.length === 0 &&
+          sub.folders.length === 0 &&
+          (sub.ignored?.length ?? 0) === 0 &&
+          (sub.ignoredFolders?.length ?? 0) === 0
+        ) {
+          nestedFolders.push(prefix)
+        }
         if (sub.truncated) nestedTruncated = true
       }
     } else if (nested.length > 0 && ownPaths.length > limit) {
@@ -582,10 +619,15 @@ export class FilesService {
     return this.content(real, shown, await this.fileStat(real, shown))
   }
 
+  private readLimit(shown: string): number {
+    return fileReadLimit(shown, this.limits.read, this.limits.htmlRead)
+  }
+
   private async content(real: string, shown: string, info: Stats): Promise<FileContent> {
     const { size } = info
-    if (size > this.limits.read) {
-      return { kind: 'too-large', path: shown, size, limit: this.limits.read }
+    const limit = this.readLimit(shown)
+    if (size > limit) {
+      return { kind: 'too-large', path: shown, size, limit }
     }
     const bytes = await this.readFile(real, size)
     if (isBinary(bytes)) return { kind: 'binary', path: shown, size }
@@ -630,14 +672,15 @@ export class FilesService {
     const relative = this.normalize(relativePath)
     if (relative.split('/').includes('.git'))
       throw invalidParams(t('files.insideGit', { path: relative }))
+    const limit = this.readLimit(relative)
     const bytes = Buffer.from(text, 'utf8')
-    if (bytes.length > this.limits.read) {
-      throw invalidParams(t('files.textTooLarge', { bytes: this.limits.read }))
+    if (bytes.length > limit) {
+      throw invalidParams(t('files.textTooLarge', { bytes: limit }))
     }
     const real = await this.resolveInside(root, relative)
     const info = await this.fileStat(real, relative)
     if (version !== null) {
-      const current = info.size > this.limits.read ? null : await this.readFile(real, info.size)
+      const current = info.size > limit ? null : await this.readFile(real, info.size)
       if (current === null || versionOf(current) !== version) {
         throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
       }
@@ -888,17 +931,30 @@ export class FilesService {
     })
   }
 
-  /** Breadth-first, so a cut at the limit keeps the shallow files. */
-  private async walk(root: string, limit: number): Promise<FileList> {
+  private hasGitMarker(folder: string): Promise<boolean> {
+    return lstat(this.paths.join(folder, '.git')).then(
+      () => true,
+      () => false,
+    )
+  }
+
+  /**
+   * Breadth-first walk for folders outside git, keeping shallow files when truncated. Nested
+   * git repositories discovered along the walk are delegated to `listGit` so their `.gitignore`
+   * rules keep large build or dependency directories from exhausting the list budget.
+   */
+  private async walk(
+    root: string,
+    limit: number,
+    nestedDepth = 0,
+    maxDepth = this.limits.depth,
+  ): Promise<FileList> {
     const paths: string[] = []
     const folders: string[] = []
-    const result = (truncated: boolean): FileList => ({
-      paths: sortedUnique(paths),
-      folders: sortedUnique(folders),
-      truncated,
-    })
+    const nestedRepos: string[] = []
+    let truncated = false
     let level = ['']
-    for (let depth = 0; level.length > 0 && depth <= this.limits.depth; depth++) {
+    outer: for (let depth = 0; level.length > 0 && depth <= maxDepth; depth++) {
       const next: string[] = []
       for (const directory of level) {
         let entries
@@ -911,6 +967,15 @@ export class FilesService {
         }
         if (entries.length === 0 && directory !== '' && folders.length < this.limits.folders) {
           folders.push(directory)
+          continue
+        }
+        if (
+          directory !== '' &&
+          nestedDepth < MAX_NESTED_REPO_DEPTH &&
+          entries.some((entry) => entry.name === '.git')
+        ) {
+          nestedRepos.push(directory)
+          continue
         }
         for (const entry of entries) {
           const relative = directory === '' ? entry.name : `${directory}/${entry.name}`
@@ -922,13 +987,96 @@ export class FilesService {
           const isFile =
             entry.isFile() || (entry.isSymbolicLink() && (await this.linksToFile(root, relative)))
           if (!isFile) continue
-          if (paths.length >= limit) return result(true)
+          if (paths.length >= limit) {
+            truncated = true
+            break outer
+          }
           paths.push(relative)
         }
       }
       level = next
     }
-    return result(false)
+
+    const ownPaths = sortedUnique(paths)
+    const ownFolders = sortedUnique(folders)
+    if (nestedRepos.length === 0) {
+      return { paths: ownPaths, folders: ownFolders, truncated }
+    }
+
+    const nestedPaths: string[] = []
+    const nestedFolders: string[] = []
+    const nestedIgnoredFiles: string[] = []
+    const nestedIgnoredFolders: string[] = []
+    let nestedTruncated = false
+
+    const sortedNested = sortedUnique(nestedRepos)
+    if (!truncated && ownPaths.length <= limit) {
+      const subLimit = Math.max(1, limit - ownPaths.length + 1)
+      const results = await mapLimit(sortedNested, NESTED_REPO_CONCURRENCY, async (prefix) => {
+        const subRoot = this.paths.join(root, ...prefix.split('/'))
+        const prefixDepth = prefix.split('/').length
+        try {
+          const sub =
+            (await this.listGit(subRoot, subLimit, nestedDepth + 1)) ??
+            (await this.walk(
+              subRoot,
+              subLimit,
+              nestedDepth + 1,
+              Math.max(0, maxDepth - prefixDepth),
+            ))
+          return { prefix, sub }
+        } catch {
+          return null
+        }
+      })
+      for (const item of results) {
+        if (!item) continue
+        const { prefix, sub } = item
+        const withPrefix = (entry: string): string => `${prefix}/${entry}`
+        for (const p of sub.paths) nestedPaths.push(withPrefix(p))
+        for (const f of sub.folders) nestedFolders.push(withPrefix(f))
+        for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
+        for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+        if (
+          sub.paths.length === 0 &&
+          sub.folders.length === 0 &&
+          (sub.ignored?.length ?? 0) === 0 &&
+          (sub.ignoredFolders?.length ?? 0) === 0
+        ) {
+          nestedFolders.push(prefix)
+        }
+        if (sub.truncated) nestedTruncated = true
+      }
+    } else if (ownPaths.length > limit) {
+      nestedTruncated = true
+    }
+
+    const allPaths = nestedPaths.length > 0 ? sortedUnique([...ownPaths, ...nestedPaths]) : ownPaths
+    const truncatedPaths = truncated || allPaths.length > limit || nestedTruncated
+    const kept = allPaths.length > limit ? allPaths.slice(0, limit) : allPaths
+    const allFolders =
+      nestedFolders.length > 0
+        ? sortedUnique([...ownFolders, ...nestedFolders]).slice(0, this.limits.folders)
+        : ownFolders
+
+    if (nestedIgnoredFiles.length === 0 && nestedIgnoredFolders.length === 0) {
+      return { paths: kept, folders: allFolders, truncated: truncatedPaths }
+    }
+    const ignoredBudget = Math.max(0, limit - kept.length)
+    const mergedIgnored = this.mergeIgnored(
+      [],
+      [],
+      nestedIgnoredFiles,
+      nestedIgnoredFolders,
+      ignoredBudget,
+    )
+    return {
+      paths: kept,
+      folders: allFolders,
+      ignored: mergedIgnored.files,
+      ignoredFolders: mergedIgnored.folders,
+      truncated: truncatedPaths || mergedIgnored.truncated,
+    }
   }
 
   private async linksToFile(root: string, relative: string): Promise<boolean> {

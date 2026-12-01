@@ -6,14 +6,15 @@ import { ArrowLeft01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { Trans, useTranslation } from 'react-i18next'
 import { compareVersions } from '@shared/market-publish'
-import type {
-  HostStatus,
-  SshAddFailure,
-  SshAddress,
-  SshConfigHost,
-  SshConfigHosts,
-  SshManageFailure,
-  SshManageResult,
+import {
+  hostDisplayName,
+  type HostStatus,
+  type SshAddFailure,
+  type SshAddress,
+  type SshConfigHost,
+  type SshConfigHosts,
+  type SshManageFailure,
+  type SshManageResult,
 } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -80,11 +81,15 @@ function failureText(
   t: TFunction<'settings'>,
   action: Action,
   failed: Failed,
-  host: Pick<HostStatus, 'name'>,
+  host: Pick<HostStatus, 'name' | 'displayName'>,
   address: SshAddress,
 ): ReactNode {
   const { reason, detail } = failed
-  const values = { name: host.name, target: address.target, command: sshCommand(address) }
+  const values = {
+    name: hostDisplayName(host),
+    target: address.target,
+    command: sshCommand(address),
+  }
   switch (reason) {
     case 'ssh_failed':
       return t(`hosts.page.ssh.failed.${action}`, values)
@@ -245,10 +250,10 @@ export function KettuRow({
         <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('hosts.page.kettu.confirmTitle', { name: host.name, version })}
+              {t('hosts.page.kettu.confirmTitle', { name: hostDisplayName(host), version })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('hosts.page.kettu.confirmBody', { name: host.name })}
+              {t('hosts.page.kettu.confirmBody', { name: hostDisplayName(host) })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {confirming && <WorkList items={[...confirming.turns, ...confirming.terminals]} />}
@@ -278,7 +283,10 @@ export function KettuUpdateFailure({ host }: { host: HostStatus & { ssh: SshAddr
   return (
     <Notice
       variant="error"
-      title={t('hosts.page.kettu.failedTitle', { name: host.name, version: update.version })}
+      title={t('hosts.page.kettu.failedTitle', {
+        name: hostDisplayName(host),
+        version: update.version,
+      })}
       action={
         <SetButton variant="ghost" onClick={() => dismissSshUpdate(host.id)}>
           {t('common:actions.dismiss')}
@@ -404,10 +412,11 @@ function ChangeBody({
     )
   }
   const output = failed && outputOf(failed.result)
+  const name = hostDisplayName(host)
   return (
     <>
-      <SettingsDialogHeader title={t('hosts.page.ssh.changeTitle', { name: host.name })}>
-        {t('hosts.page.ssh.changeBody', { name: host.name })}
+      <SettingsDialogHeader title={t('hosts.page.ssh.changeTitle', { name })}>
+        {t('hosts.page.ssh.changeBody', { name })}
       </SettingsDialogHeader>
       <SettingsDialogBody>
         <SshAddressFields
@@ -418,7 +427,7 @@ function ChangeBody({
         />
         {saving && (
           <p aria-live="polite" className="kettu-sd__hint">
-            {t('hosts.page.ssh.checking', { target: saving.target, name: host.name })}
+            {t('hosts.page.ssh.checking', { target: saving.target, name })}
           </p>
         )}
         {failed && (
@@ -470,10 +479,11 @@ function ConfigPicker({
   const [query, setQuery] = useState('')
   const hosts = useMemo(() => (config?.state === 'ok' ? config.hosts : []), [config])
   const shown = useMemo(() => matchMachines(hosts, query), [hosts, query])
+  const name = hostDisplayName(host)
   return (
     <>
-      <SettingsDialogHeader title={t('hosts.page.ssh.changeTitle', { name: host.name })}>
-        {t('hosts.page.ssh.pickBody', { name: host.name })}
+      <SettingsDialogHeader title={t('hosts.page.ssh.changeTitle', { name })}>
+        {t('hosts.page.ssh.pickBody', { name })}
       </SettingsDialogHeader>
       <SettingsDialogBody>
         {hosts.length > FILTER_FROM && (
@@ -592,7 +602,7 @@ export function RemoveSshHost({
   const [error, setError] = useState<string | null>(null)
   const [failed, setFailed] = useState<Failed | null>(null)
   const work = useHostWork(host, open && uninstall)
-  const name = host.name
+  const name = hostDisplayName(host)
   const reset = (): void => {
     setUninstall(false)
     setData(false)

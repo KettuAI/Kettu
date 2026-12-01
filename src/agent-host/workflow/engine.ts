@@ -282,6 +282,15 @@ export class TaskEngine implements TaskSessionHooks {
    */
   private readonly pausedByQuestion = new Set<string>()
   /**
+   * Rounds that were stuck waiting for a report or picks and were reopened by a user turn in
+   * their step session. If that user turn ends without advancing the round, it returns to its
+   * prior stuck state instead of lingering in an idle working/picking state.
+   */
+  private readonly resumedFromStuck = new Map<
+    string,
+    { reason: StuckReason; detail: string | null }
+  >()
+  /**
    * Reused-session rounds whose start prompt is queued behind real active work in that session
    * and has not been delivered yet. Kept in `queued` state without being re-launched by `pump()`.
    */
@@ -821,6 +830,7 @@ export class TaskEngine implements TaskSessionHooks {
           // Cancelled, ended or sent back while its session started: it must not work on.
           this.pendingDispatch.delete(round.id)
           this.deliveredDispatch.delete(round.id)
+          this.resumedFromStuck.delete(round.id)
           if (sessionId) {
             void this.deps.sessions.cancel(sessionId).catch(() => {})
             this.deps.sessions.withdrawPending(sessionId)
@@ -965,17 +975,48 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   turnStarted(sessionId: string, turn: { byUser: boolean }): void {
-    if (turn.byUser) return
     void this.locked(() => {
       const found = this.roundOfSession(sessionId)
       if (!found || found.task.status !== 'running') return
       const { task, round } = found
+      if (this.resumeStuck(round, turn.byUser)) {
+        this.pausedByQuestion.delete(round.id)
+        this.save(task)
+        return
+      }
+      if (turn.byUser) return
+      this.resumedFromStuck.delete(round.id)
       if (this.pausedByQuestion.delete(round.id) && round.reminded) {
         // The user's reply started a new turn, so it owes its report anew.
         round.reminded = false
         this.save(task)
       }
     })
+  }
+
+  private resumeStuck(round: RoundRecord, byUser: boolean): boolean {
+    if (isReportStuck(round)) {
+      const prev = round.stuck!
+      round.state = 'working'
+      round.stuck = null
+      round.limited = null
+      round.reminded = false
+      if (byUser) this.resumedFromStuck.set(round.id, { ...prev })
+      else this.resumedFromStuck.delete(round.id)
+      return true
+    }
+    if (isPickStuck(round)) {
+      const prev = round.stuck!
+      round.state = 'picking'
+      round.stuck = null
+      round.limited = null
+      round.reminded = false
+      round.picks!.refusals = 0
+      if (byUser) this.resumedFromStuck.set(round.id, { ...prev })
+      else this.resumedFromStuck.delete(round.id)
+      return true
+    }
+    return false
   }
 
   turnEnded(sessionId: string, turn: { byUser: boolean; limit?: StepLimit | null }): void {
@@ -991,7 +1032,31 @@ export class TaskEngine implements TaskSessionHooks {
       return
     }
     // A turn that answered the user's own message owes no report; only the agent's own turns do.
-    if (turn.byUser) return
+    // If that user turn temporarily reopened a stuck round and ended without reporting or picking,
+    // restore the stuck state so the step does not linger in an idle working state.
+    if (turn.byUser) {
+      void this.locked(() => {
+        const found = this.roundOfSession(sessionId)
+        if (!found) return
+        const { task, round } = found
+        const prior = this.resumedFromStuck.get(round.id)
+        if (!prior) return
+        if (task.status !== 'running' || (round.state !== 'working' && round.state !== 'picking')) {
+          this.resumedFromStuck.delete(round.id)
+          return
+        }
+        if (round.asking) {
+          this.pausedByQuestion.add(round.id)
+          return
+        }
+        this.pausedByQuestion.delete(round.id)
+        this.resumedFromStuck.delete(round.id)
+        this.stick(round, prior.reason, prior.detail)
+        this.save(task)
+        this.pump()
+      })
+      return
+    }
     void this.locked(() => {
       const found = this.roundOfSession(sessionId)
       if (!found) return
@@ -1059,6 +1124,7 @@ export class TaskEngine implements TaskSessionHooks {
       round.stuck = null
     }
     // The turn after the limit owes its report anew, so a reminder still comes once.
+    this.resumedFromStuck.delete(round.id)
     round.reminded = false
     round.limited = { kind: 'limit', agentId: round.by.agentId, resetsAt: limit.continuesAt }
     return true
@@ -1102,6 +1168,14 @@ export class TaskEngine implements TaskSessionHooks {
         ) {
           return
         }
+        const prior = this.resumedFromStuck.get(round.id)
+        if (prior) {
+          this.resumedFromStuck.delete(round.id)
+          this.stick(round, prior.reason, prior.detail)
+          this.save(task)
+          this.pump()
+          return
+        }
         this.finishUnreportedTurn(task, round, sessionId)
       })
     })
@@ -1115,6 +1189,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (!found) return
       const { task, round } = found
       this.pausedByQuestion.delete(round.id)
+      this.resumedFromStuck.delete(round.id)
       this.pendingDispatch.delete(round.id)
       this.deliveredDispatch.delete(round.id)
       round.asking = false
@@ -1145,12 +1220,18 @@ export class TaskEngine implements TaskSessionHooks {
         next: { kind: 'retry' },
         facts: null,
       })
-      if (task.status !== 'running' || (round.state !== 'working' && round.state !== 'starting')) {
+      const waitingPick =
+        task.status === 'running' &&
+        ((round.state === 'picking' && round.picks !== null) || isPickStuck(round))
+      const openForReport =
+        task.status === 'running' &&
+        (round.state === 'working' || round.state === 'starting' || isReportStuck(round))
+      if (!openForReport) {
         line(
           'step_open',
           false,
-          round.state === 'picking'
-            ? `Your report was accepted already; call pick_step_agents for ${round.picks?.needed.filter((s) => !round.picks?.made.includes(s)).join(', ')}.`
+          waitingPick
+            ? `Your report was accepted already; call pick_step_agents for ${round.picks!.needed.filter((s) => !round.picks!.made.includes(s)).join(', ')}.`
             : 'This step is not open for a report: it was reported, stopped or the task ended.',
         )
         return refused()
@@ -1270,6 +1351,10 @@ export class TaskEngine implements TaskSessionHooks {
       }
       if (checks.some((c) => !c.ok) || !outcome) return refused()
 
+      const wasUserResumed = this.resumedFromStuck.delete(round.id)
+      round.stuck = null
+      round.limited = null
+      round.reminded = false
       round.outcome = outcome.name
       round.note = note
       round.document = document
@@ -1291,6 +1376,9 @@ export class TaskEngine implements TaskSessionHooks {
         round.state = 'picking'
         round.picks = { needed, made: [], refusals: 0 }
         round.reminded = false
+        if (wasUserResumed) {
+          this.resumedFromStuck.set(round.id, { reason: 'no_pick', detail: null })
+        }
         for (const stepId of needed) {
           const waiting = task.waiting.find((w) => w.stepId === stepId)
           if (waiting) waiting.picker = round.id
@@ -1314,7 +1402,12 @@ export class TaskEngine implements TaskSessionHooks {
       const found = this.roundOfSession(sessionId)
       if (!found) throw new HostError('restricted', 'This session does not work on a workflow step')
       const { task, round } = found
-      if (task.status !== 'running' || round.state !== 'picking' || !round.picks || !round.by) {
+      if (
+        task.status !== 'running' ||
+        (round.state !== 'picking' && !isPickStuck(round)) ||
+        !round.picks ||
+        !round.by
+      ) {
         return {
           accepted: false,
           checks: [
@@ -1325,6 +1418,13 @@ export class TaskEngine implements TaskSessionHooks {
           ],
           next: { kind: 'retry' },
         }
+      }
+      if (isPickStuck(round)) {
+        round.state = 'picking'
+        round.stuck = null
+        round.limited = null
+        round.reminded = false
+        round.picks.refusals = 0
       }
       const owed = round.picks.needed.filter((id) => !round.picks!.made.includes(id))
       const agents = this.deps.agents()
@@ -1528,6 +1628,7 @@ export class TaskEngine implements TaskSessionHooks {
   private leaveWorking(round: RoundRecord): void {
     round.asking = false
     this.pausedByQuestion.delete(round.id)
+    this.resumedFromStuck.delete(round.id)
     this.pendingDispatch.delete(round.id)
     this.deliveredDispatch.delete(round.id)
     if (round.sessionId) this.deps.sessions.withdrawPending(round.sessionId)
@@ -1720,12 +1821,14 @@ export class TaskEngine implements TaskSessionHooks {
         held.limited = null
         held.retryNote = text
         this.pausedByQuestion.delete(held.id)
+        this.resumedFromStuck.delete(held.id)
         const message = [text, carryOnPrompt(held.state === 'picking')].filter(Boolean).join('\n\n')
         if (held.sessionId) void this.message(held.sessionId, message)
       } else if (round?.stuck) {
         const reason = round.stuck.reason
         round.stuck = null
         round.retryNote = text
+        this.resumedFromStuck.delete(round.id)
         if (reason === 'send_back_limit') {
           const step = stepOf(task.workflow, stepId)!
           const key = arrowKey(step.id, round.outcome)
@@ -1996,4 +2099,16 @@ function firstLine(text: string): string {
 
 function samePick(a: StepPick | null, b: StepPick): boolean {
   return a?.agentId === b.agentId && a.model === b.model && a.effort === b.effort
+}
+
+function isReportStuck(round: RoundRecord): boolean {
+  return round.state === 'stuck' && round.stuck?.reason === 'no_report' && round.picks === null
+}
+
+function isPickStuck(round: RoundRecord): boolean {
+  return (
+    round.state === 'stuck' &&
+    round.picks !== null &&
+    (round.stuck?.reason === 'no_pick' || round.stuck?.reason === 'picks_refused')
+  )
 }

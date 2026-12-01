@@ -210,6 +210,7 @@ const api: KettuApi = {
     matchPairing: (pairId, match, reverse) =>
       invoke('hosts:pair-match', pairId, match, reverse === true),
     rename: (id, name) => invoke('hosts:rename', id, name),
+    setDisplayName: (id, name) => invoke('hosts:set-display-name', id, name),
     setAddresses: (id, addresses) => invoke('hosts:set-addresses', id, addresses),
     remove: (id) => invoke('hosts:remove', id),
     retry: () => invoke('hosts:retry'),

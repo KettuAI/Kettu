@@ -19,8 +19,12 @@ import {
   AccountServiceError,
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
+  isRevokedRefreshError,
+  isTransientRefreshError,
   newPkce,
   newState,
+  REFRESH_FAILURE_COOLDOWN_MS,
+  retryRefresh,
   signedOutReason,
   signInFailure,
   submitFailure,
@@ -63,6 +67,12 @@ export interface AccountOptions {
   log: Logger
   timeoutMs?: number
   now?: () => number
+  /** Backoff delays (ms) for retrying transient refresh failures within the server grace window. */
+  refreshRetryDelaysMs?: readonly number[]
+  /** Maximum elapsed time (ms) from first refresh attempt in which retries may start. */
+  refreshRetryWindowMs?: number
+  /** Escalating cooldowns (ms) after an exhausted transient refresh round. */
+  refreshCooldownMs?: readonly number[]
 }
 
 /** The stored sign-in went while a request was out, as by Sign out. */
@@ -82,6 +92,12 @@ export class NotSignedIn extends Error {
 export class Account {
   private access: { token: string; expiresAt: number } | null = null
   private refreshing: Promise<string> | null = null
+  private refreshBackoffAbort: AbortController | null = null
+  private refreshFailures = 0
+  private refreshCooldownUntil = 0
+  private lastTransientError: Error | null = null
+  /** Serializes writes and removals of `account.json` so profile updates never clobber a rotation. */
+  private persisting: Promise<void> = Promise.resolve()
   private signingIn: {
     loopback: Loopback
     url: string | null
@@ -187,7 +203,7 @@ export class Account {
     try {
       return await this.accessToken(refused)
     } catch (error) {
-      if (error instanceof AccountNetworkError) throw error
+      if (isTransientRefreshError(error)) throw error
       await this.failed(error)
       throw this.stored ? error : new NotSignedIn()
     }
@@ -330,7 +346,9 @@ export class Account {
       this.cancelSignIn()
       return this.status()
     }
-    // After a refresh in flight, so the token revoked is the newest.
+    // Stop any scheduled retry backoff immediately, then wait for an in-flight HTTP refresh so
+    // the token revoked is the newest.
+    this.refreshBackoffAbort?.abort()
     await this.refreshing?.catch(() => undefined)
     const stored = this.stored
     if (!stored) return this.status()
@@ -386,6 +404,8 @@ export class Account {
   /** Reads the stored sign-in again, as after `kettu login` or `kettu logout` wrote it. */
   async reload(): Promise<void> {
     if (this.signingIn) return
+    this.refreshBackoffAbort?.abort()
+    await this.refreshing?.catch(() => undefined)
     const stored = await readAccount(this.options.file, (message) =>
       this.options.log.warn(message),
     ).catch(() => null)
@@ -395,10 +415,12 @@ export class Account {
     this.generation++
     this.stored = stored
     this.access = null
+    this.resetRefreshCooldown()
     this.emit()
   }
 
   stop(): void {
+    this.refreshBackoffAbort?.abort()
     this.cancelSignIn()
   }
 
@@ -486,17 +508,19 @@ export class Account {
       subscription: me.subscription,
       ...(await sealToken(tokens.refreshToken, this.options.cipher)),
     }
-    await writeAccount(this.options.file, stored)
+    await this.enqueuePersist(() => writeAccount(this.options.file, stored))
     this.generation++
     this.stored = stored
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+    this.resetRefreshCooldown()
   }
 
   /** The account as the service has it now, kept when it changed. */
   private async update(me: Me): Promise<void> {
     const stored = this.stored
     if (!stored) return
+    const generation = this.generation
     const { profile, subscription } = stored
     const limits = { plan: me.plan, usage: me.usage, points: me.points }
     const limitsChanged = JSON.stringify(limits) !== JSON.stringify(this.limits)
@@ -511,12 +535,21 @@ export class Account {
       if (limitsChanged) this.emit()
       return
     }
-    const next = { ...stored, profile: me.account, subscription: me.subscription }
-    this.stored = next
+    this.stored = { ...stored, profile: me.account, subscription: me.subscription }
     this.emit()
-    await writeAccount(this.options.file, next).catch((error: unknown) =>
-      this.options.log.error(`Could not write ${this.options.file}`, error),
-    )
+    await this.enqueuePersist(async () => {
+      if (generation !== this.generation || !this.stored) return
+      // Re-read `this.stored` inside the write queue so a concurrent refresh rotation is preserved.
+      const next: StoredAccount = {
+        ...this.stored,
+        profile: me.account,
+        subscription: me.subscription,
+      }
+      this.stored = next
+      await writeAccount(this.options.file, next).catch((error: unknown) =>
+        this.options.log.error(`Could not write ${this.options.file}`, error),
+      )
+    })
   }
 
   /** Submits a problem report with this sign-in: its id, or why not. */
@@ -536,10 +569,7 @@ export class Account {
       }
     } catch (error) {
       if (error instanceof SignedOut) return { ok: false, reason: 'signed_out' }
-      const ended =
-        error instanceof TokenUnreadable ||
-        (error instanceof AccountServiceError &&
-          (error.code === 'invalid_grant' || error.code === 'account_disabled'))
+      const ended = error instanceof TokenUnreadable || isRevokedRefreshError(error)
       if (ended) await this.failed(error)
       else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
       return { ok: false, reason: submitFailure(error) }
@@ -567,10 +597,22 @@ export class Account {
     }
     // One refresh at a time: each use of the refresh token replaces it, and a second use of the
     // old one makes the service sign this client out.
-    this.refreshing ??= this.refresh().finally(() => {
-      this.refreshing = null
-    })
-    return this.refreshing
+    if (this.refreshing) return this.refreshing
+    if (this.refreshCooldownUntil > this.now()) {
+      return Promise.reject(
+        this.lastTransientError ??
+          new AccountNetworkError('Could not reach the account service; retrying shortly'),
+      )
+    }
+    const run = (async () => {
+      try {
+        return await this.refresh()
+      } finally {
+        this.refreshing = null
+      }
+    })()
+    this.refreshing = run
+    return run
   }
 
   private async refresh(): Promise<string> {
@@ -583,20 +625,60 @@ export class Account {
     } catch (error) {
       throw new TokenUnreadable((error as Error).message)
     }
-    const tokens = await this.options.api.refresh(this.client, token)
+    const abort = new AbortController()
+    this.refreshBackoffAbort = abort
+    let tokens: TokenSet
+    try {
+      tokens = await retryRefresh(
+        () => {
+          if (!this.options.cloud() || generation !== this.generation || !this.stored) {
+            throw new SignedOut()
+          }
+          return this.options.api.refresh(this.client, token)
+        },
+        {
+          delaysMs: this.options.refreshRetryDelaysMs,
+          windowMs: this.options.refreshRetryWindowMs,
+          now: this.now,
+          signal: abort.signal,
+        },
+      )
+    } catch (error) {
+      if (isTransientRefreshError(error) && generation === this.generation && this.stored) {
+        this.recordTransientRefreshFailure(error)
+      }
+      throw error
+    } finally {
+      if (this.refreshBackoffAbort === abort) this.refreshBackoffAbort = null
+    }
     if (generation !== this.generation || !this.stored) {
       if (this.options.cloud()) {
         void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
       }
       throw new SignedOut()
     }
-    const next = { ...this.stored, ...(await sealToken(tokens.refreshToken, this.options.cipher)) }
-    this.stored = next
+    const sealed = await sealToken(tokens.refreshToken, this.options.cipher)
+    const committed = await this.enqueuePersist(async () => {
+      if (generation !== this.generation || !this.stored) return null
+      const next: StoredAccount = { ...this.stored, ...sealed }
+      // Persist the rotated refresh token atomically before exposing the new access token or
+      // releasing the single-flight lock, so subsequent callers and restarts never reuse the old
+      // refresh token.
+      await writeAccount(this.options.file, next).catch((error: unknown) =>
+        this.options.log.error(`Could not write ${this.options.file}`, error),
+      )
+      if (generation !== this.generation || !this.stored) return null
+      this.stored = next
+      return next
+    })
+    if (!committed) {
+      if (this.options.cloud()) {
+        void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
+      }
+      throw new SignedOut()
+    }
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
-    // If this write fails, the next run sends the old token, which signs this client out.
-    await writeAccount(this.options.file, next).catch((error: unknown) =>
-      this.options.log.error(`Could not write ${this.options.file}`, error),
-    )
+    this.resetRefreshCooldown()
     return tokens.accessToken
   }
 
@@ -607,26 +689,31 @@ export class Account {
       await this.forget('invalid')
       return
     }
-    if (error instanceof AccountServiceError) {
-      if (error.code === 'invalid_grant') {
-        this.options.log.warn(`The account service ended the sign-in: ${error.message}`)
-        await this.forget(signedOutReason(error.reason))
-        return
-      }
+    if (isRevokedRefreshError(error)) {
       if (error.code === 'account_disabled') {
         await this.forget('disabled')
         return
       }
-      // Refused right after a refresh: the service no longer knows this sign-in.
-      if (error.code === 'invalid_token') {
-        await this.forget('invalid')
-        return
-      }
+      this.options.log.warn(`The account service ended the sign-in: ${error.message}`)
+      await this.forget(signedOutReason(error.reason))
+      return
+    }
+    // Refused right after a refresh: the service no longer knows this sign-in.
+    if (
+      error instanceof AccountServiceError &&
+      error.code === 'invalid_token' &&
+      error.status === 401
+    ) {
+      await this.forget('invalid')
+      return
     }
     this.options.log.warn(`Could not read the account: ${(error as Error).message}`)
   }
 
   private async forget(reason: SignedOutReason | null): Promise<void> {
+    this.refreshBackoffAbort?.abort()
+    this.resetRefreshCooldown()
+    if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     this.generation++
     this.stored = null
     this.access = null
@@ -634,9 +721,36 @@ export class Account {
     this.limits = { plan: null, usage: null, points: null }
     this.signedOut = { reason, failure: null }
     this.emit()
-    await removeAccount(this.options.file).catch((error: unknown) =>
-      this.options.log.error(`Could not remove ${this.options.file}`, error),
+    await this.enqueuePersist(() =>
+      removeAccount(this.options.file).catch((error: unknown) =>
+        this.options.log.error(`Could not remove ${this.options.file}`, error),
+      ),
     )
+  }
+
+  private recordTransientRefreshFailure(error: unknown): void {
+    const cooldowns = this.options.refreshCooldownMs ?? REFRESH_FAILURE_COOLDOWN_MS
+    if (cooldowns.length === 0) return
+    const cooldown = cooldowns[Math.min(this.refreshFailures, cooldowns.length - 1)]!
+    this.refreshFailures++
+    this.refreshCooldownUntil = this.now() + cooldown
+    this.lastTransientError =
+      error instanceof Error ? error : new AccountNetworkError(String(error))
+  }
+
+  private resetRefreshCooldown(): void {
+    this.refreshFailures = 0
+    this.refreshCooldownUntil = 0
+    this.lastTransientError = null
+  }
+
+  private enqueuePersist<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.persisting.then(work, work)
+    this.persisting = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
   }
 
   private fail(failure: SignInFailure): AccountStatus {

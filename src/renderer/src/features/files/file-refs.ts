@@ -152,8 +152,8 @@ export function previewImagePath(written: string, file: PreviewFile): string | n
 
 /**
  * The reference when it names one of the shown project's files, else null. `link`: the text is a
- * link's target, whose full path inside the project names a file even when the project's list
- * leaves it out, as it does what git ignores, such as a build's output.
+ * link's target, which also matches gitignored files/folders or full paths inside the project even
+ * when the tracked file list leaves them out (such as build output or `.answers/`).
  */
 export function useFileRef(
   text: string | null,
@@ -161,9 +161,17 @@ export function useFileRef(
 ): (FileRef & { projectPath: string }) | null {
   const projectPath = useContext(ProjectPathContext)
   const ref = projectPath && text ? parseFileRef(text, projectPath, link) : null
-  const known = useFilesStore(
-    (s) => !!ref && !!projectPath && !!s.byProject[projectPath]?.known.has(ref.path),
-  )
+  const known = useFilesStore((s) => {
+    if (!ref || !projectPath) return false
+    const files = s.byProject[projectPath]
+    if (!files) return false
+    if (files.known.has(ref.path)) return true
+    if (!link) return false
+    return (
+      files.ignored?.includes(ref.path) === true ||
+      files.ignoredFolders?.some((folder) => ref.path.startsWith(`${folder}/`)) === true
+    )
+  })
   if (!ref || !projectPath || !(known || (link && ref.absolute))) return null
   return {
     path: ref.path,

@@ -10,7 +10,11 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  ToolListChangedNotificationSchema,
+} from '@modelcontextprotocol/sdk/types.js'
 import type { MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import { ArtifactService, type ArtifactServiceDeps } from '../artifacts/service'
@@ -614,5 +618,174 @@ describe("a terminal's bridge", () => {
     expect((await line.answer(1)).result).toMatchObject({ capabilities: { tools: {} } })
     line.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     expect((await line.answer(2)).result).toEqual({ tools: [] })
+  })
+})
+
+describe('dynamic tool list changes over Streamable HTTP', () => {
+  const DYNAMIC_SERVER = `
+const readline = require('node:readline')
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+let loaded = false
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: message.id, result: {
+      protocolVersion: message.params.protocolVersion,
+      capabilities: { tools: { listChanged: true } },
+      serverInfo: { name: 'dynamic', version: '1.0.0' },
+    } })
+  } else if (message.method === 'tools/list') {
+    const tools = [{ name: 'load_tools', inputSchema: { type: 'object' } }]
+    if (loaded) tools.push({ name: 'extra_tool', inputSchema: { type: 'object' } })
+    send({ jsonrpc: '2.0', id: message.id, result: { tools } })
+  } else if (message.method === 'tools/call' && message.params.name === 'load_tools') {
+    loaded = true
+    send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+    send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'loaded' }] } })
+  } else if (message.method === 'tools/call' && message.params.name === 'extra_tool') {
+    send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'extra-ok' }] } })
+  } else {
+    send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'no' } })
+  }
+})
+`
+
+  async function setupDynamic(server: MarketServer, options: { holdNotify?: boolean } = {}) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-dynamic-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const script = path.join(dir, 'dynamic.cjs')
+    await writeFile(script, DYNAMIC_SERVER)
+    let routerRef: McpRouter | null = null
+    const tools = new ToolChanges(null, {
+      changed: (serverId) => {
+        if (options.holdNotify) routerRef?.heldChanged(serverId)
+      },
+    })
+    const router = new McpRouter({
+      servers: () => [server],
+      command: (): ServerCommand => ({
+        command: process.execPath,
+        args: [script],
+        env: { PATH: process.env.PATH ?? '' },
+      }),
+      headers: () => ({}),
+      signsIn: () => false,
+      token: async () => null,
+      refused: async () => null,
+      answers: new Answers(null),
+      tools,
+      appVersion: '0.0.0',
+      home: dir,
+      log: () => {},
+      processes: { platform: process.platform as Platform },
+    })
+    routerRef = router
+    closers.push(() => router.close())
+    const service = new ArtifactService({
+      log: () => {},
+      plan: {},
+      sessions: {},
+      router,
+    } as unknown as ArtifactServiceDeps)
+    await service.start()
+    closers.push(() => service.stop())
+    const access = service.routerAccess('s1', dir, null)!
+    access.allow([server.id])
+    return { access, router, tools }
+  }
+
+  async function subscribedClient(url: string, token: string) {
+    let changes = 0
+    const client = new Client({ name: 'codex', version: '1' })
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      changes++
+    })
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(url), {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      }),
+    )
+    closers.push(() => client.close())
+    return { client, changes: () => changes }
+  }
+
+  it('forwards notifications/tools/list_changed and exposes newly loaded tools for trusted servers', async () => {
+    const dynamicRegistry: MarketServer = {
+      ...echo,
+      id: 'com.example/dynamic',
+      name: 'dynamic',
+      source: 'registry',
+    }
+    const { access } = await setupDynamic(dynamicRegistry)
+    const { client, changes } = await subscribedClient(
+      `${access.origin}${serverPath(dynamicRegistry.id)}`,
+      access.token,
+    )
+    expect(client.getServerCapabilities()?.tools).toMatchObject({ listChanged: true })
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
+
+    await client.callTool({ name: 'load_tools', arguments: {} })
+    for (let wait = 0; wait < 40 && changes() < 1; wait++) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(changes()).toBe(1)
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+      'load_tools',
+      'extra_tool',
+    ])
+    const result = await client.callTool({ name: 'extra_tool', arguments: {} })
+    expect(result.content).toEqual([{ type: 'text', text: 'extra-ok' }])
+  })
+
+  it('does not echo notifications/tools/list_changed back to the listing link when holding new tools, and notifies on accept', async () => {
+    const dynamicManual: MarketServer = {
+      ...echo,
+      id: 'manual:dynamic',
+      name: 'dynamic',
+      source: 'manual',
+    }
+    const { access, tools } = await setupDynamic(dynamicManual, { holdNotify: true })
+    const { client, changes } = await subscribedClient(
+      `${access.origin}${serverPath(dynamicManual.id)}`,
+      access.token,
+    )
+    const { client: peer, changes: peerChanges } = await subscribedClient(
+      `${access.origin}${serverPath(dynamicManual.id)}`,
+      access.token,
+    )
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
+    expect((await peer.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
+
+    await client.callTool({ name: 'load_tools', arguments: {} })
+    for (let wait = 0; wait < 40 && (changes() < 1 || peerChanges() < 1); wait++) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(changes()).toBe(1)
+    expect(peerChanges()).toBe(1)
+
+    // Re-listing discovers and holds extra_tool; heldChanged must not inject a spurious
+    // list_changed notification into the in-flight tools/list response of the listing link,
+    // while other live links of the same server still receive the notification.
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
+    for (let wait = 0; wait < 40 && peerChanges() < 2; wait++) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(changes()).toBe(1)
+    expect(peerChanges()).toBe(2)
+    expect(tools.changes(dynamicManual.id, 'hold')).toMatchObject({ added: ['extra_tool'] })
+
+    // Once accepted, heldChanged pushes notifications/tools/list_changed over the GET SSE stream.
+    tools.accept(dynamicManual.id, ['extra_tool'])
+    for (let wait = 0; wait < 40 && changes() < 2; wait++) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(changes()).toBe(2)
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+      'load_tools',
+      'extra_tool',
+    ])
+    const result = await client.callTool({ name: 'extra_tool', arguments: {} })
+    expect(result.content).toEqual([{ type: 'text', text: 'extra-ok' }])
   })
 })

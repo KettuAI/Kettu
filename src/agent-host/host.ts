@@ -86,6 +86,8 @@ import type {
 import type { ArtifactExportFormat } from '@shared/artifact-types'
 import type { ComputerFrame } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { limitsForModel } from '@shared/plan-limits'
+import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -2336,6 +2338,7 @@ export class AgentHost {
           (name) => this.env.get(name, agentId),
           options.homeDir ?? os.homedir(),
           platform,
+          this.agents.runningConfig(agentId)?.chosen ?? null,
         ),
       routine: routineHooks,
       botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
@@ -3089,11 +3092,26 @@ export class AgentHost {
     let sessionId: string | undefined
     if (notice.level === 'reached') {
       const failed = this.lastFailed.get(notice.agentId)
-      if (failed && now - failed.at < LIMIT_FAILED_WITHIN_MS) {
-        sessionId = failed.sessionId
-        this.stoppedBy.set(notice.key, sessionId)
-        if (this.sessions.has(sessionId)) {
-          this.sessions.turnLimited(sessionId, this.agents.status(notice.agentId), notice.limit)
+      if (
+        failed &&
+        now - failed.at < LIMIT_FAILED_WITHIN_MS &&
+        this.sessions.has(failed.sessionId)
+      ) {
+        const status = this.agents.status(notice.agentId)
+        const model = sessionModel(
+          this.agentOptions.get(notice.agentId) ?? undefined,
+          this.sessions.summary(failed.sessionId).model,
+        )
+        const candidates = status.limits.some((limit) => limit.window === notice.limit.window)
+          ? status.limits
+          : [...status.limits, notice.limit]
+        const applies = limitsForModel(candidates, model).some(
+          (limit) => limit.window === notice.limit.window,
+        )
+        if (applies) {
+          sessionId = failed.sessionId
+          this.stoppedBy.set(notice.key, sessionId)
+          this.sessions.turnLimited(sessionId, status, notice.limit)
         }
       }
     } else if (notice.level === 'reset') {
@@ -6344,8 +6362,10 @@ export class AgentHost {
       },
       'git.fetch': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.fetch(p)),
       'git.pull': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.pull(p)),
-      'git.push': ({ projectPath, remote, branch }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.push(p, { remote, branch })),
+      'git.push': ({ projectPath, remote, branch, tags }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.push(p, { remote, branch, tags })),
+      'git.pushTags': ({ projectPath, remote, branch }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.pushTags(p, remote, branch)),
       'git.publish': ({ projectPath, name, visibility }) =>
         this.gitProjectCall(projectPath, (g, p) => g.publish(p, name, visibility)),
       'git.createPullRequest': ({ projectPath, title, body, base, draft }) =>
@@ -6367,8 +6387,8 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip })),
       'git.switchBranch': ({ projectPath, branch, create }) =>
         this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create)),
-      'git.publishBranch': ({ projectPath, remote }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote)),
+      'git.publishBranch': ({ projectPath, remote, tags }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
       'git.discardChanges': ({ projectPath, paths }) =>

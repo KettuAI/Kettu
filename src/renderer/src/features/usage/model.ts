@@ -729,7 +729,7 @@ export function presets(today: number, firstDay: number): Preset[] {
   ]
 }
 
-/** The series colors, in the order the agents are listed. */
+/** The multi-hue series colors shared by agent charts and ranked breakdowns. */
 const SERIES = [
   'var(--series-1)',
   'var(--series-2)',
@@ -740,12 +740,20 @@ const SERIES = [
 ] as const
 
 /**
+ * A ranked breakdown row's multi-hue series color (for model and project groupings), wrapping
+ * across the theme's distinct `--series-1`..`--series-6` palette.
+ */
+export function seriesColor(index: number): string {
+  return SERIES[index % SERIES.length]!
+}
+
+/**
  * An agent's series color, by its place in `order`, so a color follows the agent whatever a
  * filter leaves; one no longer in `order` takes the place after those that are.
  */
 export function agentColor(agentId: AgentId, order: readonly AgentId[]): string {
   const index = order.indexOf(agentId)
-  return SERIES[(index < 0 ? order.length : index) % SERIES.length]!
+  return seriesColor(index < 0 ? order.length : index)
 }
 
 /**

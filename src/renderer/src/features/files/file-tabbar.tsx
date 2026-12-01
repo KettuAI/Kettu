@@ -438,6 +438,12 @@ function FileTabItem({
             event.stopPropagation()
             onClose()
           }}
+          onAuxClick={(event) => {
+            if (event.button === 1) {
+              event.stopPropagation()
+              onClose()
+            }
+          }}
           className="kp-ftab__close"
         >
           <PaneIcon icon={Cancel01Icon} size={12} />

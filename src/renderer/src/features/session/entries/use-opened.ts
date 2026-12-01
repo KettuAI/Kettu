@@ -77,31 +77,41 @@ export function shouldAutoExpandFull(status: ToolCallStatus, prefs: ThreadExpand
 export function useAutoExpand(
   autoOpen: boolean,
   prefKey?: string,
+  forceOpenNonce = 0,
 ): {
   open: boolean
   opened: boolean
   onOpenChange: (open: boolean) => void
   opening: boolean
 } {
-  const [open, setOpen] = useState(autoOpen)
-  const [opened, setOpened] = useState(autoOpen)
+  const initialOpen = autoOpen || forceOpenNonce > 0
+  const [open, setOpen] = useState(initialOpen)
+  const [opened, setOpened] = useState(initialOpen)
   const [opening, setOpening] = useState(false)
   const [userToggled, setUserToggled] = useState(false)
   const [seenAuto, setSeenAuto] = useState(autoOpen)
   const [seenPref, setSeenPref] = useState(prefKey)
+  const [seenForce, setSeenForce] = useState(forceOpenNonce)
   const timer = useRef<number | undefined>(undefined)
 
   if (prefKey !== seenPref) {
     setSeenPref(prefKey)
     setSeenAuto(autoOpen)
     setUserToggled(false)
-    setOpen(autoOpen)
-    if (autoOpen) setOpened(true)
+    setOpen(autoOpen || forceOpenNonce > 0)
+    if (autoOpen || forceOpenNonce > 0) setOpened(true)
   } else if (autoOpen !== seenAuto) {
     setSeenAuto(autoOpen)
     if (!userToggled) {
       setOpen(autoOpen)
       if (autoOpen) setOpened(true)
+    }
+  }
+  if (forceOpenNonce !== seenForce) {
+    setSeenForce(forceOpenNonce)
+    if (forceOpenNonce > 0) {
+      setOpen(true)
+      setOpened(true)
     }
   }
 

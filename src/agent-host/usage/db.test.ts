@@ -4,7 +4,8 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SCHEMA_VERSION, UsageDb } from './db'
-import { priceFor } from './model'
+import { priceFor, type UsageRow } from './model'
+import { keepsNewer } from './rows'
 
 const dirs: string[] = []
 
@@ -316,6 +317,229 @@ describe('UsageDb.sessionTurnUsage', () => {
           costUsd: null,
         },
       ])
+    } finally {
+      db.close()
+    }
+  })
+})
+
+describe('placeholder model overwrite and usage.db v5 migration', () => {
+  const baseRow = (overrides: Partial<UsageRow> = {}): UsageRow => ({
+    key: 'antigravity:sess-1:10',
+    source: 'log',
+    agentId: 'antigravity',
+    sessionId: 'sess-1',
+    project: '/repo',
+    model: 'model_placeholder_m532',
+    at: Date.parse('2026-11-28T10:00:00.000Z'),
+    input: 1000,
+    output: 500,
+    reasoning: null,
+    cacheRead: 4000,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    turn: 0,
+    cost: null,
+    ...overrides,
+  })
+
+  it('keepsNewer allows resolved models to replace stale model_placeholder_* rows without downgrading', () => {
+    const placeholder = baseRow({ model: 'model_placeholder_m532' })
+    const resolved = baseRow({ model: 'gemini-4-neon' })
+    const empty = baseRow({ model: '' })
+
+    expect(keepsNewer(placeholder, resolved)).toBe(true)
+    expect(keepsNewer(resolved, placeholder)).toBe(false)
+    expect(keepsNewer(placeholder, empty)).toBe(false)
+    expect(keepsNewer(placeholder, baseRow({ model: 'model_placeholder_m532' }))).toBe(false)
+    expect(keepsNewer(empty, placeholder)).toBe(false)
+    expect(keepsNewer(empty, resolved)).toBe(true)
+  })
+
+  it('replaces a stored model_placeholder_* row in UsageDb.write and drops its stale bucket', () => {
+    const file = tempFile()
+    const db = UsageDb.open(file, () => {})
+    const at = Date.parse('2026-11-28T10:00:00.000Z')
+    try {
+      expect(db.write([baseRow({ model: 'model_placeholder_m532', at })])).toBe(1)
+      expect(db.write([baseRow({ model: 'gemini-4-neon', at })])).toBe(1)
+
+      const summary = db.summary(
+        [Date.parse('2026-11-28T00:00:00.000Z'), Date.parse('2026-11-29T00:00:00.000Z')],
+        Date.parse('2026-11-28T00:00:00.000Z'),
+        Date.parse('2026-11-29T00:00:00.000Z'),
+        { antigravity: 'log' },
+      )
+      expect(summary.models.map((m) => m.model)).toEqual(['gemini-4-neon'])
+      expect(summary.models[0]).toMatchObject({
+        input: 1000,
+        output: 500,
+        cacheRead: 4000,
+        requests: 1,
+      })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('migrates v4 historical model_placeholder_* rows, rebuilds buckets, and resets antigravity cursors', () => {
+    const file = tempFile()
+    UsageDb.open(file, () => {}).close()
+    const at = Date.parse('2026-11-28T10:00:00.000Z')
+    const quarter = Math.floor(at / 900_000)
+
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec(`
+        DELETE FROM usage;
+        DELETE FROM buckets;
+        DELETE FROM cursors;
+        PRAGMA user_version = 4;
+      `)
+      const insUsage = raw.prepare(`
+        INSERT INTO usage (key, source, agent_id, session_id, project, model, at, input, output,
+          reasoning, cache_read, cache_write, cache_write_1h, turn, cost)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 0, 0, NULL)
+      `)
+      const insBucket = raw.prepare(`
+        INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input,
+          output, reasoning, cache_read, cache_write, cache_write_1h, turns, cost)
+        VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, 0, ?, 0, 0, 0, 0)
+      `)
+
+      // Known static placeholder M532 -> gemini-4-neon
+      insUsage.run(
+        'antigravity:s1:1',
+        'log',
+        'antigravity',
+        's1',
+        '/repo',
+        'model_placeholder_m532',
+        at,
+        1000,
+        300,
+        2000,
+      )
+      insBucket.run(
+        quarter,
+        'log',
+        'antigravity',
+        'model_placeholder_m532',
+        '/repo',
+        1000,
+        300,
+        2000,
+      )
+      // Known static placeholder M525 -> gemini-4-hydrogen
+      insUsage.run(
+        'antigravity:s2:1',
+        'log',
+        'antigravity',
+        's2',
+        '/repo',
+        'model_placeholder_m525',
+        at,
+        600,
+        150,
+        1000,
+      )
+      insBucket.run(
+        quarter,
+        'log',
+        'antigravity',
+        'model_placeholder_m525',
+        '/repo',
+        600,
+        150,
+        1000,
+      )
+      // Unknown placeholder M999 in session s3 with an already-resolved neighbor gemini-5-krypton
+      insUsage.run(
+        'antigravity:s3:1',
+        'log',
+        'antigravity',
+        's3',
+        '/repo',
+        'gemini-5-krypton',
+        at,
+        900,
+        200,
+        3000,
+      )
+      insBucket.run(quarter, 'log', 'antigravity', 'gemini-5-krypton', '/repo', 900, 200, 3000)
+      insUsage.run(
+        'antigravity:s3:2',
+        'log',
+        'antigravity',
+        's3',
+        '/repo',
+        'model_placeholder_m999',
+        at + 1000,
+        400,
+        100,
+        500,
+      )
+      insBucket.run(quarter, 'log', 'antigravity', 'model_placeholder_m999', '/repo', 400, 100, 500)
+      // Unknown placeholder M998 in session s1 inherits from s1:1 after pass 1 resolves M532 -> gemini-4-neon
+      insUsage.run(
+        'antigravity:s1:2',
+        'log',
+        'antigravity',
+        's1',
+        '/repo',
+        'model_placeholder_m998',
+        at + 2000,
+        200,
+        50,
+        400,
+      )
+      insBucket.run(quarter, 'log', 'antigravity', 'model_placeholder_m998', '/repo', 200, 50, 400)
+
+      const insCursor = raw.prepare(`
+        INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at)
+        VALUES (?, ?, 100, 1000, 100, NULL, NULL, 1000)
+      `)
+      insCursor.run('/path/to/s1.db', 'antigravity')
+      insCursor.run('/path/to/claude.jsonl', 'claude-code')
+    } finally {
+      raw.close()
+    }
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      expect(db.status).toBe('ok')
+      expect(db.cursor('/path/to/s1.db')).toBeNull()
+      expect(db.cursor('/path/to/claude.jsonl')).not.toBeNull()
+
+      const summary = db.summary(
+        [Date.parse('2026-11-28T00:00:00.000Z'), Date.parse('2026-11-29T00:00:00.000Z')],
+        Date.parse('2026-11-28T00:00:00.000Z'),
+        Date.parse('2026-11-29T00:00:00.000Z'),
+        { antigravity: 'log' },
+      )
+      const byModel = new Map(summary.models.map((m) => [m.model, m]))
+      expect([...byModel.keys()].sort()).toEqual([
+        'gemini-4-hydrogen',
+        'gemini-4-neon',
+        'gemini-5-krypton',
+      ])
+      expect(byModel.get('gemini-4-neon')).toMatchObject({
+        input: 1200,
+        output: 350,
+        cacheRead: 2400,
+        requests: 2,
+      })
+      expect(byModel.get('gemini-4-hydrogen')).toMatchObject({
+        input: 600,
+        output: 150,
+        requests: 1,
+      })
+      expect(byModel.get('gemini-5-krypton')).toMatchObject({
+        input: 1300,
+        output: 300,
+        cacheRead: 3500,
+        requests: 2,
+      })
     } finally {
       db.close()
     }

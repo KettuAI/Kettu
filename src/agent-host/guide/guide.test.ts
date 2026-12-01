@@ -231,3 +231,17 @@ describe('what the guide says about reading another session', () => {
     )
   })
 })
+
+describe('what the guide says about browser availability in windowless sessions', () => {
+  it('documents that the built-in browser requires an open Kettu desktop window in browser and routines topics', () => {
+    const browser = guideText('browser', ALL)!
+    expect(browser).toMatch(/open Kettu desktop window/i)
+    expect(browser).toMatch(/Routine/i)
+    expect(browser).toContain('unavailable')
+
+    const routines = guideText('routines', ALL)!
+    expect(routines).toMatch(/browser_\*/i)
+    expect(routines).toMatch(/open Kettu desktop window/i)
+    expect(routines).toContain('unavailable')
+  })
+})

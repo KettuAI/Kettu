@@ -22,6 +22,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
+import { hostDisplayName } from '@shared/remote/hosts'
 import { USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { programHere } from '@renderer/features/agents/harness-problem'
@@ -143,6 +144,8 @@ import {
   BoardPlacement,
   ClearBrowsingData,
   CloseSidePanelWithLastTab,
+  CodeBlockExpand,
+  CodeBlockWrap,
   CodeSize,
   ColorMode,
   ConfirmLinks,
@@ -169,6 +172,7 @@ import {
   SendKey,
   ShellPicker,
   SidebarHover,
+  TerminalCtrlCopyPaste,
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
@@ -404,6 +408,7 @@ export function useAppearanceSection(): SectionDef {
   const fonts = group('fonts', t('appearance.groups.fonts'), {
     card: () => <FontsCard />,
   })
+  const conversation = group('conversation', t('appearance.groups.conversation'))
   const sidebar = group('sidebar', t('appearance.groups.sidebar'), {
     card: (rows) => <SidebarCard rows={rows} />,
   })
@@ -490,8 +495,20 @@ export function useAppearanceSection(): SectionDef {
       {
         id: 'conversation-width',
         setting: 'appearance.conversation-width',
-        group: group('conversation', t('appearance.groups.conversation')),
+        group: conversation,
         render: () => <ConversationWidth />,
+      },
+      {
+        id: 'code-block-wrap',
+        setting: 'appearance.code-block-wrap',
+        group: conversation,
+        render: () => <CodeBlockWrap label={t('appearance.codeBlockWrap.name')} />,
+      },
+      {
+        id: 'code-block-expand',
+        setting: 'appearance.code-block-expand',
+        group: conversation,
+        render: () => <CodeBlockExpand label={t('appearance.codeBlockExpand.name')} />,
       },
       {
         id: 'sidebar-hover',
@@ -908,36 +925,45 @@ export function useHarnessesSection(): SectionDef {
 
 export function useTerminalSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const rows: RowDef[] = [
+    {
+      id: 'shell',
+      setting: 'terminal.shell',
+      description: isWindows
+        ? t('terminal.shell.descriptionWindows')
+        : t('terminal.shell.description'),
+      group: group('shell', t('terminal.groups.shell')),
+      render: () => <ShellPicker />,
+    },
+    {
+      id: 'font-family',
+      setting: 'terminal.font-family',
+      group: group('display', t('terminal.groups.display')),
+      render: () => <FontFamily label={t('terminal.fontFamily.name')} />,
+    },
+    {
+      id: 'font-size',
+      setting: 'terminal.font-size',
+      group: group('display', t('terminal.groups.display')),
+      // The preview closes the group, with no line under it.
+      layout: 'bare',
+      render: (text) => <FontSize label={text} />,
+    },
+  ]
+  if (!isMac) {
+    rows.push({
+      id: 'ctrl-copy-paste',
+      setting: 'terminal.ctrl-copy-paste',
+      group: group('shortcuts', t('terminal.groups.shortcuts')),
+      render: () => <TerminalCtrlCopyPaste label={t('terminal.ctrlCopyPaste.name')} />,
+    })
+  }
   return {
     id: 'terminal',
     title: t('sections.terminal'),
     description: t('pages.terminal'),
     icon: ComputerTerminal01Icon,
-    rows: [
-      {
-        id: 'shell',
-        setting: 'terminal.shell',
-        description: isWindows
-          ? t('terminal.shell.descriptionWindows')
-          : t('terminal.shell.description'),
-        group: group('shell', t('terminal.groups.shell')),
-        render: () => <ShellPicker />,
-      },
-      {
-        id: 'font-family',
-        setting: 'terminal.font-family',
-        group: group('display', t('terminal.groups.display')),
-        render: () => <FontFamily label={t('terminal.fontFamily.name')} />,
-      },
-      {
-        id: 'font-size',
-        setting: 'terminal.font-size',
-        group: group('display', t('terminal.groups.display')),
-        // The preview closes the group, with no line under it.
-        layout: 'bare',
-        render: (text) => <FontSize label={text} />,
-      },
-    ],
+    rows,
   }
 }
 
@@ -1341,7 +1367,15 @@ function useDesktopHostsSection(): SectionDef {
       setting: 'hosts.this-computer',
       item: {
         name: status?.self.name ?? t('hosts.self.label'),
-        description: t('hosts.self.label'),
+        description: [
+          t('hosts.self.label'),
+          status?.self.systemName && status.self.systemName !== status.self.name
+            ? status.self.systemName
+            : null,
+          status?.self.version ? t('hosts.version', { version: status.self.version }) : null,
+        ]
+          .filter((part): part is string => !!part)
+          .join(' \u00b7 '),
       },
       group: list,
       layout: 'custom',
@@ -1350,7 +1384,7 @@ function useDesktopHostsSection(): SectionDef {
     ...(hosts ?? []).map((host): RowDef => ({
       id: host.id,
       setting: 'hosts.hosts',
-      item: { name: host.name, description: hostLine(t, host) },
+      item: { name: hostDisplayName(host), description: hostLine(t, host) },
       group: list,
       layout: 'custom',
       render: () => <HostRow host={host} />,

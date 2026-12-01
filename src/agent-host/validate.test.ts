@@ -1105,6 +1105,22 @@ describe('createValidators', () => {
     rejects(() =>
       write({ projectPath: '/p', path: 'a.ts', text: 'x'.repeat(1024 * 1024 + 1), version: null }),
     )
+    expect(
+      write({
+        projectPath: '/p',
+        path: 'report.html',
+        text: 'x'.repeat(2_500_000),
+        version: null,
+      }),
+    ).toMatchObject({ path: 'report.html', version: null })
+    rejects(() =>
+      write({
+        projectPath: '/p',
+        path: 'report.html',
+        text: 'x'.repeat(10_000_001),
+        version: null,
+      }),
+    )
   })
 
   it('checks the paths of file operations', () => {
@@ -1818,6 +1834,82 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 100_001 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 1.5 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
+  })
+
+  it('validates git.pushTags and optional tag names on git.push / git.publishBranch', () => {
+    expect(posix['git.pushTags']({ projectPath: '/p', remote: 'origin' })).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+    })
+    expect(
+      posix['git.pushTags']({ projectPath: '/p', remote: 'origin', branch: 'main', extra: 1 }),
+    ).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      branch: 'main',
+    })
+    rejects(() => posix['git.pushTags']({ projectPath: '/p', remote: '-origin' }))
+    rejects(() => posix['git.pushTags']({ projectPath: '/p', remote: 'origin', branch: '-main' }))
+
+    expect(
+      posix['git.push']({
+        projectPath: '/p',
+        remote: 'origin',
+        branch: 'main',
+        tags: ['v1.0.0', 'v1.0.0', 'release/v1.0.1+build.2'],
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      branch: 'main',
+      tags: ['v1.0.0', 'release/v1.0.1+build.2'],
+    })
+    expect(
+      posix['git.publishBranch']({
+        projectPath: '/p',
+        remote: 'origin',
+        tags: ['v2.0.0'],
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      tags: ['v2.0.0'],
+    })
+    expect(posix['git.push']({ projectPath: '/p', remote: 'origin', branch: 'main' })).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      branch: 'main',
+    })
+    rejects(() =>
+      posix['git.push']({
+        projectPath: '/p',
+        remote: 'origin',
+        branch: 'main',
+        tags: ['--force'],
+      }),
+    )
+    rejects(() =>
+      posix['git.push']({
+        projectPath: '/p',
+        remote: 'origin',
+        branch: 'main',
+        tags: ['v1:refs/heads/main'],
+      }),
+    )
+    rejects(() =>
+      posix['git.publishBranch']({
+        projectPath: '/p',
+        remote: 'origin',
+        tags: 'v1.0.0',
+      }),
+    )
+    rejects(() =>
+      posix['git.publishBranch']({
+        projectPath: '/p',
+        remote: 'origin',
+        tags: Array.from({ length: 201 }, (_, i) => `v1.0.${i}`),
+      }),
+    )
   })
 
   it('takes what became of a drafted problem report', () => {
@@ -2836,5 +2928,52 @@ describe('worktree requests', () => {
     )
     // autofix.retry must enforce the same strict PR URL check (L-6).
     rejects(() => posix['autofix.retry']({ prUrl: 'https://github.com/acme/kettu/pull/0' }))
+  })
+
+  it('validates bots.sendMain with text, attachment-only content, and empty-message rejection (#3221)', () => {
+    const attachmentRef = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-img-1' } },
+    }
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: '',
+        content: [attachmentRef],
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      text: '',
+      content: [
+        {
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: { id: 'att-img-1' } },
+        },
+      ],
+    })
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Inspect this screenshot',
+        content: [{ type: 'text', text: 'Inspect this screenshot' }, attachmentRef],
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      text: 'Inspect this screenshot',
+    })
+    // Empty text without structured content must be rejected so no blank main session is created.
+    rejects(() =>
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: '   ',
+      }),
+    )
+    rejects(() =>
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: '',
+        content: [],
+      }),
+    )
   })
 })

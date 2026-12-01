@@ -13,6 +13,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { passageOffsets } from './passage-range'
+import { formatSelectionQuote } from './selection-quote'
 
 // Painted over the passage while the box has focus, which takes the page's own selection away.
 const HIGHLIGHT = 'reply-quote'
@@ -53,9 +54,10 @@ function rectOf(passage: Passage): DOMRect {
 }
 
 /**
- * A Reply button beside text selected in an agent's message. It opens a box whose comment on the
- * passage joins the composer's comments, which go with the next message. Without `commenting`, as
- * in a session without a composer, only the side chat is offered.
+ * Selection action pills beside text selected in an agent's message: Quote inserts the passage as a
+ * Markdown blockquote into the session's composer, Reply opens an inline comment box whose note
+ * joins the composer's comments, and Side chat asks about the passage aside. Without `commenting`,
+ * as in a session without a composer, only Side chat is offered.
  */
 export function ReplyToSelection({
   sessionId,
@@ -106,6 +108,15 @@ export function ReplyToSelection({
     window.getSelection()?.removeAllRanges()
     close()
     openSideChat(sessionId, text)
+  }
+
+  const quoteToComposer = () => {
+    if (!passage) return
+    const text = formatSelectionQuote(passage.text)
+    if (!text) return
+    window.getSelection()?.removeAllRanges()
+    close()
+    emitAppEvent({ kind: 'insert-into-composer', sessionId, paneId, text })
   }
 
   const startWriting = () => {
@@ -302,15 +313,25 @@ export function ReplyToSelection({
         ) : (
           <div className="ks-reply-pills">
             {commenting && (
-              <Button
-                variant="ghost"
-                className="ks-reply-pill"
-                // The click must not take focus, which would drop the selection it quotes.
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={startWriting}
-              >
-                {t('reply.button')}
-              </Button>
+              <>
+                <Button
+                  variant="ghost"
+                  className="ks-reply-pill"
+                  // The click must not take focus, which would drop the selection it quotes.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={quoteToComposer}
+                >
+                  {t('reply.quoteButton')}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="ks-reply-pill"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={startWriting}
+                >
+                  {t('reply.button')}
+                </Button>
+              </>
             )}
             {sideOn && (
               <Button

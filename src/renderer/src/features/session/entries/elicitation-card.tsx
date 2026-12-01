@@ -21,6 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { Switch } from '@renderer/components/ui/switch'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import { SettingSelect } from '@renderer/features/settings/controls'
 import { openLinkIn } from '../open-link'
 import { respondToPermission, respondWithValues } from './helpers'
@@ -385,7 +386,7 @@ function FormCard({
           }}
           onDeny={declineIt}
           preview={
-            <div className="ks-plan__preview">
+            <div className="ks-plan__preview" data-search-body="">
               {request.message && (
                 <p data-selectable="" className="ks-form__message">
                   {request.message}
@@ -491,7 +492,7 @@ function LinkCard({
           )
         }}
         preview={
-          <div className="ks-plan__preview">
+          <div className="ks-plan__preview" data-search-body="">
             {request.message && (
               <p data-selectable="" className="ks-form__message">
                 {request.message}
@@ -521,9 +522,15 @@ function LinkCard({
  * An MCP server's request once answered: a row with the server and what became of it. A form's
  * values open under it; a page still being finished in the browser can be opened again.
  */
-export function ElicitationSettled({ entry }: { entry: ToolEntry }) {
+export function ElicitationSettled({ sessionId, entry }: { sessionId: string; entry: ToolEntry }) {
   const { t } = useTranslation('session')
-  const [open, setOpen] = useState(false)
+  const revealNonce = useFindRevealNonce(sessionId, entry.id)
+  const [open, setOpen] = useState(revealNonce > 0)
+  const [seenReveal, setSeenReveal] = useState(revealNonce)
+  if (revealNonce !== seenReveal) {
+    setSeenReveal(revealNonce)
+    if (revealNonce > 0) setOpen(true)
+  }
   const asked = entry.elicitation!
   const result = entry.permissionResult
   const accepted =
@@ -549,7 +556,9 @@ export function ElicitationSettled({ entry }: { entry: ToolEntry }) {
       <div className="ks-answered" data-kind={accepted ? 'done' : 'other'}>
         <div className="ks-answered__head ks-answered__head--alone">
           <Icon icon={Plug01Icon} size={16} />
-          <span className="ks-answered__title">{asked.server}</span>
+          <span className="ks-answered__title" data-search-body="">
+            {asked.server}
+          </span>
           <span className="ks-answered__device">· {state}</span>
           {finishing && <Spinner aria-hidden className="size-3.5 shrink-0" />}
           {finishing && (
@@ -575,7 +584,7 @@ export function ElicitationSettled({ entry }: { entry: ToolEntry }) {
           )}
         </div>
         {open && fields.length > 0 && (
-          <dl className="ks-answered__values">
+          <dl className="ks-answered__values" data-search-body="">
             {fields.map((field, i) => (
               <div key={i} className="contents">
                 <dt>{field.title}</dt>

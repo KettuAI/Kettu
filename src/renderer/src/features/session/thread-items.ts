@@ -461,6 +461,17 @@ function replyFooters(
   return { replacing, after, skipped }
 }
 
+/** Finds the thread item matching `keyOrEntryId` directly or containing it inside a run/group. */
+export function findItemForEntry(items: readonly Item[], keyOrEntryId: string): number {
+  const byKey = items.findIndex((item) => item.key === keyOrEntryId)
+  if (byKey >= 0) return byKey
+  return items.findIndex(
+    (item) =>
+      (item.type === 'entry' && item.id === keyOrEntryId) ||
+      ((item.type === 'run' || item.type === 'group') && item.ids.includes(keyOrEntryId)),
+  )
+}
+
 /** A run's steps, with consecutive completed lookups grouped. */
 export function stepItems(ids: string[], signature: string): Step[] {
   const steps: Step[] = []

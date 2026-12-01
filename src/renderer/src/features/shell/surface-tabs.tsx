@@ -1018,8 +1018,9 @@ export function SurfaceTabs({
 }
 
 /**
- * One tab: its kind's icon, which turns into the close button on hover or focus, the name, a
- * mark after it, and who uses it drawn on the whole tab. A terminal's is renamed in place.
+ * One tab: its kind's icon on the left, the name, a status mark or exit code, a hover-revealed
+ * close button on the right, and who uses it drawn on the whole tab. A terminal's is renamed in
+ * place.
  */
 function SurfaceTab({
   panel,
@@ -1160,6 +1161,12 @@ function SurfaceTab({
             onClick={(event) => {
               event.stopPropagation()
               onClose()
+            }}
+            onAuxClick={(event) => {
+              if (event.button === 1) {
+                event.stopPropagation()
+                onClose()
+              }
             }}
             className="kp-stab__x"
           >

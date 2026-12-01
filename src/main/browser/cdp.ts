@@ -55,7 +55,8 @@ export class ToolFailure extends Error {
       | 'timeout'
       | 'navigation_failed'
       | 'no_page'
-      | 'invalid',
+      | 'invalid'
+      | 'unavailable',
     message: string,
   ) {
     super(message)
@@ -1169,8 +1170,14 @@ export class BrowserCdp {
       outcome = await this.deps.load(sessionId, url)
     } catch (error) {
       const failed = failure(error)
-      // A site the user refused keeps its own code; anything else is the page failing to load.
-      if (failed.code === 'navigation_failed' || failed.code === 'not_allowed') throw failed
+      // A refused site or an unavailable browser keeps its own code; anything else is a load failure.
+      if (
+        failed.code === 'navigation_failed' ||
+        failed.code === 'not_allowed' ||
+        failed.code === 'unavailable'
+      ) {
+        throw failed
+      }
       throw new ToolFailure('navigation_failed', failed.message)
     }
     const page = this.pageOf(sessionId)

@@ -15,6 +15,7 @@ import {
   fromCache,
   modelRows,
   projectRows,
+  seriesColor,
   type AgentFilter,
   type BreakdownRow,
   type Figures,
@@ -26,14 +27,7 @@ import { shareWhole } from './text'
 
 type Grouping = 'model' | 'project' | 'agent' | 'type'
 
-/** Shares by size: the largest in the deepest orange, the rest folded in gray. */
-const SHARES = [
-  'var(--share-1)',
-  'var(--share-2)',
-  'var(--share-3)',
-  'var(--share-4)',
-  'var(--share-5)',
-]
+/** Folded "other" slice color, kept neutral so it stays distinct from the top series hues. */
 const REST = 'var(--share-rest)'
 const DONUT = 92
 const DONUT_STROKE = 13
@@ -67,6 +61,7 @@ export function BreakdownCard({
   metric,
   scope,
   kind,
+  defaultGrouping = 'model',
   className,
 }: {
   summary: PageData['summary']
@@ -76,13 +71,14 @@ export function BreakdownCard({
   metric: Metric
   scope: UsageScope
   kind: MetricKind
+  defaultGrouping?: Grouping
   className?: string
 }) {
   const { t } = useTranslation('usage')
   const color = useAgentColor()
   const groupings: Grouping[] =
     agent === 'all' ? ['model', 'project', 'agent', 'type'] : ['model', 'project', 'type']
-  const [chosen, setGrouping] = useState<Grouping>('model')
+  const [chosen, setGrouping] = useState<Grouping>(defaultGrouping)
   const grouping = groupings.includes(chosen) ? chosen : 'model'
   const [hover, setHover] = useState<{ key: string; at: DOMRect | null } | null>(null)
   const counted = kind === 'requests' || kind === 'turns'
@@ -129,7 +125,7 @@ export function BreakdownCard({
             ? (row.name ?? undefined)
             : undefined,
       mono: grouping === 'model' && row.name !== null,
-      color: grouping === 'agent' ? color(row.key as AgentId) : SHARES[i]!,
+      color: grouping === 'agent' ? color(row.key as AgentId) : seriesColor(i),
       value: row.value,
       side: sides.get(row.key) ?? null,
     }))

@@ -47,6 +47,7 @@ import {
 import {
   foldedHost,
   mergeHostAliases,
+  normalizeHostDisplayName,
   PAIR_HOST_TIMEOUT_MS,
   sameSshAddress,
   type ClientRelayNodes,
@@ -2242,9 +2243,17 @@ class SshAdding {
     session.handOver(IGNORED)
     // The key the handshake was made to, as the daemon printed it over the login.
     const identity = welcomeIdentity(welcome)
+    const previousSameSsh = this.client.options.hosts
+      .list()
+      .find((kept) => kept.ssh && sameSshAddress(kept.ssh, address))
+    const inheritedDisplayName =
+      previousSameSsh?.displayName && previousSameSsh.displayName !== welcome.host.name
+        ? previousSameSsh.displayName
+        : undefined
     const host = await this.client.options.hosts.add({
       publicKey: info.publicKey,
       name: welcome.host.name,
+      ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses: [],
@@ -3250,6 +3259,18 @@ export class HostClient {
   /** Renames this computer on a host it is connected to; false when it is not. */
   rename(id: string, name: string): boolean {
     return this.links.get(id)?.rename(name) ?? false
+  }
+
+  /** Sets or clears a local display name for a known host; false when it is not known. */
+  setDisplayName(id: string, displayName: string | null): boolean {
+    const host = this.options.hosts.get(id)
+    if (!host) return false
+    const normalized = displayName === null ? null : normalizeHostDisplayName(displayName)
+    const next = normalized && normalized !== host.name ? normalized : undefined
+    if (next === host.displayName) return true
+    if (!this.options.hosts.update(id, { displayName: next })) return false
+    this.options.changed()
+    return true
   }
 
   /** A port on this computer that reaches a dev server on a host; null when none can. */

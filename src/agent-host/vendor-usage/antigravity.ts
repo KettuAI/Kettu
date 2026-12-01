@@ -115,12 +115,59 @@ export function antigravitySignIn(input: {
 
 const WINDOWS: Readonly<Record<string, { window: string; label: string }>> = {
   '5h': { window: 'five_hour', label: '5-hour' },
+  '5-hour': { window: 'five_hour', label: '5-hour' },
   five_hour: { window: 'five_hour', label: '5-hour' },
   weekly: { window: 'seven_day', label: 'Weekly' },
   '7d': { window: 'seven_day', label: 'Weekly' },
+  '1w': { window: 'seven_day', label: 'Weekly' },
+  seven_day: { window: 'seven_day', label: 'Weekly' },
 }
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000
+
+function inferBucketWindow(
+  bucket: Record<string, unknown>,
+  resetsAt: number | null,
+  now: number,
+): { window: string; label: string } | undefined {
+  const rawWindow = typeof bucket.window === 'string' ? bucket.window.trim().toLowerCase() : ''
+  if (rawWindow !== '') return WINDOWS[rawWindow]
+  const hints = [bucket.id, bucket.name]
+    .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+    .join(' ')
+  if (/\b(?:5h|five[\s_-]*hour|5[\s_-]*hour)\b/i.test(hints)) return WINDOWS['5h']
+  if (/\b(?:weekly|7d|1w|seven[\s_-]*day)\b/i.test(hints)) return WINDOWS.weekly
+  if (resetsAt !== null) return resetsAt <= now + SIX_HOURS_MS ? WINDOWS['5h'] : WINDOWS.weekly
+  return undefined
+}
+
+function groupModels(group: Record<string, unknown>): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const add = (value: string): void => {
+    const cleaned = value.trim().replace(/(?<=[a-z0-9)])\.+$/i, '')
+    if (!cleaned || seen.has(cleaned)) return
+    seen.add(cleaned)
+    out.push(cleaned)
+  }
+  if (Array.isArray(group.models)) {
+    for (const item of group.models) {
+      if (typeof item === 'string') add(item)
+      else {
+        const entry = object(item)
+        const name = typeof entry?.name === 'string' ? entry.name : entry?.id
+        if (typeof name === 'string') add(name)
+      }
+    }
+  }
+  if (typeof group.description === 'string') {
+    const listed = /(?:^|\r?\n)\s*Models within this group:\s*([^\r\n]+)/i.exec(
+      group.description.trim(),
+    )
+    for (const model of (listed?.[1] ?? '').split(',')) add(model)
+  }
+  return out
+}
 
 const slug = (name: string): string =>
   name
@@ -158,14 +205,7 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
     const group = object(value)
     const name = typeof group?.name === 'string' ? group.name.trim() : ''
     if (!group || !name) continue
-    const listed =
-      typeof group.description === 'string'
-        ? /^Models within this group:\s*(.+)$/i.exec(group.description.trim())
-        : null
-    const models = (listed?.[1] ?? '')
-      .split(',')
-      .map((model) => model.trim())
-      .filter(Boolean)
+    const models = groupModels(group)
     for (const item of Array.isArray(group.buckets) ? group.buckets : []) {
       const bucket = object(item)
       if (!bucket) continue
@@ -173,15 +213,7 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
       // agy emits Unix epoch (`1970-01-01T00:00:00Z`) for untouched buckets that have no active
       // reset window yet; treat non-positive timestamps as unset so UI never treats them as expired.
       const resetsAt = parsedReset !== null && parsedReset > 0 ? parsedReset : null
-      const rawWindow = typeof bucket.window === 'string' ? bucket.window.trim().toLowerCase() : ''
-      const kind =
-        rawWindow !== ''
-          ? WINDOWS[rawWindow]
-          : resetsAt !== null
-            ? resetsAt <= now + SIX_HOURS_MS
-              ? WINDOWS['5h']
-              : WINDOWS.weekly
-            : undefined
+      const kind = inferBucketWindow(bucket, resetsAt, now)
       if (!kind) continue
 
       const rawLeft = bucket.remaining_fraction

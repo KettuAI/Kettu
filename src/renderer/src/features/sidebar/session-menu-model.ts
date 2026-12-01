@@ -62,6 +62,22 @@ export const SPLIT_ACCELERATORS = { right: 'Mod+\\', below: 'Shift+Mod+\\' } as 
 /** The Delete item's second key, which deletes at once when there is nothing to lose. */
 export const QUICK_DELETE = 'Mod+Backspace'
 
+/** Brief pointer guard after a session menu opens so stray taps cannot immediately activate Stop. */
+export const MENU_STOP_GUARD_MS = 250
+
+/**
+ * Whether a Stop click in a session menu looks like an accidental pointer tap right as the menu
+ * opened. Keyboard activation and menu accelerators (`detail === 0`) are never delayed.
+ */
+export function isAccidentalMenuStop(
+  openedAt: number | null,
+  now: number,
+  detail: number | undefined,
+): boolean {
+  if (!detail || detail <= 0) return false
+  return openedAt === null || now - openedAt < MENU_STOP_GUARD_MS
+}
+
 export function isRunning(summary: Pick<SessionSummary, 'status'>): boolean {
   return summary.status === 'running' || summary.status === 'awaiting_permission'
 }
@@ -115,13 +131,15 @@ export function sessionMenuGroups(
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
-  // Its parent archives and deletes a subagent, so its menu opens it, stops it or finds it.
+  // Its parent archives and deletes a subagent, so its menu opens it, finds it, or stops it.
+  // Keep destructive Stop out of the leading slot so touch long-press / More taps cannot hit it.
   if (summary.origin === 'subagent') {
     return [
-      running ? ['open', 'stop'] : ['open'],
+      ['open'],
       summary.parentId ? ['showInParent'] : [],
       terminal && hasTerminals ? ['closeTerminals'] : [],
       place === 'more' && leave ? ['leave'] : [],
+      running ? ['stop'] : [],
     ].filter((group) => group.length > 0) as SessionMenuItem[][]
   }
   const topLevel = summary.parentId === null
@@ -132,25 +150,23 @@ export function sessionMenuGroups(
     ...(place === 'row' ? (['closeTerminals'] as const) : []),
     ...(place === 'more' && leave ? (['leave'] as const) : []),
     ...(removeWorktree ? (['removeWorktree'] as const) : []),
+    ...(running ? (['stop'] as const) : []),
     ...(topLevel ? (['archive'] as const) : []),
     'delete',
   ]
-  const state: SessionMenuItem[] = running
-    ? ['stop']
-    : status === 'failed' || status === 'auth_required'
-      ? ['retry']
-      : []
+  const recovery: SessionMenuItem[] =
+    !running && (status === 'failed' || status === 'auth_required') ? ['retry'] : []
   const groups: SessionMenuItem[][] =
     place === 'more'
       ? [
-          state,
+          recovery,
           ['rename', ...(topLevel ? (['pin'] as const) : []), ...forks],
           ['openInEditor', 'showInFolder', 'openTerminal', 'closeTerminals'],
           ['copyResume', 'copySessionId', 'exportConversation'],
           ending,
         ]
       : [
-          state,
+          recovery,
           topLevel ? ['pin', 'unread', 'rename'] : ['unread', 'rename'],
           [...forks, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
           [
@@ -214,9 +230,9 @@ export function multiSessionMenuGroups(
         ? ['pin']
         : []
   const groups: MultiSessionMenuItem[][] = [
-    running ? ['stop'] : [],
     own ? [...reading, ...pinning] : [],
     [
+      ...(running ? (['stop'] as const) : []),
       ...(topLevel ? (['archive'] as const) : []),
       ...(own && every((s) => !isRunning(s)) ? (['delete'] as const) : []),
     ],

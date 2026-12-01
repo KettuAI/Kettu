@@ -116,7 +116,8 @@ export function useBoxText<T>(
   select: (text: string, caret: number | null) => T,
 ): T {
   const { source } = box
-  return useSyncExternalStore(source.subscribe, () => select(source.text, source.caret))
+  const read = () => select(source.text, source.caret)
+  return useSyncExternalStore(source.subscribe, read, read)
 }
 
 /**
@@ -136,6 +137,15 @@ export function matchesFocusComposer(
   }
   if (event.sessionId != null) return event.sessionId === target.sessionId
   return target.focused
+}
+
+/**
+ * Appends `added` after `current` separated by a blank line, ignoring whitespace-only drafts so
+ * inserted blocks start cleanly at the top.
+ */
+export function appendComposerText(current: string, added: string): string {
+  const existing = current.replace(/\s+$/, '')
+  return existing ? `${existing}\n\n${added}` : added
 }
 
 /**
@@ -268,8 +278,8 @@ export function usePromptBox({
   /** Adds `added` after what the box holds, on lines of its own. */
   const addText = useCallback(
     (added: string) => {
-      const current = editor.current?.text() ?? ''
-      const next = current ? `${current.replace(/\s+$/, '')}\n\n${added}` : added
+      const current = editor.current?.text() ?? source.text
+      const next = appendComposerText(current, added)
       source.set(next, null)
       writeDraft(draft, next)
       editor.current?.setText(next)
@@ -367,7 +377,8 @@ export function usePromptBox({
         }
         if (
           event.kind === 'insert-into-composer' &&
-          (event.sessionId ? event.sessionId === sessionId : focused.current)
+          (event.sessionId ? event.sessionId === sessionId : focused.current) &&
+          (event.paneId == null || event.paneId === paneId)
         ) {
           closeHistory()
           addText(event.text)

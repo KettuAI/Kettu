@@ -173,6 +173,7 @@
     "none": "还没有智能体报告套餐限额。用 Claude 或 ChatGPT 订阅登录的账号会显示在这里。",
     "read": "{{ago}}读取",
     "notReported_other": "{{name}} 不提供套餐用量。",
+    "limitsOff": "{{name}} 已关闭套餐限额读取。",
     "notYet": "还没有报告套餐用量。",
     "accounts_other": "{{count}} 个账号",
     "perHost": "按电脑分别读取",

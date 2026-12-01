@@ -11,6 +11,7 @@ import { errorMessage } from './update-state'
 
 export interface UpdaterResponse extends EventEmitter {
   statusCode?: number
+  destroy?(error?: Error): void
 }
 
 export interface UpdaterRequest extends EventEmitter {
@@ -67,7 +68,9 @@ interface RequestState {
   pendingError: Error | null
   settled: boolean
   superseded: boolean
-  closed: boolean
+  requestClosed: boolean
+  response: UpdaterResponse | null
+  responseFinished: boolean
   cleanupCancel: (() => void) | null
 }
 
@@ -76,6 +79,10 @@ const activeCancellation = new AsyncLocalStorage<CancellationToken>()
 
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value))
+}
+
+function isClosed(state: RequestState): boolean {
+  return state.response ? state.responseFinished : state.requestClosed
 }
 
 function cleanupCancel(state: RequestState): void {
@@ -90,6 +97,15 @@ function safeAbort(request: UpdaterRequest, log: Logger): void {
     request.abort()
   } catch (error) {
     log.debug(`Ignoring updater request abort failure: ${errorMessage(error)}`)
+  }
+}
+
+function safeDestroy(response: UpdaterResponse, log: Logger): void {
+  if (typeof response.destroy !== 'function') return
+  try {
+    response.destroy()
+  } catch (error) {
+    log.debug(`Ignoring updater response destroy failure: ${errorMessage(error)}`)
   }
 }
 
@@ -111,7 +127,7 @@ export function guardUpdaterHttpExecutor(
   const states = new WeakMap<UpdaterRequest, RequestState>()
 
   const deliverError = (state: RequestState, error: Error): void => {
-    if (state.superseded || state.settled || state.closed) {
+    if (state.superseded || state.settled || isClosed(state)) {
       log.debug(`Ignored late updater network error: ${errorMessage(error)}`)
       return
     }
@@ -133,18 +149,27 @@ export function guardUpdaterHttpExecutor(
       pendingError: null,
       settled: false,
       superseded: false,
-      closed: false,
+      requestClosed: false,
+      response: null,
+      responseFinished: false,
       cleanupCancel: null,
     }
 
     let createdRequest: UpdaterRequest | null = null
 
     const wrappedCallback = (response: UpdaterResponse): void => {
+      state.response = response
+
+      const markResponseFinished = (): void => {
+        state.responseFinished = true
+        cleanupCancel(state)
+      }
+
       // Attach before calling electron-updater's callback because multipleRangeDownloader omits
       // response.on('error') and doDownload/handleResponse return early on HTTP error statuses.
       const onResponseError = (rawError: unknown): void => {
         const error = toError(rawError)
-        if (state.superseded || state.settled || state.closed) {
+        if (state.superseded || state.settled || isClosed(state)) {
           log.debug(`Ignored late updater response error: ${errorMessage(error)}`)
           return
         }
@@ -158,6 +183,31 @@ export function guardUpdaterHttpExecutor(
         cleanupCancel(state)
       }
       response.on('error', onResponseError)
+
+      // Electron's IncomingMessage may emit 'aborted' without 'error' on network switches;
+      // forward it when the caller did not attach its own abort handler so downloads never hang.
+      const onResponseAborted = (): void => {
+        if (state.superseded || state.settled || state.responseFinished) return
+        if (response.listenerCount('aborted') === 1) {
+          deliverError(state, new Error('Response aborted'))
+          state.responseFinished = true
+          if (createdRequest) safeAbort(createdRequest, log)
+          return
+        }
+        state.settled = true
+        state.responseFinished = true
+        cleanupCancel(state)
+      }
+      response.on('aborted', onResponseAborted)
+
+      response.once('end', markResponseFinished)
+      response.once('close', markResponseFinished)
+
+      if (state.superseded) {
+        state.responseFinished = true
+        safeDestroy(response, log)
+        return
+      }
 
       try {
         callback(response)
@@ -176,29 +226,41 @@ export function guardUpdaterHttpExecutor(
     request.on('error', (rawError: unknown) => {
       const error = toError(rawError)
       if (state.requestErrorHandlerAttached) return
-      if (state.superseded || state.settled || state.closed) {
+      if (state.superseded || state.settled || isClosed(state)) {
         log.debug(`Ignored late updater request error: ${errorMessage(error)}`)
         return
       }
       deliverError(state, error)
     })
 
+    // ClientRequest can emit 'close' while IncomingMessage is still streaming; keep cancellation
+    // and response error delivery alive until the active response finishes too.
     request.once('close', () => {
-      state.closed = true
-      cleanupCancel(state)
+      state.requestClosed = true
+      if (!state.response || state.responseFinished) {
+        cleanupCancel(state)
+      }
     })
 
     const token = activeCancellation.getStore()
     if (token) {
       const cancelRequest = (): void => {
-        if (state.closed || state.superseded) return
+        if (isClosed(state) || state.superseded) return
         state.superseded = true
         cleanupCancel(state)
-        if (!state.settled && state.reject) {
-          state.settled = true
-          state.reject(new Error('Download cancelled'))
+        if (!state.settled) {
+          if (state.reject) {
+            state.settled = true
+            state.reject(new Error('Download cancelled'))
+          } else {
+            state.pendingError = new Error('Download cancelled')
+          }
         }
         safeAbort(request, log)
+        if (state.response && !state.responseFinished) {
+          state.responseFinished = true
+          safeDestroy(state.response, log)
+        }
       }
 
       if (token.cancelled) {
@@ -209,7 +271,11 @@ export function guardUpdaterHttpExecutor(
             state.settled = true
             state.reject(new Error('Download cancelled'))
           }
-          if (!state.closed) safeAbort(request, log)
+          if (!state.requestClosed) safeAbort(request, log)
+          if (state.response && !state.responseFinished) {
+            state.responseFinished = true
+            safeDestroy(state.response, log)
+          }
         })
       } else {
         token.once('cancel', cancelRequest)
@@ -233,7 +299,7 @@ export function guardUpdaterHttpExecutor(
     state.requestErrorHandlerAttached = true
 
     const guardedReject = (error: Error): void => {
-      if (state.superseded || state.settled || state.closed) {
+      if (state.superseded || state.settled || isClosed(state)) {
         log.debug(`Ignored late updater request error: ${errorMessage(error)}`)
         return
       }
@@ -249,7 +315,12 @@ export function guardUpdaterHttpExecutor(
       state.pendingError = null
       // Clear settled because deliverError marked it while queueing pendingError before reject existed.
       state.settled = false
-      queueMicrotask(() => guardedReject(pending))
+      queueMicrotask(() => {
+        if (state.settled) return
+        state.settled = true
+        cleanupCancel(state)
+        reject(pending)
+      })
     }
   }
 

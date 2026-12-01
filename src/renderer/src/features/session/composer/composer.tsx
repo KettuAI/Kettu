@@ -104,7 +104,8 @@ import { useBoxText, usePromptBox } from './use-prompt-box'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 import { firstWaiting, pressWaitingCard } from '../waiting-card'
 import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } from '../queue-send'
-import { limitsForModel } from '@shared/plan-limits'
+import { holdingLimit, limitsForModel, modelOptionForValue } from '@shared/plan-limits'
+import { useNow } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { BotProjectsChip } from '@renderer/features/bots/bot-projects-chip'
@@ -440,9 +441,14 @@ export function Composer({
   const mode = config.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
   const model = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const effort = config.find((o) => o.category === 'thought_level' && isSelect(o))
+  const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
+  const limitModel =
+    model ?? (pending || mustSwitch ? undefined : modelOptionForValue(undefined, summaryModel))
+  const now = useNow()
   // A used-up window of another model does not hold this session back.
-  const modelLimits = limitsForModel(limits ?? [], model)
-  const reached = modelLimits.find((l) => l.state === 'reached')
+  const modelLimits = limitsForModel(limits ?? [], limitModel)
+  const heldLimit = holdingLimit(limits ?? [], limitModel, now)
+  const reached = heldLimit?.reached ? heldLimit.limit : undefined
   // The host carries the session on by itself once the window that stopped it resets.
   const continuesAt = useSessionsStore((s) => {
     const turn = s.byId[sessionId]?.lastTurn

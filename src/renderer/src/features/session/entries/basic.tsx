@@ -30,6 +30,7 @@ import { AIAnswer, type AnswerSource } from '@renderer/components/affect/ai-answ
 import { dayTime } from '@renderer/features/routines/model'
 import { PANEL } from './helpers'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -193,7 +194,9 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
     return (
       <Alert variant="error" className={cn('ks-notice', animation)} data-entry-id={entryId}>
         <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-        <AlertTitle data-selectable="">{inlineWarning}</AlertTitle>
+        <AlertTitle data-selectable="" data-search-body="">
+          {inlineWarning}
+        </AlertTitle>
       </Alert>
     )
   }
@@ -257,6 +260,7 @@ export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: E
   const entry = useEntry(sessionId, entryId, 'thought')
   const animation = useEntryAnimation(sessionId, entryId)
   const thoughtExpand = useSettingsStore((s) => s.settings.thread.thoughtExpand)
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   if (!entry) return null
   return (
     <ThoughtSummaryView
@@ -267,6 +271,7 @@ export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: E
       maxHeight={90}
       defaultOpen={thoughtExpand === 'expanded'}
       resetKey={thoughtExpand}
+      forceOpenNonce={revealNonce}
       className={animation}
     />
   )

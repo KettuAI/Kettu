@@ -791,10 +791,14 @@ describe('the terminal font', () => {
     expect((await SettingsStore.load(dir)).get().terminal).toEqual({
       fontSize: 14,
       fontFamily: 'Maple Mono NF CN',
+      ctrlCopyPaste: false,
     })
     for (const bad of ['', ' padded ', 'A", evil', "A'; x", 'A\nB', 'a{b}', 7, 'x'.repeat(101)]) {
       await save({ version: 1, terminal: { fontSize: 14, fontFamily: bad } })
-      expect((await SettingsStore.load(dir)).get().terminal).toEqual({ fontSize: 14 })
+      expect((await SettingsStore.load(dir)).get().terminal).toEqual({
+        fontSize: 14,
+        ctrlCopyPaste: false,
+      })
     }
   })
 
@@ -1540,6 +1544,60 @@ describe('code font size setting', () => {
   })
 })
 
+describe('code block appearance defaults', () => {
+  it('defaults codeBlockWrap and codeBlockExpand to false for fresh and legacy files, accepts booleans, and sanitizes invalid values', async () => {
+    const fresh = (await SettingsStore.load(dir)).get()
+    expect(fresh.appearance.codeBlockWrap).toBe(false)
+    expect(fresh.appearance.codeBlockExpand).toBe(false)
+
+    await save({ version: 1, appearance: { textSize: 'large' } })
+    const legacy = (await SettingsStore.load(dir)).get()
+    expect(legacy.appearance.textSize).toBe('large')
+    expect(legacy.appearance.codeBlockWrap).toBe(false)
+    expect(legacy.appearance.codeBlockExpand).toBe(false)
+
+    for (const value of [true, false]) {
+      await save({ version: 1, appearance: { codeBlockWrap: value, codeBlockExpand: value } })
+      const loaded = (await SettingsStore.load(dir)).get()
+      expect(loaded.appearance.codeBlockWrap).toBe(value)
+      expect(loaded.appearance.codeBlockExpand).toBe(value)
+    }
+
+    for (const bad of ['true', 'false', 1, 0, null, {}, []]) {
+      await save({ version: 1, appearance: { codeBlockWrap: bad, codeBlockExpand: bad } })
+      const sanitized = (await SettingsStore.load(dir)).get()
+      expect(sanitized.appearance.codeBlockWrap).toBe(false)
+      expect(sanitized.appearance.codeBlockExpand).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists and keeps codeBlockWrap and codeBlockExpand on the client', async () => {
+    const patch = validateSettingsPatch({
+      appearance: { codeBlockWrap: true, codeBlockExpand: true },
+    })
+    expect(patch).toEqual({ appearance: { codeBlockWrap: true, codeBlockExpand: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.codeBlockWrap).toBe(true)
+    expect(next.appearance.codeBlockExpand).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const withHost = withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS))
+    expect(withHost.appearance.codeBlockWrap).toBe(true)
+    expect(withHost.appearance.codeBlockExpand).toBe(true)
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get()
+    expect(reloaded.appearance.codeBlockWrap).toBe(true)
+    expect(reloaded.appearance.codeBlockExpand).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { codeBlockWrap: bad } })).toThrow()
+      expect(() => validateSettingsPatch({ appearance: { codeBlockExpand: bad } })).toThrow()
+    }
+  })
+})
+
 describe('host cloud setting exposure to paired devices', () => {
   it('includes cloud.enabled in hostSettingsPart as read-only and defaults missing older parts to on', () => {
     const cloudOff = structuredClone(DEFAULT_SETTINGS)
@@ -1927,6 +1985,40 @@ describe('Antigravity plan limits off-list setting', () => {
 
     for (const bad of ['antigravity', ['bad id'], ['antigravity', 'antigravity'], null]) {
       expect(() => validateSettingsPatch({ usage: { antigravityLimitsOff: bad } })).toThrow()
+    }
+  })
+})
+
+describe('terminal Ctrl+C / Ctrl+V copy and paste setting', () => {
+  it('defaults to false and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(false)
+    await save({ version: 1, terminal: { ctrlCopyPaste: true } })
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(true)
+    await save({ version: 1, terminal: { ctrlCopyPaste: false } })
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(false)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, terminal: { ctrlCopyPaste: bad } })
+      expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ terminal: { ctrlCopyPaste: true } })
+    expect(patch).toEqual({ terminal: { ctrlCopyPaste: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.terminal.ctrlCopyPaste).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).terminal.ctrlCopyPaste).toBe(
+      true,
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ terminal: { ctrlCopyPaste: bad } })).toThrow()
     }
   })
 })

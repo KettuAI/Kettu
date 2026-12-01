@@ -105,6 +105,8 @@
     "oldHostOpen": "Open {{name}} in Settings",
     "tooLargeTitle": "Too large to preview",
     "tooLargeDescription": "{{size}}; the preview shows files up to {{limit}}.",
+    "largeHtmlNotice": "Large HTML file ({{size}}). Rendering may be slightly slower.",
+    "dismissNotice": "Dismiss notice",
     "mediaTooLargeTitle": "Too large to show here",
     "pageOf": "Page {{current}} of {{total}}",
     "pdfEncryptedTitle": "This PDF is password-protected",

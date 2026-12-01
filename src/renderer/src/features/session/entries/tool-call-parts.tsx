@@ -12,6 +12,7 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage } from '@renderer/lib/host'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import { loadFullEntry } from '@renderer/stores/threads'
 import { toolMedia } from '../media/named'
 import { useEntry } from '../use-thread'
@@ -56,6 +57,7 @@ export const ToolBody = memo(function ToolBody({
   const activeError = loadError?.attempt === attempt ? loadError.message : null
   const media = useMemo(() => (entry ? toolMedia(entry) : []), [entry])
   const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   const full = entry ? shouldAutoExpandFull(toolCallStatus(entry.status), prefs) : false
   const fullKey = expandPrefsKey(prefs)
   if (!entry) return null
@@ -95,6 +97,7 @@ export const ToolBody = memo(function ToolBody({
               status={entry.status}
               full={full}
               fullKey={fullKey}
+              forceOpenNonce={revealNonce}
             />
           </ContextMenuTrigger>
           <ContextMenuContent>
@@ -120,6 +123,7 @@ export const ToolBody = memo(function ToolBody({
             projectPath={projectPath}
             full={full}
             fullKey={fullKey}
+            forceOpenNonce={revealNonce}
           />
         )
         if (c.type === 'markdown') {
@@ -166,7 +170,9 @@ export function ToolSummary({
   const line = target.split('\n')[0]!
   return (
     <span title={target}>
-      <span className="ks-tool-target">{line}</span>
+      <span className="ks-tool-target" data-search-body="">
+        {line}
+      </span>
       {stats && (stats.insertions > 0 || stats.deletions > 0) && (
         <span className="ks-tool-stats tabular">
           {' '}
@@ -189,6 +195,7 @@ export const ThoughtBody = memo(function ThoughtBody({
 }) {
   const entry = useEntry(sessionId, entryId, 'thought')
   const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   if (!entry) return null
   const fullThought = prefs.thoughtExpand === 'expanded' || prefs.autoExpandDepth === 'full'
   return (
@@ -200,6 +207,7 @@ export const ThoughtBody = memo(function ThoughtBody({
       maxHeight={180}
       defaultOpen={fullThought}
       resetKey={expandPrefsKey(prefs)}
+      forceOpenNonce={revealNonce}
     />
   )
 })

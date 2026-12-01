@@ -20,9 +20,13 @@ import {
 } from '@shared/model-requests'
 import { agyFullTranscriptFile, agyTranscriptFile } from '../acp/agy-metrics'
 import {
+  buildAgyPlaceholderModelMap,
   decodeAgyGenMetadata,
   decodeAgyStepMetadata,
+  isAgyPlaceholderModel,
+  matchAgyStepGenMetadata,
   resolveAgyModelName,
+  type AgyProtoGenMetadata,
   type AgyProtoRetryInfo,
 } from '../acp/agy-proto'
 import { withAgySqliteReadOnly } from '../acp/agy-sqlite'
@@ -249,8 +253,38 @@ function receivedPartsOf(record: Rec): {
   return { actions: summarizeActions(seen), received }
 }
 
-/** 将解析后的 transcript 行（按文件正序）分组为 RequestTurn 列表。 */
-export function parseAgyTranscript(lines: readonly TranscriptLine[]): RequestTurn[] {
+function isResolvedRequestModel(model: string | null): model is string {
+  return Boolean(model && !isAgyPlaceholderModel(model))
+}
+
+function inferMissingRequestModels(turns: readonly RequestTurn[]): void {
+  const flat = turns.flatMap((item) => item.requests)
+  for (let i = 0; i < flat.length; i++) {
+    if (isResolvedRequestModel(flat[i]!.model)) continue
+    let inferred: string | null = null
+    for (let prev = i - 1; prev >= 0; prev--) {
+      if (isResolvedRequestModel(flat[prev]!.model)) {
+        inferred = flat[prev]!.model
+        break
+      }
+    }
+    if (!inferred) {
+      for (let next = i + 1; next < flat.length; next++) {
+        if (isResolvedRequestModel(flat[next]!.model)) {
+          inferred = flat[next]!.model
+          break
+        }
+      }
+    }
+    if (inferred) flat[i]!.model = inferred
+  }
+}
+
+/** Groups parsed transcript lines (in file order) into RequestTurn entries. */
+export function parseAgyTranscript(
+  lines: readonly TranscriptLine[],
+  options: { inferMissingModels?: boolean } = {},
+): RequestTurn[] {
   const turns: RequestTurn[] = []
   let turn: RequestTurn | null = null
   let pendingSent: TranscriptLine[] = []
@@ -320,12 +354,17 @@ export function parseAgyTranscript(lines: readonly TranscriptLine[]): RequestTur
     const error = str(record.error)
     const status = record.status === 'ERROR' || error !== null ? 'failed' : 'done'
     const params: RequestParam[] = isCompaction ? [{ name: 'type', value: 'compaction' }] : []
+    const resolvedModel = resolveAgyModelName({
+      responseModel: str(record.response_model),
+      model: str(record.model),
+      displayName: str(record.model_display_name),
+    })
     const request: ModelRequest = {
       id: stepIndex !== null ? `step-${stepIndex}` : `req-${line.start}`,
       turnId: turn.id,
       sentAt: time(record.created_at),
       endedAt: null,
-      model: str(record.model),
+      model: resolvedModel,
       params,
       requestId: null,
       stop: null,
@@ -345,23 +384,8 @@ export function parseAgyTranscript(lines: readonly TranscriptLine[]): RequestTur
     previousRequest = request
   }
 
-  // 对缺失模型名的自动压缩步骤，沿同页相邻请求回退推断模型。
-  const flat = turns.flatMap((item) => item.requests)
-  for (let i = 0; i < flat.length; i++) {
-    if (flat[i]!.model) continue
-    for (let prev = i - 1; prev >= 0; prev--) {
-      if (flat[prev]!.model) {
-        flat[i]!.model = flat[prev]!.model
-        break
-      }
-    }
-    if (flat[i]!.model) continue
-    for (let next = i + 1; next < flat.length; next++) {
-      if (flat[next]!.model) {
-        flat[i]!.model = flat[next]!.model
-        break
-      }
-    }
+  if (options.inferMissingModels !== false) {
+    inferMissingRequestModels(turns)
   }
 
   return turns
@@ -490,10 +514,11 @@ async function enrichTurnsFromDb(
         if (!Number.isFinite(idx) || !row.metadata) continue
         const meta = decodeAgyStepMetadata(row.metadata, idx)
         stepMetas.set(idx, meta)
-        if (meta.genMetadataIdx !== null) genIds.add(meta.genMetadataIdx)
+        // Protobuf 3 omits scalar default 0, so steps with genMetadataIdx === null probe idx 0.
+        genIds.add(meta.genMetadataIdx ?? 0)
       }
 
-      const genMetas = new Map<number, ReturnType<typeof decodeAgyGenMetadata>>()
+      const genMetas = new Map<number, AgyProtoGenMetadata | null>()
       if (genIds.size > 0) {
         try {
           const ids = [...genIds]
@@ -508,15 +533,34 @@ async function enrichTurnsFromDb(
             genMetas.set(idx, decodeAgyGenMetadata(gRow.data, { includeContext: false }))
           }
         } catch {
-          // 忽略缺少 gen_metadata 表的旧库。
+          // Ignore legacy databases without a gen_metadata table.
         }
+      }
+
+      let placeholderMap = buildAgyPlaceholderModelMap(genMetas.values())
+      let loadedFullPlaceholderMap = false
+      const ensureFullPlaceholderMap = (): Map<string, string> => {
+        if (loadedFullPlaceholderMap) return placeholderMap
+        loadedFullPlaceholderMap = true
+        try {
+          const allRows = db.prepare('SELECT data FROM gen_metadata').all() as { data?: unknown }[]
+          const decoded: AgyProtoGenMetadata[] = []
+          for (const gRow of allRows) {
+            if (!gRow.data) continue
+            const item = decodeAgyGenMetadata(gRow.data, { includeContext: false })
+            if (item) decoded.push(item)
+          }
+          placeholderMap = buildAgyPlaceholderModelMap(decoded)
+        } catch {
+          // Ignore legacy databases without a gen_metadata table.
+        }
+        return placeholderMap
       }
 
       for (const [idx, req] of byStep) {
         const meta = stepMetas.get(idx)
         if (!meta) continue
-        const gen =
-          meta.genMetadataIdx !== null ? (genMetas.get(meta.genMetadataIdx) ?? null) : null
+        const gen = matchAgyStepGenMetadata(meta, (genIdx) => genMetas.get(genIdx))
         const thinking =
           meta.modelUsage?.thinkingOutputTokens ?? gen?.usage?.thinkingOutputTokens ?? null
         if (thinking !== null && req.tokens.reasoning === null) {
@@ -530,13 +574,22 @@ async function enrichTurnsFromDb(
           req.endedAt = ended
         }
 
-        if (!req.model) {
-          req.model = resolveAgyModelName({
-            responseModel: gen?.responseModel,
-            model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model,
-            extraModelEnum: gen?.extraMeta.model_enum,
-            displayName: gen?.modelDisplayName,
-          })
+        if (!isResolvedRequestModel(req.model)) {
+          const resolveModel = (map: ReadonlyMap<string, string>) =>
+            resolveAgyModelName({
+              responseModel: gen?.responseModel,
+              model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model ?? req.model,
+              extraModelEnum: gen?.extraMeta.model_enum,
+              displayName: gen?.modelDisplayName,
+              placeholderMap: map,
+            })
+          let resolved = resolveModel(placeholderMap)
+          if (!isResolvedRequestModel(resolved)) {
+            resolved = resolveModel(ensureFullPlaceholderMap())
+          }
+          if (isResolvedRequestModel(resolved)) {
+            req.model = resolved
+          }
         }
 
         if (gen?.ttftMs !== null && gen?.ttftMs !== undefined && gen.ttftMs > 0) {
@@ -669,8 +722,9 @@ export function antigravityModelRequests(deps: {
       const end = before === null ? size : Math.min(size, Number(before))
       if (!Number.isSafeInteger(end) || end < 0) throw new Error('Not a page of this session')
       const { lines, from } = await readPageFrom(fileSource(file, size), end, agyPageRules())
-      const turns = parseAgyTranscript(parseLines(lines))
+      const turns = parseAgyTranscript(parseLines(lines), { inferMissingModels: false })
       await enrichTurnsFromDb(turns, target.acpSessionId, home(target), appDataDir)
+      inferMissingRequestModels(turns)
       return {
         source: 'antigravity',
         turns,

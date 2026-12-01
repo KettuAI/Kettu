@@ -17,6 +17,7 @@ import { outcomeTitle, stepTitle } from '@renderer/features/tasks/model'
 import { useTaskView } from '@renderer/features/tasks/use-task'
 import { errorMessage, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -62,6 +63,7 @@ export const WorkflowToolCard = memo(function WorkflowToolCard({
   className?: string
 }) {
   const { t } = useTranslation(['session', 'common'])
+  const revealNonce = useFindRevealNonce(sessionId, entry.id)
   const tool = workflowCardOf(entry)
   const needsFull = needsFullWorkflowEntry(entry)
   const [attempt, setAttempt] = useState(0)
@@ -102,12 +104,27 @@ export const WorkflowToolCard = memo(function WorkflowToolCard({
   ) : tool === 'create' ? (
     <SavedCard sessionId={sessionId} entry={entry} agent={agent} />
   ) : tool === 'report' ? (
-    <ReportCard sessionId={sessionId} call={reportOf(entry)} agent={agent} />
+    <ReportCard
+      sessionId={sessionId}
+      call={reportOf(entry)}
+      agent={agent}
+      forceOpenNonce={revealNonce}
+    />
   ) : tool === 'pick' ? (
-    <PickCard sessionId={sessionId} call={pickOf(entry)} agent={agent} />
+    <PickCard
+      sessionId={sessionId}
+      call={pickOf(entry)}
+      agent={agent}
+      forceOpenNonce={revealNonce}
+    />
   ) : null
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-search-body=""
+      className={cn('min-w-0', className)}
+    >
       {body}
     </div>
   )
@@ -221,10 +238,12 @@ function ReportCard({
   sessionId,
   call,
   agent,
+  forceOpenNonce = 0,
 }: {
   sessionId: string
   call: ReportCall
   agent: string
+  forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
   const { task } = useCaller(sessionId)
@@ -262,7 +281,7 @@ function ReportCard({
         nameOf={nameOf}
         retry="retryReport"
       />
-      <Details answer={call.answer} />
+      <Details answer={call.answer} forceOpenNonce={forceOpenNonce} />
     </CardShell>
   )
 }
@@ -283,10 +302,12 @@ function PickCard({
   sessionId,
   call,
   agent,
+  forceOpenNonce = 0,
 }: {
   sessionId: string
   call: PickCall
   agent: string
+  forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
   const { hostId, task } = useCaller(sessionId)
@@ -370,7 +391,7 @@ function PickCard({
         nameOf={nameOf}
         retry="retryPick"
       />
-      <Details answer={call.answer} />
+      <Details answer={call.answer} forceOpenNonce={forceOpenNonce} />
     </CardShell>
   )
 }
@@ -517,9 +538,14 @@ function NextLine({
 }
 
 /** Kettu's answer as the agent read it, such as the facts a pick is made from. */
-function Details({ answer }: { answer: string }) {
+function Details({ answer, forceOpenNonce = 0 }: { answer: string; forceOpenNonce?: number }) {
   const { t } = useTranslation('session')
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(forceOpenNonce > 0)
+  const [seenForce, setSeenForce] = useState(forceOpenNonce)
+  if (forceOpenNonce !== seenForce) {
+    setSeenForce(forceOpenNonce)
+    if (forceOpenNonce > 0) setOpen(true)
+  }
   if (!answer) return null
   return (
     <>

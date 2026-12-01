@@ -1,5 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
-import { AccountServiceError, WEB_CLIENT, type Me, type TokenSet } from '@shared/account-api'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  AccountNetworkError,
+  AccountServiceError,
+  WEB_CLIENT,
+  type Me,
+  type TokenSet,
+} from '@shared/account-api'
 import { CALLBACK_PATH, challengeOf, HostedAccount, type AccountEnv } from './account'
 
 const ORIGIN = 'https://app.kettu.sh'
@@ -245,4 +251,140 @@ describe('HostedAccount refresh', () => {
     expect(service.revoke).toHaveBeenCalledWith(WEB_CLIENT, 'r9')
     expect(shared.record).toBeUndefined()
   })
+
+  it('deduplicates concurrent refreshes in the same tab even without Web Locks', async () => {
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    const refresh = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return tokens(2)
+    })
+    const url = new URL('/', ORIGIN)
+    const account = new HostedAccount({
+      accountUrl: SITE,
+      client: { name: 'Safari', os: 'iPhone', version: '1.0.0' },
+      locale: () => 'en',
+      env: {
+        api: api({ refresh }),
+        record: {
+          get: async () => shared.record,
+          put: async (value) => {
+            shared.record = structuredClone(value)
+          },
+          remove: async () => {
+            shared.record = undefined
+          },
+        },
+        session: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        // Simulate an environment without navigator.locks.
+        lock: (work) => work(),
+        page: { origin: ORIGIN, pathname: url.pathname, href: url.href, assign: () => {} },
+        broadcast: () => {},
+        changed: () => {},
+      },
+    })
+    await account.load()
+    const [a, b] = await Promise.all([account.accessToken(), account.accessToken()])
+    expect(a).toBe('a2')
+    expect(b).toBe('a2')
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(shared.record).toMatchObject({ refreshToken: 'r2' })
+  })
+
+  it('persists the rotated refresh token to storage before serving concurrent callers', async () => {
+    let putResolve!: () => void
+    const putGate = new Promise<void>((resolve) => {
+      putResolve = resolve
+    })
+    let putStarted = false
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    const refresh = vi.fn(async () => tokens(2))
+    const url = new URL('/', ORIGIN)
+    const account = new HostedAccount({
+      accountUrl: SITE,
+      client: { name: 'Safari', os: 'iPhone', version: '1.0.0' },
+      locale: () => 'en',
+      env: {
+        api: api({ refresh }),
+        record: {
+          get: async () => shared.record,
+          put: async (value) => {
+            putStarted = true
+            await putGate
+            shared.record = structuredClone(value)
+          },
+          remove: async () => {
+            shared.record = undefined
+          },
+        },
+        session: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        lock: (work) => work(),
+        page: { origin: ORIGIN, pathname: url.pathname, href: url.href, assign: () => {} },
+        broadcast: () => {},
+        changed: () => {},
+      },
+    })
+    await account.load()
+
+    const first = account.accessToken()
+    await vi.waitFor(() => {
+      expect(putStarted).toBe(true)
+    })
+
+    let secondResolved = false
+    const second = account.accessToken().then((value) => {
+      secondResolved = true
+      return value
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(secondResolved).toBe(false)
+
+    putResolve()
+    const [a, b] = await Promise.all([first, second])
+    expect(a).toBe('a2')
+    expect(b).toBe('a2')
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(shared.record).toMatchObject({ refreshToken: 'r2' })
+  })
+
+  it('retries transient timeouts promptly and preserves sign-in on 5xx errors', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    let attempts = 0
+    const refresh = vi.fn(async () => {
+      attempts++
+      if (attempts === 1) throw new AccountNetworkError('timeout')
+      return tokens(2)
+    })
+    const { account } = tab(shared, api({ refresh }), '/')
+    await account.load()
+
+    const pending = account.accessToken()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await pending).toBe('a2')
+    expect(attempts).toBe(2)
+    expect(shared.record).toMatchObject({ refreshToken: 'r2' })
+
+    // 5xx responses must never sign the user out.
+    const serverErrorShared: Shared = {
+      record: structuredClone(SIGNED_IN),
+      held: Promise.resolve(),
+    }
+    const serverFail = vi.fn(async () => {
+      throw new AccountServiceError('server_error', '503', 503)
+    })
+    const failing = tab(serverErrorShared, api({ refresh: serverFail }), '/')
+    await failing.account.load()
+    const failPending = failing.account.accessToken()
+    await vi.advanceTimersByTimeAsync(17_000)
+    expect(await failPending).toBeNull()
+    expect(failing.account.status().state).toBe('signed-in')
+    expect(serverErrorShared.record).toMatchObject({ refreshToken: 'r1' })
+  })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })

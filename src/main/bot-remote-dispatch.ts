@@ -12,7 +12,7 @@ import {
   type BotRemoteCall,
 } from '@shared/bots'
 import { isPortError } from '@shared/port-rpc'
-import type { HostStatus } from '@shared/remote/hosts'
+import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
@@ -35,7 +35,7 @@ export async function listRemoteBotTargets(params: {
       if (!online) {
         return {
           hostId: h.id,
-          name: h.name,
+          name: hostDisplayName(h),
           platform: h.platform,
           online: false,
           self: false,
@@ -70,7 +70,7 @@ export async function listRemoteBotTargets(params: {
           : 0
       return {
         hostId: h.id,
-        name: h.name,
+        name: hostDisplayName(h),
         platform: h.platform,
         online: true,
         self: false,

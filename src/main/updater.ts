@@ -102,6 +102,12 @@ const IDLE_POLLS = 2
 const MOVE_PAINT_MS = 100
 // Squirrel.Mac unpacks and verifies a downloaded update in seconds; past this, a restart goes on.
 const SQUIRREL_PREPARE_MS = 60_000
+// Fallback stall threshold when no SourceRun was recorded for the current download.
+const DEFAULT_DOWNLOAD_STALL_MS = BUILT_IN_SOURCES.stallSeconds * 1000
+// Bounded timeout after 100% progress for local verification, rename, or differential fallback.
+const FINALIZE_STALL_MS = 60_000
+// Grace period for electron-updater to settle after cancellation before breaking out of a hung wait.
+const CANCEL_SETTLE_GRACE_MS = 5_000
 const RELEASE_NOTES_TIMEOUT_MS = 15_000
 const RELEASE_NOTES_SIGNATURE_MAX_BYTES = 4096
 /** Conditional GitHub API revalidation window for cached API responses carrying an ETag. */
@@ -171,6 +177,82 @@ interface NsisUpdaterInternals {
     downloadedFileInfo?: { isAdminRightsRequired?: boolean } | null
   } | null
 }
+
+/** Subset of electron-updater's AppUpdater internals cleared only if a cancelled download hangs. */
+interface AppUpdaterInternals {
+  downloadPromise?: Promise<string[]> | null
+}
+
+export interface DownloadProgressSample {
+  total?: number
+  delta?: number
+  transferred?: number
+  percent?: number
+}
+
+/**
+ * Tracks monotonic byte progress for a single download attempt so duplicate zero-advance ticks do
+ * not reset the stall watchdog indefinitely, while resetting cleanly if differential download falls
+ * back to a full stream with a different total byte count.
+ */
+export class DownloadProgressTracker {
+  private lastTotal: number | null = null
+  private maxTransferred = 0
+  private maxPercent = 0
+
+  record(progress: DownloadProgressSample): { advanced: boolean; completed: boolean } {
+    const total =
+      typeof progress.total === 'number' && Number.isFinite(progress.total) && progress.total > 0
+        ? progress.total
+        : null
+    const transferred =
+      typeof progress.transferred === 'number' &&
+      Number.isFinite(progress.transferred) &&
+      progress.transferred >= 0
+        ? progress.transferred
+        : null
+    const percent =
+      typeof progress.percent === 'number' &&
+      Number.isFinite(progress.percent) &&
+      progress.percent >= 0
+        ? progress.percent
+        : null
+    const delta =
+      typeof progress.delta === 'number' && Number.isFinite(progress.delta) ? progress.delta : null
+
+    if (total !== null) {
+      if (this.lastTotal !== null && total !== this.lastTotal) {
+        this.maxTransferred = 0
+        this.maxPercent = 0
+      }
+      this.lastTotal = total
+    }
+
+    let advanced = false
+    if (transferred !== null) {
+      if (transferred > this.maxTransferred && (delta === null || delta >= 0)) {
+        this.maxTransferred = transferred
+        if (percent !== null && percent > this.maxPercent) {
+          this.maxPercent = percent
+        }
+        advanced = true
+      }
+    } else if (percent !== null) {
+      if (percent > this.maxPercent && (delta === null || delta > 0)) {
+        this.maxPercent = percent
+        advanced = true
+      }
+    }
+
+    const completed =
+      (percent !== null && percent >= 100) ||
+      (total !== null && transferred !== null && transferred >= total)
+    return { advanced, completed }
+  }
+}
+
+type DownloadAttemptResult =
+  { ok: true } | { ok: false; error: unknown; stalled: boolean; left: boolean; downloaded: boolean }
 
 type BaseUpdateStatus = Pick<
   UpdateStatus,
@@ -362,7 +444,8 @@ export class Updater {
    */
   async check(): Promise<UpdateStatus> {
     const { kind } = this.status.state
-    if (kind === 'off' || kind === 'downloading' || kind === 'moving') return this.status
+    if (kind === 'off' || kind === 'moving') return this.status
+    if (kind === 'downloading' && this.downloadActive) return this.status
     this.outcome = null
     await this.runCheck(true)
     return this.status
@@ -379,7 +462,7 @@ export class Updater {
    * downloading or moving without racing on async status waiters, returning the updated status.
    */
   startRemoteDownload(initiator: UpdateInitiator): UpdateStatus {
-    if (this.status.state.kind === 'downloading') return this.status
+    if (this.status.state.kind === 'downloading' && this.downloadActive) return this.status
     const { run } = this.beginDownload(initiator)
     run?.catch(() => undefined)
     return this.status
@@ -393,7 +476,13 @@ export class Updater {
       )
     }
     const { state } = this.status
-    if (state.kind !== 'available') throw new Error(t('updater.nothingToDownload'))
+    const version =
+      state.kind === 'available'
+        ? state.version
+        : state.kind === 'error' && !state.move && !this.readOnly && this.lastAvailable
+          ? this.lastAvailable
+          : null
+    if (!version) throw new Error(t('updater.nothingToDownload'))
     const requestId = randomUUID()
     this.activeRequestId = requestId
     this.activeInitiator = initiator
@@ -405,7 +494,7 @@ export class Updater {
       return { run: null }
     }
     this.manual = true
-    return { run: this.startDownload(state.version, 'user') }
+    return { run: this.startDownload(version, 'user') }
   }
 
   /**
@@ -1465,6 +1554,10 @@ export class Updater {
         })
         autoUpdater.on('error', (error) => {
           if (this.downloadActive) return
+          if (this.checking === null && this.status.state.kind !== 'ready') {
+            log.debug(`Ignored late updater error outside active step: ${errorMessage(error)}`)
+            return
+          }
           this.errorEvents++
           const message = errorMessage(error)
           const said = error instanceof SourcesFailed ? error.log : message
@@ -1503,7 +1596,13 @@ export class Updater {
     if (this.deps.settings().updates.automatic === 'off') return
     const { kind } = this.status.state
     // A ready update is checked past too, so a newer release replaces it before the restart.
-    if (kind === 'downloading' || kind === 'checking' || kind === 'moving') return
+    if (
+      (kind === 'downloading' && this.downloadActive) ||
+      kind === 'checking' ||
+      kind === 'moving'
+    ) {
+      return
+    }
     await this.runCheck(false)
   }
 
@@ -1523,7 +1622,20 @@ export class Updater {
       })
       .then(
         (result) => {
-          if (!result?.isUpdateAvailable || !this.autoDownload(this.deps.settings())) return
+          if (!result?.isUpdateAvailable || !this.autoDownload(this.deps.settings())) {
+            // Recover if update-available moved into downloading before autoDownload was turned off.
+            if (this.status.state.kind === 'downloading' && !this.downloadActive) {
+              this.publish({
+                ...this.status,
+                state: {
+                  kind: 'available',
+                  version: this.status.state.version,
+                  mode: this.mode,
+                },
+              })
+            }
+            return
+          }
           if (!this.newerThanReady(result.updateInfo.version)) return
           // The download outlives the check; its failures reach the state on their own.
           void this.startDownload(result.updateInfo.version, 'auto').catch(() => undefined)
@@ -1565,10 +1677,9 @@ export class Updater {
         : state.kind === 'downloading'
           ? state.replaces
           : undefined
-    // Before anything waits: a second Update then finds the download started, and the cancel
-    // button that shows with it has a token to cancel; so does a download that replaces, whose
-    // card stays up.
-    const token = (startedBy === 'user' || replaces) && this.Token ? new this.Token() : null
+    // Always allocate a cancellation token when available so both manual and automatic downloads
+    // can be cancelled cleanly without leaving an uncancelable downloading state behind.
+    let token = this.Token ? new this.Token() : null
     this.startedBy = startedBy
     this.cancellation = token
     if (replaces)
@@ -1576,6 +1687,10 @@ export class Updater {
     this.dispatch({ type: 'download-started', version, manual: startedBy === 'user', replaces })
     try {
       const updater = await this.load()
+      if (!token && this.Token) {
+        token = new this.Token()
+        this.cancellation = token
+      }
       this.applyInstallOnQuit(updater, this.deps.settings())
       if (this.mode === 'link') await this.downloadDiskImage(token)
       else await this.downloadFromSources(updater, token)
@@ -1585,11 +1700,13 @@ export class Updater {
         return
       }
       const message = errorMessage(error)
+      log.warn(`${this.manual ? 'Manual' : 'Automatic'} update download failed: ${message}`)
       this.dispatch({ type: 'error', message, manual: this.manual })
       if (this.manual) throw new Error(message, { cause: error })
     } finally {
       this.downloadActive = false
       if (this.cancellation === token) this.cancellation = null
+      if (token && typeof token.dispose === 'function') token.dispose()
     }
   }
 
@@ -1635,6 +1752,176 @@ export class Updater {
     this.dispatch({ type: 'disk-image-opened' })
   }
 
+  private defaultStallMs(): number {
+    const signed = this.deps.appState.get().updateSources
+    if (signed) {
+      const verified = verifySourceList(signed, BUILT_IN_SOURCES.serial)
+      if (verified.ok) return verified.list.stallSeconds * 1000
+    }
+    return DEFAULT_DOWNLOAD_STALL_MS
+  }
+
+  /**
+   * Runs one electron-updater download attempt under a monotonic-progress stall watchdog and a
+   * bounded cancellation-settle guard so a silent network switch cannot leave the updater stuck.
+   */
+  private async runDownloadAttempt(
+    updater: AppUpdater,
+    cancellation: CancellationToken | null,
+    stallMs: number,
+    options?: {
+      onRegisterLeave?: (leave: () => void) => void
+    },
+  ): Promise<DownloadAttemptResult> {
+    const Token = this.Token
+    const attempt = Token ? new Token(cancellation ?? undefined) : null
+    let stalled = false
+    let left = false
+    let downloaded = false
+    let finalizing = false
+    let settled = false
+    let stallTimer: ReturnType<typeof setTimeout> | undefined
+    let cancelGraceTimer: ReturnType<typeof setTimeout> | undefined
+    const tracker = new DownloadProgressTracker()
+
+    const clearTimers = (): void => {
+      clearTimeout(stallTimer)
+      stallTimer = undefined
+      clearTimeout(cancelGraceTimer)
+      cancelGraceTimer = undefined
+    }
+
+    let forceReject: ((error: Error) => void) | null = null
+    let pendingDownload: Promise<string[]> | null = null
+
+    const startCancelGrace = (reason: () => Error): void => {
+      if (settled || cancelGraceTimer !== undefined) return
+      cancelGraceTimer = setTimeout(() => {
+        if (settled) return
+        log.warn('Updater download did not settle after cancellation; aborting wait')
+        const internals = updater as unknown as AppUpdaterInternals
+        if (pendingDownload && internals.downloadPromise === pendingDownload) {
+          internals.downloadPromise = null
+        }
+        forceReject?.(reason())
+      }, CANCEL_SETTLE_GRACE_MS)
+    }
+
+    const cancelAttempt = (reason: () => Error): void => {
+      clearTimeout(stallTimer)
+      stallTimer = undefined
+      if (attempt && !attempt.cancelled && typeof attempt.cancel === 'function') {
+        attempt.cancel()
+      }
+      startCancelGrace(reason)
+    }
+
+    const armWatchdog = (timeoutMs: number): void => {
+      if (settled || downloaded) return
+      clearTimeout(stallTimer)
+      stallTimer = setTimeout(() => {
+        if (settled || downloaded) return
+        stalled = true
+        cancelAttempt(() => new Error(t('updater.stalled', { seconds: stallMs / 1000 })))
+      }, timeoutMs)
+    }
+
+    const onProgress = (progress: ProgressInfo): void => {
+      if (settled || downloaded) return
+      const { advanced, completed } = tracker.record(progress)
+      if (completed) {
+        if (!finalizing) {
+          finalizing = true
+          // Keep a bounded finalization guard until update-downloaded arrives or the stream settles.
+          armWatchdog(Math.max(stallMs, FINALIZE_STALL_MS))
+        }
+        return
+      }
+      if (advanced) {
+        finalizing = false
+        armWatchdog(stallMs)
+      }
+    }
+
+    const onDownloaded = (): void => {
+      downloaded = true
+      clearTimers()
+    }
+
+    const forwardCancel = (): void => {
+      cancelAttempt(() => new Error('Download cancelled'))
+    }
+
+    if (cancellation) {
+      if (cancellation.cancelled) {
+        forwardCancel()
+      } else if (typeof cancellation.once === 'function') {
+        cancellation.once('cancel', forwardCancel)
+      }
+    }
+
+    if (options?.onRegisterLeave) {
+      options.onRegisterLeave(() => {
+        left = true
+        cancelAttempt(() => new Error('Download switched source'))
+      })
+    }
+
+    updater.on('download-progress', onProgress)
+    updater.on('update-downloaded', onDownloaded)
+    if (!cancellation?.cancelled) {
+      armWatchdog(stallMs)
+    }
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const finishResolve = (): void => {
+          if (settled) return
+          settled = true
+          resolve()
+        }
+        const finishReject = (error: unknown): void => {
+          if (settled) return
+          settled = true
+          reject(error)
+        }
+        forceReject = finishReject
+        if (cancellation?.cancelled) {
+          finishReject(new Error('Download cancelled'))
+          return
+        }
+        let download: Promise<string[]>
+        try {
+          download = updater.downloadUpdate(attempt ?? undefined)
+        } catch (error) {
+          finishReject(error)
+          return
+        }
+        pendingDownload = download
+        download.then(
+          () => finishResolve(),
+          (error: unknown) => finishReject(error),
+        )
+      })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error, stalled, left, downloaded }
+    } finally {
+      settled = true
+      forceReject = null
+      this.leaveSource = null
+      clearTimers()
+      updater.off('download-progress', onProgress)
+      updater.off('update-downloaded', onDownloaded)
+      if (cancellation && typeof cancellation.off === 'function') {
+        cancellation.off('cancel', forwardCancel)
+      }
+      if (attempt && typeof attempt.dispose === 'function') {
+        attempt.dispose()
+      }
+    }
+  }
+
   /**
    * Downloads the update the check found from the source that served the check, and then from
    * each source after it: one that fails, or makes no progress for the list's stall time, hands
@@ -1644,10 +1931,22 @@ export class Updater {
     updater: AppUpdater,
     cancellation: CancellationToken | null,
   ): Promise<void> {
-    const Token = this.Token
-    if (!Token || !this.run) {
-      await updater.downloadUpdate(cancellation ?? undefined)
-      return
+    if (!this.run) {
+      const stallMs = this.defaultStallMs()
+      const result = await this.runDownloadAttempt(updater, cancellation, stallMs)
+      if (result.ok) return
+      if (
+        cancellation?.cancelled ||
+        result.downloaded ||
+        errorCode(result.error) === INVALID_PUBLISHER
+      ) {
+        throw result.error
+      }
+      if (result.stalled) {
+        log.warn(`Update download stalled with no progress for ${stallMs / 1000} s`)
+        throw new Error(t('updater.stalled', { seconds: stallMs / 1000 }))
+      }
+      throw result.error
     }
     let run = this.run.again()
     for (;;) {
@@ -1658,64 +1957,39 @@ export class Updater {
       // The provider resolves the files on this run's source.
       this.run = run
       const { current: source, stallMs } = run
-      const attempt = new Token(cancellation ?? undefined)
-      let stalled = false
-      let left = false
-      // GitHub only, chosen during the download, stops this source at once.
-      if (source !== GITHUB_SOURCE) {
-        this.leaveSource = () => {
-          left = true
-          attempt.cancel()
-        }
-      }
-      let downloaded = false
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const watch = (): void => {
-        clearTimeout(timer)
-        timer = setTimeout(() => {
-          stalled = true
-          attempt.cancel()
-        }, stallMs)
-      }
-      // After the last byte come only the local steps: the checksum, the signature, installing.
-      const onProgress = (progress: ProgressInfo): void => {
-        if (progress.percent >= 100) clearTimeout(timer)
-        else watch()
-      }
-      const onDownloaded = (): void => {
-        downloaded = true
-        clearTimeout(timer)
-      }
-      updater.on('download-progress', onProgress)
-      updater.on('update-downloaded', onDownloaded)
       log.info(`Downloading the update from ${source.id} (${source.url})`)
-      watch()
-      try {
-        await updater.downloadUpdate(attempt)
-        return
-      } catch (error) {
-        // Squirrel.Mac's and the Windows publisher's checks fail the same on the same bytes.
-        if (cancellation?.cancelled || downloaded || errorCode(error) === INVALID_PUBLISHER) {
-          throw error
-        }
-        if (left) {
-          log.info(`Moving the download from ${source.id} to GitHub, now the only source`)
-          continue
-        }
-        const reason = stalled ? `no progress for ${stallMs / 1000} s` : errorMessage(error)
-        const next = run.next()
-        if (!next) {
-          log.warn(`Could not download from ${source.id}: ${reason}; no source is left`)
-          throw stalled ? new Error(t('updater.stalled', { seconds: stallMs / 1000 })) : error
-        }
-        log.warn(`Could not download from ${source.id}: ${reason}; moving on to ${next.id}`)
-      } finally {
-        this.leaveSource = null
-        clearTimeout(timer)
-        updater.off('download-progress', onProgress)
-        updater.off('update-downloaded', onDownloaded)
-        attempt.dispose()
+      const result = await this.runDownloadAttempt(updater, cancellation, stallMs, {
+        onRegisterLeave:
+          source === GITHUB_SOURCE
+            ? undefined
+            : (leave) => {
+                this.leaveSource = leave
+              },
+      })
+      if (result.ok) return
+      // Squirrel.Mac's and the Windows publisher's checks fail the same on the same bytes.
+      if (
+        cancellation?.cancelled ||
+        result.downloaded ||
+        errorCode(result.error) === INVALID_PUBLISHER
+      ) {
+        throw result.error
       }
+      if (result.left) {
+        log.info(`Moving the download from ${source.id} to GitHub, now the only source`)
+        continue
+      }
+      const reason = result.stalled
+        ? `no progress for ${stallMs / 1000} s`
+        : errorMessage(result.error)
+      const next = run.next()
+      if (!next) {
+        log.warn(`Could not download from ${source.id}: ${reason}; no source is left`)
+        throw result.stalled
+          ? new Error(t('updater.stalled', { seconds: stallMs / 1000 }))
+          : result.error
+      }
+      log.warn(`Could not download from ${source.id}: ${reason}; moving on to ${next.id}`)
     }
   }
 

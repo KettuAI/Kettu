@@ -683,7 +683,7 @@
   --sketch-on-accent: var(--on-fill);
   --sketch-on-accent-soft: color-mix(in srgb, var(--on-fill) 55%, transparent);
   --sketch-on-accent-bar: color-mix(in srgb, var(--on-fill) 60%, transparent);
-  /* Usage's lines and parts per agent, in the agents' order. */
+  /* Usage's multi-hue series palette for agents, models, and projects. */
   --series-1: #2f6bff;
   --series-2: #8b5cf6;
   --series-3: #14b8a6;
@@ -1959,12 +1959,7 @@
   );
   /* Amounts deepen in the fox orange laid over the card, mixed so each step is opaque. */
   --heat-hue: var(--attention-dot);
-  /* Shares by size, the largest furthest from the card, in the same orange; the rest in gray. */
-  --share-1: color-mix(in oklab, var(--heat-hue), var(--fill-ink) 24%);
-  --share-2: var(--heat-hue);
-  --share-3: color-mix(in oklab, var(--heat-hue) 68%, var(--bg-surface));
-  --share-4: color-mix(in oklab, var(--heat-hue) 44%, var(--bg-surface));
-  --share-5: color-mix(in oklab, var(--heat-hue) 24%, var(--bg-surface));
+  /* Folded "other" slice in the usage breakdown, kept neutral so it does not compete with series hues. */
   --share-rest: var(--agent-other);
   /* The kinds of tokens: the cache's in the first chart color, the rest in grays of the text. */
   --part-cache-read: var(--context-1);

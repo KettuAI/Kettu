@@ -50,6 +50,7 @@ export function ShellBlock({
   status,
   full = false,
   fullKey,
+  forceOpenNonce = 0,
 }: {
   sessionId: string
   projectPath: string
@@ -58,16 +59,22 @@ export function ShellBlock({
   status: ToolEntry['status']
   full?: boolean
   fullKey?: string
+  forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
   const labels = useToolCallLabels()
-  const [all, setAll] = useState(full)
+  const [all, setAll] = useState(full || forceOpenNonce > 0)
   const [seenKey, setSeenKey] = useState(fullKey)
   const [seenFull, setSeenFull] = useState(full)
+  const [seenForce, setSeenForce] = useState(forceOpenNonce)
   if (fullKey !== seenKey || full !== seenFull) {
     setSeenKey(fullKey)
     setSeenFull(full)
-    setAll(full)
+    setAll(full || forceOpenNonce > 0)
+  }
+  if (forceOpenNonce !== seenForce) {
+    setSeenForce(forceOpenNonce)
+    if (forceOpenNonce > 0) setAll(true)
   }
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const harness = agentId && isAgentId(agentId) ? harnessOf(agentId) : null
@@ -93,8 +100,11 @@ export function ShellBlock({
             more={t('tool.showAll')}
             defaultOpen={full}
             resetKey={fullKey}
+            forceOpenNonce={forceOpenNonce}
           >
-            <pre className="ks-shell-command">{command}</pre>
+            <pre className="ks-shell-command" data-search-body="">
+              {command}
+            </pre>
           </Clamp>
         </ToolCallSection>
       )}
@@ -137,13 +147,13 @@ export function ShellBlock({
               {all && earlier > 0 && (
                 <div className="ks-fold-in">
                   <div>
-                    <pre>
+                    <pre data-search-body="">
                       <Printed text={earlierText} />
                     </pre>
                   </div>
                 </div>
               )}
-              <pre>
+              <pre data-search-body="">
                 <Printed text={shown} />
               </pre>
             </div>

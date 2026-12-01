@@ -64,6 +64,7 @@ import { SetupGuide, type SetupGroup } from "./setup-guide";
 import { CommandMenu, defaultGroups, type CommandGroup } from "./command-menu";
 import { applyPopoverLayout, applySubmenuLayout } from "../../lib/affect-popover";
 import { useBackLayer } from "@renderer/stores/back-layers";
+import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 
 /*
  * App Shell – the frame every affectUI screen sits in, in a single file.
@@ -172,6 +173,8 @@ export const defaultSetup: SetupGroup[] = [
 
 /** Up to this width (of the app itself, not the window) the sidebar becomes a drawer */
 const NARROW = 900;
+/** Matches the 380ms narrow drawer exit transition so taps cannot pass through to main mid-slide */
+const DRAWER_EXIT_MS = 380;
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
@@ -400,6 +403,27 @@ export function AppShell({
   // Narrow: an open drawer is modal – the focus moves into it, the rest of the app waits (inert) behind the scrim,
   // and when it closes the focus goes back to the button that opened it
   const overlay = narrow ? (drawer ? "side" : panel && paneOpen ? "panel" : null) : null;
+  // Keep main inert and the scrim intercepting until the 380ms drawer slide-out finishes so
+  // stray or double taps during dismissal cannot pass through onto controls behind the drawer.
+  const [overlayLock, setOverlayLock] = useState<{ prev: typeof overlay; closing: boolean }>({
+    prev: overlay,
+    closing: false,
+  });
+  if (overlayLock.prev !== overlay || (!narrow && overlayLock.closing)) {
+    setOverlayLock({
+      prev: overlay,
+      closing: narrow && overlay === null && overlayLock.prev !== null,
+    });
+  }
+  const overlayClosing = narrow && overlay === null && overlayLock.closing;
+  useEffect(() => {
+    if (!overlayClosing) return;
+    armStopGuard(DRAWER_EXIT_MS);
+    const timer = window.setTimeout(() => {
+      setOverlayLock((current) => (current.closing ? { ...current, closing: false } : current));
+    }, DRAWER_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [overlayClosing]);
   const lastOverlay = useRef<typeof overlay>(null);
   useEffect(() => {
     const el = root.current;
@@ -488,7 +512,11 @@ export function AppShell({
 
   useEffect(() => {
     if (!guideOpen) return;
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setGuideOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setGuideOpen(false);
+    };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
   }, [guideOpen]);
@@ -505,12 +533,17 @@ export function AppShell({
     return () => document.removeEventListener("keydown", key);
   }, [drawer, guide]);
   // Narrow: Escape closes the work area that slid in from the right
+  const hasPanel = Boolean(panel);
   useEffect(() => {
-    if (!narrow || !paneOpen) return;
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setPaneOpen(false);
+    if (!narrow || !hasPanel || !paneOpen) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setPaneOpen(false);
+    };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [narrow, paneOpen]);
+  }, [narrow, hasPanel, paneOpen]);
   const [done, setDone] = useState(() => setup.flatMap((g) => g.tasks.filter((t) => t.done).map((t) => t.id)));
   const total = setup.reduce((n, g) => n + g.tasks.length, 0);
   const pct = total ? Math.round((done.length / total) * 100) : 0;
@@ -610,6 +643,8 @@ export function AppShell({
       data-peek={(collapsed && !narrow && peek) || undefined}
       data-chrome={chrome}
       data-drawer={(narrow && drawer) || undefined}
+      data-overlay={overlay ?? undefined}
+      data-overlay-closing={overlayClosing || undefined}
       data-panel={panel ? (paneOpen ? "open" : "closed") : undefined}
       data-resizing={resizing || undefined}
       data-header={header ? "" : undefined}
@@ -668,7 +703,9 @@ export function AppShell({
       <div
         className="ui-as-scrim"
         aria-hidden="true"
-        onClick={() => {
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!overlay) return;
           setDrawer(false);
           if (narrow) setPaneOpen(false);
         }}
@@ -681,7 +718,7 @@ export function AppShell({
               <Icon icon={SidebarLeftIcon} size={16} />
             </button>
           </div>
-          <div className="ui-as-bar ui-as-bar--main" inert={!!overlay}>
+          <div className="ui-as-bar ui-as-bar--main" inert={!!overlay || overlayClosing}>
             <div className="ui-as-bar__title">{header.title}</div>
             {header.actions && <div className="ui-as-bar__actions">{header.actions}</div>}
           </div>
@@ -983,7 +1020,7 @@ export function AppShell({
       {!sideHidden && !narrow && !rail && (
         <Resizer edge="left" label={labels?.resize ?? "Resize sidebar"} value={sideW} {...side} onChange={setSideW} onDrag={setResizing} root={root} onCollapse={onCollapsedChange && (() => setCollapsed(true))} />
       )}
-      <main className="ui-as-main" inert={!!overlay}>
+      <main className="ui-as-main" inert={!!overlay || overlayClosing}>
         {children}
       </main>
       {panel && paneOpen && !narrow && (
@@ -3918,6 +3955,7 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
     transition: opacity 300ms ease, visibility 0s 300ms;
   }
   .ui-as-app[data-drawer] > .ui-as-scrim { visibility: visible; opacity: 1; transition: opacity 300ms ease, visibility 0s; }
+  .ui-as-app[data-overlay-closing] > .ui-as-scrim { visibility: visible; pointer-events: auto; transition: opacity 300ms ease, visibility 0s; }
   :where(.dark, [data-theme="dark"]) .ui-as-app > .ui-as-scrim { background: rgba(0, 0, 0, 0.55); }
   /* The icon to open it always waits in the top left corner of the panel */
   .ui-as-app:not([data-drawer]) > .ui-as-side-open {

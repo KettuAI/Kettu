@@ -59,7 +59,7 @@ import {
   refreshLocalArtifacts,
 } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
-import { filesChanged, rewatchFiles } from '@renderer/stores/files'
+import { filesChanged, refreshWatchedFiles, rewatchFiles } from '@renderer/stores/files'
 import {
   gitHostClosed,
   loadGitTools,
@@ -86,7 +86,8 @@ import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plug
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
-import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { toast } from '@renderer/components/ui/toast'
@@ -187,11 +188,23 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       }
       const previous = useSessionsStore.getState().byId[event.summary.id]
       useSessionsStore.getState().upsert(event.summary)
-      // Refresh non-live repository summaries when an agent turn finishes in a multi-repo project.
+      // Refresh non-live repository summaries and project file trees when an agent turn finishes.
       if (previous && isActivelyRunning(previous) && !isActivelyRunning(event.summary)) {
         const owner = findProjectForSession(useProjectsStore.getState().projects, event.summary)
         if (owner && needsRepositorySummaries(owner)) {
           scheduleProjectRepositoriesRefresh(owner.path)
+        }
+        const roots = new Set<string>([sessionFolder(event.summary), event.summary.projectPath])
+        for (const folder of event.summary.folders ?? []) roots.add(folder)
+        if (event.summary.worktree?.path) roots.add(event.summary.worktree.path)
+        for (const repo of event.summary.worktree?.repositories ?? []) {
+          if (repo.path) roots.add(repo.path)
+        }
+        if (owner) {
+          for (const folder of projectFolders(owner)) roots.add(folder)
+        }
+        for (const folder of roots) {
+          if (folder) filesChanged(folder)
         }
       }
       return
@@ -218,6 +231,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'git.changed':
       receiveGitStatus(event.status)
+      return
+    case 'files.changed':
+      filesChanged(event.projectPath)
       return
     case 'git.pr':
       receiveCurrentPr(event.projectPath, event.pr)
@@ -327,9 +343,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'environment.changed':
       useAgentsStore.setState({ environment: event.info })
       break
-    case 'files.changed':
-      filesChanged(event.projectPath)
-      return
     case 'usage.changed':
       usageChanged()
       break
@@ -663,7 +676,10 @@ export function bootstrap(): Promise<unknown> {
   void Promise.allSettled([settingsReady, sessionState]).then(finishLaunch)
 
   followPageVisibility()
-  window.addEventListener('focus', refreshShownProject)
+  window.addEventListener('focus', () => {
+    refreshShownProject()
+    refreshWatchedFiles()
+  })
   document.addEventListener('visibilitychange', () => syncReferences(true))
   return Promise.allSettled([settingsReady, themesReady])
 }

@@ -43,7 +43,7 @@ import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import { keyCaps } from '@renderer/features/shell/shortcuts'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
-import { useOtherHosts } from '@renderer/stores/hosts'
+import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
@@ -323,10 +323,12 @@ function SearchPalette() {
       </div>
     )
 
+  const localHostName = useLocalHostLabel(t('hosts.thisComputer'))
+
   // What the conversation search could not reach or has not finished, under the results.
   const hostName = (hostId: string | null): string =>
     hostId === null
-      ? t('hosts.thisComputer')
+      ? localHostName
       : (others.find((host) => host.id === hostId)?.name ?? t('hosts.unknown'))
   const notes = [
     // The empty state says it already, in its own words.

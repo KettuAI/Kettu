@@ -80,17 +80,13 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(panel).not.toContain('tabs.channelsSettings')
   })
 
-  it('keeps BotWorkPanel tab icons visible on hover and focus because those tabs have no close button', () => {
+  it('keeps BotWorkPanel tab icons visible on hover and focus without reserving a close slot', () => {
     const affectCss = readFileSync(join(import.meta.dirname, '../../styles/affect.css'), 'utf8')
     expect(panel).toContain('kp-stab__icon')
     expect(panel).not.toContain('kp-stab__x')
-    expect(affectCss).toMatch(
-      /\.kp-stab:has\(\.kp-stab__x\):is\(:hover,\s*:has\(:focus-visible\)\):not\(\[data-editing\]\)\s+\.kp-stab__icon\s+>\s+:first-child\s*\{/,
-    )
-    expect(affectCss).not.toMatch(
-      /\.kp-stab:is\(:hover,\s*:has\(:focus-visible\)\):not\(\[data-editing\]\)\s+\.kp-stab__icon\s+>\s+:first-child\s*\{/,
-    )
+    expect(affectCss).not.toMatch(/\.kp-stab[^\n{]*\.kp-stab__icon\s*>\s*:first-child/)
     expect(affectCss).toContain('.kp-stab:is([data-selected], :hover) .kp-stab__icon')
+    expect(affectCss).toContain('.kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn')
   })
 
   it('keeps sidebar Bot rows flat with native ui-as-side__item instead of elevated white cards', () => {
@@ -112,5 +108,19 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(panel).toContain('useMemoryChanges(null)')
     expect(panel).toContain('[bot.id, memoryChanges]')
     expect(panel).toContain('mainSessionLastTurnEndedAt')
+  })
+
+  it('wires PromptBox, attachment pipeline, file drop overlay, and standard add menu in the Bot initial empty composer (#3221)', () => {
+    expect(workbench).toContain('<PromptBox')
+    expect(workbench).toContain('usePromptBox(')
+    expect(workbench).toContain('useAddMenu(')
+    expect(workbench).toContain('useFileDrop(')
+    expect(workbench).toContain('<DropOverlay')
+    expect(workbench).toContain('botDraftId(')
+    expect(workbench).toContain('attachmentsBlock(')
+    expect(workbench).toContain('voice={false}')
+    expect(workbench).toContain('voiceInput:')
+    expect(workbench).toContain('discardRecording:')
+    expect(workbench).toContain('useRecording:')
   })
 })

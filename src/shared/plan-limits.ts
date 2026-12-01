@@ -3,42 +3,219 @@
 import type { PlanLimit } from './agent-host'
 import type { ConfigOption } from './thread'
 
-const words = (...texts: (string | undefined)[]): Set<string> =>
-  new Set(
-    texts
-      .join(' ')
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter(Boolean),
-  )
+type ModelFamily = 'gemini' | 'claude' | 'gpt'
 
-const has = (own: Set<string>, name: string): boolean =>
-  [...words(name)].every((word) => own.has(word))
+const EFFORT_WORDS = new Set(['low', 'medium', 'high', 'xhigh', 'minimal', 'max', 'thinking'])
+const ORCHESTRATOR_CODENAMES = ['neon', 'carbon', 'argon', 'hydrogen'] as const
+const PURE_FAMILY_BRANCH: Readonly<Record<string, ModelFamily>> = {
+  gemini: 'gemini',
+  claude: 'claude',
+  gpt: 'gpt',
+  chatgpt: 'gpt',
+  openai: 'gpt',
+}
+
+const normalizeVersion = (text: string): string => text.replace(/(\d+)\.0(?=$|[^0-9])/g, '$1')
+
+const wordList = (...texts: (string | undefined)[]): string[] =>
+  texts
+    .map((text) => (text ? normalizeVersion(text) : ''))
+    .join(' ')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+
+const words = (...texts: (string | undefined)[]): Set<string> => new Set(wordList(...texts))
+
+function stripEffortTokens(tokens: readonly string[]): string[] {
+  let end = tokens.length
+  while (end > 0 && EFFORT_WORDS.has(tokens[end - 1]!)) end -= 1
+  if (end === 0 || end === tokens.length) return [...tokens]
+  const core = tokens.slice(0, end)
+  return core.some((word) => !/^\d+$/.test(word)) ? core : [...tokens]
+}
+
+function stripEffortValue(value: string): string {
+  return value
+    .replace(
+      /(?:\s*\(\s*(?:low|medium|high|xhigh|minimal|max|thinking)\s*\)|[-_\s]+(?:low|medium|high|xhigh|minimal|max|thinking))+$/i,
+      '',
+    )
+    .trim()
+}
+
+function matchesModelName(own: ReadonlySet<string>, name: string): boolean {
+  const tokens = wordList(name)
+  if (tokens.length === 0) return false
+  if (tokens.every((word) => own.has(word))) return true
+  const core = stripEffortTokens(tokens)
+  return core.length < tokens.length && core.every((word) => own.has(word))
+}
+
+function modelFamilies(tokens: ReadonlySet<string>): Set<ModelFamily> {
+  const families = new Set<ModelFamily>()
+  if (
+    tokens.has('gemini') ||
+    (tokens.has('orchestrator') && ORCHESTRATOR_CODENAMES.some((code) => tokens.has(code)))
+  ) {
+    families.add('gemini')
+  }
+  if (
+    tokens.has('claude') ||
+    tokens.has('opus') ||
+    tokens.has('sonnet') ||
+    tokens.has('haiku') ||
+    tokens.has('fable')
+  ) {
+    families.add('claude')
+  }
+  if (
+    tokens.has('gpt') ||
+    tokens.has('chatgpt') ||
+    tokens.has('openai') ||
+    tokens.has('codex') ||
+    tokens.has('o1') ||
+    tokens.has('o3') ||
+    tokens.has('o4') ||
+    [...tokens].some((word) => /^gpt\d/.test(word))
+  ) {
+    families.add('gpt')
+  }
+  return families
+}
+
+function hasFamilyOverlap(a: ReadonlySet<ModelFamily>, b: ReadonlySet<ModelFamily>): boolean {
+  if (a.size === 0 || b.size === 0) return false
+  for (const family of a) {
+    if (b.has(family)) return true
+  }
+  return false
+}
+
+function scopeBranches(scope: string): string[][] {
+  return scope
+    .replace(/\s+models?$/i, '')
+    .split(/\s*(?:,|\/|&|\band\b|\bor\b)\s*/i)
+    .map((part) => wordList(part.replace(/\s+models?$/i, '')))
+    .filter((branch) => branch.length > 0)
+}
+
+function familyPoolFamilies(branches: readonly string[][]): Set<ModelFamily> {
+  const families = new Set<ModelFamily>()
+  for (const branch of branches) {
+    if (branch.length !== 1) continue
+    const family = PURE_FAMILY_BRANCH[branch[0]!]
+    if (family) families.add(family)
+  }
+  return families
+}
+
+function matchesScopeBranches(own: ReadonlySet<string>, branches: readonly string[][]): boolean {
+  return branches.some((branch) => branch.length > 0 && branch.every((word) => own.has(word)))
+}
 
 /**
- * The windows that hold back the model `model` has chosen. A per-model weekly window, such as
- * `seven_day_fable`, counts only on a model that names it, so a used-up Fable week does not stop
- * Opus; a window naming none of the menu's models counts for all of them, and so does every
- * window when the model is not known. A group's window that lists its models counts only on
- * them, unless no group lists the chosen model.
+ * Builds a model ConfigOption focused on `value`, falling back to a synthetic select option when
+ * the agent's cached model choices are not loaded yet so model-pool filtering still runs.
+ */
+export function modelOptionForValue(
+  option: ConfigOption | undefined,
+  value: string | null | undefined,
+): ConfigOption | undefined {
+  if (typeof value !== 'string' || value.trim() === '') return undefined
+  if (option) return { ...option, value }
+  return {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value,
+    choices: [],
+  }
+}
+
+/**
+ * The windows that hold back the model `model` has chosen. A per-model window, such as
+ * `seven_day_fable` or a Codex pool, counts only on a model that names it, so a used-up Fable week
+ * does not stop Opus; a window naming none of the menu's models or families counts for all of them,
+ * and so does every window when the model is not known. Model-pool windows (such as Antigravity's
+ * Gemini Models vs Claude and GPT models) match by explicit model list, scope branch, or model
+ * family, and never fall back across disjoint model families.
  */
 export function limitsForModel(
   limits: readonly PlanLimit[],
   model: ConfigOption | undefined,
 ): PlanLimit[] {
+  const rawValue = typeof model?.value === 'string' ? model.value.trim() : ''
+  if (!rawValue) return [...limits]
   const choices = model?.choices ?? []
-  const current = choices.find((c) => c.value === model?.value)
-  if (!current) return [...limits]
-  const known = words(...choices.flatMap((c) => [c.value, c.name, c.modelId]))
-  const own = words(current.value, current.name, current.modelId, current.description)
-  const grouped = limits.some((limit) => limit.models?.some((name) => has(own, name)))
-  return limits.filter((limit) => {
-    if (limit.models?.length) return !grouped || limit.models.some((name) => has(own, name))
-    const scoped = /^seven_day_(.+)$/.exec(limit.window)
-    const names = scoped?.[1]?.split('_') ?? []
-    if (names.length === 0 || !names.every((name) => known.has(name))) return true
-    return names.every((name) => own.has(name))
+  const baseValue = stripEffortValue(rawValue).toLowerCase()
+  const current =
+    choices.find((c) => c.value === rawValue) ??
+    choices.find((c) => c.modelId === rawValue) ??
+    choices.find(
+      (c) => c.value.toLowerCase() === baseValue || c.modelId?.toLowerCase() === baseValue,
+    )
+  const known = words(rawValue, ...choices.flatMap((c) => [c.value, c.name, c.modelId]))
+  const ownIdentity = current
+    ? words(rawValue, current.value, current.name, current.modelId)
+    : words(rawValue)
+  // Only inspect choice description when the model's own id and name do not establish its family
+  // (e.g. a "Default" alias whose description names the resolved model).
+  const own =
+    modelFamilies(ownIdentity).size > 0 || !current?.description
+      ? ownIdentity
+      : words(rawValue, current.value, current.name, current.modelId, current.description)
+  const ownFamilies = modelFamilies(own)
+
+  const analyzed = limits.map((limit) => {
+    const listed = (limit.models ?? []).map((name) => name.trim()).filter(Boolean)
+    const scope = windowParts(limit).scope
+    const branches = scope ? scopeBranches(scope) : []
+    const families = modelFamilies(words(...listed, scope ?? undefined))
+    const poolFamilies = familyPoolFamilies(branches)
+    const scopeKnown =
+      branches.length > 0 && branches.some((branch) => branch.every((word) => known.has(word)))
+    const isGrouped = listed.length > 0
+    const isScoped = isGrouped || (scope !== null && (families.size > 0 || scopeKnown))
+    const exactModel = isGrouped && listed.some((name) => matchesModelName(own, name))
+    const exactScope = branches.length > 0 && matchesScopeBranches(own, branches)
+    const familyPool = hasFamilyOverlap(ownFamilies, poolFamilies)
+    const sameFamily = hasFamilyOverlap(ownFamilies, families)
+    const disjointFamily = ownFamilies.size > 0 && families.size > 0 && !sameFamily
+    return {
+      limit,
+      isGrouped,
+      isScoped,
+      exactModel,
+      exactScope,
+      familyPool,
+      sameFamily,
+      disjointFamily,
+    }
   })
+
+  const hasExactGroupedModel = analyzed.some((entry) => entry.isGrouped && entry.exactModel)
+  const hasExactGroupedScope =
+    !hasExactGroupedModel && analyzed.some((entry) => entry.isGrouped && entry.exactScope)
+  const hasFamilyGrouped =
+    !hasExactGroupedModel &&
+    !hasExactGroupedScope &&
+    analyzed.some((entry) => entry.isGrouped && (entry.familyPool || entry.sameFamily))
+
+  return analyzed
+    .filter((entry) => {
+      if (!entry.isScoped) return true
+      if (entry.isGrouped) {
+        if (hasExactGroupedModel) return entry.exactModel
+        if (hasExactGroupedScope) return entry.exactScope
+        if (hasFamilyGrouped) return entry.familyPool || entry.sameFamily
+        if (entry.disjointFamily) return false
+        return ownFamilies.size === 0
+      }
+      return entry.exactScope || entry.familyPool
+    })
+    .map((entry) => entry.limit)
 }
 
 /** What the interface names a plan window by: its length or another kind. */

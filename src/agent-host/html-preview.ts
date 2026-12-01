@@ -8,8 +8,14 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { artifactFileType } from '@shared/artifact-files'
+import {
+  checkPreviewRelativePath,
+  checkPreviewSegments,
+  HTML_PREVIEW_EXTENSION,
+  type HtmlPreviewBlockReason,
+} from '@shared/html-preview'
 import type { Platform } from '@shared/platform'
-import { invalidParams, notFound } from './errors'
+import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
 import { pathKey } from './paths'
 
@@ -22,7 +28,6 @@ export interface HtmlPreviewsDeps {
 
 const HOST = '127.0.0.1'
 const TOKEN_BYTES = 24
-const HTML = /\.html?$/i
 
 // No CORS header, so another site's page reads nothing; the token stays out of Referer headers.
 const HEADERS = {
@@ -32,22 +37,33 @@ const HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 } as const
 
-/** The path's segments, or null for one that names a dot file, climbs out or is no file name. */
-function servedSegments(segments: string[], platform: Platform): string[] | null {
-  if (segments.length === 0) return null
-  for (const segment of segments) {
-    if (segment === '' || segment.startsWith('.') || segment.includes('\0')) return null
-    if (segment.includes('/')) return null
-    // A backslash separates on Windows, and a colon is a drive or an alternate data stream.
-    if (platform === 'win32' && /[\\:]/.test(segment)) return null
+type ResolveResult =
+  | { ok: true; real: string; size: number }
+  | { ok: false; reason: HtmlPreviewBlockReason | 'not-found' }
+
+function refusedError(reason: HtmlPreviewBlockReason, relativePath: string): HostError {
+  switch (reason) {
+    case 'file-uri':
+      return invalidParams(t('files.previewFileUri', { path: relativePath }))
+    case 'outside':
+      return invalidParams(t('files.previewOutsideProject', { path: relativePath }))
+    case 'git':
+      return invalidParams(t('files.previewInsideGit', { path: relativePath }))
+    case 'sensitive':
+      return invalidParams(t('files.previewSensitive', { path: relativePath }))
+    case 'hidden-file':
+      return invalidParams(t('files.previewHiddenFile', { path: relativePath }))
+    case 'invalid-path':
+      return invalidParams(t('files.previewInvalidPath', { path: relativePath }))
   }
-  return segments
 }
 
 /**
  * Every session gets one random token, and its pages are at `/<token>/<path in its folder>`: only
- * GET and HEAD, no folder listed, nothing outside the folder and no dot file or dot folder, even
- * through a link. The tokens live in memory, so they end with the session or the host.
+ * GET and HEAD, no folder listed, nothing outside the folder, and no sensitive VCS/secret path or
+ * hidden filename, even through a link. Ordinary dot-prefixed directories inside the folder (such
+ * as `.answers/`, `.gemini/`, `.kettu/`) are served. The tokens live in memory, so they end with
+ * the session or the host.
  */
 export class HtmlPreviews {
   private server: http.Server | null = null
@@ -62,16 +78,18 @@ export class HtmlPreviews {
   async url(sessionId: string, relativePath: string): Promise<string> {
     const folder = this.deps.folderOf(sessionId)
     if (folder === null) throw notFound(t('session.notFound'))
-    const written = relativePath
-      .split(this.deps.platform === 'win32' ? /[\\/]/ : '/')
-      .filter((segment) => segment !== '' && segment !== '.')
-    const segments = servedSegments(written, this.deps.platform)
-    if (!segments) throw invalidParams(t('files.previewRefused', { path: relativePath }))
-    if (!HTML.test(segments.at(-1)!)) {
+    const checked = checkPreviewRelativePath(relativePath, this.deps.platform)
+    if (!checked.ok) throw refusedError(checked.reason, relativePath)
+    const { segments } = checked
+    if (!HTML_PREVIEW_EXTENSION.test(segments.at(-1)!)) {
       throw invalidParams(t('files.previewNotHtml', { path: relativePath }))
     }
-    if (!(await this.resolve(folder, segments))) {
-      throw notFound(t('files.notExist', { path: relativePath }))
+    const resolved = await this.resolve(folder, segments)
+    if (!resolved.ok) {
+      if (resolved.reason === 'not-found') {
+        throw notFound(t('files.notExist', { path: relativePath }))
+      }
+      throw refusedError(resolved.reason, relativePath)
     }
     const port = await this.start()
     let token = this.bySession.get(sessionId)
@@ -165,9 +183,9 @@ export class HtmlPreviews {
     } catch {
       return answer(res, 404)
     }
-    const segments = servedSegments(decoded, this.deps.platform)
-    const file = segments && (await this.resolve(folder, segments))
-    if (!file) return answer(res, 404)
+    const checked = checkPreviewSegments(decoded, this.deps.platform)
+    const file = checked.ok ? await this.resolve(folder, checked.segments) : null
+    if (!file || !file.ok) return answer(res, 404)
     res.writeHead(200, {
       ...HEADERS,
       'Content-Type': artifactFileType(file.real.replace(/\\/g, '/')),
@@ -185,12 +203,9 @@ export class HtmlPreviews {
 
   /**
    * The regular file at `segments` in the folder, by its real path, which must stay inside the
-   * folder and name no dot file or dot folder once links are followed; null otherwise.
+   * folder and pass the sensitive-path and hidden-file checks once links are followed.
    */
-  private async resolve(
-    folder: string,
-    segments: string[],
-  ): Promise<{ real: string; size: number } | null> {
+  private async resolve(folder: string, segments: string[]): Promise<ResolveResult> {
     const { platform } = this.deps
     const paths = platform === 'win32' ? path.win32 : path.posix
     let root: string
@@ -199,21 +214,18 @@ export class HtmlPreviews {
       root = await realpath(folder)
       real = await realpath(paths.join(root, ...segments))
     } catch {
-      return null
+      return { ok: false, reason: 'not-found' }
     }
     const rootKey = pathKey(root, platform)
     const prefix = rootKey.endsWith(paths.sep) ? rootKey : rootKey + paths.sep
-    if (!pathKey(real, platform).startsWith(prefix)) return null
-    if (
-      paths
-        .relative(root, real)
-        .split(paths.sep)
-        .some((segment) => segment.startsWith('.'))
-    ) {
-      return null
+    if (!pathKey(real, platform).startsWith(prefix)) {
+      return { ok: false, reason: 'outside' }
     }
+    const realSegments = paths.relative(root, real).split(paths.sep)
+    const checked = checkPreviewSegments(realSegments, platform)
+    if (!checked.ok) return checked
     const info = await stat(real).catch(() => null)
-    return info?.isFile() ? { real, size: info.size } : null
+    return info?.isFile() ? { ok: true, real, size: info.size } : { ok: false, reason: 'not-found' }
   }
 }
 

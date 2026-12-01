@@ -12,6 +12,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
+import { limitsForModel } from '@shared/plan-limits'
 import type { ContextEstimates, ContextReport } from '@shared/context'
 import type { McpToolChanges, SessionMcpServer } from '@shared/mcp-insight'
 import enCommon from '@shared/locales/en/common.json'
@@ -1350,5 +1351,72 @@ describe('ContextButton popover', () => {
       }),
     )
     expect(emptyCacheHtml).toBe('')
+  })
+
+  it('keeps tray limit warning silent for Gemini 4 Neon High when only Claude and GPT models is exhausted and flags Claude models', () => {
+    const geminiWeekly: PlanLimit = {
+      window: 'seven_day_gemini_models',
+      label: 'Weekly · Gemini Models',
+      usedPercent: 12,
+      resetsAt: 1_700_500_000_000,
+      state: 'ok',
+      observedAt: 1_700_000_000_000,
+      models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+    }
+    const claudeExhausted: PlanLimit = {
+      window: 'seven_day_claude_and_gpt_models',
+      label: 'Weekly · Claude and GPT models',
+      usedPercent: 100,
+      resetsAt: 1_700_500_000_000,
+      state: 'reached',
+      observedAt: 1_700_000_000_000,
+      models: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+    }
+    const allLimits = [geminiWeekly, claudeExhausted]
+    const choices = [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+    ]
+
+    const geminiHolding = limitsForModel(allLimits, {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-neon-high',
+      choices,
+    })
+    const geminiHtml = renderContextButton({
+      limits: allLimits,
+      holding: geminiHolding,
+      model: 'Gemini 4 Neon High',
+    })
+    expect(geminiHtml).not.toContain('kettu-tray-limit')
+    expect(geminiHtml).toContain('data-current=""')
+
+    const claudeHolding = limitsForModel(allLimits, {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'claude-opus-5-5',
+      choices,
+    })
+    const claudeHtml = renderContextButton({
+      limits: allLimits,
+      holding: claudeHolding,
+      model: 'Claude Opus 5.5',
+    })
+    expect(claudeHtml).toContain('kettu-tray-limit')
+    expect(claudeHtml).toContain('data-level="full"')
+    expect(claudeHtml).toContain('100%')
+
+    // An expired reached window does not stick on the tray warning badge.
+    const expiredHtml = renderContextButton({
+      limits: [{ ...claudeExhausted, resetsAt: 1_699_999_000_000 }],
+      holding: [{ ...claudeExhausted, resetsAt: 1_699_999_000_000 }],
+      model: 'Claude Opus 5.5',
+    })
+    expect(expiredHtml).not.toContain('kettu-tray-limit')
   })
 })

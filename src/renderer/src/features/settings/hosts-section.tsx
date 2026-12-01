@@ -1,19 +1,169 @@
-import { useRef, useState } from 'react'
-import { Add01Icon, ComputerIcon, LaptopIcon, UserSwitchIcon } from '@hugeicons/core-free-icons'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  Add01Icon,
+  ComputerIcon,
+  Edit02Icon,
+  LaptopIcon,
+  UserSwitchIcon,
+} from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
-import type { HostStatus, HostsStatus } from '@shared/remote/hosts'
+import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
+import { useRemoteStore } from '@renderer/stores/remote'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
 import { AddHostDialog } from './host-add'
-import { connectionText, platformName, routeText } from './host-text'
+import {
+  changeHost,
+  connectionText,
+  hostRowLine,
+  hostVersionText,
+  nextHostDisplayName,
+  platformName,
+} from './host-text'
 import { LoadColumns } from './host-load'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { deviceShape } from './remote-text'
-import { Pill, SetButton, Spin } from './controls'
+import { IconAction, Pill, SetButton, Spin } from './controls'
 import { GroupNote, ItemLine, ItemRow, Thing } from './rows'
+
+const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
+  event.nativeEvent.isComposing || event.keyCode === 229
+
+/**
+ * Editable computer name shown inline in the Computers list and on a host detail page.
+ * Enter or leaving the field saves; Esc restores the current name; clearing falls back to hostname.
+ */
+export function InlineHostName({
+  value,
+  placeholder,
+  label,
+  className = 'k-title-edit',
+  after,
+  onSave,
+}: {
+  value: string
+  placeholder?: string
+  label: string
+  className?: string
+  after?: ReactNode
+  onSave: (draft: string) => Promise<string | null>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(value)
+  const [error, setError] = useState<string | null>(null)
+  const pencil = useRef<HTMLButtonElement>(null)
+  const cancel = useRef(false)
+  const saving = useRef(false)
+  const live = useRef(false)
+  const returnFocus = useRef(false)
+
+  useEffect(() => {
+    if (!editing && returnFocus.current) {
+      returnFocus.current = false
+      pencil.current?.focus()
+    }
+  }, [editing])
+
+  useEffect(
+    () => () => {
+      live.current = false
+    },
+    [],
+  )
+
+  const stop = (): void => {
+    live.current = false
+    setError(null)
+    setEditing(false)
+  }
+
+  const commit = async (): Promise<void> => {
+    if (saving.current || !live.current) return
+    if (cancel.current) {
+      cancel.current = false
+      setDraft(value)
+      stop()
+      return
+    }
+    saving.current = true
+    const failed = await onSave(draft)
+    saving.current = false
+    if (!live.current) return
+    if (failed) {
+      setError(failed)
+      return
+    }
+    stop()
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (isComposing(event) || saving.current) return
+    if (event.key === 'Enter') {
+      event.stopPropagation()
+      returnFocus.current = true
+      event.currentTarget.blur()
+    } else if (event.key === 'Escape') {
+      event.stopPropagation()
+      cancel.current = true
+      returnFocus.current = true
+      event.currentTarget.blur()
+    }
+  }
+
+  return (
+    <>
+      <span className={className}>
+        {editing ? (
+          <input
+            aria-label={label}
+            aria-invalid={error !== null || undefined}
+            value={draft}
+            placeholder={placeholder}
+            autoFocus
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={256}
+            className="k-title-input"
+            onClick={(event) => event.stopPropagation()}
+            onFocus={(event) => event.currentTarget.select()}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              setError(null)
+            }}
+            onBlur={() => void commit()}
+            onKeyDown={onKeyDown}
+          />
+        ) : (
+          <span className="k-name">{value}</span>
+        )}
+        {!editing && (
+          <IconAction
+            ref={pencil}
+            label={label}
+            icon={Edit02Icon}
+            onClick={() => {
+              setDraft(value)
+              setError(null)
+              live.current = true
+              setEditing(true)
+            }}
+          />
+        )}
+        {after}
+      </span>
+      {error && (
+        <span className="k-error k-title-error" data-wrap="">
+          {error}
+        </span>
+      )}
+    </>
+  )
+}
 
 /** Add host, at the end of the list's heading. */
 export function AddHostButton() {
@@ -83,29 +233,51 @@ function HostEnd({ host }: { host: HostStatus }) {
   return online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />
 }
 
-/** This computer, first in the list; nothing to open. */
+/** This computer, first in the list; supports inline renaming synced with `remote.name`. */
 export function SelfRow({ self }: { self: HostsStatus['self'] }) {
   const { t } = useTranslation('settings')
+  const customName = useSettingsStore((s) => s.settings.remote.name)
+  const remoteSystemName = useRemoteStore((s) => s.status?.systemName ?? '')
+  const systemName = self.systemName ?? remoteSystemName
+  const shown = customName ?? (self.name || t('hosts.self.label'))
+  const original = systemName && shown !== systemName ? systemName : null
   const laptop = deviceShape({ kind: 'desktop', model: self.model }) === 'laptop'
   useLoadWatch(null)
   const live = useLiveLoad(null)
+  const saveSelfName = async (draft: string): Promise<string | null> => {
+    const next = nextLocalHostName(customName, systemName, draft)
+    if (!next.changed) return null
+    try {
+      await window.kettu.settings.update({ remote: { name: next.value } })
+      return null
+    } catch (err) {
+      return errorMessage(err)
+    }
+  }
   return (
     <div className="ui-sg-row">
       <Thing
         mark={<Icon icon={laptop ? LaptopIcon : ComputerIcon} size={20} />}
         name={
-          <span className="k-host-title">
-            <span className="k-name">{self.name || t('hosts.self.label')}</span>
-            <Pill>{t('hosts.self.badge')}</Pill>
-          </span>
+          <InlineHostName
+            value={shown}
+            placeholder={systemName || t('hosts.self.label')}
+            label={t('hosts.rename.self')}
+            className="k-host-title"
+            after={<Pill>{t('hosts.self.badge')}</Pill>}
+            onSave={saveSelfName}
+          />
         }
       >
         <ItemLine>
           {[
             t('hosts.self.label'),
+            original,
             platformName(self.platform),
-            t('hosts.version', { version: self.version }),
-          ].join(' · ')}
+            hostVersionText(t, self.version),
+          ]
+            .filter((part): part is string => !!part)
+            .join(' \u00b7 ')}
         </ItemLine>
       </Thing>
       {live && (
@@ -117,19 +289,34 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
   )
 }
 
-/** A known host in the list, which opens its page. */
+/** A known host in the list, which opens its page and supports inline display-name editing. */
 export function HostRow({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
+  const selfVersion = useHostsStore((s) => s.status?.self.version ?? null)
+  const displayName = hostDisplayName(host)
+  const saveDisplayName = async (draft: string): Promise<string | null> => {
+    const next = nextHostDisplayName(host.displayName, host.name, draft)
+    if (!next.changed) return null
+    return changeHost(t, host, () => window.kettu.hosts.setDisplayName(host.id, next.value))
+  }
   return (
     <ItemRow
       item={host.id}
-      label={host.name}
+      label={displayName}
       onOpen={() => openSettingsItem('hosts', host.id)}
       tile={<DeviceTile icon={<HostIcon platform={host.platform} />} />}
-      name={<span className="k-name">{host.name}</span>}
+      name={
+        <InlineHostName
+          value={displayName}
+          placeholder={host.name}
+          label={t('hosts.rename.host', { name: displayName })}
+          className="k-host-title"
+          onSave={saveDisplayName}
+        />
+      }
       right={<HostEnd host={host} />}
     >
-      <ItemLine>{routeText(t, host)}</ItemLine>
+      <ItemLine>{hostRowLine(t, host, selfVersion)}</ItemLine>
     </ItemRow>
   )
 }
