@@ -1725,9 +1725,8 @@ li[data-row-exit='dust'] > * {
   display: none;
 }
 .kp-stab {
-  --stab-wait: 70ms;
-  --stab-in: 180ms;
-  --stab-out: 140ms;
+  --stab-in: 140ms;
+  --stab-out: 120ms;
   position: relative;
   isolation: isolate;
   display: inline-flex;
@@ -1784,12 +1783,16 @@ li[data-row-exit='dust'] > * {
   text-align: left;
   outline: none;
 }
+/* Reserve the right-side close slot on closable tabs (and while renaming) so hover never shifts text. */
+.kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
+  padding-right: 24px;
+}
 .kp-stab__btn:focus-visible,
 .kp-stab__x:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
-/* The kind's icon, where the close button takes its place on hover. */
+/* The kind's icon stays visible and stable on hover and focus; the close button lives on the right. */
 .kp-stab__icon {
   position: relative;
   display: grid;
@@ -1883,13 +1886,12 @@ li[data-row-exit='dust'] > * {
   color: var(--text-primary);
 }
 
-/* The close button lies over the icon's square: the icon shrinks into a blur as the button grows
-   out of it. Entering waits a moment, so sweeping the pointer along the row does not flash it on
-   every tab; leaving turns back at once. Only that square closes. */
+/* The close button lives on the right edge, revealed only on tab hover or keyboard focus so
+   active and inactive tabs stay calm at rest and clicking near the left icon never closes a tab. */
 .kp-stab__x {
   position: absolute;
   top: 5px;
-  left: 6px;
+  right: 4px;
   display: grid;
   place-items: center;
   width: 18px;
@@ -1898,7 +1900,8 @@ li[data-row-exit='dust'] > * {
   color: var(--text-tertiary);
   opacity: 0;
   visibility: hidden;
-  transform: scale(0.5);
+  pointer-events: none;
+  transform: scale(0.82);
   outline: none;
   transition:
     opacity var(--stab-out) var(--ease-out-quint),
@@ -1907,34 +1910,36 @@ li[data-row-exit='dust'] > * {
     background-color 120ms ease,
     color 120ms ease;
 }
-.kp-stab__icon > :first-child {
-  transition:
-    opacity var(--stab-out) var(--ease-out-quint),
-    transform var(--stab-out) var(--ease-out-quint),
-    filter var(--stab-out) var(--ease-out-quint);
-}
-.kp-stab:is(:hover, :has(:focus-visible)):not([data-editing]) .kp-stab__x {
+.kp-stab:is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging]) .kp-stab__x {
   opacity: 1;
   visibility: visible;
+  pointer-events: auto;
   transform: none;
   transition:
-    opacity var(--stab-in) var(--ease-out-quint) var(--stab-wait),
-    transform var(--stab-in) var(--ease-out-quint) var(--stab-wait),
-    visibility 0s linear var(--stab-wait),
+    opacity var(--stab-in) var(--ease-out-quint),
+    transform var(--stab-in) var(--ease-out-quint),
+    visibility 0s linear 0s,
     background-color 120ms ease,
     color 120ms ease;
 }
-/* Only fade the tab icon out when a close button exists to take its place. */
-.kp-stab:has(.kp-stab__x):is(:hover, :has(:focus-visible)):not([data-editing])
-  .kp-stab__icon
-  > :first-child {
-  opacity: 0;
-  transform: scale(0.5);
-  filter: blur(2px);
+/* Status dots share the right-side close slot at rest and cross-fade out when close appears. */
+.kp-stab:has(.kp-stab__x) .kp-stab__dot {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
   transition:
-    opacity var(--stab-in) var(--ease-out-quint) var(--stab-wait),
-    transform var(--stab-in) var(--ease-out-quint) var(--stab-wait),
-    filter var(--stab-in) var(--ease-out-quint) var(--stab-wait);
+    opacity var(--stab-out) var(--ease-out-quint),
+    transform var(--stab-out) var(--ease-out-quint);
+}
+.kp-stab:has(.kp-stab__x):is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging])
+  .kp-stab__dot {
+  opacity: 0;
+  transform: translateY(-50%) scale(0.5);
+  transition:
+    opacity var(--stab-in) var(--ease-out-quint),
+    transform var(--stab-in) var(--ease-out-quint);
 }
 .kp-stab__x:hover {
   background: var(--bg-selected);
@@ -1951,7 +1956,7 @@ li[data-row-exit='dust'] > * {
 }
 .kp-stabs[data-tight]:not([data-measuring])
   .kp-stab:not([data-selected])
-  :is(.kp-stab__name, .kp-stab__code, .kp-stab__dot, .kp-stab__x) {
+  :is(.kp-stab__name, .kp-stab__code, .kp-stab__needs, .kp-stab__dot, .kp-stab__x) {
   display: none;
 }
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__badge {
@@ -1961,11 +1966,6 @@ li[data-row-exit='dust'] > * {
 .kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-selected] {
   flex: 0 1 auto;
   min-width: 72px;
-}
-.kp-stabs[data-tight] .kp-stab:not([data-selected]):hover .kp-stab__icon > :first-child {
-  opacity: 1;
-  transform: none;
-  filter: none;
 }
 
 /* Who uses the tab, on the whole of it: the agent's tint and glow breathe slowly, a step it asks
@@ -2050,7 +2050,9 @@ li[data-row-exit='dust'] > * {
     opacity: 0.5;
   }
   .kp-stab__x,
-  .kp-stab__icon > :first-child {
+  .kp-stab__dot,
+  .kp-ftab__close,
+  .kp-ftab__dirty {
     transition: none !important;
   }
 }
@@ -2065,7 +2067,8 @@ li[data-row-exit='dust'] > * {
   .kp-stab:is([data-control='agent'], [data-control='asks'])::after {
   opacity: 0.5;
 }
-:root[data-reduce-motion='always'] :is(.kp-stab__x, .kp-stab__icon > :first-child) {
+:root[data-reduce-motion='always']
+  :is(.kp-stab__x, .kp-stab__dot, .kp-ftab__close, .kp-ftab__dirty) {
   transition: none;
 }
 .kp-tablist__mark {
@@ -3632,8 +3635,14 @@ li[data-row-exit='dust'] > * {
   min-width: 0;
   height: 100%;
   padding: 0 4px 0 5px;
+  border-radius: inherit;
   font-size: 12px;
   outline: none;
+}
+.kp-ftab__btn:focus-visible,
+.kp-ftab__close:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
 }
 .kp-ftab__icon {
   display: inline-flex;
@@ -3667,12 +3676,24 @@ li[data-row-exit='dust'] > * {
   line-height: 1;
   color: var(--control-on);
 }
+/* Dirty indicator shares the right-side close slot at rest and cross-fades out on hover or focus. */
 .kp-ftab__dirty {
-  flex: none;
+  position: absolute;
+  top: 50%;
+  right: 10px;
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: var(--text-tertiary);
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition:
+    opacity var(--duration-fast) var(--ease-out-quint),
+    transform var(--duration-fast) var(--ease-out-quint);
+}
+.kp-ftab:is(:hover, :has(:focus-visible)):not([data-dragging]) .kp-ftab__dirty {
+  opacity: 0;
+  transform: translateY(-50%) scale(0.5);
 }
 .kp-ftab__close {
   display: grid;
@@ -3681,20 +3702,33 @@ li[data-row-exit='dust'] > * {
   width: 18px;
   height: 18px;
   border-radius: 5px;
-  color: var(--text-disabled);
+  color: var(--text-tertiary);
   opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(0.82);
+  outline: none;
   transition:
-    opacity var(--duration-fast) ease,
+    opacity var(--duration-fast) var(--ease-out-quint),
+    transform var(--duration-fast) var(--ease-out-quint),
+    visibility 0s linear var(--duration-fast),
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kp-ftab:hover .kp-ftab__close,
-.kp-ftab[data-selected] .kp-ftab__close,
-.kp-ftab:focus-within .kp-ftab__close {
+.kp-ftab:is(:hover, :has(:focus-visible)):not([data-dragging]) .kp-ftab__close {
   opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition:
+    opacity var(--duration-fast) var(--ease-out-quint),
+    transform var(--duration-fast) var(--ease-out-quint),
+    visibility 0s linear 0s,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
 }
 .kp-ftab__close:hover {
-  background: var(--bg-hover);
+  background: var(--bg-selected);
   color: var(--text-primary);
 }
 
