@@ -224,11 +224,13 @@ export const WORKFLOW_TOOLS: Tool[] = [
     title: 'Pick who does the next steps',
     description:
       'Picks the agent, model and effort for each step your report listed, from the facts it ' +
-      "gave: what each step needs (a role's suggestions are only hints), the pace, the agents " +
-      'you may pick with their models, ' +
-      "efforts and plan limits, Kettu's notes on the models and who did the step before. Give a " +
-      'one-line reason for each. Kettu checks that each pick can run, never whether it is a good ' +
-      'one; a refused pick says why.',
+      "gave: what each step needs (a role's suggestions are only hints), the pace, the task's " +
+      'inherited main-session model and effort, the agents you may pick with their models, ' +
+      "efforts and plan limits, Kettu's notes on the models and who did the step before. Omit " +
+      'model and effort (or pass null) to inherit the main session model and effort when offered ' +
+      'by the chosen agent, or fall back to its configured/default model; only pass model or ' +
+      'effort to override them for that step. Give a one-line reason for each. Kettu checks that ' +
+      'each pick can run, never whether it is a good one; a refused pick says why.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -241,8 +243,20 @@ export const WORKFLOW_TOOLS: Tool[] = [
             properties: {
               step: { type: 'string', maxLength: ID_CHARS },
               agent: { type: 'string', maxLength: ID_CHARS, description: 'An agent id.' },
-              model: { type: ['string', 'null'], maxLength: 200 },
-              effort: { type: ['string', 'null'], maxLength: 64 },
+              model: {
+                type: ['string', 'null'],
+                maxLength: 200,
+                description:
+                  'Optional model override; omit or pass null to inherit the main session model ' +
+                  'when offered by the chosen agent, or fall back to its default model.',
+              },
+              effort: {
+                type: ['string', 'null'],
+                maxLength: 64,
+                description:
+                  'Optional effort override; omit or pass null to inherit the main session ' +
+                  'effort when offered for that model.',
+              },
               reason: { type: 'string', minLength: 1, maxLength: PICK_REASON_CHARS },
             },
             required: ['step', 'agent', 'reason'],

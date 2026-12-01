@@ -371,6 +371,7 @@ import type {
   TaskSessionHooksRef,
   TaskStepStart,
 } from './workflow/engine'
+import { workflowOptionsFromConfig } from './workflow/host-agents'
 import {
   attachmentText,
   denialAnswer,
@@ -8191,7 +8192,7 @@ export class SessionManager {
     this.deps.task?.current?.sessionCreated(live.id, params.task)
     if (worktree && params.prepare) this.prepareWorktree(projectPath, worktree)
     try {
-      live.startValues = params.options
+      live.startValues = { ...params.options }
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -8830,8 +8831,11 @@ export class SessionManager {
         pathKey(live.record.projectPath, this.deps.platform),
       ) ?? []
     // A remembered value that a later change outside Kettu replaced is not set again.
-    for (const { option, wanted } of replaced) {
-      if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
+    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults.
+    if (live.record.origin !== 'task') {
+      for (const { option, wanted } of replaced) {
+        if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
+      }
     }
     this.update(live, {
       acpSessionId: setup.sessionId,
@@ -8840,7 +8844,7 @@ export class SessionManager {
     })
     this.save(live)
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
-      remember: live.record.startedBy === undefined,
+      remember: live.record.startedBy === undefined && live.record.origin !== 'task',
       stop: () => gone() || runtime.connection.isClosed,
     })
     if (gone()) {
@@ -17530,6 +17534,27 @@ export class SessionManager {
       options[option.id] = option.value
     }
     return options
+  }
+
+  /**
+   * The model and reasoning-effort options inherited from `sourceSessionId` for a workflow step
+   * starting on `targetAgentId`. Reads memory when live and falls back to the stored thread when
+   * closed; cross-agent starts only inherit the source model when `targetAgentId` offers it.
+   */
+  async workflowOptions(
+    sourceSessionId: string,
+    targetAgentId: AgentId,
+  ): Promise<Record<string, string | boolean>> {
+    const record = this.live.get(sourceSessionId)?.record ?? this.records.get(sourceSessionId)
+    if (!record) return {}
+    const config = await this.toolConfig(record)
+    return workflowOptionsFromConfig(
+      record.agentId,
+      config,
+      record.model ?? null,
+      targetAgentId,
+      this.deps.options?.get(targetAgentId) ?? null,
+    )
   }
 
   /**

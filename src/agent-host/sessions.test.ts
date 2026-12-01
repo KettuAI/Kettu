@@ -7245,3 +7245,218 @@ describe('compaction and context synchronization', () => {
     expect(afterSwitch.session.usage?.used).toBe(0)
   })
 })
+
+describe('SessionManager workflow model inheritance', () => {
+  it('resolves inherited model and effort for live and closed source sessions, falls back cross-agent, and keeps step picks out of remembered options', async () => {
+    const repo = path.join(dir, 'repo')
+    await mkdir(repo, { recursive: true })
+
+    const makeClaudeConfig = (model = 'sonnet', effort = 'medium', mode = 'acceptEdits') => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: mode,
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: model,
+        choices: [
+          { value: 'sonnet', name: 'Sonnet' },
+          { value: 'opus', name: 'Opus' },
+        ],
+      },
+      {
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        value: effort,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ]
+
+    const makeCodexConfig = (model = 'gpt-5', effort = 'medium') => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: model,
+        choices: [
+          { value: 'gpt-5', name: 'GPT-5' },
+          { value: 'gpt-5-codex', name: 'GPT-5 Codex' },
+        ],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Effort',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        value: effort,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ]
+
+    let seq = 0
+    const configs = new Map<
+      string,
+      ReturnType<typeof makeClaudeConfig> | ReturnType<typeof makeCodexConfig>
+    >()
+    const connectionFor = (agentId: 'claude-code' | 'codex') => ({
+      newSession: vi.fn(async () => {
+        const sessionId = `${agentId}-${++seq}`
+        const config = agentId === 'codex' ? makeCodexConfig() : makeClaudeConfig()
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((option) =>
+          option.id === optionId ? { ...option, value } : option,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn', tokens: null, models: null })),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      isClosed: false,
+    })
+    const connections = {
+      'claude-code': connectionFor('claude-code'),
+      codex: connectionFor('codex'),
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'codex',
+      assertEnabled: () => {},
+      name: (id: string) => (id === 'codex' ? 'Codex' : 'Claude Code'),
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({
+        capabilities: { prompt: { image: false, audio: false, embeddedContext: false } },
+        limits: [],
+      }),
+      runtime: (id: 'claude-code' | 'codex') => ({
+        agentId: id,
+        init: { capabilities: { closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+      ensureReady: async (id: 'claude-code' | 'codex') => ({
+        agentId: id,
+        init: { capabilities: { closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+    }
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    optionsStore.started('codex', makeCodexConfig(), repo)
+    optionsStore.chose(
+      'codex',
+      makeCodexConfig()[0]!,
+      'gpt-5-codex',
+      makeCodexConfig('gpt-5-codex', 'high'),
+    )
+    optionsStore.chose(
+      'codex',
+      makeCodexConfig()[1]!,
+      'high',
+      makeCodexConfig('gpt-5-codex', 'high'),
+    )
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      write: async (id, change) => {
+        const prev = storedThreads.get(id)
+        const session = change.session ?? prev?.session
+        if (!session) return
+        storedThreads.set(id, {
+          head: structuredClone(change.head),
+          session: structuredClone(session),
+          entries: structuredClone(change.entries),
+          setAside: structuredClone(change.setAside ?? prev?.setAside ?? []),
+        })
+      },
+      load: async (id) => structuredClone(storedThreads.get(id) ?? null),
+      putOrigin: async () => undefined,
+    }
+
+    const { sessions } = manager({}, { agents, options: optionsStore, threads })
+    await sessions.load()
+
+    const main = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: { mode: 'bypassPermissions', model: 'opus', effort: 'high' },
+    })
+
+    // Live source session: same-agent inherits model and effort (never permission mode).
+    expect(await sessions.workflowOptions(main.id, 'claude-code')).toEqual({
+      model: 'opus',
+      effort: 'high',
+    })
+
+    // Cross-agent without opus falls back safely to codex's configured remembered options.
+    expect(await sessions.workflowOptions(main.id, 'codex')).toEqual({
+      model: 'gpt-5-codex',
+      reasoning_effort: 'high',
+    })
+
+    // Step session created with explicit override must not mutate caller options or clobber
+    // remembered tray options.
+    const stepInputOptions: Record<string, string | boolean> = { model: 'sonnet', effort: 'low' }
+    await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: stepInputOptions,
+      prompt: 'Run step',
+      title: 'Task - Build',
+      task: { taskId: 't-000000000001', stepId: 'build', roundId: 'r1-000001' },
+    })
+    expect(stepInputOptions).toEqual({ model: 'sonnet', effort: 'low' })
+    expect(optionsStore.rememberedOf('claude-code')).toEqual({ model: 'opus', effort: 'high' })
+
+    // Reloaded/closed source session restores both model and effort from the persisted thread,
+    // and still falls back to record.model if the thread store is unavailable.
+    sessions.shutdown()
+    await sessions.flush()
+    const { sessions: reloaded } = manager({}, { agents, options: optionsStore, threads })
+    await reloaded.load()
+    expect(await reloaded.workflowOptions(main.id, 'claude-code')).toEqual({
+      model: 'opus',
+      effort: 'high',
+    })
+    const { sessions: withoutThreads } = manager({}, { agents, options: optionsStore })
+    await withoutThreads.load()
+    expect(await withoutThreads.workflowOptions(main.id, 'claude-code')).toEqual({
+      model: 'opus',
+    })
+    expect(await reloaded.workflowOptions('missing-session', 'claude-code')).toEqual({})
+    await optionsStore.flush()
+  })
+})

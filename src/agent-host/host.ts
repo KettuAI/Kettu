@@ -2638,6 +2638,7 @@ export class AgentHost {
       },
       optionsOf: (pick) => optionsOfPick(this.agentOptions.get(pick.agentId), pick),
       pickOf: (agentId, values) => pickOfOptions(this.agentOptions.get(agentId), agentId, values),
+      sourceOptions: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
       events: {
         changed: (task) => this.broadcast({ type: 'task.changed', task }),
         removed: (taskId) => this.broadcast({ type: 'task.removed', taskId }),
@@ -2742,6 +2743,7 @@ export class AgentHost {
       sessions: {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
+        optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
       isRepo: (projectPath) => taskGit.isRepo(projectPath),

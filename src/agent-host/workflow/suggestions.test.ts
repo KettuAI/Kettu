@@ -96,6 +96,8 @@ function harness(
     tools?: SuggestedTool[]
     /** The drafts tasks ran on. */
     draftIds?: Set<string>
+    /** Inherited options resolved from the source session for a target agent. */
+    sessionOptions?: (sessionId: string, agentId: string) => Record<string, string | boolean>
   } = {},
 ) {
   const kept = { mcp: [] as MarketServer[], skills: [] as MarketSkill[] }
@@ -227,6 +229,7 @@ function harness(
     sessions: {
       agentOf: () => 'claude-code' as const,
       projectOf: () => '/repo',
+      ...(options.sessionOptions ? { optionsOf: options.sessionOptions } : {}),
       tell: async (sessionId: string, text: string) => {
         told.push({ sessionId, text })
       },
@@ -498,6 +501,53 @@ describe('a workflow card', () => {
     const plain = await h.suggestions.draft('chat', TEXT.replace(SERVER, 'not-installed'))
     expect(plain).toMatchObject({
       problems: [{ message: expect.stringContaining('not-installed') }],
+    })
+  })
+
+  it('inherits the source session model and effort when Start omits options, respects explicit overrides, and falls back cross-agent', async () => {
+    const plain = TEXT.replace(`      mcp: [${SERVER}]\n`, '').replace(
+      `      skills: [${SKILL}]\n`,
+      '',
+    )
+    const h = harness({
+      sessionOptions: (sessionId, agentId): Record<string, string | boolean> => {
+        if (sessionId !== 'chat') return {}
+        if (agentId === 'claude-code') return { model: 'opus', effort: 'high' }
+        return { model: 'gpt-5-codex' }
+      },
+    })
+    await h.suggestions.load()
+    const draft = await h.suggestions.draft('chat', plain)
+    if (!('draftId' in draft)) throw new Error('The draft did not read')
+
+    // Same agent with omitted options inherits the main session model and effort.
+    const card1 = await h.suggestions.suggest('chat', { ...SUGGEST, workflowId: draft.draftId })
+    await (
+      await h.suggestions.start(card1.id, {})
+    ).done
+    expect(h.started[0]!.params).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'opus', effort: 'high' },
+    })
+
+    // Explicit model override wins and does not leak the old model effort.
+    const card2 = await h.suggestions.suggest('chat', { ...SUGGEST, workflowId: draft.draftId })
+    await (
+      await h.suggestions.start(card2.id, { options: { model: 'sonnet' } })
+    ).done
+    expect(h.started[1]!.params).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+    })
+
+    // Cross-agent start asks the host for options compatible with the target agent.
+    const card3 = await h.suggestions.suggest('chat', { ...SUGGEST, workflowId: draft.draftId })
+    await (
+      await h.suggestions.start(card3.id, { agentId: 'codex' })
+    ).done
+    expect(h.started[2]!.params).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt-5-codex' },
     })
   })
 })

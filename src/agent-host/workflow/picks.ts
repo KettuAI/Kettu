@@ -3,6 +3,8 @@
 // pick is a good one, and never picks itself.
 
 import type { AgentAccount, PlanLimit, RoleSuggests } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
+import { carriedEffort } from '@shared/effort'
 import type {
   BlockedReason,
   CheckLine,
@@ -80,7 +82,13 @@ export interface PickFacts {
     role?: RoleHint
     reviews: { stepId: string; name: string; agentId: AgentId; model: string | null }[]
   }[]
-  task: { text: string; pace: Pace; paceReason: string | null }
+  task: {
+    text: string
+    pace: Pace
+    paceReason: string | null
+    /** The starting/main session agent, model and effort inherited when a pick omits them. */
+    inherited?: StepPick | null
+  }
   agents: {
     id: AgentId
     name: string
@@ -121,6 +129,66 @@ export function reachedLimit(limits: readonly PlanLimit[], now: number): PlanLim
 function effortsOf(agent: WorkflowAgent, model: string | null): string[] | null {
   if (agent.models === null || model === null) return agent.efforts
   return agent.models.find((m) => m.value === model)?.efforts ?? agent.efforts
+}
+
+/**
+ * Resolves a step pick against the task's inherited main/starting pick and target agent:
+ * - Explicit step model overrides (`pick.model !== null`) are always preserved.
+ * - Omitted models (`pick.model === null`) inherit `inherited.model` on the same agent (when not
+ *   known to be missing from its model list) or on another agent that explicitly lists that model
+ *   (avoiding cross-harness `default` collisions); otherwise they stay `null` so the target agent
+ *   safely falls back to its own configured/default model.
+ * - Omitted efforts (`pick.effort === null`) inherit `inherited.effort` when the step runs on the
+ *   inherited model (on a compatible agent) and the target model offers that effort or a nearest
+ *   lower level via `carriedEffort`. Never attaches an effort level the target model lacks.
+ */
+export function resolveStepPick(
+  pick: StepPick,
+  inherited: StepPick | null,
+  agent: WorkflowAgent | undefined,
+): StepPick {
+  if (!inherited) return { ...pick }
+  const sameAgent = pick.agentId === inherited.agentId
+  const sameHarness = harnessOf(pick.agentId) === harnessOf(inherited.agentId)
+
+  let model = pick.model
+  let inheritedModelApplied = false
+  if (model === null && inherited.model !== null) {
+    if (sameAgent) {
+      if (
+        !agent ||
+        agent.models === null ||
+        agent.models.some((m) => m.value === inherited.model)
+      ) {
+        model = inherited.model
+        inheritedModelApplied = true
+      }
+    } else if (
+      agent?.models !== null &&
+      agent?.models !== undefined &&
+      (inherited.model !== 'default' || sameHarness) &&
+      agent.models.some((m) => m.value === inherited.model)
+    ) {
+      model = inherited.model
+      inheritedModelApplied = true
+    }
+  }
+
+  let effort = pick.effort
+  const matchesInheritedModel =
+    inheritedModelApplied ||
+    (sameAgent && inherited.model !== null && model === inherited.model) ||
+    (sameAgent && inherited.model === null && model === null)
+  if (effort === null && inherited.effort !== null && matchesInheritedModel) {
+    const offeredEfforts = agent ? effortsOf(agent, model) : null
+    if (offeredEfforts !== null && offeredEfforts.length > 0) {
+      effort = carriedEffort(offeredEfforts, inherited.effort)
+    } else if (sameAgent && (!agent || (agent.models === null && agent.efforts === null))) {
+      effort = inherited.effort
+    }
+  }
+
+  return { agentId: pick.agentId, model, effort }
 }
 
 /** Why a person cannot do a step now, or null when they can. */
@@ -173,8 +241,8 @@ export interface PickInput {
 }
 
 /**
- * Checks one pick. `allowed` says whether Auto may pick an agent; `candidates` are the agents it
- * may pick, for the one exception to a review by the same agent and model.
+ * Checks one pick. `allowed` says whether Auto may pick an agent; `inherited` is the task's
+ * starting/main session pick used to fill omitted model/effort when offered by the chosen agent.
  */
 export function checkPick(
   pick: PickInput,
@@ -183,18 +251,24 @@ export function checkPick(
   agents: readonly WorkflowAgent[],
   allowed: (agent: WorkflowAgent) => boolean,
   now: number,
-): { lines: CheckLine<PickCheck>[]; reviewShared: boolean } {
+  inherited: StepPick | null = null,
+): { lines: CheckLine<PickCheck>[]; reviewShared: boolean; resolved: StepPick } {
   const lines: CheckLine<PickCheck>[] = []
   const line = (check: PickCheck, ok: boolean, detail: string | null = null) =>
     lines.push({ check, ok, detail: ok ? null : detail })
+  const raw: StepPick = {
+    agentId: pick.agent as AgentId,
+    model: pick.model,
+    effort: pick.effort,
+  }
   const agent = agents.find((a) => a.id === pick.agent)
   if (!agent || agent.missing) {
     line('agent', false, `No agent "${pick.agent}" is installed; pick one the facts list.`)
-    return { lines, reviewShared: false }
+    return { lines, reviewShared: false, resolved: raw }
   }
   if (agent.disabled) {
     line('agent', false, `${agent.name} is turned off in Settings.`)
-    return { lines, reviewShared: false }
+    return { lines, reviewShared: false, resolved: raw }
   }
   if (!STEP_HARNESSES.has(agent.harness)) {
     line(
@@ -202,32 +276,41 @@ export function checkPick(
       false,
       `${agent.name} cannot do workflow steps; only Claude Code, Codex and Pi agents can.`,
     )
-    return { lines, reviewShared: false }
+    return { lines, reviewShared: false, resolved: raw }
   }
   line('agent', true)
   line('allowed', allowed(agent), `The user does not let Auto pick ${agent.name}.`)
-  if (agent.models === null) {
+  const resolved = resolveStepPick(raw, inherited, agent)
+  if (pick.model === null) {
+    // Leaving model out inherits the main/starting session's model when offered, or falls back to
+    // the chosen agent's configured/default model.
+    line('model', true)
+  } else if (agent.models === null) {
+    const matchesInherited =
+      inherited !== null && agent.id === inherited.agentId && pick.model === inherited.model
     line(
       'model',
-      pick.model === null,
+      matchesInherited,
       `Kettu does not know ${agent.name}'s models yet; leave model out.`,
     )
   } else {
     const listed = agent.models.map((m) => m.value)
     line(
       'model',
-      pick.model !== null && listed.includes(pick.model),
+      listed.includes(pick.model),
       `${agent.name} lists these models: ${listed.join(', ')}.`,
     )
   }
-  const efforts = effortsOf(agent, pick.model)
-  if (efforts === null || efforts.length === 0) {
-    line('effort', pick.effort === null, `${agent.name} offers no effort here; leave effort out.`)
+  const efforts = effortsOf(agent, resolved.model)
+  if (pick.effort === null) {
+    // Omitted effort inherits a compatible level or leaves the model's own default.
+    line('effort', true)
+  } else if (efforts === null || efforts.length === 0) {
+    line('effort', false, `${agent.name} offers no effort here; leave effort out.`)
   } else {
-    // No effort leaves the model's own default.
     line(
       'effort',
-      pick.effort === null || efforts.includes(pick.effort),
+      efforts.includes(pick.effort),
       `The efforts offered here are: ${efforts.join(', ')}; or leave effort out.`,
     )
   }
@@ -237,7 +320,7 @@ export function checkPick(
     agent.kettu,
     `Kettu's MCP server is off for ${agent.name}, so it could not report the step.`,
   )
-  const reached = reachedLimit(agent.limits(pick.model), now)
+  const reached = reachedLimit(agent.limits(resolved.model), now)
   line(
     'limit',
     reached === null,
@@ -248,7 +331,7 @@ export function checkPick(
   )
   let reviewShared = false
   const same = reviewed(task, step).filter(
-    (done) => done.agentId === agent.id && done.model === pick.model,
+    (done) => done.agentId === agent.id && done.model === resolved.model,
   )
   if (same.length > 0) {
     // The one exception: no other agent and model may do it.
@@ -270,13 +353,13 @@ export function checkPick(
     line(
       'review',
       reviewShared,
-      `${agent.name} with ${pick.model ?? 'its default model'} did the step this one reviews; ` +
+      `${agent.name} with ${resolved.model ?? 'its default model'} did the step this one reviews; ` +
         'pick another agent, or another model when no other agent is allowed.',
     )
   } else {
     line('review', true)
   }
-  return { lines, reviewShared }
+  return { lines, reviewShared, resolved }
 }
 
 function median(values: number[]): number | null {
@@ -337,6 +420,7 @@ export function factsFor(
   allowed: (agent: WorkflowAgent) => boolean,
   history: (stepId: string) => PickFacts['history'],
   roles: ReadonlyMap<string, RoleHint> = new Map(),
+  inherited: StepPick | null = null,
 ): PickFacts {
   const offered = agents.filter(
     (agent) =>
@@ -355,7 +439,12 @@ export function factsFor(
         name: task.workflow.steps.find((s) => s.id === done.stepId)?.name ?? done.stepId,
       })),
     })),
-    task: { text: task.text, pace: task.pace, paceReason: task.paceReason },
+    task: {
+      text: task.text,
+      pace: task.pace,
+      paceReason: task.paceReason,
+      ...(inherited ? { inherited: { ...inherited } } : {}),
+    },
     agents: offered.map((agent) => ({
       id: agent.id,
       name: agent.name,
