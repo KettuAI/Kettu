@@ -1,34 +1,106 @@
-// Pull request authors' and the Kettu account's avatars. The CSP blocks remote images, so main
-// fetches each picture from the avatar hosts alone and hands it to the renderer as a data: URL.
+// Pull request authors', commit authors', and the Kettu account's avatars. The CSP blocks remote
+// images, so main fetches each picture from trusted avatar hosts alone and hands it to the
+// renderer as a data: URL.
 
 import { createLogger, describeError } from './log'
 import { readBody } from './theme-catalog'
 
 const log = createLogger('avatars')
 
-const AVATAR_HOST = 'avatars.githubusercontent.com'
-// The card draws a 20 px avatar, so 64 px is sharp at 3x.
+const GITHUB_AVATAR_HOST = 'avatars.githubusercontent.com'
+const GITHUB_WEB_HOST = 'github.com'
+const GITHUB_PNG_PATH = /^\/([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)\.png$/
+const GRAVATAR_HOSTS: ReadonlySet<string> = new Set([
+  'www.gravatar.com',
+  'gravatar.com',
+  'secure.gravatar.com',
+])
+const GRAVATAR_AVATAR_PATH = /^\/avatar\/([0-9a-f]{64}|[0-9a-f]{32})$/i
+// The card and graph rows draw 18-20 px avatars, so 64 px stays sharp at 3x.
 const AVATAR_SIZE = '64'
 const MAX_BYTES = 100 * 1024
-const CACHE_SIZE = 200
+const CACHE_SIZE = 300
+const MISS_CACHE_SIZE = 500
+const MISS_TTL_MS = 10 * 60_000
 const TIMEOUT_MS = 15_000
 const TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 
 export type AvatarFetch = (url: string, init: RequestInit) => Promise<Response>
 
-/** What main fetches for an avatar URL, at 64 px; null when it is not on GitHub's avatar host. */
-export function avatarRequestUrl(raw: string): string | null {
-  let url: URL
-  try {
-    url = new URL(raw)
-  } catch {
+function githubAvatarCdnUrl(raw: string, size = AVATAR_SIZE): string | null {
+  const url = URL.parse(raw)
+  if (
+    !url ||
+    url.protocol !== 'https:' ||
+    url.host !== GITHUB_AVATAR_HOST ||
+    url.username ||
+    url.password
+  ) {
     return null
   }
-  if (url.protocol !== 'https:' || url.host !== AVATAR_HOST || url.username || url.password) {
-    return null
-  }
-  url.searchParams.set('s', AVATAR_SIZE)
+  url.searchParams.set('s', size)
   return url.href
+}
+
+function githubLegacyAvatarUrl(raw: string, size = AVATAR_SIZE): string | null {
+  const url = URL.parse(raw)
+  if (
+    !url ||
+    url.protocol !== 'https:' ||
+    url.host !== GITHUB_WEB_HOST ||
+    url.username ||
+    url.password
+  ) {
+    return null
+  }
+  const match = GITHUB_PNG_PATH.exec(url.pathname)
+  if (!match) return null
+  return `https://${GITHUB_WEB_HOST}/${match[1]}.png?size=${size}`
+}
+
+function gravatarAvatarUrl(raw: string, size = AVATAR_SIZE): string | null {
+  const url = URL.parse(raw)
+  if (
+    !url ||
+    url.protocol !== 'https:' ||
+    !GRAVATAR_HOSTS.has(url.host) ||
+    url.username ||
+    url.password
+  ) {
+    return null
+  }
+  const match = GRAVATAR_AVATAR_PATH.exec(url.pathname)
+  if (!match) return null
+  // Force d=404 so missing Gravatars return 404 instead of fetching default placeholders or
+  // untrusted fallback URLs.
+  return `https://www.gravatar.com/avatar/${match[1]!.toLowerCase()}?s=${size}&d=404`
+}
+
+/**
+ * What main fetches for a Git/GitHub/Gravatar avatar URL at 64 px; null when it is not on a
+ * trusted avatar host or fails path validation.
+ */
+export function avatarRequestUrl(raw: string): string | null {
+  return githubAvatarCdnUrl(raw) ?? githubLegacyAvatarUrl(raw) ?? gravatarAvatarUrl(raw)
+}
+
+function allowedRedirectTarget(sourceUrl: string, location: string): string | null {
+  const source = URL.parse(sourceUrl)
+  const target = URL.parse(location, sourceUrl)
+  if (!source || !target) return null
+  if (source.host === GITHUB_WEB_HOST) {
+    return githubAvatarCdnUrl(target.href, AVATAR_SIZE)
+  }
+  if (GRAVATAR_HOSTS.has(source.host)) {
+    return gravatarAvatarUrl(target.href, AVATAR_SIZE)
+  }
+  return null
+}
+
+function supportsTrustedRedirect(url: string): boolean {
+  const parsed = URL.parse(url)
+  return parsed !== null && (parsed.host === GITHUB_WEB_HOST || GRAVATAR_HOSTS.has(parsed.host))
 }
 
 // Where GitHub and Google keep the pictures of the identities a Kettu account signs in with.
@@ -44,12 +116,8 @@ const ACCOUNT_AVATAR_SIZE = '96'
  * host nor a picture uploaded to `base`, the account service the app signs in to.
  */
 export function accountAvatarRequestUrl(raw: string, base: string): string | null {
-  const github = avatarRequestUrl(raw)
-  if (github) {
-    const url = new URL(github)
-    url.searchParams.set('s', ACCOUNT_AVATAR_SIZE)
-    return url.href
-  }
+  const github = githubAvatarCdnUrl(raw, ACCOUNT_AVATAR_SIZE)
+  if (github) return github
   const url = URL.parse(raw)
   if (!url || url.username || url.password) return null
   if (url.protocol === 'https:' && GOOGLE_AVATAR_HOST.test(url.host)) return url.href
@@ -69,11 +137,13 @@ function isUploadedAvatar(url: URL, base: string): boolean {
 
 export class Avatars {
   private readonly pictures = new Map<string, string>()
+  private readonly misses = new Map<string, number>()
   private readonly loads = new Map<string, Promise<string | null>>()
 
   constructor(
     private readonly fetch: AvatarFetch,
     private readonly requestUrl: (raw: string) => string | null = avatarRequestUrl,
+    private readonly now: () => number = Date.now,
   ) {}
 
   /** The picture at an avatar URL as a data: URL; null when it is none or did not load. */
@@ -81,7 +151,17 @@ export class Avatars {
     const url = this.requestUrl(raw)
     if (!url) return Promise.resolve(null)
     const picture = this.pictures.get(url)
-    if (picture) return Promise.resolve(picture)
+    if (picture) {
+      // Refresh LRU position on cache hit.
+      this.pictures.delete(url)
+      this.pictures.set(url, picture)
+      return Promise.resolve(picture)
+    }
+    const missedAt = this.misses.get(url)
+    if (missedAt !== undefined) {
+      if (this.now() - missedAt < MISS_TTL_MS) return Promise.resolve(null)
+      this.misses.delete(url)
+    }
     let load = this.loads.get(url)
     if (!load) {
       load = this.read(url).finally(() => this.loads.delete(url))
@@ -90,12 +170,45 @@ export class Avatars {
     return load
   }
 
+  private rememberMiss(url: string): void {
+    this.misses.delete(url)
+    this.misses.set(url, this.now())
+    while (this.misses.size > MISS_CACHE_SIZE) {
+      const oldest = this.misses.keys().next().value
+      if (oldest === undefined) break
+      this.misses.delete(oldest)
+    }
+  }
+
+  private async fetchResponse(url: string, signal: AbortSignal): Promise<Response | null> {
+    if (!supportsTrustedRedirect(url)) {
+      return this.fetch(url, { redirect: 'error', signal })
+    }
+    const first = await this.fetch(url, { redirect: 'manual', signal })
+    if (!REDIRECT_STATUSES.has(first.status)) return first
+    const location = first.headers.get('location')
+    void first.body?.cancel()
+    if (!location) {
+      log.warn(`${url} redirected (${first.status}) without a location`)
+      return null
+    }
+    const nextUrl = allowedRedirectTarget(url, location)
+    if (!nextUrl) {
+      log.warn(`Blocked avatar redirect from ${url}`)
+      return null
+    }
+    return this.fetch(nextUrl, { redirect: 'error', signal })
+  }
+
   private async read(url: string): Promise<string | null> {
     try {
-      const response = await this.fetch(url, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      })
+      const response = await this.fetchResponse(url, AbortSignal.timeout(TIMEOUT_MS))
+      if (!response) return null
+      if (response.status === 404) {
+        void response.body?.cancel()
+        this.rememberMiss(url)
+        return null
+      }
       const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
       if (!response.ok || !TYPES.has(type)) {
         void response.body?.cancel()
@@ -108,6 +221,7 @@ export class Avatars {
         return null
       }
       const picture = `data:${type};base64,${bytes.toString('base64')}`
+      this.misses.delete(url)
       this.pictures.set(url, picture)
       while (this.pictures.size > CACHE_SIZE) {
         const oldest = this.pictures.keys().next().value

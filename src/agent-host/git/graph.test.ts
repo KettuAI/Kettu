@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { GitServiceApi } from './api'
+import { parseBranchGraphLog } from './parse'
 import { createGitService } from './service'
 
 const BASE_ENV = {
@@ -61,11 +62,22 @@ describe('git.graph, commit details, and diffs against real repositories', () =>
     rootOid = git(repoDir, 'rev-parse', 'HEAD')
     git(repoDir, 'tag', 'v0.1.0')
 
-    // Fork feature branch.
+    // Fork feature branch with a distinct GitHub noreply commit author.
     git(repoDir, 'checkout', '-q', '-b', 'feat/graph')
     await writeFile(path.join(repoDir, 'feature.txt'), 'line 1\nline 2\n')
     git(repoDir, 'add', '.')
-    git(repoDir, 'commit', '-q', '-m', 'add feature file\n\nDetailed commit body here.')
+    execFileSync('git', ['commit', '-q', '-m', 'add feature file\n\nDetailed commit body here.'], {
+      cwd: repoDir,
+      env: {
+        ...BASE_ENV,
+        GIT_AUTHOR_NAME: 'Octo Cat',
+        GIT_AUTHOR_EMAIL: '583231+octocat@users.noreply.github.com',
+        GIT_AUTHOR_DATE: `${(commitClock += 60)} +0000`,
+        GIT_COMMITTER_DATE: `${commitClock} +0000`,
+      },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     featOid = git(repoDir, 'rev-parse', 'HEAD')
 
     // Advance main and merge feat/graph with --no-ff.
@@ -126,6 +138,43 @@ describe('git.graph, commit details, and diffs against real repositories', () =>
     // Non-current local branch commit is included across branches.
     const sideCommit = page.commits.find((c) => c.subject === 'extra side branch commit')
     expect(sideCommit?.refs).toEqual([{ name: 'side/extra', kind: 'local', current: false }])
+    expect(sideCommit?.authorName).toBe('Graph Tester')
+    expect(sideCommit?.authorEmail).toBe('tester@example.com')
+
+    // Preserves per-commit author name and GitHub noreply email from git log.
+    const featCommit = page.commits.find((c) => c.oid === featOid)
+    expect(featCommit?.authorName).toBe('Octo Cat')
+    expect(featCommit?.authorEmail).toBe('583231+octocat@users.noreply.github.com')
+  })
+
+  it('parses author emails cleanly in parseBranchGraphLog including trimmed and empty values', () => {
+    const oidA = 'a'.repeat(40)
+    const oidB = 'b'.repeat(40)
+    const raw = [
+      [oidA, oidB, 'Alice Smith', '  alice@example.com ', '1700000100', 'feat: add avatars'].join(
+        '\0',
+      ) + '\x1e',
+      [oidB, '', 'Anonymous', '', '1700000000', 'init'].join('\0') + '\x1e',
+    ].join('\n')
+
+    expect(parseBranchGraphLog(raw)).toEqual([
+      {
+        oid: oidA,
+        parents: [oidB],
+        authorName: 'Alice Smith',
+        authorEmail: 'alice@example.com',
+        time: 1_700_000_100,
+        subject: 'feat: add avatars',
+      },
+      {
+        oid: oidB,
+        parents: [],
+        authorName: 'Anonymous',
+        authorEmail: '',
+        time: 1_700_000_000,
+        subject: 'init',
+      },
+    ])
   })
 
   it('paginates cleanly with limit, skip, and exact hasMore detection', async () => {

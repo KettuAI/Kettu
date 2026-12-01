@@ -551,7 +551,7 @@ export function parseBranchGraphLog(output: string): GraphLogEntry[] {
       oid: oid.trim(),
       parents: parseParentOids(parentsRaw ?? ''),
       authorName: authorName ?? '',
-      authorEmail: authorEmail ?? '',
+      authorEmail: (authorEmail ?? '').trim(),
       time: Number(time) || 0,
       subject: subjectRest.join('\0').replace(/\r$/, ''),
     })
