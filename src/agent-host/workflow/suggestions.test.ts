@@ -601,4 +601,23 @@ describe('the cards file', () => {
       },
     })
   })
+
+  it('forwards explicit permissionMode when starting a suggested workflow (#3312)', async () => {
+    const h = harness()
+    await h.suggestions.load()
+    const card = await h.suggestions.suggest('chat', SUGGEST)
+    const ended = await (
+      await h.suggestions.start(card.id, {
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        permissionMode: 'full-access',
+      })
+    ).done
+    expect(ended.answer).toMatchObject({ kind: 'started', taskId: 't-1' })
+    expect(h.started[0]?.params).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+    })
+  })
 })

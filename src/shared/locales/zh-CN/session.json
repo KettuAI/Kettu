@@ -221,6 +221,7 @@
     "answer": {
       "allowOnce": "已允许一次",
       "allowAlways": "已始终允许",
+      "allowSession": "本会话已始终允许",
       "rejectOnce": "已拒绝",
       "rejectAlways": "已始终拒绝",
       "allowedByRoutine": "由定时任务允许",
@@ -251,6 +252,7 @@
       "destructive": "破坏性",
       "allowOnce": "允许一次",
       "allowAlways": "始终允许",
+      "allowSession": "本会话始终允许",
       "deny": "拒绝",
       "touches": "涉及的内容",
       "more": "还有 {{count}} 项",
@@ -258,6 +260,7 @@
       "note": {
         "allowOnce": "仅此一次，不会延续到下次",
         "allowAlways": "{{agent}} 不会再为此询问",
+        "allowSession": "{{agent}} 在本会话中将不再询问",
         "rejectOnce": "已告知 {{agent}}，它不会执行",
         "rejectAlways": "{{agent}} 不会再为此询问",
         "cancelled": "回合在回答前已结束",
@@ -1663,6 +1666,31 @@
       "quick": "快速",
       "balanced": "均衡",
       "thorough": "周全"
+    },
+    "permission": {
+      "label": "访问权限",
+      "inherit": "继承会话权限",
+      "inheritBadge": "继承 · {{mode}}",
+      "inheritHintNamed": "沿用当前会话的权限模式（{{mode}}）",
+      "inheritHintDefault": "沿用各步骤智能体的默认权限模式",
+      "modes": {
+        "ask": {
+          "name": "每次询问",
+          "description": "工作区之外的改动和命令需要确认"
+        },
+        "accept-edits": {
+          "name": "自动接受编辑",
+          "description": "自动允许文件修改，其他操作按需确认"
+        },
+        "auto": {
+          "name": "自动模式",
+          "description": "工作流步骤中的安全操作自动放行"
+        },
+        "full-access": {
+          "name": "完全访问",
+          "description": "工作流所有步骤不再弹框请求工具授权"
+        }
+      }
     },
     "hint": "“{{hint}}”",
     "pinEveryTask": "为每个需求固定步骤",

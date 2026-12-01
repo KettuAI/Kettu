@@ -718,7 +718,10 @@
       "keepPlanning": "继续规划"
     },
     "allowEdit": "允许这次修改",
-    "acceptEdits": "允许本会话中的所有修改"
+    "acceptEdits": "允许本会话中的所有修改",
+    "allowSession": "本会话始终允许",
+    "allowSessionMode": "将本会话切换为{{mode}}模式",
+    "allowSessionDescription": "本会话中后续工具请求不再询问"
   },
   "content": {
     "audioTooLarge": "音频，{{size}}，太大，无法显示",

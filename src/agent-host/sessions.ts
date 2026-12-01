@@ -50,7 +50,16 @@ import {
   type StillRunning,
 } from '@shared/agent-host'
 import { isFullAccessMode, type HarnessId } from '@shared/agents'
-import { modeOptionIdFor, resolveInheritedParentMode } from '@shared/permission-modes'
+import {
+  captureTaskPermissionFromConfig,
+  KETTU_ALLOW_SESSION_OPTION_ID,
+  modeOptionIdFor,
+  resolveInheritedParentMode,
+  resolveSessionAlwaysAllowAction,
+  resolveWorkflowStepPermission,
+  type SessionAlwaysAllowAction,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
@@ -985,6 +994,11 @@ interface PendingRequest {
   outsideTurn: boolean
   /** The agent waits for nothing: the request outlasts its turn and never holds the session. */
   nonBlocking: boolean
+  /** Kettu-synthesized session-level "Always allow in this session" metadata when offered. */
+  sessionAllow?: {
+    allowOnceId: string
+    action: SessionAlwaysAllowAction
+  }
   answer(answer: PermissionAnswer): void
 }
 
@@ -1170,6 +1184,10 @@ interface Live {
   routineTurnEnded: boolean
   /** A session another session's agent or a workflow started: what its mode is held to. */
   startedMode: StartedModeHold | null
+  /** Task-level permission policy handed to a workflow step session, if any. */
+  taskPermission: TaskPermissionPolicy | null
+  /** Session-scoped in-memory auto-allow for Kettu-gated Pi workflow step sessions. */
+  sessionAlwaysAllow: boolean
   /** Since when nothing has needed its agent, and since when no port has shown it in front. */
   idleSince: number | null
   hiddenSince: number | null
@@ -6537,6 +6555,8 @@ export class SessionManager {
       routineTurnStarted: false,
       routineTurnEnded: false,
       startedMode: null,
+      taskPermission: null,
+      sessionAlwaysAllow: record.sessionAlwaysAllow === true,
       idleSince: null,
       hiddenSince: this.inFront(record.id) ? null : this.now(),
       releaseTimer: null,
@@ -8280,9 +8300,10 @@ export class SessionManager {
   }
 
   /**
-   * A workflow step's session: top-level with `origin: 'task'`, in its task's folder, in the agent's
-   * start mode held as a started session's is, so never full access or a plan mode; Kettu answers
-   * the requests that still reach it inside the step's scope. The step's prompt goes first.
+   * A workflow step's session: top-level with `origin: 'task'`, in its task's folder. Applies any
+   * task-level permission policy safely to this step's harness (without polluting global remembered
+   * agent modes), or holds to the default non-full-access start mode when none was inherited/chosen.
+   * Kettu answers requests inside the step's scope while working. The step's prompt goes first.
    * A worktree it is handed is the task's: removing the session never removes it.
    */
   async createStep(params: TaskStepStart): Promise<SessionSummary> {
@@ -8319,7 +8340,37 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+    const permission = params.permission ?? null
+    live.taskPermission = permission ? { ...permission } : null
+    if (permission) {
+      const harness = harnessOf(params.agentId)
+      const resolved = resolveWorkflowStepPermission({
+        policy: permission,
+        targetAgentId: params.agentId,
+        allowFullAccess: this.allowsAgentFullAccess(params.agentId),
+      })
+      if (isRanked(harness)) {
+        if (resolved.mode !== null) {
+          const rank = modeRank(harness, resolved.mode.value) ?? 1
+          live.startedMode = {
+            starter: rank,
+            wanted: resolved.mode.value,
+            scope: 'same-scope',
+            ceiling: rank,
+          }
+        } else {
+          live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+        }
+      } else if (harness === 'pi') {
+        live.startedMode = null
+        live.sessionAlwaysAllow = resolved.fullAccess
+        if (resolved.fullAccess) live.record.sessionAlwaysAllow = true
+      } else {
+        live.startedMode = null
+      }
+    } else {
+      live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
+    }
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     // The step's prompt is Kettu's, written from the workflow, not the user's.
     const entryId = this.addPrompt(live, content, now, undefined, undefined, undefined, true)
@@ -8329,7 +8380,7 @@ export class SessionManager {
     this.deps.task?.current?.sessionCreated(live.id, params.task)
     if (worktree && params.prepare) this.prepareWorktree(projectPath, worktree)
     try {
-      live.startValues = { ...params.options }
+      live.startValues = { ...this.scopedStartValues(params.agentId, params.options) }
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -9037,6 +9088,18 @@ export class SessionManager {
         else delete live.startValues[id]
       }
     }
+    // Apply unranked same-harness workflow step permission modes against live `session/new` choices.
+    if (live.taskPermission && !live.startedMode && harnessOf(agentId) !== 'pi') {
+      const resolved = resolveWorkflowStepPermission({
+        policy: live.taskPermission,
+        targetAgentId: agentId,
+        targetConfig: own,
+        allowFullAccess: this.allowsAgentFullAccess(agentId),
+      })
+      if (resolved.mode !== null) {
+        live.startValues[resolved.mode.optionId] = resolved.mode.value
+      }
+    }
     // Drop stale remembered permission modes that the agent no longer offers so new sessions fall
     // back to the agent's default mode cleanly without holding the first message.
     if (live.rememberedModeKeys) {
@@ -9092,9 +9155,14 @@ export class SessionManager {
       return
     }
     const finalConfig = live.thread.session.config
-    // Clear the startup-only mode hold once a user session's initial mode is settled so later
-    // resumes preserve the effective mode directly, and persist the settled config right away.
-    if (live.record.origin === 'user') live.startedMode = null
+    // Clear the startup-only mode hold once a user session's (or policy-resolved task step's)
+    // initial mode is settled so later resumes preserve the effective mode directly.
+    if (
+      live.record.origin === 'user' ||
+      (live.record.origin === 'task' && live.startedMode?.scope === 'same-scope')
+    ) {
+      live.startedMode = null
+    }
     this.update(live, { status: 'ready' })
     this.save(live)
     this.deps.agents.signedIn(agentId)
@@ -10086,9 +10154,10 @@ export class SessionManager {
   }
 
   /**
-   * Whether a session takes full access from `values` (or inherits Full access from a same-scope
-   * parent session), so its agent can open it in full access at once without an extra restart;
-   * routines, scoped Bot sessions, workflows, plugins, and cross-scope starts never do.
+   * Whether a session takes full access from `values` (or inherits/resolves Full access from a
+   * same-scope parent session or task permission policy), so its agent can open it in full access
+   * at once without an extra restart; routines, scoped Bot sessions, plugins, and cross-scope
+   * starts never do.
    */
   private startsInFullAccess(live: Live, values: Record<string, string | boolean>): boolean {
     if (live.routineMode !== null || live.routineScope !== null) return false
@@ -13389,6 +13458,7 @@ export class SessionManager {
     delete record.routine
     delete record.task
     delete record.interrupted
+    delete record.sessionAlwaysAllow
     if (record.origin === 'task') record.origin = 'user'
     // A title of its own, so one the agent reports from the copied history does not replace it.
     if (title === null) delete record.customTitle
@@ -16606,6 +16676,37 @@ export class SessionManager {
         return Promise.resolve({ optionId })
       }
     }
+    // Session-scoped auto-allow for Kettu-gated Pi workflow step sessions (enabled via task
+    // Full access or clicking "Always allow in this session"). Never auto-approves plans,
+    // questions, MCP elicitations, non-blocking cards, or destructive requests.
+    const gateEntry = live.thread.byId[request.toolEntryId]
+    if (
+      live.sessionAlwaysAllow &&
+      live.routineScope === null &&
+      live.record.origin === 'task' &&
+      request.plan === undefined &&
+      !request.elicitation &&
+      !request.questions &&
+      !request.nonBlocking &&
+      !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined) &&
+      request.risk !== 'destructive'
+    ) {
+      const allowOnce = request.options.find((option) => option.kind === 'allow_once')
+      if (allowOnce) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: request.toolEntryId,
+            changes: {
+              permission: null,
+              permissionResult: { optionId: allowOnce.id, kind: 'allow_once', by: 'task' },
+            },
+          },
+        ])
+        this.touch(live.id)
+        return Promise.resolve({ optionId: allowOnce.id })
+      }
+    }
     // Headless AutoFix sessions have no interactive UI prompt; anything outside their workspace
     // permission scope must be rejected immediately rather than hanging indefinitely.
     if (this.autoFixSessions.has(live.id)) {
@@ -16633,6 +16734,53 @@ export class SessionManager {
       asked?.kind === 'tool' && riskyRequest(asked.toolKind, asked.rawInput, request.shell)
     const computedRisk = request.risk ?? (heuristicRisky ? 'risky' : 'safe')
     const risky = computedRisk !== 'safe'
+    const isPlainToolRequest =
+      !request.questions &&
+      plan === null &&
+      !elicitation &&
+      !request.nonBlocking &&
+      !(asked?.kind === 'tool' && asked.question !== undefined)
+    const sessionAllowAction = resolveSessionAlwaysAllowAction({
+      agentId: live.record.agentId,
+      origin: live.record.origin,
+      config: live.thread.session.config,
+      hasRoutineScope: live.routineScope !== null,
+      routineTurnEnded: live.routineTurnEnded,
+      isAutoFix: this.autoFixSessions.has(live.id),
+      isPlainToolRequest,
+      toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
+      risk: computedRisk,
+      heuristicRisky,
+      options: request.options,
+      allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+    })
+    const allowOnceForSession = sessionAllowAction
+      ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
+      : null
+    let options = request.options
+    if (sessionAllowAction && allowOnceForSession) {
+      const modeChoiceName =
+        sessionAllowAction.kind === 'mode'
+          ? (live.thread.session.config
+              .find((o) => o.id === sessionAllowAction.optionId)
+              ?.choices?.find((c) => c.value === sessionAllowAction.value)?.name ??
+            sessionAllowAction.value)
+          : null
+      const sessionOption: PermissionOption = {
+        id: KETTU_ALLOW_SESSION_OPTION_ID,
+        name: t('permission.allowSession'),
+        kind: 'allow_always',
+        description:
+          modeChoiceName !== null
+            ? t('permission.allowSessionMode', { mode: modeChoiceName })
+            : t('permission.allowSessionDescription'),
+      }
+      const nextOptions = [...request.options]
+      const allowIdx = nextOptions.findIndex((option) => option.kind === 'allow_once')
+      if (allowIdx >= 0) nextOptions.splice(allowIdx + 1, 0, sessionOption)
+      else nextOptions.unshift(sessionOption)
+      options = nextOptions
+    }
     return new Promise<PermissionAnswer>((resolve, reject) => {
       const onAbort = (): void => {
         this.settlePermission(live, requestId, 'withdrawn')
@@ -16642,12 +16790,15 @@ export class SessionManager {
       const pending: PendingRequest = {
         requestId,
         toolEntryId: request.toolEntryId,
-        options: request.options,
+        options,
         ...(request.questions ? { questions: request.questions } : {}),
         plan: plan !== null,
         ...(elicitation ? { elicitation } : {}),
         outsideTurn: live.turn === null && !request.nonBlocking,
         nonBlocking: request.nonBlocking === true,
+        ...(sessionAllowAction && allowOnceForSession
+          ? { sessionAllow: { allowOnceId: allowOnceForSession.id, action: sessionAllowAction } }
+          : {}),
         answer: (answer) => {
           signal.removeEventListener('abort', onAbort)
           resolve(answer)
@@ -16666,7 +16817,7 @@ export class SessionManager {
           changes: {
             permission: {
               requestId,
-              options: request.options,
+              options,
               ...(request.questions ? { questions: request.questions } : {}),
               ...(plan ? { plan: { markdown: request.plan!, previous: plan.previous } } : {}),
               ...(elicitation ? { elicitation } : {}),
@@ -16709,10 +16860,10 @@ export class SessionManager {
         // A step's request needs the user as its task does, which says so once.
         this.deps.task.current.waiting(live.id, true)
       } else {
-        const optionId = allowOnceOption(tool, request.options)
-        const allow = request.options.find((option) => option.id === optionId)
-        const deny = request.options.find((option) => option.kind === 'reject_once')
-        const quick = liveQuickOptions(tool, request.options, request.questions, risky)
+        const optionId = allowOnceOption(tool, options)
+        const allow = options.find((option) => option.id === optionId)
+        const deny = options.find((option) => option.kind === 'reject_once')
+        const quick = liveQuickOptions(tool, options, request.questions, risky)
         const diff = permissionDiffCounts(tool)
         const body =
           request.questions && request.questions.length > 0 && request.questions[0]!.question
@@ -16879,7 +17030,7 @@ export class SessionManager {
       { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
     device?: FromDevice,
     relayed?: PermissionRelay,
-  ): void {
+  ): void | Promise<void> {
     this.recordOf(sessionId)
     const live = this.live.get(sessionId)
     const pending = live?.permissions.get(requestId)
@@ -16893,6 +17044,7 @@ export class SessionManager {
     let result: Exclude<NonNullable<ToolEntry['permissionResult']>, string>
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null
+    let sessionAllow: PendingRequest['sessionAllow']
     if ('answers' in answer) {
       if (!pending.questions) throw invalidParams(`Request ${requestId} asks no questions`)
       result = questionsResult(pending.questions, answer.answers, device)
@@ -16933,12 +17085,68 @@ export class SessionManager {
         ...(device ? { device } : {}),
         ...(relayed ? { relayed: { plugin: relayed.plugin, from: relayed.from } } : {}),
       }
-      given = note ? { optionId, note } : { optionId }
+      if (optionId === KETTU_ALLOW_SESSION_OPTION_ID && pending.sessionAllow) {
+        sessionAllow = pending.sessionAllow
+        given = { optionId: pending.sessionAllow.allowOnceId }
+      } else {
+        given = note ? { optionId, note } : { optionId }
+      }
     }
     this.settlePermission(live, requestId, result)
     live.answered.set(requestId, device ?? null)
     if (live.answered.size > ANSWERS_KEPT) {
       live.answered.delete(live.answered.keys().next().value!)
+    }
+    if (sessionAllow?.action.kind === 'gate') {
+      live.sessionAlwaysAllow = true
+      live.record.sessionAlwaysAllow = true
+      this.save(live)
+      pending.answer(given)
+      this.allowPendingForSessionGate(live)
+      if (pending.outsideTurn) this.afterAnswer(live)
+      if (live.pendingInterSession.length > 0 && this.blockingWaitingCount(live) === 0) {
+        this.scheduleInterSessionDelivery(live, true)
+      }
+      this.touch(live.id)
+      return
+    }
+    if (sessionAllow?.action.kind === 'mode') {
+      const { optionId: modeOptionId, value: targetMode } = sessionAllow.action
+      const fallbackAllowOnceId = sessionAllow.allowOnceId
+      return this.setConfigOptionInternal(live.id, modeOptionId, targetMode, { remember: false })
+        .then(() => {
+          if (isFullAccessMode(targetMode)) live.startedMode = null
+        })
+        .catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id} could not switch mode to ${targetMode} for session always-allow: ${agentError(error).message}`,
+          )
+          // Reflect truthfully on the folded card that only this single request was allowed.
+          if (this.live.get(live.id) === live) {
+            this.emit(live, [
+              {
+                op: 'entry.update',
+                id: pending.toolEntryId,
+                changes: {
+                  permissionResult: {
+                    ...result,
+                    optionId: fallbackAllowOnceId,
+                    kind: 'allow_once',
+                  },
+                },
+              },
+            ])
+          }
+        })
+        .finally(() => {
+          pending.answer(given)
+          if (pending.outsideTurn) this.afterAnswer(live)
+          if (live.pendingInterSession.length > 0 && this.blockingWaitingCount(live) === 0) {
+            this.scheduleInterSessionDelivery(live, true)
+          }
+          this.touch(live.id)
+        })
     }
     pending.answer(given)
     if (pending.outsideTurn) this.afterAnswer(live)
@@ -17099,6 +17307,15 @@ export class SessionManager {
     optionId: string,
     value: string | boolean,
   ): Promise<void> {
+    return this.setConfigOptionInternal(sessionId, optionId, value, { remember: true })
+  }
+
+  private async setConfigOptionInternal(
+    sessionId: string,
+    optionId: string,
+    value: string | boolean,
+    opts: { remember: boolean },
+  ): Promise<void> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noConfig'))
@@ -17160,7 +17377,7 @@ export class SessionManager {
             o.id === SYNTHETIC_MODE_ID ? { ...o, value } : o,
           )
           this.update(live, { config: next })
-          if (this.shouldRememberOption(live, option)) {
+          if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
         } else {
@@ -17203,7 +17420,7 @@ export class SessionManager {
               ? { context: { key: '', breakdown: null, loading: false, error: null } }
               : {}),
           })
-          if (this.shouldRememberOption(live, option)) {
+          if (opts.remember && this.shouldRememberOption(live, option)) {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
         }
@@ -17430,6 +17647,25 @@ export class SessionManager {
       return true
     }
     return this.workingSubagents(live).length > 0
+  }
+
+  /**
+   * Auto-settles plain non-destructive pending tool permission requests on a Kettu-gated session
+   * after the user selects "Always allow in this session".
+   */
+  private allowPendingForSessionGate(live: Live): void {
+    let changed = false
+    for (const [requestId, pending] of [...live.permissions]) {
+      const entry = live.thread.byId[pending.toolEntryId]
+      if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') continue
+      const allow = this.autoAllowOptionForFullAccess(live, pending)
+      if (!allow) continue
+      this.settlePermission(live, requestId, { optionId: allow.id, kind: allow.kind, by: 'task' })
+      pending.answer({ optionId: allow.id })
+      if (pending.outsideTurn) this.afterAnswer(live)
+      changed = true
+    }
+    if (changed) this.touch(live.id)
   }
 
   /**
@@ -18077,6 +18313,17 @@ export class SessionManager {
       options[option.id] = option.value
     }
     return options
+  }
+
+  /**
+   * Captures the effective permission policy from `sourceSessionId` for a workflow task started
+   * from it, reading live memory or falling back to the persisted thread store when closed.
+   */
+  async workflowPermission(sourceSessionId: string): Promise<TaskPermissionPolicy | null> {
+    const record = this.live.get(sourceSessionId)?.record ?? this.records.get(sourceSessionId)
+    if (!record) return null
+    const config = await this.toolConfig(record)
+    return captureTaskPermissionFromConfig(record.agentId, config, 'inherited')
   }
 
   /**

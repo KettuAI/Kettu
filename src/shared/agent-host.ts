@@ -69,6 +69,7 @@ import type {
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
+import type { WorkflowPermissionMode } from './permission-modes'
 import type { ProjectIcon } from './project-icon'
 export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
@@ -2077,6 +2078,8 @@ export interface HostContract {
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
+      // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
+      permissionMode?: WorkflowPermissionMode | 'inherit'
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }

@@ -30,9 +30,17 @@ import {
   type TaskView,
 } from '@shared/workflow'
 import type { SessionSummary } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
+import {
+  CODEX_COLLABORATION_OPTION_ID,
+  explicitTaskPermission,
+  modeOptionIdFor,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
+import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { TaskGit } from './git'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -78,6 +86,8 @@ export interface TaskStepStart {
   /** The worktree is new, so the session prepares it before its first message. */
   prepare: boolean
   options: Record<string, string | boolean>
+  /** Task-level permission policy resolved at task start, applied safely to this step's harness. */
+  permission?: TaskPermissionPolicy | null
   prompt: string
   title: string
   task: SessionTaskRef
@@ -200,6 +210,10 @@ export interface TaskEngineDeps {
     sessionId: string,
     agentId: AgentId,
   ): Promise<Record<string, string | boolean>> | Record<string, string | boolean>
+  /** Effective permission policy captured from the originating session when a task starts from one. */
+  sourcePermission?(
+    sessionId: string,
+  ): Promise<TaskPermissionPolicy | null> | TaskPermissionPolicy | null
   /** What a role, by its reference, suggests; null when no role has it. */
   roleHint?(ref: string): Promise<RoleHint | null>
   events: TaskEvents
@@ -461,11 +475,47 @@ export class TaskEngine implements TaskSessionHooks {
     const inheritedOptions = from
       ? ((await this.deps.sourceOptions?.(from.sessionId, params.agentId)) ?? {})
       : {}
+    const modeKey = modeOptionIdFor(params.agentId)
+    const unrankedModeKey =
+      modeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
+    const explicitModeValue =
+      modeKey !== null && typeof params.options[modeKey] === 'string'
+        ? (params.options[modeKey] as string)
+        : unrankedModeKey !== null
+          ? (params.options[unrankedModeKey] as string)
+          : typeof params.options[SYNTHETIC_MODE_ID] === 'string'
+            ? (params.options[SYNTHETIC_MODE_ID] as string)
+            : undefined
+    const codexPlanning =
+      harnessOf(params.agentId) === 'codex' &&
+      params.options[CODEX_COLLABORATION_OPTION_ID] === 'plan'
+    const strippedOptions: Record<string, string | boolean> = {}
+    for (const [id, value] of Object.entries(params.options)) {
+      if (
+        id === SYNTHETIC_MODE_ID ||
+        (modeKey !== null && id === modeKey) ||
+        (unrankedModeKey !== null && id === unrankedModeKey) ||
+        (codexPlanning && id === CODEX_COLLABORATION_OPTION_ID)
+      ) {
+        continue
+      }
+      strippedOptions[id] = value
+    }
+    const permission: TaskPermissionPolicy | null =
+      params.permissionMode !== undefined && params.permissionMode !== 'inherit'
+        ? explicitTaskPermission({ permissionMode: params.permissionMode })
+        : params.permissionMode !== 'inherit' && codexPlanning
+          ? explicitTaskPermission({ permissionMode: 'ask' })
+          : params.permissionMode !== 'inherit' && explicitModeValue !== undefined
+            ? explicitTaskPermission({ agentId: params.agentId, mode: explicitModeValue })
+            : from
+              ? ((await this.deps.sourcePermission?.(from.sessionId)) ?? null)
+              : null
     const startOptions = mergeWorkflowOptions(
       null,
       params.agentId,
       inheritedOptions,
-      params.options,
+      strippedOptions,
     )
     const first = resolved.workflow.steps[0]!
     if (first.by === 'agent') {
@@ -515,6 +565,7 @@ export class TaskEngine implements TaskSessionHooks {
       pace: params.pace,
       paceReason: params.paceReason?.trim() || null,
       first: { agentId: params.agentId, options: { ...startOptions } },
+      ...(permission ? { permission } : {}),
       pins: structuredClone(params.pins ?? {}),
       status: 'running',
       end: null,
@@ -874,6 +925,7 @@ export class TaskEngine implements TaskSessionHooks {
           worktree: lane.worktree,
           prepare: prepared,
           options,
+          ...(task.permission ? { permission: { ...task.permission } } : {}),
           prompt: stepPrompt(task, round, where),
           title: `${task.title} · ${step.name}`,
           task: { taskId, stepId: round.stepId, roundId },

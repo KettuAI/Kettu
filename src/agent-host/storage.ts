@@ -422,6 +422,8 @@ export interface SessionRecord {
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
+  /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
+  sessionAlwaysAllow?: true
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
   description: string | null
   branch: string | null
@@ -1387,6 +1389,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       origin: item.origin,
       ...routineRefOf(item.routine),
       ...taskRefOf(item.task),
+      ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...botRefOf(item.bot),
       description: item.description,
       branch: item.branch,

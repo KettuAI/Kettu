@@ -2667,6 +2667,7 @@ export class AgentHost {
       optionsOf: (pick) => optionsOfPick(this.agentOptions.get(pick.agentId), pick),
       pickOf: (agentId, values) => pickOfOptions(this.agentOptions.get(agentId), agentId, values),
       sourceOptions: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
+      sourcePermission: (sessionId) => this.sessions.workflowPermission(sessionId),
       events: {
         changed: (task) => this.broadcast({ type: 'task.changed', task }),
         removed: (taskId) => this.broadcast({ type: 'task.removed', taskId }),
@@ -6304,7 +6305,7 @@ export class AgentHost {
         text: await this.workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
-        { id, answer, agentId, options, language },
+        { id, answer, agentId, options, permissionMode, language },
         { device },
       ) => {
         const from = fromDevice(device)
@@ -6313,6 +6314,7 @@ export class AgentHost {
             const first = {
               ...(agentId ? { agentId } : {}),
               ...(options ? { options } : {}),
+              ...(permissionMode ? { permissionMode } : {}),
               ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)
