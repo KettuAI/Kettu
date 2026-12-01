@@ -71,8 +71,8 @@ describe.each([{ fts: true }, { fts: false }])('the search index (fts: $fts)', (
     fill(index, 's2', 20, [message(0, 'another menu with a cafe')])
     expect(index.findIn('s1', ['cafe', 'menu'], 10)).toEqual({
       matches: [
-        { pos: 0, entryId: 'e0', role: 'user' },
-        { pos: 2, entryId: 'e2', role: 'agent' },
+        { pos: 0, entryId: 'e0', role: 'user', occurrences: 2 },
+        { pos: 2, entryId: 'e2', role: 'agent', occurrences: 2 },
       ],
       capped: false,
     })
@@ -81,6 +81,40 @@ describe.each([{ fts: true }, { fts: false }])('the search index (fts: $fts)', (
     expect(index.findIn('s1', ['cafe', 'thanks'], 10).matches).toEqual([])
     expect(index.findIn('missing', ['cafe'], 10).matches).toEqual([])
     expect(index.findIn('s1', [], 10)).toEqual({ matches: [], capped: false })
+    index.close()
+  })
+
+  it('counts every occurrence per matching message across CJK, case/accents, and multi-word queries', () => {
+    const index = open()
+    fill(index, 's1', 10, [
+      message(0, '第一次失效后重试，第二次失效并记录，第三次失效需要排查'),
+      message(1, 'The MENU at the café lists a second Cafe menu'),
+      message(2, 'foobar and FOO again'),
+      { ...message(3, 'tool log: 失效 -> 失效'), global: false },
+    ])
+
+    // Single CJK keyword repeated across one long reply and one in-session tool entry.
+    expect(index.findIn('s1', queryWords('失效'), 10)).toEqual({
+      matches: [
+        { pos: 0, entryId: 'e0', role: 'agent', occurrences: 3 },
+        { pos: 3, entryId: 'e3', role: 'agent', occurrences: 2 },
+      ],
+      capped: false,
+    })
+
+    // Multi-word query with case and accent folding counts each word occurrence.
+    expect(index.findIn('s1', queryWords('Cafe MENU'), 10)).toEqual({
+      matches: [{ pos: 1, entryId: 'e1', role: 'agent', occurrences: 4 }],
+      capped: false,
+    })
+
+    // Duplicate query words do not double-count, and overlapping distinct words merge into one span.
+    expect(index.findIn('s1', queryWords('foo foo'), 10).matches).toEqual([
+      { pos: 2, entryId: 'e2', role: 'agent', occurrences: 2 },
+    ])
+    expect(index.findIn('s1', queryWords('foo foobar'), 10).matches).toEqual([
+      { pos: 2, entryId: 'e2', role: 'agent', occurrences: 2 },
+    ])
     index.close()
   })
 

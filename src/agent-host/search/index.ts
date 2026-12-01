@@ -5,7 +5,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
-import { foldBulk } from '@shared/search-fold'
+import { countMatchSpans, foldBulk } from '@shared/search-fold'
 import { transaction } from '../sqlite'
 import type { IndexedMessage } from './messages'
 import { snippetOf } from './snippet'
@@ -88,6 +88,8 @@ export interface SessionMatch {
   pos: number
   entryId: string
   role: 'user' | 'agent'
+  /** How many matching occurrences appear in this message. */
+  occurrences: number
 }
 
 /** How far a build of the whole index has come: sessions done of the sessions it started with. */
@@ -419,7 +421,7 @@ export class SearchIndex {
     if (words.length === 0) return { matches: [], capped: false }
     const conditions = words.map(() => 'instr(folded, ?) > 0').join(' AND ')
     const rows = this.sql(
-      `SELECT pos, entry_id, role FROM message
+      `SELECT pos, entry_id, role, folded FROM message
        WHERE session_id = ? AND ${conditions} ORDER BY pos DESC LIMIT ?`,
     ).all(sessionId, ...words, limit + 1)
     const capped = rows.length > limit
@@ -429,6 +431,7 @@ export class SearchIndex {
         pos: Number(row.pos),
         entryId: String(row.entry_id),
         role: row.role === 'user' ? 'user' : 'agent',
+        occurrences: Math.max(1, countMatchSpans(String(row.folded), words)),
       }))
       .reverse()
     return { matches, capped }
