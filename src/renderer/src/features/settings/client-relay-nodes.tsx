@@ -14,6 +14,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { errorMessage } from '@renderer/lib/host'
 import { ControlError, Pill, SetButton } from './controls'
+import { relayLatencyTier } from './relay-latency'
 import { relayHostName } from './relay-text'
 
 /** Header action button to re-probe latency across all selectable client relay nodes. */
@@ -160,7 +161,24 @@ export function ClientRelayNodesCard({
 function ClientNodePill({ inUse, rtt }: { inUse: boolean; rtt: number | null }) {
   const { t } = useTranslation('settings')
   const state = t(inUse ? 'hosts.relayNodes.state.inUse' : 'hosts.relayNodes.state.standby')
-  const label =
-    rtt !== null ? `${state} · ${t('remote.relay.rtt', { ms: Math.round(rtt) })}` : state
-  return <Pill tone={inUse ? 'success' : undefined}>{label}</Pill>
+  const tier = relayLatencyTier(rtt)
+  const measuredMs = tier !== null && rtt !== null ? Math.round(rtt) || 0 : null
+
+  return (
+    <Pill tone={inUse ? 'success' : undefined}>
+      {measuredMs !== null && tier !== null ? (
+        <span className="k-relay-node__status">
+          {state}{' '}
+          <span className="k-relay-node__sep" aria-hidden="true">
+            ·
+          </span>{' '}
+          <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
+            {t('remote.relay.rtt', { ms: measuredMs })}
+          </span>
+        </span>
+      ) : (
+        state
+      )}
+    </Pill>
+  )
 }
