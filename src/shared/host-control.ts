@@ -41,8 +41,9 @@ import type {
   SshManageAction,
   SshManageResult,
 } from './remote/hosts'
+import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
-import type { DirectAddress } from './remote/protocol'
+import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
@@ -665,6 +666,29 @@ export type RemoteHostStopReason = 'remote_off' | 'stopping'
 /** How the host's parent answers an owner's call: the result, or the error that refused it. */
 export type AdminAnswer = { result: unknown } | { error: PortError }
 
+/** daemon 主机的静态系统信息，由 daemon 传给 remote-host 随 Welcome 下发。 */
+export interface DaemonClientMeta {
+  os: string
+  arch: string
+  user?: string
+}
+
+/** main 响应 remote-host 代签发 daemon 账号凭证的结果。 */
+export type DelegateDaemonAnswer =
+  | {
+      ok: true
+      familyId: string
+      account: { id: string; email: string; name: string | null; avatarUrl: string | null }
+      subscription: string
+      refreshToken: string
+    }
+  | {
+      ok: false
+      reason: 'device_limit' | 'signed_out' | 'network' | 'failed'
+      devices?: number
+      maxDevices?: number
+    }
+
 export type MainToRemoteHost =
   | {
       type: 'remote-host:init'
@@ -732,6 +756,8 @@ export type MainToRemoteHost =
       reverseHosts?: boolean
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
+      /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
+      daemonInfo?: DaemonClientMeta
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -895,6 +921,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:presence'; present: boolean }
   // Outbound patch pace (ms) requested from connected remote hosts (0 when visible, throttled when hidden).
   | { type: 'remote-host:client-pace'; ms: number }
+  // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
+  | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1022,6 +1050,17 @@ export type RemoteHostToMain =
     }
   | { type: 'remote-host:events-flushed'; requestId: number }
   | { type: 'remote-host:relay-measured'; requestId: number }
+  // 向 main 请求为尚未登录账号的 daemon 代签发凭证；由 remote-host:daemon-delegated 应答。
+  | {
+      type: 'remote-host:delegate-daemon'
+      requestId: number
+      clientInfo: WelcomeDaemonClientInfo
+      mode: DaemonDelegationMode
+    }
+  // 当代签发后挂载失败、并发撞车或取消时，立即通知 main 撤销多余的 daemon 凭证。
+  | { type: 'remote-host:revoke-daemon'; refreshToken: string }
+  // 通知 main 刷新账号额度统计（例如 daemon 挂载账号成功后立即更新设备用量）。
+  | { type: 'remote-host:account-check' }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

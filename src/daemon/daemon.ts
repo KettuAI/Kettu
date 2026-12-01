@@ -51,6 +51,7 @@ import type { RemoteIdentity } from '../main/remote-identity'
 import { SettingsStore } from '../main/settings'
 import { answerSettingsCall } from '../main/settings-call'
 import { SettingsError } from '../main/settings-schema'
+import { createDaemonAccountAttacher } from './account'
 import { startDaemonAdmin } from './admin'
 import {
   callControl,
@@ -501,11 +502,26 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   settings.onChange((_, changed) => {
     if (changed.has('marketplace')) marketKeys.prune()
   })
+  // 采集静态系统与运行用户信息，供 remote-host 在 Welcome 中随 daemon 元数据一并上报。
+  const daemonOs = await nodeSystemReleaseForRun().catch(() => process.platform)
+  const daemonUser = (() => {
+    try {
+      const name = os.userInfo().username.trim()
+      return name || undefined
+    } catch {
+      return undefined
+    }
+  })()
   const running = new Hosts({
     bundleDir: options.bundleDir,
     dataPath: options.dataPath,
     version: options.version,
     systemLocale,
+    daemonInfo: {
+      os: daemonOs,
+      arch: process.arch,
+      ...(daemonUser ? { user: daemonUser } : {}),
+    },
     settings: () => settings.get(),
     marketKeys: () => marketKeys.contentsForHost(),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
@@ -658,6 +674,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       // refresh lock and never races with relay/market token rotations.
       return submitBundle(shelved.file, shelved.request.description, options.version, account)
     },
+    attachAccount: createDaemonAccountAttacher({
+      file: accountFile(options.dataPath),
+      cipher: NO_SYSTEM_ENCRYPTION,
+      account,
+      log,
+    }),
     diagnostics: {
       status: () => daemonDiagnosticsStatus(),
       clearVerbose: async () => {

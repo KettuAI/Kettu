@@ -532,6 +532,25 @@ export type HostAttention = AttentionMessage extends infer M
     : never
   : never
 
+/** 经加密通道向未登录的 daemon 挂载账号凭证的请求参数。 */
+export interface AccountAttachParams {
+  account: {
+    id: string
+    email: string
+    name: string | null
+    avatarUrl: string | null
+  }
+  subscription: string
+  refreshToken: string
+}
+
+/** daemon 执行 `account.attach` 后的状态回报。 */
+export interface AccountAttachResult {
+  status: 'attached' | 'already_signed_in' | 'other_account' | 'unsupported'
+  accountId: string | null
+  clientId: string | null
+}
+
 /** The calls an owner's device makes of the host's parent, by method. */
 export interface HostAdminContract {
   'settings.get': { params: undefined; result: HostSettingsPart }
@@ -687,6 +706,8 @@ export interface HostAdminContract {
   'host.report': { params: { request: ReportRequest }; result: DeviceReport }
   /** Submits a bundle `host.report` gave, as the device reviewed it, with the host's sign-in. */
   'host.submitReport': { params: { ref: string }; result: ReportSubmitResult }
+  /** 为尚未登录的 daemon 挂载已代签发的账号凭证；桌面端返回 unsupported。 */
+  'account.attach': { params: AccountAttachParams; result: AccountAttachResult }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -761,6 +782,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'artifacts.printPdf': true,
   'host.report': true,
   'host.submitReport': true,
+  'account.attach': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {

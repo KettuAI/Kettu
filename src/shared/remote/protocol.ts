@@ -94,6 +94,29 @@ export const SESSION_SCOPE_FEATURE = 'session-scope'
  */
 export const RESPONSE_STREAM_FEATURE = 'response-stream'
 
+/**
+ * daemon 账号挂载能力：仅 daemon 主机在 welcome 中声明，表示支持通过加密通道接收
+ * `account.attach` RPC 为未登录的 daemon 写入代签发凭证并自动接入账号与官方中继。
+ */
+export const ACCOUNT_ATTACH_FEATURE = 'account-attach'
+
+/** daemon 上报给已配对客户端的元数据，用于云端代签发独立设备凭证。 */
+export interface WelcomeDaemonClientInfo {
+  kind: 'daemon'
+  name: string
+  os: string
+  arch: string
+  version: string | null
+  user?: string
+}
+
+/** 仅 daemon 主机在 welcome 中附带的元数据，用于判定纯自建中继豁免与账号挂载。 */
+export interface WelcomeDaemon {
+  /** 是否仅启用自建中继且关闭官方中继；为 true 时不强制登录也不占官方设备额度。 */
+  ownRelayOnly: boolean
+  clientInfo: WelcomeDaemonClientInfo
+}
+
 /** 大响应走字节流分块发送时的控制头消息。 */
 export interface ResponseStream {
   type: 'response.stream'
@@ -219,6 +242,8 @@ export interface Welcome {
    * `AccountClient.id`; absent while signed out or from older hosts.
    */
   clientId?: string
+  /** 仅 daemon 主机携带：自建中继豁免标记及代签发账号所需的客户端元数据。 */
+  daemon?: WelcomeDaemon
 }
 
 /**
@@ -473,6 +498,35 @@ export function parseAddresses(value: unknown): DirectAddress[] {
     .filter((address): address is DirectAddress => address !== null)
 }
 
+/** 解析 welcome 中的 daemon 附带信息；字段不完整或类型非法时忽略以兼容旧版本。 */
+function parseWelcomeDaemon(value: unknown): WelcomeDaemon | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { ownRelayOnly, clientInfo } = value as Record<string, unknown>
+  if (typeof ownRelayOnly !== 'boolean') return null
+  if (typeof clientInfo !== 'object' || clientInfo === null || Array.isArray(clientInfo)) {
+    return null
+  }
+  const info = clientInfo as Record<string, unknown>
+  if (info.kind !== 'daemon') return null
+  if (typeof info.name !== 'string' || info.name.length === 0 || info.name.length > 100) return null
+  if (!isClientField(info.os) || !isClientField(info.arch)) return null
+  const version = info.version
+  if (version !== null && !isClientField(version)) return null
+  const user = info.user
+  if (user !== undefined && !isClientField(user)) return null
+  return {
+    ownRelayOnly,
+    clientInfo: {
+      kind: 'daemon',
+      name: info.name,
+      os: info.os,
+      arch: info.arch,
+      version,
+      ...(user !== undefined ? { user } : {}),
+    },
+  }
+}
+
 /**
  * A welcome as the device reads it, with the fields it uses, or null when the value is not one
  * or speaks a version this side does not.
@@ -492,6 +546,7 @@ export function parseWelcome(value: unknown): Welcome | null {
     resumed,
     account,
     clientId,
+    daemon,
   } = value as Record<string, unknown>
   if (type !== 'welcome' || !isVersion(protocol)) return null
   if (protocol < MIN_PROTOCOL_VERSION || protocol > PROTOCOL_VERSION) return null
@@ -526,6 +581,8 @@ export function parseWelcome(value: unknown): Welcome | null {
     welcome.account = account
     if (isClientId(clientId)) welcome.clientId = clientId
   }
+  const parsedDaemon = parseWelcomeDaemon(daemon)
+  if (parsedDaemon) welcome.daemon = parsedDaemon
   if (protocol < RESUME_VERSION) return welcome
   if (typeof resume === 'string' && TOKEN.test(resume)) welcome.resume = resume
   const request = (resumed as { request?: unknown } | null | undefined)?.request

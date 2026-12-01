@@ -219,6 +219,7 @@ if [ "$service" = 1 ]; then
   if ! "$target/bin/kettu" service install; then
     fail 'The daemon is installed, but its service is not set up; run kettu service install again, or kettu run in the foreground'
   fi
+  say 'Connect it from Kettu (Settings › Hosts › Add host › SSH) or run kettu pair on this machine.'
 else
   say 'Start it with kettu run, or set up its service with kettu service install.'
 fi

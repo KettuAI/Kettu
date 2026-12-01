@@ -35,7 +35,15 @@ import type { SettingFacts } from '@shared/host-control'
 import { stepZoom, type SettingsFile, type ZoomStep } from '@shared/settings'
 import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
-import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
+import {
+  ACCOUNT_URL,
+  AccountApi,
+  AccountNetworkError,
+  AccountServiceError,
+  accountBaseUrl,
+  clientInfo,
+  DEVICE_LIMIT,
+} from './account/service'
 import { accountFile } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost } from './agent-host'
@@ -1221,6 +1229,35 @@ async function start(): Promise<void> {
       hostAdmin
         ? hostAdmin.answer(deviceId, method, params)
         : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
+    delegateDaemon: async (info, mode) => {
+      if (!accountInUse() || account.status().state !== 'signed-in') {
+        return { ok: false, reason: 'signed_out' }
+      }
+      try {
+        const delegated = await account.delegateDaemon(info, mode)
+        return {
+          ok: true,
+          familyId: delegated.familyId,
+          account: delegated.account,
+          subscription: delegated.subscription,
+          refreshToken: delegated.refreshToken,
+        }
+      } catch (error) {
+        if (error instanceof NotSignedIn) return { ok: false, reason: 'signed_out' }
+        if (error instanceof AccountNetworkError) return { ok: false, reason: 'network' }
+        if (error instanceof AccountServiceError && error.code === DEVICE_LIMIT) {
+          return {
+            ok: false,
+            reason: 'device_limit',
+            ...(error.deviceLimit ?? {}),
+          }
+        }
+        remoteLog.warn(`Could not delegate daemon sign-in: ${(error as Error).message}`)
+        return { ok: false, reason: 'failed' }
+      }
+    },
+    revokeDaemon: (refreshToken) => account.revokeDaemon(refreshToken),
+    accountCheck: () => void account.check(),
     changed: remoteChanged,
     hostsChanged,
     hostOpened: (hostId, port) => hostSessions.opened(hostId, port),

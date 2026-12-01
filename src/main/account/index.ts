@@ -17,6 +17,7 @@ import { listenLoopback, type Loopback } from './loopback'
 import {
   AccountNetworkError,
   AccountServiceError,
+  DAEMON_CLIENT,
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
   isRevokedRefreshError,
@@ -32,6 +33,8 @@ import {
   type AccountApi,
   type AccountClient,
   type ClientInfo,
+  type DaemonDelegationMode,
+  type DelegatedDaemon,
   type Me,
   type ReportUpload,
   type TokenSet,
@@ -466,6 +469,20 @@ export class Account {
     } finally {
       if (this.syncingClientName === run) this.syncingClientName = null
     }
+  }
+
+  /** 以当前已登录账号为未登录的 daemon 代签发独立凭证；未登录时抛出 `NotSignedIn`。 */
+  delegateDaemon(info: ClientInfo, mode: DaemonDelegationMode = 'new'): Promise<DelegatedDaemon> {
+    return this.withAccessToken(
+      (token) => this.options.api.delegateDaemon(token, info, mode),
+      (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
+    )
+  }
+
+  /** 撤销已代签发但未成功挂载的 daemon 凭证，立即归还设备额度。 */
+  async revokeDaemon(refreshToken: string): Promise<void> {
+    if (!this.options.cloud()) return
+    await this.options.api.revoke(DAEMON_CLIENT, refreshToken)
   }
 
   /** Reads the stored sign-in again, as after `kettu login` or `kettu logout` wrote it. */

@@ -11,6 +11,7 @@ import type {
   AdminAnswer,
   BusySession,
   BusyTerminal,
+  DaemonClientMeta,
   DirectStatus,
   HostToMain,
   MainToHost,
@@ -180,6 +181,8 @@ export interface HostsOptions {
   accountId?(): string | null
   /** The system's name for this computer, which devices show unless the owner names it. */
   hostName: string
+  /** daemon 主机的静态系统与用户元数据，供 remote-host 随 Welcome 下发。 */
+  daemonInfo?: DaemonClientMeta
   env: NodeJS.ProcessEnv
   timings?: HostTimings
   /** Answers an owner's call beyond its sessions, which a device made through the remote host. */
@@ -428,6 +431,7 @@ export class Hosts {
         ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
         account: this.sentAccount(),
         discoverable: this.initDiscoverable(),
+        ...(options.daemonInfo ? { daemonInfo: options.daemonInfo } : {}),
       }),
       shutdownMessage: { type: 'remote-host:shutdown', reason: 'stopping' },
       readyType: 'remote-host:ready',

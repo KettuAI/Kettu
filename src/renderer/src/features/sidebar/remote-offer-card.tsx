@@ -8,6 +8,8 @@ import { openSettings } from '@renderer/stores/view'
 
 const ICONS = {
   ios: SmartPhone01Icon,
+  android: SmartPhone01Icon,
+  harmonyos: SmartPhone01Icon,
   web: Globe02Icon,
   desktop: ComputerIcon,
   daemon: ComputerIcon,

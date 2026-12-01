@@ -9,14 +9,17 @@ import {
   type Ref,
   type RefObject,
 } from 'react'
+import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import type { DiscoveredHost } from '@shared/remote/discovery'
 import type { HostPairingState, HostStatus, SshAddFailure, SshAddress } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { useCloudOff } from '@renderer/lib/cloud'
+import { useAccountStore } from '@renderer/stores/account'
 import { openSettingsItem } from '@renderer/stores/view'
-import { Segmented, SetButton, Spin } from './controls'
+import { LinkButton, Segmented, SetButton, Spin } from './controls'
 import { AccountHostsPicker, AccountPairAllFlow, AccountPairFlow, PairCode } from './host-account'
 import { Added } from './host-added'
 import { SshListBody, SshManualBody } from './host-add-ssh'
@@ -356,6 +359,9 @@ export function AddHostBody({
   targetName?: string
 }) {
   const { t } = useTranslation(['settings', 'common'])
+  const accountStatus = useAccountStore((s) => s.status)
+  const devicesUrl =
+    accountStatus?.state === 'signed-in' ? `${accountStatus.manageUrl}devices/` : null
   const errorId = useId()
   if (step.kind === 'added') {
     return <Added host={step.host} updated={step.updated} title={title} onDone={onDone} />
@@ -408,11 +414,20 @@ export function AddHostBody({
           }}
         />
         {problem && (
-          <p id={errorId} role="alert" className="kettu-sd__error">
-            {problem === 'unavailable'
-              ? t('hosts.keyFailed')
-              : t(`hosts.add.${problem}`, targetName ? { name: targetName } : undefined)}
-          </p>
+          <div id={errorId} role="alert" className="kettu-sd__stack">
+            <p className="kettu-sd__error">
+              {problem === 'unavailable'
+                ? t('hosts.keyFailed')
+                : t(`hosts.add.${problem}`, targetName ? { name: targetName } : undefined)}
+            </p>
+            {problem === 'device_limit' && devicesUrl && (
+              <div>
+                <LinkButton href={devicesUrl} icon={<Icon icon={ArrowUpRight01Icon} size={14} />}>
+                  {t('account.devices.manage')}
+                </LinkButton>
+              </div>
+            )}
+          </div>
         )}
         {step.kind === 'confirm' && (
           <div className="kettu-sd__stack kettu-sd__compare">
@@ -441,7 +456,7 @@ export function AddHostBody({
             <DialogClose render={<SetButton size="md" variant="ghost" />}>
               {t('common:actions.close')}
             </DialogClose>
-            {failure === 'unreachable' ? (
+            {failure === 'unreachable' || failure === 'device_limit' ? (
               <SetButton size="md" variant="primary" onClick={onRetry}>
                 {t('hosts.add.retry')}
               </SetButton>

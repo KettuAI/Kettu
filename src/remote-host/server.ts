@@ -61,6 +61,7 @@ import { Handshake, type KeyPair, type TransportCiphers } from '@shared/remote/n
 import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
+  ACCOUNT_ATTACH_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
@@ -90,6 +91,7 @@ import {
   type Standby,
   type TerminalAccess,
   type Welcome,
+  type WelcomeDaemon,
 } from '@shared/remote/protocol'
 import {
   NOTIFICATIONS_GET,
@@ -224,6 +226,8 @@ export interface RemoteServerOptions {
   relayId?(): string | null
   /** Whether welcomes offer `remote.addReverseHost`, which the host's parent then runs. */
   reverseHosts?(): boolean
+  /** 仅 daemon 提供：实时返回纯自建中继标志与客户端元数据，随 Welcome 下发。 */
+  daemon?(): WelcomeDaemon | null
   /** A device that was not paired was added, by any path. */
   joined?(device: PairedDevice, via: JoinedVia): void
   /** The relay regions, which devices that read them hear of; none without the relay. */
@@ -1658,6 +1662,7 @@ class DeviceSession {
     this.responseStream = connection.responseStream
     const clientId =
       this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
+    const daemon = this.server.options.daemon?.() ?? null
     const welcome: Welcome = {
       type: 'welcome',
       protocol: this.version,
@@ -1675,6 +1680,7 @@ class DeviceSession {
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
+        ...(daemon ? [ACCOUNT_ATTACH_FEATURE] : []),
       ],
       role: this.role,
       device: { id: this.device.id, name: this.device.name },
@@ -1685,6 +1691,7 @@ class DeviceSession {
       ...(resumed ? { resumed } : {}),
       ...(this.server.account !== null ? { account: this.server.account } : {}),
       ...(isClientId(clientId) ? { clientId } : {}),
+      ...(daemon ? { daemon } : {}),
     }
     connection.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
   }
