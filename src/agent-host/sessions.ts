@@ -9886,6 +9886,7 @@ export class SessionManager {
       // Its background work and ephemeral extension UI ended with its process.
       this.endBackground(live)
       this.clearExtensionUi(live)
+      this.clearPendingConfig(live)
       live.agentTurn = false
       const status = live.thread.session.status
       if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') continue
@@ -10070,6 +10071,7 @@ export class SessionManager {
       await tracked
     } finally {
       if (live.detaching === tracked) live.detaching = null
+      this.refreshRelease(live)
     }
   }
 
@@ -11880,6 +11882,7 @@ export class SessionManager {
     this.contextRuns.delete(live.id)
     this.endBackground(live)
     this.clearExtensionUi(live)
+    this.clearPendingConfig(live)
     live.agentTurn = false
     live.agyCompletedSubagentIds.clear()
     if (!connection) return
@@ -15465,6 +15468,20 @@ export class SessionManager {
     }
   }
 
+  /** Clears stale pending config-switch badges once the underlying connection has been detached. */
+  private clearPendingConfig(live: Live): void {
+    const config = live.thread.session.config
+    if (!config.some((option) => option.pending !== undefined)) return
+    this.update(live, {
+      config: config.map((option) => {
+        if (option.pending === undefined) return option
+        const rest = { ...option }
+        delete rest.pending
+        return rest
+      }),
+    })
+  }
+
   /** The commands that ran on past their turn in their calls stop with the agent's session. */
   private endCallsRunningOn(live: Live): void {
     const running = callsRunningOn(live.thread.session)
@@ -16744,8 +16761,18 @@ export class SessionManager {
     return this.serializeConfig(sessionId, async () => {
       this.assertRegistered(sessionId)
       let live = await this.revive(sessionId)
+      if (live.detaching) {
+        await live.detaching.catch(() => {})
+        if (live.closing || this.live.get(sessionId) !== live) return
+      }
       const status = live.thread.session.status
-      if ((!live.connection && status !== 'closed') || live.rewinding) throw busyError(status)
+      if (
+        (!live.connection && status !== 'closed' && status !== 'ready') ||
+        live.opening ||
+        live.rewinding
+      ) {
+        throw busyError(status)
+      }
       const option = live.thread.session.config.find((o) => o.id === optionId)
       if (!option) throw invalidParams(t('session.noConfigOption', { option: optionId }))
       if (!isValueOf(option, value)) {
@@ -16753,6 +16780,28 @@ export class SessionManager {
       }
       if (option.idleOnly && (live.turn || (status !== 'ready' && status !== 'closed'))) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
+      }
+      if (
+        harnessOf(live.record.agentId) === 'antigravity' &&
+        option.category === 'mode' &&
+        typeof value === 'string'
+      ) {
+        const currentFull = typeof option.value === 'string' && isFullAccessMode(option.value)
+        const targetFull = isFullAccessMode(value)
+        // Entering or leaving Full access requires restarting the agy process; reject when an
+        // unanswered prompt, persistent background work, or an in-flight cancel would leave the
+        // switch deadlocked or pending indefinitely (cancelling a pending switch always passes).
+        if (currentFull !== targetFull) {
+          if (live.turn?.cancelRequested) {
+            throw new HostError('busy', t('antigravity.fullAccess.cancelling'))
+          }
+          if (this.hasBlockingPromptForAgyAccessSwitch(live, targetFull)) {
+            throw new HostError('busy', t('antigravity.fullAccess.waitingPrompt'))
+          }
+          if (this.hasBlockingBackgroundForAgyAccessSwitch(live)) {
+            throw new HostError('busy', t('antigravity.fullAccess.backgroundRunning'))
+          }
+        }
       }
       try {
         const targetMode =
@@ -16957,26 +17006,92 @@ export class SessionManager {
     return false
   }
 
-  /**
-   * 自动结算会话及其原生子代理中正等待确认的纯工具权限请求（仅选 `allow_once`，保留提问、
-   * 计划、MCP 表单/链接与非阻塞请求由用户亲自处理；进入队列前均已通过 PLUG-7 插件预检）。
-   */
-  private allowPendingForFullAccess(root: Live): void {
+  /** Returns `root` together with all live native subagents belonging to it (excluding user sub-sessions). */
+  private fullAccessTargets(root: Live): Live[] {
     const targets: Live[] = [root]
     for (const candidate of this.live.values()) {
       if (candidate !== root && this.subagentBelongsTo(candidate, root.id)) {
         targets.push(candidate)
       }
     }
-    for (const target of targets) {
+    return targets
+  }
+
+  /** Returns the `allow_once` option for a plain blocking tool permission request that Full access can auto-approve. */
+  private autoAllowOptionForFullAccess(
+    target: Live,
+    pending: PendingRequest,
+  ): PermissionOption | null {
+    if (pending.questions || pending.plan || pending.elicitation || pending.nonBlocking) {
+      return null
+    }
+    const entry = target.thread.byId[pending.toolEntryId]
+    if (entry?.kind === 'tool' && entry.question !== undefined) return null
+    return pending.options.find((o) => o.kind === 'allow_once') ?? null
+  }
+
+  /**
+   * Returns whether an Antigravity session (or its native subagents) has an open blocking prompt
+   * that would leave a full-access switch deadlocked waiting for user input. Entering Full access
+   * during an active turn auto-approves plain tool permissions, so only prompts still requiring
+   * explicit user action (questions, plans, elicitations, Kettu approval cards, or outside-turn
+   * requests) block it; leaving Full access is blocked by any open prompt.
+   */
+  private hasBlockingPromptForAgyAccessSwitch(root: Live, enteringFullAccess: boolean): boolean {
+    const canAutoAllowToolRequests = enteringFullAccess && root.turn !== null && !root.turn.ended
+    for (const target of this.fullAccessTargets(root)) {
+      const blockingOrigins = Math.max(0, target.origins.size - target.lateCards.size)
+      if (
+        blockingOrigins > 0 ||
+        target.apps.size > 0 ||
+        target.setups.size > 0 ||
+        target.ask !== null
+      ) {
+        return true
+      }
+      for (const pending of target.permissions.values()) {
+        if (pending.nonBlocking) continue
+        if (
+          !canAutoAllowToolRequests ||
+          pending.outsideTurn ||
+          this.autoAllowOptionForFullAccess(target, pending) === null
+        ) {
+          return true
+        }
+      }
+      if (
+        target.thread.session.status === 'awaiting_permission' &&
+        (!canAutoAllowToolRequests || target.permissions.size === 0)
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Returns whether an Antigravity session has active background commands, scheduled jobs, or
+   * running subagents that would keep a full-access restart pending indefinitely.
+   */
+  private hasBlockingBackgroundForAgyAccessSwitch(live: Live): boolean {
+    if (this.stillRunning(live) !== null) return true
+    if (live.background || live.scheduled > 0) return true
+    if (live.thread.session.waitingBackground === true) return true
+    if ((live.thread.session.background ?? []).some((task) => task.status === 'running')) {
+      return true
+    }
+    return this.workingSubagents(live).length > 0
+  }
+
+  /**
+   * Auto-settles plain blocking tool permission requests on `root` and its native subagents using
+   * `allow_once`, leaving questions, plans, MCP elicitations, and non-blocking cards for the user.
+   */
+  private allowPendingForFullAccess(root: Live): void {
+    for (const target of this.fullAccessTargets(root)) {
       let changed = false
       for (const [requestId, pending] of [...target.permissions]) {
-        if (pending.questions || pending.plan || pending.elicitation || pending.nonBlocking) {
-          continue
-        }
-        const entry = target.thread.byId[pending.toolEntryId]
-        if (entry?.kind === 'tool' && entry.question !== undefined) continue
-        const allow = pending.options.find((o) => o.kind === 'allow_once')
+        const allow = this.autoAllowOptionForFullAccess(target, pending)
         if (!allow) continue
         this.settlePermission(target, requestId, { optionId: allow.id, kind: allow.kind })
         pending.answer({ optionId: allow.id })

@@ -7854,3 +7854,728 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
     expect(prepared2.prepared?.notices).toEqual([])
   })
 })
+
+describe('Antigravity full-access switching under prompts, background work, and cancel/detach (#3463)', () => {
+  const AGY_FULL = 'dangerously-skip-permissions'
+
+  interface AgyFixtureOptions {
+    timings?: Partial<SessionTimings>
+    agyStore?: (parentIds: readonly string[]) => Promise<
+      {
+        id: string
+        parentId: string
+        status: string
+        killed: boolean
+        agent: string
+        title: string
+      }[]
+    >
+  }
+
+  async function setupAgyFixture(opts: AgyFixtureOptions = {}) {
+    const repo = path.join(dir, `repo-agy-${Math.random().toString(36).slice(2, 8)}`)
+    await mkdir(repo, { recursive: true })
+    const db = ThreadDb.open(
+      path.join(dir, `threads-${Math.random().toString(36).slice(2, 8)}.db`),
+      log,
+    )
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      write: async (id, change) => {
+        db.write(id, change)
+      },
+      remove: async (ids) => {
+        db.remove(ids)
+      },
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
+
+    let sessionMode = 'default'
+    let fullAccessProcess = false
+    let clientCtx: {
+      request: (method: string, params: unknown) => Promise<unknown>
+      notify: (method: string, params: unknown) => Promise<void>
+    } | null = null
+    let holdNextPrompt = false
+    let holdNextClose = false
+    const heldPrompts: {
+      resolve: (reason?: 'end_turn' | 'cancelled') => void
+      reject: (error: Error) => void
+    }[] = []
+    let resolveClose: (() => void) | null = null
+    let ignoreCancel = false
+    const sent: { method: string; params: Record<string, unknown> }[] = []
+
+    const modeOption = () => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: sessionMode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    })
+
+    const app = agent({ name: 'agy-3463' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.new, (ctx) => {
+        const params = ctx.params as Record<string, unknown>
+        sent.push({ method: 'new', params })
+        const meta = params._meta as Record<string, unknown> | undefined
+        fullAccessProcess = meta?.['sh.kettu/session-flag'] === true
+        sessionMode = 'default'
+        return { sessionId: 'agy-s1', configOptions: [modeOption()] }
+      })
+      .onRequest(methods.agent.session.resume, (ctx) => {
+        const params = ctx.params as Record<string, unknown>
+        sent.push({ method: 'resume', params })
+        const meta = params._meta as Record<string, unknown> | undefined
+        fullAccessProcess = meta?.['sh.kettu/session-flag'] === true
+        sessionMode = 'default'
+        return { configOptions: [modeOption()] }
+      })
+      .onRequest(methods.agent.session.load, (ctx) => {
+        sent.push({ method: 'load', params: ctx.params as Record<string, unknown> })
+        return { configOptions: [modeOption()] }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { configId, value } = ctx.params as { configId: string; value: string }
+        sent.push({
+          method: `set ${configId}=${value}`,
+          params: ctx.params as Record<string, unknown>,
+        })
+        if (configId === 'mode') sessionMode = value
+        return { configOptions: [modeOption()] }
+      })
+      .onRequest(methods.agent.session.close, async (ctx) => {
+        sent.push({ method: 'close', params: ctx.params as Record<string, unknown> })
+        if (holdNextClose) {
+          holdNextClose = false
+          await new Promise<void>((resolve) => {
+            resolveClose = resolve
+          })
+          resolveClose = null
+        }
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        clientCtx = ctx.client as unknown as typeof clientCtx
+        sent.push({ method: 'prompt', params: ctx.params as Record<string, unknown> })
+        if (!holdNextPrompt) return { stopReason: 'end_turn' as const }
+        holdNextPrompt = false
+        let entry!: (typeof heldPrompts)[number]
+        const reason = await new Promise<'end_turn' | 'cancelled'>((resolve, reject) => {
+          entry = {
+            resolve: (stop = 'end_turn') => resolve(stop),
+            reject,
+          }
+          heldPrompts.push(entry)
+        })
+        const idx = heldPrompts.indexOf(entry)
+        if (idx >= 0) heldPrompts.splice(idx, 1)
+        return { stopReason: reason }
+      })
+      .onNotification(methods.agent.session.cancel, (ctx) => {
+        sent.push({ method: 'cancel', params: ctx.params as Record<string, unknown> })
+        if (!ignoreCancel) heldPrompts.at(-1)?.resolve('cancelled')
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      ...(opts.agyStore ? { agyStore: opts.agyStore } : {}),
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection }
+    const agents = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => connection.offersFullAccess(),
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, threads, timings: opts.timings })
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'hello' }],
+    })
+    await vi.waitFor(async () => {
+      const snap = await sessions.snapshot(created.id)
+      expect(snap?.session.status).toBe('ready')
+    })
+    sent.length = 0
+
+    return {
+      sessions,
+      connection,
+      db,
+      sessionId: created.id,
+      acpSessionId: 'agy-s1',
+      sent,
+      isFullAccessProcess: () => fullAccessProcess,
+      client: () => clientCtx!,
+      holdPrompt: () => {
+        holdNextPrompt = true
+      },
+      holdClose: () => {
+        holdNextClose = true
+      },
+      setIgnoreCancel: (value: boolean) => {
+        ignoreCancel = value
+      },
+      finishPrompt: (reason: 'end_turn' | 'cancelled' = 'end_turn') =>
+        heldPrompts.shift()?.resolve(reason),
+      failPrompt: (error: Error) => heldPrompts.shift()?.reject(error),
+      takeHeldPrompt: () => heldPrompts.shift() ?? null,
+      waitForHeldPrompt: (minCount = 1) =>
+        vi.waitFor(() => expect(heldPrompts.length).toBeGreaterThanOrEqual(minCount)),
+      finishClose: () => resolveClose?.(),
+      hasPendingClose: () => resolveClose !== null,
+      cleanup: async () => {
+        resolveClose?.()
+        while (heldPrompts.length > 0) heldPrompts.shift()?.resolve('cancelled')
+        connection.close()
+        await sessions.flush()
+        db.close()
+      },
+    }
+  }
+
+  it('auto-approves plain tool permissions when entering Full access during a turn, and rejects leaving Full access while awaiting permission', async () => {
+    const fx = await setupAgyFixture()
+    try {
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'run command' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+
+      const permAnswer = fx.client().request(methods.client.session.requestPermission, {
+        sessionId: fx.acpSessionId,
+        toolCall: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-cmd-1',
+          name: 'run_command',
+          kind: 'execute',
+          status: 'pending',
+          title: 'echo hello',
+          rawInput: { CommandLine: 'echo hello' },
+        },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
+          'awaiting_permission',
+        )
+      })
+
+      // Entering Full access auto-approves the plain tool permission and resumes the turn.
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(await permAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+      const midSnap = await fx.sessions.snapshot(fx.sessionId)
+      expect(midSnap?.session.status).toBe('running')
+      expect(midSnap?.session.config.find((o) => o.id === 'mode')?.pending).toEqual({
+        value: AGY_FULL,
+        wait: 'turn',
+      })
+
+      // Once the turn ends, agy restarts with the full-access flag.
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(async () => {
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.status).toBe('ready')
+        expect(snap?.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
+        expect(snap?.session.config.find((o) => o.id === 'mode')?.pending).toBeUndefined()
+      })
+      expect(fx.isFullAccessProcess()).toBe(true)
+
+      // Leaving Full access while a blocking Kettu approval card is awaiting user action must fail fast with busy.
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'open site' }])
+      await fx.waitForHeldPrompt()
+      fx.sessions.browserOriginAsked(fx.sessionId, 7, 'https://example.com')
+      expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('awaiting_permission')
+
+      await expect(fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')).rejects.toMatchObject(
+        {
+          name: 'HostError',
+          code: 'busy',
+        },
+      )
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toBeUndefined()
+
+      fx.sessions.browserOriginSettled(7, 'session')
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')
+      expect(fx.isFullAccessProcess()).toBe(false)
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.value,
+      ).toBe('auto')
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('rejects entering or leaving Full access while waiting on ask_question or a non-tool approval card, and succeeds once answered', async () => {
+    const fx = await setupAgyFixture()
+    try {
+      // 1. Entering Full access during ask_question must reject with busy instead of deadlocking.
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'ask me' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+
+      const questionAnswer = fx.client().request(methods.client.elicitation.create, {
+        sessionId: fx.acpSessionId,
+        mode: 'form',
+        message: 'The agent has a question.',
+        toolCallId: 'tc-ask-1',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            q1: {
+              type: 'string',
+              title: 'Which branch?',
+              oneOf: [
+                { const: 'main', title: 'main' },
+                { const: 'dev', title: 'dev' },
+              ],
+            },
+          },
+        },
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
+          'awaiting_permission',
+        )
+      })
+
+      await expect(
+        fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toBeUndefined()
+
+      // Answer the question, finish the turn, then enter Full access cleanly.
+      const qSnap = await fx.sessions.snapshot(fx.sessionId)
+      const qEntry = qSnap!.entries.find(
+        (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+          e.kind === 'tool' && e.permission !== null,
+      )!
+      fx.sessions.respond(fx.sessionId, qEntry.permission!.requestId, {
+        answers: [{ question: 0, choices: [0] }],
+      })
+      expect(await questionAnswer).toEqual({ action: 'accept', content: { q1: 'main' } })
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(fx.isFullAccessProcess()).toBe(true)
+
+      // 2. Leaving Full access during ask_question also rejects with busy.
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'ask again' }])
+      await fx.waitForHeldPrompt()
+      const questionAnswer2 = fx.client().request(methods.client.elicitation.create, {
+        sessionId: fx.acpSessionId,
+        mode: 'form',
+        message: 'The agent has a question.',
+        toolCallId: 'tc-ask-2',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            q1: {
+              type: 'string',
+              title: 'Continue?',
+              oneOf: [{ const: 'yes', title: 'Yes' }],
+            },
+          },
+        },
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
+          'awaiting_permission',
+        )
+      })
+      await expect(
+        fx.sessions.setConfigOption(fx.sessionId, 'mode', 'default'),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
+
+      const qSnap2 = await fx.sessions.snapshot(fx.sessionId)
+      const qEntry2 = qSnap2!.entries.find(
+        (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+          e.kind === 'tool' && e.permission !== null,
+      )!
+      fx.sessions.respond(fx.sessionId, qEntry2.permission!.requestId, {
+        answers: [{ question: 0, choices: [0] }],
+      })
+      await questionAnswer2
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'default')
+      expect(fx.isFullAccessProcess()).toBe(false)
+
+      // 3. Entering Full access while a non-tool Kettu approval card is open also rejects with busy.
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'use browser' }])
+      await fx.waitForHeldPrompt()
+      fx.sessions.browserOriginAsked(fx.sessionId, 9, 'https://docs.example.com')
+      await expect(
+        fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
+      fx.sessions.browserOriginSettled(9, 'session')
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('rejects entering or leaving Full access while background commands, schedules, or subagents are still running, and succeeds once they stop', async () => {
+    let subagents: {
+      id: string
+      parentId: string
+      status: string
+      killed: boolean
+      agent: string
+      title: string
+    }[] = []
+    const fx = await setupAgyFixture({ agyStore: async () => subagents })
+    try {
+      // 1. Persistent daemon background command (`stillRunning.commands > 0`).
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'start server' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await fx.client().notify(methods.client.session.update, {
+        sessionId: fx.acpSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'bg-daemon-1',
+          name: 'run_command',
+          kind: 'execute',
+          status: 'in_progress',
+          title: 'Dev server',
+          rawInput: {
+            CommandLine: 'pnpm dev',
+            IsDaemon: true,
+            WaitMsBeforeAsync: 500,
+            toolSummary: 'Dev server',
+          },
+        },
+      })
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(() => {
+        const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
+        expect(summary?.status).toBe('ready')
+        expect(summary?.stillRunning?.commands).toBe(1)
+      })
+
+      await expect(
+        fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toBeUndefined()
+
+      await fx.client().notify(methods.client.session.update, {
+        sessionId: fx.acpSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'bg-daemon-1',
+          status: 'failed',
+        },
+      })
+      await vi.waitFor(() => {
+        const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
+        expect(summary?.stillRunning).toBeNull()
+      })
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(fx.isFullAccessProcess()).toBe(true)
+
+      // 2. Daemon cron schedule (`stillRunning.scheduled > 0`) blocks leaving Full access.
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'arm cron' }])
+      await fx.waitForHeldPrompt()
+      await fx.client().notify(methods.client.session.update, {
+        sessionId: fx.acpSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sched-cron-1',
+          name: 'schedule',
+          kind: 'other',
+          status: 'completed',
+          title: 'Run schedule',
+          rawInput: {
+            CronExpression: '*/5 * * * *',
+            IsDaemon: true,
+            Prompt: 'Check health',
+          },
+          rawOutput: { output: 'Scheduled task id: task-cron-1 running as a background task' },
+        },
+      })
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(() => {
+        const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
+        expect(summary?.status).toBe('ready')
+        expect(summary?.stillRunning?.scheduled).toBe(1)
+      })
+
+      await expect(fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')).rejects.toMatchObject(
+        { name: 'HostError', code: 'busy' },
+      )
+
+      // Kill the cron via manage_task, then leaving Full access succeeds.
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'stop cron' }])
+      await fx.waitForHeldPrompt()
+      await fx.client().notify(methods.client.session.update, {
+        sessionId: fx.acpSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'kill-cron-1',
+          name: 'manage_task',
+          kind: 'other',
+          status: 'completed',
+          title: 'Run manage_task',
+          rawInput: { Action: 'kill', TaskId: 'task-cron-1' },
+          rawOutput: { output: 'Task "task-cron-1" stopped' },
+        },
+      })
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(() => {
+        const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
+        expect(summary?.status).toBe('ready')
+        expect(summary?.stillRunning).toBeNull()
+      })
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')
+      expect(fx.isFullAccessProcess()).toBe(false)
+
+      // 3. Running native subagent (`stillRunning.subagents > 0`) blocks entering Full access.
+      subagents = [
+        {
+          id: 'agy-sub-1',
+          parentId: fx.acpSessionId,
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          killed: false,
+          agent: 'research',
+          title: 'Investigate logs',
+        },
+      ]
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'spawn helper' }])
+      await fx.waitForHeldPrompt()
+      await fx.client().notify(methods.client.session.update, {
+        sessionId: fx.acpSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sub-call-1',
+          name: 'invoke_subagent',
+          kind: 'other',
+          status: 'completed',
+          title: 'Run invoke_subagent',
+          rawInput: { TypeName: 'research', Role: 'Log Researcher', Prompt: 'Inspect logs' },
+        },
+      })
+      fx.finishPrompt('end_turn')
+      await vi.waitFor(
+        () => {
+          const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
+          expect(summary?.status).toBe('ready')
+          expect(summary?.stillRunning?.subagents).toBe(1)
+        },
+        { timeout: 3_000 },
+      )
+
+      await expect(
+        fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
+
+      subagents = [{ ...subagents[0]!, status: 'CASCADE_RUN_STATUS_IDLE' }]
+      await vi.waitFor(
+        () => {
+          const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
+          expect(summary?.stillRunning).toBeNull()
+        },
+        { timeout: 3_000 },
+      )
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(fx.isFullAccessProcess()).toBe(true)
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('clears stale pending access switch on cancel fallback detach and allows switching Full access during and after detach without busy errors', async () => {
+    const fx = await setupAgyFixture({ timings: { cancelFallbackMs: 60 } })
+    try {
+      fx.setIgnoreCancel(true)
+      fx.holdPrompt()
+      fx.holdClose()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'stuck turn' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+
+      // Queue a pending Full access switch while the turn is running.
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toEqual({ value: AGY_FULL, wait: 'turn' })
+
+      // Cancel the unresponsive turn; while cancelRequested is active, starting a new cross-boundary
+      // switch rejects with busy, while cancelling the pending switch stays allowed.
+      await fx.sessions.cancel(fx.sessionId)
+
+      // Wait for the 60ms cancel fallback to trigger detachStale and end the turn.
+      await vi.waitFor(async () => {
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.status).toBe('ready')
+        expect(fx.hasPendingClose()).toBe(true)
+      })
+
+      // Stale pending mode switch must be cleared immediately when letGo detaches the connection.
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toBeUndefined()
+
+      // Calling setConfigOption *while* detachStale is still closing the old session must wait for
+      // detach and reconnect cleanly instead of failing with `busy`.
+      const firstHeldPrompt = fx.takeHeldPrompt()!
+      const switchingDuringDetach = fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      fx.finishClose()
+      // Simulate router killing the old child slightly after session/close returned.
+      setTimeout(() => firstHeldPrompt.reject(new Error('The agent process exited')), 15)
+
+      await switchingDuringDetach
+      expect(fx.isFullAccessProcess()).toBe(true)
+      const afterDetachSwitch = await fx.sessions.snapshot(fx.sessionId)
+      expect(afterDetachSwitch?.session.status).toBe('ready')
+      expect(afterDetachSwitch?.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
+      expect(
+        afterDetachSwitch?.session.config.find((o) => o.id === 'mode')?.pending,
+      ).toBeUndefined()
+
+      // Repeat a second cancel fallback detach, let detach finish completely, then switch mode after
+      // detach has settled — this previously threw permanent `busy` because connection was null
+      // while status was `ready`.
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'stuck turn 2' }])
+      await fx.waitForHeldPrompt()
+      await fx.sessions.cancel(fx.sessionId)
+      await vi.waitFor(async () => {
+        const snap = await fx.sessions.snapshot(fx.sessionId)
+        expect(snap?.session.status).toBe('ready')
+        expect(fx.sent.filter((m) => m.method === 'close')).toHaveLength(2)
+      })
+      fx.failPrompt(new Error('The agent process exited'))
+
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'auto')
+      expect(fx.isFullAccessProcess()).toBe(false)
+      const recovered = await fx.sessions.snapshot(fx.sessionId)
+      expect(recovered?.session.config.find((o) => o.id === 'mode')?.value).toBe('auto')
+      expect(recovered?.session.config.find((o) => o.id === 'mode')?.pending).toBeUndefined()
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('rejects new cross-boundary Full access switches while cancel is in flight, but still allows cancelling a pending switch', async () => {
+    const fx = await setupAgyFixture({ timings: { cancelFallbackMs: 5_000 } })
+    try {
+      fx.setIgnoreCancel(true)
+      fx.holdPrompt()
+      await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'slow stop' }])
+      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+
+      // Queue Full access before clicking Stop, then trigger an ask_question mid-turn.
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      const ask = fx.client().request(methods.client.elicitation.create, {
+        sessionId: fx.acpSessionId,
+        mode: 'form',
+        message: 'The agent has a question.',
+        toolCallId: 'tc-ask-cancel',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            q1: {
+              type: 'string',
+              title: 'Proceed?',
+              oneOf: [{ const: 'yes', title: 'Yes' }],
+            },
+          },
+        },
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
+          'awaiting_permission',
+        )
+      })
+
+      // Cancelling the pending switch by selecting the current mode must still succeed.
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'default')
+      expect(
+        (await fx.sessions.snapshot(fx.sessionId))?.session.config.find((o) => o.id === 'mode')
+          ?.pending,
+      ).toBeUndefined()
+
+      // Once Stop is requested and still waiting on the agent, a new Full access switch rejects with busy.
+      await fx.sessions.cancel(fx.sessionId)
+      await ask
+      await expect(
+        fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
+
+      fx.finishPrompt('cancelled')
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
+      })
+
+      // Once cancelled and idle, switching to Full access succeeds immediately.
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      expect(fx.isFullAccessProcess()).toBe(true)
+    } finally {
+      await fx.cleanup()
+    }
+  })
+})

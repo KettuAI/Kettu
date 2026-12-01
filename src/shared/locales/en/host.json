@@ -804,7 +804,10 @@
     },
     "fullAccess": {
       "enterFailed": "Could not switch to Full access",
-      "leaveFailed": "Could not leave Full access"
+      "leaveFailed": "Could not leave Full access",
+      "waitingPrompt": "Answer the open prompt before switching Full access",
+      "backgroundRunning": "Stop running background tasks, schedules, or subagents before switching Full access",
+      "cancelling": "Wait for the turn to finish stopping before switching Full access"
     }
   },
   "claude": {

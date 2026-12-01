@@ -1977,6 +1977,123 @@ describe("agy's commands that outlive their turn", () => {
     )
     connection.close()
   })
+
+  it('clears a pending full-access switch when a cancelled turn still leaves a daemon running', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    let config = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    agy.setStopReason('cancelled')
+    let client!: AgentContext
+    agy.send(async (agent, id) => {
+      client = agent
+      await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+    })
+
+    const release = agy.hold()
+    const turn = connection.prompt(sessionId, text('serve it'))
+    await vi.waitFor(() => expect(client).toBeDefined())
+
+    config = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(config.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: FULL,
+      wait: 'turn',
+    })
+
+    release()
+    await turn
+    const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+    expect(mode.value).toBe('auto')
+    expect(mode.pending).toBeUndefined()
+    expect(agy.methods()).not.toContain('resume')
+    connection.close()
+  })
+
+  it('clears prompting and pending switch on unregister so a reopened session is unaffected by a late old prompt exit', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    const initial = await connection.setConfigOption(sessionId, 'mode', 'default')
+    target.apply({ patches: [{ op: 'session.update', changes: { config: initial } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    // Start a prompt that hangs past unregister/detach, simulating a child process killed 5s later.
+    const releaseOldPrompt = agy.hold()
+    const oldTurn = connection.prompt(sessionId, text('hung turn'))
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    const queued = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(queued.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: FULL,
+      wait: 'turn',
+    })
+
+    // Detach the session while the old prompt is still in flight.
+    connection.unregister(sessionId, target)
+    sent.length = 0
+
+    // Reopen and switch to Full access immediately; stale prompting state must not block or pend.
+    connection.reopen(sessionId)
+    await connection.resumeSession(sessionId, '/repo')
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    const switched = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(valueOf(switched, 'mode')).toBe(FULL)
+    expect(switched.find((option) => option.id === 'mode')?.pending).toBeUndefined()
+    expect(agy.methods()).toEqual(['resume'])
+    sent.length = 0
+
+    // Start a new turn on the reopened session; when the old prompt finally exits, it must not
+    // clear the new turn's prompting token.
+    const releaseNewPrompt = agy.hold()
+    const newTurn = connection.prompt(sessionId, text('fresh turn'))
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    releaseOldPrompt()
+    await oldTurn
+
+    const leaving = await connection.setConfigOption(sessionId, 'mode', 'default')
+    expect(leaving.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: 'default',
+      wait: 'turn',
+    })
+
+    releaseNewPrompt()
+    await newTurn
+    expect(valueOf(target.context().thread.session.config, 'mode')).toBe('default')
+    connection.close()
+  })
+
+  it('does not restart an unregistered session when its in-flight prompt finishes later', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    const release = agy.hold()
+    const turn = connection.prompt(sessionId, text('stopping'))
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+
+    connection.unregister(sessionId, target)
+    sent.length = 0
+
+    release()
+    await turn
+    expect(agy.methods()).toEqual([])
+    connection.close()
+  })
 })
 
 describe("agy's metrics and context estimates", () => {
