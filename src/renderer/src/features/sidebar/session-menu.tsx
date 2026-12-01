@@ -76,7 +76,13 @@ import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { agentsOn, isInstalled, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import {
+  agentName,
+  agentsOn,
+  isInstalled,
+  usableAgents,
+  useAgentsStore,
+} from '@renderer/stores/agents'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { clearSelection } from '@renderer/stores/session-selection'
@@ -675,7 +681,7 @@ export function SessionMenuHeader({
   const { t } = useTranslation('sidebar')
   const hostId = hostOfSession(summary)
   const agent = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId])
-  const harness = agent?.harnessName ?? agent?.name ?? ''
+  const harness = agent?.harnessName ?? agent?.name ?? agentName(summary.agentId, hostId)
   const name =
     agent && agent.name !== agent.harnessName
       ? t('row.agentOf', { harness, agent: agent.name })
