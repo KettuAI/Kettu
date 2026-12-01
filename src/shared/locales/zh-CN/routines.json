@@ -283,6 +283,30 @@
       "name": "使用网络",
       "description": "在任意级别下获取网页和搜索网络。"
     },
+    "mode": {
+      "name": "会话权限模式",
+      "description": "直接指定运行会话使用的权限档位（覆盖上方范围）；默认遵循上方权限范围。",
+      "botLockedDescription": "该定时任务已指派给 Bot，会话权限模式将锁定为遵循 Bot 的权限范围上限。",
+      "botLockedLabel": "由已绑定 Bot 接管",
+      "followScope": "遵循上方权限范围",
+      "followScopeDesc": "默认 · 由上方 3 档与联网开关控制",
+      "ask": "每次询问",
+      "askDesc": "敏感编辑与命令均停下等待确认",
+      "acceptEdits": "自动接受编辑",
+      "acceptEditsDesc": "自动写入文件，命令仍需确认",
+      "auto": "自动模式",
+      "autoDesc": "常规操作自动放行，高风险操作询问",
+      "fullAccess": "完全访问",
+      "fullAccessDesc": "不经确认执行全部编辑与命令",
+      "fullAccessWarning": "无人值守运行将在完全访问模式下直接执行编辑与终端命令；如开启下方「允许派生子会话」，子会话同样可继承完全访问上限。"
+    },
+    "allowSubsessions": {
+      "name": "允许派生子会话",
+      "description": "开启后允许该定时任务调用 start_session 派生子会话；子会话权限上限不会超过本定时任务设定。",
+      "cardLabel": "派生子会话",
+      "allowed": "允许",
+      "blocked": "不允许"
+    },
     "caption": {
       "claude-code": "Claude Code 在编辑和大多数命令前会询问，因此 Kettu 会逐条回应。",
       "codex": "Codex 有自己的沙箱：选择“编辑项目”时，它也会在项目内不经询问地运行命令；离开项目或访问网络时会询问。",

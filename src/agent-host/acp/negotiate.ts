@@ -324,8 +324,9 @@ export class DualAcpConnection implements AgentConnection {
     return this.delegate?.allowsKettuTools
   }
 
-  offersFullAccess(): boolean {
-    return this.delegate?.offersFullAccess?.() === true
+  get offersFullAccess(): (() => boolean) | undefined {
+    const fn = this.delegate?.offersFullAccess
+    return fn ? () => fn.call(this.delegate) : undefined
   }
 
   close(): void {

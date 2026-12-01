@@ -43,6 +43,7 @@ import {
   type BotWorkspaceList,
 } from '@shared/bots'
 import { isAgentId } from '@shared/agents'
+import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
@@ -317,6 +318,9 @@ function parseBotJson(raw: unknown): Bot | null {
     targetMode: derived.targetMode,
     targets: derived.targets,
     scope,
+    ...(isWorkflowPermissionMode(o.ownerPermissionMode)
+      ? { ownerPermissionMode: o.ownerPermissionMode }
+      : {}),
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     paused: o.paused === true,
@@ -366,6 +370,13 @@ function parseRequest(raw: unknown): BotRequest | null {
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
     scope,
+    ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
+    ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
+      ? { requestedMode: o.requestedMode }
+      : {}),
+    ...(typeof o.serviceTier === 'string' && o.serviceTier.length > 0
+      ? { serviceTier: o.serviceTier }
+      : {}),
     worktree: o.worktree === true,
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,

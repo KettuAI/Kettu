@@ -1,6 +1,7 @@
 // Routines: prompts that Kettu sends, each run a session of its own. See the routines design.
 
 import type { SessionSummary } from './agent-host'
+import type { WorkflowPermissionMode } from './permission-modes'
 import type { AgentId, StopReason, TokenTotals } from './thread'
 
 /** A run's trigger. Chaining adds kinds of its own later. */
@@ -44,6 +45,16 @@ export interface Routine {
   options: RoutineOption[] // model, model_config and thought_level values
   trigger: { kind: 'schedule'; schedule: Schedule }
   scope: PermissionScope
+  /**
+   * Optional cross-harness session permission preset applied when runs start (reusing the 4-tier
+   * workflow permission model). Null or omitted keeps the legacy scope-gated asking mode.
+   */
+  permissionMode?: WorkflowPermissionMode | null
+  /**
+   * Whether runs of this routine may call `start_session` to spawn sub-sessions (off by default).
+   * When enabled, spawned sub-sessions are capped to this routine's permission ceiling.
+   */
+  allowSubsessions?: boolean
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
   enabled: boolean

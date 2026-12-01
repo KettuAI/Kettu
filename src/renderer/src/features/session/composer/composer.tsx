@@ -149,7 +149,9 @@ export function Composer({
   /** True while the floating right-hand board is open (not closed, not Side mode, not phone). */
   floatingBoardVisible?: boolean
 }) {
-  const { t, i18n } = useTranslation(['composer', 'session', 'bots'])
+  const { t, i18n } = useTranslation('composer')
+  const { t: tSession } = useTranslation('session')
+  const { t: tBots } = useTranslation('bots')
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const hideTrayPlace = isBotMain || floatingBoardVisible
@@ -320,7 +322,7 @@ export function Composer({
     if (hostId === null) return hostsStatus?.self.name?.trim() || selfName
     return hostsStatus?.hosts?.find((item) => item.id === hostId)?.name ?? t('place.unknownHost')
   }, [hostId, hostsStatus, selfName, t])
-  const originSessionTitle = session.title?.trim() || t('session:sessionReport.agent')
+  const originSessionTitle = session.title?.trim() || tSession('sessionReport.agent')
   const originContextPreview = useMemo(
     () =>
       crossHostOpen
@@ -393,7 +395,7 @@ export function Composer({
   // Why the send key does nothing now, for the line under the box.
   const unsendable =
     mustSwitch && !pending
-      ? t('session:newSession.chooseAgentFirst')
+      ? tSession('newSession.chooseAgentFirst')
       : starting
         ? t('prompt.waitForStart', { agent: agentName })
         : (blocked?.message ?? null)
@@ -532,7 +534,7 @@ export function Composer({
         ...(session.title ? { contextSummary: session.title } : {}),
       })
       .then(() => {
-        toast(t('bots:handoff.sent', { name: target.name, handle: target.handle }), undefined, {
+        toast(tBots('handoff.sent', { name: target.name, handle: target.handle }), undefined, {
           tone: 'success',
         })
       })
@@ -1154,7 +1156,7 @@ export function Composer({
                       status={mentionedBot.status}
                     />
                     <span className="min-w-0 truncate">
-                      {t('bots:handoff.banner', {
+                      {tBots('handoff.banner', {
                         name: mentionedBot.name,
                         handle: mentionedBot.handle,
                       })}

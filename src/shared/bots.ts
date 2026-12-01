@@ -3,6 +3,7 @@
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
 import { isAgentId, type AgentId } from './agents'
+import type { WorkflowPermissionMode } from './permission-modes'
 import type { Platform } from './platform'
 import {
   isBotChannelReplyMode,
@@ -267,6 +268,12 @@ export interface Bot {
   targets: BotTargetRef[]
   /** Maximum permission ceiling for dispatched work sessions. */
   scope: PermissionScope
+  /**
+   * Optional permission ceiling applied only to work sessions dispatched directly by the owner's
+   * main conversation (`bot_main`). External channel threads and routines always stay capped to
+   * `scope` and never inherit Full access.
+   */
+  ownerPermissionMode?: WorkflowPermissionMode | null
   limits: BotLimits
   /** External channels attached to this Bot (Telegram, Feishu, GitHub). */
   channels?: BotChannelsConfig
@@ -312,6 +319,7 @@ export interface BotDraft {
   targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
+  ownerPermissionMode?: WorkflowPermissionMode | null
   limits?: Partial<BotLimits>
   channels?: BotChannelsConfig
   roleMarkdown?: string
@@ -331,6 +339,7 @@ export interface BotChanges {
   targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
+  ownerPermissionMode?: WorkflowPermissionMode | null
   limits?: Partial<BotLimits>
   channels?: BotChannelsConfig
   roleMarkdown?: string
@@ -413,6 +422,12 @@ export interface BotRequest {
   agentId: AgentId
   model: string | null
   scope: PermissionScope
+  /** Effective permission tier granted for owner-initiated dispatches (null for scope-gated). */
+  permissionMode?: WorkflowPermissionMode | null
+  /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */
+  requestedMode?: string | null
+  /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
+  serviceTier?: string | null
   worktree: boolean
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
@@ -574,6 +589,12 @@ export type BotRemoteCall =
       prompt: string
       title: string
       scope: PermissionScope
+      /** Optional owner-only permission tier ceiling (ignored for non-main sources on target). */
+      permissionMode?: WorkflowPermissionMode | null
+      /** Optional explicit permission mode requested by `start_session`. */
+      mode?: string | null
+      /** Optional speed tier requested by `start_session`. */
+      serviceTier?: string | null
       worktree?: boolean
       bot: BotSessionRef
     }

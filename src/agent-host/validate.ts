@@ -1117,6 +1117,17 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
   if (typeof o.prompt !== 'string' || o.prompt.trim() === '' || o.prompt.length > PROMPT_CHARS) {
     throw invalidParams(t('validate.routinePrompt', { max: PROMPT_CHARS }))
   }
+  let permissionMode: WorkflowPermissionMode | null | undefined
+  if (o.permissionMode !== undefined) {
+    if (o.permissionMode === null) {
+      permissionMode = null
+    } else if (isWorkflowPermissionMode(o.permissionMode)) {
+      permissionMode = o.permissionMode
+    } else {
+      throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
+    }
+  }
+  const allowSubsessions = optionalFlag(o, 'allowSubsessions')
   return {
     name,
     prompt: o.prompt,
@@ -1130,6 +1141,8 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     options: routineOptions(o.options),
     trigger: routineTrigger(o.trigger),
     scope: routineScope(o.scope),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
     keptRunSessions:
@@ -1151,6 +1164,8 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'options',
     'trigger',
     'scope',
+    'permissionMode',
+    'allowSubsessions',
     'timeLimitMinutes',
     'keptRunSessions',
     'enabled',
@@ -1179,6 +1194,18 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.options !== undefined) changes.options = routineOptions(o.options)
   if (o.trigger !== undefined) changes.trigger = routineTrigger(o.trigger)
   if (o.scope !== undefined) changes.scope = routineScope(o.scope)
+  if (o.permissionMode !== undefined) {
+    if (o.permissionMode === null) {
+      changes.permissionMode = null
+    } else if (isWorkflowPermissionMode(o.permissionMode)) {
+      changes.permissionMode = o.permissionMode
+    } else {
+      throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
+    }
+  }
+  if (o.allowSubsessions !== undefined) {
+    changes.allowSubsessions = flag(o, 'allowSubsessions')
+  }
   if (o.timeLimitMinutes !== undefined)
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)
   if (o.keptRunSessions !== undefined)
@@ -1237,6 +1264,18 @@ function botDraft(value: unknown): BotDraft {
   if (o.scope !== undefined && !isPermissionScope(o.scope)) {
     throw invalidParams('scope is invalid')
   }
+  let ownerPermissionMode: WorkflowPermissionMode | null | undefined
+  if (o.ownerPermissionMode !== undefined) {
+    if (o.ownerPermissionMode === null) {
+      ownerPermissionMode = null
+    } else if (isWorkflowPermissionMode(o.ownerPermissionMode)) {
+      ownerPermissionMode = o.ownerPermissionMode
+    } else {
+      throw invalidParams(
+        'ownerPermissionMode must be ask, accept-edits, auto, full-access or null',
+      )
+    }
+  }
   const limits =
     o.limits === undefined
       ? undefined
@@ -1260,6 +1299,7 @@ function botDraft(value: unknown): BotDraft {
     ...(o.targetMode === undefined ? {} : { targetMode: o.targetMode }),
     ...(o.targets === undefined ? {} : { targets: o.targets }),
     ...(o.scope === undefined ? {} : { scope: o.scope }),
+    ...(ownerPermissionMode === undefined ? {} : { ownerPermissionMode }),
     ...(limits === undefined ? {} : { limits }),
     ...(roleMarkdown === undefined ? {} : { roleMarkdown }),
   }
@@ -1281,6 +1321,7 @@ function botChanges(value: unknown): BotChanges {
     'targetMode',
     'targets',
     'scope',
+    'ownerPermissionMode',
     'limits',
     'paused',
     'roleMarkdown',
@@ -1346,6 +1387,17 @@ function botChanges(value: unknown): BotChanges {
   if (o.scope !== undefined) {
     if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
     changes.scope = o.scope
+  }
+  if (o.ownerPermissionMode !== undefined) {
+    if (o.ownerPermissionMode === null) {
+      changes.ownerPermissionMode = null
+    } else if (isWorkflowPermissionMode(o.ownerPermissionMode)) {
+      changes.ownerPermissionMode = o.ownerPermissionMode
+    } else {
+      throw invalidParams(
+        'ownerPermissionMode must be ask, accept-edits, auto, full-access or null',
+      )
+    }
   }
   if (o.limits !== undefined) {
     changes.limits = fields(o.limits) as BotChanges['limits']
@@ -2761,6 +2813,16 @@ export function createValidators(platform: Platform): Validators {
         if (!isPermissionScope(o.scope)) throw invalidParams('scope is invalid')
         scope = { level: o.scope.level, web: o.scope.web }
       }
+      let permissionMode: WorkflowPermissionMode | null | undefined
+      if (o.permissionMode !== undefined) {
+        if (o.permissionMode === null) {
+          permissionMode = null
+        } else if (isWorkflowPermissionMode(o.permissionMode)) {
+          permissionMode = o.permissionMode
+        } else {
+          throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
+        }
+      }
       let bot: import('@shared/bots').BotSessionRef | undefined
       if (o.bot !== undefined) {
         if (!isBotSessionRef(o.bot) || o.bot.role !== 'work') {
@@ -2809,6 +2871,7 @@ export function createValidators(platform: Platform): Validators {
         ...(title !== undefined ? { title } : {}),
         ...(language !== undefined ? { language } : {}),
         ...(scope !== undefined ? { scope } : {}),
+        ...(permissionMode !== undefined ? { permissionMode } : {}),
         ...(bot !== undefined ? { bot } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
@@ -4654,7 +4717,10 @@ export function createValidators(platform: Platform): Validators {
       if (o.canary !== undefined && typeof o.canary !== 'boolean') {
         throw invalidParams('canary must be a boolean')
       }
-      if (o.canaryAlias !== undefined && (typeof o.canaryAlias !== 'string' || o.canaryAlias.length > 80)) {
+      if (
+        o.canaryAlias !== undefined &&
+        (typeof o.canaryAlias !== 'string' || o.canaryAlias.length > 80)
+      ) {
         throw invalidParams('canaryAlias must be a string')
       }
       return {
@@ -4683,7 +4749,10 @@ export function createValidators(platform: Platform): Validators {
     },
     'ssh.revokeLease': (params) => {
       const o = fields(params)
-      if (o.leaseId !== undefined && (typeof o.leaseId !== 'string' || o.leaseId.length > ID_CHARS)) {
+      if (
+        o.leaseId !== undefined &&
+        (typeof o.leaseId !== 'string' || o.leaseId.length > ID_CHARS)
+      ) {
         throw invalidParams('leaseId must be a valid string')
       }
       if (o.all !== undefined && typeof o.all !== 'boolean') {

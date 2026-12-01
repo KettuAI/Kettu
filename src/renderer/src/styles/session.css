@@ -1780,6 +1780,10 @@
   max-width: none;
   text-align: right;
 }
+.ks-routine-rows .ks-routine-rows__value ins[data-danger='true'] {
+  color: var(--danger);
+  font-weight: 600;
+}
 /* A command line, an address or a reference on an MCP server's card, which may run long. */
 .ks-routine-rows .ks-mcp-rows__mono {
   font-family: var(--font-mono);

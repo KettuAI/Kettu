@@ -158,9 +158,11 @@ function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Ro
   let creating: Promise<void> = Promise.resolve()
   let now = NOW
   let timer: (() => void) | null = null
+  const createdRuns: Parameters<RoutineSessions['createRun']>[0][] = []
   const sessions: RoutineSessions = {
     // A session starts after its folder is resolved, as the sessions manager starts one.
     createRun: async (params) => {
+      createdRuns.push(params)
       await creating
       const id = `s-${live.size + 1}`
       live.add(id)
@@ -258,6 +260,7 @@ function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Ro
     events,
     attention,
     live,
+    createdRuns,
     holdProject,
     holdCreate,
     advance,
@@ -510,5 +513,72 @@ describe('RoutinesManager', () => {
     expect(createdWithBot.botId).toBe('bot-3')
     const savedBot = h.saved.at(-1)?.routines.find((r) => r.id === createdWithBot.id)
     expect(savedBot?.botId).toBe('bot-3')
+  })
+
+  it('persists permissionMode and allowSubsessions, and forces null permissionMode when bound to a Bot (#2885)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-routines-perm-'))
+    try {
+      const file1 = routinesFile(dir, () => {})
+      const h1 = setup({ file: file1 })
+      await h1.manager.load()
+
+      const standalone = await h1.manager.create({
+        name: 'Unattended full access',
+        prompt: 'Run nightly migration',
+        agentId: 'claude-code',
+        projectPath: '/p',
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+        scope: { level: 'commands', web: false },
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      expect(standalone.permissionMode).toBe('full-access')
+      expect(standalone.allowSubsessions).toBe(true)
+
+      const botBound = await h1.manager.create({
+        name: 'Bot-bound routine',
+        prompt: 'Check PRs',
+        agentId: 'claude-code',
+        projectPath: '/p',
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+        scope: { level: 'edit', web: false },
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+        botId: 'bot-1',
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      await file1.flush()
+
+      // Reload from disk to confirm persistence.
+      const file2 = routinesFile(dir, () => {})
+      const h2 = setup({ file: file2 })
+      await h2.manager.load()
+      const reloaded = (await h2.manager.list()).routines
+      expect(reloaded.find((r) => r.id === standalone.id)).toMatchObject({
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+      })
+
+      // Running standalone routine passes permissionMode='full-access' & allowSubsessions=true.
+      await h2.manager.runNow(standalone.id)
+      await settle()
+      expect(h2.createdRuns[0]).toMatchObject({
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+      })
+
+      // Running Bot-bound routine MUST strip permissionMode down to null/undefined so Bot scope holds.
+      await h2.manager.runNow(botBound.id)
+      await settle()
+      expect(h2.createdRuns[1]?.permissionMode ?? null).toBeNull()
+      expect(h2.createdRuns[1]?.allowSubsessions).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
