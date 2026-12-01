@@ -1296,15 +1296,22 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           }
         }
       }
-      // uv keeps what it fetched, so the version recorded runs, else the one that ran before;
-      // with neither, the wanted one, which uvx fetches as it starts.
+      // uv keeps what it fetched; only a version Kettu installed or previously ran counts as
+      // installed, so having uv on PATH never marks uvx harnesses as installed by default.
       const fetched = await (ctx.uvxVersion ?? ((id) => readUvxVersion(ctx.adaptersDir, id)))(
         def.id,
       )
       const known = [fetched, choice.ran].flatMap((v, at) =>
         v ? [{ version: v, installedAt: -at }] : [],
       )
-      const version = orderInstalls(known, choice).runs[0]?.version ?? choice.wanted
+      const version = orderInstalls(known, choice).runs[0]?.version ?? null
+      if (!version) {
+        return {
+          state: 'not-installed',
+          detail: t('detect.uvxNotInstalled', { agent: def.name }),
+          reason: { kind: 'not-installed' },
+        }
+      }
       const args = [`${launch.package}==${version}`, ...launch.args]
       return {
         state: 'available',

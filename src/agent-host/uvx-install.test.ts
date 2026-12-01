@@ -26,20 +26,33 @@ const context = (adaptersDir: string, versions: VersionChoice): DetectContext =>
 })
 
 describe('the uvx version a start runs', () => {
-  it('runs the wanted version until another is fetched, then the one uv fetched', async () => {
+  it('stays not-installed until Kettu records a fetched version, then runs the one uv fetched', async () => {
     const root = await tempFolder('kettu-uvx-')
     expect(await detectAgent(def, context(root, { wanted: '0.10.1' }))).toMatchObject({
-      spec: { command: '/usr/bin/uvx', args: ['fast-agent-acp==0.10.1', '-x'] },
-      release: { version: '0.10.1', dir: null },
+      state: 'not-installed',
+      reason: { kind: 'not-installed' },
     })
     await writeUvxVersion(root, 'fast-agent', '0.10.2')
     expect(await detectAgent(def, context(root, { wanted: '0.10.2' }))).toMatchObject({
+      state: 'available',
       spec: {
+        command: '/usr/bin/uvx',
         args: ['fast-agent-acp==0.10.2', '-x'],
         display: { args: ['fast-agent-acp==0.10.2', '-x'] },
         version: '0.10.2',
       },
-      release: { version: '0.10.2' },
+      release: { version: '0.10.2', dir: null },
+    })
+  })
+
+  it('keeps an existing uvx harness available when a version previously ran', async () => {
+    const root = await tempFolder('kettu-uvx-')
+    expect(
+      await detectAgent(def, context(root, { wanted: '0.10.2', ran: '0.10.1' })),
+    ).toMatchObject({
+      state: 'available',
+      spec: { command: '/usr/bin/uvx', args: ['fast-agent-acp==0.10.1', '-x'] },
+      release: { version: '0.10.1', dir: null },
     })
   })
 
@@ -60,7 +73,8 @@ describe('the uvx version a start runs', () => {
       JSON.stringify({ version: '9.0.0 --with evil' }),
     )
     expect(await detectAgent(def, context(root, { wanted: '0.10.1' }))).toMatchObject({
-      spec: { args: ['fast-agent-acp==0.10.1', '-x'] },
+      state: 'not-installed',
+      reason: { kind: 'not-installed' },
     })
     await expect(writeUvxVersion(root, 'fast-agent', '9.0.0; rm -rf ~')).rejects.toThrow()
   })
@@ -68,30 +82,40 @@ describe('the uvx version a start runs', () => {
 
 describe('the uv a uvx agent needs', () => {
   const needing: AgentDefinition = { ...def, requiresUv: '0.12.0' }
-  const asking = (version: string | null) =>
+  const asking = (version: string | null, installed = true) =>
     ({
       ...context('/unused', { wanted: '0.10.1' }),
+      uvxVersion: async () => (installed ? '0.10.1' : null),
       probeCli: async () =>
         version ? { version } : { error: 'uvx --version printed no version.' },
     }) satisfies DetectContext
 
   it('says an older uv is too old, and how to update it', async () => {
-    const found = await detectAgent(needing, asking('0.8.3'))
-    expect(found).toMatchObject({ state: 'not-installed' })
+    const found = await detectAgent(needing, asking('0.8.3', false))
+    expect(found).toMatchObject({ state: 'not-installed', reason: { kind: 'needs-uv' } })
     expect(found).toHaveProperty('detail', expect.stringContaining('0.12.0'))
     expect(found).toHaveProperty('detail', expect.stringContaining('0.8.3'))
     expect(found).toHaveProperty('detail', expect.stringContaining('uv self update'))
   })
 
-  it('runs with the uv it needs or a newer one', async () => {
-    expect(await detectAgent(needing, asking('0.12.0'))).toMatchObject({ state: 'available' })
-    expect(await detectAgent(needing, asking('0.13.6'))).toMatchObject({ state: 'available' })
+  it('runs with the uv it needs or a newer one once installed, and stays not-installed before', async () => {
+    expect(await detectAgent(needing, asking('0.12.0', false))).toMatchObject({
+      state: 'not-installed',
+      reason: { kind: 'not-installed' },
+    })
+    expect(await detectAgent(needing, asking('0.12.0', true))).toMatchObject({ state: 'available' })
+    expect(await detectAgent(needing, asking('0.13.6', true))).toMatchObject({ state: 'available' })
   })
 
-  it('leaves an agent that names no uv, and a uv that will not say its version, to start', async () => {
-    expect(await detectAgent(def, asking('0.8.3'))).toMatchObject({ state: 'available' })
-    expect(await detectAgent(needing, asking(null))).toMatchObject({ state: 'available' })
-    expect(await detectAgent(needing, context('/unused', { wanted: '0.10.1' }))).toMatchObject({
+  it('leaves an agent that names no uv, and a uv that will not say its version, to start once installed', async () => {
+    expect(await detectAgent(def, asking('0.8.3', true))).toMatchObject({ state: 'available' })
+    expect(await detectAgent(needing, asking(null, true))).toMatchObject({ state: 'available' })
+    expect(
+      await detectAgent(needing, {
+        ...context('/unused', { wanted: '0.10.1' }),
+        uvxVersion: async () => '0.10.1',
+      }),
+    ).toMatchObject({
       state: 'available',
     })
   })

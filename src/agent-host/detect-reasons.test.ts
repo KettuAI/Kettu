@@ -115,16 +115,23 @@ describe('the reason a harness cannot run', () => {
     })
   })
 
-  it('needs uv when uvx is missing, and a newer uv than one too old', async () => {
+  it('needs uv when uvx is missing, a newer uv than one too old, and not-installed until installed', async () => {
     expect(await detectAgent(FAST_AGENT, context(FAST_AGENT))).toMatchObject({
       state: 'not-installed',
       reason: { kind: 'needs-uv', minimum: '0.12.0', installed: null },
     })
-    const programs = { '/usr/bin/uvx': '0.8.3' }
-    expect(await detectAgent(FAST_AGENT, context(FAST_AGENT, { programs }))).toMatchObject({
+    const oldUv = { '/usr/bin/uvx': '0.8.3' }
+    expect(await detectAgent(FAST_AGENT, context(FAST_AGENT, { programs: oldUv }))).toMatchObject({
       state: 'not-installed',
       reason: { kind: 'needs-uv', minimum: '0.12.0', installed: '0.8.3' },
     })
+    const readyUv = { '/usr/bin/uvx': '0.12.0' }
+    expect(await detectAgent(FAST_AGENT, context(FAST_AGENT, { programs: readyUv }))).toMatchObject(
+      {
+        state: 'not-installed',
+        reason: { kind: 'not-installed' },
+      },
+    )
   })
 
   it('is too old with the version the user program must reach', async () => {

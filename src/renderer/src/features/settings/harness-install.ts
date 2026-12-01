@@ -2,7 +2,7 @@
 // route the window's Install takes and the agent it gives the harness after.
 
 import { create } from 'zustand'
-import type { AgentInstallMethod, AgentStatus, AgentTask, InstallRoute } from '@shared/agent-host'
+import type { AgentStatus, AgentTask, InstallRoute } from '@shared/agent-host'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { cliOutdated } from '@renderer/features/agents/readiness'
@@ -31,8 +31,10 @@ export function installKind(status: AgentStatus): InstallKind | null {
 }
 
 /** The route a failed install took, to retry it the same way; null for an update's. */
-export function installRoute(task: AgentTask | null | undefined): AgentInstallMethod['id'] | null {
-  const method = task?.kind === 'install' ? task.method : null
+export function installRoute(task: AgentTask | null | undefined): InstallRoute['id'] | null {
+  if (task?.kind !== 'install') return null
+  const { method } = task
+  if (method === null) return 'copy'
   return method === 'pnpm' || method === 'bun' || method === 'yarn' ? null : method
 }
 

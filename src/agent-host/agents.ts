@@ -3799,6 +3799,7 @@ export class AgentManager {
       case 'binary':
         return this.installProgram(h, method)
       case 'uvx':
+        return this.installUvx(h)
       case 'node-script':
         throw invalidParams(t('detect.notInstalledByKettu', { agent: h.def.name }))
     }
@@ -3835,6 +3836,11 @@ export class AgentManager {
           })
         : null,
     ])
+    let uvVersion: string | null = null
+    if (uvx && def.requiresUv) {
+      const asked = await this.askVersion(uvx, env)
+      if ('version' in asked) uvVersion = asked.version
+    }
     return installOffer({
       def,
       platform,
@@ -3843,7 +3849,7 @@ export class AgentManager {
       plans: h.installPlans,
       copy,
       node,
-      uv: !!uvx,
+      uv: { found: !!uvx, version: uvVersion },
       npm,
     })
   }
@@ -3879,6 +3885,80 @@ export class AgentManager {
     })()
     this.npmConfigs.set(key, read)
     return read
+  }
+
+  /** Fetches Kettu's copy of a uvx harness into uv's cache and records its version on disk. */
+  private async installUvx(h: Harness): Promise<void> {
+    const { launch } = h.def
+    const agent = h.def.name
+    const harnessId = h.def.id
+    if (launch.kind !== 'uvx') throw invalidParams(t('detect.notInstalledByKettu', { agent }))
+    if (h.detection?.state === 'available') return
+    const choice = this.versionChoice(h)
+    if (!choice) {
+      throw new HostError('agent_unavailable', t('detect.noVersion', { agent }), {
+        agentId: harnessId,
+        state: 'not-installed',
+      })
+    }
+    const { platform, diagnostics } = this.deps
+    const env = this.deps.env.agentEnv(harnessId)
+    const uvx = await findCommand('uvx', {
+      platform,
+      env,
+      isExecutable: (file) => isExecutableFile(file, platform),
+    })
+    if (!uvx) {
+      throw new HostError(
+        'agent_unavailable',
+        t('detect.commandMissing', { command: 'uvx', hint: t(h.def.install.hint) }),
+        { agentId: harnessId, state: 'not-installed' },
+      )
+    }
+    if (h.def.requiresUv) {
+      const asked = await this.askVersion(uvx, env)
+      if ('version' in asked && compareVersions(asked.version, h.def.requiresUv) < 0) {
+        throw new HostError(
+          'agent_unavailable',
+          t('detect.uvOutdated', {
+            agent,
+            required: h.def.requiresUv,
+            installed: asked.version,
+          }),
+          { agentId: harnessId, state: 'not-installed' },
+        )
+      }
+    }
+    this.assertNoInstall(h)
+    const version = choice.wanted
+    const args = uvxFetchArgs(launch.package, version)
+    const command = formatCommand({ command: 'uvx', args }, platform)
+    const timeoutMs = this.timings.installMs
+    await this.runTask(
+      h,
+      'install',
+      command,
+      async (signal, onOutput) => {
+        diagnostics.event(harnessId, 'install', command)
+        const result = await (this.deps.runProgram ?? runProgram)({
+          program: uvx,
+          args,
+          cwd: os.homedir(),
+          env,
+          platform,
+          timeoutMs,
+          signal,
+          onOutput,
+        })
+        const problem = programFailure('uvx', result, timeoutMs)
+        if (problem) throw new Error(problem)
+        await writeUvxVersion(this.deps.adaptersDir, harnessId, version)
+        await this.detect(h)
+        if (h.detection?.state === 'available') return
+        throw new Error(h.detection?.detail ?? t('agent.cannotInstall', { agent }))
+      },
+      (message) => t('agent.installFailed', { agent, message }),
+    )
   }
 
   /** Installs Kettu's copy of a package harness when the user asks, which a start waits for. */
