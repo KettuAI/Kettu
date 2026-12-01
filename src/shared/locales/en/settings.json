@@ -348,6 +348,16 @@
       "standard": "Standard",
       "wide": "Wide"
     },
+    "codeBlockWrap": {
+      "name": "Wrap code blocks by default",
+      "description": "Wrap long lines in conversation code blocks, including compact blocks. Individual blocks can still toggle wrap.",
+      "keywords": "code block wrap line break soft wrap pre-wrap overflow horizontal scroll compact"
+    },
+    "codeBlockExpand": {
+      "name": "Expand long code blocks by default",
+      "description": "Show code blocks longer than 20 lines in full instead of collapsing them. Individual blocks can still be collapsed.",
+      "keywords": "code block expand collapse fold unfold long lines show more"
+    },
     "effortControl": {
       "name": "Effort",
       "description": "How the model menu and the agent menu show the effort levels.",

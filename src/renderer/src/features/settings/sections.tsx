@@ -768,6 +768,36 @@ export function ConversationWidth() {
   )
 }
 
+export function CodeBlockWrap({ label }: { label: string }) {
+  const checked = useSettings().appearance.codeBlockWrap
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { codeBlockWrap: v } })}
+      />
+    </>
+  )
+}
+
+export function CodeBlockExpand({ label }: { label: string }) {
+  const checked = useSettings().appearance.codeBlockExpand
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { codeBlockExpand: v } })}
+      />
+    </>
+  )
+}
+
 export function BoardPlacement() {
   const { t } = useTranslation('settings')
   const value = useViewStore((s) => s.boardPlacement)

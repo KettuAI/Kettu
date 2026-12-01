@@ -97,6 +97,8 @@ export interface SettingsFile {
     textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
     codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
+    codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
+    codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: 'system' | 'always'
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
@@ -422,6 +424,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     textSize: 'default',
     codeSize: 'default',
     conversationWidth: 'standard',
+    codeBlockWrap: false,
+    codeBlockExpand: false,
     reduceMotion: 'system',
     zoom: 1.1,
     sidebarHover: true,

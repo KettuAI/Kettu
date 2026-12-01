@@ -259,6 +259,84 @@ describe('code font size appearance, web persistence and CSS tokens', () => {
   })
 })
 
+describe('code block defaults web persistence, web visibility and copy', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('persists codeBlockWrap and codeBlockExpand in web storage and sanitizes invalid values', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage)
+    expect(first.current().appearance.codeBlockWrap).toBe(false)
+    expect(first.current().appearance.codeBlockExpand).toBe(false)
+
+    await first.update({ appearance: { codeBlockWrap: true, codeBlockExpand: true } })
+    expect(first.current().appearance.codeBlockWrap).toBe(true)
+    expect(first.current().appearance.codeBlockExpand).toBe(true)
+
+    const reloaded = new WebSettings(storage)
+    expect(reloaded.current().appearance.codeBlockWrap).toBe(true)
+    expect(reloaded.current().appearance.codeBlockExpand).toBe(true)
+
+    for (const bad of ['true', 1, null, {}, []]) {
+      const corrupt = memoryStorage({
+        'kettu.settings': JSON.stringify({
+          appearance: { codeBlockWrap: bad, codeBlockExpand: bad },
+        }),
+      })
+      const recovered = new WebSettings(corrupt).current()
+      expect(recovered.appearance.codeBlockWrap).toBe(false)
+      expect(recovered.appearance.codeBlockExpand).toBe(false)
+    }
+  })
+
+  it('keeps code-block-wrap and code-block-expand visible in the web client settings', async () => {
+    vi.doMock('@renderer/lib/platform', () => ({
+      isHosted: false,
+      isWeb: true,
+    }))
+    const { webClusters } = await import('@renderer/features/settings/web-sections')
+    const appearance: SectionDef = {
+      id: 'appearance',
+      title: 'Appearance',
+      description: 'Look and feel',
+      icon: PaintBoardIcon,
+      rows: [
+        { id: 'theme', setting: 'appearance.theme', render: () => null },
+        { id: 'zoom', setting: 'appearance.zoom', render: () => null },
+        { id: 'conversation-width', setting: 'appearance.conversation-width', render: () => null },
+        { id: 'code-block-wrap', setting: 'appearance.code-block-wrap', render: () => null },
+        { id: 'code-block-expand', setting: 'appearance.code-block-expand', render: () => null },
+      ],
+    }
+    const filtered = webClusters([[appearance]])
+    expect(filtered[0]?.[0]?.rows.map((row) => row.id)).toEqual([
+      'theme',
+      'conversation-width',
+      'code-block-wrap',
+      'code-block-expand',
+    ])
+  })
+
+  it('has complete English and Chinese copy for code block defaults', () => {
+    expect(enSettings.appearance.codeBlockWrap.name).toBe('Wrap code blocks by default')
+    expect(enSettings.appearance.codeBlockWrap.description).toContain('compact')
+    expect(enSettings.appearance.codeBlockWrap.keywords).toContain('wrap')
+    expect(enSettings.appearance.codeBlockExpand.name).toBe('Expand long code blocks by default')
+    expect(enSettings.appearance.codeBlockExpand.description).toContain('20')
+    expect(enSettings.appearance.codeBlockExpand.keywords).toContain('expand')
+
+    expect(zhSettings.appearance.codeBlockWrap.name).toMatch(/\p{Script=Han}/u)
+    expect(zhSettings.appearance.codeBlockWrap.description).toMatch(/\p{Script=Han}/u)
+    expect(zhSettings.appearance.codeBlockWrap.keywords).toContain('wrap')
+    expect(zhSettings.appearance.codeBlockExpand.name).toMatch(/\p{Script=Han}/u)
+    expect(zhSettings.appearance.codeBlockExpand.description).toContain('20')
+    expect(zhSettings.appearance.codeBlockExpand.keywords).toContain('expand')
+  })
+})
+
 describe('WebSettings host cloud.enabled sync', () => {
   function fakeLink(initialPart: HostSettingsPart) {
     let adminListener: ((event: HostAdminEvent) => void) | null = null

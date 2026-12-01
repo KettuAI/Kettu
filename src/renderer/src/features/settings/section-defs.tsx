@@ -143,6 +143,8 @@ import {
   BoardPlacement,
   ClearBrowsingData,
   CloseSidePanelWithLastTab,
+  CodeBlockExpand,
+  CodeBlockWrap,
   CodeSize,
   ColorMode,
   ConfirmLinks,
@@ -404,6 +406,7 @@ export function useAppearanceSection(): SectionDef {
   const fonts = group('fonts', t('appearance.groups.fonts'), {
     card: () => <FontsCard />,
   })
+  const conversation = group('conversation', t('appearance.groups.conversation'))
   const sidebar = group('sidebar', t('appearance.groups.sidebar'), {
     card: (rows) => <SidebarCard rows={rows} />,
   })
@@ -490,8 +493,20 @@ export function useAppearanceSection(): SectionDef {
       {
         id: 'conversation-width',
         setting: 'appearance.conversation-width',
-        group: group('conversation', t('appearance.groups.conversation')),
+        group: conversation,
         render: () => <ConversationWidth />,
+      },
+      {
+        id: 'code-block-wrap',
+        setting: 'appearance.code-block-wrap',
+        group: conversation,
+        render: () => <CodeBlockWrap label={t('appearance.codeBlockWrap.name')} />,
+      },
+      {
+        id: 'code-block-expand',
+        setting: 'appearance.code-block-expand',
+        group: conversation,
+        render: () => <CodeBlockExpand label={t('appearance.codeBlockExpand.name')} />,
       },
       {
         id: 'sidebar-hover',

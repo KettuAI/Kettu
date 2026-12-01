@@ -15,6 +15,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { CodeBlock, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 import { TurnDots } from '../turn-dots'
 import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
 import { fenceFileName, fenceLanguage, fenceStartLine, foldLines } from './code-meta'
@@ -130,11 +131,16 @@ export function CodeFrame({
   frameRef,
 }: BlockProps & { name?: ReactNode; frameRef?: Ref<HTMLDivElement> }) {
   const { t } = useTranslation('session')
-  const [wrap, setWrap] = useState(false)
+  const defaultWrap = useSettingsStore((s) => s.settings.appearance.codeBlockWrap)
+  const defaultExpand = useSettingsStore((s) => s.settings.appearance.codeBlockExpand)
+  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null)
+  const wrap = wrapOverride ?? defaultWrap
   // A block that arrives while the reply is being written stays open, so it never shrinks under
-  // the reader once its fence closes; one loaded with the history starts folded.
+  // the reader once its fence closes; one loaded with the history follows the expand default.
   const live = useContext(LiveContext)
-  const [folded, setFolded] = useState(() => !live)
+  const [startedLive] = useState(live)
+  const [foldedOverride, setFoldedOverride] = useState<boolean | null>(null)
+  const folded = foldedOverride ?? (!startedLive && !defaultExpand)
   const lang = fenceLanguage(language)
   const file = fenceFileName(language, meta)
   const startLine = fenceStartLine(meta)
@@ -164,7 +170,7 @@ export function CodeFrame({
               <BlockAction
                 label={t('block.wrap')}
                 aria-pressed={wrap}
-                onClick={() => setWrap(!wrap)}
+                onClick={() => setWrapOverride(!wrap)}
               >
                 <HugeiconsIcon icon={TextWrapIcon} strokeWidth={1.9} aria-hidden />
               </BlockAction>
@@ -192,7 +198,7 @@ export function CodeFrame({
             type="button"
             className="block-frame-more"
             aria-expanded={!folded}
-            onClick={() => setFolded(!folded)}
+            onClick={() => setFoldedOverride(!folded)}
           >
             {folded ? t('block.showMore', { count: hidden }) : t('block.showLess')}
           </button>

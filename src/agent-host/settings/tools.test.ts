@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import zhSettings from '@shared/locales/zh-CN/settings.json'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
 import type { CatalogPlugin } from '@shared/settings-catalog'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
@@ -182,6 +183,36 @@ describe('find_settings', () => {
     const updated = await change(tools, [{ id: 'appearance.conversation-width', value: 'wide' }])
     expect(updated.isError).toBeUndefined()
     expect(file().appearance.conversationWidth).toBe('wide')
+  })
+
+  it('finds and toggles codeBlockWrap and codeBlockExpand in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const wrapEn = await tools.call(CALLER, FIND_SETTINGS, { query: 'wrap code' })
+    expect(text(wrapEn)).toContain('appearance.code-block-wrap')
+    expect(text(wrapEn)).toContain('value: Off')
+
+    const expandEn = await tools.call(CALLER, FIND_SETTINGS, { query: 'expand long code' })
+    expect(text(expandEn)).toContain('appearance.code-block-expand')
+    expect(text(expandEn)).toContain('value: Off')
+
+    setLocale('zh-CN')
+    const zhWrapName = zhSettings.appearance.codeBlockWrap.name
+    const zhExpandName = zhSettings.appearance.codeBlockExpand.name
+    const wrapZh = await tools.call(CALLER, FIND_SETTINGS, { query: zhWrapName })
+    expect(text(wrapZh)).toContain('appearance.code-block-wrap')
+    expect(text(wrapZh)).toContain(zhWrapName)
+
+    const expandZh = await tools.call(CALLER, FIND_SETTINGS, { query: zhExpandName })
+    expect(text(expandZh)).toContain('appearance.code-block-expand')
+    expect(text(expandZh)).toContain(zhExpandName)
+
+    const toggled = await change(tools, [
+      { id: 'appearance.code-block-wrap', value: true },
+      { id: 'appearance.code-block-expand', value: true },
+    ])
+    expect(toggled.isError).toBeUndefined()
+    expect(file().appearance.codeBlockWrap).toBe(true)
+    expect(file().appearance.codeBlockExpand).toBe(true)
   })
 
   it('finds and updates optional Chinese fonts independently of primary fonts in English and Chinese', async () => {
