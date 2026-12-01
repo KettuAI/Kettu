@@ -654,7 +654,7 @@ async function launchLegacySshAutoUpdate(
  */
 export async function evaluateAutoUpdateSshHosts(onlyHostId?: string): Promise<void> {
   if (isWeb) return
-  const enabled = useSettingsStore.getState().settings.remote.autoUpdateSshDaemons === true
+  const enabled = useSettingsStore.getState()?.settings?.remote?.autoUpdateSshDaemons === true
   if (!enabled) return
 
   const hostsStatus = useHostsStore.getState().status
@@ -741,8 +741,8 @@ export function initFleetUpdates(): () => void {
   })
 
   const unsubSettings = useSettingsStore.subscribe((state, previous) => {
-    const prevOn = previous.settings.remote.autoUpdateSshDaemons === true
-    const nextOn = state.settings.remote.autoUpdateSshDaemons === true
+    const prevOn = previous?.settings?.remote?.autoUpdateSshDaemons === true
+    const nextOn = state?.settings?.remote?.autoUpdateSshDaemons === true
     if (!nextOn && prevOn) {
       stopAllSshAutoSync()
       return
