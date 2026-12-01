@@ -25,6 +25,8 @@ import {
   FILE_MATCH_CHARS,
   FILE_READ_LIMIT,
   FILE_SEARCH_LIMIT,
+  HTML_PREVIEW_LIMIT,
+  fileReadLimit,
   type DeviceFileContent,
   type FileContent,
   type FileList,
@@ -44,6 +46,8 @@ import { isAbsolutePath, pathKey } from './paths'
 export interface FilesLimits {
   list: number
   read: number
+  /** Read and write limit in bytes for HTML files (`.html` / `.htm`). */
+  htmlRead: number
   search: number
   matchChars: number
   /** Files the search reads when the project is not in a repository. */
@@ -59,6 +63,7 @@ export interface FilesLimits {
 const DEFAULT_LIMITS: FilesLimits = {
   list: FILE_LIST_LIMIT,
   read: FILE_READ_LIMIT,
+  htmlRead: HTML_PREVIEW_LIMIT,
   search: FILE_SEARCH_LIMIT,
   matchChars: FILE_MATCH_CHARS,
   scanFiles: 5_000,
@@ -614,10 +619,15 @@ export class FilesService {
     return this.content(real, shown, await this.fileStat(real, shown))
   }
 
+  private readLimit(shown: string): number {
+    return fileReadLimit(shown, this.limits.read, this.limits.htmlRead)
+  }
+
   private async content(real: string, shown: string, info: Stats): Promise<FileContent> {
     const { size } = info
-    if (size > this.limits.read) {
-      return { kind: 'too-large', path: shown, size, limit: this.limits.read }
+    const limit = this.readLimit(shown)
+    if (size > limit) {
+      return { kind: 'too-large', path: shown, size, limit }
     }
     const bytes = await this.readFile(real, size)
     if (isBinary(bytes)) return { kind: 'binary', path: shown, size }
@@ -662,14 +672,15 @@ export class FilesService {
     const relative = this.normalize(relativePath)
     if (relative.split('/').includes('.git'))
       throw invalidParams(t('files.insideGit', { path: relative }))
+    const limit = this.readLimit(relative)
     const bytes = Buffer.from(text, 'utf8')
-    if (bytes.length > this.limits.read) {
-      throw invalidParams(t('files.textTooLarge', { bytes: this.limits.read }))
+    if (bytes.length > limit) {
+      throw invalidParams(t('files.textTooLarge', { bytes: limit }))
     }
     const real = await this.resolveInside(root, relative)
     const info = await this.fileStat(real, relative)
     if (version !== null) {
-      const current = info.size > this.limits.read ? null : await this.readFile(real, info.size)
+      const current = info.size > limit ? null : await this.readFile(real, info.size)
       if (current === null || versionOf(current) !== version) {
         throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
       }

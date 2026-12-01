@@ -57,7 +57,7 @@ import {
 import { isBotChannelReplyMode, parseBotChannelKey } from '@shared/plugin-bot-channels'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import { isComputerAppDecision } from '@shared/computer-use'
-import { FILE_READ_LIMIT } from '@shared/files'
+import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
 import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
@@ -3938,10 +3938,18 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       // An empty file is text too, so `string` does not fit; the host checks the size in bytes.
       if (typeof o.text !== 'string') throw invalidParams('text must be a string')
-      if (o.text.length > FILE_READ_LIMIT) throw invalidParams(t('validate.textTooLarge'))
+      const path = relativePath(o, 'path', platform)
+      const writeLimit = fileReadLimit(path)
+      if (o.text.length > writeLimit) {
+        throw invalidParams(
+          writeLimit === FILE_READ_LIMIT
+            ? t('validate.textTooLarge')
+            : t('files.textTooLarge', { bytes: writeLimit }),
+        )
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
-        path: relativePath(o, 'path', platform),
+        path,
         text: o.text,
         version: o.version === null ? null : string(o, 'version', ID_CHARS),
       }
