@@ -1,4 +1,9 @@
-import { Alert02Icon, CheckmarkCircle02Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  AlertCircleIcon,
+  CheckmarkCircle02Icon,
+  GitBranchIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
@@ -116,6 +121,17 @@ function State({
         <TurnDots phase={status.running ? 'working' : 'thinking'} />
         <span className="truncate font-medium text-secondary">
           {t(status.running ? 'indicator.running' : 'indicator.starting')}
+        </span>
+      </span>
+    )
+  }
+  if (status.interrupted && !status.failed) {
+    return (
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Glyph icon={AlertCircleIcon} size={13} className="shrink-0 text-warning" />
+        <span className="truncate tabular-nums">
+          <span className="font-medium text-secondary">{t('indicator.interrupted')}</span>{' '}
+          {longAgo(summary.interrupted?.at ?? summary.updatedAt, now)}
         </span>
       </span>
     )

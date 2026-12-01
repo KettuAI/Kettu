@@ -1225,7 +1225,17 @@
     "openAgents": "Open Agents",
     "announceApproval": "{{agent}} needs your approval",
     "announceQuestion": "{{agent}} has a question for you",
-    "announceFinished": "{{agent}} finished"
+    "announceFinished": "{{agent}} finished",
+    "interrupted": {
+      "titleUpdate": "Interrupted by update restart",
+      "titleRestart": "Interrupted by restart",
+      "titleCrash": "Interrupted when Kettu exited unexpectedly",
+      "body": "This session was running before Kettu stopped. Review where it left off, then continue when ready.",
+      "bodyWaiting": "This session was waiting for your input before Kettu stopped. Review the pending step, then continue or reply when ready.",
+      "continue": "Continue",
+      "continuing": "Continuing…",
+      "dismiss": "Dismiss"
+    }
   },
   "find": {
     "placeholder": "Find in this session",

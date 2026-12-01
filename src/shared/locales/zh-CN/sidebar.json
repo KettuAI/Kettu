@@ -435,6 +435,7 @@
   "indicator": {
     "waiting_other": "等待你处理，{{count}} 个授权请求",
     "error": "错误",
+    "interrupted": "因重启中断",
     "running": "运行中",
     "starting": "正在启动",
     "background": "后台还在跑：{{work}}",
@@ -452,12 +453,14 @@
     "waiting_other": "{{count}} 个会话等待确认",
     "failed_other": "{{count}} 个会话出错",
     "running_other": "{{count}} 个会话运行中",
+    "interrupted_other": "{{count}} 个会话已中断",
     "starting_other": "{{count}} 个会话正在启动",
     "unread_other": "{{count}} 个会话有未读回复",
     "short": {
       "waiting_other": "{{count}} 个等待确认",
       "failed_other": "{{count}} 个出错",
       "running_other": "{{count}} 个运行中",
+      "interrupted_other": "{{count}} 个已中断",
       "starting_other": "{{count}} 个正在启动",
       "unread_other": "{{count}} 个未读"
     },
@@ -502,16 +505,22 @@
   "activity": {
     "title": "活动",
     "waiting": "等你处理",
+    "interrupted": "已中断",
     "running": "运行中",
     "completed": "刚完成",
+    "dismissAll": "全部忽略",
+    "continue": "继续执行",
+    "continuing": "正在继续…",
+    "dismiss": "忽略",
     "markAllRead": "全部已读",
     "waitingCount_other": "{{count}} 个等你处理",
+    "interruptedCount_other": "{{count}} 个已中断",
     "runningCount_other": "{{count}} 个运行中",
     "backgroundCount_other": "{{count}} 个后台运行",
     "completedCount_other": "{{count}} 个刚完成",
     "separator": " · ",
     "emptyTitle": "当前没有活跃会话",
-    "emptyBody": "运行中、等你处理或刚完成的未读会话会集中显示在这里。",
+    "emptyBody": "运行中、已中断、等你处理或刚完成的未读会话会集中显示在这里。",
     "backToProjects": "回到项目列表"
   },
   "hosts": {

@@ -215,11 +215,13 @@ vi.mock('./session-row', () => ({
     node,
     tabStopId,
     context,
+    footer,
     onOpen: onRowOpen,
   }: {
     node: { summary: SessionSummary }
     tabStopId: string | null
     context?: string
+    footer?: ReactNode
     onOpen?: (summary: SessionSummary) => void
   }) => {
     const onOpen = () => {
@@ -237,6 +239,7 @@ vi.mock('./session-row', () => ({
       'li',
       { 'data-session-row': node.summary.id, 'data-context': context },
       `${node.summary.title ?? node.summary.id} (${context ?? ''})`,
+      footer ?? null,
     )
   },
 }))
@@ -258,7 +261,11 @@ import { AppShell } from '@renderer/components/affect/app-shell'
 import { createLayout } from '@renderer/features/split/layout'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { markSessionUnread, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  dismissInterruptedSession,
+  markSessionUnread,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { openSession, setSidebarView, showSearch, useViewStore } from '@renderer/stores/view'
 import { SidebarList } from './app-sidebar'
 import { SidebarHeadActions } from './sidebar-head-actions'
@@ -640,5 +647,93 @@ describe('Activity Recently completed section and unread dot (#3448)', () => {
 
     await expect(markSessionUnread('done', false)).rejects.toThrow('host offline')
     expect(useSessionsStore.getState().byId.done?.attention).toBe('unread')
+  })
+
+  it('renders Interrupted section with one-click Continue, Dismiss, Dismiss all, and warning dot tone (#3452)', async () => {
+    useProjectsStore.setState({ projects: [fakeProject('/work/kettu', 'Kettu')], loaded: true })
+    useSessionsStore.setState({
+      byId: {
+        intA: fakeSession('intA', {
+          title: 'Build migration',
+          status: 'closed',
+          updatedAt: 500,
+          interrupted: { at: 900, reason: 'update', fromVersion: '0.1.38' },
+        }),
+        intB: fakeSession('intB', {
+          title: 'Blocked worktree task',
+          status: 'closed',
+          updatedAt: 400,
+          interrupted: { at: 850, reason: 'crash' },
+          worktree: {
+            path: '/tmp/wt',
+            branch: 'feat/gone',
+            base: 'main',
+            baseOid: 'a'.repeat(40),
+            state: 'gone',
+          },
+        }),
+        runA: fakeSession('runA', {
+          title: 'Active run',
+          status: 'running',
+          phase: 'writing',
+          updatedAt: 600,
+        }),
+      },
+      loaded: true,
+    })
+
+    const headHtml = renderToStaticMarkup(createElement(SidebarHeadActions))
+    expect(headHtml).toContain('data-activity-dot="interrupted"')
+    expect(headHtml).toContain('2 interrupted')
+
+    setSidebarView('activity')
+    recordedButtons.length = 0
+    const listHtml = renderToStaticMarkup(createElement(SidebarList))
+    expect(listHtml).toContain('data-activity-section="interrupted"')
+    expect(listHtml).toContain('data-activity-dismiss-all=""')
+    expect(listHtml).toContain('data-activity-continue="intA"')
+    expect(listHtml).toContain('data-activity-dismiss="intA"')
+    // Session with a gone worktree hides Continue while still offering Dismiss.
+    expect(listHtml).not.toContain('data-activity-continue="intB"')
+    expect(listHtml).toContain('data-activity-dismiss="intB"')
+    expect(listHtml.indexOf('data-activity-section="interrupted"')).toBeLessThan(
+      listHtml.indexOf('data-activity-section="running"'),
+    )
+
+    hostMock.mockResolvedValueOnce({ resumed: true })
+    const continueBtn = recordedButtons.find((b) => b.attrs['data-activity-continue'] === 'intA')
+    expect(continueBtn).toBeDefined()
+    continueBtn!.onClick?.()
+    await Promise.resolve()
+    expect(hostMock).toHaveBeenCalledWith('sessions.resumeInterrupted', { sessionId: 'intA' })
+
+    const dismissBtn = recordedButtons.find((b) => b.attrs['data-activity-dismiss'] === 'intB')
+    expect(dismissBtn).toBeDefined()
+    dismissBtn!.onClick?.()
+    await Promise.resolve()
+    expect(hostMock).toHaveBeenCalledWith('sessions.dismissInterrupted', { sessionId: 'intB' })
+    expect(useSessionsStore.getState().byId.intB?.interrupted).toBeUndefined()
+
+    // Dismiss all clears remaining interrupted sessions in parallel.
+    const dismissAllBtn = recordedButtons.find((b) => 'data-activity-dismiss-all' in b.attrs)
+    expect(dismissAllBtn).toBeDefined()
+    dismissAllBtn!.onClick?.()
+    await Promise.resolve()
+    expect(hostMock).toHaveBeenCalledWith('sessions.dismissInterrupted', { sessionId: 'intA' })
+    expect(useSessionsStore.getState().byId.intA?.interrupted).toBeUndefined()
+  })
+
+  it('rolls back optimistic interrupted dismissal if the host rejects sessions.dismissInterrupted (#3452)', async () => {
+    const marker = { at: 900, reason: 'restart' as const }
+    useSessionsStore.setState({
+      byId: {
+        intRoll: fakeSession('intRoll', { status: 'closed', interrupted: marker }),
+      },
+      loaded: true,
+    })
+    hostMock.mockRejectedValueOnce(new Error('host offline'))
+
+    await expect(dismissInterruptedSession('intRoll')).rejects.toThrow('host offline')
+    expect(useSessionsStore.getState().byId.intRoll?.interrupted).toEqual(marker)
   })
 })

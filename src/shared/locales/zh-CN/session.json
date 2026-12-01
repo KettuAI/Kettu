@@ -1177,7 +1177,17 @@
     "openAgents": "打开智能体设置",
     "announceApproval": "{{agent}} 需要你的授权",
     "announceQuestion": "{{agent}} 有问题要问你",
-    "announceFinished": "{{agent}} 已完成"
+    "announceFinished": "{{agent}} 已完成",
+    "interrupted": {
+      "titleUpdate": "应用更新重启时已中断",
+      "titleRestart": "应用重启时已中断",
+      "titleCrash": "Kettu 异常退出时已中断",
+      "body": "该会话在 Kettu 退出前仍在运行。确认当前进度后，可点击继续执行。",
+      "bodyWaiting": "该会话在 Kettu 退出前正在等待你的确认或输入。检查上下文后可继续执行或直接回复。",
+      "continue": "继续执行",
+      "continuing": "正在继续…",
+      "dismiss": "忽略"
+    }
   },
   "find": {
     "placeholder": "在会话中查找",

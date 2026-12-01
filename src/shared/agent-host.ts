@@ -71,6 +71,7 @@ import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ProjectIcon } from './project-icon'
 export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentOwnPlugins,
   CatalogServer,
@@ -217,6 +218,7 @@ import type {
   RemoteDelegationPhase,
   FormValues,
   MarketPublishAsk,
+  SessionInterrupted,
   SessionSnapshot,
   SessionStatus,
   SessionUsage,
@@ -1122,6 +1124,9 @@ export interface SessionSummary {
   // What runs on after its turn ended; null while a turn runs or nothing does; absent from older
   // hosts
   stillRunning?: StillRunning | null
+  // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
+  // cleared or on older hosts
+  interrupted?: SessionInterrupted | null
 }
 
 /**
@@ -2253,6 +2258,10 @@ export interface HostContract {
   'sessions.retry': { params: { sessionId: string }; result: void }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
+  // Explicitly resumes a session interrupted by a host restart, update, or crash.
+  'sessions.resumeInterrupted': { params: { sessionId: string }; result: { resumed: boolean } }
+  // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
+  'sessions.dismissInterrupted': { params: { sessionId: string }; result: void }
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
   // `agentId` picks the agent that answers for a session whose own agent cannot, and is kept.
   'sessions.sideAsk': {
@@ -3153,6 +3162,8 @@ export const HOST_METHODS = [
   'sessions.sideAgents',
   'sessions.retry',
   'sessions.cancelContinue',
+  'sessions.resumeInterrupted',
+  'sessions.dismissInterrupted',
   'sessions.rewind',
   'sessions.putBack',
   'sessions.previewUndoTurn',

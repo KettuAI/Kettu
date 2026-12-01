@@ -351,6 +351,7 @@ import {
   harnessManifestFile,
   returnedFile,
   routinesFile,
+  runningSessionsFile,
   sessionsFile,
   type AgentsFile,
   type AgentUpdatesFile,
@@ -365,7 +366,6 @@ import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
 import { UsageManager, type UsageTimings } from './usage/manager'
 import type { LogReader } from './usage/model'
 import { consumeUpdateResume } from './update-resume'
-import type { UpdateResumeFile } from '@shared/update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
 import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
@@ -1970,6 +1970,7 @@ export class AgentHost {
       worktrees: this.worktrees,
       artifactAccount: () => this.artifacts.account(),
       file: sessionsFile(options.userDataPath, log),
+      runningSessions: runningSessionsFile(options.userDataPath, log),
       returned: returnedFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
       projectHooks: new ProjectHooksAnswers(projectHooksFile(options.userDataPath, log)),
@@ -2905,6 +2906,21 @@ export class AgentHost {
         log: (level, message) => writeLog(level, 'host', message),
       }),
     ])
+    // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
+    // so every client sees them immediately without auto-rerunning any turn.
+    const interruptedIds = await host.sessions
+      .reconcileInterruptedOnStartup(pendingUpdateResume)
+      .catch((error: unknown) => {
+        writeLog('warn', 'host', `Could not reconcile interrupted sessions: ${String(error)}`)
+        return [] as string[]
+      })
+    if (interruptedIds.length > 0) {
+      writeLog(
+        'info',
+        'host',
+        `Flagged ${interruptedIds.length} interrupted session(s) for explicit recovery`,
+      )
+    }
     // After sessions and plugins have loaded, so persisted handoff recovery can write back to
     // source threads and Bot channel plugins are already registered.
     await host.bots.load()
@@ -2924,7 +2940,7 @@ export class AgentHost {
     await host.pluginScripts.sync(host.plugins.scripts())
     void host.pluginThemes.sync()
     host.sendFolders()
-    const worktreesChecked = host.sessions.checkWorktrees()
+    void host.sessions.checkWorktrees()
     host.usage.start()
     const legacyOwners = await readLegacyKettuOwners(options.userDataPath)
     if (legacyOwners.length > 0) {
@@ -2947,15 +2963,11 @@ export class AgentHost {
     host.agents.startLimitReads()
     host.agents.startSignInEndReads()
     void host.agents.removeAntigravityUsageServer()
-    const agentsDetected = host.agents.detectAll()
-    void agentsDetected.then(() => {
+    void host.agents.detectAll().then(() => {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.firstStart()
     })
-    if (pendingUpdateResume) {
-      host.scheduleUpdateResume(pendingUpdateResume, worktreesChecked, agentsDetected)
-    }
     return host
   }
 
@@ -4618,32 +4630,9 @@ export class AgentHost {
     })
   }
 
-  /** Resolves once any post-update session recovery for this launch has finished. */
+  /** Resolves once startup interrupted-session reconciliation has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise
-  }
-
-  private scheduleUpdateResume(
-    pending: UpdateResumeFile,
-    worktreesChecked: Promise<void>,
-    agentsDetected: Promise<void>,
-  ): void {
-    writeLog(
-      'info',
-      'host',
-      `Resuming ${pending.sessions.length} session(s) interrupted by update from ${pending.fromVersion}`,
-    )
-    this.updateResumePromise = Promise.all([
-      worktreesChecked.catch(() => {}),
-      agentsDetected.catch(() => {}),
-    ])
-      .then(() => {
-        if (this.stopping) return
-        return this.sessions.resumeAfterUpdate(pending.sessions)
-      })
-      .catch((error: unknown) => {
-        writeLog('warn', 'host', `Post-update session recovery failed: ${String(error)}`)
-      })
   }
 
   /** The floating label's buttons and the stop shortcut, from main. */
@@ -6086,6 +6075,9 @@ export class AgentHost {
       'sessions.taskOutput': ({ sessionId, taskId }) => sessions.taskOutput(sessionId, taskId),
       'sessions.retry': ({ sessionId }, { portId }) => sessions.retry(sessionId, portId),
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
+      'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) =>
+        sessions.resumeInterrupted(sessionId, portId, fromDevice(device)),
+      'sessions.dismissInterrupted': ({ sessionId }) => sessions.dismissInterrupted(sessionId),
       'sessions.rewind': ({ sessionId, entryId, draft }) =>
         sessions.rewind(sessionId, entryId, draft),
       'sessions.putBack': ({ sessionId }) => sessions.putBack(sessionId),

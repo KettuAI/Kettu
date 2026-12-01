@@ -72,6 +72,7 @@ import { useFileDrop } from './attachments/use-file-drop'
 import { Composer } from './composer/composer'
 import { readDraft } from './composer/drafts'
 import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
+import { InterruptedBanner } from './interrupted-banner'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
 import { QueueStack } from './queue-stack'
@@ -198,6 +199,7 @@ function SessionBody({
     openAgentSettings(agentId)
   }
   const isSubagent = summary.origin === 'subagent'
+  const interrupted = summary.interrupted ?? null
   const retry = () => {
     setActionError(null)
     host('sessions.retry', { sessionId }).catch(fail)
@@ -707,6 +709,24 @@ function SessionBody({
                   {summary.worktree && !archived && summary.origin !== 'subagent' && (
                     <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
                   )}
+                  {interrupted &&
+                    !archived &&
+                    !away &&
+                    !isSubagent &&
+                    !running &&
+                    status !== 'starting' && (
+                      <InterruptedBanner
+                        sessionId={sessionId}
+                        interrupted={interrupted}
+                        canResume={
+                          !agentRemoved &&
+                          !agentOff &&
+                          summary.worktree?.state !== 'gone' &&
+                          status !== 'failed' &&
+                          status !== 'auth_required'
+                        }
+                      />
+                    )}
                   {(actionError || queueError) && (
                     <p role="alert" className="animate-in px-1 text-xs text-danger fade-in">
                       {actionError ?? queueError}

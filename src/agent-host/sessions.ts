@@ -84,7 +84,11 @@ import type {
   ComputerSetupOutcome,
   ComputerSetupStep,
 } from '@shared/computer-use'
-import { normalizeUpdateResumeSessions, type UpdateResumeSession } from '@shared/update-resume'
+import {
+  normalizeUpdateResumeSessions,
+  type UpdateResumeFile,
+  type UpdateResumeSession,
+} from '@shared/update-resume'
 import type {
   AttentionRequest,
   BackgroundWork,
@@ -155,6 +159,8 @@ import {
   type ProblemReportOutcome,
   type PlanItem,
   type QuestionAnswer,
+  type SessionInterrupted,
+  type SessionInterruptedReason,
   type SessionSnapshot,
   type QueuedComments,
   type SessionStatus,
@@ -415,6 +421,8 @@ import {
   type OutsideValues,
   type PendingCarry,
   type ReturnedFile,
+  type RunningSessionSnapshot,
+  type RunningSessionsFile,
   type SessionRecord,
   type SessionRole,
   type SessionsFile,
@@ -543,6 +551,8 @@ export interface SessionTimings {
   contextDebounceMs: number
   /** Minimum gap between repeated host-level disk-full attention notifications. */
   diskFullCooldownMs: number
+  /** Heartbeat interval for refreshing the persisted running-sessions snapshot while turns are active. */
+  runningHeartbeatMs: number
 }
 
 /** The longest a thread's write waits after writes that failed. */
@@ -576,6 +586,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   contextRefreshMs: CONTEXT_REFRESH_MS,
   contextDebounceMs: 500,
   diskFullCooldownMs: 60_000,
+  runningHeartbeatMs: 30_000,
 }
 
 export interface SessionEvents {
@@ -746,6 +757,8 @@ export interface SessionManagerDeps {
   /** Makes and prepares sessions' worktrees; without it no session gets one. */
   worktrees?: WorktreeManager
   file: JsonFile<SessionsFile>
+  /** Live snapshot of actively running user sessions for restart/crash interruption detection. */
+  runningSessions?: JsonFile<RunningSessionsFile>
   /** Messages no session took, kept until a window takes them back. */
   returned: JsonFile<ReturnedFile>
   /** The user's answers about each folder's own MCP servers; without them none start. */
@@ -1307,9 +1320,19 @@ const CONTINUE_RETRIES = 5
 const CONTINUE_PROMPT =
   'The plan limit that stopped your last turn has reset. Continue the work from where you left off.'
 
-/** What a session is sent when Kettu automatically resumes it after an update restart. */
-const UPDATE_RESUME_PROMPT =
-  'The Kettu desktop app restarted to install an update while you were working. Continue the task from where you left off.'
+/** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
+function interruptedResumePrompt(interrupted: SessionInterrupted): string {
+  if (interrupted.waitingForUser) {
+    return 'Kettu restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.'
+  }
+  if (interrupted.reason === 'update') {
+    return 'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
+  }
+  if (interrupted.reason === 'crash') {
+    return 'Kettu exited unexpectedly while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
+  }
+  return 'Kettu restarted while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
+}
 
 /** When the session's prompt cache expires, from its main thread's latest request, if any. */
 function cacheExpiresAt(live: Live): number | null {
@@ -1899,6 +1922,14 @@ export class SessionManager {
   private readonly releasing = new Map<string, Promise<void>>()
   /** Per-session serialization tail for config mutations so state and remembered values stay ordered. */
   private readonly configQueues = new Map<string, Promise<void>>()
+  /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
+  private previousRunning: RunningSessionsFile | null = null
+  /** Last serialized running-session snapshot key to avoid redundant disk writes. */
+  private lastRunningSnapshotKey: string | null = null
+  /** Heartbeat timer refreshing `running-sessions.json` while any user turn is active. */
+  private runningHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+  /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
+  private readonly resumingInterrupted = new Set<string>()
   /** Sessions currently applying a turn undo, preventing concurrent disk writes. */
   private readonly turnUndos = new Set<string>()
   /** A look at the idle limit is due once the current work is done. */
@@ -1993,6 +2024,7 @@ export class SessionManager {
       }
     }
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
+    this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
@@ -2012,6 +2044,7 @@ export class SessionManager {
   async flush(): Promise<void> {
     await Promise.all([
       this.deps.file.flush(),
+      this.deps.runningSessions?.flush(),
       this.deps.returned.flush(),
       this.deps.projectMcp?.flush(),
       this.deps.projectHooks?.flush(),
@@ -2235,6 +2268,7 @@ export class SessionManager {
       phase: live && status === 'running' ? turnPhase(live.thread).phase : null,
       lastTurn: record.lastTurn ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
+      ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)
         ? { empty: true as const }
         : {}),
@@ -2632,9 +2666,11 @@ export class SessionManager {
       }
       if (waitingCount(live) > 0) waiting++
     }
-    if (running === this.busyCounts.running && waiting === this.busyCounts.waiting) return
-    this.busyCounts = { running, waiting }
-    this.deps.events.busy(this.busyCounts)
+    if (running !== this.busyCounts.running || waiting !== this.busyCounts.waiting) {
+      this.busyCounts = { running, waiting }
+      this.deps.events.busy(this.busyCounts)
+    }
+    this.syncRunningSnapshot()
   }
 
   private emit(live: Live, patches: readonly Patch[]): void {
@@ -6376,6 +6412,7 @@ export class SessionManager {
       queuePaused: (record.queue?.length ?? 0) > 0,
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
+      ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(record.origin === 'subagent'
         ? {}
         : {
@@ -7102,6 +7139,7 @@ export class SessionManager {
       this.writeIndexNow()
       this.tellPlugins(live, 'session.started')
     }
+    this.syncRunningSnapshot()
     this.scheduleCheckpoint(live)
   }
 
@@ -12613,11 +12651,14 @@ export class SessionManager {
     if (portId !== undefined) live.queuedBy.set(item.id, portId)
     if (language !== undefined) live.queuedLanguages.set(item.id, language)
     this.stopSuggesting(live.id)
+    const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
     this.update(live, {
       queue: [...queue, item],
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+      ...(clearedInterrupted ? { interrupted: null } : {}),
     })
     this.persist(live)
+    if (clearedInterrupted) this.writeIndexNow()
     this.touch(live.id)
     return { itemId: item.id }
   }
@@ -13033,6 +13074,7 @@ export class SessionManager {
     this.deps.events.seen(live.id)
     // A running turn has no ending, so a list never shows the last one's on it.
     delete live.record.lastTurn
+    const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
     this.clearContinueTimer(live.id)
     this.continueRetries.delete(live.id)
     this.tellStepLimit(live.record)
@@ -13050,9 +13092,12 @@ export class SessionManager {
       // Always clear explicitly so replicas that held a suggestion or drop notice drop it.
       suggestion: null,
       cacheDrop: null,
+      ...(clearedInterrupted ? { interrupted: null } : {}),
       ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
     })
     this.persist(live)
+    if (clearedInterrupted) this.writeIndexNow()
+    this.syncRunningSnapshot()
     this.touch(live.id)
     return turn
   }
@@ -13343,6 +13388,7 @@ export class SessionManager {
     delete record.leftSubSessions
     delete record.routine
     delete record.task
+    delete record.interrupted
     if (record.origin === 'task') record.origin = 'user'
     // A title of its own, so one the agent reports from the copied history does not replace it.
     if (title === null) delete record.customTitle
@@ -13469,6 +13515,7 @@ export class SessionManager {
       'cache',
       'model',
       'suggestRoute',
+      'interrupted',
     ] as const) {
       delete record[key]
     }
@@ -15682,6 +15729,8 @@ export class SessionManager {
     const turn = live.turn
     if (!turn || turn.ended || turn.cancelRequested) return
     turn.cancelRequested = true
+    // Exclude user-cancelled turns from the persisted running snapshot immediately.
+    this.syncRunningSnapshot()
     if (!live.connection) {
       // Still attaching: the prompt never reached the agent.
       this.endTurn(live, turn, 'cancelled', null)
@@ -17518,7 +17567,18 @@ export class SessionManager {
     )
     const all = [...this.descendants(sessionId).filter((item) => !staying.has(item.id)), record]
     await this.closeAll(all, true)
-    for (const item of all) this.dropContinue(item.id)
+    let clearedAnyInterrupted = false
+    for (const item of all) {
+      this.dropContinue(item.id)
+      if (item.interrupted !== undefined) {
+        delete item.interrupted
+        clearedAnyInterrupted = true
+        const live = this.live.get(item.id)
+        if (live && live.thread.session.interrupted) {
+          this.update(live, { interrupted: null })
+        }
+      }
+    }
     for (const child of left) {
       child.parentId = null
       this.saveRecord(child.id)
@@ -17528,6 +17588,7 @@ export class SessionManager {
     delete record.pinnedAt
     record.archivedAt = this.now()
     this.saveRecord(sessionId)
+    if (clearedAnyInterrupted) this.writeIndexNow()
     this.deps.events.ended(all.map((item) => item.id))
   }
 
@@ -20627,24 +20688,26 @@ export class SessionManager {
   }
 
   /**
-   * Local user sessions actively executing work right now that an immediate update restart would
-   * interrupt. Excludes archived sessions, prepared drafts, workflow/routine/subagent sessions,
-   * and idle sessions only holding background commands or scheduled timers.
+   * Local user sessions actively executing work right now. Excludes archived sessions, prepared
+   * drafts, unsaved sessions, user-cancelled turns, workflow/routine/subagent sessions, and idle
+   * sessions only holding background commands or scheduled timers.
    */
-  interruptedByUpdate(): UpdateResumeSession[] {
-    const out: UpdateResumeSession[] = []
+  activeRunningSnapshots(): RunningSessionSnapshot[] {
+    const out: RunningSessionSnapshot[] = []
     for (const live of this.live.values()) {
       if (
+        !live.saved ||
         live.record.origin !== 'user' ||
         live.prepared !== null ||
         live.closing ||
         live.removing ||
+        live.turn?.cancelRequested ||
         this.isArchived(live.record) ||
         this.isProjectArchived(live.record)
       ) {
         continue
       }
-      const { status, waitingBackground } = live.thread.session
+      const { status, waitingBackground, turnStartedAt } = live.thread.session
       const subagents = this.workingSubagents(live)
       const subagentWaiting = subagents.some((item) => item.waiting)
       const subagentRunning = subagents.some((item) => !item.waiting)
@@ -20657,192 +20720,245 @@ export class SessionManager {
         (status === 'running' && waitingBackground !== true && hasActiveTurn) ||
         (status === 'running' && waitingBackground === true && subagentRunning)
       if (!waitingForUser && !activeRunning) continue
-      out.push({ sessionId: live.id, waitingForUser })
+      out.push({
+        sessionId: live.id,
+        startedAt: turnStartedAt ?? live.turn?.startedAt ?? this.now(),
+        waitingForUser,
+      })
     }
+    out.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0))
     return out
   }
 
   /**
-   * Resumes user sessions interrupted by the preceding update restart. Each session is evaluated
-   * independently in parallel; sessions that cannot safely auto-resume receive a status notice
-   * with a manual Continue action instead.
+   * Local user sessions actively executing work right now that an immediate update restart would
+   * interrupt.
    */
-  async resumeAfterUpdate(items: readonly UpdateResumeSession[]): Promise<void> {
-    if (this.stopped) return
-    const deduped = normalizeUpdateResumeSessions(items)
-    if (deduped.length === 0) return
-    await Promise.allSettled(deduped.map((item) => this.resumeOneAfterUpdate(item)))
+  interruptedByUpdate(): UpdateResumeSession[] {
+    return this.activeRunningSnapshots().map(({ sessionId, waitingForUser }) => ({
+      sessionId,
+      waitingForUser,
+    }))
   }
 
-  private async resumeOneAfterUpdate(item: UpdateResumeSession): Promise<void> {
-    if (this.stopped || !this.has(item.sessionId)) return
-    const record = this.recordOf(item.sessionId)
-    if (record.origin !== 'user') return
-
-    const block = (description: string): Promise<void> =>
-      this.appendUpdateNotice(record, {
-        severity: 'warning',
-        title: t('notice.updateResumeBlocked.title'),
-        description,
-        cause: 'update_resume_blocked',
-      })
-
-    if (this.isArchived(record)) {
-      await block(t('notice.updateResumeBlocked.archived'))
-      return
+  private stopRunningHeartbeat(): void {
+    if (this.runningHeartbeatTimer !== null) {
+      clearInterval(this.runningHeartbeatTimer)
+      this.runningHeartbeatTimer = null
     }
-    if (this.isProjectArchived(record)) {
-      await block(t('notice.updateResumeBlocked.projectArchived'))
-      return
-    }
-    if (item.waitingForUser) {
-      await block(t('notice.updateResumeBlocked.awaitingUser'))
-      return
-    }
-    if (!(await isFolder(record.projectPath))) {
-      await block(t('notice.updateResumeBlocked.projectMissing', { path: record.projectPath }))
-      return
-    }
-    if (record.worktree) {
-      const worktreeState = this.worktreeSummary(record.worktree).state
-      const exists =
-        record.worktree.removed === undefined &&
-        worktreeState === 'ready' &&
-        (await isFolder(record.worktree.path))
-      if (!exists) {
-        await block(t('notice.updateResumeBlocked.worktreeMissing', { path: record.worktree.path }))
-        return
-      }
-    }
-    const { agentId } = record
-    if (!this.deps.agents.has(agentId)) {
-      await block(t('notice.updateResumeBlocked.agentUnavailable', { agent: agentId }))
-      return
-    }
-    const agentName = this.deps.agents.name(agentId)
-    if (this.deps.agents.isDisabled(agentId)) {
-      await block(t('notice.updateResumeBlocked.agentDisabled', { agent: agentName }))
-      return
-    }
-    const agentStatus = this.deps.agents.status(agentId)
-    if (
-      agentStatus.uninstalled ||
-      UNUSABLE_STATES.has(agentStatus.state) ||
-      agentStatus.state === 'failed'
-    ) {
-      await block(t('notice.updateResumeBlocked.agentUnavailable', { agent: agentName }))
-      return
-    }
-    if (agentStatus.signIn === 'required') {
-      await block(t('notice.updateResumeBlocked.agentSignIn', { agent: agentName }))
-      return
-    }
-
-    let live: Live
-    try {
-      live = await this.revive(item.sessionId)
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not revive session ${item.sessionId} after update: ${(error as Error).message}`,
-      )
-      await block(t('notice.updateResumeBlocked.failed', { reason: agentError(error).message }))
-      return
-    }
-    if (this.stopped || live.closing || live.removing || !this.has(item.sessionId)) return
-    if (live.thread.session.heldOutside) {
-      await block(t('notice.updateResumeBlocked.heldOutside'))
-      return
-    }
-    const { status, queue, queuePaused } = live.thread.session
-    // Respect manual user activity that already started after relaunch.
-    if (!canSend(status) || live.turn !== null || (queue.length > 0 && !queuePaused)) return
-
-    try {
-      await this.attachClosed(live, undefined, { recoverMissingHistory: false })
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not resume session ${item.sessionId} after update: ${(error as Error).message}`,
-      )
-      await block(t('notice.updateResumeBlocked.failed', { reason: agentError(error).message }))
-      return
-    }
-    if (this.stopped || live.closing || live.removing || !this.has(item.sessionId)) return
-    if (!canSend(live.thread.session.status) || live.turn !== null) return
-
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: 'info',
-          title: t('notice.updateResumed.title'),
-          description: t('notice.updateResumed.description'),
-          cause: 'update_resumed',
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
-    this.flushPatches(live)
-    this.touch(live.id)
-    this.sendPrompt(
-      live,
-      [{ type: 'text', text: UPDATE_RESUME_PROMPT }],
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      true,
-    )
   }
 
   /**
-   * Appends a post-update recovery notice without starting or attaching the session's agent,
-   * persisting it immediately so opening the session later shows the reason and manual entry.
+   * Persists the current set of actively running user sessions to `running-sessions.json` so a
+   * graceful restart or unexpected crash can be detected on the next launch.
    */
-  private async appendUpdateNotice(
-    record: SessionRecord,
-    notice: {
-      severity: 'info' | 'warning'
-      title: string
-      description: string
-      cause: 'update_resumed' | 'update_resume_blocked'
-    },
-  ): Promise<void> {
-    if (this.stopped || !this.has(record.id)) return
-    let live = this.live.get(record.id)
-    if (!live) {
-      const stored = await this.readThread(record)
-      if (this.stopped || !this.has(record.id)) return
-      live = this.live.get(record.id)
-      if (!live) {
-        live = this.makeLive(this.recordOf(record.id), true, 'closed')
-        if (stored) this.fill(live, stored)
+  private syncRunningSnapshot(options: { gracefulShutdown?: boolean; force?: boolean } = {}): void {
+    const store = this.deps.runningSessions
+    if (!store) return
+    const gracefulShutdown = options.gracefulShutdown === true
+    if (this.stopped && !gracefulShutdown) return
+    // Never overwrite an unconsumed crash/restart snapshot before startup reconciliation reads it.
+    if (
+      !gracefulShutdown &&
+      this.previousRunning !== null &&
+      this.previousRunning.sessions.length > 0
+    ) {
+      return
+    }
+
+    const sessions = this.activeRunningSnapshots()
+    if (gracefulShutdown || sessions.length === 0) {
+      this.stopRunningHeartbeat()
+    } else if (this.runningHeartbeatTimer === null && this.timings.runningHeartbeatMs > 0) {
+      this.runningHeartbeatTimer = setInterval(() => {
+        this.syncRunningSnapshot({ force: true })
+      }, this.timings.runningHeartbeatMs)
+      this.runningHeartbeatTimer.unref?.()
+    }
+
+    const key = JSON.stringify({
+      gracefulShutdown,
+      sessions: sessions.map((item) => [item.sessionId, item.waitingForUser]),
+    })
+    if (!options.force && !gracefulShutdown) {
+      if (key === this.lastRunningSnapshotKey) return
+      if (this.lastRunningSnapshotKey === null && sessions.length === 0) {
+        this.lastRunningSnapshotKey = key
+        return
       }
     }
-    if (live.thread.session.status === 'starting' || live.thread.session.status === 'failed') {
-      this.update(live, { status: 'closed', error: null })
+    this.lastRunningSnapshotKey = key
+    store.save({
+      version: 1,
+      updatedAt: this.now(),
+      gracefulShutdown,
+      sessions,
+    })
+  }
+
+  /**
+   * Reconciles running-session snapshots from the previous launch (update restart, graceful
+   * quit/restart, or unexpected crash) and flags affected user sessions with a persisted
+   * `interrupted` marker. Never auto-sends prompts or silently re-runs interrupted turns.
+   */
+  async reconcileInterruptedOnStartup(pendingUpdate?: UpdateResumeFile | null): Promise<string[]> {
+    if (this.stopped) return []
+    const previous = this.previousRunning
+    this.previousRunning = null
+    const now = this.now()
+
+    const candidates = new Map<string, SessionInterrupted>()
+    if (previous && previous.sessions.length > 0) {
+      const reason: SessionInterruptedReason = previous.gracefulShutdown ? 'restart' : 'crash'
+      const at = previous.updatedAt > 0 ? previous.updatedAt : now
+      for (const item of previous.sessions) {
+        candidates.set(item.sessionId, {
+          at,
+          reason,
+          ...(item.waitingForUser ? { waitingForUser: true } : {}),
+        })
+      }
     }
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: notice.severity,
-          title: notice.title,
-          description: notice.description,
-          cause: notice.cause,
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
-    if (!this.inFront(live.id)) live.unread = true
-    this.flushPatches(live)
-    this.checkpoint(live)
-    this.touch(live.id)
+
+    if (pendingUpdate && pendingUpdate.sessions.length > 0) {
+      const updateAt = pendingUpdate.createdAt > 0 ? pendingUpdate.createdAt : now
+      const fromVersion = pendingUpdate.fromVersion || undefined
+      if (previous?.gracefulShutdown) {
+        for (const [id, existing] of candidates) {
+          candidates.set(id, {
+            ...existing,
+            at: updateAt,
+            reason: 'update',
+            ...(fromVersion ? { fromVersion } : {}),
+          })
+        }
+      }
+      for (const item of normalizeUpdateResumeSessions(pendingUpdate.sessions)) {
+        const existing = candidates.get(item.sessionId)
+        const waitingForUser = item.waitingForUser || existing?.waitingForUser === true
+        candidates.set(item.sessionId, {
+          at: updateAt,
+          reason: 'update',
+          ...(waitingForUser ? { waitingForUser: true } : {}),
+          ...(fromVersion ? { fromVersion } : {}),
+        })
+      }
+    }
+
+    const marked: string[] = []
+    for (const [sessionId, interrupted] of candidates) {
+      const record = this.records.get(sessionId)
+      if (
+        !record ||
+        record.origin !== 'user' ||
+        this.isArchived(record) ||
+        this.isProjectArchived(record)
+      ) {
+        continue
+      }
+      record.interrupted = interrupted
+      const live = this.live.get(sessionId)
+      if (live) {
+        this.update(live, { interrupted: { ...interrupted } })
+      }
+      marked.push(sessionId)
+    }
+
+    if (this.deps.runningSessions) {
+      const emptyKey = JSON.stringify({ gracefulShutdown: false, sessions: [] })
+      this.lastRunningSnapshotKey = emptyKey
+      if (
+        previous &&
+        (previous.sessions.length > 0 || previous.gracefulShutdown || previous.updatedAt > 0)
+      ) {
+        this.deps.runningSessions.save({
+          version: 1,
+          updatedAt: now,
+          gracefulShutdown: false,
+          sessions: [],
+        })
+        await this.deps.runningSessions.flush()
+      }
+    }
+
+    if (marked.length > 0) {
+      this.saveIndex()
+      await this.deps.file.flush()
+      for (const sessionId of marked) {
+        this.touch(sessionId)
+      }
+    }
+
+    return marked
+  }
+
+  /** Clears any persisted interrupted-by-restart marker on a session. */
+  private clearInterrupted(
+    sessionId: string,
+    options: { save?: boolean; touch?: boolean } = {},
+  ): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || record.interrupted === undefined) return false
+    delete record.interrupted
+    if (live && live.thread.session.interrupted) {
+      this.update(live, { interrupted: null })
+    }
+    if (options.save !== false) {
+      this.saveIndex()
+      this.writeIndexNow()
+    }
+    if (options.touch !== false) {
+      this.touch(sessionId)
+    }
+    return true
+  }
+
+  /** Dismisses the persisted interrupted-by-restart marker without sending a prompt. */
+  dismissInterrupted(sessionId: string): void {
+    this.recordOf(sessionId)
+    this.clearInterrupted(sessionId)
+  }
+
+  /**
+   * Explicitly resumes a session interrupted by a host restart, update, or crash.
+   * Never invoked automatically on startup — only in response to an explicit user click.
+   */
+  async resumeInterrupted(
+    sessionId: string,
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<{ resumed: boolean }> {
+    this.assertRegistered(sessionId)
+    const record = this.recordOf(sessionId)
+    if (record.origin !== 'user') {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
+    this.refuseIfCannotSend(sessionId)
+    if (!record.interrupted || this.resumingInterrupted.has(sessionId)) {
+      return { resumed: false }
+    }
+    this.resumingInterrupted.add(sessionId)
+    try {
+      const interrupted = record.interrupted
+      if (!interrupted) return { resumed: false }
+      this.reportsSent.delete(sessionId)
+      const live = await this.revive(sessionId)
+      if (!live.record.interrupted) return { resumed: false }
+      if (
+        !canSend(live.thread.session.status) ||
+        live.turn !== null ||
+        waitingCount(live) > 0 ||
+        this.waitsForWorktree(live)
+      ) {
+        throw busyError(live.thread.session.status)
+      }
+      const promptText = interruptedResumePrompt(interrupted)
+      this.sendPrompt(live, [{ type: 'text', text: promptText }], undefined, portId, device)
+      return { resumed: true }
+    } finally {
+      this.resumingInterrupted.delete(sessionId)
+    }
   }
 
   summaries(): SessionSummary[] {
@@ -20850,11 +20966,13 @@ export class SessionManager {
   }
 
   /**
-   * Before a clean exit: pending patches go out, every thread is stored as it stands, and turns
-   * are left as they are, but a first message not sent yet waits in its queue. No checkpoint
-   * follows.
+   * Before a clean exit: records any actively running user sessions for restart recovery, pending
+   * patches go out, every thread is stored as it stands, and turns are left as they are, but a
+   * first message not sent yet waits in its queue. No checkpoint follows.
    */
   shutdown(): void {
+    this.syncRunningSnapshot({ gracefulShutdown: true })
+    this.stopRunningHeartbeat()
     this.stopped = true
     for (const live of this.live.values()) {
       this.holdFirst(live)

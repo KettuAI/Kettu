@@ -418,6 +418,7 @@ function withOrigin(own: RowStatus, origin: RowStatus | null): RowStatus {
     waiting: own.waiting + origin.waiting,
     failed: own.failed || origin.failed,
     running: own.running || origin.running,
+    interrupted: own.interrupted || origin.interrupted,
     background: joinBackground([own.background, origin.background]),
     starting: own.starting || origin.starting,
     unread: own.unread || origin.unread,

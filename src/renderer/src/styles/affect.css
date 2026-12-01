@@ -615,6 +615,46 @@
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
 }
+.kettu-activity-interrupted-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 6px 6px 28px;
+}
+.kettu-activity-interrupted-actions__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--muted);
+  background: transparent;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-activity-interrupted-actions__btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-activity-interrupted-actions__btn--primary {
+  color: var(--ink);
+  background: var(--hover);
+}
+.kettu-activity-interrupted-actions__btn--primary:hover:not(:disabled) {
+  background: var(--active);
+}
+.kettu-activity-interrupted-actions__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.kettu-activity-interrupted-actions__btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
+}
 .kettu-activity-empty {
   display: flex;
   flex-direction: column;
