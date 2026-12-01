@@ -125,9 +125,9 @@ describe('HostAdmin computer use read-only exposure', () => {
     expect(events).toHaveLength(1)
   })
 
-  it('rejects remote settings.update attempts that touch computerUse without modifying host settings', async () => {
+  it('allows paired devices to update computerUse settings on desktop host and broadcasts settings.changed', async () => {
     const settings = await SettingsStore.load(dir)
-    const { admin } = createAdmin(settings, {
+    const { admin, events } = createAdmin(settings, {
       computerStatus: async () => ({
         driver: true,
         accessibility: 'granted',
@@ -140,13 +140,10 @@ describe('HostAdmin computer use read-only exposure', () => {
     const direct = await admin.answer(DEVICE_ID, 'settings.update', {
       patch: { computerUse: { enabled: true } },
     })
-    expect(direct).toEqual({
-      error: {
-        code: 'invalid_params',
-        message: 'Only the host itself can change these settings: computerUse',
-      },
+    expect('result' in direct && (direct.result as HostSettingsPart).computerUse).toMatchObject({
+      enabled: true,
     })
-    expect(settings.get().computerUse.enabled).toBe(false)
+    expect(settings.get().computerUse.enabled).toBe(true)
 
     const mixed = await admin.answer(DEVICE_ID, 'settings.update', {
       patch: {
@@ -154,9 +151,17 @@ describe('HostAdmin computer use read-only exposure', () => {
         computerUse: { allowedApps: [{ id: 'com.apple.TextEdit', name: 'TextEdit' }] },
       },
     })
-    expect(mixed).toMatchObject({ error: { code: 'invalid_params' } })
-    expect(settings.get().computerUse.allowedApps).toEqual([])
-    expect(settings.get().git.backgroundFetch).toBe(false)
+    expect('result' in mixed && (mixed.result as HostSettingsPart).computerUse).toMatchObject({
+      enabled: true,
+      allowedApps: [{ id: 'com.apple.TextEdit', name: 'TextEdit' }],
+    })
+    expect(settings.get().computerUse.allowedApps).toEqual([
+      { id: 'com.apple.TextEdit', name: 'TextEdit' },
+    ])
+    expect(settings.get().git.backgroundFetch).toBe(true)
+    admin.settingsChanged(settings.get())
+    expect(events).toHaveLength(1)
+    expect(events[0]?.event.type).toBe('settings.changed')
   })
 
   it('serves read-only computer.status on desktop host and rejects mutation RPCs', async () => {

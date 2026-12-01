@@ -9675,3 +9675,110 @@ describe('stop_session cascade teardown (#3505)', () => {
     expect(secondText).toContain('was already idle')
   })
 })
+
+describe('computerRefusal remote & external bot policy', () => {
+  it('allows paired device turns and senderless cross-session turns while blocking idle turns and external bot sessions', async () => {
+    const repo = path.join(dir, 'repo-computer-refusal')
+    await mkdir(repo, { recursive: true })
+
+    let releaseTurn: (() => void) | null = null
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-${Math.random().toString(36).slice(2)}`, config: [] }),
+      prompt: async () => {
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. 远程已配对设备（如手机）发起的活跃回合应放行
+    const remoteSess = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'open Notes' }],
+        device: { id: 'dev-phone', name: 'iPhone' },
+      },
+      'port-phone',
+    )
+    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    expect(sessions.computerRefusal(remoteSess.id)).toBeNull()
+    releaseTurn!()
+    releaseTurn = null
+    await vi.waitFor(async () =>
+      expect((await sessions.open(remoteSess.id)).session.status).toBe('ready'),
+    )
+    // 回合结束后应拒绝（无活跃回合）
+    expect(sessions.computerRefusal(remoteSess.id)).toContain('during a turn')
+
+    // 2. 跨会话/跨主机调度发起的无 sender 回合应放行
+    const toolSess = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'check app' }],
+    })
+    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    expect(sessions.computerRefusal(toolSess.id)).toBeNull()
+    releaseTurn!()
+    releaseTurn = null
+    await vi.waitFor(async () =>
+      expect((await sessions.open(toolSess.id)).session.status).toBe('ready'),
+    )
+
+    // 3. 外部不可信渠道触发的隔离 Bot 会话必须拒绝 Computer use
+    const extSess = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'from webhook' }],
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-1',
+        homeHostId: null,
+        botName: 'Triage',
+        botHandle: 'triage',
+        sourceKind: 'channel',
+      },
+    })
+    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    expect(sessions.computerRefusal(extSess.id)).toContain('external untrusted channels')
+    releaseTurn!()
+    await vi.waitFor(async () =>
+      expect((await sessions.open(extSess.id)).session.status).toBe('ready'),
+    )
+  })
+})

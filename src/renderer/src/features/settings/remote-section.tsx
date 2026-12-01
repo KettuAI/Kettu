@@ -436,25 +436,6 @@ export function StaleNote() {
   )
 }
 
-/** Allow terminal: whether devices may use this computer's terminal. */
-export function TerminalSwitch({ label }: { label: string }) {
-  const { hostId, useSettingsStore } = useHostScope()
-  const readOnly = isWeb || hostId !== null
-  const checked = useSettingsStore((s) => s.settings.remote.terminal)
-  const [apply, error] = useApply()
-  if (readOnly) return <RemoteBooleanPill value={checked} />
-  return (
-    <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        onChange={(v) => apply({ remote: { terminal: v } })}
-      />
-    </>
-  )
-}
-
 /** Reset remote access, after a confirm naming how many devices go. Local host only. */
 export function ResetRemote() {
   const { hostId, api, useRemoteStore } = useHostScope()

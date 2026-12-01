@@ -5171,17 +5171,14 @@ export class SessionManager {
   }
 
   /**
-   * Why the session's running turn may not use the computer, or null when it may: only a turn the
-   * user sent from one of this host's own windows may.
+   * 判断当前会话回合是否允许使用 Computer use，返回 null 表示放行：
+   * 允许本机窗口、已配对远程设备及跨会话/跨主机调度发起的回合，仅拦截无活跃回合或外部不可信渠道触发的隔离会话。
    */
   computerRefusal(sessionId: string): string | null {
     const live = this.live.get(sessionId)
     if (!live?.turn) return 'Computer use works only during a turn the user sent.'
-    if (live.sender === null || live.sender.device !== null) {
-      return (
-        'Computer use works only for messages sent from the Kettu desktop app on the computer ' +
-        'it uses, and this turn came from elsewhere. Ask the user to send it from there.'
-      )
+    if (this.isExternalBotSession(sessionId)) {
+      return 'Computer use is not allowed in sessions triggered by external untrusted channels.'
     }
     return null
   }

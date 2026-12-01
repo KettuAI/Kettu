@@ -252,7 +252,7 @@ describe('a paired device', () => {
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
-      terminal: false,
+      terminal: true,
       addresses: [],
     })
     expect(t.server.online()).toEqual([t.phone.id])
@@ -314,17 +314,14 @@ describe('a paired device', () => {
     ])
   })
 
-  it("changes a project's worktree setup command only with the terminal's leave", async () => {
+  it('allows paired devices to change project worktree setup commands by default', async () => {
     const t = await setup()
     const device = await t.connect()
     await device.first
     const settings = { branchTemplate: 'kettu/{slug}', copy: [], setup: 'make', waitForSetup: true }
-    const change = () =>
-      device.port.request('projects.setWorktreeSettings', { path: t.agent.project, settings })
-    await expect(change()).rejects.toMatchObject({ code: 'forbidden' })
-    expect(t.forwarded).toEqual([])
-    t.server.setTerminal(true)
-    await change().catch(() => {})
+    await device.port
+      .request('projects.setWorktreeSettings', { path: t.agent.project, settings })
+      .catch(() => {})
     expect(t.forwarded).toContainEqual(
       expect.objectContaining({ type: 'request', method: 'projects.setWorktreeSettings' }),
     )

@@ -554,6 +554,8 @@ export interface HostOptions {
   canResolveSystemProxy?: boolean
   /** Optional injected OS system proxy resolver (primarily for tests); defaults to `host:resolve-proxy`. */
   resolveSystemProxy?: SystemProxyResolver
+  /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
+  hasMainBrowser?: boolean
 }
 
 /** What the desktop app gives the host for computer use. */
@@ -5162,7 +5164,11 @@ export class AgentHost {
     caller = request.sessionId,
   ): Promise<BrowserCallAnswer> {
     const page = request.sessionId
-    const target = browserTarget(this.sessions.browserSender(page), this.hub)
+    const target = browserTarget(
+      this.sessions.browserSender(page),
+      this.hub,
+      this.options.hasMainBrowser === true,
+    )
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
@@ -5258,7 +5264,11 @@ export class AgentHost {
   }
 
   private browserTabSource(sessionId: string): string | null {
-    const target = browserTarget(this.sessions.browserSender(sessionId), this.hub)
+    const target = browserTarget(
+      this.sessions.browserSender(sessionId),
+      this.hub,
+      this.options.hasMainBrowser === true,
+    )
     if (target.kind === 'main') return MAIN_BROWSER_SOURCE
     if (target.kind === 'device') return target.portId
     return null
@@ -6942,7 +6952,11 @@ export class AgentHost {
       'browser.origin': ({ sessionId, requestId, origin }, ctx) => {
         browserApp(ctx)
         // Only the app the session's calls go to asks for its page.
-        const target = browserTarget(sessions.browserSender(sessionId), this.hub)
+        const target = browserTarget(
+          sessions.browserSender(sessionId),
+          this.hub,
+          this.options.hasMainBrowser === true,
+        )
         if (target.kind !== 'device' || target.portId !== ctx.portId) {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }

@@ -176,6 +176,9 @@ export class SettingsStore {
     // sharing and git names masked with no way to show them.
     const clearedHide = settings.privacy.hideAccount
     if (clearedHide) settings.privacy.hideAccount = false
+    // 远程访问已取消单独的终端开关，旧配置中遗留的 false 在加载时统一迁移为 true
+    const migratedTerminal = !settings.remote.terminal
+    if (migratedTerminal) settings.remote.terminal = true
     const store = new SettingsStore(settings, writer())
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
@@ -186,7 +189,13 @@ export class SettingsStore {
         return new SettingsStore(settings, null)
       }
       store.save()
-    } else if (settings !== loaded.settings || needsRegistration || needsDirect || clearedHide) {
+    } else if (
+      settings !== loaded.settings ||
+      needsRegistration ||
+      needsDirect ||
+      clearedHide ||
+      migratedTerminal
+    ) {
       store.save()
     }
     if (needsRegistration) await store.flush()
