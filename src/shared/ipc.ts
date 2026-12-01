@@ -301,7 +301,7 @@ export interface IpcInvokeContract {
   // `refresh`: read the index from GitHub again rather than the copy main kept.
   'themes:catalog': { args: [refresh: boolean]; result: CatalogState }
   'themes:install-catalog': { args: [id: string]; result: CatalogInstallResult }
-  // `url`: an avatar URL `git.avatarUrl` gave; null when it is none or the picture did not load.
+  // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }

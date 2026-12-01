@@ -63,6 +63,7 @@ import {
   type BranchGraphRowLayout,
   type GraphLaneLine,
 } from '../branch-graph-layout'
+import { CommitAuthorAvatar } from '../commit-author-avatar-view'
 import { CopyButton } from '../copy-button'
 import { openChangeDiff } from '../open-change-diff'
 import { ErrorRow, LineCounts } from '../rows'
@@ -729,8 +730,16 @@ function GraphCommitRow({
         {commit.subject}
       </span>
 
-      <span className="hidden max-w-24 shrink-0 truncate text-caption text-tertiary sm:inline">
-        {commit.authorName}
+      <span
+        className="inline-flex shrink-0 items-center gap-1.5"
+        title={
+          commit.authorEmail ? `${commit.authorName} <${commit.authorEmail}>` : commit.authorName
+        }
+      >
+        <CommitAuthorAvatar name={commit.authorName} email={commit.authorEmail} size={18} />
+        <span className="hidden max-w-24 truncate text-caption text-tertiary sm:inline">
+          {commit.authorName}
+        </span>
       </span>
       <span className="shrink-0 font-mono text-code-sm text-tertiary tabular">
         {commit.shortOid}
@@ -915,6 +924,11 @@ function CommitInspector({
             </p>
           )}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-tertiary">
+            <CommitAuthorAvatar
+              name={details.data?.authorName ?? commit.authorName}
+              email={details.data?.authorEmail ?? commit.authorEmail}
+              size={20}
+            />
             <span data-selectable="" className="font-medium text-secondary">
               {details.data?.authorName ?? commit.authorName}
             </span>
