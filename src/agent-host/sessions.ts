@@ -64,7 +64,7 @@ import {
   usedAtEnd,
 } from '@shared/rewind'
 import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
-import { limitLevel, limitsForModel } from '@shared/plan-limits'
+import { limitLevel, limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { longEnough, queryWords } from '@shared/search-fold'
 import { mentionedSkills } from '@shared/slash'
@@ -13711,7 +13711,9 @@ export class SessionManager {
     const exitCode = extractExitCode(message)
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
-    const model = live.thread.session.config.find((option) => option.category === 'model')
+    const model =
+      live.thread.session.config.find((option) => option.category === 'model') ??
+      modelOptionForValue(undefined, live.record.model ?? null)
     const limit = reachedLimit(status, model, now)
     if (!limit || !status) {
       return {
@@ -13800,7 +13802,9 @@ export class SessionManager {
     await this.deps.agents.refreshLimits(agentId).catch(() => {})
     if (!this.deps.agents.has(agentId)) return
     const page = await this.readPage(record, (store) => store.page(sessionId, null, null, 'refs'))
-    const model = page?.session.config.find((option) => option.category === 'model')
+    const model =
+      page?.session.config.find((option) => option.category === 'model') ??
+      modelOptionForValue(undefined, record.model ?? null)
     const held = reachedLimit(this.deps.agents.status(agentId), model, this.now())
     if (held) {
       if (held.resetsAt !== null && held.resetsAt > this.now()) {
@@ -15480,7 +15484,9 @@ export class SessionManager {
     const { agentId } = live.record
     if (!this.deps.agents.has(agentId)) return false
     const now = this.now()
-    const model = live.thread.session.config.find((option) => option.category === 'model')
+    const model =
+      live.thread.session.config.find((option) => option.category === 'model') ??
+      modelOptionForValue(undefined, live.record.model ?? null)
     return limitsForModel(this.deps.agents.status(agentId).limits, model).some(
       (limit) =>
         !limit.extraUsage &&
