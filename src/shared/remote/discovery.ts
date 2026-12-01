@@ -99,7 +99,6 @@ export interface DiscoveredHost {
   clientId?: string
   /**
    * The desktop app or the daemon, as the account's matching client says; absent when none does.
-   * Only a desktop app can be let use the computer that connects to it.
    */
   kind?: 'desktop' | 'daemon'
 }
@@ -708,8 +707,8 @@ export function parseDiscoveryEvent(value: unknown): DiscoveryRequestEvent | nul
 }
 
 /**
- * The welcome's feature of a host that takes `remote.addReverseHost`: a desktop app, whose own
- * client can be given another computer as a host. A daemon has no client and leaves it out.
+ * The welcome's feature of a host that takes `remote.addReverseHost`: a desktop app or daemon
+ * with an outbound host client that can be given another computer as a host.
  */
 export const REVERSE_HOST_FEATURE = 'reverse-host'
 

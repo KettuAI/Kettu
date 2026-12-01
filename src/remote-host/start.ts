@@ -688,7 +688,8 @@ export function startRemoteHost(
     const started: HostClient = new HostClient({
       key,
       hosts,
-      client: { kind: 'desktop', version: appVersion, platform: device.platform },
+      client: { kind: device.kind ?? 'desktop', version: appVersion, platform: device.platform },
+      ...(device.browser !== undefined ? { browser: device.browser } : {}),
       name: () => hostName,
       account: () => account,
       openMainPort: deps.openMainPort,

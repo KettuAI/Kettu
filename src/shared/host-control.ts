@@ -721,10 +721,19 @@ export type MainToRemoteHost =
        * The desktop app as a device of other hosts: the 32 bytes of its own X25519 private key, in
        * base64 and never logged, and its system as its hello names it. Absent under the daemon.
        */
-      device?: { privateKey: string; platform: string }
+      device?: {
+        privateKey: string
+        platform: string
+        /** 出向客户端类型；缺省为 desktop，无头 daemon 传入 daemon。 */
+        kind?: 'desktop' | 'daemon'
+        /** 是否在握手中声明支持内置浏览器调用；缺省为 true，无头 daemon 传入 false。 */
+        browser?: boolean
+      }
       // Under Node.js: the agent host's socket, which each device's session connects to, and a
       // local socket devices may connect on, each connection a stream transport.
       agentHostSocket?: string
+      /** Node.js daemon 下的出向主机连接池私有套接字路径，用于承接各远端主机的主协议端口。 */
+      hostPortSocket?: string
       socketPath?: string
       /**
        * Under the daemon: the port to take channels from SSH on, on 127.0.0.1 alone, as the last

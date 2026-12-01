@@ -359,7 +359,7 @@ export function AccountPairFlow({
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const [step, setStep] = useState<AccountPairStep>({ kind: 'connecting' })
-  const offerReverse = useReverseOffered([host])
+  const offerReverse = useReverseOffered()
   const [reverse, setReverse] = useState(false)
   const pairing = useRef<number | null>(null)
   const attempt = useRef(0)
@@ -567,12 +567,11 @@ export function AccountPairFlow({
 }
 
 /**
- * Whether to offer letting the hosts use this computer too: only a desktop app whose own remote
- * access is on can be used, and only by hosts that are not known to be a daemon.
+ * 判断连接对话框是否展示「也让目标主机使用这台电脑」双向配对选项：
+ * 只要本机开启了远程访问即可提供（桌面端与新版 daemon 均支持反向主机配对，旧版 daemon 由握手能力位自动回退提示）。
  */
-function useReverseOffered(hosts: DiscoveredHost[]): boolean {
-  const remoteOn = useSettingsStore((s) => s.settings.remote.enabled)
-  return remoteOn && hosts.some((host) => host.kind !== 'daemon')
+function useReverseOffered(): boolean {
+  return useSettingsStore((s) => s.settings.remote.enabled)
 }
 
 /** The choice to let the hosts connected to use this computer in turn. */
@@ -650,7 +649,7 @@ export function AccountPairAllFlow({
     hosts.map((host) => ({ host, pairId: null, step: { kind: 'connecting' }, transcript: null })),
   )
   const [group] = useState(() => newPairGroup(hosts.map((host) => host.relayId)))
-  const offerReverse = useReverseOffered(hosts)
+  const offerReverse = useReverseOffered()
   const [reverse, setReverse] = useState(false)
   const [code, setCode] = useState<string | null>(null)
   const early = useRef(new Map<number, HostPairingState[]>())
@@ -766,8 +765,8 @@ export function AccountPairAllFlow({
     const { pairId, step } = entry
     if (pairId === null || step.kind !== 'compare' || step.matched) return
     update(entry.host.relayId, { state: 'compare', code: step.code, matched: true })
-    // A daemon has no client to keep this computer with, so it is not asked.
-    const asked = offerReverse && reverse && entry.host.kind !== 'daemon'
+    // 桌面端与新版 daemon 均支持双向配对；若目标为旧版主机则由服务端握手能力位返回 unsupported。
+    const asked = offerReverse && reverse
     window.kettu.hosts.matchPairing(pairId, true, asked).catch(() => {
       update(entry.host.relayId, { state: 'failed', reason: 'unreachable' })
     })

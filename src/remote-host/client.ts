@@ -294,8 +294,10 @@ export interface HostClientOptions {
   /** The desktop app's own key as a device, separate from its key as a host. */
   key: KeyPair
   hosts: HostStore
-  /** Who says hello: kind `desktop`, the app's version and the system. */
+  /** Who says hello: kind `desktop` or `daemon`, the app's version and the system. */
   client: Hello['client']
+  /** 是否在 hello 能力位里声明支持内置浏览器调用；缺省为 true，无头 daemon 设为 false。 */
+  browser?: boolean
   /** This computer's name, which pairing suggests. */
   name(): string
   /**
@@ -3405,7 +3407,7 @@ export class HostClient {
       client: this.options.client,
       // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
-        BROWSER_FEATURE,
+        ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,

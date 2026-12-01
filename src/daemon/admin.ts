@@ -37,6 +37,7 @@ export type DaemonHosts = Pick<
   | 'answerPairing'
   | 'pendingDiscovery'
   | 'answerDiscovery'
+  | 'addReverseHost'
   | 'renameDevice'
   | 'removeDevice'
   | 'activity'
@@ -145,8 +146,7 @@ export async function startDaemonAdmin({
       pendingDiscovery: () => hosts.pendingDiscovery(),
       answerDiscovery: (requestId, add, name, by) =>
         hosts.answerDiscovery(requestId, add, name, by),
-      // The daemon connects to no host, so it cannot be given one.
-      addReverseHost: async () => 'unsupported',
+      addReverseHost: (host) => hosts.addReverseHost(host),
       renameDevice: async (id, name) => hosts.renameDevice(id, name),
       removeDevice: async (id) => {
         try {
