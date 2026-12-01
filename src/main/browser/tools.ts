@@ -8,7 +8,7 @@ import type {
   BrowserToolError,
   BrowserToolName,
 } from '@shared/browser'
-import { BROWSER_TOOL_NAMES, MAX_SESSION_TABS } from '@shared/browser'
+import { BROWSER_NO_WINDOW, BROWSER_TOOL_NAMES, MAX_SESSION_TABS } from '@shared/browser'
 import {
   CONTROL_WAIT_MS,
   ControlWait,
@@ -18,7 +18,7 @@ import {
 } from '@shared/control'
 import { BrowserCdp, ToolFailure, waitFailure } from './cdp'
 import { listTabs, tabsText } from './tabs'
-import type { BrowserViews, NavigateResult } from './views'
+import { NoBrowserWindowError, type BrowserViews, type NavigateResult } from './views'
 
 export interface BrowserToolsDeps {
   views: BrowserViews
@@ -197,6 +197,10 @@ export class BrowserTools {
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
+    // Every built-in browser tool requires a live desktop window to host native views.
+    if (!this.deps.views.hasWindow()) {
+      return error('unavailable', BROWSER_NO_WINDOW)
+    }
     // The user's tabs are theirs: the agent host asks them, then sends the call again with the tab.
     if (allowTab) this.deps.views.allowTab(sessionId, allowTab, true)
     const theirs = this.deps.views.userTabFor(sessionId, tool, args)
@@ -260,6 +264,7 @@ export class BrowserTools {
       }
     } catch (caught) {
       if (caught instanceof ToolFailure) return error(caught.code, caught.message)
+      if (caught instanceof NoBrowserWindowError) return error('unavailable', caught.message)
       this.deps.log('warn', `Browser call ${tool} failed: ${(caught as Error).message}`)
       return error('invalid', (caught as Error)?.message ?? String(caught))
     } finally {
@@ -270,6 +275,7 @@ export class BrowserTools {
   /** `browser_tabs`: what the agent's tabs are, and its new, selected or closed one. */
   private async tabs(sessionId: string, args: Record<string, unknown>): Promise<BrowserCallResult> {
     const views = this.deps.views
+    if (!views.hasWindow()) throw new ToolFailure('unavailable', BROWSER_NO_WINDOW)
     const action = args.action
     const at = (index: unknown): string => {
       const { tabs } = views.agentTabs(sessionId)
@@ -288,7 +294,16 @@ export class BrowserTools {
         done = 'The browser’s tabs:'
         break
       case 'new': {
-        if (views.agentNewTab(sessionId) === null) {
+        let created: string | null
+        try {
+          created = views.agentNewTab(sessionId)
+        } catch (caught) {
+          if (caught instanceof NoBrowserWindowError) {
+            throw new ToolFailure('unavailable', caught.message)
+          }
+          throw caught
+        }
+        if (created === null) {
           throw new ToolFailure(
             'invalid',
             `The browser holds at most ${MAX_SESSION_TABS} tabs. Close one first.`,
@@ -300,7 +315,14 @@ export class BrowserTools {
       }
       case 'select': {
         const id = at(args.index)
-        await views.agentSelectTab(sessionId, id)
+        try {
+          await views.agentSelectTab(sessionId, id)
+        } catch (caught) {
+          if (caught instanceof NoBrowserWindowError) {
+            throw new ToolFailure('unavailable', caught.message)
+          }
+          throw caught
+        }
         done = `Switched to tab ${String(args.index)}, now your current tab.`
         break
       }

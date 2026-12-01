@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  BROWSER_TOOL_NAMES,
   MAX_SESSION_TABS,
   PAGE_SIZES,
   SIZE_LINE_ROOM,
@@ -874,7 +875,12 @@ describe('BrowserViews.openLink session tab reuse and creation (#2858)', () => {
   })
 })
 
-function makeToolsHarness(options?: { bounds?: BrowserBounds; originWaitMs?: number }) {
+function makeToolsHarness(options?: {
+  bounds?: BrowserBounds
+  originWaitMs?: number
+  window?: () => unknown
+  skipShow?: boolean
+}) {
   const states: BrowserState[] = []
   const opened: string[] = []
   const originRequests: { id: number; sessionId: string; origin: string }[] = []
@@ -885,7 +891,7 @@ function makeToolsHarness(options?: { bounds?: BrowserBounds; originWaitMs?: num
   }
   const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
   const views = new BrowserViews({
-    window: () => fakeWindow as never,
+    window: () => (options?.window ? options.window() : fakeWindow) as never,
     send: (state) => states.push(state),
     dialogOpened: (tabId, type, accepted) => toolsRef.current?.dialogOpened(tabId, type, accepted),
     control: (sessionId) => toolsRef.current?.control(sessionId) ?? IDLE_CONTROL,
@@ -914,8 +920,10 @@ function makeToolsHarness(options?: { bounds?: BrowserBounds; originWaitMs?: num
     log: vi.fn(),
   })
   toolsRef.current = tools
-  views.show('s1')
-  views.setBounds('s1', options?.bounds ?? WIDE_PANE)
+  if (!options?.skipShow) {
+    views.show('s1')
+    views.setBounds('s1', options?.bounds ?? WIDE_PANE)
+  }
   const latestState = () => states.at(-1)
   return { views, tools, states, opened, originRequests, latestState }
 }
@@ -1987,5 +1995,194 @@ describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => 
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Browser window-availability guard in windowless sessions (#3383)', () => {
+  it('refuses browser_tabs(new) and browser_navigate consistently without creating phantom tabs when no desktop window exists', async () => {
+    const { views, tools, opened, originRequests } = makeToolsHarness({
+      window: () => null,
+      skipShow: true,
+    })
+
+    const listRes = await tools.call(1, 'routine-1', 'browser_tabs', { action: 'list' })
+    expect(listRes).toEqual({
+      error: {
+        code: 'unavailable',
+        message: expect.stringMatching(/desktop window/i),
+      },
+    })
+
+    const newTabRes = await tools.call(2, 'routine-1', 'browser_tabs', { action: 'new' })
+    expect(newTabRes).toEqual({
+      error: {
+        code: 'unavailable',
+        message: expect.stringMatching(/desktop window/i),
+      },
+    })
+    expect(views.agentTabs('routine-1').tabs).toEqual([])
+    expect(views.agentTab('routine-1')).toBeNull()
+    expect(opened).toEqual([])
+
+    const navExternalRes = await tools.call(3, 'routine-1', 'browser_navigate', {
+      url: 'https://example.com',
+    })
+    expect(navExternalRes).toEqual({
+      error: {
+        code: 'unavailable',
+        message: expect.stringMatching(/desktop window/i),
+      },
+    })
+
+    const navLocalRes = await tools.call(4, 'routine-1', 'browser_navigate', {
+      url: 'http://localhost:3000/',
+    })
+    expect(navLocalRes).toEqual({
+      error: {
+        code: 'unavailable',
+        message: expect.stringMatching(/desktop window/i),
+      },
+    })
+
+    const snapRes = await tools.call(5, 'routine-1', 'browser_snapshot', {})
+    expect(snapRes).toEqual({
+      error: {
+        code: 'unavailable',
+        message: expect.stringMatching(/desktop window/i),
+      },
+    })
+
+    expect(views.agentTabs('routine-1').tabs).toEqual([])
+    expect(originRequests).toEqual([])
+    expect(tools.control('routine-1')).toEqual(IDLE_CONTROL)
+  })
+
+  it('returns unavailable across every browser_* tool when the host window is missing or destroyed', async () => {
+    const destroyedWindow = {
+      isDestroyed: () => true,
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      webContents: { focus: vi.fn() },
+    }
+    const { views, tools, opened } = makeToolsHarness({
+      window: () => destroyedWindow,
+      skipShow: true,
+    })
+
+    const sampleArgs: Record<(typeof BROWSER_TOOL_NAMES)[number], Record<string, unknown>> = {
+      browser_navigate: { url: 'http://localhost:3000/' },
+      browser_navigate_back: {},
+      browser_reload: {},
+      browser_snapshot: {},
+      browser_click: { ref: 'e1' },
+      browser_type: { ref: 'e1', text: 'hello' },
+      browser_press_key: { key: 'Enter' },
+      browser_scroll: { direction: 'down' },
+      browser_select_option: { ref: 'e1', values: ['a'] },
+      browser_take_screenshot: {},
+      browser_wait_for: { time: 1 },
+      browser_console_messages: {},
+      browser_network_requests: {},
+      browser_evaluate: { function: '() => 1' },
+      browser_ask_user: { step: 'check', reason: 'Verify page' },
+      browser_tabs: { action: 'new' },
+      browser_resize: { size: 'phone' },
+    }
+
+    let callId = 1
+    for (const tool of BROWSER_TOOL_NAMES) {
+      const answer = await tools.call(callId++, 's-destroyed', tool, sampleArgs[tool])
+      expect(answer, `expected unavailable for ${tool}`).toEqual({
+        error: {
+          code: 'unavailable',
+          message: expect.stringMatching(/desktop window/i),
+        },
+      })
+    }
+
+    for (const action of ['list', 'new', 'select', 'close'] as const) {
+      const args = action === 'select' ? { action, index: 0 } : { action }
+      const answer = await tools.call(callId++, 's-destroyed', 'browser_tabs', args)
+      expect(answer, `expected unavailable for browser_tabs(${action})`).toEqual({
+        error: {
+          code: 'unavailable',
+          message: expect.stringMatching(/desktop window/i),
+        },
+      })
+    }
+
+    expect(views.agentTabs('s-destroyed').tabs).toEqual([])
+    expect(opened).toEqual([])
+    expect(tools.control('s-destroyed')).toEqual(IDLE_CONTROL)
+  })
+
+  it('returns unavailable cleanly if the desktop window closes while navigation waits for origin approval', async () => {
+    let hostWindow: unknown = {
+      isDestroyed: () => false,
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      webContents: { focus: vi.fn() },
+    }
+    const { views, tools, originRequests } = makeToolsHarness({
+      window: () => hostWindow,
+    })
+
+    const navPromise = tools.call(1, 's1', 'browser_navigate', {
+      url: 'https://example.com/page',
+    })
+
+    // Wait until the origin approval request is queued.
+    await vi.waitFor(() => {
+      expect(originRequests).toHaveLength(1)
+    })
+
+    // Host window closes before the user approves the origin.
+    hostWindow = null
+    views.answerOrigin('s1', originRequests[0]!.id, 'session')
+
+    const answer = await navPromise
+    expect(answer).toEqual({
+      error: {
+        code: 'unavailable',
+        message: expect.stringMatching(/desktop window/i),
+      },
+    })
+  })
+
+  it('guards direct BrowserViews.agentNewTab and BrowserViews.load calls when no desktop window exists', async () => {
+    const { views } = makeToolsHarness({
+      window: () => null,
+      skipShow: true,
+    })
+
+    expect(() => views.agentNewTab('s-direct')).toThrow(/desktop window/i)
+    expect(views.agentTabs('s-direct').tabs).toEqual([])
+
+    const loadRes = await views.load('s-direct', 'http://localhost:3000/')
+    expect(loadRes).toEqual({
+      ok: false,
+      code: 'unavailable',
+      error: expect.stringMatching(/desktop window/i),
+    })
+    expect(views.agentTabs('s-direct').tabs).toEqual([])
+  })
+
+  it('keeps browser tools working when a live desktop window exists but is hidden or minimized', async () => {
+    const hiddenWindow = {
+      isDestroyed: () => false,
+      isVisible: () => false,
+      isMinimized: () => true,
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      webContents: { focus: vi.fn() },
+    }
+    const { tools } = makeToolsHarness({
+      window: () => hiddenWindow,
+    })
+
+    const tabRes = await tools.call(1, 's1', 'browser_tabs', { action: 'new' })
+    expect('result' in tabRes).toBe(true)
+
+    const navRes = await tools.call(2, 's1', 'browser_navigate', {
+      url: 'http://localhost:3000/hidden-window',
+    })
+    expect('result' in navRes).toBe(true)
   })
 })
