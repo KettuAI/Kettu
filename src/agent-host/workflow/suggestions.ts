@@ -51,7 +51,11 @@ const CARD_ID = /^wfs-[a-z2-7]{12}$/
 const HASH = /^[0-9a-f]{64}$/
 
 type Device = { id: string; name: string }
-type First = { agentId?: AgentId; options?: Record<string, string | boolean> }
+type First = {
+  agentId?: AgentId
+  options?: Record<string, string | boolean>
+  language?: string
+}
 
 export interface DraftRecord {
   sessionId: string
@@ -1061,6 +1065,7 @@ export class WorkflowSuggestions {
       ...(record.paceReason ? { paceReason: record.paceReason } : {}),
       agentId,
       options,
+      ...(first.language ? { language: first.language } : {}),
     }
     const from = { sessionId: record.sessionId }
     const source = record.source

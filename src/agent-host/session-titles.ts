@@ -3,6 +3,7 @@
 // worktree's branch is named the same way.
 
 import { stripLegacyBotContextFromContent, type UserContent } from '@shared/thread'
+import { targetLanguageLabel } from './language-label'
 import { writeTitles, type ModelPick } from './outline-titles'
 import type { HiddenRuntime } from './reports'
 import { repeatsFirstMessage, titleWithoutAhead } from './session-updates'
@@ -23,8 +24,28 @@ export interface SessionTitleRequest {
   dir: string
   model: ModelPick
   message: readonly UserContent[]
+  /** Target UI language as a validated BCP 47 tag for session titles. */
+  language?: string
   log(message: string): void
   timeoutMs?: number
+}
+
+export type BranchSlugRequest = Omit<SessionTitleRequest, 'language'>
+
+/** Builds the lightweight-model instruction for writing a session title in the target UI language. */
+export function sessionTitleInstruction(language?: string): string {
+  const target = language?.trim()
+  const languageRule = target
+    ? `Write the title in ${targetLanguageLabel(target)}, even when the message is in another ` +
+      'language or contains URLs, stack traces, file paths, logs, or code.'
+    : "Write the title in the message's own language."
+  return (
+    'Write one concise, natural session title summarizing the task for each message below. ' +
+    `${languageRule} ` +
+    'Keep it short (about 3 to 6 words in English, or a comparably brief phrase in languages ' +
+    'without spaces), and preserve conventional technical terms such as PR, API, or React. ' +
+    'Answer with only a JSON object that maps each id to its title.'
+  )
 }
 
 /** The message's text parts, joined and cut for the prompt. */
@@ -43,7 +64,11 @@ export function writeSessionTitle(
   runtime: HiddenRuntime,
   request: SessionTitleRequest,
 ): Promise<string> {
-  return writeOne(runtime, request, { name: 'the session title', what: 'title' })
+  return writeOne(runtime, request, {
+    name: 'the session title',
+    what: 'title',
+    instruction: sessionTitleInstruction(request.language),
+  })
 }
 
 /**
@@ -52,7 +77,7 @@ export function writeSessionTitle(
  */
 export function writeBranchSlug(
   runtime: HiddenRuntime,
-  request: SessionTitleRequest,
+  request: BranchSlugRequest,
 ): Promise<string> {
   return writeOne(runtime, request, {
     name: 'the branch name',
@@ -63,7 +88,7 @@ export function writeBranchSlug(
 
 async function writeOne(
   runtime: HiddenRuntime,
-  request: SessionTitleRequest,
+  request: BranchSlugRequest,
   { name, what, instruction }: { name: string; what: string; instruction?: string },
 ): Promise<string> {
   const titles = await writeTitles(runtime, {

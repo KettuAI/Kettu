@@ -392,6 +392,7 @@ async function harness(
     workflow: string,
     values: Record<string, string> = { model: 'opus' },
     from?: { sessionId: string },
+    language?: string,
   ) => {
     const view = await engine.start(
       {
@@ -401,6 +402,7 @@ async function harness(
         pace: 'balanced',
         agentId: 'claude-code',
         options: values,
+        ...(language ? { language } : {}),
       },
       from,
     )
@@ -491,10 +493,11 @@ describe('the task engine', () => {
   it('stores the written title and branch for an untitled task from a session', async () => {
     const h = await harness({
       workflows: { reviewed: REVIEWED },
-      titleTask: async (sessionId, text) => {
+      titleTask: async (sessionId, text, language) => {
         expect(sessionId).toBe('source-session')
         expect(text).toBe('Add an export button')
-        return 'Export button'
+        expect(language).toBe('zh-CN')
+        return '添加导出按钮'
       },
       createWorktree: async (project, request, first) => {
         expect(project).toBe('/repo')
@@ -508,10 +511,10 @@ describe('the task engine', () => {
         }
       },
     })
-    const task = await h.start('reviewed', undefined, { sessionId: 'source-session' })
+    const task = await h.start('reviewed', undefined, { sessionId: 'source-session' }, 'zh-CN')
 
     expect(h.store.get(task.id)).toMatchObject({
-      title: 'Export button',
+      title: '添加导出按钮',
       text: 'Add an export button',
       lanes: [{ id: 'main', worktree: { path: '/wt/temporary', branch: 'kettu/add-export' } }],
     })

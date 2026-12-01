@@ -1094,6 +1094,8 @@ interface Live {
   heldFirst: Live['first']
   /** Who queued each waiting prompt, by item id; apart from the queue, which every client sees. */
   queuedBy: Map<string, string>
+  /** Client UI language (BCP 47 tag) of each waiting prompt, by item id. */
+  queuedLanguages: Map<string, string>
   /**
    * Lifecycle callbacks and due-checks for waiting prompts Kettu queued itself (such as workflow
    * round handoffs or step reminders), keyed by queued item id.
@@ -1107,6 +1109,8 @@ interface Live {
   userTurn: boolean
   /** The message that gave the session its first title, for a written title, and its tries. */
   titlePrompt: UserContent[] | null
+  /** UI language (BCP 47 tag) of the client that sent `titlePrompt`, or null to use host locale. */
+  titleLanguage: string | null
   titleWriting: boolean
   titleFailedAt: number | null
   /** The second read of an agent's listed title, while it may still be writing it. */
@@ -6450,11 +6454,13 @@ export class SessionManager {
       first: null,
       heldFirst: null,
       queuedBy: new Map(),
+      queuedLanguages: new Map(),
       kettuQueued: new Map(),
       interruptibleWaits: new Set(),
       wakingInterruptible: false,
       userTurn: false,
       titlePrompt: null,
+      titleLanguage: null,
       titleWriting: false,
       titleFailedAt: null,
       listedTitleTimer: null,
@@ -7280,6 +7286,7 @@ export class SessionManager {
           live.record.titleSource = 'agent'
         }
         live.titlePrompt = null
+        live.titleLanguage = null
         this.persist(live)
         break
       }
@@ -7937,6 +7944,8 @@ export class SessionManager {
       device?: FromDevice
       /** Its title, when another session's agent starts it; the prompt's first line otherwise. */
       title?: string
+      /** Optional BCP 47 UI language tag of the client sending the first message. */
+      language?: string
       /** A new worktree to work in, cut from `base`; a sub-session takes its parent's instead. */
       worktree?: { base: string; branch?: string; repositories?: string[] }
       /** A role to start as, by its reference. */
@@ -7981,6 +7990,7 @@ export class SessionManager {
         parentId: params.parentId,
         prompt,
         device: params.device,
+        language: params.language,
       })
       if (adopted) return adopted
     }
@@ -8062,6 +8072,7 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
+    if (params.language !== undefined) live.titleLanguage = params.language
     if (params.scope) {
       live.routineScope = params.scope
       live.routineMode = askingModeForScope(params.agentId, params.scope.level)
@@ -8077,7 +8088,16 @@ export class SessionManager {
     if (prompt) {
       live.first = {
         content: prompt,
-        entryId: this.addPrompt(live, prompt, now, params.from, params.device),
+        entryId: this.addPrompt(
+          live,
+          prompt,
+          now,
+          params.from,
+          params.device,
+          undefined,
+          undefined,
+          params.language,
+        ),
         ...(params.from ? { from: params.from } : {}),
         ...(params.device ? { device: params.device } : {}),
         ...(portId === undefined ? {} : { portId }),
@@ -8707,6 +8727,7 @@ export class SessionManager {
     parentId?: string
     prompt: UserContent[] | undefined
     device?: FromDevice
+    language?: string
   }): Promise<SessionSummary | null> {
     const asked = this.live.get(params.preparedId)
     if (!asked?.prepared || asked.record.agentId !== params.agentId) return null
@@ -8759,7 +8780,19 @@ export class SessionManager {
     live.used = true
     live.hiddenSince = this.inFront(live.id) ? null : now
     const { prompt } = params
-    const entryId = prompt ? this.addPrompt(live, prompt, now, undefined, params.device) : null
+    if (params.language !== undefined) live.titleLanguage = params.language
+    const entryId = prompt
+      ? this.addPrompt(
+          live,
+          prompt,
+          now,
+          undefined,
+          params.device,
+          undefined,
+          undefined,
+          params.language,
+        )
+      : null
     this.save(live)
     this.touch(live.id)
     if (prompt && entryId) {
@@ -11528,6 +11561,7 @@ export class SessionManager {
     content: UserContent[],
     portId?: string,
     device?: FromDevice,
+    language?: string,
   ): Promise<void> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
@@ -11540,7 +11574,17 @@ export class SessionManager {
     if (!canSend(live.thread.session.status) || this.waitsForWorktree(live)) {
       throw busyError(live.thread.session.status)
     }
-    this.sendPrompt(live, hydrated, undefined, portId, device)
+    this.sendPrompt(
+      live,
+      hydrated,
+      undefined,
+      portId,
+      device,
+      undefined,
+      undefined,
+      undefined,
+      language,
+    )
   }
 
   /**
@@ -11668,6 +11712,7 @@ export class SessionManager {
     approval?: true,
     kettu?: true,
     interSession?: true,
+    language?: string,
   ): void {
     live.used = true
     live.userTurn =
@@ -11677,7 +11722,7 @@ export class SessionManager {
       this.deps.options?.used(live.record.agentId, live.thread.session.config)
     }
     const now = this.now()
-    const entryId = this.addPrompt(live, content, now, from, device, approval, kettu)
+    const entryId = this.addPrompt(live, content, now, from, device, approval, kettu, language)
     this.startTurn(live, content, now, entryId, portId, interSession === true)
   }
 
@@ -11728,6 +11773,7 @@ export class SessionManager {
       content: UserContent[]
       options?: Record<string, string | boolean>
       summarize?: boolean
+      language?: string
     },
     portId?: string,
     device?: FromDevice,
@@ -11754,7 +11800,17 @@ export class SessionManager {
     if (live.record.agentId !== agentId || live.record.carry) {
       await this.handOver(live, agentId, params.options ?? {}, params.summarize === true)
     }
-    this.sendPrompt(live, hydrated, undefined, portId, device)
+    this.sendPrompt(
+      live,
+      hydrated,
+      undefined,
+      portId,
+      device,
+      undefined,
+      undefined,
+      undefined,
+      params.language,
+    )
   }
 
   /**
@@ -12079,6 +12135,7 @@ export class SessionManager {
     device?: FromDevice,
     approval?: true,
     kettu?: true,
+    language?: string,
   ): string {
     const entryId = this.nextId(live)
     const entry: ThreadEntry = {
@@ -12098,7 +12155,10 @@ export class SessionManager {
       if (title) {
         this.update(live, { title })
         // The message a written title comes from, which the turn that starts now sends.
-        if (live.record.titleSource === undefined) live.titlePrompt = content
+        if (live.record.titleSource === undefined) {
+          live.titlePrompt = content
+          live.titleLanguage = language ?? live.titleLanguage ?? null
+        }
       }
     }
     return entryId
@@ -12312,7 +12372,7 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: { kettu?: true },
+    options?: { kettu?: true; language?: string },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     if (this.recordOf(sessionId).origin === 'subagent') {
@@ -12320,6 +12380,7 @@ export class SessionManager {
     }
     this.refuseIfCannotSend(sessionId)
     const kettu = options?.kettu === true ? (true as const) : undefined
+    const language = options?.language
     if (!kettu) {
       this.reportsSent.delete(sessionId)
     }
@@ -12330,7 +12391,17 @@ export class SessionManager {
     const { status, queue, queuePaused } = live.thread.session
     if (canSend(status) && (queue.length === 0 || queuePaused) && !this.waitsForWorktree(live)) {
       // At once: another prompt waiting on the same revive must see this turn running.
-      this.sendPrompt(live, content, undefined, portId, device, undefined, kettu)
+      this.sendPrompt(
+        live,
+        content,
+        undefined,
+        portId,
+        device,
+        undefined,
+        kettu,
+        undefined,
+        language,
+      )
       return { itemId: null }
     }
     if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
@@ -12347,10 +12418,11 @@ export class SessionManager {
     // While the agent is idle waiting on background work, steer the follow-up straight in instead
     // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
     if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
-      return await this.tryAutoSteer(live, item, portId)
+      return await this.tryAutoSteer(live, item, portId, language)
     }
     if (!kettu) this.deps.onUserPrompt?.(sessionId)
     if (portId !== undefined) live.queuedBy.set(item.id, portId)
+    if (language !== undefined) live.queuedLanguages.set(item.id, language)
     this.stopSuggesting(live.id)
     this.update(live, {
       queue: [...queue, item],
@@ -12369,9 +12441,11 @@ export class SessionManager {
     live: Live,
     item: QueuedPrompt,
     portId?: string,
+    language?: string,
   ): Promise<{ itemId: string | null }> {
     const queueAtFront = (): { itemId: string | null } => {
       if (portId !== undefined) live.queuedBy.set(item.id, portId)
+      if (language !== undefined) live.queuedLanguages.set(item.id, language)
       this.update(live, { queue: [item, ...live.thread.session.queue] })
       this.persist(live)
       this.touch(live.id)
@@ -12450,6 +12524,7 @@ export class SessionManager {
     const { queue } = live.thread.session
     if (!queue.some((item) => item.id === itemId)) throw notFound(t('session.noQueued'))
     live.queuedBy.delete(itemId)
+    live.queuedLanguages.delete(itemId)
     const meta = live.kettuQueued.get(itemId)
     live.kettuQueued.delete(itemId)
     const rest = queue.filter((item) => item.id !== itemId)
@@ -12521,6 +12596,7 @@ export class SessionManager {
     this.commitAttachments(live, resolved)
     if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
     live.queuedBy.delete(itemId)
+    live.queuedLanguages.delete(itemId)
     const deliveredMeta = live.kettuQueued.get(itemId)
     live.kettuQueued.delete(itemId)
     live.interruptibleWaits.clear()
@@ -12653,6 +12729,7 @@ export class SessionManager {
     const dropped = start === -1 ? queue : queue.slice(0, start)
     for (const item of dropped) {
       live.queuedBy.delete(item.id)
+      live.queuedLanguages.delete(item.id)
       const meta = live.kettuQueued.get(item.id)
       live.kettuQueued.delete(item.id)
       meta?.onDropped?.()
@@ -12666,10 +12743,22 @@ export class SessionManager {
     this.update(live, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
     const queuedBy = live.queuedBy.get(next.id)
     live.queuedBy.delete(next.id)
+    const queuedLanguage = live.queuedLanguages.get(next.id)
+    live.queuedLanguages.delete(next.id)
     const meta = live.kettuQueued.get(next.id)
     live.kettuQueued.delete(next.id)
     meta?.onDelivered?.()
-    this.sendPrompt(live, next.content, next.from, queuedBy, next.device, next.approval, next.kettu)
+    this.sendPrompt(
+      live,
+      next.content,
+      next.from,
+      queuedBy,
+      next.device,
+      next.approval,
+      next.kettu,
+      undefined,
+      queuedLanguage,
+    )
   }
 
   private pauseQueue(live: Live): void {
@@ -12827,11 +12916,15 @@ export class SessionManager {
       return
     }
     live.titleWriting = true
-    void this.writeTitle(live, message)
+    void this.writeTitle(live, message, live.titleLanguage)
   }
 
   /** Asks the agent's hidden session for a title and applies it, unless another came meanwhile. */
-  private async writeTitle(live: Live, message: UserContent[]): Promise<void> {
+  private async writeTitle(
+    live: Live,
+    message: UserContent[],
+    language: string | null,
+  ): Promise<void> {
     const { agentId } = live.record
     const target = lightTarget(
       this.deps.settings().lightModel,
@@ -12845,12 +12938,13 @@ export class SessionManager {
       // Only an agent that titles none has Kettu pay for one.
       if (runtime.init.capabilities.ownTitles !== null) {
         live.titlePrompt = null
+        live.titleLanguage = null
         return
       }
       const writer =
         target.agentId === agentId ? runtime : await this.deps.agents.ensureReady(target.agentId)
       if (this.stopped) return
-      const title = await this.askTitle(writer, target.model, message)
+      const title = await this.askTitle(writer, target.model, message, language)
       if (this.stopped) return
       this.applyWrittenTitle(live, title)
     } catch (error) {
@@ -12865,7 +12959,7 @@ export class SessionManager {
   }
 
   /** Uses the same title writer for a requirement and falls back to its source session. */
-  async titleTask(sessionId: string, text: string): Promise<string | null> {
+  async titleTask(sessionId: string, text: string, language?: string): Promise<string | null> {
     const live = this.live.get(sessionId)
     const source = live?.record ?? this.records.get(sessionId)
     const message: UserContent[] = [{ type: 'text', text }]
@@ -12883,7 +12977,9 @@ export class SessionManager {
       )
       try {
         const writer = await this.deps.agents.ensureReady(target.agentId)
-        const title = usableTitle(await this.askTitle(writer, target.model, message))
+        const title = usableTitle(
+          await this.askTitle(writer, target.model, message, language ?? null),
+        )
         if (title) return title
       } catch (error) {
         this.deps.diagnostics.log('warn', `Could not title a task: ${logText(error)}`)
@@ -12892,16 +12988,22 @@ export class SessionManager {
     return usableTitle(this.title(sessionId) ?? null)
   }
 
+  private hostTitleLanguage(): string {
+    return this.deps.settings().locale ?? 'en'
+  }
+
   private async askTitle(
     writer: Parameters<typeof writeSessionTitle>[0],
     model: LightTarget['model'],
     message: UserContent[],
+    language?: string | null,
   ): Promise<string> {
     await mkdir(this.deps.reportsDir, { recursive: true })
     return writeSessionTitle(writer, {
       dir: this.deps.reportsDir,
       model,
       message,
+      language: language ?? this.hostTitleLanguage(),
       log: (line) => this.deps.diagnostics.log('warn', line),
     })
   }
@@ -12914,6 +13016,7 @@ export class SessionManager {
     record.titleSource = 'written'
     if (current) {
       current.titlePrompt = null
+      current.titleLanguage = null
       this.update(current, { title })
       this.persist(current)
       this.touch(current.id)
@@ -13525,6 +13628,7 @@ export class SessionManager {
     if (dropped.length === 0) return
     for (const item of dropped) {
       live.queuedBy.delete(item.id)
+      live.queuedLanguages.delete(item.id)
       const meta = live.kettuQueued.get(item.id)
       live.kettuQueued.delete(item.id)
       meta?.onDropped?.()
@@ -13540,6 +13644,7 @@ export class SessionManager {
     const { queue } = live.thread.session
     if (!queue.some((item) => item.id === itemId)) return
     live.queuedBy.delete(itemId)
+    live.queuedLanguages.delete(itemId)
     const meta = live.kettuQueued.get(itemId)
     live.kettuQueued.delete(itemId)
     const rest = queue.filter((item) => item.id !== itemId)
@@ -14297,6 +14402,7 @@ export class SessionManager {
     if (title !== null) {
       live.record.titleSource = 'agent'
       live.titlePrompt = null
+      live.titleLanguage = null
       this.update(live, { title })
       this.persist(live)
       this.touch(live.id)
@@ -16627,6 +16733,7 @@ export class SessionManager {
       const kept = queue.filter((item) => !staleIds.has(item.id))
       for (const item of stale) {
         live.queuedBy.delete(item.id)
+        live.queuedLanguages.delete(item.id)
         const meta = live.kettuQueued.get(item.id)
         live.kettuQueued.delete(item.id)
         meta?.onDropped?.()
@@ -17542,6 +17649,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       live.titlePrompt = null
+      live.titleLanguage = null
       this.update(live, { title })
       this.persist(live)
       this.touch(sessionId)
@@ -17898,6 +18006,7 @@ export class SessionManager {
       content: UserContent[]
       mode?: string
       title?: string
+      language?: string
     },
     agentStatuses: readonly AgentStatus[],
     device?: FromDevice,
@@ -17979,6 +18088,7 @@ export class SessionManager {
       from,
       ...(device ? { device } : {}),
       ...(params.title === undefined ? {} : { title: params.title }),
+      ...(params.language === undefined ? {} : { language: params.language }),
     })
     this.emit(parentLive, [
       startedPatch(parentLive.thread, summary.id, () => this.nextId(parentLive)),

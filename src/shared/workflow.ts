@@ -469,6 +469,8 @@ export interface TaskStart {
   pins?: Record<string, StepPick>
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
   worktree?: { base: string; branch?: string; repositories?: string[] }
+  /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
+  language?: string
 }
 
 // Suggestions: the cards an agent's suggest_workflow and create_workflow show in its session.

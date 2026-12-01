@@ -219,10 +219,12 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
       useSuggestionsStore.setState((s) => ({ pressed: { ...s.pressed, [card.id]: true } }))
     }
     try {
+      const language = kind === 'start' ? i18n.language || undefined : undefined
       const view = await hostAt(scope.hostId, 'workflows.answerSuggestion', {
         id: card.id,
         answer: kind,
         ...(options ? { options } : {}),
+        ...(language ? { language } : {}),
       })
       useSuggestionsStore.getState().receive(view)
     } catch (caught) {

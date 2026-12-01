@@ -233,6 +233,7 @@ describe('remote No project parity (#3253)', () => {
       agentId: 'codex',
       projectPath: null,
       prompt: [{ type: 'text', text: 'hello remote scratch' }],
+      language: 'en',
     })
     expect(usePendingSession.getState().pending?.hostId).toBe(HOST_A)
 
@@ -244,6 +245,7 @@ describe('remote No project parity (#3253)', () => {
       agentId: 'codex',
       projectPath: null,
       prompt: [{ type: 'text', text: 'hello remote scratch' }],
+      language: 'en',
     })
   })
 

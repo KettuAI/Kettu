@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import type { HostParams, SessionSummary } from '@shared/agent-host'
 import type { TaskStepSummary, TaskSummary, TaskView } from '@shared/workflow'
 import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import { useSessionsStore } from './sessions'
 
 interface TasksStore {
@@ -81,7 +82,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     })
   },
   async start(params, hostId) {
-    const view = await hostAt(hostId, 'tasks.start', params)
+    const language = params.language ?? (i18n.language || undefined)
+    const view = await hostAt(hostId, 'tasks.start', language ? { ...params, language } : params)
     get().receive(view, hostId)
     return view
   },

@@ -4,6 +4,7 @@
 import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
 import type { LightModel } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
+import { targetLanguageLabel } from './language-label'
 import { lightTarget, type LightTarget } from './light-model'
 import { LocalizedError } from './localized-error'
 import { askSmallModel, type ModelPick } from './outline-titles'
@@ -12,24 +13,6 @@ import { answersForOthers } from './side-chat'
 
 /** Maximum characters kept from a translation reply. */
 export const THOUGHT_TRANSLATE_OUTPUT_CHARS = 90_000
-
-const LANGUAGE_LABELS: Record<string, string> = {
-  en: 'English',
-  'zh-cn': 'Simplified Chinese',
-  'zh-hans': 'Simplified Chinese',
-  'zh-tw': 'Traditional Chinese',
-  'zh-hant': 'Traditional Chinese',
-  ja: 'Japanese',
-  ko: 'Korean',
-  fr: 'French',
-  de: 'German',
-  es: 'Spanish',
-}
-
-function targetLanguageLabel(tag: string): string {
-  const known = LANGUAGE_LABELS[tag.toLowerCase()]
-  return known ? `${known} (BCP 47 tag ${tag})` : `the language with BCP 47 tag ${tag}`
-}
 
 const INSTRUCTIONS = [
   "Translate the agent's thinking summary below faithfully and naturally.",

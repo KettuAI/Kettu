@@ -631,12 +631,14 @@ export function Composer({
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
     const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
+    const language = i18n.language || undefined
     host('sessions.switchAgent', {
       sessionId,
       agentId: now.agentId,
       content,
       ...options,
       ...(now.summarize ? { summarize: true } : {}),
+      ...(language ? { language } : {}),
     })
       .then(() => {
         releaseSuggestion(false)
@@ -659,10 +661,12 @@ export function Composer({
     setDelegating(true)
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
+    const language = i18n.language || undefined
     host('sessions.delegate', {
       sessionId,
       agentId: target.agentId,
       content,
+      ...(language ? { language } : {}),
     })
       .then((child) => {
         releaseSuggestion(false)
@@ -704,7 +708,13 @@ export function Composer({
     useSuggestionsStore.getState().stopEditing(sessionId)
     const unshow = shown ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
-    host('sessions.queue', { sessionId, content, ...(summary ? { comments: summary } : {}) })
+    const language = i18n.language || undefined
+    host('sessions.queue', {
+      sessionId,
+      content,
+      ...(summary ? { comments: summary } : {}),
+      ...(language ? { language } : {}),
+    })
       .then(({ itemId }) => {
         removeComments(sessionId, commentIds)
         releaseSuggestion?.(false)

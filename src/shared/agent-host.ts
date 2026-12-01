@@ -1792,6 +1792,9 @@ export interface HostContract {
       role?: string
       // Optional explicit session title (used by remote Bot work dispatches).
       title?: string
+      // Optional BCP 47 UI language tag of the client sending the first message, used for
+      // auto-generated session titles; older clients omit it and fall back to the host locale.
+      language?: string
       // Optional permission ceiling enforced on the session (e.g. remote Bot work sessions).
       scope?: PermissionScope
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
@@ -2067,6 +2070,8 @@ export interface HostContract {
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
+      // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
+      language?: string
     }
     result: WorkflowSuggestion
   }
@@ -2217,7 +2222,10 @@ export interface HostContract {
   'sessions.unwatch': { params: { sessionId: string }; result: void }
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
   'sessions.show': { params: { sessionIds: string[] }; result: void }
-  'sessions.prompt': { params: { sessionId: string; content: UserContent[] }; result: void }
+  'sessions.prompt': {
+    params: { sessionId: string; content: UserContent[]; language?: string }
+    result: void
+  }
   // The user started typing in it: a Claude Code session whose agent was let go attaches now, so
   // the message need not wait for its start. Nothing is sent; unused, it is let go again.
   'sessions.attachEarly': { params: { sessionId: string }; result: void }
@@ -2324,6 +2332,7 @@ export interface HostContract {
       content: UserContent[]
       options?: Record<string, string | boolean>
       summarize?: boolean
+      language?: string
     }
     result: void
   }
@@ -2342,6 +2351,7 @@ export interface HostContract {
       content: UserContent[]
       mode?: string
       title?: string
+      language?: string
     }
     result: SessionSummary
   }
@@ -2355,7 +2365,12 @@ export interface HostContract {
   'sessions.contextEstimates': { params: { sessionId: string }; result: ContextEstimates | null }
   'sessions.queue': {
     /** `comments` for a message built from comments on passages, which its queue row shows. */
-    params: { sessionId: string; content: UserContent[]; comments?: QueuedComments }
+    params: {
+      sessionId: string
+      content: UserContent[]
+      comments?: QueuedComments
+      language?: string
+    }
     result: { itemId: string | null } // null when it was sent at once
   }
   /**

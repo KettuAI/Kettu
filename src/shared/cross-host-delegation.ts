@@ -47,13 +47,17 @@ export function buildTargetSessionCreateParams(input: {
   /** Target project path (qualified for `hostAt` or unqualified on local host), or null for No project. */
   projectPath: string | null
   promptText: string
+  /** Optional BCP 47 UI language tag of the client initiating the delegation. */
+  language?: string
 }): HostParams<'sessions.create'> {
   const text = input.promptText.trim()
   const prompt: UserContent[] = [{ type: 'text', text }]
+  const language = input.language?.trim()
   return {
     agentId: input.agentId,
     projectPath: input.projectPath,
     prompt,
+    ...(language ? { language } : {}),
   }
 }
 
@@ -134,6 +138,8 @@ export interface CrossHostDelegationDeps {
   writeStored: (items: ActiveCrossHostDelegation[]) => void
   newId: () => string
   now: () => number
+  /** Current client UI language (BCP 47 tag) for auto-generated delegated session titles. */
+  language?: () => string | undefined
   messages?: CrossHostDelegationMessages
   onWarn?: (message: string, error?: unknown) => void
 }
@@ -443,10 +449,12 @@ export function createCrossHostDelegationTracker(
 
       // Security boundary: create a normal visible top-level session on the target host without
       // passing any origin permission mode or options, so the target computer's own defaults apply.
+      const language = deps.language?.()
       const createParams = buildTargetSessionCreateParams({
         agentId: input.targetAgentId,
         projectPath: input.targetProjectPath,
         promptText,
+        ...(language ? { language } : {}),
       })
       const created = await deps.requestAt(input.targetHostId, 'sessions.create', createParams)
       if (input.targetHostId !== null) {
