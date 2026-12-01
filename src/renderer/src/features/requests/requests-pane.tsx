@@ -1,7 +1,7 @@
 // The Requests pane: each request the session made to its model, by turn, as the agent recorded
 // it. A row opens in place to its parameters, tokens, what it sent and received, and its records.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -292,7 +292,7 @@ function RequestList({
                   onToggle={() => setFolded({ ...folded, [turn.id]: open })}
                 />
                 {open && (
-                  <>
+                  <div className="kr-table-wrap">
                     <div className="kr-cols" aria-hidden>
                       <span />
                       <span />
@@ -321,7 +321,7 @@ function RequestList({
                         />
                       )
                     })}
-                  </>
+                  </div>
                 )}
               </section>
             )
@@ -382,53 +382,55 @@ function AcpBody({
         {cell(t('acp.took'), spent > 0 ? shortDuration(spent) : null)}
         {cell(t('acp.tokens'), usedTokens === null ? null : tokens(usedTokens))}
       </div>
-      <div className="kr-cols" aria-hidden>
-        <span />
-        <span />
-        <span>{t('acp.turn')}</span>
-        <span>{t('acp.sent')}</span>
-        <span>{t('acp.updates')}</span>
-        <span>{t('acp.tools')}</span>
-        <span>{t('cols.took')}</span>
-      </div>
-      {rows.map(({ turn, request }) => {
-        const open = openRequest === request.id
-        const live = request.status === 'running' && running
-        return (
-          <div key={request.id}>
-            <button
-              type="button"
-              className="kr-row"
-              data-open={open || undefined}
-              data-failed={request.status === 'failed' || undefined}
-              aria-expanded={open}
-              onClick={() => onToggle(request.id)}
-            >
-              {live ? (
-                <span className="kr-spin" aria-hidden />
-              ) : (
-                <Glyph icon={ArrowRight01Icon} size={12} className="kr-row__chev" />
-              )}
-              <span className="kr-row__time tabular">
-                {request.sentAt !== null ? secondsTime(request.sentAt) : ''}
-              </span>
-              <span className="kr-row__what">
-                {request.status === 'failed' && (
-                  <Glyph icon={Alert02Icon} size={13} className="kr-bad" />
+      <div className="kr-table-wrap">
+        <div className="kr-cols" aria-hidden>
+          <span />
+          <span />
+          <span>{t('acp.turn')}</span>
+          <span>{t('acp.sent')}</span>
+          <span>{t('acp.updates')}</span>
+          <span>{t('acp.tools')}</span>
+          <span>{t('cols.took')}</span>
+        </div>
+        {rows.map(({ turn, request }) => {
+          const open = openRequest === request.id
+          const live = request.status === 'running' && running
+          return (
+            <Fragment key={request.id}>
+              <button
+                type="button"
+                className="kr-row"
+                data-open={open || undefined}
+                data-failed={request.status === 'failed' || undefined}
+                aria-expanded={open}
+                onClick={() => onToggle(request.id)}
+              >
+                {live ? (
+                  <span className="kr-spin" aria-hidden />
+                ) : (
+                  <Glyph icon={ArrowRight01Icon} size={12} className="kr-row__chev" />
                 )}
-                <span className="kr-row__words">{turn.prompt || t('turnEarlier')}</span>
-              </span>
-              <span className="kr-num tabular">{count(request.sent)}</span>
-              <span className="kr-num tabular">{count(request.received)}</span>
-              <span className="kr-num tabular">{tools(request)}</span>
-              <span className="kr-num tabular kr-faint">
-                {took(request) > 0 ? shortDuration(took(request)) : live ? '…' : '—'}
-              </span>
-            </button>
-            {open && <AcpDetail sessionId={sessionId} request={request} />}
-          </div>
-        )
-      })}
+                <span className="kr-row__time tabular">
+                  {request.sentAt !== null ? secondsTime(request.sentAt) : ''}
+                </span>
+                <span className="kr-row__what">
+                  {request.status === 'failed' && (
+                    <Glyph icon={Alert02Icon} size={13} className="kr-bad" />
+                  )}
+                  <span className="kr-row__words">{turn.prompt || t('turnEarlier')}</span>
+                </span>
+                <span className="kr-num tabular">{count(request.sent)}</span>
+                <span className="kr-num tabular">{count(request.received)}</span>
+                <span className="kr-num tabular">{tools(request)}</span>
+                <span className="kr-num tabular kr-faint">
+                  {took(request) > 0 ? shortDuration(took(request)) : live ? '\u2026' : '\u2014'}
+                </span>
+              </button>
+              {open && <AcpDetail sessionId={sessionId} request={request} />}
+            </Fragment>
+          )
+        })}
+      </div>
     </>
   )
 }
@@ -534,8 +536,11 @@ function Totals({
             render={
               <div>
                 <small>{t('totals.cost')}</small>
-                <b className="tabular">
-                  ≈ {usd(costUsd)} <em>{t('totals.api')}</em>
+                <b className="tabular kr-totals__cost">
+                  <span>
+                    {'\u2248'} {usd(costUsd)}
+                  </span>
+                  <em>{t('totals.api')}</em>
                 </b>
               </div>
             }
