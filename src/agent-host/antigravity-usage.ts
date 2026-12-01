@@ -2,11 +2,13 @@
 // `/usage` locally with its own sign-in (see vendor-usage/antigravity.ts). Signed out, agy answers
 // by opening a browser to sign in, so any auth prompt aborts the process immediately.
 
+import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { AgentRequestError } from './connection'
-import type { Env } from './find-command'
+import { findCommand, isExecutableFile, type Env } from './find-command'
 import { t } from './i18n'
+import { AGY_CLI } from './installed-cli'
 import type { VendorUsage } from './vendor-usage/common'
 import { parseAntigravityUsage, replyError } from './vendor-usage/antigravity'
 
@@ -45,14 +47,41 @@ export interface AntigravityUsageDeps {
   timeoutMs: number
   /** Runs the program; tests pass their own stub. */
   run?: (options: ProgramOptions) => Promise<ProgramRun>
+  /** Checks whether a candidate executable exists on disk; tests pass their own stub. */
+  isExecutable?: (file: string) => Promise<boolean>
+}
+
+/**
+ * Resolves a bare command or extensionless Windows path via PATH, PATHEXT, and Antigravity's
+ * standard installer folders so `runProgram` receives the real executable (including `.cmd` shims).
+ */
+async function resolveProgram(deps: AntigravityUsageDeps): Promise<string> {
+  const { program, platform, env } = deps
+  const p = platform === 'win32' ? path.win32 : path.posix
+  if (p.isAbsolute(program) && (platform !== 'win32' || p.extname(program) !== '')) {
+    return program
+  }
+  const isExecutable = deps.isExecutable ?? ((file: string) => isExecutableFile(file, platform))
+  const found = await findCommand(program, { platform, env, isExecutable })
+  if (found) return found
+  const isBareAgy =
+    platform === 'win32' ? program.toLowerCase() === AGY_CLI.command : program === AGY_CLI.command
+  if (isBareAgy) {
+    for (const candidate of AGY_CLI.installedAt?.(env, platform) ?? []) {
+      const installed = await findCommand(candidate, { platform, env, isExecutable })
+      if (installed) return installed
+    }
+  }
+  return program
 }
 
 /** Runs `agy -p "/usage" --output-format json` and returns the parsed JSON payload. */
 async function askUsage(deps: AntigravityUsageDeps): Promise<unknown> {
+  const program = await resolveProgram(deps)
   const abort = new AbortController()
   let signIn = false
   const run = await (deps.run ?? runProgram)({
-    program: deps.program,
+    program,
     args: [...deps.args, '-p', '/usage', '--output-format', 'json'],
     cwd: deps.cwd,
     env: pollEnv(deps.env, deps.platform),
