@@ -6,9 +6,10 @@ import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { AgentStatus } from '@shared/agent-host'
 import { AgentManager } from './agents'
 import { GROK } from './agents/grok'
-import type { AgentConnection, AgentInit } from './connection'
+import { AgentRequestError, type AgentConnection, type AgentInit } from './connection'
 import { Diagnostics } from './diagnostics'
 import type { ProcessDriver } from './driver'
 import { EnvironmentService } from './shell-env'
@@ -111,7 +112,7 @@ function settings(program: string): HostSettings {
 }
 
 /** A manager whose only harness is Grok, run from the user's own `grok` at `version`. */
-async function manager(version: string) {
+async function manager(version: string, respond?: (method: string) => unknown | Promise<unknown>) {
   const root = await tempFolder('kettu-grok-limits-')
   const program = path.join(root, process.platform === 'win32' ? 'grok.cmd' : 'grok')
   await writeFile(program, '')
@@ -119,11 +120,13 @@ async function manager(version: string) {
   const platform = process.platform === 'win32' ? 'win32' : process.platform
   const nodeRuntime = { command: process.execPath, env: {} }
   const asked: string[] = []
+  const statuses: AgentStatus[] = []
   const connection = {
     closed: new Promise<void>(() => {}),
     initialize: async () => INIT,
     request: async (method: string) => {
       asked.push(method)
+      if (respond) return await respond(method)
       if (!(method in REPLIES)) throw new Error(`unexpected ${method}`)
       return REPLIES[method]
     },
@@ -168,11 +171,42 @@ async function manager(version: string) {
     adaptersDir: root,
     drivers: { acp: driver },
     probeCli: async () => ({ version }),
-    status: () => {},
+    status: (status) => {
+      statuses.push(status)
+    },
     processes: () => {},
     authCommands: () => {},
   })
-  return { agents, asked }
+  return { agents, asked, statuses }
+}
+
+const API_KEY_AUTH_INFO = {
+  methodId: 'xai.api_key',
+  email: null,
+  firstName: null,
+  lastName: null,
+  principalType: null,
+  userBlockedReason: null,
+  teamBlockedReasons: [],
+}
+
+const SIGNED_OUT_AUTH_INFO = {
+  methodId: null,
+  email: null,
+  firstName: null,
+  lastName: null,
+  principalType: null,
+  userBlockedReason: null,
+  teamBlockedReasons: [],
+}
+
+function billingAuthRequired(): AgentRequestError {
+  return new AgentRequestError(
+    'auth_required',
+    'Authentication required',
+    -32000,
+    'Authentication required to fetch billing data',
+  )
 }
 
 describe("Grok's plan limits", () => {
@@ -197,5 +231,89 @@ describe("Grok's plan limits", () => {
     await agents.refreshAccount('grok', { force: true })
 
     expect(asked).toEqual([])
+  })
+
+  it('stays signed in with xAI API key without calling billing or flipping to required', async () => {
+    const { agents, asked, statuses } = await manager('1.0.97', (method) => {
+      if (method === '_x.ai/auth/info') return API_KEY_AUTH_INFO
+      if (method === '_x.ai/billing') throw billingAuthRequired()
+      throw new Error(`unexpected ${method}`)
+    })
+
+    await agents.refreshAccount('grok')
+    await agents.refreshAccount('grok', { force: true })
+    const askedAfterForce = asked.length
+    // Cooldown prevents repeating the read on an immediate non-forced refresh.
+    await agents.refreshAccount('grok')
+
+    expect(asked).not.toContain('_x.ai/billing')
+    expect(asked.length).toBe(askedAfterForce)
+    expect(statuses.some((status) => status.signIn === 'required')).toBe(false)
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({ kind: 'api_key', label: 'xAI API key', email: null })
+    expect(grok?.limits).toEqual([])
+  })
+
+  it('clears prior subscription limits when switching to an xAI API key', async () => {
+    let mode: 'subscription' | 'api_key' = 'subscription'
+    const { agents, asked } = await manager('1.0.97', (method) => {
+      if (method === '_x.ai/auth/info') {
+        return mode === 'subscription' ? REPLIES['_x.ai/auth/info'] : API_KEY_AUTH_INFO
+      }
+      if (method === '_x.ai/billing') {
+        if (mode === 'api_key') throw billingAuthRequired()
+        return REPLIES['_x.ai/billing']
+      }
+      throw new Error(`unexpected ${method}`)
+    })
+
+    await agents.refreshAccount('grok', { force: true })
+    expect((await agents.list()).find((s) => s.id === 'grok')?.limits).toHaveLength(1)
+
+    asked.length = 0
+    mode = 'api_key'
+    await agents.refreshAccount('grok', { force: true })
+
+    expect(asked).not.toContain('_x.ai/billing')
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('signed-in')
+    expect(grok?.account).toEqual({ kind: 'api_key', label: 'xAI API key', email: null })
+    expect(grok?.limits).toEqual([])
+    expect(grok?.balances).toBeUndefined()
+  })
+
+  it('still reports sign-in required when auth info says unauthenticated', async () => {
+    const { agents, asked } = await manager('1.0.97', (method) => {
+      if (method === '_x.ai/auth/info') return SIGNED_OUT_AUTH_INFO
+      if (method === '_x.ai/billing') throw billingAuthRequired()
+      throw new Error(`unexpected ${method}`)
+    })
+
+    await agents.refreshAccount('grok', { force: true })
+
+    expect(asked).not.toContain('_x.ai/billing')
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('required')
+    expect(grok?.account).toBeNull()
+  })
+
+  it('marks an expired subscription token signed out without pulsing signed-in on re-checks', async () => {
+    const { agents, statuses } = await manager('1.0.97', (method) => {
+      if (method === '_x.ai/auth/info') return REPLIES['_x.ai/auth/info']
+      if (method === '_x.ai/billing') throw billingAuthRequired()
+      throw new Error(`unexpected ${method}`)
+    })
+
+    await agents.refreshAccount('grok', { force: true })
+    expect((await agents.list()).find((status) => status.id === 'grok')?.signIn).toBe('required')
+
+    statuses.length = 0
+    await agents.refreshAccount('grok', { force: true })
+
+    expect(statuses.some((status) => status.signIn === 'signed-in')).toBe(false)
+    const grok = (await agents.list()).find((status) => status.id === 'grok')
+    expect(grok?.signIn).toBe('required')
+    expect(grok?.account).toBeNull()
   })
 })

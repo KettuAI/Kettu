@@ -5357,11 +5357,11 @@ export class AgentManager {
   }
 
   /**
-   * Grok's sign-in from its own `x.ai/auth/info`, which answers without signing in. A running Grok
-   * never sees a sign-in made in a terminal, so `reload` has it load the cached token first; null
-   * when the reply cannot be read.
+   * Queries Grok's `x.ai/auth/info` without mutating the slot. A running Grok never sees a
+   * sign-in made in a terminal, so `reload` has it load the cached token first; null when the
+   * reply cannot be read.
    */
-  private async readGrokSignIn(
+  private async queryGrokSignIn(
     slot: Slot,
     connection: AgentConnection,
     reload: boolean,
@@ -5377,17 +5377,49 @@ export class AgentManager {
     }
     if (!signIn)
       this.deps.diagnostics.ignored(slot.id, null, 'x.ai/auth/info with an unknown shape')
-    else if (signIn.account) this.setAccount(slot, signIn.account)
-    else this.signedOut(slot)
     return signIn
   }
 
-  /** Grok's plan from `x.ai/billing`, read only while it is signed in. */
+  /** Reads Grok's sign-in from `x.ai/auth/info` and applies it to `slot`. */
+  private async readGrokSignIn(
+    slot: Slot,
+    connection: AgentConnection,
+    reload: boolean,
+  ): Promise<GrokSignIn | null> {
+    const signIn = await this.queryGrokSignIn(slot, connection, reload)
+    if (signIn?.account) {
+      if (signIn.account.kind === 'api_key') {
+        slot.limits.clear()
+        slot.balances = []
+      }
+      this.setAccount(slot, signIn.account)
+    } else if (signIn) {
+      this.signedOut(slot)
+    }
+    return signIn
+  }
+
+  /** Grok's plan from `x.ai/billing`, read only for subscription sign-ins. */
   private async readGrokLimits(slot: Slot, runtime: AgentRuntime, force: boolean): Promise<void> {
     const { connection } = runtime
     if (!connection.request || !versionAtLeast(runningVersion(slot), GROK_READS_VERSION)) return
-    const signIn = await this.readGrokSignIn(slot, connection, force)
-    if (signIn?.state === 'unauthenticated') return
+    const signIn = await this.queryGrokSignIn(slot, connection, force)
+    if (signIn?.state === 'unauthenticated') {
+      this.signedOut(slot)
+      return
+    }
+    // API key sign-ins have no subscription plan, and Grok rejects `_x.ai/billing` with
+    // auth_required (-32000) for them; calling it would falsely sign the agent out.
+    if (signIn?.account?.kind === 'api_key' || (!signIn && slot.account?.kind === 'api_key')) {
+      const hadUsage = slot.limits.size > 0 || slot.balances.length > 0
+      slot.limits.clear()
+      slot.balances = []
+      slot.limitsReadAt = Date.now()
+      slot.limitsError = null
+      if (signIn?.account) this.setAccount(slot, signIn.account)
+      else if (hadUsage) this.emit(slot)
+      return
+    }
     const now = Date.now()
     let reply: unknown
     try {
@@ -5397,10 +5429,22 @@ export class AgentManager {
         this.signedOut(slot)
         return
       }
+      if (signIn?.account) this.setAccount(slot, signIn.account)
       throw error
     }
     const usage = parseGrokBilling(reply, now)
-    if (!usage) throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
+    if (!usage) {
+      if (signIn?.account) this.setAccount(slot, signIn.account)
+      throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
+    }
+    if (signIn?.account) {
+      this.setAccount(
+        slot,
+        usage.tier && !throughGateway(slot)
+          ? { ...signIn.account, label: usage.tier }
+          : signIn.account,
+      )
+    }
     this.applyVendorUsage(slot, usage, now)
     if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
   }
