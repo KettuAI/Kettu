@@ -726,7 +726,7 @@
     },
     "openLinksIn": {
       "name": "Open links in",
-      "description": "Where links in an agent’s reply open. {{mod}}-click uses the other one. Local addresses always open in the session browser.",
+      "description": "Where links in an agent’s reply open. {{mod}}-click uses the other one.",
       "keywords": "link url browser open default chrome safari session",
       "defaultBrowser": "Default browser",
       "session": "Session browser",

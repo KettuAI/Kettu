@@ -724,7 +724,7 @@
     },
     "openLinksIn": {
       "name": "链接打开方式",
-      "description": "智能体回复中的链接在哪里打开。按住 {{mod}} 点击则用另一种方式。本地地址始终在会话浏览器中打开。",
+      "description": "智能体回复中的链接在哪里打开。按住 {{mod}} 点击则用另一种方式。",
       "keywords": "链接 网址 浏览器 打开 默认 会话 link url browser open default session",
       "defaultBrowser": "默认浏览器",
       "session": "会话浏览器",

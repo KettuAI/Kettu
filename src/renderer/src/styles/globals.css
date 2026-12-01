@@ -769,6 +769,9 @@
   &:hover {
     --thread-link-line: var(--link-hover);
     color: var(--link-hover);
+    & [data-link-tail] {
+      opacity: 1;
+    }
   }
 }
 

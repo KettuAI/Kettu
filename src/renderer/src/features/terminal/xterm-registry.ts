@@ -163,7 +163,7 @@ function watchOnce(): void {
 /**
  * Opens an http(s) URL Mod-clicked in a terminal through session link routing, using the
  * terminal's owning session when it has one. Mod-click is the terminal's primary link gesture, so
- * it opens at the default planned destination (including localhost in the session browser).
+ * it opens at the default planned destination for the active link settings and remembered sites.
  */
 export function openTerminalLink(
   terminalId: string,

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  BrowserIcon as InternalBrowserIcon,
   Copy01Icon,
   Globe02Icon,
   Link01Icon,
@@ -241,6 +242,30 @@ function LinkText({ url, children }: { url: string; children: ReactNode }) {
   )
 }
 
+/**
+ * Trailing destination glyph glued to the end of a thread link so clicking internal vs external
+ * browser targets is clear at a glance without leaving an orphan icon on a wrapped line.
+ */
+function LinkDestinationTail({ destination }: { destination: LinkDestination }) {
+  return (
+    <>
+      {WORD_JOINER}
+      <span
+        aria-hidden
+        data-link-tail=""
+        className="relative -top-px ml-1 inline-flex size-3.5 shrink-0 items-center justify-center align-middle opacity-65 transition-opacity duration-(--duration-fast)"
+      >
+        <HugeiconsIcon
+          icon={destination === 'session' ? InternalBrowserIcon : LinkSquare02Icon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="size-3"
+        />
+      </span>
+    </>
+  )
+}
+
 /** An ordinary link's site and whole address, and why a plugin that knows it could not read it. */
 function AddressPreview({ url, failure }: { url: string; failure: PluginLinkFailure | null }) {
   const { t } = useTranslation('session')
@@ -433,6 +458,7 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
       ) : (
         <LinkText url={url}>{label}</LinkText>
       )}
+      <LinkDestinationTail destination={primary} />
     </InsideLink>
   )
 
@@ -467,7 +493,7 @@ function OuterWebLink({ url, children, confirm: Confirm }: WebLinkProps) {
             <TooltipContent anchor={firstLine} align="start" sideOffset={6} className="max-w-md">
               {primary === 'session' ? (
                 <HugeiconsIcon
-                  icon={Globe02Icon}
+                  icon={InternalBrowserIcon}
                   strokeWidth={1.9}
                   aria-hidden
                   className="size-2.75"
