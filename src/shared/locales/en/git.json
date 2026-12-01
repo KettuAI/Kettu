@@ -386,6 +386,7 @@
   "switcher": {
     "search": "Find or create a branch",
     "searchLabel": "Find or create a branch",
+    "refresh": "Refresh branches",
     "thisSession": "This session",
     "recent": "Recent",
     "default": "default",

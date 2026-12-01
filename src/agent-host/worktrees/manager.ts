@@ -71,6 +71,7 @@ export class WorktreeManager {
     projectPath: string,
     request: {
       base: string
+      syncBase?: boolean
       branch?: string
       repositories?: string[]
       projectRoot?: string
@@ -96,6 +97,7 @@ export class WorktreeManager {
       ...(projectRoot === undefined ? {} : { projectRoot }),
       root: this.deps.root(),
       base: request.base,
+      ...(request.syncBase === undefined ? {} : { syncBase: request.syncBase }),
       ...(request.branch === undefined ? {} : { branch: request.branch }),
       ...(request.repositories === undefined ? {} : { repositories: request.repositories }),
       ...(projectRepositories === undefined ? {} : { projectRepositories }),

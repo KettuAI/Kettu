@@ -5,6 +5,7 @@ import { branchProblem, fillBranchTemplate } from '@shared/branch-name'
 // project in localStorage under `worktree-choice`, with the base and branch name being picked.
 
 const KEY = 'worktree-choice'
+const SYNC_KEY = 'worktree-sync-base'
 
 type Where = 'local' | 'worktree'
 
@@ -13,6 +14,8 @@ interface WorktreeChoiceStore {
   where: Record<string, Where>
   /** The base picked for each project's next worktree; none means its current branch. */
   base: Record<string, string>
+  /** Whether to fetch/fast-forward the base branch before creating a worktree; defaults to true. */
+  syncBase: Record<string, boolean>
   /** What the user wrote for the next worktree's `{slug}`; null lets Kettu name it. */
   slug: string | null
   /** Each project's branch template, as last read from its host. */
@@ -39,9 +42,24 @@ function load(): Record<string, Where> {
   }
 }
 
+function loadSyncBase(): Record<string, boolean> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SYNC_KEY) ?? '{}') as unknown
+    if (typeof parsed !== 'object' || parsed === null) return {}
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, boolean] => typeof entry[1] === 'boolean',
+      ),
+    )
+  } catch {
+    return {}
+  }
+}
+
 export const useWorktreeChoice = create<WorktreeChoiceStore>(() => ({
   where: load(),
   base: {},
+  syncBase: loadSyncBase(),
   slug: null,
   template: {},
   templateError: {},
@@ -65,6 +83,15 @@ export function chooseBase(projectPath: string, base: string | null): void {
     else next[projectPath] = base
     return { base: next }
   })
+}
+
+export function chooseSyncBase(projectPath: string, syncBase: boolean): void {
+  useWorktreeChoice.setState((s) => ({ syncBase: { ...s.syncBase, [projectPath]: syncBase } }))
+  try {
+    localStorage.setItem(SYNC_KEY, JSON.stringify(useWorktreeChoice.getState().syncBase))
+  } catch {
+    // Kept in memory for this window.
+  }
 }
 
 export function writeSlug(slug: string | null): void {
@@ -144,15 +171,17 @@ export function worktreeRequest(
   projectPath: string,
   currentBranch: string | null,
   repositories?: readonly string[],
-): { base: string; branch?: string; repositories?: string[] } | null {
+): { base: string; branch?: string; repositories?: string[]; syncBase?: boolean } | null {
   const state = useWorktreeChoice.getState()
   if (state.where[projectPath] !== 'worktree') return null
   // Before the project's status is read, its checked-out commit: a chosen worktree never quietly
   // becomes the project's folder.
   const from = state.base[projectPath] ?? currentBranch ?? 'HEAD'
+  const syncBase = state.syncBase?.[projectPath] ?? true
   const branch = namedBranch(state, projectPath)
   return {
     base: from,
+    ...(syncBase ? {} : { syncBase: false }),
     ...(branch ? { branch } : {}),
     ...(repositories !== undefined ? { repositories: [...repositories] } : {}),
   }

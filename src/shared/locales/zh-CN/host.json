@@ -684,6 +684,7 @@
       "componentLock": "某一段路径以“.lock”结尾"
     },
     "baseNotFound": "找不到起点 {{base}}",
+    "baseDiverged": "{{base}} 与 {{upstream}} 已分叉，请先拉取/变基，或关闭创建前自动拉取。",
     "outsideRoot": "工作树的文件夹超出了它的根目录",
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
     "changedSinceInspected": "检查之后，这个工作树又有了变化",

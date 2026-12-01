@@ -19,6 +19,8 @@ import { branchProblem } from '@shared/branch-name'
 import type { BranchList, GitStatus } from '@shared/git'
 import { FolderMark } from '@renderer/components/affect/assistant-home'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { useRefresh, type RefreshPhase } from '@renderer/components/refresh'
+import { RefreshIcon } from '@renderer/components/refresh-icon'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
@@ -36,7 +38,9 @@ import {
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@renderer/components/ui/input-group'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
+import { BranchRefreshPartialError, refreshBranchList } from '@renderer/features/git/steps'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -49,6 +53,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   chooseBase,
+  chooseSyncBase,
   chooseWhere,
   chooseWorktreeRepositories,
   keepDefaultRepositories,
@@ -113,6 +118,7 @@ export function WorktreeMenu({
   const settingsPath = ownerProjectPath ?? projectPath
   const where = useWorktreeChoice((s) => s.where[projectPath] ?? 'local')
   const picked = useWorktreeChoice((s) => s.base[projectPath] ?? null)
+  const syncBase = useWorktreeChoice((s) => s.syncBase?.[projectPath] ?? true)
   const template = useWorktreeChoice((s) => s.template[projectPath])
   const userPickedRepos = useWorktreeChoice((s) => s.repositories[settingsPath])
   const defaultRepoSetting = useWorktreeChoice((s) => s.defaultRepositories[settingsPath])
@@ -131,10 +137,15 @@ export function WorktreeMenu({
     projectPath: string
     failure: LocalBranchSwitchFailure
   } | null>(null)
+  const refresh = useRefresh({ busy: runningGit?.kind === 'fetch' })
   const openRef = useRef(open)
+  const projectRef = useRef(projectPath)
   useEffect(() => {
     openRef.current = open
   }, [open])
+  useEffect(() => {
+    projectRef.current = projectPath
+  }, [projectPath])
 
   const candidates = repoCandidates ?? NO_REPO_CANDIDATES
   const selectedRepos = useMemo(
@@ -235,6 +246,35 @@ export function WorktreeMenu({
     chooseWorktreeRepositories(settingsPath, next)
   }
 
+  const refreshBusy = refresh.phase === 'turning' || runningGit !== null
+  const refreshBranches = () => {
+    if (!status || refreshBusy) return
+    const targetProject = projectPath
+    const hasRemote = Boolean(status.remote || (loaded?.list?.remotes.length ?? 0) > 0)
+    void refresh
+      .run(async () => {
+        try {
+          const list = await refreshBranchList(targetProject, hasRemote)
+          if (projectRef.current === targetProject) {
+            setRead({ projectPath: targetProject, loaded: { list, error: null } })
+          }
+        } catch (error) {
+          if (error instanceof BranchRefreshPartialError) {
+            if (projectRef.current === targetProject) {
+              setRead({ projectPath: targetProject, loaded: { list: error.list, error: null } })
+            }
+          } else if (projectRef.current === targetProject) {
+            setRead({
+              projectPath: targetProject,
+              loaded: { list: null, error: errorMessage(error) },
+            })
+          }
+          throw error
+        }
+      })
+      .catch(() => {})
+  }
+
   return (
     <Popover
       open={open}
@@ -296,6 +336,7 @@ export function WorktreeMenu({
               status={status}
               where={where}
               base={base}
+              syncBase={syncBase}
               label={label}
               loaded={loaded}
               runningLocal={runningLocal}
@@ -304,6 +345,7 @@ export function WorktreeMenu({
               plainRoot={plainRoot}
               candidates={candidates}
               selectedRepos={selectedRepos}
+              onToggleSyncBase={(next) => chooseSyncBase(projectPath, next)}
               onToggleRepo={toggleRepo}
               onSelectAllRepos={() =>
                 chooseWorktreeRepositories(
@@ -329,6 +371,9 @@ export function WorktreeMenu({
               switchingBranch={switchingBranch}
               busy={switchBusy}
               switchError={switchError}
+              refreshPhase={refresh.phase}
+              refreshBusy={refreshBusy}
+              onRefresh={refreshBranches}
               onRetry={() => {
                 setRead(null)
                 setAttempt((n) => n + 1)
@@ -360,6 +405,9 @@ export function WorktreeMenu({
               base={base}
               loaded={loaded}
               label={label}
+              refreshPhase={refresh.phase}
+              refreshBusy={refreshBusy}
+              onRefresh={refreshBranches}
               onRetry={() => {
                 setRead(null)
                 setAttempt((n) => n + 1)
@@ -425,6 +473,7 @@ function Home({
   status,
   where,
   base,
+  syncBase,
   label,
   loaded,
   runningLocal,
@@ -433,6 +482,7 @@ function Home({
   plainRoot,
   candidates,
   selectedRepos,
+  onToggleSyncBase,
   onToggleRepo,
   onSelectAllRepos,
   onClearRepos,
@@ -443,6 +493,7 @@ function Home({
   status: GitStatus | null
   where: Where
   base: string | null
+  syncBase: boolean
   label: (value: string | null) => string
   loaded: Loaded
   runningLocal: number
@@ -451,6 +502,7 @@ function Home({
   plainRoot: boolean
   candidates: readonly WorktreeRepoCandidate[]
   selectedRepos: readonly string[]
+  onToggleSyncBase: (syncBase: boolean) => void
   onToggleRepo: (repoPath: string, checked: boolean) => void
   onSelectAllRepos: () => void
   onClearRepos: () => void
@@ -632,6 +684,22 @@ function Home({
                 </>
               )}
             </Row>
+            {(status || (multiRepo && candidates.length > 0)) && (
+              <label
+                data-slot="worktree-sync-row"
+                className="grid min-h-9.5 w-full cursor-pointer grid-cols-[62px_minmax(0,1fr)_auto] items-center gap-2 border-t border-subtle pr-2.5 pl-2.75 text-left select-none hover:bg-accent"
+              >
+                <span className="truncate text-meta text-tertiary">{t('worktree.syncBase')}</span>
+                <span className="min-w-0 truncate text-meta text-secondary">
+                  {t('worktree.syncBaseHint')}
+                </span>
+                <Switch
+                  size="sm"
+                  checked={syncBase}
+                  onCheckedChange={(next) => onToggleSyncBase(Boolean(next))}
+                />
+              </label>
+            )}
           </div>
           {multiRepo && selectedRepos.length === 0 && (
             <p className="flex items-start gap-1.75 px-1.5 pt-2 text-meta text-warning">
@@ -690,7 +758,15 @@ function Row({
   )
 }
 
-function PageHeader({ title, onBack }: { title: string; onBack: () => void }) {
+function PageHeader({
+  title,
+  onBack,
+  action,
+}: {
+  title: string
+  onBack: () => void
+  action?: ReactNode
+}) {
   const { t } = useTranslation('session')
   return (
     <div className="mb-0.5 grid h-8 grid-cols-[28px_1fr_28px] items-center">
@@ -698,7 +774,33 @@ function PageHeader({ title, onBack }: { title: string; onBack: () => void }) {
         <Glyph icon={ArrowLeft01Icon} size={15} />
       </Button>
       <span className="truncate text-center text-menu font-medium">{title}</span>
+      {action ?? <span aria-hidden />}
     </div>
+  )
+}
+
+function RefreshBranchesButton({
+  phase,
+  busy,
+  onRefresh,
+}: {
+  phase: RefreshPhase
+  busy: boolean
+  onRefresh: () => void
+}) {
+  const { t } = useTranslation('session')
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={t('worktree.refreshBranches')}
+      aria-busy={phase === 'turning'}
+      title={t('worktree.refreshBranches')}
+      disabled={busy}
+      onClick={onRefresh}
+    >
+      <RefreshIcon phase={phase} className="size-3.5" />
+    </Button>
   )
 }
 
@@ -709,6 +811,9 @@ function LocalBranchPage({
   switchingBranch,
   busy,
   switchError,
+  refreshPhase,
+  refreshBusy,
+  onRefresh,
   onRetry,
   onBack,
   onSwitch,
@@ -721,6 +826,9 @@ function LocalBranchPage({
   switchingBranch: string | null
   busy: boolean
   switchError: LocalBranchSwitchFailure | null
+  refreshPhase: RefreshPhase
+  refreshBusy: boolean
+  onRefresh: () => void
   onRetry: () => void
   onBack: () => void
   onSwitch: (branch: string, create: boolean) => void
@@ -746,7 +854,13 @@ function LocalBranchPage({
 
   return (
     <>
-      <PageHeader title={t('worktree.switchBranch')} onBack={onBack} />
+      <PageHeader
+        title={t('worktree.switchBranch')}
+        onBack={onBack}
+        action={
+          <RefreshBranchesButton phase={refreshPhase} busy={refreshBusy} onRefresh={onRefresh} />
+        }
+      />
       {runningLocal > 0 && (
         <p
           data-slot="local-running-warning"
@@ -945,6 +1059,9 @@ function BasePage({
   base,
   loaded,
   label,
+  refreshPhase,
+  refreshBusy,
+  onRefresh,
   onRetry,
   onBack,
   onChoose,
@@ -953,6 +1070,9 @@ function BasePage({
   base: string | null
   loaded: Loaded
   label: (value: string | null) => string
+  refreshPhase: RefreshPhase
+  refreshBusy: boolean
+  onRefresh: () => void
   onRetry: () => void
   onBack: () => void
   onChoose: (value: string) => void
@@ -991,7 +1111,13 @@ function BasePage({
 
   return (
     <>
-      <PageHeader title={t('worktree.basedOn')} onBack={onBack} />
+      <PageHeader
+        title={t('worktree.basedOn')}
+        onBack={onBack}
+        action={
+          <RefreshBranchesButton phase={refreshPhase} busy={refreshBusy} onRefresh={onRefresh} />
+        }
+      />
       {loaded?.error ? (
         <div className="flex flex-col items-start gap-2 px-1.5 pt-1 pb-1.5">
           <p className="text-meta text-danger" title={loaded.error}>

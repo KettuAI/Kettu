@@ -691,6 +691,7 @@
       "componentLock": "a path component ends with \".lock\""
     },
     "baseNotFound": "Base {{base}} not found",
+    "baseDiverged": "{{base}} has diverged from {{upstream}}. Pull or rebase it first, or turn off auto-pull.",
     "outsideRoot": "Worktree folder outside its root",
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "changedSinceInspected": "The worktree changed since it was inspected",

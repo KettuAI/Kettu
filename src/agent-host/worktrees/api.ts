@@ -17,6 +17,8 @@ export interface WorktreeRequest {
   root: string | null
   /** The ref to cut from, as the user or the caller named it. */
   base: string
+  /** Fetch and fast-forward `base` from its remote/upstream before cutting the worktree. */
+  syncBase?: boolean
   /** A branch name the user wrote, used as it is once it passes the checks. */
   branch?: string
   /** Explicit source repository roots selected for a multi-repository worktree. */

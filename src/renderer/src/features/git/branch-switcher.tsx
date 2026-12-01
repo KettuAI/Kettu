@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { TFunction } from 'i18next'
 import {
   Add01Icon,
@@ -9,6 +9,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BranchInfo, BranchList, GitStatus } from '@shared/git'
+import { useRefresh } from '@renderer/components/refresh'
+import { RefreshIcon } from '@renderer/components/refresh-icon'
 import {
   Combobox,
   ComboboxCollection,
@@ -21,17 +23,17 @@ import {
   ComboboxSeparator,
   useComboboxFilter,
 } from '@renderer/components/ui/combobox'
-import { InputGroupAddon } from '@renderer/components/ui/input-group'
+import { InputGroupAddon, InputGroupButton } from '@renderer/components/ui/input-group'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
-import { openGitDialog } from '@renderer/stores/git'
+import { openGitDialog, useGitStore } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { runStep } from './steps'
+import { BranchRefreshPartialError, refreshBranchList, runStep } from './steps'
 import { isBranchName, recentBranches, sameFolder } from './switcher-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -70,6 +72,12 @@ export function BranchSwitcher({
   const { projectPath } = status
   const current = status.head.detached ? null : status.head.branch
   const { defaultBranch } = status
+  const runningGit = useGitStore((s) => s.running[projectPath] ?? null)
+  const refresh = useRefresh({ busy: runningGit?.kind === 'fetch' })
+  const projectRef = useRef(projectPath)
+  useEffect(() => {
+    projectRef.current = projectPath
+  }, [projectPath])
 
   useEffect(() => {
     if (!open) return
@@ -82,6 +90,28 @@ export function BranchSwitcher({
       live = false
     }
   }, [open, projectPath])
+
+  const refreshBusy = refresh.phase === 'turning' || runningGit !== null
+  const refreshBranches = () => {
+    if (refreshBusy) return
+    const targetProject = projectPath
+    const hasRemote = Boolean(status.remote || (loaded?.list?.remotes.length ?? 0) > 0)
+    void refresh
+      .run(async () => {
+        try {
+          const list = await refreshBranchList(targetProject, hasRemote)
+          if (projectRef.current === targetProject) setLoaded({ list, error: null })
+        } catch (error) {
+          if (error instanceof BranchRefreshPartialError) {
+            if (projectRef.current === targetProject) setLoaded({ list: error.list, error: null })
+          } else if (projectRef.current === targetProject) {
+            setLoaded({ list: null, error: errorMessage(error) })
+          }
+          throw error
+        }
+      })
+      .catch(() => {})
+  }
 
   const byName = useMemo(
     () => new Map((loaded?.list?.branches ?? []).map((b) => [b.name, b])),
@@ -166,6 +196,20 @@ export function BranchSwitcher({
         >
           <InputGroupAddon>
             <Glyph icon={Search01Icon} className="size-3.5" />
+          </InputGroupAddon>
+          <InputGroupAddon align="inline-end">
+            <InputGroupButton
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t('switcher.refresh')}
+              aria-busy={refresh.phase === 'turning'}
+              title={t('switcher.refresh')}
+              disabled={refreshBusy}
+              onClick={refreshBranches}
+            >
+              <RefreshIcon phase={refresh.phase} className="size-3.5" />
+            </InputGroupButton>
           </InputGroupAddon>
         </ComboboxInput>
         <ComboboxList className="max-h-[min(--spacing(90),calc(var(--available-height)---spacing(12)))] p-0">
