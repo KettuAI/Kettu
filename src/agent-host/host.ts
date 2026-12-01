@@ -86,6 +86,8 @@ import type {
 import type { ArtifactExportFormat } from '@shared/artifact-types'
 import type { ComputerFrame } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { limitsForModel } from '@shared/plan-limits'
+import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -3089,11 +3091,26 @@ export class AgentHost {
     let sessionId: string | undefined
     if (notice.level === 'reached') {
       const failed = this.lastFailed.get(notice.agentId)
-      if (failed && now - failed.at < LIMIT_FAILED_WITHIN_MS) {
-        sessionId = failed.sessionId
-        this.stoppedBy.set(notice.key, sessionId)
-        if (this.sessions.has(sessionId)) {
-          this.sessions.turnLimited(sessionId, this.agents.status(notice.agentId), notice.limit)
+      if (
+        failed &&
+        now - failed.at < LIMIT_FAILED_WITHIN_MS &&
+        this.sessions.has(failed.sessionId)
+      ) {
+        const status = this.agents.status(notice.agentId)
+        const model = sessionModel(
+          this.agentOptions.get(notice.agentId) ?? undefined,
+          this.sessions.summary(failed.sessionId).model,
+        )
+        const candidates = status.limits.some((limit) => limit.window === notice.limit.window)
+          ? status.limits
+          : [...status.limits, notice.limit]
+        const applies = limitsForModel(candidates, model).some(
+          (limit) => limit.window === notice.limit.window,
+        )
+        if (applies) {
+          sessionId = failed.sessionId
+          this.stoppedBy.set(notice.key, sessionId)
+          this.sessions.turnLimited(sessionId, status, notice.limit)
         }
       }
     } else if (notice.level === 'reset') {

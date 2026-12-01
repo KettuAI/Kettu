@@ -4,7 +4,7 @@
 
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
-import { limitsForModel } from '@shared/plan-limits'
+import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { StepPick } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
@@ -65,10 +65,10 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
         kettu: status.kettuServer?.runs !== false,
         models,
         efforts: choicesOf(levelOption(options, null)),
-        limits: (value: string | null) =>
-          value === null || !model
-            ? [...status.limits]
-            : limitsForModel(status.limits, { ...model, value }),
+        limits: (value: string | null) => {
+          const selected = modelOptionForValue(model, value)
+          return selected ? limitsForModel(status.limits, selected) : [...status.limits]
+        },
         // A step names a tool by its name or its Marketplace entry's id.
         skills: new Set(
           sources.marketplace.skills.filter((s) => s.on).flatMap((s) => [s.name, s.id]),
