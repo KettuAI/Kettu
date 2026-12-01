@@ -468,6 +468,21 @@ export function PromptCacheDropNotice({ label }: { label: string }) {
   )
 }
 
+export function WebLinkPreviews({ label }: { label: string }) {
+  const checked = useSettings().thread.webLinkPreviews ?? DEFAULT_SETTINGS.thread.webLinkPreviews
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { webLinkPreviews: v } })}
+      />
+    </>
+  )
+}
+
 export function ThoughtExpandChoice({ label }: { label: string }) {
   const { t } = useTranslation('settings')
   const value = useSettings().thread.thoughtExpand

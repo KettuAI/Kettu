@@ -89,6 +89,7 @@ export interface SettingsFile {
     openLinksIn: OpenLinksIn // where a click on a link in a reply opens it
     // By site: its registrable domain, or the whole host when that is the domain. Replaced whole.
     alwaysOpenIn: Record<string, LinkDestination>
+    webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
   }
   appearance: {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
@@ -417,6 +418,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     confirmLinks: true,
     openLinksIn: 'browser',
     alwaysOpenIn: {},
+    webLinkPreviews: true,
   },
   appearance: {
     theme: 'system',

@@ -756,3 +756,28 @@ describe('WebSettings host remote read-only vs writable sync', () => {
     expect(fake.request).toHaveBeenCalledTimes(callsBeforeClient)
   })
 })
+
+describe('web link previews persistence in WebSettings', () => {
+  it('defaults to true, persists false in browser storage without calling the host, and restores on reload', async () => {
+    const storage = memoryStorage()
+    const web = new WebSettings(storage, 20)
+    expect(web.current().thread.webLinkPreviews).toBe(true)
+
+    const updated = await web.update({ thread: { webLinkPreviews: false } })
+    expect(updated.thread.webLinkPreviews).toBe(false)
+
+    const reloaded = new WebSettings(storage, 20)
+    expect(reloaded.current().thread.webLinkPreviews).toBe(false)
+
+    // Merging host settings preserves the browser's own webLinkPreviews choice.
+    reloaded.takeHost(hostSettingsPart(DEFAULT_SETTINGS))
+    expect(reloaded.current().thread.webLinkPreviews).toBe(false)
+
+    // Invalid stored values fall back to true.
+    const corrupted = new WebSettings(
+      memoryStorage({ 'kettu.settings': JSON.stringify({ thread: { webLinkPreviews: 'nope' } }) }),
+      20,
+    )
+    expect(corrupted.current().thread.webLinkPreviews).toBe(true)
+  })
+})

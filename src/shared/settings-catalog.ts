@@ -594,6 +594,17 @@ const ENTRIES = {
       choices(AUTO_EXPAND_DEPTHS, (depth) => `general.autoExpandDepth.${depth}`),
     ),
   },
+  'general.web-link-previews': {
+    section: 'general',
+    row: 'web-link-previews',
+    group: 'general.groups.thread',
+    name: 'general.webLinkPreviews.name',
+    description: 'general.webLinkPreviews.description',
+    keywords: 'general.webLinkPreviews.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'webLinkPreviews', (file) => file.thread.webLinkPreviews),
+  },
   'general.open-at-login': {
     section: 'general',
     row: 'open-at-login',

@@ -2022,3 +2022,37 @@ describe('terminal Ctrl+C / Ctrl+V copy and paste setting', () => {
     }
   })
 })
+
+describe('web link previews setting', () => {
+  it('defaults to true, loads stored booleans, and falls back to true on invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.webLinkPreviews).toBe(true)
+    await save({ version: 1, thread: { webLinkPreviews: false } })
+    expect((await SettingsStore.load(dir)).get().thread.webLinkPreviews).toBe(false)
+    await save({ version: 1, thread: { webLinkPreviews: true } })
+    expect((await SettingsStore.load(dir)).get().thread.webLinkPreviews).toBe(true)
+    for (const bad of ['no', 0, null, {}]) {
+      await save({ version: 1, thread: { webLinkPreviews: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.webLinkPreviews).toBe(true)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ thread: { webLinkPreviews: false } })
+    expect(patch).toEqual({ thread: { webLinkPreviews: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.webLinkPreviews).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.webLinkPreviews).toBe(
+      false,
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.webLinkPreviews).toBe(false)
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { webLinkPreviews: bad } })).toThrow()
+    }
+  })
+})

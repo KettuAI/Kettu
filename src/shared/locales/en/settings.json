@@ -165,6 +165,11 @@
       "details": "Details",
       "full": "Full"
     },
+    "webLinkPreviews": {
+      "name": "Automatic web link previews",
+      "description": "Fetch page titles, descriptions and cover images for public web links in replies as they scroll into view. Turn off to show plain links without background requests.",
+      "keywords": "web link preview previews open graph og card metadata url automatic fetch privacy"
+    },
     "cloud": {
       "name": "Use Kettu cloud",
       "note": "The services Kettu runs, with a free Kettu account: the relay that reaches this computer from anywhere, iPhone notifications, the web app, sharing to Kettu and problem reports.",

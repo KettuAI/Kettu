@@ -1,7 +1,9 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { PluginLinkCard } from '@shared/plugin-refs'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { hostAt } from '@renderer/lib/host'
+import { useSettingsStore } from './settings-store'
 
 export type WebPreviewState =
   { status: 'loading' } | { status: 'ready'; card: PluginLinkCard } | { status: 'failed' }
@@ -36,7 +38,14 @@ function setPreview(key: string, next: WebPreviewState): void {
   })
 }
 
+function webLinkPreviewsEnabled(
+  settings: SettingsFile = useSettingsStore.getState().settings,
+): boolean {
+  return settings.thread.webLinkPreviews ?? DEFAULT_SETTINGS.thread.webLinkPreviews
+}
+
 function lookUp(hostId: string | null, url: string): void {
+  if (!webLinkPreviewsEnabled()) return
   const key = previewKey(hostId, url)
   if (inFlight.has(key) || useWebPreviewsStore.getState().cards[key] !== undefined) return
   inFlight.add(key)
@@ -54,19 +63,21 @@ function lookUp(hostId: string | null, url: string): void {
 }
 
 /**
- * Automatic metadata card for an ordinary public web link. Returns null while loading or on
- * failure so the link keeps its default plain appearance and tooltip.
+ * Automatic metadata card for an ordinary public web link. Returns null while disabled, loading,
+ * or on failure so the link keeps its default plain appearance and tooltip.
  */
 export function useWebPreviewCard(
   hostId: string | null,
   url: string,
   wanted: boolean,
 ): PluginLinkCard | null {
-  const key = wanted ? previewKey(hostId, url) : ''
+  const enabled = useSettingsStore((s) => webLinkPreviewsEnabled(s.settings))
+  const active = wanted && enabled
+  const key = active ? previewKey(hostId, url) : ''
   const state = useWebPreviewsStore((s) => (key ? s.cards[key] : undefined))
   const missing = state === undefined
   useEffect(() => {
-    if (wanted && missing) lookUp(hostId, url)
-  }, [wanted, missing, hostId, url])
-  return state?.status === 'ready' ? state.card : null
+    if (active && missing) lookUp(hostId, url)
+  }, [active, missing, hostId, url])
+  return active && state?.status === 'ready' ? state.card : null
 }

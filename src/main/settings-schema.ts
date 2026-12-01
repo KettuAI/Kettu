@@ -291,6 +291,7 @@ const SECTION_FIELDS = {
     confirmLinks: isBoolean,
     openLinksIn: oneOf('browser', 'session', 'ask'),
     alwaysOpenIn: isLinkSites,
+    webLinkPreviews: isBoolean,
   },
   appearance: {
     theme: oneOf('system', 'light', 'dark'),
