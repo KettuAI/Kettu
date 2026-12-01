@@ -369,6 +369,55 @@ describe('prepared session options across worktree switches and lifecycle', () =
     expect(picksOf(useAgentOptionsStore.getState(), null, 'claude-code')).toBeUndefined()
   })
 
+  it('drops previous draft mode picks when switching between top-level and sub-session prepare targets', async () => {
+    const topPrep = preparedSummary('prep-top', 'claude-code', repo, claudeConfig('acceptEdits'))
+    const subPrep = {
+      ...preparedSummary('prep-sub', 'claude-code', repo, claudeConfig('bypassPermissions'), 2),
+      parentId: 'parent-1',
+    } as SessionSummary
+    const topAgain = preparedSummary(
+      'prep-top-2',
+      'claude-code',
+      repo,
+      claudeConfig('acceptEdits'),
+      3,
+    )
+    const prepareCalls: Record<string, unknown>[] = []
+
+    hostMock.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.prepare') {
+        prepareCalls.push(params)
+        if (params.parentId === 'parent-1') return subPrep
+        return prepareCalls.length === 1 ? topPrep : topAgain
+      }
+      if (method === 'sessions.discard') return undefined
+      return undefined
+    })
+
+    // Start on a top-level draft whose prepared mode is acceptEdits.
+    prepareFor({ hostId: null, agentId: 'claude-code', projectPath: repo, parentId: null })
+    await vi.waitFor(() =>
+      expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-top'),
+    )
+
+    // Enter a sub-session for parent-1: must NOT copy the top-level acceptEdits mode into picks
+    // so the host inherits parent-1's permission mode cleanly.
+    prepareFor({ hostId: null, agentId: 'claude-code', projectPath: repo, parentId: 'parent-1' })
+    await vi.waitFor(() =>
+      expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-sub'),
+    )
+    expect(prepareCalls[1]?.parentId).toBe('parent-1')
+    expect((prepareCalls[1]?.options as Record<string, unknown> | undefined)?.mode).toBeUndefined()
+
+    // Leave back to a top-level draft: must NOT copy the sub-session's inherited Full access mode.
+    prepareFor({ hostId: null, agentId: 'claude-code', projectPath: repo, parentId: null })
+    await vi.waitFor(() =>
+      expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prep-top-2'),
+    )
+    expect(prepareCalls[2]?.parentId).toBeUndefined()
+    expect((prepareCalls[2]?.options as Record<string, unknown> | undefined)?.mode).toBeUndefined()
+  })
+
   it('flushes picks made while preparing strictly one by one in model -> thought_level -> mode order', async () => {
     const agyConfig = (model = 'gemini', thought = 'medium', mode = 'default'): ConfigOption[] => [
       select('model', 'model', model, ['gemini', 'claude']),

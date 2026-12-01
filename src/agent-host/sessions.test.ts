@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
+import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager } from './agents'
@@ -24,6 +24,7 @@ import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools } from './session-tools'
+import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
   fallbackTitle,
   SessionManager,
@@ -1681,7 +1682,7 @@ describe('preserving prepared session options when creating a worktree session',
     }
   }
 
-  it('carries prepared mode and non-remembered options into a new worktree without remembering mode', async () => {
+  it('carries prepared mode and non-remembered options into a new worktree while honoring explicit settings startModes', async () => {
     const repo = path.join(dir, 'repo')
     const wt1 = path.join(dir, 'wt-1')
     const wt2 = path.join(dir, 'wt-2')
@@ -1742,8 +1743,9 @@ describe('preserving prepared session options when creating a worktree session',
     )
     expect(agent.configs.get('acp-2')?.find((o) => o.id === 'sandbox_net')?.value).toBe('on')
 
-    // One-off mode and non-remembered options must not be remembered for subsequent sessions.
-    expect(optionsStore.rememberedOf('claude-code')).toEqual({})
+    // Permission mode is remembered while non-remembered options (category: 'other') stay one-off;
+    // explicit Settings > Agents startModes still governs subsequent sessions below.
+    expect(optionsStore.rememberedOf('claude-code')).toEqual({ mode: 'bypassPermissions' })
     await sessions.discard(prep.id)
 
     const next = await sessions.create(
@@ -7567,7 +7569,11 @@ describe('SessionManager workflow model inheritance', () => {
       task: { taskId: 't-000000000001', stepId: 'build', roundId: 'r1-000001' },
     })
     expect(stepInputOptions).toEqual({ model: 'sonnet', effort: 'low' })
-    expect(optionsStore.rememberedOf('claude-code')).toEqual({ model: 'opus', effort: 'high' })
+    expect(optionsStore.rememberedOf('claude-code')).toEqual({
+      mode: 'bypassPermissions',
+      model: 'opus',
+      effort: 'high',
+    })
 
     // Reloaded/closed source session restores both model and effort from the persisted thread,
     // and still falls back to record.model if the thread store is unavailable.
@@ -8705,5 +8711,443 @@ describe('Antigravity full-access switching under prompts, background work, and 
     } finally {
       await fx.cleanup()
     }
+  })
+})
+
+describe('sub-session permission inheritance and per-agent mode memory (#3400)', () => {
+  type Harness = 'claude-code' | 'codex' | 'antigravity' | 'deepseek' | 'opencode'
+
+  const CHOICES: Record<Harness, readonly string[]> = {
+    'claude-code': ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'],
+    codex: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
+    antigravity: ['default', 'accept-edits', 'auto', 'plan', 'dangerously-skip-permissions'],
+    deepseek: ['plan', 'read-only', 'workspace-write', 'danger-full-access'],
+    opencode: ['plan', 'build'],
+  }
+
+  const INITIAL: Record<Harness, string> = {
+    'claude-code': 'default',
+    codex: 'agent',
+    antigravity: 'default',
+    deepseek: 'workspace-write',
+    opencode: 'plan',
+  }
+
+  function makeModeOption(value: string, choices: readonly string[]): ConfigOption {
+    return {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: choices.map((c) => ({ value: c, name: c })),
+    }
+  }
+
+  async function createMultiHarnessFixture(opts?: {
+    startModes?: Partial<Record<AgentId, string>>
+    choicesOverride?: Partial<Record<Harness, readonly string[]>>
+    offersFullAccess?: (id: Harness) => boolean
+  }) {
+    const db = ThreadDb.open(path.join(dir, `threads-3400-${Math.random()}.db`), log)
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      write: async (id, change) => {
+        db.write(id, change)
+      },
+      remove: async (ids) => {
+        db.remove(ids)
+      },
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    let nextId = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const newCalls: { agentId: Harness; fullAccess?: boolean }[] = []
+    const prompted: string[] = []
+
+    const makeRuntime = (agentId: Harness) => {
+      const connection = {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        close: () => {},
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+        offersFullAccess: () => opts?.offersFullAccess?.(agentId) ?? agentId !== 'opencode',
+        newSession: vi.fn(async (_cwd: string, sessionOpts?: SessionOptions) => {
+          const acpId = `${agentId}-${++nextId}`
+          newCalls.push({ agentId, fullAccess: sessionOpts?.fullAccess })
+          const choices = opts?.choicesOverride?.[agentId] ?? CHOICES[agentId]
+          const initial =
+            agentId === 'antigravity' && sessionOpts?.fullAccess
+              ? 'dangerously-skip-permissions'
+              : INITIAL[agentId]
+          const config = [makeModeOption(initial, choices)]
+          configs.set(acpId, config)
+          return { sessionId: acpId, config }
+        }),
+        setConfigOption: vi.fn(async (acpId: string, optionId: string, value: string | boolean) => {
+          const current = configs.get(acpId) ?? []
+          const next = current.map((o) => (o.id === optionId ? { ...o, value } : o))
+          configs.set(acpId, next)
+          return next
+        }),
+        loadSession: async () => ({ config: [] }),
+        resumeSession: async (acpId: string) => ({ config: configs.get(acpId) ?? [] }),
+        listSessions: async () => ({ sessions: [], nextCursor: null }),
+        cancel: async () => {},
+        prompt: vi.fn(async (acpId: string) => {
+          prompted.push(acpId)
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        }),
+      }
+      return {
+        agentId,
+        kettu: false,
+        init: {
+          name: agentId,
+          version: '1.0.0',
+          capabilities: {
+            loadSession: true,
+            listSessions: true,
+            resumeSession: true,
+            closeSession: false,
+            deleteSession: false,
+            forkSession: false,
+            forkAtMessage: false,
+            ownTitles: null,
+            logout: false,
+            steering: false,
+            mcpHttp: true,
+            mcpSse: false,
+            mcpStdio: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+          authMethods: [],
+          raw: null,
+        },
+        connection,
+      }
+    }
+
+    const runtimes: Record<Harness, ReturnType<typeof makeRuntime>> = {
+      'claude-code': makeRuntime('claude-code'),
+      codex: makeRuntime('codex'),
+      antigravity: makeRuntime('antigravity'),
+      deepseek: makeRuntime('deepseek'),
+      opencode: makeRuntime('opencode'),
+    }
+
+    const agents = {
+      has: (id: string) => id in runtimes,
+      name: (id: Harness) => id,
+      assertEnabled: () => {},
+      isDisabled: () => false,
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: (id: Harness) => opts?.offersFullAccess?.(id) ?? id !== 'opencode',
+      status: (id: Harness) => ({ capabilities: runtimes[id].init.capabilities, limits: [] }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: (id: Harness) => runtimes[id],
+      ensureReady: async (id: Harness) => runtimes[id],
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        hostId: 'host-local',
+        agents,
+        threads,
+        options: optionsStore,
+        settings: { startModes: opts?.startModes ?? {} },
+        timings: { flushMs: 0, checkpointMs: 10 },
+      },
+    )
+    await sessions.load()
+    return { sessions, optionsStore, db, newCalls, prompted }
+  }
+
+  it('inherits parent permission mode for UI sub-sessions across prepare/create, same and cross harness, closed parents, and explicit overrides without polluting global memory', async () => {
+    const repo = path.join(dir, 'repo-subsession-inherit')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db, newCalls } = await createMultiHarnessFixture()
+    try {
+      const parent = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+      await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
+
+      // 1. UI prepare for a same-agent child inherits Full access (with fullAccess: true on launch).
+      const prepSame = await sessions.prepare(
+        { agentId: 'claude-code', projectPath: repo, parentId: parent.id },
+        'win-1',
+      )
+      expect(prepSame.prepared?.config.find((o) => o.id === 'mode')?.value).toBe(
+        'bypassPermissions',
+      )
+      expect(newCalls.at(-1)).toEqual({ agentId: 'claude-code', fullAccess: true })
+      await sessions.discard(prepSame.id)
+
+      // 2. UI prepare & create for cross-agent children map Full access cleanly without polluting
+      // the target agent's global remembered mode.
+      const prepCodex = await sessions.prepare(
+        { agentId: 'codex', projectPath: repo, parentId: parent.id },
+        'win-1',
+      )
+      expect(prepCodex.prepared?.config.find((o) => o.id === 'mode')?.value).toBe(
+        'agent-full-access',
+      )
+      expect(optionsStore.rememberedOf('codex')).toEqual({})
+      await sessions.discard(prepCodex.id)
+
+      const agyChild = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        parentId: parent.id,
+      })
+      expect((await sessions.toolMode(agyChild.id))?.id).toBe('dangerously-skip-permissions')
+      expect(newCalls.at(-1)).toEqual({ agentId: 'antigravity', fullAccess: true })
+      expect(optionsStore.rememberedOf('antigravity')).toEqual({})
+
+      // 3. Explicit user override on child creation is respected.
+      const explicitChild = await sessions.create({
+        agentId: 'codex',
+        projectPath: repo,
+        parentId: parent.id,
+        options: { mode: 'read-only' },
+      })
+      expect((await sessions.toolMode(explicitChild.id))?.id).toBe('read-only')
+
+      // 4. Lower parent mode clamps cross-harness without ever widening (Claude auto rank 3 ->
+      // DeepSeek workspace-write rank 2, never danger-full-access rank 4).
+      await sessions.setConfigOption(parent.id, 'mode', 'auto')
+      const dshChild = await sessions.create({
+        agentId: 'deepseek',
+        projectPath: repo,
+        parentId: parent.id,
+      })
+      expect((await sessions.toolMode(dshChild.id))?.id).toBe('workspace-write')
+
+      // 5. Unranked target (opencode) does not crash when spawned from a ranked parent.
+      const opencodeChild = await sessions.create({
+        agentId: 'opencode',
+        projectPath: repo,
+        parentId: parent.id,
+      })
+      expect((await sessions.toolMode(opencodeChild.id))?.id).toBe('plan')
+
+      // 6. Persisted closed parent still passes its effective permission mode to new children.
+      await sessions.setConfigOption(parent.id, 'mode', 'acceptEdits')
+      await sessions.flush()
+      await sessions.close(parent.id)
+      const childFromClosed = await sessions.create({
+        agentId: 'codex',
+        projectPath: repo,
+        parentId: parent.id,
+      })
+      expect((await sessions.toolMode(childFromClosed.id))?.id).toBe('workspace-write')
+    } finally {
+      await sessions.flush()
+      await optionsStore.flush()
+      db.close()
+    }
+  })
+
+  it('remembers last-used permission mode per agent across new sessions, updates on reset to default, and falls back cleanly when stale', async () => {
+    const repo = path.join(dir, 'repo-mode-memory')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db, newCalls, prompted } = await createMultiHarnessFixture()
+    try {
+      // 1. Changing mode in an active session remembers it per agent for future new sessions.
+      const firstClaude = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+      await sessions.setConfigOption(firstClaude.id, 'mode', 'bypassPermissions')
+      expect(optionsStore.rememberedOf('claude-code')).toEqual({ mode: 'bypassPermissions' })
+
+      const firstCodex = await sessions.create({ agentId: 'codex', projectPath: repo })
+      await sessions.setConfigOption(firstCodex.id, 'mode', 'workspace-write')
+      expect(optionsStore.rememberedOf('codex')).toEqual({ mode: 'workspace-write' })
+
+      // Next prepared & created sessions default to each agent's remembered mode independently.
+      const prepClaude = await sessions.prepare(
+        { agentId: 'claude-code', projectPath: repo },
+        'win-1',
+      )
+      expect(prepClaude.prepared?.config.find((o) => o.id === 'mode')?.value).toBe(
+        'bypassPermissions',
+      )
+      expect(newCalls.at(-1)).toEqual({ agentId: 'claude-code', fullAccess: true })
+      await sessions.discard(prepClaude.id)
+
+      const nextCodex = await sessions.create({ agentId: 'codex', projectPath: repo })
+      expect((await sessions.toolMode(nextCodex.id))?.id).toBe('workspace-write')
+
+      // 2. Explicitly resetting back to the agent's own default updates remembered mode.
+      const resetClaude = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { mode: 'default' },
+      })
+      expect((await sessions.toolMode(resetClaude.id))?.id).toBe('default')
+      expect(optionsStore.rememberedOf('claude-code')).toEqual({ mode: 'default' })
+
+      const afterReset = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+      expect((await sessions.toolMode(afterReset.id))?.id).toBe('default')
+
+      // 3. Stale/unavailable remembered mode falls back gracefully to the agent default without
+      // holding the first prompt or emitting a spurious notice.
+      optionsStore.started('antigravity', [makeModeOption('default', ['default', 'obsolete-mode'])])
+      optionsStore.chose(
+        'antigravity',
+        makeModeOption('default', ['default', 'obsolete-mode']),
+        'obsolete-mode',
+        [makeModeOption('obsolete-mode', ['default', 'obsolete-mode'])],
+      )
+      expect(optionsStore.rememberedOf('antigravity')).toEqual({ mode: 'obsolete-mode' })
+
+      const prepAgy = await sessions.prepare({ agentId: 'antigravity', projectPath: repo }, 'win-1')
+      expect(prepAgy.prepared?.config.find((o) => o.id === 'mode')?.value).toBe('default')
+      expect(prepAgy.prepared?.notices).toEqual([])
+      await sessions.discard(prepAgy.id)
+
+      const agyWithPrompt = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Hello' }],
+      })
+      expect((await sessions.toolMode(agyWithPrompt.id))?.id).toBe('default')
+      await vi.waitFor(() => expect(prompted.length).toBeGreaterThan(0))
+      const agySnap = await sessions.open(agyWithPrompt.id)
+      expect(agySnap.session.queuePaused).toBe(false)
+
+      // 4. Scoped sessions never inherit a remembered Full access mode.
+      await sessions.setConfigOption(firstClaude.id, 'mode', 'bypassPermissions')
+      const scoped = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        scope: { level: 'read', web: false },
+      })
+      expect((await sessions.toolMode(scoped.id))?.id).toBe('default')
+    } finally {
+      await sessions.flush()
+      await optionsStore.flush()
+      db.close()
+    }
+  })
+
+  it('remembers synthetic legacy mode selections (SYNTHETIC_MODE_ID) across sessions', async () => {
+    const repo = path.join(dir, 'repo-synthetic-mode')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    let nextId = 0
+    const modes = new Map<string, string>()
+    const setModeMock = vi.fn(async (acpId: string, value: string) => {
+      modes.set(acpId, value)
+    })
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => {
+        const acpId = `syn-${++nextId}`
+        modes.set(acpId, 'ask')
+        return {
+          sessionId: acpId,
+          config: [
+            {
+              id: SYNTHETIC_MODE_ID,
+              name: 'Mode',
+              category: 'mode' as const,
+              type: 'select' as const,
+              value: 'ask',
+              choices: [
+                { value: 'ask', name: 'Ask' },
+                { value: 'auto', name: 'Auto' },
+              ],
+            },
+          ],
+        }
+      }),
+      setMode: setModeMock,
+      setConfigOption: vi.fn(async () => []),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+    }
+    const runtime = {
+      agentId: 'gemini' as const,
+      kettu: false,
+      init: {
+        name: 'gemini',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: false,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: false,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'Gemini',
+      assertEnabled: () => {},
+      isDisabled: () => false,
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, options: optionsStore })
+    await sessions.load()
+
+    const first = await sessions.create({ agentId: 'gemini', projectPath: repo })
+    await sessions.setConfigOption(first.id, SYNTHETIC_MODE_ID, 'auto')
+    expect(optionsStore.rememberedOf('gemini')).toEqual({ [SYNTHETIC_MODE_ID]: 'auto' })
+
+    const second = await sessions.create({ agentId: 'gemini', projectPath: repo })
+    expect((await sessions.toolMode(second.id))?.id).toBe('auto')
+    expect(setModeMock).toHaveBeenCalledWith('syn-2', 'auto')
+    await sessions.flush()
+    await optionsStore.flush()
   })
 })

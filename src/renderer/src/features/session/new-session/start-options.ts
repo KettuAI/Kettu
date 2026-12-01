@@ -97,12 +97,19 @@ export function noAgentCanStart(statuses: AgentStatus[]): NoAgentReason | null {
   return { reason: null, agents: [], harnesses: [] }
 }
 
-// The categories whose last chosen values carry over to the next session, as the host keeps them.
+// The categories whose last chosen values always carry over across all start surfaces.
 const REMEMBERED: ReadonlySet<ConfigOption['category']> = new Set([
   'model',
   'model_config',
   'thought_level',
 ])
+
+function isRememberedCategory(
+  category: ConfigOption['category'],
+  flags: Pick<StartFlags, 'startMode'>,
+): boolean {
+  return REMEMBERED.has(category) || (flags.startMode === true && category === 'mode')
+}
 
 function takes(option: ConfigOption, value: string | boolean): boolean {
   return isConfigValue(option, value)
@@ -121,11 +128,14 @@ function heldBy(
 }
 
 /**
- * How a new session's options are worked out: with `startMode`, the agent's start mode is applied;
- * with `prepared`, the prepared session's effective config stands under any unsettled `picks`.
+ * How a new session's options are worked out: with `startMode`, the agent's start mode and
+ * remembered permission mode apply; with `inheritedMode`, a sub-session inherits its parent's
+ * effective permission mode until explicitly overridden; with `prepared`, the prepared session's
+ * effective config stands under any unsettled `picks`.
  */
 export interface StartFlags {
   startMode?: boolean
+  inheritedMode?: { optionId: string; value: string } | null
   prepared?: readonly ConfigOption[]
 }
 
@@ -140,23 +150,30 @@ function startModeOf(entry: AgentOptions): { optionId: string; value: string } |
 
 /**
  * The options a new session with the agent starts with: the agent's own defaults, then the values
- * remembered from earlier sessions, then what New session set. With `startMode`, the mode is the
- * start mode the user chose for the agent, which only a pick of the mode overrides. A value the
- * option no longer takes is passed over. The level is the one the chosen model offered when last
- * seen, since an agent's levels can differ by model, and one it lacks moves to the nearest lower
- * level it offers.
+ * remembered from earlier sessions (including permission mode when `startMode` is enabled), then
+ * any explicit Settings > Agents start mode, then a sub-session's inherited parent permission
+ * mode, then what New session set. A value the option no longer takes is passed over. The level is
+ * the one the chosen model offered when last seen, since an agent's levels can differ by model,
+ * and one it lacks moves to the nearest lower level it offers.
  */
 export function startConfig(
   entry: AgentOptions,
   picks: OptionValues = {},
-  { startMode = false }: StartFlags = {},
+  { startMode = false, inheritedMode = null }: StartFlags = {},
 ): ConfigOption[] {
   const start = startMode ? startModeOf(entry) : null
+  const inherited = startMode ? inheritedMode : null
   const valueOf = (option: ConfigOption): string | boolean => {
     const pick = heldBy(option, picks[option.id])
     if (pick !== null) return pick
+    if (inherited?.optionId === option.id) {
+      const carried = heldBy(option, inherited.value)
+      if (carried !== null) return carried
+    }
     if (start?.optionId === option.id) return start.value
-    const remembered = REMEMBERED.has(option.category) ? entry.remembered[option.id] : undefined
+    const remembered = isRememberedCategory(option.category, { startMode })
+      ? entry.remembered[option.id]
+      : undefined
     return heldBy(option, remembered) ?? option.value
   }
   const model = entry.config.find((o) => o.category === 'model' && o.type === 'select')
@@ -245,6 +262,7 @@ export function startValues(
     !entry || entry.provisional ? [] : entry.config.map((o) => [o.id, o.value]),
   )
   const start = entry && flags.startMode ? startModeOf(entry) : null
+  const inherited = flags.startMode ? (flags.inheritedMode ?? null) : null
   const config = flags.prepared
     ? preparedConfig(flags.prepared, entry?.levels ?? {}, picks)
     : startConfig(entry!, picks, flags)
@@ -252,14 +270,25 @@ export function startValues(
   const ownModel = !model || config.find((o) => o.id === model.id)?.value === model.value
   const values: OptionValues = {}
   for (const option of config) {
-    const picked = start?.optionId === option.id && picks[option.id] === option.value
+    // For a sub-session without a prepared session, leave an unpicked inherited mode to the host
+    // so the host applies authoritative parent inheritance without overwriting global remembered mode.
+    if (
+      flags.prepared === undefined &&
+      inherited?.optionId === option.id &&
+      picks[option.id] === undefined
+    ) {
+      continue
+    }
+    const picked =
+      (start?.optionId === option.id || inherited?.optionId === option.id) &&
+      picks[option.id] === option.value
     const preparedMode = flags.prepared !== undefined && option.category === 'mode'
     const level = option.category === 'thought_level' && !ownModel
-    const overridesRemembered =
-      entry !== undefined &&
-      REMEMBERED.has(option.category) &&
-      entry.remembered[option.id] !== undefined &&
-      entry.remembered[option.id] !== option.value
+    const rememberedHeld =
+      entry !== undefined && isRememberedCategory(option.category, flags)
+        ? heldBy(option, entry.remembered[option.id])
+        : null
+    const overridesRemembered = rememberedHeld !== null && rememberedHeld !== option.value
     if (
       picked ||
       preparedMode ||

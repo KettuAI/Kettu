@@ -213,4 +213,74 @@ describe('start values with a prepared session', () => {
       'service-tier': 'default',
     })
   })
+
+  it('remembers permission mode when startMode is enabled, ignores it for non-startMode callers, and falls back when invalid', () => {
+    const rememberedFull: AgentOptions = {
+      ...CLAUDE_ENTRY,
+      remembered: { mode: 'bypassPermissions' },
+    }
+    // New session (startMode: true) defaults to the remembered mode.
+    expect(
+      startConfig(rememberedFull, {}, { startMode: true }).find((o) => o.id === 'mode')?.value,
+    ).toBe('bypassPermissions')
+    expect(startValues(rememberedFull, {}, { startMode: true })).toEqual({
+      mode: 'bypassPermissions',
+    })
+
+    // Non-startMode callers (routines / workflow pins) never inherit remembered permission mode.
+    expect(startConfig(rememberedFull).find((o) => o.id === 'mode')?.value).toBe('default')
+    expect(startValues(rememberedFull)).toEqual({})
+
+    // Picking the agent default overrides a remembered mode so the host updates its stored value.
+    expect(startValues(rememberedFull, { mode: 'default' }, { startMode: true })).toEqual({
+      mode: 'default',
+    })
+
+    // Explicit Settings startMode takes priority over remembered mode.
+    const pinnedStartMode: AgentOptions = { ...rememberedFull, startMode: 'acceptEdits' }
+    expect(
+      startConfig(pinnedStartMode, {}, { startMode: true }).find((o) => o.id === 'mode')?.value,
+    ).toBe('acceptEdits')
+
+    // Invalid remembered mode gracefully falls back to the agent default without sending stale values.
+    const staleRemembered: AgentOptions = {
+      ...CLAUDE_ENTRY,
+      remembered: { mode: 'obsolete-mode' },
+    }
+    expect(
+      startConfig(staleRemembered, {}, { startMode: true }).find((o) => o.id === 'mode')?.value,
+    ).toBe('default')
+    expect(startValues(staleRemembered, {}, { startMode: true })).toEqual({})
+  })
+
+  it('applies inherited parent mode for sub-sessions ahead of startMode/remembered and sends explicit overrides', () => {
+    const withSettingsAndRemembered: AgentOptions = {
+      ...CLAUDE_ENTRY,
+      startMode: 'acceptEdits',
+      remembered: { mode: 'plan' },
+    }
+    const inherited = { optionId: 'mode', value: 'bypassPermissions' }
+
+    expect(
+      startConfig(
+        withSettingsAndRemembered,
+        {},
+        { startMode: true, inheritedMode: inherited },
+      ).find((o) => o.id === 'mode')?.value,
+    ).toBe('bypassPermissions')
+
+    // Without a prepared session or explicit pick, omit inherited mode so the host applies it authoritatively.
+    expect(
+      startValues(withSettingsAndRemembered, {}, { startMode: true, inheritedMode: inherited }),
+    ).toEqual({})
+
+    // Explicit user pick (even matching agent default) overrides parent inheritance.
+    expect(
+      startValues(
+        withSettingsAndRemembered,
+        { mode: 'default' },
+        { startMode: true, inheritedMode: inherited },
+      ),
+    ).toEqual({ mode: 'default' })
+  })
 })

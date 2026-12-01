@@ -6,11 +6,13 @@
 import path from 'node:path'
 import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
+import { modeOptionIdFor } from '@shared/permission-modes'
 import type { HostSettings } from '@shared/settings'
 import { isAgentId, isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { peerSpeedOptionId } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
+import { SYNTHETIC_MODE_ID } from './session-updates'
 import { JsonFile, type LogFn } from './storage'
 
 export interface AgentOptionsFile {
@@ -18,8 +20,18 @@ export interface AgentOptionsFile {
   agents: Partial<Record<AgentId, AgentOptions>>
 }
 
-/** The categories whose values carry over to the next session; a mode never does. */
+/** The categories whose values carry over to the next session. */
 export const REMEMBERED_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set([
+  'mode',
+  'model',
+  'model_config',
+  'thought_level',
+])
+
+// Categories tracked for per-folder external default changes and provisional resumed-session caches.
+// Permission mode is excluded so launching with fullAccess does not look like an external folder change
+// and provisional caches keep signaling that the agent's own mode list has not been read yet.
+const FOLDER_DEFAULT_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set([
   'model',
   'model_config',
   'thought_level',
@@ -148,8 +160,8 @@ export class AgentOptionsStore {
   /**
    * The options of a session the agent loaded or resumed, at that session's values. With none
    * known, its model, model options and level stand in, marked provisional, until a new session
-   * reports the agent's defaults; a mode and the other options are left out, since they never
-   * carry over. They also add the model's levels.
+   * reports the agent's defaults; a mode and the other options are left out until a real new
+   * session reports the agent's own mode list. They also add the model's levels.
    */
   opened(agentId: AgentId, config: readonly ConfigOption[]): void {
     const current = this.byAgent.get(agentId)
@@ -163,7 +175,7 @@ export class AgentOptionsStore {
       })
       return
     }
-    const kept = config.filter((o) => REMEMBERED_CATEGORIES.has(o.category))
+    const kept = config.filter((o) => FOLDER_DEFAULT_CATEGORIES.has(o.category))
     if (kept.length === 0) return
     this.put({
       agentId,
@@ -203,6 +215,32 @@ export class AgentOptionsStore {
     const next = { ...current, remembered, levels: withLevels(current.levels, config) }
     const model = option.category === 'model' ? modelInUse(config) : null
     this.put(model ? withRecent(next, model) : next)
+  }
+
+  /**
+   * Clears any remembered permission mode for `agentId`, e.g. when the user explicitly changes or
+   * resets Settings > Agents > Mode for new sessions. Returns true when a remembered mode was removed.
+   */
+  forgetMode(agentId: AgentId): boolean {
+    const current = this.byAgent.get(agentId)
+    if (!current) return false
+    const modeIds = new Set<string>([SYNTHETIC_MODE_ID])
+    const canonical = modeOptionIdFor(agentId)
+    if (canonical !== null) modeIds.add(canonical)
+    for (const option of current.config) {
+      if (option.category === 'mode') modeIds.add(option.id)
+    }
+    let changed = false
+    const remembered = { ...current.remembered }
+    for (const id of modeIds) {
+      if (id in remembered) {
+        delete remembered[id]
+        changed = true
+      }
+    }
+    if (!changed) return false
+    this.put({ ...current, remembered })
+    return true
   }
 
   /**
@@ -309,7 +347,7 @@ function withDefaults(
   // The folder seen last goes to the end, so the oldest are dropped first.
   delete next[folderKey]
   next[folderKey] = Object.fromEntries(
-    config.filter((o) => REMEMBERED_CATEGORIES.has(o.category)).map((o) => [o.id, o.value]),
+    config.filter((o) => FOLDER_DEFAULT_CATEGORIES.has(o.category)).map((o) => [o.id, o.value]),
   )
   const keys = Object.keys(next)
   for (const key of keys.slice(0, Math.max(0, keys.length - MAX_FOLDERS))) delete next[key]

@@ -4466,8 +4466,11 @@ export class AgentHost {
     for (const agentId of agentIds as Set<AgentId>) {
       if (startModeIn(previous, agentId) === startModeIn(next, agentId)) continue
       this.sessions.startModeChanged(agentId)
+      const forgot = this.agentOptions.forgetMode(agentId)
       const entry = this.agentOptions.get(agentId)
-      if (entry) this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+      if (entry && !forgot) {
+        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+      }
     }
   }
 

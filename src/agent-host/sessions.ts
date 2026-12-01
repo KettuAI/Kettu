@@ -50,6 +50,7 @@ import {
   type StillRunning,
 } from '@shared/agent-host'
 import { isFullAccessMode, type HarnessId } from '@shared/agents'
+import { modeOptionIdFor, resolveInheritedParentMode } from '@shared/permission-modes'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
@@ -1117,6 +1118,12 @@ interface Live {
   listedTitleTimer: ReturnType<typeof setTimeout> | null
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
   startValues: Record<string, string | boolean>
+  /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
+  skipRememberKeys?: Set<string>
+  /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
+  rememberedModeKeys?: Set<string>
+  /** Mode option ids auto-inherited from a parent session, re-clamped against live `session/new` choices. */
+  inheritedModeKeys?: Set<string>
   /** A turn the host ended after a Stop the agent did not confirm, until its prompt is answered. */
   unansweredCancel: Turn | null
   /**
@@ -4561,16 +4568,16 @@ export class SessionManager {
     }
     this.touch(live.id)
     try {
-      const baseStart = {
+      const baseStart = this.scopedStartValues(params.bot.agentId, {
         ...this.deps.options?.rememberedOf(params.bot.agentId),
         ...(params.bot.model ? { model: params.bot.model } : {}),
         ...(params.bot.effort ? { thought_level: params.bot.effort } : {}),
-      }
+      })
       live.startValues = params.workspaceScoped
-        ? this.scopedStartValues(params.bot.agentId, baseStart)
+        ? baseStart
         : {
-            ...this.startModeOf(params.bot.agentId),
             ...baseStart,
+            ...this.startModeOf(params.bot.agentId),
           }
       await this.startNew(live)
     } catch (error) {
@@ -8108,28 +8115,74 @@ export class SessionManager {
     this.touch(live.id)
     if (newWorktree && worktree) this.prepareWorktree(projectPath, worktree)
     try {
-      // As a prepared session starts: the settings' start mode and the agent's remembered values,
-      // then the referenced prepared session's effective options when it could not be adopted,
-      // under what the caller picked explicitly. Scoped sessions never inherit Full access or
-      // override their asking mode from global defaults, and tool-/plugin-started sessions carry
-      // only their explicit options so stale remembered model_config values (such as a removed
-      // Codex speed tier) never leak in and block auto-start.
-      live.startValues = params.scope
-        ? this.scopedStartValues(params.agentId, {
-            ...this.deps.options?.rememberedOf(params.agentId),
-            ...options,
-          })
-        : params.startedBy !== undefined
-          ? {
-              ...this.startModeOf(params.agentId),
-              ...options,
-            }
-          : {
-              ...this.startModeOf(params.agentId),
-              ...this.deps.options?.rememberedOf(params.agentId),
-              ...this.preparedOptionsOf(params, projectPath, options, portId),
-              ...options,
-            }
+      // As a prepared session starts: remembered values (including last-used permission mode),
+      // then any explicit Settings > Agents start mode, then parent-inherited mode for child
+      // sub-sessions, then the referenced prepared session's effective options when it could not
+      // be adopted, under what the caller picked explicitly. Scoped sessions never inherit Full
+      // access or override their asking mode from global defaults, and tool-/plugin-started
+      // sessions carry only their explicit options so stale remembered model_config values (such
+      // as a removed Codex speed tier) never leak in and block auto-start.
+      if (params.scope) {
+        live.startValues = this.scopedStartValues(params.agentId, {
+          ...this.deps.options?.rememberedOf(params.agentId),
+          ...options,
+        })
+      } else if (params.startedBy !== undefined) {
+        live.startValues = {
+          ...this.startModeOf(params.agentId),
+          ...options,
+        }
+      } else {
+        const remembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+        const startMode = this.startModeOf(params.agentId)
+        const inherited =
+          params.parentId !== undefined
+            ? await this.inheritedParentModeOf(params.parentId, params.agentId)
+            : {}
+        const preparedOptions = this.preparedOptionsOf(params, projectPath, options, portId)
+        live.startValues = {
+          ...remembered,
+          ...startMode,
+          ...inherited,
+          ...preparedOptions,
+          ...options,
+        }
+        const modeIds = this.modeOptionIdsOf(params.agentId)
+        const rememberedModes = new Set<string>()
+        const inheritedModes = new Set<string>()
+        const skipRemember = new Set<string>()
+        for (const id of Object.keys(remembered)) {
+          if (
+            modeIds.has(id) &&
+            !(id in startMode) &&
+            !(id in inherited) &&
+            !(id in preparedOptions) &&
+            !(id in options)
+          ) {
+            rememberedModes.add(id)
+            skipRemember.add(id)
+          }
+        }
+        for (const id of Object.keys(startMode)) {
+          if (!(id in inherited) && !(id in preparedOptions) && !(id in options)) {
+            skipRemember.add(id)
+          }
+        }
+        for (const id of Object.keys(inherited)) {
+          if (!(id in preparedOptions) && !(id in options)) {
+            inheritedModes.add(id)
+            skipRemember.add(id)
+          } else if (
+            !(id in options) ||
+            (params.preparedId !== undefined && options[id] === inherited[id])
+          ) {
+            skipRemember.add(id)
+          }
+        }
+        if (rememberedModes.size > 0) live.rememberedModeKeys = rememberedModes
+        if (inheritedModes.size > 0) live.inheritedModeKeys = inheritedModes
+        if (skipRemember.size > 0) live.skipRememberKeys = skipRemember
+      }
       await this.startNew(live)
     } catch (error) {
       if (!(error instanceof HostError && error.code === 'auth_required')) {
@@ -8559,7 +8612,17 @@ export class SessionManager {
       cwd = await this.cwdOf(live)
       if (gone()) throw removedWhileStarting()
       attach = await this.attachOptions(live.id, live.record, runtime)
-      if (this.startsInFullAccess(live, { ...this.startModeOf(agentId), ...picks })) {
+      const initialInherited =
+        live.record.parentId !== null
+          ? await this.inheritedParentModeOf(live.record.parentId, agentId)
+          : {}
+      const initialWanted = {
+        ...this.deps.options?.rememberedOf(agentId),
+        ...this.startModeOf(agentId),
+        ...initialInherited,
+        ...picks,
+      }
+      if (this.startsInFullAccess(live, initialWanted)) {
         attach = { ...attach, fullAccess: true }
       }
       if (gone()) throw removedWhileStarting()
@@ -8599,12 +8662,38 @@ export class SessionManager {
       config: setup.config,
       error: null,
     })
-    const wanted = {
-      ...this.startModeOf(agentId),
-      ...this.deps.options?.rememberedOf(agentId),
+    const remembered = this.deps.options?.rememberedOf(agentId) ?? {}
+    const startMode = this.startModeOf(agentId)
+    const inherited =
+      live.record.parentId !== null
+        ? await this.inheritedParentModeOf(live.record.parentId, agentId, own)
+        : {}
+    const wanted: Record<string, string | boolean> = {
+      ...remembered,
+      ...startMode,
+      ...inherited,
       ...picks,
     }
+    const modeIds = this.modeOptionIdsOf(agentId, own)
+    const skipRemember = new Set<string>()
+    for (const id of Object.keys(remembered)) {
+      if (modeIds.has(id) && !(id in startMode) && !(id in inherited) && !(id in picks)) {
+        const opt = own.find((o) => o.id === id)
+        if (!opt || !isValueOf(opt, wanted[id]!)) {
+          delete wanted[id]
+        } else {
+          skipRemember.add(id)
+        }
+      }
+    }
+    for (const id of Object.keys(startMode)) {
+      if (!(id in picks)) skipRemember.add(id)
+    }
+    for (const id of Object.keys(inherited)) {
+      if (!(id in picks)) skipRemember.add(id)
+    }
     const config = await this.applyStartOptions(live, runtime.connection, wanted, {
+      skipRemember,
       stop: () => gone() || runtime.connection.isClosed,
     })
     if (gone()) throw removedWhileStarting()
@@ -8890,6 +8979,26 @@ export class SessionManager {
         if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
       }
     }
+    // Re-clamp auto-inherited child permission modes against the live `session/new` choices so a
+    // target session with a narrower menu degrades safely without holding the first message.
+    if (live.inheritedModeKeys && live.record.parentId !== null) {
+      const exact = await this.inheritedParentModeOf(live.record.parentId, agentId, own)
+      for (const id of live.inheritedModeKeys) {
+        if (id in exact) live.startValues[id] = exact[id]!
+        else delete live.startValues[id]
+      }
+    }
+    // Drop stale remembered permission modes that the agent no longer offers so new sessions fall
+    // back to the agent's default mode cleanly without holding the first message.
+    if (live.rememberedModeKeys) {
+      for (const id of live.rememberedModeKeys) {
+        const value = live.startValues[id]
+        const option = own.find((o) => o.id === id)
+        if (value === undefined || !option || !isValueOf(option, value)) {
+          delete live.startValues[id]
+        }
+      }
+    }
     this.update(live, {
       acpSessionId: setup.sessionId,
       config: setup.config,
@@ -8897,7 +9006,13 @@ export class SessionManager {
     })
     this.save(live)
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
-      remember: live.record.startedBy === undefined && live.record.origin !== 'task',
+      remember:
+        live.record.startedBy === undefined &&
+        live.record.origin !== 'task' &&
+        live.record.origin !== 'bot_work' &&
+        live.routineScope === null &&
+        live.routineMode === null,
+      skipRemember: live.skipRememberKeys,
       stop: () => gone() || runtime.connection.isClosed,
     })
     if (gone()) {
@@ -9089,6 +9204,7 @@ export class SessionManager {
     {
       restore = false,
       remember = true,
+      skipRemember,
       from,
       stop,
       resend,
@@ -9096,6 +9212,8 @@ export class SessionManager {
       restore?: boolean
       /** Whether the values count as the user's choice; not those an agent picked for a session. */
       remember?: boolean
+      /** Specific option ids populated from defaults/inheritance that must not overwrite remembered values. */
+      skipRemember?: ReadonlySet<string>
       from?: ConfigOption[]
       stop?: () => boolean
       /** Options sent even when they look unchanged, since the agent may not have kept them. */
@@ -9103,6 +9221,7 @@ export class SessionManager {
     } = {},
   ): Promise<ConfigOption[]> {
     const { agentId } = live.record
+    const canRemember = (id: string): boolean => !restore && remember && !skipRemember?.has(id)
     let held = from
     const current = (): ConfigOption[] => held ?? live.thread.session.config
     for (const id of startOrder(current(), Object.keys(options))) {
@@ -9129,6 +9248,18 @@ export class SessionManager {
         value === undefined ||
         (option?.value === value && !offerMissing && !resend?.has(targetId))
       ) {
+        // An explicit choice that matches the agent's own default (e.g. switching permission mode
+        // back from Full access to default) still needs to update the remembered value.
+        if (
+          value !== undefined &&
+          option &&
+          canRemember(id) &&
+          !mapped &&
+          value === asked &&
+          this.deps.options?.rememberedOf(agentId)[option.id] !== value
+        ) {
+          this.deps.options?.chose(agentId, option, value, config)
+        }
         continue
       }
       if (!option || !isValueOf(option, value)) {
@@ -9158,7 +9289,7 @@ export class SessionManager {
         if (stop?.()) break
         if (held) held = next
         else this.update(live, { config: next })
-        if (!restore && remember && !mapped && value === asked) {
+        if (canRemember(id) && !mapped && value === asked) {
           this.deps.options?.chose(agentId, option, value, next)
         } else if (!restore) this.deps.options?.seen(agentId, next)
       } catch (error) {
@@ -9839,6 +9970,50 @@ export class SessionManager {
     return mode === undefined || optionId === null ? {} : { [optionId]: mode }
   }
 
+  /** Known permission mode option ids for `agentId`, including cached and synthetic mode ids. */
+  private modeOptionIdsOf(agentId: AgentId, config?: readonly ConfigOption[]): Set<string> {
+    const ids = new Set<string>([SYNTHETIC_MODE_ID])
+    const canonical = modeOptionIdFor(agentId)
+    if (canonical !== null) ids.add(canonical)
+    for (const option of config ?? this.deps.options?.get(agentId)?.config ?? []) {
+      if (option.category === 'mode') ids.add(option.id)
+    }
+    return ids
+  }
+
+  /**
+   * Resolves the permission mode a child sub-session inherits from `parentId`, reading live memory
+   * or falling back to the persisted thread store when the parent is closed.
+   */
+  private async inheritedParentModeOf(
+    parentId: string,
+    targetAgentId: AgentId,
+    targetConfig?: readonly ConfigOption[],
+  ): Promise<Record<string, string>> {
+    const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
+    if (!parent) return {}
+    const parentConfig = await this.toolConfig(parent)
+    const resolved = resolveInheritedParentMode({
+      parentAgentId: parent.agentId,
+      parentConfig,
+      targetAgentId,
+      targetConfig,
+      allowFullAccess: this.allowsAgentFullAccess(targetAgentId),
+    })
+    return resolved ? { [resolved.optionId]: resolved.value } : {}
+  }
+
+  /** Whether a manual `setConfigOption` on `live` should persist to `AgentOptionsStore.remembered`. */
+  private shouldRememberOption(live: Live, option: ConfigOption): boolean {
+    if (option.category !== 'mode') return true
+    return (
+      live.routineScope === null &&
+      live.routineMode === null &&
+      live.record.origin !== 'task' &&
+      live.record.origin !== 'bot_work'
+    )
+  }
+
   private allowsAgentFullAccess(agentId: AgentId): boolean {
     if (typeof this.deps.agents.offersFullAccess === 'function') {
       return this.deps.agents.offersFullAccess(agentId)
@@ -9851,11 +10026,14 @@ export class SessionManager {
     agentId: AgentId,
     values: Record<string, string | boolean>,
   ): Record<string, string | boolean> {
-    const optionId = modeOptionId(agentId)
-    if (optionId === null || !(optionId in values)) return values
-    const filtered = { ...values }
-    delete filtered[optionId]
-    return filtered
+    const modeIds = this.modeOptionIdsOf(agentId)
+    let filtered: Record<string, string | boolean> | null = null
+    for (const optionId of modeIds) {
+      if (!(optionId in values)) continue
+      filtered ??= { ...values }
+      delete filtered[optionId]
+    }
+    return filtered ?? values
   }
 
   /**
@@ -9879,7 +10057,7 @@ export class SessionManager {
       return isFullAccessMode(startedMode(harness, desired, ceiling, { allowFullAccess: true }))
     }
     const mode = values[optionId]
-    return typeof mode === 'string' && isFullAccessMode(mode)
+    return this.allowsAgentFullAccess(agentId) && typeof mode === 'string' && isFullAccessMode(mode)
   }
 
   private exitDetailOf(
@@ -11174,8 +11352,8 @@ export class SessionManager {
     carry: PendingCarry,
   ): ConfigOption[] {
     const values = {
-      ...this.startModeOf(agentId),
       ...this.deps.options?.rememberedOf(agentId),
+      ...this.startModeOf(agentId),
       ...carry.values,
     }
     return config.flatMap((option): ConfigOption[] => {
@@ -16918,11 +17096,13 @@ export class SessionManager {
         if (optionId === SYNTHETIC_MODE_ID) {
           await connection.setMode(live.record.acpSessionId, value as string)
           if (live.closing || this.live.get(sessionId) !== live) return
-          this.update(live, {
-            config: live.thread.session.config.map((o): ConfigOption =>
-              o.id === SYNTHETIC_MODE_ID ? { ...o, value } : o,
-            ),
-          })
+          const next = live.thread.session.config.map((o): ConfigOption =>
+            o.id === SYNTHETIC_MODE_ID ? { ...o, value } : o,
+          )
+          this.update(live, { config: next })
+          if (this.shouldRememberOption(live, option)) {
+            this.deps.options?.chose(live.record.agentId, option, value, next)
+          }
         } else {
           const previousConfig = live.thread.session.config
           let config: ConfigOption[]
@@ -16963,7 +17143,9 @@ export class SessionManager {
               ? { context: { key: '', breakdown: null, loading: false, error: null } }
               : {}),
           })
-          this.deps.options?.chose(live.record.agentId, option, value, next)
+          if (this.shouldRememberOption(live, option)) {
+            this.deps.options?.chose(live.record.agentId, option, value, next)
+          }
         }
         // 当模式成功切到完全访问（或已挂起切到完全访问）时，立即放行本会话及其原生子代理中
         // 正阻塞等待确认的纯工具权限请求，避免用户切换后仍被当前审批卡卡住。
