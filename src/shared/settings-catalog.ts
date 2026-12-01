@@ -650,6 +650,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
+  'conversation.new-session-board': {
+    section: 'conversation',
+    row: 'new-session-board',
+    group: 'conversation.groups.board',
+    name: 'conversation.newSessionBoard.name',
+    description: 'conversation.newSessionBoard.description',
+    keywords: 'conversation.newSessionBoard.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
   'conversation.guided-questions': {
     section: 'conversation',
     row: 'guided-questions',

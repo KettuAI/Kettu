@@ -228,6 +228,14 @@
       "floating": "右侧多卡悬浮",
       "side": "合并到右侧 Side"
     },
+    "newSessionBoard": {
+      "name": "新会话默认打开看板",
+      "description": "控制新建会话时是否自动展开右侧看板。窄屏窗口（< 1100 px）和手机视口始终默认收起，单会话手动开关状态会独立记忆。",
+      "keywords": "看板 新会话 默认打开 自动展开 宽屏 记忆上次 状态 悬浮 侧边栏 board new session default open wide last",
+      "off": "关闭",
+      "wide": "宽屏默认打开",
+      "last": "记忆上次状态"
+    },
     "guidedQuestions": {
       "name": "单选自动推进并汇总确认",
       "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",

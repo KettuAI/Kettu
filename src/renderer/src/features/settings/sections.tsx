@@ -87,7 +87,7 @@ import {
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
-import { useViewStore } from '@renderer/stores/view'
+import { setNewSessionBoardMode, useViewStore } from '@renderer/stores/view'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -889,6 +889,23 @@ export function BoardPlacement() {
         { value: 'side', label: t('conversation.boardPlacement.side') },
       ]}
       onChange={(v) => moveBoardPlacement(v)}
+    />
+  )
+}
+
+export function NewSessionBoard() {
+  const { t } = useTranslation('settings')
+  const value = useViewStore((s) => s.newSessionBoardMode)
+  return (
+    <Segmented
+      label={t('conversation.newSessionBoard.name')}
+      value={value}
+      options={[
+        { value: 'off', label: t('conversation.newSessionBoard.off') },
+        { value: 'wide', label: t('conversation.newSessionBoard.wide') },
+        { value: 'last', label: t('conversation.newSessionBoard.last') },
+      ]}
+      onChange={(v) => setNewSessionBoardMode(v)}
     />
   )
 }

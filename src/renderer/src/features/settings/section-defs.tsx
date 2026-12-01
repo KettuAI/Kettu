@@ -159,6 +159,7 @@ import {
   GhTool,
   GitTool,
   Language,
+  NewSessionBoard,
   NewSessionListChoice,
   NotificationPreview,
   NotificationSwitch,
@@ -387,6 +388,7 @@ export function useGeneralSection(): SectionDef {
 
 export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const board = group('board', t('conversation.groups.board'))
   return {
     id: 'conversation',
     title: t('sections.conversation'),
@@ -396,8 +398,14 @@ export function useConversationSection(): SectionDef {
       {
         id: 'board-placement',
         setting: 'conversation.board-placement',
-        group: group('board', t('conversation.groups.board')),
+        group: board,
         render: () => <BoardPlacement />,
+      },
+      {
+        id: 'new-session-board',
+        setting: 'conversation.new-session-board',
+        group: board,
+        render: () => <NewSessionBoard />,
       },
       {
         id: 'guided-questions',
