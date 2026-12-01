@@ -654,9 +654,7 @@ export async function unarchiveProject(path: string): Promise<void> {
   await useProjectsStore.getState().unarchive(path)
 }
 
-export async function markSessionUnread(sessionId: string, unread: boolean): Promise<void> {
-  await host('sessions.markUnread', { sessionId, unread })
-}
+export { markSessionUnread, markSessionsRead } from '@renderer/stores/sessions'
 
 /** A null or empty title goes back to the agent's. */
 export async function renameSession(sessionId: string, title: string | null): Promise<void> {

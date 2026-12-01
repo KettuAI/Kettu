@@ -15,13 +15,15 @@ import { rowStatus, type RowStatus } from './row-status'
  * - `waiting`: sessions awaiting user approval or input (always pinned to the top)
  * - `running`: sessions actively running a turn or starting up
  * - `background`: sessions idle between turns with background commands, sub-agents, monitors, or schedules
+ * - `completed`: sessions that finished in the background and still have unread replies
  */
-export type ActivityBucket = 'waiting' | 'running' | 'background'
+export type ActivityBucket = 'waiting' | 'running' | 'background' | 'completed'
 
 const BUCKET_RANK: Record<ActivityBucket, number> = {
   waiting: 0,
   running: 1,
   background: 2,
+  completed: 3,
 }
 
 export interface ActivitySession {
@@ -39,6 +41,7 @@ export interface ActivityCounts {
   waiting: number
   running: number
   background: number
+  completed: number
   total: number
 }
 
@@ -89,12 +92,44 @@ function resolveProjectName(
   return hint ? `${project.name} · ${hint}` : project.name
 }
 
+function isNodeShown(
+  summary: SessionSummary,
+  subagents: readonly SessionSummary[] | undefined,
+  activeIds?: ReadonlySet<string>,
+): boolean {
+  if (!activeIds || activeIds.size === 0) return false
+  if (activeIds.has(summary.id)) return true
+  return subagents?.some((agent) => activeIds.has(agent.id)) ?? false
+}
+
+function isUnreadCompletedSummary(
+  summary: SessionSummary,
+  subagents: readonly SessionSummary[] | undefined,
+  activeIds?: ReadonlySet<string>,
+): boolean {
+  return (
+    summary.archivedAt == null &&
+    summary.attention === 'unread' &&
+    summary.status !== 'failed' &&
+    !isNodeShown(summary, subagents, activeIds)
+  )
+}
+
+function hasUnreadCompleted(node: SessionNode, activeIds?: ReadonlySet<string>): boolean {
+  if (isUnreadCompletedSummary(node.summary, node.subagents, activeIds)) return true
+  return node.children.some((child) =>
+    isUnreadCompletedSummary(child.summary, child.subagents, activeIds),
+  )
+}
+
 /**
  * Classifies a top-level session tree node for the Activity view using `rowStatus(node, true)`.
- * Returns null for idle or archived sessions so only active or attention-needing sessions appear.
+ * Returns null for archived, idle read, or currently viewed completed sessions so only active or
+ * unread recently completed sessions appear.
  */
 export function classifyActivityNode(
   node: SessionNode,
+  activeIds?: ReadonlySet<string>,
 ): { bucket: ActivityBucket; status: RowStatus } | null {
   if (node.summary.archivedAt != null) return null
   const status = rowStatus(node, true)
@@ -113,12 +148,16 @@ export function classifyActivityNode(
   if (status.background !== null || hasRunningSubagent(node)) {
     return { bucket: 'background', status }
   }
+  if (hasUnreadCompleted(node, activeIds)) {
+    return { bucket: 'completed', status }
+  }
   return null
 }
 
 /**
- * Selects and sorts non-archived active sessions across this computer and connected remote hosts:
- * waiting for approval/reply first, then running/starting, then background tasks, newest first within each tier.
+ * Selects and sorts non-archived active and recently completed unread sessions across this
+ * computer and connected remote hosts: waiting for approval/reply first, then running/starting,
+ * then background tasks, then recently completed unread sessions, newest first within each tier.
  */
 export function activitySessions(
   byId: Record<string, SessionSummary>,
@@ -126,10 +165,16 @@ export function activitySessions(
   options?: {
     hosts?: readonly (string | null)[] | null
     away?: readonly string[]
+    activeIds?: ReadonlySet<string> | readonly string[]
   },
 ): ActivitySession[] {
   const hosts = options?.hosts ?? null
   const away = options?.away ?? []
+  const activeIds = options?.activeIds
+    ? options.activeIds instanceof Set
+      ? options.activeIds
+      : new Set(options.activeIds)
+    : undefined
   const visible = activeProjects(projects)
   const hints = projectNameHints(visible)
   const items: ActivitySession[] = []
@@ -140,7 +185,7 @@ export function activitySessions(
     if (hostId !== null && away.includes(hostId)) continue
     if (isSessionInArchivedProject(node.summary, projects)) continue
 
-    const classified = classifyActivityNode(node)
+    const classified = classifyActivityNode(node, activeIds)
     if (!classified) continue
 
     items.push({
@@ -161,6 +206,42 @@ export function activitySessions(
   )
 }
 
+/** Collects all non-archived unread session IDs (top-level and sub-sessions) across `items`. */
+export function collectUnreadSessionIds(
+  items: readonly Pick<ActivitySession, 'node'>[],
+  activeIds?: ReadonlySet<string>,
+): string[] {
+  const ids: string[] = []
+  for (const { node } of items) {
+    if (isUnreadCompletedSummary(node.summary, node.subagents, activeIds)) {
+      ids.push(node.summary.id)
+    }
+    for (const child of node.children) {
+      if (isUnreadCompletedSummary(child.summary, child.subagents, activeIds)) {
+        ids.push(child.summary.id)
+      }
+    }
+  }
+  return ids
+}
+
+/**
+ * Session IDs to mark read when opening a row in the Recently completed section: clears the opened
+ * session itself when unread, or falls back to unread sub-sessions if a collapsed parent rolled
+ * them up while already read itself.
+ */
+export function unreadIdsForOpen(
+  item: Pick<ActivitySession, 'node'>,
+  opened: Pick<SessionSummary, 'id' | 'attention'>,
+  activeIds?: ReadonlySet<string>,
+): string[] {
+  if (opened.attention === 'unread') return [opened.id]
+  if (opened.id === item.node.summary.id) {
+    return collectUnreadSessionIds([item], activeIds)
+  }
+  return []
+}
+
 /** Counts activity sessions per bucket and overall. */
 export function countActivitySessions(
   items: readonly Pick<ActivitySession, 'bucket'>[],
@@ -168,18 +249,27 @@ export function countActivitySessions(
   let waiting = 0
   let running = 0
   let background = 0
+  let completed = 0
   for (const item of items) {
     if (item.bucket === 'waiting') waiting++
     else if (item.bucket === 'running') running++
-    else background++
+    else if (item.bucket === 'background') background++
+    else completed++
   }
-  return { waiting, running, background, total: waiting + running + background }
+  return {
+    waiting,
+    running,
+    background,
+    completed,
+    total: waiting + running + background + completed,
+  }
 }
 
 /** Strongest indicator tone for the sidebar Activity button dot, or null when idle. */
 export function activityButtonTone(counts: ActivityCounts): ActivityBucket | null {
   if (counts.waiting > 0) return 'waiting'
   if (counts.running > 0) return 'running'
+  if (counts.completed > 0) return 'completed'
   if (counts.background > 0) return 'background'
   return null
 }
@@ -201,7 +291,7 @@ export function activityContextText(
   return project
 }
 
-/** Concise localized summary of active sessions for the Activity button tooltip and description. */
+/** Concise localized summary of active and completed unread sessions for tooltips and a11y. */
 export function activitySummaryText(
   t: TFunction<'sidebar'>,
   counts: ActivityCounts,
@@ -210,6 +300,7 @@ export function activitySummaryText(
   if (counts.waiting > 0) parts.push(t('activity.waitingCount', { count: counts.waiting }))
   if (counts.running > 0) parts.push(t('activity.runningCount', { count: counts.running }))
   if (counts.background > 0) parts.push(t('activity.backgroundCount', { count: counts.background }))
+  if (counts.completed > 0) parts.push(t('activity.completedCount', { count: counts.completed }))
   return parts.length > 0 ? parts.join(t('activity.separator')) : null
 }
 

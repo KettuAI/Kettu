@@ -1,11 +1,18 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { Activity01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import type { SessionSummary } from '@shared/agent-host'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { markSessionsRead } from '@renderer/stores/sessions'
 import { setSidebarView, useViewStore } from '@renderer/stores/view'
-import { activityContextText, type ActivitySession } from './activity-sessions'
+import {
+  activityContextText,
+  collectUnreadSessionIds,
+  unreadIdsForOpen,
+  type ActivitySession,
+} from './activity-sessions'
 import { useHostLabel } from './host-label'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -14,26 +21,44 @@ import { useActivitySessions } from './use-activity-sessions'
 
 const ACTIVITY_WAITING_GROUP = 'activity:waiting'
 const ACTIVITY_RUNNING_GROUP = 'activity:running'
+const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
 
 /**
- * Focused sidebar list showing non-archived sessions that need attention or are actively running,
- * ordered with waiting approvals/replies pinned above running and background sessions.
+ * Focused sidebar list showing non-archived sessions that need attention, are actively running,
+ * or finished in the background with unread replies, ordered with waiting approvals/replies
+ * pinned above running sessions and recently completed items below.
  */
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
-  const { items, showHost } = useActivitySessions()
+  const { items, showHost, activeIds } = useActivitySessions()
   const shownId = useViewStore((s) =>
     s.main.kind === 'session' && !s.settings.open ? s.main.sessionId : null,
   )
 
   const waiting = useMemo(() => items.filter((item) => item.bucket === 'waiting'), [items])
-  const running = useMemo(() => items.filter((item) => item.bucket !== 'waiting'), [items])
+  const running = useMemo(
+    () => items.filter((item) => item.bucket === 'running' || item.bucket === 'background'),
+    [items],
+  )
+  const completed = useMemo(() => items.filter((item) => item.bucket === 'completed'), [items])
 
   const tabStopId = useMemo(() => {
     if (items.length === 0) return null
     if (shownId && items.some((item) => item.node.summary.id === shownId)) return shownId
     return items[0]!.node.summary.id
   }, [items, shownId])
+
+  const handleMarkAllRead = () => {
+    const ids = collectUnreadSessionIds(completed, activeIds)
+    if (ids.length === 0) return
+    void markSessionsRead(ids)
+  }
+
+  const handleOpenCompleted = (item: ActivitySession, opened: SessionSummary) => {
+    const ids = unreadIdsForOpen(item, opened, activeIds)
+    if (ids.length === 0) return
+    void markSessionsRead(ids)
+  }
 
   return (
     <section
@@ -75,6 +100,7 @@ export function ActivityView() {
         <div className="flex flex-col gap-2">
           {waiting.length > 0 && (
             <ActivitySection
+              section="waiting"
               scope={ACTIVITY_WAITING_GROUP}
               label={t('activity.waiting')}
               items={waiting}
@@ -84,11 +110,33 @@ export function ActivityView() {
           )}
           {running.length > 0 && (
             <ActivitySection
+              section="running"
               scope={ACTIVITY_RUNNING_GROUP}
               label={t('activity.running')}
               items={running}
               tabStopId={tabStopId}
               showHost={showHost}
+            />
+          )}
+          {completed.length > 0 && (
+            <ActivitySection
+              section="completed"
+              scope={ACTIVITY_COMPLETED_GROUP}
+              label={t('activity.completed')}
+              items={completed}
+              tabStopId={tabStopId}
+              showHost={showHost}
+              onOpenItem={handleOpenCompleted}
+              action={
+                <button
+                  type="button"
+                  data-activity-mark-all-read=""
+                  onClick={handleMarkAllRead}
+                  className="kettu-activity-section__action"
+                >
+                  {t('activity.markAllRead')}
+                </button>
+              }
             />
           )}
         </div>
@@ -98,23 +146,37 @@ export function ActivityView() {
 }
 
 function ActivitySection({
+  section,
   scope,
   label,
   items,
   tabStopId,
   showHost,
+  action,
+  onOpenItem,
 }: {
+  section: 'waiting' | 'running' | 'completed'
   scope: string
   label: string
   items: readonly ActivitySession[]
   tabStopId: string | null
   showHost: boolean
+  action?: ReactNode
+  onOpenItem?: (item: ActivitySession, opened: SessionSummary) => void
 }) {
   return (
-    <div role="group" aria-label={label} className="kettu-activity-section">
+    <div
+      role="group"
+      aria-label={label}
+      data-activity-section={section}
+      className="kettu-activity-section"
+    >
       <div className="kettu-activity-section__label">
-        <span>{label}</span>
-        <span className="tabular-nums">{items.length}</span>
+        <span className="kettu-activity-section__heading">
+          <span>{label}</span>
+          <span className="tabular-nums">{items.length}</span>
+        </span>
+        {action}
       </div>
       <ul className="flex flex-col">
         <RenameScope value={scope}>
@@ -125,6 +187,7 @@ function ActivitySection({
                 item={item}
                 tabStopId={tabStopId}
                 showHost={showHost}
+                onOpen={onOpenItem ? (opened) => onOpenItem(item, opened) : undefined}
               />
             ))}
           </AnimatePresence>
@@ -139,10 +202,12 @@ function ActivitySessionItem({
   item,
   tabStopId,
   showHost,
+  onOpen,
 }: {
   item: ActivitySession
   tabStopId: string | null
   showHost: boolean
+  onOpen?: (opened: SessionSummary) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
@@ -152,5 +217,5 @@ function ActivitySessionItem({
     showHost,
     separator: t('activity.separator'),
   })
-  return <SessionRow node={item.node} tabStopId={tabStopId} context={context} />
+  return <SessionRow node={item.node} tabStopId={tabStopId} context={context} onOpen={onOpen} />
 }

@@ -8,6 +8,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import type { SessionSummary } from '@shared/agent-host'
 import { pinSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -88,6 +89,7 @@ export const SessionRow = memo(function SessionRow({
   tabStopId,
   showHost = false,
   context,
+  onOpen,
   indent = false,
   branch,
 }: {
@@ -98,6 +100,8 @@ export const SessionRow = memo(function SessionRow({
   showHost?: boolean
   /** Secondary context line under the title (such as project and host in the Activity view). */
   context?: string
+  /** Optional hook run after opening a session from this row or one of its nested sub-sessions. */
+  onOpen?: (summary: SessionSummary) => void
   /** In a project's folder, so the row lines up with the folder's name. */
   indent?: boolean
   /** A sub-session's place under its parent, which the tree line follows. */
@@ -353,6 +357,7 @@ export const SessionRow = memo(function SessionRow({
         setMoreOpen(false)
         setCardOpen(false)
         openSession(summary.id, summary.projectPath)
+        onOpen?.(summary)
       }}
       onDoubleClick={rename.start}
       onKeyDown={(event) => {
@@ -548,6 +553,7 @@ export const SessionRow = memo(function SessionRow({
                 key={child.summary.id}
                 node={child}
                 tabStopId={tabStopId}
+                onOpen={onOpen}
                 indent={indent}
                 branch={i === children.length - 1 ? 'last' : 'middle'}
               />

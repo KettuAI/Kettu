@@ -7,8 +7,10 @@ import {
   activityContextText,
   activitySessions,
   activitySummaryText,
+  collectUnreadSessionIds,
   countActivitySessions,
   searchButtonLabel,
+  unreadIdsForOpen,
 } from './activity-sessions'
 
 function makeProject(path: string, name: string, overrides: Partial<Project> = {}): Project {
@@ -154,11 +156,101 @@ describe('activitySessions filtering and sorting (#2563)', () => {
       ['bgCommand', 'background'],
       ['bgMonitor', 'background'],
       ['bgSubagentParent', 'background'],
+      ['idleUnread', 'completed'],
     ])
 
     const counts = countActivitySessions(items)
-    expect(counts).toEqual({ waiting: 2, running: 2, background: 3, total: 7 })
+    expect(counts).toEqual({ waiting: 2, running: 2, background: 3, completed: 1, total: 8 })
     expect(activityButtonTone(counts)).toBe('waiting')
+  })
+
+  it('partitions recently completed unread sessions separately and excludes read or currently viewed ones (#3448)', () => {
+    const byId: Record<string, SessionSummary> = {
+      runningNow: makeSession('runningNow', {
+        status: 'running',
+        phase: 'writing',
+        updatedAt: 500,
+      }),
+      completedReady: makeSession('completedReady', {
+        status: 'ready',
+        attention: 'unread',
+        updatedAt: 700,
+      }),
+      completedClosed: makeSession('completedClosed', {
+        status: 'closed',
+        attention: 'unread',
+        updatedAt: 650,
+      }),
+      currentlyOpenUnread: makeSession('currentlyOpenUnread', {
+        status: 'ready',
+        attention: 'unread',
+        updatedAt: 900,
+      }),
+      openViaSubagent: makeSession('openViaSubagent', {
+        status: 'ready',
+        attention: 'unread',
+        updatedAt: 850,
+      }),
+      activeSubagent: makeSession('activeSubagent', {
+        parentId: 'openViaSubagent',
+        origin: 'subagent',
+        status: 'ready',
+        updatedAt: 860,
+      }),
+      alreadyRead: makeSession('alreadyRead', {
+        status: 'ready',
+        attention: 'none',
+        updatedAt: 950,
+      }),
+      failedUnread: makeSession('failedUnread', {
+        status: 'failed',
+        attention: 'unread',
+        updatedAt: 940,
+      }),
+      parentReadWithUnreadChild: makeSession('parentReadWithUnreadChild', {
+        status: 'ready',
+        attention: 'none',
+        updatedAt: 400,
+      }),
+      unreadChild: makeSession('unreadChild', {
+        parentId: 'parentReadWithUnreadChild',
+        status: 'ready',
+        attention: 'unread',
+        updatedAt: 680,
+      }),
+      orphanSubagentUnread: makeSession('orphanSubagentUnread', {
+        origin: 'subagent',
+        status: 'ready',
+        attention: 'unread',
+        updatedAt: 990,
+      }),
+    }
+
+    const activeIds = new Set(['currentlyOpenUnread', 'activeSubagent'])
+    const items = activitySessions(byId, projects, { activeIds })
+    expect(items.map((item) => [item.node.summary.id, item.bucket, item.updatedAt])).toEqual([
+      ['runningNow', 'running', 500],
+      ['completedReady', 'completed', 700],
+      ['parentReadWithUnreadChild', 'completed', 680],
+      ['completedClosed', 'completed', 650],
+    ])
+
+    const completed = items.filter((item) => item.bucket === 'completed')
+    expect(collectUnreadSessionIds(completed, activeIds)).toEqual([
+      'completedReady',
+      'unreadChild',
+      'completedClosed',
+    ])
+
+    // Opening a direct unread item clears only that session; opening a read parent that rolled up
+    // an unread sub-session clears the rolled-up sub-session.
+    expect(unreadIdsForOpen(completed[0]!, completed[0]!.node.summary, activeIds)).toEqual([
+      'completedReady',
+    ])
+    expect(unreadIdsForOpen(completed[1]!, completed[1]!.node.summary, activeIds)).toEqual([
+      'unreadChild',
+    ])
+    expect(unreadIdsForOpen(completed[1]!, byId.unreadChild!, activeIds)).toEqual(['unreadChild'])
   })
 
   it('rolls up waiting sub-sessions and sub-agents to their top-level session and sorts by latest update', () => {
@@ -284,21 +376,42 @@ describe('activitySessions filtering and sorting (#2563)', () => {
   })
 
   it('computes button tone, localized summary text, and search shortcut labels', () => {
-    expect(activityButtonTone({ waiting: 0, running: 0, background: 0, total: 0 })).toBeNull()
-    expect(activityButtonTone({ waiting: 0, running: 1, background: 2, total: 3 })).toBe('running')
-    expect(activityButtonTone({ waiting: 0, running: 0, background: 1, total: 1 })).toBe(
-      'background',
-    )
+    expect(
+      activityButtonTone({ waiting: 0, running: 0, background: 0, completed: 0, total: 0 }),
+    ).toBeNull()
+    expect(
+      activityButtonTone({ waiting: 0, running: 1, background: 2, completed: 3, total: 6 }),
+    ).toBe('running')
+    expect(
+      activityButtonTone({ waiting: 0, running: 0, background: 2, completed: 1, total: 3 }),
+    ).toBe('completed')
+    expect(
+      activityButtonTone({ waiting: 0, running: 0, background: 1, completed: 0, total: 1 }),
+    ).toBe('background')
 
     const fakeT = ((key: string, params?: Record<string, unknown>) => {
       if (key === 'activity.separator') return ' · '
       return `${key}:${String(params?.count ?? '')}`
     }) as unknown as TFunction<'sidebar'>
     expect(
-      activitySummaryText(fakeT, { waiting: 0, running: 0, background: 0, total: 0 }),
+      activitySummaryText(fakeT, {
+        waiting: 0,
+        running: 0,
+        background: 0,
+        completed: 0,
+        total: 0,
+      }),
     ).toBeNull()
-    expect(activitySummaryText(fakeT, { waiting: 1, running: 2, background: 1, total: 4 })).toBe(
-      'activity.waitingCount:1 · activity.runningCount:2 · activity.backgroundCount:1',
+    expect(
+      activitySummaryText(fakeT, {
+        waiting: 1,
+        running: 2,
+        background: 1,
+        completed: 3,
+        total: 7,
+      }),
+    ).toBe(
+      'activity.waitingCount:1 · activity.runningCount:2 · activity.backgroundCount:1 · activity.completedCount:3',
     )
 
     expect(searchButtonLabel('Search', '⌘K')).toBe('Search ⌘K')
