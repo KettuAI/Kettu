@@ -43,6 +43,7 @@
     "answerPermission": "回答请求",
     "cancelTurn": "停止",
     "findInSession": "在会话中查找",
+    "jumpToPrompt": "跳转到提问",
     "send": "发送",
     "sendNow": "运行中立即发送",
     "queue": "运行中加入队列",

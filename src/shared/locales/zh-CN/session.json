@@ -1266,6 +1266,21 @@
       "copyPrompt": "复制提示词",
       "copiedPrompt": "已复制提示词"
     },
+    "promptJump": {
+      "title": "跳转到提问",
+      "railLabel_other": "提问跳转目录，共 {{count}} 轮",
+      "tickLabel": "跳转到第 #{{index}} 轮：{{preview}}",
+      "filterPlaceholder": "筛选提问…",
+      "filterLabel": "筛选提问",
+      "clearFilter": "清空筛选",
+      "close": "关闭",
+      "turnCount_other": "{{count}} 轮",
+      "filteredCount": "{{matched}} / {{total}}",
+      "empty": "没有匹配的提问",
+      "running": "运行中",
+      "attachmentOnly_other": "{{count}} 个附件",
+      "noText": "无文字提问"
+    },
     "jump": {
       "label": "跳到最新",
       "labelWith": "跳到最新，{{state}}",
