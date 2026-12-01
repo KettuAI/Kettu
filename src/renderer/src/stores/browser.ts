@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { SessionSummary } from '@shared/agent-host'
 import {
   activeBrowserControl,
   MAX_BROWSER_ANNOTATIONS,
@@ -10,7 +11,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeJson } from '@renderer/lib/storage'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   awaitSurfaceKeys,
@@ -121,11 +122,30 @@ function rememberPages(state: BrowserState): void {
   writeJson(PAGES_KEY, savedPages)
 }
 
+function forgetSavedPages(sessionId: string): void {
+  toRestore.delete(sessionId)
+  awaitSurfaceKeys(sessionId, [])
+  if (sessionId in savedPages) {
+    delete savedPages[sessionId]
+    writeJson(PAGES_KEY, savedPages)
+  }
+}
+
+/** Sessions that remain active (present and not archived) and may keep open browser tabs. */
+export function activeBrowserSessionIds(byId: Record<string, SessionSummary>): string[] {
+  return Object.keys(byId).filter((id) => !sessionArchived(byId, id))
+}
+
 /**
  * Opens the pages a session had when the app last ran, each at its address and in its place in
  * the row, once its side panel shows. A session that already has pages keeps those.
  */
 export async function restorePages(sessionId: string): Promise<void> {
+  const { byId } = useSessionsStore.getState()
+  if (sessionId in byId && sessionArchived(byId, sessionId)) {
+    forgetSavedPages(sessionId)
+    return
+  }
   const saved = toRestore.get(sessionId)
   if (!saved) return
   toRestore.delete(sessionId)
@@ -230,12 +250,22 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
  */
 export function initBrowser(): void {
   window.kettu.browser.onState((state) => {
+    const sessions = useSessionsStore.getState()
+    const ended =
+      sessions.loaded &&
+      (!(state.sessionId in sessions.byId) || sessionArchived(sessions.byId, state.sessionId))
+    if (ended) {
+      forgetSavedPages(state.sessionId)
+      useBrowserStore.getState().forget(state.sessionId)
+      return
+    }
     useBrowserStore.getState().receive(state)
     rememberPages(state)
   })
   window.kettu.browser.onAnnotated(handleBrowserAnnotatedEvent)
   window.kettu.browser.onOpened(({ sessionId }) => {
-    if (!useSessionsStore.getState().byId[sessionId]) return
+    const { byId } = useSessionsStore.getState()
+    if (!(sessionId in byId) || sessionArchived(byId, sessionId)) return
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
       // Nothing else in the session's panel: show the browser, without taking the focus.
@@ -265,13 +295,32 @@ export function initBrowser(): void {
       toast(i18n.t('control:note.closed.browserPanel'), undefined, { tone: 'info' })
     }
   })
-  let known = new Set(Object.keys(useSessionsStore.getState().byId))
-  // Until this computer's sessions are read the store is empty, which would close every page.
-  useSessionsStore.subscribe((state) => {
-    const ids = Object.keys(state.byId)
-    for (const id of known) if (!(id in state.byId)) useBrowserStore.getState().forget(id)
-    known = new Set(ids)
+  let known = new Set(activeBrowserSessionIds(useSessionsStore.getState().byId))
+  const syncSessions = (
+    state: Pick<ReturnType<typeof useSessionsStore.getState>, 'byId' | 'loaded'>,
+  ): void => {
+    const ids = activeBrowserSessionIds(state.byId)
+    const active = new Set(ids)
+    for (const id of known) {
+      if (!active.has(id)) {
+        useBrowserStore.getState().forget(id)
+        forgetSavedPages(id)
+      }
+    }
+    if (state.loaded) {
+      for (const id of Object.keys(state.byId)) {
+        if (!active.has(id)) {
+          if (id in useBrowserStore.getState().bySession) {
+            useBrowserStore.getState().forget(id)
+          }
+          forgetSavedPages(id)
+        }
+      }
+    }
+    known = active
     if (state.loaded) window.kettu.browser.setSessions(ids)
-  })
-  if (useSessionsStore.getState().loaded) window.kettu.browser.setSessions([...known])
+  }
+  // Until this computer's sessions are read the store is empty, which would close every page.
+  useSessionsStore.subscribe(syncSessions)
+  if (useSessionsStore.getState().loaded) syncSessions(useSessionsStore.getState())
 }

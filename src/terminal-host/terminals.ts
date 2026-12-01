@@ -102,6 +102,8 @@ export interface TerminalManagerOptions {
   log?: ShellLog
   /** Reads the Windows process table once per busy check, or null when it cannot be read. */
   windowsProcesses?: () => Promise<readonly WindowsProcess[] | null>
+  /** Terminates a Windows shell and its descendant processes before closing its ConPTY handle. */
+  killWindowsTree?: (pid: number) => Promise<void>
   /** Whether a port serves a paired device, which never pauses the pty; none do when absent. */
   isDevicePort?: (port: string) => boolean
   /** The user handed back a terminal an agent's turn uses, after holding it for `durationMs`. */
@@ -780,7 +782,7 @@ export class TerminalManager {
   }
 
   dispose(): void {
-    for (const terminal of this.terminals.values()) this.stopPty(terminal)
+    for (const terminal of this.terminals.values()) this.stopPty(terminal, true)
     this.terminals.clear()
   }
 
@@ -1025,18 +1027,41 @@ export class TerminalManager {
     terminal.typed = null
   }
 
-  private stopPty(terminal: Terminal): void {
+  private stopPty(terminal: Terminal, immediate = false): void {
     terminal.generation++
     this.clearTimers(terminal)
     terminal.pending = ''
     const { pty } = terminal
     terminal.pty = null
     if (!pty) return
-    try {
-      pty.kill()
-    } catch (error) {
-      this.options.warn?.(`Could not kill a shell: ${(error as Error).message}`)
+    const killPty = (): void => {
+      try {
+        pty.kill()
+      } catch (error) {
+        this.options.warn?.(`Could not kill a shell: ${(error as Error).message}`)
+      }
     }
+    if (this.options.platform === 'win32' && this.options.killWindowsTree && pty.pid > 0) {
+      let pending: Promise<void>
+      try {
+        pending = Promise.resolve(this.options.killWindowsTree(pty.pid))
+      } catch (error) {
+        pending = Promise.reject(error)
+      }
+      const treeKill = pending.catch((error: unknown) => {
+        this.options.warn?.(
+          `Could not kill a Windows terminal process tree: ${(error as Error).message}`,
+        )
+      })
+      if (immediate) {
+        killPty()
+        void treeKill
+        return
+      }
+      void treeKill.finally(killPty)
+      return
+    }
+    killPty()
   }
 }
 
