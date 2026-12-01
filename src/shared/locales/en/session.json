@@ -2290,6 +2290,7 @@
     "original": "Original",
     "translation": "Translation",
     "translated": "Translated",
+    "translatedBy": "by {{agent}}",
     "switchLabel": "Thinking summary language view",
     "failed": "Translation failed",
     "empty": "No translation was returned."

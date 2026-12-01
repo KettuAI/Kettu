@@ -34,7 +34,7 @@ import {
   type SettingsFile,
   type ZoomStep,
 } from '@shared/settings'
-import type { AgentOptions, LightAgent } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -77,7 +77,13 @@ import { formatShortcut, hostPlatform, isMac, isWeb, isWindows } from '@renderer
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { agentName, isInstalled, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import {
+  agentName,
+  isInstalled,
+  menuAgents,
+  usableAgents,
+  useAgentsStore,
+} from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
@@ -262,30 +268,75 @@ function modelName(options: AgentOptions | undefined, model: string): string | n
 /** A pinned choice as one radio value: the agent and the model, which no model id holds. */
 const pinnedValue = (agentId: AgentId, model: string) => `${agentId}\0${model}`
 
+/** Installed, enabled agents on this host that `agents.lightAgents` leaves out. */
+function hiddenLightAgents(
+  enabled: readonly AgentStatus[],
+  light: readonly LightAgent[] | null,
+): AgentStatus[] {
+  if (light === null) return []
+  const allowed = new Set(light.map((agent) => agent.agentId))
+  return enabled.filter((agent) => !allowed.has(agent.id))
+}
+
+/** Formats a short list of agent names in the active interface language. */
+function formatAgentList(names: readonly string[], locale: string): string {
+  try {
+    return new Intl.ListFormat(locale, { type: 'conjunction', style: 'narrow' }).format(names)
+  } catch {
+    return names.join(', ')
+  }
+}
+
 /** The model Kettu's own requests ask: a small one, the session's, or one agent's pinned model. */
 export function LightModelChoice({ label }: { label: string }) {
-  const { t } = useTranslation('settings')
-  const { hostId, request } = useHostScope()
+  const { t, i18n } = useTranslation('settings')
+  const { hostId, request, useAgentsStore: useScopedAgentsStore } = useHostScope()
   // A host older than the setting has none, and works as its default.
   const value: LightModel = useSettings().general.lightModel ?? DEFAULT_SETTINGS.general.lightModel
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
-  const [agents, setAgents] = useState<LightAgent[] | null>(null)
+  const enabledAgents = useScopedAgentsStore(
+    useShallow((s) =>
+      menuAgents(s.order, s.byId).filter((a) => !a.uninstalled && a.id !== 'fake-agent'),
+    ),
+  )
+  const [agentsState, setAgentsState] = useState<{
+    status: 'loading' | 'loaded' | 'error'
+    list: LightAgent[]
+  }>({ status: 'loading', list: [] })
+  const loadSeq = useRef(0)
   const [apply, error] = useApply()
   // The agents' models are read only once the menu opens, since a first read starts an agent.
   const load = useCallback(
     (models: boolean) => {
+      const seq = ++loadSeq.current
       void request('agents.lightAgents', undefined).then(
         ({ agents: list }) => {
-          setAgents(list)
+          if (loadSeq.current !== seq) return
+          setAgentsState({ status: 'loaded', list })
           if (models) for (const agent of list) void readFirstOptions(hostId, agent.agentId)
         },
-        () => setAgents([]),
+        () => {
+          if (loadSeq.current !== seq) return
+          setAgentsState({ status: 'error', list: [] })
+        },
       )
     },
     [hostId, request],
   )
   useEffect(() => load(false), [load])
+  const agents = agentsState.status === 'loading' ? null : agentsState.list
+  const hiddenAgents =
+    agentsState.status === 'loaded' ? hiddenLightAgents(enabledAgents, agentsState.list) : []
+  const hiddenAgentsList =
+    hiddenAgents.length > 0
+      ? t('general.lightModel.hiddenAgentsList', {
+          agents: formatAgentList(
+            hiddenAgents.map((agent) => agent.name),
+            i18n.language || 'en',
+          ),
+        })
+      : null
   const pinned = value.mode === 'pinned' ? value : null
   const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : value.mode
   const shown = pinned
@@ -324,7 +375,7 @@ export function LightModelChoice({ label }: { label: string }) {
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
-          {(agents === null || agents.length > 0) && (
+          {(agents === null || agents.length > 0 || hiddenAgents.length > 0) && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
@@ -390,6 +441,19 @@ export function LightModelChoice({ label }: { label: string }) {
                     </DropdownMenuSub>
                   )
                 })}
+                {hiddenAgents.length > 0 && (
+                  <div
+                    data-light-model-hidden-note=""
+                    className="space-y-0.5 px-2 pt-1.5 pb-1 text-hint leading-snug text-tertiary"
+                  >
+                    <p>{t('general.lightModel.hiddenAgentsNote')}</p>
+                    {hiddenAgentsList && (
+                      <p className="truncate" title={hiddenAgentsList}>
+                        {hiddenAgentsList}
+                      </p>
+                    )}
+                  </div>
+                )}
               </DropdownMenuGroup>
             </>
           )}

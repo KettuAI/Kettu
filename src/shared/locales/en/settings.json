@@ -105,8 +105,8 @@
     },
     "lightModel": {
       "name": "Model for lightweight tasks",
-      "description": "Writes titles, branch names, commit messages and report drafts, on that agent’s plan.",
-      "keywords": "model small title branch outline commit report credits plan",
+      "description": "Writes titles, branch names, commit messages, report drafts and thinking translations, on that agent’s plan.",
+      "keywords": "model small title branch outline commit report translate translation thought thinking reasoning credits plan",
       "small": "Pick a small model",
       "smallHint": "A small model of the session’s agent",
       "session": "Same as the session",
@@ -114,7 +114,9 @@
       "pinned": "A specific model",
       "reading": "Reading models…",
       "noModels": "No models read yet",
-      "unavailable": "{{agent}} is unavailable"
+      "unavailable": "{{agent}} is unavailable",
+      "hiddenAgentsNote": "Only agents whose temporary sessions can be removed without leaving history appear here.",
+      "hiddenAgentsList": "Not shown: {{agents}}"
     },
     "background": {
       "name": "Run in the background",

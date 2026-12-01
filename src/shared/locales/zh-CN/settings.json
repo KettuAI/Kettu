@@ -104,8 +104,8 @@
     },
     "lightModel": {
       "name": "轻量任务的模型",
-      "description": "用来写标题、分支名、提交信息和问题报告草稿，用掉这个智能体的套餐额度。",
-      "keywords": "模型 小模型 标题 分支 大纲 提交信息 问题报告 额度 model small title branch outline commit",
+      "description": "用来写标题、分支名、提交信息、问题报告草稿和思考翻译，用掉这个智能体的套餐额度。",
+      "keywords": "模型 小模型 标题 分支 大纲 提交信息 问题报告 思考翻译 思考 推理 翻译 译文 额度 model small title branch outline commit translate translation thought thinking reasoning",
       "small": "自动选小模型",
       "smallHint": "会话智能体的小模型",
       "session": "跟随会话",
@@ -113,7 +113,9 @@
       "pinned": "指定模型",
       "reading": "正在读取模型…",
       "noModels": "还没读到模型",
-      "unavailable": "{{agent}} 现在用不了"
+      "unavailable": "{{agent}} 现在用不了",
+      "hiddenAgentsNote": "仅显示能清理临时会话、不留历史记录的智能体。",
+      "hiddenAgentsList": "未显示：{{agents}}"
     },
     "background": {
       "name": "在后台运行",
