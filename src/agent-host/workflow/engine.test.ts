@@ -1608,4 +1608,327 @@ steps:
     await cancelled.settle()
     expect(cancelled.engine.get(task2.id).rounds[1]).toMatchObject({ state: 'stopped' })
   })
+
+  it('accepts report_step and advances join when parallel steps resume in-session after stuck(no_report)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const split = h.sessionOf(task.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'UI' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'API' },
+    ])
+    await h.settle()
+
+    const front = h.sessionOf(task.id, 'front')
+    const back = h.sessionOf(task.id, 'back')
+
+    // Both parallel steps end twice without reporting (initial turn + reminder turn) -> stuck(no_report).
+    h.engine.turnEnded(front, { byUser: false })
+    h.engine.turnEnded(front, { byUser: false })
+    h.engine.turnEnded(back, { byUser: false })
+    h.engine.turnEnded(back, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'front')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'back')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+    expect(h.engine.working(front)).toBe(false)
+    expect(h.engine.working(back)).toBe(false)
+
+    // User opens both step sessions directly and sends follow-up prompts without clicking Retry.
+    h.engine.turnStarted(front, { byUser: true })
+    h.engine.turnStarted(back, { byUser: true })
+    await h.settle()
+    expect(h.engine.working(front)).toBe(true)
+    expect(h.engine.working(back)).toBe(true)
+    expect(h.engine.get(task.id).needs).toEqual([])
+
+    // First parallel step reports: recorded and waits for its sibling before join starts.
+    const frontReport = await h.engine.report(front, done)
+    expect(frontReport).toMatchObject({ accepted: true, next: { kind: 'wait', steps: ['join'] } })
+    h.engine.turnEnded(front, { byUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'front')).toMatchObject({
+      state: 'done',
+      outcome: 'Done',
+      stuck: null,
+    })
+
+    // Second parallel step reports and picks join: both branches merge and join launches.
+    const backReport = await h.engine.report(back, done)
+    expect(backReport).toMatchObject({ accepted: true, next: { kind: 'pick', steps: ['join'] } })
+    const picked = await h.engine.pick(back, [
+      { step: 'join', agent: 'codex', model: 'gpt', effort: null, reason: 'Fresh eyes' },
+    ])
+    expect(picked.accepted).toBe(true)
+    h.engine.turnEnded(back, { byUser: true })
+    await h.settle()
+
+    const view = h.engine.get(task.id)
+    expect(view.rounds.find((r) => r.stepId === 'back')).toMatchObject({
+      state: 'done',
+      outcome: 'Done',
+      stuck: null,
+    })
+    expect(view.rounds.find((r) => r.stepId === 'join')).toMatchObject({ state: 'working' })
+    expect(h.merges).toHaveLength(2)
+  })
+
+  it('accepts report_step directly from stuck(no_report), while keeping other stuck reasons closed', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const split = h.sessionOf(task.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'UI' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'API' },
+    ])
+    await h.settle()
+
+    const front = h.sessionOf(task.id, 'front')
+    const back = h.sessionOf(task.id, 'back')
+    h.engine.turnEnded(front, { byUser: false })
+    h.engine.turnEnded(front, { byUser: false })
+    h.engine.turnEnded(back, { byUser: false })
+    h.engine.turnEnded(back, { byUser: false })
+    await h.settle()
+
+    // Direct report_step calls from stuck(no_report) succeed and advance the join cleanly.
+    expect((await h.engine.report(front, done)).accepted).toBe(true)
+    const backReport = await h.engine.report(back, done)
+    expect(backReport).toMatchObject({ accepted: true, next: { kind: 'pick', steps: ['join'] } })
+    expect(
+      (
+        await h.engine.pick(back, [
+          { step: 'join', agent: 'codex', model: 'gpt', effort: null, reason: 'Check' },
+        ])
+      ).accepted,
+    ).toBe(true)
+    await h.settle()
+
+    // send_back_limit cannot be bypassed by user turns or report_step.
+    const join1 = h.sessionOf(task.id, 'join')
+    expect(
+      (await h.engine.report(join1, { outcome: 'Fail', note: 'Fix 1', artifactId: null })).accepted,
+    ).toBe(true)
+    await h.settle()
+    await h.engine.report(split, done)
+    await h.settle()
+    await h.engine.report(h.sessionOf(task.id, 'front'), done)
+    await h.engine.report(h.sessionOf(task.id, 'back'), done)
+    await h.settle()
+    const join2 = h.sessionOf(task.id, 'join')
+    const limited = await h.engine.report(join2, {
+      outcome: 'Fail',
+      note: 'Fix 2',
+      artifactId: null,
+    })
+    expect(limited.next).toEqual({ kind: 'stuck' })
+
+    h.engine.turnStarted(join2, { byUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'join')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'send_back_limit' },
+    })
+    const refused = await h.engine.report(join2, {
+      outcome: 'Pass',
+      note: 'Bypass',
+      artifactId: null,
+    })
+    expect(refused.accepted).toBe(false)
+    expect(refused.checks).toContainEqual(
+      expect.objectContaining({ check: 'step_open', ok: false }),
+    )
+  })
+
+  it('returns a user-resumed stuck round back to stuck if the user turn ends without reporting', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const session = h.sessionOf(task.id, 'split')
+
+    h.engine.turnEnded(session, { byUser: false })
+    h.engine.turnEnded(session, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+    const sentBefore = h.sent.length
+
+    // User asks a question in the stuck session; turn ends without reporting -> returns to stuck, no extra reminder.
+    h.engine.turnStarted(session, { byUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', stuck: null })
+
+    h.engine.turnEnded(session, { byUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+    expect(h.engine.working(session)).toBe(false)
+    expect(h.sent).toHaveLength(sentBefore)
+
+    // If a non-blocking question stays open when the user turn ends, keep it open until skipped.
+    h.engine.turnStarted(session, { byUser: true })
+    h.engine.waiting(session, true)
+    h.engine.turnEnded(session, { byUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      asking: true,
+      stuck: null,
+    })
+
+    h.engine.waiting(session, false)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      asking: false,
+      stuck: { reason: 'no_report' },
+    })
+    expect(h.sent).toHaveLength(sentBefore)
+  })
+
+  it('accepts pick_step_agents when resumed in-session from stuck(no_pick) or stuck(picks_refused)', async () => {
+    // Case 1: stuck(no_pick)
+    const h1 = await harness({ workflows: { parallel: PARALLEL } })
+    const task1 = await h1.start('parallel')
+    const split1 = h1.sessionOf(task1.id, 'split')
+    await h1.engine.report(split1, done)
+    h1.engine.turnEnded(split1, { byUser: false })
+    h1.engine.turnEnded(split1, { byUser: false })
+    await h1.settle()
+    expect(h1.engine.get(task1.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_pick' },
+    })
+
+    // Calling report_step while stuck(no_pick) directs the agent to pick_step_agents.
+    const dupReport = await h1.engine.report(split1, done)
+    expect(dupReport.accepted).toBe(false)
+    expect(dupReport.checks).toContainEqual(
+      expect.objectContaining({
+        check: 'step_open',
+        ok: false,
+        detail: expect.stringContaining('pick_step_agents'),
+      }),
+    )
+
+    // User resumes in-session, then ends without picking -> returns to stuck(no_pick).
+    h1.engine.turnStarted(split1, { byUser: true })
+    await h1.settle()
+    expect(h1.engine.get(task1.id).rounds[0]).toMatchObject({ state: 'picking', stuck: null })
+    h1.engine.turnEnded(split1, { byUser: true })
+    await h1.settle()
+    expect(h1.engine.get(task1.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_pick' },
+    })
+
+    // User resumes again and the agent calls pick_step_agents -> advances to front & back.
+    h1.engine.turnStarted(split1, { byUser: true })
+    await h1.settle()
+    const picked1 = await h1.engine.pick(split1, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'UI' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'API' },
+    ])
+    expect(picked1.accepted).toBe(true)
+    h1.engine.turnEnded(split1, { byUser: true })
+    await h1.settle()
+    expect(h1.engine.get(task1.id).rounds.map((r) => [r.stepId, r.state])).toEqual([
+      ['split', 'done'],
+      ['front', 'working'],
+      ['back', 'working'],
+    ])
+
+    // Case 2: stuck(picks_refused) accepts valid picks directly in-session.
+    const h2 = await harness({ workflows: { parallel: PARALLEL } })
+    const task2 = await h2.start('parallel')
+    const split2 = h2.sessionOf(task2.id, 'split')
+    await h2.engine.report(split2, done)
+    const bad = [
+      { step: 'front', agent: 'codex', model: 'no-such-model', effort: null, reason: 'Bad' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'OK' },
+    ]
+    await h2.engine.pick(split2, bad)
+    await h2.engine.pick(split2, [bad[0]!])
+    await h2.engine.pick(split2, [bad[0]!])
+    expect(h2.engine.get(task2.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'picks_refused' },
+    })
+    const recovered = await h2.engine.pick(split2, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'Fixed' },
+    ])
+    expect(recovered.accepted).toBe(true)
+    await h2.settle()
+    expect(h2.engine.get(task2.id).rounds.find((r) => r.stepId === 'split')).toMatchObject({
+      state: 'done',
+      stuck: null,
+    })
+
+    // Case 3: User-resumed stuck(no_report) reports into picking, then ends turn without picking -> stuck(no_pick).
+    const h3 = await harness({ workflows: { parallel: PARALLEL } })
+    const task3 = await h3.start('parallel')
+    const split3 = h3.sessionOf(task3.id, 'split')
+    h3.engine.turnEnded(split3, { byUser: false })
+    h3.engine.turnEnded(split3, { byUser: false })
+    await h3.settle()
+    h3.engine.turnStarted(split3, { byUser: true })
+    await h3.settle()
+    const reported3 = await h3.engine.report(split3, done)
+    expect(reported3).toMatchObject({ accepted: true, next: { kind: 'pick' } })
+    h3.engine.turnEnded(split3, { byUser: true })
+    await h3.settle()
+    expect(h3.engine.get(task3.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_pick' },
+    })
+  })
+
+  it('preserves existing documents and clears stuck when a reviewed step reports after stuck(no_report)', async () => {
+    const h = await harness({ workflows: { reviewed: REVIEWED } })
+    const task = await h.start('reviewed')
+    const design = h.sessionOf(task.id, 'design')
+    const originalStartedAt = h.engine.get(task.id).rounds[0]!.startedAt
+    h.documents.add('art_saved')
+
+    h.engine.turnEnded(design, { byUser: false })
+    h.engine.turnEnded(design, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    h.engine.turnStarted(design, { byUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.startedAt).toBe(originalStartedAt)
+
+    const report = await h.engine.report(design, {
+      outcome: null,
+      note: 'Ready for review',
+      artifactId: 'art_saved',
+    })
+    expect(report).toMatchObject({ accepted: true, next: { kind: 'pick', steps: ['build'] } })
+    const picked = await h.engine.pick(design, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Build' },
+    ])
+    expect(picked).toMatchObject({ accepted: true, next: { kind: 'review' } })
+    h.engine.turnEnded(design, { byUser: true })
+    await h.settle()
+
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'reviewing',
+      stuck: null,
+      document: { artifactId: 'art_saved', version: 1, title: 'Design' },
+    })
+  })
 })

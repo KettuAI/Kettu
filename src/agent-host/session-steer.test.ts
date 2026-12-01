@@ -738,3 +738,173 @@ it('does not bypass an open blocking permission/question card even when sleep is
     ).toMatchObject({ n: 2, state: 'working' }),
   )
 })
+
+const PARALLEL_STEPS_WORKFLOW = `format: 1
+name: Parallel steps
+steps:
+  - id: split
+    name: Split
+    prompt: Split the work.
+    outcomes:
+      - name: Done
+        to: [front, back]
+  - id: front
+    name: Front
+    prompt: Implement front.
+    outcomes:
+      - name: Done
+        to: join
+  - id: back
+    name: Back
+    prompt: Implement back.
+    outcomes:
+      - name: Done
+        to: join
+  - id: join
+    name: Join
+    prompt: Integrate both.
+    outcomes:
+      - name: Done
+        end: done
+`
+
+it('recovers parallel workflow steps stuck on no_report when resumed via user messages in-session', async () => {
+  const server = new FakeAppServer()
+  const turns: { threadId: string; turnId: string; text: string }[] = []
+  server.on('turn/start', (params, self) => {
+    const turnId = self.nextTurnId()
+    const input = params.input as { text?: string }[]
+    turns.push({ threadId: params.threadId as string, turnId, text: input[0]?.text ?? '' })
+    return { turn: turn(turnId) }
+  })
+  const host = await startTestHost({ fakeAppServer: server })
+  hosts.push(host)
+  const window = host.connect()
+  const entry = await window.request('workflows.add', {
+    kind: 'file',
+    name: 'parallel-steps.yaml',
+    text: PARALLEL_STEPS_WORKFLOW,
+  })
+  await window.request('workflows.approve', { workflowId: entry.id, hash: entry.hash })
+
+  const pin = { agentId: 'codex' as const, model: null, effort: null }
+  const task = await window.request('tasks.start', {
+    projectPath: host.project,
+    workflowId: entry.id,
+    text: 'Build both halves',
+    pace: 'balanced',
+    agentId: 'codex',
+    options: {},
+    pins: { front: pin, back: pin, join: pin },
+  })
+  await vi.waitFor(() => expect(turns.some((t) => t.text.includes('Split the work.'))).toBe(true))
+  const splitSession = (await window.request('tasks.get', { taskId: task.id })).rounds[0]!
+    .sessionId!
+
+  const splitReport = await host.host.tasks.report(splitSession, {
+    outcome: 'Done',
+    note: 'Split ready.',
+    artifactId: null,
+  })
+  expect(splitReport.accepted).toBe(true)
+
+  // Both parallel steps start.
+  await vi.waitFor(() => {
+    expect(turns.some((t) => t.text.includes('Implement front.'))).toBe(true)
+    expect(turns.some((t) => t.text.includes('Implement back.'))).toBe(true)
+  })
+  const started = await window.request('tasks.get', { taskId: task.id })
+  const frontSession = started.rounds.find((r) => r.stepId === 'front')!.sessionId!
+  const backSession = started.rounds.find((r) => r.stepId === 'back')!.sessionId!
+  const frontTurn1 = turns.find((t) => t.text.includes('Implement front.'))!
+  const backTurn1 = turns.find((t) => t.text.includes('Implement back.'))!
+
+  // Complete initial turn + reminder turn on both parallel steps without calling report_step -> stuck(no_report).
+  server.notify('turn/completed', {
+    threadId: frontTurn1.threadId,
+    turn: turn(frontTurn1.turnId, 'completed'),
+  })
+  server.notify('turn/completed', {
+    threadId: backTurn1.threadId,
+    turn: turn(backTurn1.turnId, 'completed'),
+  })
+  await vi.waitFor(() => {
+    expect(turns.filter((t) => t.threadId === frontTurn1.threadId)).toHaveLength(2)
+    expect(turns.filter((t) => t.threadId === backTurn1.threadId)).toHaveLength(2)
+  })
+  const frontTurn2 = turns.filter((t) => t.threadId === frontTurn1.threadId)[1]!
+  const backTurn2 = turns.filter((t) => t.threadId === backTurn1.threadId)[1]!
+  server.notify('turn/completed', {
+    threadId: frontTurn2.threadId,
+    turn: turn(frontTurn2.turnId, 'completed'),
+  })
+  server.notify('turn/completed', {
+    threadId: backTurn2.threadId,
+    turn: turn(backTurn2.turnId, 'completed'),
+  })
+  await vi.waitFor(async () => {
+    const view = await window.request('tasks.get', { taskId: task.id })
+    expect(view.rounds.find((r) => r.stepId === 'front')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+    expect(view.rounds.find((r) => r.stepId === 'back')).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+  })
+
+  // User opens both stuck step sessions and sends follow-up messages directly without clicking Retry.
+  await window.request('sessions.queue', {
+    sessionId: frontSession,
+    content: [{ type: 'text', text: 'Continue and submit report_step.' }],
+  })
+  await window.request('sessions.queue', {
+    sessionId: backSession,
+    content: [{ type: 'text', text: 'Continue and submit report_step.' }],
+  })
+  await vi.waitFor(() => {
+    expect(turns.filter((t) => t.threadId === frontTurn1.threadId)).toHaveLength(3)
+    expect(turns.filter((t) => t.threadId === backTurn1.threadId)).toHaveLength(3)
+  })
+  await vi.waitFor(async () => {
+    const view = await window.request('tasks.get', { taskId: task.id })
+    expect(view.rounds.find((r) => r.stepId === 'front')).toMatchObject({
+      state: 'working',
+      stuck: null,
+    })
+    expect(view.rounds.find((r) => r.stepId === 'back')).toMatchObject({
+      state: 'working',
+      stuck: null,
+    })
+  })
+
+  // Both parallel steps submit report_step and advance cleanly to the join step.
+  const frontReport = await host.host.tasks.report(frontSession, {
+    outcome: 'Done',
+    note: 'Front complete.',
+    artifactId: null,
+  })
+  expect(frontReport).toMatchObject({ accepted: true, next: { kind: 'wait', steps: ['join'] } })
+
+  const backReport = await host.host.tasks.report(backSession, {
+    outcome: 'Done',
+    note: 'Back complete.',
+    artifactId: null,
+  })
+  expect(backReport).toMatchObject({ accepted: true, next: { kind: 'start', steps: ['join'] } })
+
+  await vi.waitFor(() => expect(turns.some((t) => t.text.includes('Integrate both.'))).toBe(true))
+  const advanced = await window.request('tasks.get', { taskId: task.id })
+  expect(advanced.rounds.find((r) => r.stepId === 'front')).toMatchObject({
+    state: 'done',
+    outcome: 'Done',
+    stuck: null,
+  })
+  expect(advanced.rounds.find((r) => r.stepId === 'back')).toMatchObject({
+    state: 'done',
+    outcome: 'Done',
+    stuck: null,
+  })
+  expect(advanced.rounds.find((r) => r.stepId === 'join')).toMatchObject({ state: 'working' })
+})
