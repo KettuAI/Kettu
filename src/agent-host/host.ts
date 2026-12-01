@@ -2338,6 +2338,7 @@ export class AgentHost {
           (name) => this.env.get(name, agentId),
           options.homeDir ?? os.homedir(),
           platform,
+          this.agents.runningConfig(agentId)?.chosen ?? null,
         ),
       routine: routineHooks,
       botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
