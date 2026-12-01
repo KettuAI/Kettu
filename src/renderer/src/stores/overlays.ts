@@ -78,7 +78,8 @@ export function useOverlayPresence(shown: boolean, options?: OverlayOptions): vo
   const id = useId()
   const dismissible = Boolean(options?.dismissible)
   useEffect(() => {
-    useOverlayStore.getState().set(id, shown, { dismissible })
+    if (!shown) return
+    useOverlayStore.getState().set(id, true, { dismissible })
     return () => useOverlayStore.getState().set(id, false)
   }, [id, shown, dismissible])
 }
@@ -137,7 +138,8 @@ export function useOverlayRoot<Details>(
   }, [change])
   const trackBack = Boolean(options?.dismissible || options?.modal)
   useEffect(() => {
-    setBackLayer(id, shown && trackBack, () => {
+    if (!shown || !trackBack) return
+    setBackLayer(id, true, () => {
       changeRef.current(false, createEscapeDetails() as Details)
     })
     return () => setBackLayer(id, false)

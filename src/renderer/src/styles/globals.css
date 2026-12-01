@@ -1188,6 +1188,9 @@
   [data-slot='collapsible-content'] {
     transition-duration: 0s !important;
   }
+  [data-slot='resizable-panel-group'][data-sliding] > [data-panel] {
+    transition: none !important;
+  }
 }
 :root[data-reduce-motion='always'] {
   & *,
@@ -1226,6 +1229,9 @@
   }
   & [data-slot='collapsible-content'] {
     transition-duration: 0s !important;
+  }
+  & [data-slot='resizable-panel-group'][data-sliding] > [data-panel] {
+    transition: none !important;
   }
 }
 
