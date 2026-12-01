@@ -3099,6 +3099,7 @@ export class HostClient {
         const kept = byId.get(listed.id)
         if (kept) {
           if (!kept.relays.includes(relays[i]!)) kept.relays.push(relays[i]!)
+          if (!kept.clientId && listed.clientId) kept.clientId = listed.clientId
           continue
         }
         const publicKey = Buffer.from(decodeRelayBytes(listed.key)!).toString('base64')
@@ -3108,6 +3109,7 @@ export class HostClient {
           publicKey,
           name: listed.name,
           platform: listed.platform as DiscoveredHost['platform'],
+          ...(listed.clientId ? { clientId: listed.clientId } : {}),
           relays: [relays[i]!],
         })
       }
@@ -3121,11 +3123,12 @@ export class HostClient {
     if (listed.state !== 'ok') return listed
     return {
       state: 'ok',
-      hosts: listed.hosts.map(({ relayId, publicKey, name, platform }) => ({
+      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId }) => ({
         relayId,
         publicKey,
         name,
         platform,
+        ...(clientId ? { clientId } : {}),
       })),
     }
   }

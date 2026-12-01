@@ -766,6 +766,7 @@ async function start(): Promise<void> {
         arch: process.arch,
         version: app.getVersion(),
       }),
+    deviceName: hostName,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -1523,12 +1524,14 @@ async function start(): Promise<void> {
       relayToken.update()
       void remoteHost.setEnabled(next.remote.enabled)
       remoteHost.setHostName(hostName())
+      void account.syncClientName()
       remoteChanged()
       hostsChanged()
     }
     if (changed.has('cloud')) {
       // The window signs out first, while the service can still be told; this forgets it here.
       if (!next.cloud.enabled && account.status().state !== 'signed-out') void account.signOut()
+      if (next.cloud.enabled) void account.syncClientName()
       relayToken.update()
       remoteHost.accountChanged()
       remoteHost.relayChanged()
@@ -1701,6 +1704,7 @@ async function start(): Promise<void> {
   agentHost.start()
   // A sign-in left from before Kettu cloud was turned off is forgotten here, without the service.
   if (!cloudOn() && account.status().state !== 'signed-out') void account.signOut()
+  if (accountInUse()) void account.syncClientName()
   relayToken.update()
   if (start === 'hidden' || start === 'minimized') {
     remoteHost.setClientPace(HIDDEN_REMOTE_PACE_MS)

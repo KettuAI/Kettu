@@ -99,6 +99,17 @@ describe('the relay protocol', () => {
     for (const answer of vectors.hosts.invalid) expect(parseRelayHosts(answer)).toBeNull()
   })
 
+  it('preserves valid optional clientId in GET /v1/hosts and ignores malformed ones', () => {
+    const base = vectors.hosts.valid.hosts[0]!
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    expect(parseRelayHosts({ hosts: [{ ...base, clientId: family }] })).toEqual([
+      { ...base, clientId: family },
+    ])
+    for (const bad of ['', 'has space', 'a'.repeat(65), 'bad/id', 42, null]) {
+      expect(parseRelayHosts({ hosts: [{ ...base, clientId: bad }] })).toEqual([base])
+    }
+  })
+
   it("makes a host's profile from its key, a name cut to fit and its platform", () => {
     const key = new Uint8Array(32).fill(1)
     expect(hostProfile(key, 'Studio', 'darwin')).toEqual({
