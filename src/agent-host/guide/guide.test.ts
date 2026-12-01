@@ -245,3 +245,14 @@ describe('what the guide says about browser availability in windowless sessions'
     expect(routines).toContain('unavailable')
   })
 })
+
+describe('what the guide says about stopping child sessions and subagents', () => {
+  it('documents stop_session with cascade default in the sessions topic and service instructions', () => {
+    const sessions = guideText('sessions', ALL)!
+    expect(sessions).toContain('`stop_session`')
+    expect(sessions).toContain('`cascade: true`')
+    expect(sessions).toContain('`cascade: false`')
+    expect(sessions).toContain('`archive_session`')
+    expect(serviceInstructions(ALL)).toContain('stop_session')
+  })
+})

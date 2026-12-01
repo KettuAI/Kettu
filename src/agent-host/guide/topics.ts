@@ -192,7 +192,11 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Follow-ups
 
-\`send_message\` sends a session you started another prompt; while it works, the prompt waits in its queue. Set \`now\` only when it must change course at once: it is heading the wrong way, must stop, or needs a decision now.
+\`send_message\` sends a session you started another prompt; while it works, the prompt waits in its queue. Set \`now\` only when it must change course at once or needs a decision now; to halt a session outright, use \`stop_session\`.
+
+## Stopping sessions
+
+When the user asks to stop running child sessions, subagents, or ongoing work—or when a session you started must be halted—call \`stop_session\` with its \`id\`. By default (\`cascade: true\`), \`stop_session\` cancels the session's active turn, clears its queued prompts, and recursively stops all nested subagents, descendant sessions, and running background tasks so you can immediately call \`archive_session\` afterward if cleanup is also wanted. Pass \`cascade: false\` only when you want to stop that session's own turn and leave its descendants running. You can stop only sessions you started or their descendants—never your own session, your parent/ancestors, or unrelated sessions.
 
 ## Limits
 
@@ -202,7 +206,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Tidying up
 
-\`list_sessions\` lists the project's sessions and \`rename_session\` titles yours or one you started. Archive your own session with \`archive_session\` only when the user asked you to or your work is clearly done. Archive a session you started once you have its result and it has nothing left to do.`
+\`list_sessions\` lists the project's sessions and \`rename_session\` titles yours or one you started. Archive your own session with \`archive_session\` only when the user asked you to or your work is clearly done. Archive a session you started once you have its result and it has nothing left to do (if it or its nested subagents are still running, call \`stop_session\` first).`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1

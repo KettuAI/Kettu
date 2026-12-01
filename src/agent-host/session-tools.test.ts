@@ -5,12 +5,14 @@ import type { ConfigOption, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
 import { threadTurns, type RenderedTurn } from './carried-context'
 import {
+  canStop,
   SessionTools,
   sliceReply,
   type SessionToolsDeps,
   type ToolDelivery,
   type ToolMode,
   type ToolSession,
+  type ToolStopResult,
 } from './session-tools'
 import type { ModeRank, StartedScope } from './started-mode'
 
@@ -1129,5 +1131,209 @@ describe('content text fallback for clients that ignore structuredContent', () =
     const archived = await t.call(caller, 'archive_session', { id: 'child-1' })
     expect(text(archived)).toContain('id: child-1')
     expect(archived.structuredContent).toEqual({ id: 'child-1', archived: 'now' })
+  })
+})
+
+function stopping(
+  sessions: ToolSession[],
+  outcome: Partial<ToolStopResult> = {},
+  afterStopStatus: ToolSession['status'] = 'ready',
+) {
+  const stop = vi.fn<SessionToolsDeps['stop']>(async (sessionId) => {
+    const target = sessions.find((item) => item.id === sessionId)
+    if (target) target.status = afterStopStatus
+    return {
+      stoppedTurn: true,
+      clearedQueue: 0,
+      stoppedSubagents: [],
+      stoppedSessions: [],
+      stoppedTasks: [],
+      alreadyIdle: false,
+      ...outcome,
+    }
+  })
+  const deps = {
+    info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+    stop,
+  } as unknown as SessionToolsDeps
+  return { tools: new SessionTools(deps), stop }
+}
+
+describe('stop_session', () => {
+  it('stops a running child session started by the caller with cascade enabled by default', async () => {
+    const sessions = [
+      { ...session('starter', null), title: 'Coordinator' },
+      { ...session('child-1', 'starter'), title: 'Codex worker', status: 'running' as const },
+    ]
+    const { tools: t, stop } = stopping(sessions, {
+      stoppedTurn: true,
+      clearedQueue: 2,
+      stoppedSubagents: [
+        { id: 'sub-1', title: 'Scout A' },
+        { id: 'sub-2', title: 'Scout B' },
+      ],
+      stoppedSessions: [{ id: 'grandchild-1', title: 'Nested worker' }],
+      stoppedTasks: ['npm run watch'],
+    })
+
+    const out = await t.call(caller, 'stop_session', { id: 'child-1' })
+    expect(out.isError).toBeUndefined()
+    expect(stop).toHaveBeenCalledWith('child-1', true)
+    const msg = text(out)
+    expect(msg).toContain('"Codex worker" (id: child-1)')
+    expect(msg).toContain('status: ready')
+    expect(msg).toContain('cascade: on')
+    expect(msg).toContain('stopped its active turn')
+    expect(msg).toContain('cleared 2 queued turns')
+    expect(msg).toContain('stopped 2 nested subagents ("Scout A" [sub-1], "Scout B" [sub-2])')
+    expect(msg).toContain('stopped 1 descendant session ("Nested worker" [grandchild-1])')
+    expect(msg).toContain('stopped 1 background task ("npm run watch")')
+    expect(out.structuredContent).toEqual({
+      id: 'child-1',
+      title: 'Codex worker',
+      status: 'ready',
+      cascade: true,
+      stopped_turn: true,
+      cleared_queue: 2,
+      stopped_subagents: [
+        { id: 'sub-1', title: 'Scout A' },
+        { id: 'sub-2', title: 'Scout B' },
+      ],
+      stopped_sessions: [{ id: 'grandchild-1', title: 'Nested worker' }],
+      stopped_tasks: ['npm run watch'],
+      already_idle: false,
+    })
+  })
+
+  it('passes cascade: false when asked to stop only the target turn without cascading', async () => {
+    const sessions = [
+      session('starter', null),
+      { ...session('child-1', 'starter'), title: 'Worker' },
+    ]
+    const { tools: t, stop } = stopping(sessions, { stoppedTurn: true })
+
+    const out = await t.call(caller, 'stop_session', { id: 'child-1', cascade: false })
+    expect(out.isError).toBeUndefined()
+    expect(stop).toHaveBeenCalledWith('child-1', false)
+    expect(text(out)).toContain('cascade: off')
+    expect(out.structuredContent).toMatchObject({
+      id: 'child-1',
+      cascade: false,
+      stopped_turn: true,
+      already_idle: false,
+    })
+  })
+
+  it('allows stopping a descendant session inside the caller subtree', async () => {
+    const sessions = [
+      session('starter', null),
+      session('child-1', 'starter'),
+      { ...session('grandchild-1', 'child-1'), title: 'Deep worker' },
+      { ...session('attached-1', null), parentId: 'child-1', title: 'Attached child' },
+    ]
+    const { tools: t, stop } = stopping(sessions, { stoppedTurn: true })
+
+    const out1 = await t.call(caller, 'stop_session', { id: 'grandchild-1' })
+    expect(out1.isError).toBeUndefined()
+    expect(stop).toHaveBeenCalledWith('grandchild-1', true)
+
+    const out2 = await t.call(caller, 'stop_session', { id: 'attached-1' })
+    expect(out2.isError).toBeUndefined()
+    expect(stop).toHaveBeenCalledWith('attached-1', true)
+  })
+
+  it('enforces strict ownership: rejects self, parent/ancestors, siblings, unrelated, and cross-project sessions', async () => {
+    const sessions = [
+      session('root', null),
+      session('starter', 'root'),
+      session('sibling', 'root'),
+      session('child', 'starter'),
+      { ...session('manual-sub', null), parentId: 'starter' },
+      session('other', null),
+      { ...session('other-project', 'starter'), projectPath: '/other' },
+    ]
+    const { tools: t, stop } = stopping(sessions)
+
+    for (const forbidden of ['starter', 'root', 'sibling', 'manual-sub', 'other']) {
+      const out = await t.call(caller, 'stop_session', { id: forbidden })
+      expect(out.isError).toBe(true)
+      expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+
+    const crossProject = await t.call(caller, 'stop_session', { id: 'other-project' })
+    expect(crossProject.isError).toBe(true)
+    expect(crossProject.structuredContent).toMatchObject({ code: 'not_found' })
+
+    const missing = await t.call(caller, 'stop_session', { id: 'does-not-exist' })
+    expect(missing.isError).toBe(true)
+    expect(missing.structuredContent).toMatchObject({ code: 'not_found' })
+
+    expect(stop).not.toHaveBeenCalled()
+  })
+
+  it('handles an already-idle child session idempotently with clear content text', async () => {
+    const sessions = [
+      session('starter', null),
+      { ...session('child-idle', 'starter'), title: 'Idle worker', status: 'ready' as const },
+    ]
+    const { tools: t, stop } = stopping(
+      sessions,
+      {
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      },
+      'ready',
+    )
+
+    const out = await t.call(caller, 'stop_session', { id: 'child-idle' })
+    expect(out.isError).toBeUndefined()
+    expect(stop).toHaveBeenCalledWith('child-idle', true)
+    expect(text(out)).toBe(
+      '"Idle worker" (id: child-idle) was already idle (status: ready; cascade: on).',
+    )
+    expect(out.structuredContent).toEqual({
+      id: 'child-idle',
+      title: 'Idle worker',
+      status: 'ready',
+      cascade: true,
+      stopped_turn: false,
+      cleared_queue: 0,
+      stopped_subagents: [],
+      stopped_sessions: [],
+      stopped_tasks: [],
+      already_idle: true,
+    })
+  })
+
+  it('validates id and cascade arguments and accepts null cascade as default true', async () => {
+    const sessions = [session('starter', null), session('child-1', 'starter')]
+    const { tools: t, stop } = stopping(sessions)
+
+    const missingId = await t.call(caller, 'stop_session', {})
+    expect(missingId.isError).toBe(true)
+    expect(missingId.structuredContent).toMatchObject({ code: 'invalid' })
+
+    const badCascade = await t.call(caller, 'stop_session', { id: 'child-1', cascade: 'yes' })
+    expect(badCascade.isError).toBe(true)
+    expect(badCascade.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(stop).not.toHaveBeenCalled()
+
+    const nullCascade = await t.call(caller, 'stop_session', { id: 'child-1', cascade: null })
+    expect(nullCascade.isError).toBeUndefined()
+    expect(stop).toHaveBeenCalledWith('child-1', true)
+  })
+
+  it('canStop prevents cycles when walking ancestor pointers', () => {
+    const a = { id: 'a', startedBy: 'b', parentId: 'b' }
+    const b = { id: 'b', startedBy: 'a', parentId: 'a' }
+    const map = new Map([
+      ['a', a],
+      ['b', b],
+    ])
+    expect(canStop(a, 'starter', (id) => map.get(id) ?? null)).toBe(false)
   })
 })

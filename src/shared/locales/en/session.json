@@ -128,6 +128,7 @@
     "start_session": "Start session",
     "read_session_history": "Read session history",
     "send_message": "Send message",
+    "stop_session": "Stop session",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
     "browser_navigate": "Open page",
