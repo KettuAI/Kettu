@@ -23,6 +23,8 @@ import {
 } from './exec'
 import {
   AUTH_STATUS_ARGS,
+  AUTH_STATUS_JSON_ARGS,
+  AUTH_TOKEN_ARGS,
   classifyCheckFailure,
   extractRunIdFromUrl,
   issueArgs,
@@ -268,8 +270,136 @@ export async function searchRepositoryReferences(
   return { kind: 'ok', items: parsed.value }
 }
 
-/** Whether git and gh can be used, and which account gh is signed in as. */
-export async function probeTools(exec: Exec, cwd: string): Promise<GitTools> {
+const AUTH_TOKEN_TIMEOUT_MS = 5_000
+
+const TRANSIENT_GH_NETWORK_ERROR =
+  /\bEOF\b|unexpected EOF|connection reset|connection refused|broken pipe|timed out|i\/o timeout|tls handshake timeout|context deadline exceeded|client\.timeout|no such host|temporary failure in name resolution|network is unreachable|host is unreachable|no route to host|dial tcp|proxyconnect|error connecting to|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|\bHTTP 5\d\d\b|status code:\s*5\d\d|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|too many requests|\bHTTP 429\b|status code:\s*429/i
+
+const GENUINE_GH_AUTH_FAILURE =
+  /not logged in(?:to)?|you are not logged in|gh auth login|no oauth token|populate the GH_TOKEN|failed to find host|\bHTTP 401\b|\b401 Unauthorized\b|status code:\s*401\b|bad credentials|requires authentication|authentication failed|not authenticated|token\b[^.\n]*\b(?:invalid|expired|revoked|missing|not found)/i
+
+const MISSING_LOCAL_TOKEN = /no oauth token found|not logged in(?:to)?|gh auth login/i
+
+export type GhAuthStatusClassification =
+  | { kind: 'ready'; account: string | null }
+  | { kind: 'signed-out' }
+  | { kind: 'transient'; account: string | null; hasCredentials: boolean }
+
+export interface ToolsProbeResult {
+  tools: GitTools
+  /**
+   * True when `gh auth status` could not be confirmed because of a transient network,
+   * timeout, or process failure. Callers must avoid permanently caching transient results.
+   */
+  transient: boolean
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function classifyGhAuthJson(stdout: string): GhAuthStatusClassification | null {
+  const trimmed = stdout.trim()
+  if (!trimmed.startsWith('{')) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.hosts)) return null
+  const hostEntry = Object.entries(parsed.hosts).find(
+    ([host]) => host.toLowerCase() === 'github.com',
+  )?.[1]
+  if (!Array.isArray(hostEntry)) return { kind: 'signed-out' }
+  const entries = hostEntry.filter(isPlainObject)
+  if (entries.length === 0) return { kind: 'signed-out' }
+
+  const active = entries.find((entry) => entry.active === true) ?? entries[0]!
+  const login = typeof active.login === 'string' && active.login.trim() ? active.login.trim() : null
+  const tokenSource =
+    typeof active.tokenSource === 'string' && active.tokenSource.trim()
+      ? active.tokenSource.trim()
+      : null
+  const hasCredentials = login !== null || tokenSource !== null
+
+  if (active.state === 'success') {
+    return { kind: 'ready', account: login }
+  }
+  if (active.state === 'error') {
+    const errorText = typeof active.error === 'string' ? active.error : ''
+    if (TRANSIENT_GH_NETWORK_ERROR.test(errorText)) {
+      return { kind: 'transient', account: login, hasCredentials }
+    }
+    if (GENUINE_GH_AUTH_FAILURE.test(errorText)) {
+      return { kind: 'signed-out' }
+    }
+    return { kind: 'transient', account: login, hasCredentials }
+  }
+  return { kind: 'transient', account: login, hasCredentials }
+}
+
+function parsePlainTextGhAccounts(output: string): { ready: boolean; account: string | null } {
+  const accounts: { name: string; ready: boolean; active: boolean }[] = []
+  for (const line of output.split(/\r?\n/)) {
+    const failed = /Failed to log in to \S+ (?:account|as) (\S+)/.exec(line)
+    if (failed) {
+      accounts.push({ name: failed[1]!, ready: false, active: false })
+      continue
+    }
+    const loggedIn = /Logged in to \S+ (?:account|as) (\S+)/.exec(line)
+    if (loggedIn) {
+      accounts.push({ name: loggedIn[1]!, ready: true, active: false })
+      continue
+    }
+    if (/Active account: true/.test(line) && accounts.length > 0) {
+      accounts[accounts.length - 1]!.active = true
+    }
+  }
+  const active = accounts.find((entry) => entry.active)
+  if (active) return { ready: active.ready, account: active.name }
+  const firstReady = accounts.find((entry) => entry.ready)
+  if (firstReady) return { ready: true, account: firstReady.name }
+  return { ready: false, account: accounts[0]?.name ?? null }
+}
+
+/** Classifies a `gh auth status` result into ready, genuine signed-out, or transient failure. */
+export function classifyGhAuthStatus(result: ExecResult): GhAuthStatusClassification {
+  if (result.failure !== null) {
+    return { kind: 'transient', account: null, hasCredentials: false }
+  }
+  const fromJson = classifyGhAuthJson(result.stdout)
+  if (fromJson !== null) return fromJson
+
+  // gh prints the report to stdout, and to stderr in versions before 2.40.
+  const combined = `${result.stdout}\n${result.stderr}`
+  if (result.code === 0) {
+    return { kind: 'ready', account: parseGhAccount(combined) }
+  }
+  const parsed = parsePlainTextGhAccounts(combined)
+  if (parsed.ready) {
+    return { kind: 'ready', account: parsed.account }
+  }
+  const detail = `${combined}\n${result.message}`
+  if (TRANSIENT_GH_NETWORK_ERROR.test(detail)) {
+    return { kind: 'transient', account: parsed.account, hasCredentials: parsed.account !== null }
+  }
+  if (GENUINE_GH_AUTH_FAILURE.test(detail)) {
+    return { kind: 'signed-out' }
+  }
+  return { kind: 'transient', account: parsed.account, hasCredentials: parsed.account !== null }
+}
+
+/**
+ * Probes git and gh availability and distinguishes genuine signed-out status from transient
+ * network or timeout failures. Preserves a previously known signed-in state across transient
+ * re-probe failures.
+ */
+export async function probeToolsDetailed(
+  exec: Exec,
+  cwd: string,
+  previous?: GitTools | null,
+): Promise<ToolsProbeResult> {
   const [gitVersion, ghVersion] = await Promise.all([
     exec('git', ['--version'], { cwd, timeoutMs: GIT_TIMEOUT_MS }),
     exec('gh', ['--version'], { cwd, timeoutMs: GH_TIMEOUT_MS }),
@@ -279,21 +409,83 @@ export async function probeTools(exec: Exec, cwd: string): Promise<GitTools> {
     version: gitVersion.code === 0 ? parseGitVersion(gitVersion.stdout) : null,
   }
   if (ghVersion.failure === 'not-found') {
-    return { git, gh: { state: 'not-installed', version: null, account: null } }
+    return {
+      tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+      transient: false,
+    }
   }
   const version = ghVersion.code === 0 ? parseGhVersion(ghVersion.stdout) : null
-  const auth = await exec('gh', AUTH_STATUS_ARGS, { cwd, timeoutMs: GH_TIMEOUT_MS })
+  let auth = await exec('gh', AUTH_STATUS_JSON_ARGS, { cwd, timeoutMs: GH_TIMEOUT_MS })
   if (auth.failure === 'not-found') {
-    return { git, gh: { state: 'not-installed', version: null, account: null } }
+    return {
+      tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+      transient: false,
+    }
   }
-  if (auth.failure !== null || auth.code !== 0) {
-    return { git, gh: { state: 'signed-out', version, account: null } }
+  // Older gh releases (< 2.68) do not support `--json hosts`; fall back to plain-text status.
+  if (auth.failure === null && auth.code !== 0 && /unknown flag:\s*--json/i.test(auth.stderr)) {
+    auth = await exec('gh', AUTH_STATUS_ARGS, { cwd, timeoutMs: GH_TIMEOUT_MS })
+    if (auth.failure === 'not-found') {
+      return {
+        tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+        transient: false,
+      }
+    }
   }
-  // gh prints the report to stdout, and to stderr in versions before 2.40.
+
+  const classified = classifyGhAuthStatus(auth)
+  if (classified.kind === 'ready') {
+    return {
+      tools: { git, gh: { state: 'ready', version, account: classified.account } },
+      transient: false,
+    }
+  }
+  if (classified.kind === 'signed-out') {
+    return {
+      tools: { git, gh: { state: 'signed-out', version, account: null } },
+      transient: false,
+    }
+  }
+
+  const preserved = previous?.gh.state === 'ready' ? previous.gh : null
+  // When a cold probe hits a timeout or network error without local account metadata, check the
+  // offline token store without network refresh so a missing token still reports signed-out.
+  if (!classified.hasCredentials && classified.account === null && preserved === null) {
+    const token = await exec('gh', AUTH_TOKEN_ARGS, { cwd, timeoutMs: AUTH_TOKEN_TIMEOUT_MS })
+    if (token.failure === 'not-found') {
+      return {
+        tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+        transient: false,
+      }
+    }
+    if (
+      token.failure === null &&
+      token.code !== 0 &&
+      MISSING_LOCAL_TOKEN.test(`${token.stderr}\n${token.stdout}`)
+    ) {
+      return {
+        tools: { git, gh: { state: 'signed-out', version, account: null } },
+        transient: false,
+      }
+    }
+  }
+
   return {
-    git,
-    gh: { state: 'ready', version, account: parseGhAccount(`${auth.stdout}\n${auth.stderr}`) },
+    tools: {
+      git,
+      gh: {
+        state: 'ready',
+        version: version ?? preserved?.version ?? null,
+        account: classified.account ?? preserved?.account ?? null,
+      },
+    },
+    transient: true,
   }
+}
+
+/** Whether git and gh can be used, and which account gh is signed in as. */
+export async function probeTools(exec: Exec, cwd: string): Promise<GitTools> {
+  return (await probeToolsDetailed(exec, cwd)).tools
 }
 
 /** Reads and classifies `--log-failed` for a failing check run URL; degrades gracefully when unavailable. */

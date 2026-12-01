@@ -44,7 +44,7 @@ import {
   fetchFailedRunLog,
   fetchPullRequestReviewContext,
   listBranchPullRequests,
-  probeTools,
+  probeToolsDetailed,
   searchRepositoryReferences,
   viewAvatarUrl,
   viewCurrentPullRequest,
@@ -84,6 +84,7 @@ const PULL_REQUEST_CACHE_SIZE = 200
 const REFERENCE_SEARCH_CACHE_MS = 5 * 60_000
 const REFERENCE_SEARCH_FAILURE_CACHE_MS = 10_000
 const REFERENCE_SEARCH_CACHE_SIZE = 100
+export const TOOLS_TRANSIENT_CACHE_MS = 5_000
 const AVATAR_URL_CACHE_SIZE = 200
 const UNREADABLE_RETRY_MS = 10 * 60_000
 const BACKGROUND_FETCH_INTERVAL_MS = 5 * 60_000
@@ -272,8 +273,11 @@ export function createGitService(
   let disposed = false
   let backgroundFetch: ReturnType<typeof setInterval> | null = null
   let backgroundFetching = false
-  let toolsPromise: Promise<GitTools> | null = null
+  let toolsGeneration = 0
+  let toolsInFlight: Promise<GitTools> | null = null
   let currentTools: GitTools | null = null
+  let toolsTransient = false
+  let toolsProbedAt = 0
 
   const changed = createEmitter<[GitStatus]>(reportListenerError)
   const pullRequestChanged = createEmitter<[string, PullRequest | null]>(reportListenerError)
@@ -574,27 +578,57 @@ export function createGitService(
 
   // Tools
 
-  function getTools(): Promise<GitTools> {
-    if (toolsPromise) return toolsPromise
-    const probe = probeTools(exec, homedir()).then((tools) => {
-      // A probe outdated by a new environment while it ran keeps out of the newer one's way.
-      if (toolsPromise === probe) currentTools = tools
-      return tools
-    })
-    toolsPromise = probe
+  function hasFreshToolsCache(fresh: boolean): boolean {
+    if (currentTools === null) return false
+    if (!toolsTransient) return true
+    if (fresh) return false
+    return now() - toolsProbedAt < TOOLS_TRANSIENT_CACHE_MS
+  }
+
+  function runToolsProbe(emitOnInitial: boolean): Promise<GitTools> {
+    const generation = toolsGeneration
+    const previous = currentTools
+    const probe = track(probeToolsDetailed(exec, homedir(), previous))
+      .then(({ tools, transient }) => {
+        // A probe outdated by a newer reload or environment change keeps out of its way.
+        if (generation === toolsGeneration && !disposed) {
+          const hadTools = currentTools !== null
+          const differs = !hadTools || !sameJson(currentTools, tools)
+          currentTools = tools
+          toolsTransient = transient
+          toolsProbedAt = now()
+          if ((emitOnInitial || hadTools) && differs) {
+            toolsChanged.emit(tools)
+          }
+        }
+        return tools
+      })
+      .finally(() => {
+        if (toolsInFlight === probe) toolsInFlight = null
+      })
+    toolsInFlight = probe
     return probe
   }
 
-  function setTools(tools: GitTools): void {
+  function getTools(fresh = false): Promise<GitTools> {
+    if (toolsInFlight) return toolsInFlight
+    if (hasFreshToolsCache(fresh)) return Promise.resolve(currentTools!)
+    return runToolsProbe(false)
+  }
+
+  function setTools(tools: GitTools, transient = false): void {
+    toolsGeneration += 1
+    toolsInFlight = null
     const differs = currentTools === null || !sameJson(currentTools, tools)
     currentTools = tools
-    toolsPromise = Promise.resolve(tools)
+    toolsTransient = transient
+    toolsProbedAt = now()
     if (differs) toolsChanged.emit(tools)
   }
 
   function markGitMissing(): void {
     if (currentTools && currentTools.git.found) {
-      setTools({ ...currentTools, git: { found: false, version: null } })
+      setTools({ ...currentTools, git: { found: false, version: null } }, toolsTransient)
     }
   }
 
@@ -845,8 +879,8 @@ export function createGitService(
     }
   }
 
-  async function loadPullRequest(url: string): Promise<PullRequest> {
-    const tools = await getTools()
+  async function loadPullRequest(url: string, fresh = false): Promise<PullRequest> {
+    const tools = await getTools(fresh)
     if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
     if (tools.gh.state === 'signed-out') {
       throw new Error(t('git.ghSignedOut'))
@@ -864,7 +898,7 @@ export function createGitService(
   }
 
   async function loadIssue(url: string, fresh = false): Promise<IssueLookup> {
-    const tools = await getTools()
+    const tools = await getTools(fresh)
     if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
     if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
     const outcome = await viewIssueByUrl(exec, url, homedir())
@@ -880,8 +914,8 @@ export function createGitService(
     return value
   }
 
-  async function loadStack(url: string): Promise<PullRequestStackLookup> {
-    const tools = await getTools()
+  async function loadStack(url: string, fresh = false): Promise<PullRequestStackLookup> {
+    const tools = await getTools(fresh)
     let value: PullRequestStackLookup
     if (tools.gh.state === 'not-installed') {
       value = { kind: 'unavailable', reason: 'gh-missing' }
@@ -889,6 +923,9 @@ export function createGitService(
       value = { kind: 'unavailable', reason: 'gh-signed-out' }
     } else {
       value = await viewPullRequestStackByUrl(exec, url, homedir())
+      if (toolsTransient && value.kind === 'unavailable' && value.reason === 'gh-signed-out') {
+        toolsProbedAt = 0
+      }
     }
     const previous = stackCache.get(url)?.value
     stackCache.set(url, { at: now(), value })
@@ -911,6 +948,9 @@ export function createGitService(
       value = { kind: 'unavailable', reason: 'gh-signed-out' }
     } else {
       value = await searchRepositoryReferences(exec, owner, repo, query, homedir())
+      if (toolsTransient && value.kind === 'unavailable' && value.reason === 'gh-signed-out') {
+        toolsProbedAt = 0
+      }
     }
     referenceSearchCache.delete(key)
     referenceSearchCache.set(key, { at: now(), value })
@@ -1585,7 +1625,7 @@ export function createGitService(
       if (!fresh && cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
       let load = pullRequestLoads.get(url)
       if (!load) {
-        load = track(loadPullRequest(url)).finally(() => pullRequestLoads.delete(url))
+        load = track(loadPullRequest(url, fresh)).finally(() => pullRequestLoads.delete(url))
         pullRequestLoads.set(url, load)
       }
       return load
@@ -1621,7 +1661,7 @@ export function createGitService(
       }
       let load = stackLoads.get(url)
       if (!load) {
-        load = track(loadStack(url)).finally(() => stackLoads.delete(url))
+        load = track(loadStack(url, fresh)).finally(() => stackLoads.delete(url))
         stackLoads.set(url, load)
       }
       return load
@@ -1696,16 +1736,17 @@ export function createGitService(
       return track(summaries(targets))
     },
 
-    tools: getTools,
+    tools: () => getTools(),
 
     starred: () => track(checkStarred(exec, homedir())),
 
     star: () => track(starRepository(exec, homedir())),
 
     async reloadTools() {
-      const tools = await track(probeTools(exec, homedir()))
-      if (!disposed) {
-        setTools(tools)
+      toolsGeneration += 1
+      const generation = toolsGeneration
+      const tools = await runToolsProbe(true)
+      if (!disposed && generation === toolsGeneration) {
         for (const [url, entry] of stackCache) {
           if (
             entry.value.kind === 'unavailable' &&
@@ -1734,10 +1775,8 @@ export function createGitService(
       env = next
       // Tools probed in the previous environment, as before the login shell's was read, may have
       // missed git or gh; later calls wait for the new probe, which clients get as on Reload.
-      if (changed && toolsPromise !== null && !disposed) {
-        const reload = api.reloadTools()
-        toolsPromise = reload
-        background(reload)
+      if (changed && (toolsInFlight !== null || currentTools !== null) && !disposed) {
+        background(api.reloadTools())
       }
     },
 
