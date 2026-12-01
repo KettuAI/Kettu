@@ -6,8 +6,9 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
-import type { Env } from '../agent-host/find-command'
+import { deleteEnv, getEnv, type Env } from '../agent-host/find-command'
 import type { DeviceAction, DeviceActionResult } from '@shared/device-agent'
+import type { Platform } from '@shared/platform'
 import type { FoundDevice, Tools } from './discovery'
 import {
   classifyPhysicalIosRunnerFailure,
@@ -45,6 +46,85 @@ interface Output {
   stderr: string
 }
 
+export interface AgentDeviceEnvInput {
+  base: Env
+  dataDir: string
+  tools: Pick<Tools, 'adb' | 'emulator'>
+  platform: Platform
+  iosTeamId?: string | null
+}
+
+function setEnv(env: Env, name: string, value: string, platform: Platform): void {
+  deleteEnv(env, name, platform)
+  env[name] = value
+}
+
+function readPathEnv(env: Env, platform: Platform): string | undefined {
+  const primary = getEnv(env, 'PATH', platform)
+  if (platform !== 'win32') return primary
+  const values: string[] = []
+  if (primary) values.push(primary)
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === 'PATH' && value && !values.includes(value)) {
+      values.push(value)
+    }
+  }
+  return values.length > 0 ? values.join(path.win32.delimiter) : undefined
+}
+
+function uniqueToolDirs(dirs: string[], platform: Platform): string[] {
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const dir of dirs) {
+    const key = platform === 'win32' ? dir.toLowerCase() : dir
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(dir)
+  }
+  return unique
+}
+
+/**
+ * Builds the environment for spawning `agent-device`, preserving case-insensitive variables such
+ * as `Path` on Windows and isolating daemon state inside Kettu's data directory.
+ */
+export function buildAgentDeviceEnv(input: AgentDeviceEnvInput): Env {
+  const { base, dataDir, tools, platform, iosTeamId } = input
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const stateDir = pathApi.join(dataDir, 'agent-device')
+  const env: Env = { ...base }
+
+  setEnv(env, 'AGENT_DEVICE_HOME', stateDir, platform)
+  setEnv(env, 'AGENT_DEVICE_STATE_DIR', stateDir, platform)
+  setEnv(env, 'AGENT_DEVICE_NO_UPDATE_NOTIFIER', '1', platform)
+
+  // agent-device looks for adb on PATH; an SDK Kettu found elsewhere, as Homebrew's, joins it.
+  const dirs = uniqueToolDirs(
+    [tools.adb, tools.emulator]
+      .filter((file): file is string => !!file)
+      .map((file) => pathApi.dirname(file)),
+    platform,
+  )
+  if (dirs.length > 0) {
+    const existingPath = readPathEnv(base, platform)
+    setEnv(env, 'PATH', [...dirs, existingPath].filter(Boolean).join(pathApi.delimiter), platform)
+    const sdk = tools.adb ? pathApi.dirname(pathApi.dirname(tools.adb)) : null
+    if (
+      sdk &&
+      !getEnv(env, 'ANDROID_HOME', platform) &&
+      !getEnv(env, 'ANDROID_SDK_ROOT', platform)
+    ) {
+      setEnv(env, 'ANDROID_HOME', sdk, platform)
+    }
+  }
+
+  if (iosTeamId) {
+    setEnv(env, 'AGENT_DEVICE_IOS_TEAM_ID', iosTeamId, platform)
+  }
+
+  return env
+}
+
 export class AgentActions {
   /** The sessions agent-device has open, so the first action on a device opens one. */
   private readonly opened = new Set<string>()
@@ -54,6 +134,7 @@ export class AgentActions {
     private readonly env: () => Promise<Env>,
     private readonly tools: () => Promise<Tools>,
     private readonly log: (message: string) => void,
+    private readonly platform: Platform = process.platform,
   ) {}
 
   async run(
@@ -379,25 +460,19 @@ export class AgentActions {
     timeoutMs = COMMAND_TIMEOUT_MS,
   ): Promise<Output> {
     const base = await this.env()
-    const extra: Env = {
-      AGENT_DEVICE_HOME: path.join(this.dataDir, 'agent-device'),
-      AGENT_DEVICE_NO_UPDATE_NOTIFIER: '1',
-    }
-    // agent-device looks for adb on PATH; an SDK Kettu found elsewhere, as Homebrew's, joins it.
-    const { adb, emulator } = await this.tools()
-    const dirs = [adb, emulator]
-      .filter((file): file is string => !!file)
-      .map((file) => path.dirname(file))
-    if (dirs.length > 0) {
-      const sdk = adb ? path.dirname(path.dirname(adb)) : null
-      extra.PATH = [...new Set(dirs), base.PATH].filter(Boolean).join(path.delimiter)
-      if (sdk && !base.ANDROID_HOME && !base.ANDROID_SDK_ROOT) extra.ANDROID_HOME = sdk
-    }
-    if (device.platform === 'ios' && device.kind === 'physical') {
-      const team = await findDevelopmentTeam(base)
-      if (team) extra.AGENT_DEVICE_IOS_TEAM_ID = team
-    }
-    const node = nodeCommand({ ...base, ...extra } as NodeJS.ProcessEnv)
+    const tools = await this.tools()
+    const iosTeamId =
+      device.platform === 'ios' && device.kind === 'physical'
+        ? await findDevelopmentTeam(base)
+        : null
+    const env = buildAgentDeviceEnv({
+      base,
+      dataDir: this.dataDir,
+      tools,
+      platform: this.platform,
+      iosTeamId,
+    })
+    const node = nodeCommand(env as NodeJS.ProcessEnv, { platform: this.platform })
     const out = await new Promise<Output>((resolve, reject) => {
       const child = spawn(node.file, [cli(), ...args], {
         env: node.env,

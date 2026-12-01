@@ -94,6 +94,7 @@ export function startDeviceHost(
       loadEnv,
       () => devices.toolPaths(),
       (line) => console.log(line),
+      message.platform,
     )
     server = new PortServer(
       {
