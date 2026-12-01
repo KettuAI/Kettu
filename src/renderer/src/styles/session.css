@@ -2662,14 +2662,39 @@
 .ks-family-chip {
   flex: 0 1 auto;
 }
+.ks-family-chip--waiting .ks-chip__text {
+  color: var(--attention);
+}
+.ks-family-chip--error .ks-chip__text {
+  color: var(--danger);
+}
+.ks-family-chip--quiet .ks-chip__text {
+  color: var(--shell-muted);
+}
+.ks-family-chip--quiet:hover .ks-chip__text,
+.ks-family-chip--quiet[data-popup-open] .ks-chip__text {
+  color: var(--shell-ink);
+}
+.ks-family-chip__total {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--shell-muted);
+}
 .ks-family {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  min-width: 0;
 }
 .ks-family__head {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   padding: 12px 12px 10px;
   border-bottom: 0.5px solid var(--border-subtle);
 }
@@ -2766,15 +2791,30 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 300px;
+  max-height: 320px;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 6px;
+}
+/* Windows renders a non-overlay 10px scrollbar inside the stable gutter; trim right padding so
+   rows stay aligned with the header rollup while guaranteeing 0px shift on expand/collapse. */
+:root[data-platform='win32'] .ks-family__list {
+  padding-right: 2px;
+}
+.ks-family__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 .ks-family__row {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   padding: 7px 8px 7px 10px;
   border: 0;
   border-radius: 8px;
@@ -2782,6 +2822,12 @@
   color: var(--shell-ink);
   text-align: left;
   transition: background-color 120ms ease;
+}
+.ks-family__row--finished {
+  padding: 6px 8px 6px 10px;
+}
+.ks-family__row--finished .ks-family__row-title {
+  font-weight: 450;
 }
 .ks-family__row:hover {
   background: var(--bg-hover);
@@ -2886,6 +2932,168 @@
   height: 6px;
   border-radius: 999px;
   background: var(--border-strong);
+}
+.ks-family__done-mark {
+  display: grid;
+  color: var(--shell-muted);
+}
+.ks-family__finished {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 0.5px solid var(--border-subtle);
+}
+.ks-family__finished-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--shell-muted);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-family__finished-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.ks-family__finished-toggle:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  color: var(--shell-muted);
+  transition: transform 140ms ease;
+}
+.ks-family__finished-toggle[data-expanded] .ks-family__finished-chevron {
+  transform: rotate(90deg);
+}
+.ks-family__finished-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-family__finished-count {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+.ks-family__finished-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.ks-family__finished-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin: 2px 4px 4px;
+  padding: 0 6px 0 9px;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--shell-muted);
+  transition: border-color 120ms ease;
+}
+.ks-family__finished-search:focus-within {
+  border-color: var(--focus);
+}
+.ks-family__finished-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--shell-ink);
+  outline: none;
+}
+.ks-family__finished-input::placeholder {
+  color: var(--shell-muted);
+}
+.ks-family__finished-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--shell-muted);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-family__finished-clear:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.ks-family__finished-clear:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-empty {
+  padding: 12px 10px;
+  font-size: 11.5px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--shell-muted);
+}
+.ks-family__show-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--shell-muted);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-family__show-more:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.ks-family__show-more:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
 }
 
 /* Native session branch navigator (Pi). */

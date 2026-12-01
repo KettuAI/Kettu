@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import {
   AiChat02Icon,
   Alert02Icon,
   ArrowDown01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
   InformationCircleIcon,
+  Search01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -17,7 +20,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { exactCount, money, tokens } from '@renderer/lib/format'
+import { exactCount, money, shortAgo, tokens } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
@@ -25,16 +28,24 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { BackgroundDots, TurnDots } from './turn-dots'
 import {
+  FINISHED_FILTER_THRESHOLD,
+  FINISHED_PAGE_SIZE,
   fetchFamilyUsages,
+  filterFinishedSubagents,
   hasKnownCost,
   hasKnownTokens,
+  isFinishedSubagent,
   mergeFamilyUsageSources,
+  paginateFinishedSubagents,
+  partitionFamilyMembers,
   rollupFamilyUsage,
   selectFamilyMember,
   sessionTotalInput,
+  summarizeFamilyTrigger,
   type CurrencyAmount,
   type FamilyActivity,
   type FamilyMemberStatus,
+  type FamilyTriggerSummary,
   type FamilyUsageRollup,
   type MemberUsageState,
   type SessionFamily,
@@ -112,6 +123,24 @@ function TriggerActivityDot({ activity }: { activity: FamilyActivity }) {
   return null
 }
 
+/** Formats the concise label shown on the parent header chip trigger. */
+function parentChipText(t: TFunction<'session'>, summary: FamilyTriggerSummary): string {
+  switch (summary.tone) {
+    case 'waiting':
+      return t('sessionFamily.activity.waiting', { count: summary.primaryCount })
+    case 'running':
+      return t('sessionFamily.activity.running', { count: summary.primaryCount })
+    case 'background':
+      return t('sessionFamily.activity.active', { count: summary.primaryCount })
+    case 'error':
+      return t('sessionFamily.activity.error', { count: summary.primaryCount })
+    case 'subagents':
+      return t('sessionFamily.subagentCount', { count: summary.primaryCount })
+    case 'default':
+      return t('sessionFamily.subSessionCount', { count: summary.primaryCount })
+  }
+}
+
 /**
  * Header entry for a session family:
  * - `crumb` (when viewing a child/sub-session): replaces the parent crumb at the start of the top
@@ -131,9 +160,18 @@ export function SessionFamilyMenu({
 
   const parent = family.parent
   const parentTitle = parent ? sessionTitle(parent) : ''
+  const triggerSummary = useMemo(() => summarizeFamilyTrigger(family), [family])
+  const chipText = parentChipText(t, triggerSummary)
+  const hasActiveChipTone =
+    triggerSummary.tone === 'waiting' ||
+    triggerSummary.tone === 'running' ||
+    triggerSummary.tone === 'background' ||
+    triggerSummary.tone === 'error'
   const triggerLabel = parent
     ? t('sessionFamily.triggerChild', { title: parentTitle, count: family.members.length })
-    : t('sessionFamily.triggerParent', { count: family.childCount })
+    : hasActiveChipTone
+      ? t('sessionFamily.triggerParentActive', { status: chipText, count: family.childCount })
+      : t('sessionFamily.triggerParent', { count: family.childCount })
 
   const trigger =
     variant === 'crumb' && parent ? (
@@ -163,12 +201,20 @@ export function SessionFamilyMenu({
         aria-label={triggerLabel}
         title={triggerLabel}
         data-testid="session-family-trigger"
-        className="ks-chip ks-family-chip"
+        className={cn(
+          'ks-chip ks-family-chip',
+          triggerSummary.tone === 'waiting' && 'ks-family-chip--waiting',
+          triggerSummary.tone === 'error' && 'ks-family-chip--error',
+          triggerSummary.tone === 'subagents' && 'ks-family-chip--quiet',
+        )}
       >
-        <TriggerActivityDot activity={family.activity} />
-        <span className="ks-chip__text">
-          {t('sessionFamily.subSessionCount', { count: family.childCount })}
-        </span>
+        <TriggerActivityDot activity={triggerSummary.childActivity} />
+        <span className="ks-chip__text">{chipText}</span>
+        {triggerSummary.showSubduedTotal && (
+          <span aria-hidden className="ks-family-chip__total tabular">
+            {triggerSummary.totalCount}
+          </span>
+        )}
         <Icon icon={ArrowDown01Icon} size={12} />
       </button>
     )
@@ -198,16 +244,49 @@ export function SessionFamilyMenu({
 export function SessionFamilyPopoverContent({
   family,
   onClose,
+  initialFinishedExpanded = false,
+  initialFilterQuery = '',
 }: {
   family: SessionFamily
   onClose: () => void
+  initialFinishedExpanded?: boolean
+  initialFilterQuery?: string
 }) {
   const { t } = useTranslation('session')
+  const finishedPanelId = useId()
+  const [finishedExpanded, setFinishedExpanded] = useState(initialFinishedExpanded)
+  const [filterQuery, setFilterQuery] = useState(initialFilterQuery)
+  const [visibleFinished, setVisibleFinished] = useState(FINISHED_PAGE_SIZE)
+
   const memberIds = useMemo(() => family.members.map((m) => m.summary.id), [family.members])
   const fetchKey = useMemo(
     () => family.members.map((m) => `${m.summary.id}:${m.summary.updatedAt}`).join('|'),
     [family.members],
   )
+
+  const partition = useMemo(() => partitionFamilyMembers(family.members), [family.members])
+  const showFinishedFilter = partition.finishedSubagents.length > FINISHED_FILTER_THRESHOLD
+  const filteredFinished = useMemo(
+    () =>
+      showFinishedFilter
+        ? filterFinishedSubagents(partition.finishedSubagents, filterQuery, sessionTitle)
+        : partition.finishedSubagents,
+    [showFinishedFilter, partition.finishedSubagents, filterQuery],
+  )
+  const { visible: visibleFinishedMembers, remainingCount } = useMemo(
+    () => paginateFinishedSubagents(filteredFinished, visibleFinished),
+    [filteredFinished, visibleFinished],
+  )
+
+  const toggleFinished = () => {
+    setFinishedExpanded((prev) => {
+      if (prev) {
+        setFilterQuery('')
+        setVisibleFinished(FINISHED_PAGE_SIZE)
+      }
+      return !prev
+    })
+  }
 
   // Live usages already loaded in the renderer (including the active session's streaming turns).
   const liveUsageById = useThreadsStore(
@@ -324,20 +403,122 @@ export function SessionFamilyPopoverContent({
           </div>
         )}
       </div>
-      <div
-        className="ks-family__list"
-        role="list"
-        aria-label={t('sessionFamily.listLabel')}
-        data-testid="session-family-list"
-      >
-        {family.members.map((member) => (
-          <FamilyMemberRow
-            key={member.summary.id}
-            member={member}
-            usageState={usageById[member.summary.id] ?? { loadState: 'ready', usage: null }}
-            onSelect={() => selectFamilyMember(member, { onClose, backTo, openSession })}
-          />
-        ))}
+      <div className="ks-family__list" data-testid="session-family-list">
+        <div
+          className="ks-family__group"
+          role="list"
+          aria-label={t('sessionFamily.listLabel')}
+          data-testid="session-family-primary-list"
+        >
+          {partition.primary.map((member) => (
+            <FamilyMemberRow
+              key={member.summary.id}
+              member={member}
+              usageState={usageById[member.summary.id] ?? { loadState: 'ready', usage: null }}
+              onSelect={() => selectFamilyMember(member, { onClose, backTo, openSession })}
+            />
+          ))}
+        </div>
+        {partition.finishedSubagents.length > 0 && (
+          <div className="ks-family__finished" data-testid="session-family-finished-section">
+            <button
+              type="button"
+              className="ks-family__finished-toggle"
+              aria-expanded={finishedExpanded}
+              aria-controls={finishedPanelId}
+              data-expanded={finishedExpanded ? '' : undefined}
+              data-testid="session-family-finished-toggle"
+              onClick={toggleFinished}
+            >
+              <span aria-hidden className="ks-family__finished-chevron">
+                <Icon icon={ArrowRight01Icon} size={12} />
+              </span>
+              <span className="ks-family__finished-label">{t('sessionFamily.finished.title')}</span>
+              <span className="ks-family__finished-count tabular">
+                {partition.finishedSubagents.length}
+              </span>
+            </button>
+            {finishedExpanded && (
+              <div
+                id={finishedPanelId}
+                className="ks-family__finished-panel"
+                data-testid="session-family-finished-panel"
+              >
+                {showFinishedFilter && (
+                  <div className="ks-family__finished-search">
+                    <Icon icon={Search01Icon} size={12} />
+                    <input
+                      type="text"
+                      value={filterQuery}
+                      onChange={(event) => {
+                        setFilterQuery(event.target.value)
+                        setVisibleFinished(FINISHED_PAGE_SIZE)
+                      }}
+                      placeholder={t('sessionFamily.finished.filterPlaceholder')}
+                      aria-label={t('sessionFamily.finished.filterLabel')}
+                      data-testid="session-family-finished-filter"
+                      className="ks-family__finished-input"
+                    />
+                    {filterQuery.length > 0 && (
+                      <button
+                        type="button"
+                        aria-label={t('sessionFamily.finished.clearFilter')}
+                        className="ks-family__finished-clear"
+                        onClick={() => {
+                          setFilterQuery('')
+                          setVisibleFinished(FINISHED_PAGE_SIZE)
+                        }}
+                      >
+                        <Icon icon={Cancel01Icon} size={11} />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {filteredFinished.length === 0 ? (
+                  <div
+                    className="ks-family__finished-empty"
+                    data-testid="session-family-finished-empty"
+                  >
+                    {t('sessionFamily.finished.noMatches')}
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      className="ks-family__group"
+                      role="list"
+                      aria-label={t('sessionFamily.finished.listLabel')}
+                      data-testid="session-family-finished-list"
+                    >
+                      {visibleFinishedMembers.map((member) => (
+                        <FamilyMemberRow
+                          key={member.summary.id}
+                          member={member}
+                          usageState={
+                            usageById[member.summary.id] ?? { loadState: 'ready', usage: null }
+                          }
+                          inFinishedSection
+                          onSelect={() =>
+                            selectFamilyMember(member, { onClose, backTo, openSession })
+                          }
+                        />
+                      ))}
+                    </div>
+                    {remainingCount > 0 && (
+                      <button
+                        type="button"
+                        className="ks-family__show-more tabular"
+                        data-testid="session-family-show-more"
+                        onClick={() => setVisibleFinished((prev) => prev + FINISHED_PAGE_SIZE)}
+                      >
+                        {t('sessionFamily.finished.showMore', { count: remainingCount })}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -393,7 +574,15 @@ function memberStatusLabel(t: TFunction<'session'>, status: FamilyMemberStatus):
   }
 }
 
-function MemberStatusMark({ status, label }: { status: FamilyMemberStatus; label: string }) {
+function MemberStatusMark({
+  status,
+  label,
+  finishedSubagent,
+}: {
+  status: FamilyMemberStatus
+  label: string
+  finishedSubagent: boolean
+}) {
   switch (status) {
     case 'waiting':
       return (
@@ -431,6 +620,13 @@ function MemberStatusMark({ status, label }: { status: FamilyMemberStatus; label
     case 'unread':
       return <span role="img" aria-label={label} className="size-1.5 rounded-full bg-(--accent)" />
     case 'idle':
+      if (finishedSubagent) {
+        return (
+          <span role="img" aria-label={label} className="ks-family__done-mark">
+            <Icon icon={Tick02Icon} size={12} />
+          </span>
+        )
+      }
       return <span aria-hidden className="ks-family__idle-dot" />
   }
 }
@@ -470,25 +666,42 @@ function memberUsageTooltip(
 function FamilyMemberRow({
   member,
   usageState,
+  inFinishedSection = false,
   onSelect,
 }: {
   member: SessionFamilyMember
   usageState: MemberUsageState
+  inFinishedSection?: boolean
   onSelect: () => void
 }) {
   const { t } = useTranslation('session')
   const { summary, depth, isRoot, isCurrent, status } = member
   const title = sessionTitle(summary)
-  const statusText = memberStatusLabel(t, status)
-  const subtitle =
-    summary.origin === 'subagent'
-      ? t('subagent.fallbackTitle')
-      : agentName(summary.agentId, hostOfSession(summary))
-  const indent = Math.min(depth, MAX_INDENT_DEPTH)
+  const isSubagent = summary.origin === 'subagent'
+  const finishedSubagent = isFinishedSubagent(member)
+  const statusText = finishedSubagent
+    ? t('sessionFamily.status.done')
+    : isSubagent && status === 'error'
+      ? t('sessionFamily.status.failed')
+      : memberStatusLabel(t, status)
+  const relativeTime =
+    isSubagent &&
+    (finishedSubagent || status === 'error') &&
+    Number.isFinite(summary.updatedAt) &&
+    summary.updatedAt > 0
+      ? shortAgo(summary.updatedAt)
+      : null
+  const subtitle = isSubagent
+    ? t('subagent.fallbackTitle')
+    : agentName(summary.agentId, hostOfSession(summary))
+  const indent = inFinishedSection ? 0 : Math.min(depth, MAX_INDENT_DEPTH)
 
   const tokOk = usageState.loadState === 'ready' && hasKnownTokens(usageState.usage)
   const costOk = usageState.loadState === 'ready' && hasKnownCost(usageState.usage)
   const usageTitle = memberUsageTooltip(t, usageState)
+  // Omit repetitive "No data" labels on finished sub-agents so long histories stay scannable
+  // while keeping group-level token and cost rollups accurate across every member.
+  const hideMissingUsage = finishedSubagent && usageState.loadState === 'ready' && !tokOk && !costOk
 
   return (
     <div role="listitem">
@@ -499,10 +712,10 @@ function FamilyMemberRow({
         data-current={isCurrent ? '' : undefined}
         data-testid={`session-family-item-${summary.id}`}
         style={indent > 0 ? { paddingLeft: `${12 + indent * 14}px` } : undefined}
-        className="ks-family__row"
+        className={cn('ks-family__row', inFinishedSection && 'ks-family__row--finished')}
       >
         <span className="ks-family__icon">
-          {summary.origin === 'subagent' ? (
+          {isSubagent ? (
             <Icon icon={AiChat02Icon} size={14} />
           ) : (
             <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
@@ -524,8 +737,12 @@ function FamilyMemberRow({
             )}
           </span>
           <span className="ks-family__row-meta">
-            <span className="truncate">{subtitle}</span>
-            <span aria-hidden>&middot;</span>
+            {!inFinishedSection && (
+              <>
+                <span className="truncate">{subtitle}</span>
+                <span aria-hidden>&middot;</span>
+              </>
+            )}
             <span
               className={cn(
                 status === 'waiting' && 'text-attention',
@@ -534,44 +751,56 @@ function FamilyMemberRow({
             >
               {statusText}
             </span>
+            {relativeTime && (
+              <>
+                <span aria-hidden>&middot;</span>
+                <span className="tabular">{relativeTime}</span>
+              </>
+            )}
           </span>
         </span>
-        <span className="ks-family__usage tabular" title={usageTitle}>
-          {usageState.loadState === 'loading' ? (
-            <span className="ks-family__usage-missing">&hellip;</span>
-          ) : usageState.loadState === 'error' ? (
-            <span className="ks-family__usage-missing">
-              {t('sessionFamily.usage.unavailableShort')}
-            </span>
-          ) : !tokOk && !costOk ? (
-            <span className="ks-family__usage-missing">
-              {t('sessionFamily.usage.unavailableShort')}
-            </span>
-          ) : (
-            <>
-              <span className="ks-family__usage-primary">
-                {tokOk && usageState.usage?.tokens ? (
-                  tokens(usageState.usage.tokens.total)
-                ) : (
-                  <span className="ks-family__usage-missing">
-                    {t('sessionFamily.usage.noTokensShort')}
-                  </span>
-                )}
+        {!hideMissingUsage && (
+          <span className="ks-family__usage tabular" title={usageTitle}>
+            {usageState.loadState === 'loading' ? (
+              <span className="ks-family__usage-missing">&hellip;</span>
+            ) : usageState.loadState === 'error' ? (
+              <span className="ks-family__usage-missing">
+                {t('sessionFamily.usage.unavailableShort')}
               </span>
-              <span className="ks-family__usage-secondary">
-                {costOk && usageState.usage?.cost ? (
-                  `\u2248 ${money(usageState.usage.cost.amount, usageState.usage.cost.currency)}`
-                ) : (
-                  <span className="ks-family__usage-missing">
-                    {t('sessionFamily.usage.noCostShort')}
-                  </span>
-                )}
+            ) : !tokOk && !costOk ? (
+              <span className="ks-family__usage-missing">
+                {t('sessionFamily.usage.unavailableShort')}
               </span>
-            </>
-          )}
-        </span>
+            ) : (
+              <>
+                <span className="ks-family__usage-primary">
+                  {tokOk && usageState.usage?.tokens ? (
+                    tokens(usageState.usage.tokens.total)
+                  ) : (
+                    <span className="ks-family__usage-missing">
+                      {t('sessionFamily.usage.noTokensShort')}
+                    </span>
+                  )}
+                </span>
+                <span className="ks-family__usage-secondary">
+                  {costOk && usageState.usage?.cost ? (
+                    `\u2248 ${money(usageState.usage.cost.amount, usageState.usage.cost.currency)}`
+                  ) : (
+                    <span className="ks-family__usage-missing">
+                      {t('sessionFamily.usage.noCostShort')}
+                    </span>
+                  )}
+                </span>
+              </>
+            )}
+          </span>
+        )}
         <span className="ks-family__status-slot">
-          <MemberStatusMark status={status} label={statusText} />
+          <MemberStatusMark
+            status={status}
+            label={statusText}
+            finishedSubagent={finishedSubagent}
+          />
         </span>
       </button>
     </div>

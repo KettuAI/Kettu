@@ -518,6 +518,326 @@ export function selectFamilyMember(
   actions.openSession(target.id, target.projectPath)
 }
 
+/** Number of finished sub-agents revealed initially when the folded section expands. */
+export const FINISHED_PAGE_SIZE = 10
+
+/** Minimum number of finished sub-agents required to show the inline title filter input. */
+export const FINISHED_FILTER_THRESHOLD = 8
+
+export interface FamilyMemberPartition {
+  /** Root, regular sub-sessions, active/attention sub-agents, current session, and their ancestors. */
+  primary: SessionFamilyMember[]
+  /** Folded finished sub-agents ordered newest-finished-first (`updatedAt` descending). */
+  finishedSubagents: SessionFamilyMember[]
+  /** Number of non-root members currently waiting, running, starting, or working in background. */
+  activeChildCount: number
+}
+
+export type FamilyTriggerTone =
+  'waiting' | 'running' | 'background' | 'error' | 'subagents' | 'default'
+
+export interface FamilyTriggerSummary {
+  /** Activity aggregated over descendants only (excluding the family root). */
+  childActivity: FamilyActivity
+  /** Visual and wording mode for the header parent chip. */
+  tone: FamilyTriggerTone
+  /** Highlighted count shown as the chip's primary label. */
+  primaryCount: number
+  /** Total descendant count in the family (`family.childCount`). */
+  totalCount: number
+  /** Whether to display a subdued total alongside the active count. */
+  showSubduedTotal: boolean
+}
+
+const STATUS_PRIORITY: Record<FamilyMemberStatus, number> = {
+  waiting: 0,
+  error: 1,
+  auth: 1,
+  running: 2,
+  starting: 2,
+  background: 3,
+  unread: 4,
+  idle: 5,
+}
+
+const REGULAR_IDLE_TIER = 5
+const FINISHED_SUBAGENT_TIER = 6
+
+/** Whether a member is a completed, idle sub-agent (eligible for folding unless kept in primary). */
+export function isFinishedSubagent(
+  member: Pick<SessionFamilyMember, 'summary' | 'isRoot' | 'status'>,
+): boolean {
+  return !member.isRoot && member.summary.origin === 'subagent' && member.status === 'idle'
+}
+
+function compareFinishedOrder(a: SessionFamilyMember, b: SessionFamilyMember): number {
+  if (b.summary.updatedAt !== a.summary.updatedAt) {
+    return b.summary.updatedAt - a.summary.updatedAt
+  }
+  if (b.summary.createdAt !== a.summary.createdAt) {
+    return b.summary.createdAt - a.summary.createdAt
+  }
+  return a.summary.id.localeCompare(b.summary.id)
+}
+
+interface SubtreePriority {
+  tier: number
+  latestUpdatedAt: number
+  latestCreatedAt: number
+}
+
+function ownMemberTier(member: SessionFamilyMember): number {
+  if (isFinishedSubagent(member)) return FINISHED_SUBAGENT_TIER
+  return STATUS_PRIORITY[member.status]
+}
+
+/**
+ * Splits family members into:
+ * - `primary`: the family root, non-subagent sub-sessions, active/attention-needing sub-agents,
+ *   the currently viewed session (even when it is a finished sub-agent), and any ancestors needed
+ *   to keep the visible tree intact. Active branches are ordered by urgency then recency.
+ * - `finishedSubagents`: completed idle sub-agents with no primary descendants, ordered
+ *   newest-finished-first (`updatedAt` descending).
+ */
+export function partitionFamilyMembers(
+  members: readonly SessionFamilyMember[],
+): FamilyMemberPartition {
+  if (members.length === 0) {
+    return { primary: [], finishedSubagents: [], activeChildCount: 0 }
+  }
+
+  const memberById = new Map<string, SessionFamilyMember>()
+  for (const member of members) {
+    memberById.set(member.summary.id, member)
+  }
+
+  const root = members.find((m) => m.isRoot) ?? members[0]!
+  const primaryIds = new Set<string>()
+  let activeChildCount = 0
+
+  for (const member of members) {
+    if (
+      !member.isRoot &&
+      (member.status === 'waiting' ||
+        member.status === 'running' ||
+        member.status === 'starting' ||
+        member.status === 'background')
+    ) {
+      activeChildCount++
+    }
+
+    const directlyPrimary = member.isRoot || member.isCurrent || !isFinishedSubagent(member)
+    if (!directlyPrimary) continue
+
+    // Walk ancestors so a kept descendant never loses its parent context.
+    let cursor: SessionFamilyMember | undefined = member
+    while (cursor && !primaryIds.has(cursor.summary.id)) {
+      primaryIds.add(cursor.summary.id)
+      const parentId: string | null = cursor.summary.parentId
+      cursor = parentId ? memberById.get(parentId) : undefined
+    }
+  }
+
+  const finishedSubagents: SessionFamilyMember[] = []
+  const primaryChildrenByParent = new Map<string, SessionFamilyMember[]>()
+
+  for (const member of members) {
+    const id = member.summary.id
+    if (!primaryIds.has(id)) {
+      finishedSubagents.push(member)
+      continue
+    }
+    if (id === root.summary.id) continue
+    const parentId = member.summary.parentId
+    if (!parentId || !primaryIds.has(parentId)) continue
+    let list = primaryChildrenByParent.get(parentId)
+    if (!list) {
+      list = []
+      primaryChildrenByParent.set(parentId, list)
+    }
+    list.push(member)
+  }
+
+  finishedSubagents.sort(compareFinishedOrder)
+
+  const priorityCache = new Map<string, SubtreePriority>()
+  const computing = new Set<string>()
+  const subtreePriority = (member: SessionFamilyMember): SubtreePriority => {
+    const id = member.summary.id
+    const cached = priorityCache.get(id)
+    if (cached) return cached
+
+    let best: SubtreePriority = {
+      tier: ownMemberTier(member),
+      latestUpdatedAt: member.summary.updatedAt,
+      latestCreatedAt: member.summary.createdAt,
+    }
+    if (computing.has(id)) return best
+    computing.add(id)
+
+    const kids = primaryChildrenByParent.get(id)
+    if (kids) {
+      for (const child of kids) {
+        const childPrio = subtreePriority(child)
+        if (childPrio.tier < best.tier) {
+          best = childPrio
+        } else if (childPrio.tier === best.tier) {
+          best = {
+            tier: best.tier,
+            latestUpdatedAt: Math.max(best.latestUpdatedAt, childPrio.latestUpdatedAt),
+            latestCreatedAt: Math.max(best.latestCreatedAt, childPrio.latestCreatedAt),
+          }
+        }
+      }
+    }
+
+    computing.delete(id)
+    priorityCache.set(id, best)
+    return best
+  }
+
+  const comparePrimarySiblings = (a: SessionFamilyMember, b: SessionFamilyMember): number => {
+    const pa = subtreePriority(a)
+    const pb = subtreePriority(b)
+    if (pa.tier !== pb.tier) return pa.tier - pb.tier
+    if (pa.tier < REGULAR_IDLE_TIER) {
+      if (pb.latestUpdatedAt !== pa.latestUpdatedAt) {
+        return pb.latestUpdatedAt - pa.latestUpdatedAt
+      }
+      if (pb.latestCreatedAt !== pa.latestCreatedAt) {
+        return pb.latestCreatedAt - pa.latestCreatedAt
+      }
+      return a.summary.id.localeCompare(b.summary.id)
+    }
+    if (pa.tier === REGULAR_IDLE_TIER) {
+      return compareSiblingOrder(a.summary, b.summary)
+    }
+    return compareFinishedOrder(a, b)
+  }
+
+  for (const kids of primaryChildrenByParent.values()) {
+    if (kids.length > 1) kids.sort(comparePrimarySiblings)
+  }
+
+  const primary: SessionFamilyMember[] = []
+  const visited = new Set<string>()
+  const visit = (node: SessionFamilyMember): void => {
+    const id = node.summary.id
+    if (visited.has(id)) return
+    visited.add(id)
+    primary.push(node)
+    const kids = primaryChildrenByParent.get(id)
+    if (!kids) return
+    for (const child of kids) {
+      visit(child)
+    }
+  }
+  visit(root)
+
+  // Defensive fallback for any primary node unreachable from `root`.
+  for (const member of members) {
+    if (primaryIds.has(member.summary.id) && !visited.has(member.summary.id)) {
+      primary.push(member)
+    }
+  }
+
+  return { primary, finishedSubagents, activeChildCount }
+}
+
+/** Filters finished sub-agents by case-insensitive substring match against title or description. */
+export function filterFinishedSubagents(
+  finished: readonly SessionFamilyMember[],
+  query: string,
+  getTitle: (summary: SessionSummary) => string,
+): readonly SessionFamilyMember[] {
+  const normalized = query.trim().toLowerCase()
+  if (!normalized) return finished
+  return finished.filter((member) => {
+    if (getTitle(member.summary).toLowerCase().includes(normalized)) return true
+    const description = member.summary.description?.toLowerCase()
+    return Boolean(description && description.includes(normalized))
+  })
+}
+
+/** Slices a list of finished sub-agents to the current page limit and reports remaining count. */
+export function paginateFinishedSubagents(
+  items: readonly SessionFamilyMember[],
+  visibleLimit: number,
+): { visible: readonly SessionFamilyMember[]; remainingCount: number } {
+  const limit = Math.max(0, visibleLimit)
+  if (items.length <= limit) {
+    return { visible: items, remainingCount: 0 }
+  }
+  return {
+    visible: items.slice(0, limit),
+    remainingCount: items.length - limit,
+  }
+}
+
+/**
+ * Derives the header parent chip state so active/running sub-agents stand out instead of
+ * emphasizing large historical finished counts.
+ */
+export function summarizeFamilyTrigger(family: SessionFamily): FamilyTriggerSummary {
+  const children = family.members.filter((m) => !m.isRoot)
+  const childActivity = summarizeFamilyActivity(children)
+  const totalCount = family.childCount
+
+  if (childActivity.waitingCount > 0) {
+    return {
+      childActivity,
+      tone: 'waiting',
+      primaryCount: childActivity.waitingCount,
+      totalCount,
+      showSubduedTotal: totalCount > childActivity.waitingCount,
+    }
+  }
+  const running = childActivity.runningCount + childActivity.startingCount
+  if (running > 0) {
+    return {
+      childActivity,
+      tone: 'running',
+      primaryCount: running,
+      totalCount,
+      showSubduedTotal: totalCount > running,
+    }
+  }
+  if (childActivity.backgroundCount > 0) {
+    return {
+      childActivity,
+      tone: 'background',
+      primaryCount: childActivity.backgroundCount,
+      totalCount,
+      showSubduedTotal: totalCount > childActivity.backgroundCount,
+    }
+  }
+  if (childActivity.errorCount > 0) {
+    return {
+      childActivity,
+      tone: 'error',
+      primaryCount: childActivity.errorCount,
+      totalCount,
+      showSubduedTotal: totalCount > childActivity.errorCount,
+    }
+  }
+  if (children.length > 0 && children.every((m) => m.summary.origin === 'subagent')) {
+    return {
+      childActivity,
+      tone: 'subagents',
+      primaryCount: totalCount,
+      totalCount,
+      showSubduedTotal: false,
+    }
+  }
+  return {
+    childActivity,
+    tone: 'default',
+    primaryCount: totalCount,
+    totalCount,
+    showSubduedTotal: false,
+  }
+}
+
 /**
  * Merges freshly loaded in-memory replica usages with fetched host usages so the active session
  * (and any other watched session) stays live while unloaded siblings use host-fetched data.
