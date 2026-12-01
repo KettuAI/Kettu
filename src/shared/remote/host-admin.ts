@@ -115,7 +115,12 @@ export interface HostSettingsPart {
    */
   remote: Omit<
     SettingsFile['remote'],
-    'relay' | 'relayRegions' | 'relayPreference' | 'ownRelay' | 'ownRelayEnabled'
+    | 'relay'
+    | 'relayRegions'
+    | 'relayPreference'
+    | 'autoUpdateSshDaemons'
+    | 'ownRelay'
+    | 'ownRelayEnabled'
   > & {
     relay: boolean
     relayRegions?: SettingsFile['remote']['relayRegions']
@@ -180,9 +185,15 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
 function remoteOf(
   part: HostSettingsPart['remote'] | undefined,
   localPreference: string,
+  localAutoUpdateSshDaemons: boolean,
 ): SettingsFile['remote'] {
-  if (!part)
-    return { ...structuredClone(DEFAULT_SETTINGS.remote), relayPreference: localPreference }
+  if (!part) {
+    return {
+      ...structuredClone(DEFAULT_SETTINGS.remote),
+      relayPreference: localPreference,
+      autoUpdateSshDaemons: localAutoUpdateSshDaemons,
+    }
+  }
   const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, ...rest } = part
   const hasDual = ownRelayEnabled !== undefined
   const official = hasDual
@@ -209,6 +220,7 @@ function remoteOf(
     relay: official,
     relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
     relayPreference: localPreference,
+    autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     ownRelayEnabled: ownOn,
     ownRelay: ownRelay ?? null,
   }
@@ -267,6 +279,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.remote = remoteOf(
         value as HostSettingsPart['remote'] | undefined,
         file.remote.relayPreference,
+        file.remote.autoUpdateSshDaemons,
       )
       continue
     }

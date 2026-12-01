@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { HostsStatus, HostStatus } from '@shared/remote/hosts'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { UpdateStatus } from '@shared/updates'
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -10,20 +11,31 @@ vi.mock('@renderer/lib/platform', () => ({
   platform: 'darwin',
 }))
 
+const mockStorage = vi.hoisted(() => new Map<string, unknown>())
 vi.mock('@renderer/lib/storage', () => ({
-  readJson: (_k: string, fallback: unknown) => fallback,
-  writeJson: vi.fn(),
+  readJson: (key: string, fallback: unknown) =>
+    mockStorage.has(key) ? structuredClone(mockStorage.get(key)) : fallback,
+  writeJson: vi.fn((key: string, value: unknown) => {
+    mockStorage.set(key, structuredClone(value))
+  }),
 }))
 
 import { useHostsStore } from './hosts'
+import { useSettingsStore } from './settings'
 import { useUpdatesStore } from './updates'
 import {
+  cancelFleetNode,
   checkAllFleetUpdates,
   computeFleetSummary,
+  configureSshAutoUpdateForTesting,
+  evaluateAutoUpdateSshHosts,
   fleetHostClosed,
   fleetHostEvent,
   fleetHostOpened,
+  initFleetUpdates,
   resetFleetCompleted,
+  resetSshAutoUpdateState,
+  restartFleetNodeNow,
   setFleetStrategy,
   startFleetUpdateAll,
   useFleetUpdatesStore,
@@ -71,12 +83,16 @@ const REMOTE_HOST = (id: string, name: string, version = '0.1.41'): HostStatus =
 
 describe('fleet-updates orchestrator store', () => {
   let hostRequestMock: ReturnType<typeof vi.fn>
+  let updateSshMock: ReturnType<typeof vi.fn>
   let localDownloadMock: ReturnType<typeof vi.fn>
   let localCheckMock: ReturnType<typeof vi.fn>
   let localRestartMock: ReturnType<typeof vi.fn>
+  let stopFleetInit: (() => void) | null = null
 
   beforeEach(() => {
+    mockStorage.clear()
     hostRequestMock = vi.fn()
+    updateSshMock = vi.fn().mockResolvedValue({ ok: true })
     localDownloadMock = vi.fn().mockResolvedValue(undefined)
     localCheckMock = vi.fn().mockResolvedValue(UPDATE_STATUS())
     localRestartMock = vi.fn().mockResolvedValue(undefined)
@@ -87,7 +103,7 @@ describe('fleet-updates orchestrator store', () => {
           request: hostRequestMock,
           retry: vi.fn().mockResolvedValue(undefined),
           reconnect: vi.fn().mockResolvedValue({ ok: true }),
-          updateSsh: vi.fn().mockResolvedValue({ ok: true }),
+          updateSsh: updateSshMock,
         },
         updates: {
           check: localCheckMock,
@@ -98,8 +114,10 @@ describe('fleet-updates orchestrator store', () => {
       },
     }
 
+    resetSshAutoUpdateState()
     resetFleetCompleted()
     setFleetStrategy('whenIdle')
+    useSettingsStore.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true })
     useFleetUpdatesStore.setState({
       hostInfos: {},
       remoteStatuses: {},
@@ -107,6 +125,8 @@ describe('fleet-updates orchestrator store', () => {
       completed: {},
       localErrors: {},
       pendingActions: {},
+      autoSyncMembers: {},
+      legacySshWaiting: {},
       checkingAll: false,
       batchActive: false,
       batchMembers: {},
@@ -122,6 +142,13 @@ describe('fleet-updates orchestrator store', () => {
     }
     useHostsStore.setState({ status: hostsStatus, sshUpdates: {} })
     useUpdatesStore.setState({ status: UPDATE_STATUS(), dialogOpen: false })
+  })
+
+  afterEach(() => {
+    stopFleetInit?.()
+    stopFleetInit = null
+    resetSshAutoUpdateState()
+    vi.useRealTimers()
   })
 
   it('checks all online hosts in parallel and updates fleet summary', async () => {
@@ -258,5 +285,419 @@ describe('fleet-updates orchestrator store', () => {
     const summary = computeFleetSummary(Date.now())
     expect(summary.overallPhase).toBe('attention')
     expect(summary.primaryNodes.find((n) => n.id === 'h1')?.unsavedFiles).toBe(3)
+  })
+
+  describe('SSH daemon automatic update sync', () => {
+    const SSH_HOST = (
+      id: string,
+      version = '0.1.40',
+      connection: HostStatus['connection'] = {
+        state: 'online',
+        address: { host: '127.0.0.1', port: 41234 },
+      },
+    ): HostStatus => ({
+      id,
+      publicKey: 'pk-ssh',
+      name: 'Dev Linux',
+      platform: 'linux',
+      version,
+      addresses: [],
+      deviceName: 'MBP',
+      addedAt: 1000,
+      lastOnlineAt: 2000,
+      removed: false,
+      ssh: { target: 'dev-box', port: 41234 },
+      connection,
+    })
+
+    function setAutoUpdateSsh(enabled: boolean, loaded = true): void {
+      const next = structuredClone(DEFAULT_SETTINGS)
+      next.remote.autoUpdateSshDaemons = enabled
+      useSettingsStore.setState({ settings: next, loaded })
+    }
+
+    function setDesktopVersion(version: string, dev = false): void {
+      useHostsStore.setState((s) => ({
+        status: s.status
+          ? { ...s.status, self: { ...s.status.self, version } }
+          : {
+              self: { name: 'MacBook Pro', platform: 'darwin', version, model: 'MacBookPro' },
+              hosts: [],
+              plainTextKey: false,
+              keyFailed: false,
+            },
+      }))
+      useUpdatesStore.setState({
+        status: UPDATE_STATUS({
+          current: version,
+          state: dev ? { kind: 'off', reason: 'development' } : { kind: 'idle', checkedAt: 2000 },
+          phase: dev ? 'off' : 'idle',
+        }),
+      })
+    }
+
+    it('auto-updates a connected SSH daemon supporting AdminUpdates using whenIdle deferral and reconciles completion', async () => {
+      setDesktopVersion('0.1.42')
+      useHostsStore.setState((s) => ({
+        status: { ...s.status!, hosts: [SSH_HOST('ssh1', '0.1.40')] },
+      }))
+      setAutoUpdateSsh(true)
+
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'host.info') return REMOTE_INFO('0.1.40', true)
+        if (method === 'updates.status') {
+          return UPDATE_STATUS({
+            current: '0.1.40',
+            state: { kind: 'idle', checkedAt: null },
+            phase: 'idle',
+          })
+        }
+        if (method === 'updates.download') {
+          return UPDATE_STATUS({
+            current: '0.1.40',
+            state: { kind: 'downloading', version: '0.1.42', percent: 30, manual: true },
+            phase: 'downloading',
+            progress: 30,
+          })
+        }
+        if (method === 'updates.confirm') {
+          return UPDATE_STATUS({
+            current: '0.1.40',
+            state: { kind: 'ready', version: '0.1.42' },
+            phase: 'waiting_for_idle',
+            restartWhenIdle: { sessions: 1 },
+          })
+        }
+        return null
+      })
+
+      stopFleetInit = initFleetUpdates()
+
+      await vi.waitFor(() =>
+        expect(hostRequestMock).toHaveBeenCalledWith('ssh1', 'updates.download', undefined),
+      )
+      expect(updateSshMock).not.toHaveBeenCalled()
+
+      // Remote daemon detects an active session -> auto-sync confirms `whenIdle` (never `now`).
+      fleetHostEvent('ssh1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.40',
+          state: { kind: 'ready', version: '0.1.42' },
+          phase: 'awaiting_confirmation',
+          confirmation: {
+            requestId: 'req-ssh-1',
+            version: '0.1.42',
+            initiator: { kind: 'remote', deviceId: 'dev1', deviceName: 'MBP' },
+            busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 0 },
+            choices: ['now', 'whenIdle', 'cancel'],
+            requestedAt: Date.now(),
+          },
+        }),
+      })
+
+      await vi.waitFor(() =>
+        expect(hostRequestMock).toHaveBeenCalledWith('ssh1', 'updates.confirm', {
+          requestId: 'req-ssh-1',
+          action: 'whenIdle',
+        }),
+      )
+
+      // Host restarts and reconnects on 0.1.42 -> marked completed and not re-triggered.
+      fleetHostEvent('ssh1', {
+        type: 'updates.changed',
+        status: UPDATE_STATUS({
+          current: '0.1.40',
+          state: { kind: 'ready', version: '0.1.42' },
+          phase: 'restarting',
+        }),
+      })
+      fleetHostClosed('ssh1')
+
+      hostRequestMock.mockImplementation(async (_id: string, method: string) => {
+        if (method === 'host.info') return REMOTE_INFO('0.1.42', true)
+        if (method === 'updates.status') {
+          return UPDATE_STATUS({
+            current: '0.1.42',
+            state: { kind: 'idle', checkedAt: 5000 },
+            phase: 'idle',
+          })
+        }
+        return null
+      })
+      fleetHostOpened('ssh1')
+
+      await vi.waitFor(() =>
+        expect(useFleetUpdatesStore.getState().completed['ssh1']?.toVersion).toBe('0.1.42'),
+      )
+      expect(hostRequestMock.mock.calls.filter(([, m]) => m === 'updates.download')).toHaveLength(1)
+    })
+
+    it('deduplicates failed auto-updates per (hostId, desktopVersion) and retries only on newer desktop version or toggle cycle', async () => {
+      setDesktopVersion('0.1.42')
+      useHostsStore.setState((s) => ({
+        status: { ...s.status!, hosts: [SSH_HOST('ssh1', '0.1.40')] },
+      }))
+      useFleetUpdatesStore.setState({
+        hostInfos: { ssh1: REMOTE_INFO('0.1.40', true) },
+        remoteStatuses: {
+          ssh1: UPDATE_STATUS({
+            current: '0.1.40',
+            state: { kind: 'idle', checkedAt: null },
+            phase: 'idle',
+          }),
+        },
+      })
+      setAutoUpdateSsh(true)
+
+      hostRequestMock.mockRejectedValueOnce(new Error('network down'))
+      await evaluateAutoUpdateSshHosts()
+      expect(hostRequestMock).toHaveBeenCalledTimes(1)
+      expect(useFleetUpdatesStore.getState().localErrors['ssh1']).toContain('network down')
+
+      // Re-evaluating for the same desktop version must NOT loop-retry.
+      await evaluateAutoUpdateSshHosts()
+      expect(hostRequestMock).toHaveBeenCalledTimes(1)
+
+      // Advancing desktop version to 0.1.43 allows a fresh automatic attempt.
+      hostRequestMock.mockResolvedValueOnce(
+        UPDATE_STATUS({
+          current: '0.1.40',
+          state: { kind: 'downloading', version: '0.1.43', percent: 10, manual: true },
+          phase: 'downloading',
+        }),
+      )
+      setDesktopVersion('0.1.43')
+      await evaluateAutoUpdateSshHosts()
+      expect(hostRequestMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('defers legacy SSH daemon updates while sessions or terminals are busy and updates once idle for two polls', async () => {
+      vi.useFakeTimers()
+      setDesktopVersion('0.1.42')
+      useHostsStore.setState((s) => ({
+        status: { ...s.status!, hosts: [SSH_HOST('ssh-legacy', '0.1.38')] },
+      }))
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'ssh-legacy': REMOTE_INFO('0.1.38', false) },
+      })
+      setAutoUpdateSsh(true)
+
+      let busyState: { ok: true; sessions: number; terminals: number } = {
+        ok: true,
+        sessions: 1,
+        terminals: 1,
+      }
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 1000,
+        busyProbe: async () => busyState,
+      })
+
+      await evaluateAutoUpdateSshHosts()
+
+      // Must NOT interrupt active work.
+      expect(updateSshMock).not.toHaveBeenCalled()
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toEqual({
+        targetVersion: '0.1.42',
+        sessions: 1,
+        terminals: 1,
+      })
+      const waitingSummary = computeFleetSummary(Date.now())
+      const waitingNode = waitingSummary.primaryNodes.find((n) => n.id === 'ssh-legacy')
+      expect(waitingNode?.phase).toBe('waiting_idle')
+      expect(waitingNode?.busySessions).toBe(1)
+      expect(waitingNode?.busyTerminals).toBe(1)
+
+      // Work finishes -> first idle poll keeps waiting (streak = 1).
+      busyState = { ok: true, sessions: 0, terminals: 0 }
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(updateSshMock).not.toHaveBeenCalled()
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toEqual({
+        targetVersion: '0.1.42',
+        sessions: 0,
+        terminals: 0,
+      })
+
+      // Second consecutive idle poll confirms idle and launches SSH update.
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(updateSshMock).toHaveBeenCalledTimes(1)
+      expect(updateSshMock).toHaveBeenCalledWith('ssh-legacy')
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toBeUndefined()
+    })
+
+    it('never interrupts legacy SSH daemon when busy probe fails, and stops waiting when toggled off or cancelled', async () => {
+      vi.useFakeTimers()
+      setDesktopVersion('0.1.42')
+      useHostsStore.setState((s) => ({
+        status: { ...s.status!, hosts: [SSH_HOST('ssh-legacy', '0.1.38')] },
+      }))
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'ssh-legacy': REMOTE_INFO('0.1.38', false) },
+      })
+      setAutoUpdateSsh(true)
+
+      // Unknown busy state must never blindly restart.
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 500,
+        busyProbe: async () => ({ ok: false }),
+      })
+      await evaluateAutoUpdateSshHosts()
+      expect(updateSshMock).not.toHaveBeenCalled()
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toBeUndefined()
+
+      // Toggle off and back on via initFleetUpdates subscription to clear attempts and test toggle-off cancellation.
+      stopFleetInit = initFleetUpdates()
+      setAutoUpdateSsh(false)
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 500,
+        busyProbe: async () => ({ ok: true, sessions: 2, terminals: 0 }),
+      })
+      setAutoUpdateSsh(true)
+      await vi.waitFor(() =>
+        expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']?.sessions).toBe(2),
+      )
+
+      // Toggling the setting off immediately cancels the pending idle watcher.
+      setAutoUpdateSsh(false)
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toBeUndefined()
+
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 500,
+        busyProbe: async () => ({ ok: true, sessions: 0, terminals: 0 }),
+      })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(updateSshMock).not.toHaveBeenCalled()
+    })
+
+    it('allows manual Restart now and Cancel on a legacy SSH host waiting for idle', async () => {
+      vi.useFakeTimers()
+      setDesktopVersion('0.1.42')
+      useHostsStore.setState((s) => ({
+        status: { ...s.status!, hosts: [SSH_HOST('ssh-legacy', '0.1.38')] },
+      }))
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'ssh-legacy': REMOTE_INFO('0.1.38', false) },
+      })
+      setAutoUpdateSsh(true)
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 1000,
+        busyProbe: async () => ({ ok: true, sessions: 1, terminals: 0 }),
+      })
+
+      await evaluateAutoUpdateSshHosts()
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toBeDefined()
+
+      await cancelFleetNode('ssh-legacy')
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toBeUndefined()
+      expect(updateSshMock).not.toHaveBeenCalled()
+
+      // Re-arm and trigger immediate restart via restartFleetNodeNow.
+      resetSshAutoUpdateState()
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 1000,
+        busyProbe: async () => ({ ok: true, sessions: 1, terminals: 0 }),
+      })
+      await evaluateAutoUpdateSshHosts()
+      await restartFleetNodeNow('ssh-legacy')
+      expect(updateSshMock).toHaveBeenCalledWith('ssh-legacy')
+    })
+
+    it('skips non-SSH hosts, dev 0.0.0 desktop builds, offline hosts, and when setting is disabled', async () => {
+      setDesktopVersion('0.0.0', true)
+      useHostsStore.setState((s) => ({
+        status: {
+          ...s.status!,
+          hosts: [
+            REMOTE_HOST('paired-1', 'Mac Studio', '0.1.38'),
+            SSH_HOST('ssh-1', '0.1.38'),
+            SSH_HOST('ssh-offline', '0.1.38', { state: 'offline' }),
+          ],
+        },
+      }))
+      useFleetUpdatesStore.setState({
+        hostInfos: {
+          'paired-1': REMOTE_INFO('0.1.38', true),
+          'ssh-1': REMOTE_INFO('0.1.38', true),
+          'ssh-offline': REMOTE_INFO('0.1.38', true),
+        },
+        remoteStatuses: {
+          'paired-1': UPDATE_STATUS({
+            current: '0.1.38',
+            state: { kind: 'idle', checkedAt: null },
+            phase: 'idle',
+          }),
+          'ssh-1': UPDATE_STATUS({
+            current: '0.1.38',
+            state: { kind: 'idle', checkedAt: null },
+            phase: 'idle',
+          }),
+        },
+      })
+      setAutoUpdateSsh(true)
+
+      await evaluateAutoUpdateSshHosts()
+      expect(hostRequestMock).not.toHaveBeenCalled()
+      expect(updateSshMock).not.toHaveBeenCalled()
+
+      // Even with a real desktop version, setting disabled skips everything.
+      setDesktopVersion('0.1.42')
+      setAutoUpdateSsh(false)
+      await evaluateAutoUpdateSshHosts()
+      expect(hostRequestMock).not.toHaveBeenCalled()
+
+      // Enabling triggers ONLY the online SSH host (never paired-1 or ssh-offline).
+      hostRequestMock.mockResolvedValue(
+        UPDATE_STATUS({
+          current: '0.1.38',
+          state: { kind: 'downloading', version: '0.1.42', percent: 5, manual: true },
+          phase: 'downloading',
+        }),
+      )
+      setAutoUpdateSsh(true)
+      await evaluateAutoUpdateSshHosts()
+      expect(hostRequestMock).toHaveBeenCalledTimes(1)
+      expect(hostRequestMock).toHaveBeenCalledWith('ssh-1', 'updates.download', undefined)
+    })
+
+    it('clears pending idle wait cleanly if legacy SSH host disconnects mid-wait and does not loop on SSH failure', async () => {
+      vi.useFakeTimers()
+      setDesktopVersion('0.1.42')
+      useHostsStore.setState((s) => ({
+        status: { ...s.status!, hosts: [SSH_HOST('ssh-legacy', '0.1.38')] },
+      }))
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'ssh-legacy': REMOTE_INFO('0.1.38', false) },
+      })
+      setAutoUpdateSsh(true)
+
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 1000,
+        busyProbe: async () => ({ ok: true, sessions: 1, terminals: 0 }),
+      })
+      await evaluateAutoUpdateSshHosts()
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toBeDefined()
+
+      // Disconnect while waiting -> clears watcher and allows re-evaluation on reconnect.
+      fleetHostClosed('ssh-legacy')
+      expect(useFleetUpdatesStore.getState().legacySshWaiting['ssh-legacy']).toBeUndefined()
+
+      // Reconnect when idle -> runs SSH update which fails; must not retry loop.
+      configureSshAutoUpdateForTesting({
+        idlePollMs: 1000,
+        busyProbe: async () => ({ ok: true, sessions: 0, terminals: 0 }),
+      })
+      updateSshMock.mockResolvedValueOnce({
+        ok: false,
+        reason: 'ssh_failed',
+        detail: 'auth failed',
+      })
+      await evaluateAutoUpdateSshHosts()
+      expect(updateSshMock).toHaveBeenCalledTimes(1)
+      expect(useFleetUpdatesStore.getState().restartSessions['ssh-legacy']).toBeUndefined()
+      expect(useFleetUpdatesStore.getState().localErrors['ssh-legacy']).toBe('auth failed')
+
+      await evaluateAutoUpdateSshHosts()
+      expect(updateSshMock).toHaveBeenCalledTimes(1)
+    })
   })
 })

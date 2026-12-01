@@ -1958,6 +1958,14 @@
         "standby": "Standing by"
       }
     },
+    "sshUpdates": {
+      "group": "SSH daemons",
+      "autoUpdate": {
+        "name": "Automatically update remote SSH daemon with Kettu Desktop",
+        "description": "Keep connected SSH hosts in sync when Kettu Desktop updates. Restarts wait until running sessions and terminals finish.",
+        "keywords": "ssh daemon auto update sync remote host automatic version"
+      }
+    },
     "failed": {
       "not_connected": "{{name}} is not connected. Try again once it is online.",
       "unknown_host": "{{name}} is no longer in this computer’s list."
@@ -2153,6 +2161,7 @@
         "older": "{{version}}, older than this computer",
         "update": "Update to {{version}}",
         "updating": "Updating to {{version}} over SSH…",
+        "waitingIdle": "Will update to {{version}} once running sessions and terminals finish",
         "failedTitle": "Could not update Kettu on {{name}} to {{version}}",
         "confirmTitle": "Update Kettu on {{name}} to {{version}}?",
         "confirmBody": "Updating restarts Kettu on {{name}}, which stops what runs there now:",

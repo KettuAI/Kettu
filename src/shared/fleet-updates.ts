@@ -48,6 +48,12 @@ export interface FleetSshState {
   result?: Extract<SshManageResult, { ok: false }>
 }
 
+export interface FleetLegacySshWaiting {
+  targetVersion: string
+  sessions: number
+  terminals: number
+}
+
 export interface FleetNodeInput {
   id: string | null
   name: string
@@ -59,6 +65,8 @@ export interface FleetNodeInput {
   hostInfo: HostInfo | null
   status: UpdateStatus | null
   sshUpdate: FleetSshState | null
+  /** Set while a legacy SSH daemon auto-update waits for active sessions/terminals to finish. */
+  legacySshWaiting?: FleetLegacySshWaiting | null
   restartSession: FleetRestartSession | null
   completedFromVersion: string | null
   completedToVersion: string | null
@@ -218,6 +226,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     hostInfo,
     status,
     sshUpdate,
+    legacySshWaiting = null,
     restartSession,
     completedFromVersion,
     completedToVersion,
@@ -304,6 +313,19 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         channel: 'ssh',
         phase: 'restarting',
         targetVersion: sshUpdate.version,
+        canTrigger: false,
+        inPrimaryList: true,
+      }
+    }
+    if (legacySshWaiting) {
+      return {
+        ...base,
+        channel: 'ssh',
+        phase: 'waiting_idle',
+        targetVersion: legacySshWaiting.targetVersion,
+        progress: 100,
+        busySessions: legacySshWaiting.sessions,
+        busyTerminals: legacySshWaiting.terminals,
         canTrigger: false,
         inPrimaryList: true,
       }

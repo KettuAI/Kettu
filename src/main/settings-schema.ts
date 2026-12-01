@@ -1280,6 +1280,7 @@ function checkRemote(value: unknown, problems: string[]): void {
       key === 'enabled' ||
       key === 'name' ||
       key === 'terminal' ||
+      key === 'autoUpdateSshDaemons' ||
       key === 'ownRelayEnabled' ||
       key === 'discoverable'
     ) {
@@ -1588,12 +1589,16 @@ export function mergeSettings(
       relay,
       relayRegions,
       relayPreference,
+      autoUpdateSshDaemons,
       ownRelayEnabled,
       discoverable,
     } = patch.remote
     if (enabled !== undefined) next.remote.enabled = enabled
     if (name !== undefined) next.remote.name = name
     if (terminal !== undefined) next.remote.terminal = terminal
+    if (autoUpdateSshDaemons !== undefined) {
+      next.remote.autoUpdateSshDaemons = autoUpdateSshDaemons
+    }
     if (relay !== undefined) {
       if (typeof relay === 'boolean') {
         next.remote.relay = relay
@@ -2060,6 +2065,9 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
   })
   read(raw.relayPreference, 'remote.relayPreference', checkRelayPreference, () => {
     remote.relayPreference = serializeRelayPreference(parseRelayPreference(raw.relayPreference))
+  })
+  read(raw.autoUpdateSshDaemons, 'remote.autoUpdateSshDaemons', isBoolean, () => {
+    remote.autoUpdateSshDaemons = raw.autoUpdateSshDaemons as boolean
   })
   read(raw.ownRelay, 'remote.ownRelay', isOwnRelaySettings, () => {
     remote.ownRelay = raw.ownRelay as OwnRelaySettings | null

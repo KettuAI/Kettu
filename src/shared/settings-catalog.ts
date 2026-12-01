@@ -1099,6 +1099,17 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
+  'hosts.auto-update-ssh-daemons': {
+    section: 'hosts',
+    row: 'auto-update-ssh-daemons',
+    group: 'hosts.sshUpdates.group',
+    name: 'hosts.sshUpdates.autoUpdate.name',
+    description: 'hosts.sshUpdates.autoUpdate.description',
+    keywords: 'hosts.sshUpdates.autoUpdate.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('remote', 'autoUpdateSshDaemons', (file) => file.remote.autoUpdateSshDaemons),
+  },
   'hosts.account-hosts': {
     section: 'hosts',
     row: 'account-hosts',
