@@ -3,7 +3,7 @@
 
 import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
-import { DEVICE_ID, isDeviceName } from './device'
+import { DEVICE_ID, isDeviceName, normalizeDeviceName } from './device'
 import { isAccountId, isClientId, type DirectAddress } from './protocol'
 import { parseHostRelay, relayOrigin, type HostRelay } from './relay'
 import {
@@ -86,6 +86,8 @@ export interface KnownHost {
   /** Its X25519 public key, in base64. */
   publicKey: string
   name: string
+  /** Optional local display name (alias) shown for this host in this computer's UI. */
+  displayName?: string
   platform: Platform
   /** Kettu's version on the host. */
   version: string
@@ -217,7 +219,14 @@ export interface ClientRelayNodes {
 /** Settings › Hosts as main puts it together. */
 export interface HostsStatus {
   /** This computer, first in the list. */
-  self: { name: string; platform: Platform; version: string; model: string }
+  self: {
+    name: string
+    /** System hostname fallback when no custom local computer name is set. */
+    systemName?: string
+    platform: Platform
+    version: string
+    model: string
+  }
   /** The known hosts, or null until the remote host first reports them. */
   hosts: HostStatus[] | null
   /** The device key is kept in a file only the user can read, without the system's encryption. */
@@ -412,6 +421,28 @@ const ALIAS_CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const isHostAlias = (value: unknown): value is string =>
   isText(value, 256) && value.trim().length > 0 && !ALIAS_CONTROL.test(value)
 
+/** Whether a value is a valid local custom display name for a known host. */
+export function isHostDisplayName(value: unknown): value is string {
+  return isDeviceName(value) && !ALIAS_CONTROL.test(value)
+}
+
+/** Normalizes a user-typed local display name for a host, or returns null when cleared. */
+export function normalizeHostDisplayName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const stripped = [...value]
+    .filter((char) => {
+      const code = char.codePointAt(0) ?? 0
+      return code >= 0x20 && (code < 0x7f || code > 0x9f)
+    })
+    .join('')
+  return normalizeDeviceName(stripped)
+}
+
+/** Effective UI display name for a host: its local alias when set, otherwise its hostname. */
+export function hostDisplayName(host: Pick<KnownHost, 'name' | 'displayName'>): string {
+  return host.displayName ?? host.name
+}
+
 /**
  * Merges `extra` names into `previous` aliases for a host now named `currentName`: drops the
  * current name and duplicates case-insensitively, keeps newest names first up to
@@ -504,6 +535,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   const v = value as Record<string, unknown>
   if (typeof v.id !== 'string' || !DEVICE_ID.test(v.id)) return null
   if (!isText(v.publicKey, 64) || !isText(v.name, 256)) return null
+  if (v.displayName !== undefined && !isHostDisplayName(v.displayName)) return null
   if (!isText(v.platform, 64) || !isText(v.version, 64)) return null
   if (!isDeviceName(v.deviceName) || !isTime(v.addedAt)) return null
   if (!(v.lastOnlineAt === null || isTime(v.lastOnlineAt))) return null
@@ -527,6 +559,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     id: v.id,
     publicKey: v.publicKey,
     name: v.name,
+    ...(v.displayName !== undefined ? { displayName: v.displayName } : {}),
     platform: v.platform as Platform,
     version: v.version,
     addresses: addresses as DirectAddress[],
