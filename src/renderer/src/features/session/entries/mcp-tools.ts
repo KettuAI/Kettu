@@ -42,6 +42,7 @@ const TARGETS = {
   resolve_comment: [],
   read_artifact_data: ['collection'],
   write_artifact_data: ['collection'],
+  list_targets: [],
   list_agents: [],
   list_sessions: ['query'],
   get_session: [{ session: 'id' }],

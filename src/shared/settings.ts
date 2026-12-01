@@ -187,7 +187,8 @@ export interface SettingsFile {
     // Held on while remote access is on and no relay can carry connections, when devices have no
     // other way.
     direct: DirectSettings
-    terminal: boolean // devices may use this computer's terminals, which run any command
+    // 保留旧字段以兼容既有配置文件与旧版客户端握手，已配对设备默认始终允许使用终端
+    terminal: boolean
     // Whether the official Kettu relay is enabled while signed in to a Kettu account.
     relay: boolean
     // Host-selected official relay region ids; null picks automatically by measured latency.
@@ -204,7 +205,7 @@ export interface SettingsFile {
     // Devices of the same Kettu account find this computer on the official relay and ask to be added.
     discoverable: boolean
   }
-  // Agents using this computer's desktop apps; paired devices can read it, only this computer changes it.
+  // 本机桌面应用控制设置；本机窗口与已配对主人设备均可读写（系统级权限授权仍在本机完成）
   computerUse: ComputerUseSettings
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
   // the self-hosted mode, in which no process of this computer reaches them.
@@ -479,7 +480,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     enabled: false,
     name: null,
     direct: { enabled: true, web: false, port: null, addresses: [] },
-    terminal: false,
+    terminal: true,
     relay: true,
     relayRegions: null,
     relayPreference: 'auto',

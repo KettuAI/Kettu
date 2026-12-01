@@ -392,7 +392,9 @@ describe('BotManager & BotTools', () => {
     const preamble = await manager.mainContextPreamble(bot.id)
     expect(preamble).toContain('<kettu-bot-context>')
     expect(preamble).toContain('dedicated scratch workspace')
-    expect(preamble).toContain('dispatch_bot_session')
+    expect(preamble).toContain('list_targets')
+    expect(preamble).toContain('start_session')
+    expect(preamble).toContain('read_bot_work')
 
     // Updating role instructions marks the existing main session dirty for hidden wire refresh.
     await manager.update(bot.id, { roleMarkdown: 'Focus on P0 bugs first.' })

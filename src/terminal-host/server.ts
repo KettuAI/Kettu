@@ -1,4 +1,3 @@
-import { t } from '@shared/hosts-text'
 import { withOperation } from '@shared/log/process-log'
 import { logRequest } from '@shared/log/requests'
 import type { PortChannel } from '@shared/port-channel'
@@ -15,15 +14,12 @@ export type Handlers = {
 }
 
 /**
- * The terminal side of each port, a window's or a paired device's: the shared envelope, validation
- * and dispatch. A device's port is served only while the owner allows devices the terminal, which
- * the remote host checks too, so a remote host that misbehaves cannot widen it.
+ * 终端宿主的端口服务端：统一处理本机窗口与已配对设备的请求校验、分发与事件广播。
  */
 export class PortServer {
   private readonly ports = new Map<string, Port>()
-  /** The ports that serve a paired device. */
+  /** 记录已配对设备的端口映射 */
   private readonly devices = new Map<string, PortDevice>()
-  private allowDevices = false
   private nextPort = 1
 
   constructor(
@@ -45,24 +41,13 @@ export class PortServer {
     return this.devices.has(portId)
   }
 
-  /** Whether devices' ports are served; turning it off closes them. */
-  setAllowDevices(allowed: boolean): void {
-    this.allowDevices = allowed
-    if (allowed) return
-    for (const id of [...this.devices.keys()]) {
-      const port = this.ports.get(id)
-      this.closed(id)
-      port?.close()
-    }
-  }
-
   send(portId: string, event: TerminalEvent): void {
     this.post(this.ports.get(portId), { type: 'event', event })
   }
 
   broadcast(event: TerminalEvent): void {
-    for (const [id, port] of this.ports) {
-      if (this.allowDevices || !this.devices.has(id)) this.post(port, { type: 'event', event })
+    for (const port of this.ports.values()) {
+      this.post(port, { type: 'event', event })
     }
   }
 
@@ -84,14 +69,6 @@ export class PortServer {
       return
     }
     const device = this.devices.get(portId)
-    if (device && !this.allowDevices) {
-      this.warn(`Device ${device.id} asked for a terminal while devices may not use one`)
-      this.reply(port, request.id, {
-        code: 'terminal_not_allowed',
-        message: t('terminal.notAllowed'),
-      })
-      return
-    }
     const method = request.method as TerminalMethod
     if (typeof method !== 'string' || !Object.hasOwn(validators, method)) {
       this.reply(port, request.id, {

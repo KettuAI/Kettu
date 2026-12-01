@@ -1,0 +1,400 @@
+// Electron 主进程通用跨机调度桥：将 AgentHost 发起的跨主机发现、新建、追发/插话、
+// 分页历史、停止、归档与重命名调用经 HostSessions 路由到已配对远端主机，并对旧版目标机自动降级。
+
+import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import { countHostWorkingSessions } from '@shared/bots'
+import type {
+  HostBridgeAnswer,
+  HostBridgeCall,
+  HostBridgeTarget,
+  HostTargetAgent,
+  RemoteAgentCatalog,
+  RemoteHistoryTurn,
+  RemoteSessionInspect,
+  RemoteToolDelivery,
+  RemoteToolStopResult,
+} from '@shared/host-dispatch'
+import { isPortError } from '@shared/port-rpc'
+import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import type { SessionSnapshot } from '@shared/thread'
+
+/** 将 AgentStatus 映射为统一跨机目标视图里的可用状态。 */
+function bridgeAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
+  if (status.registered === false || status.disabled || status.hidden) return null
+  switch (status.state) {
+    case 'not-installed':
+    case 'node-missing':
+    case 'node-outdated':
+      return 'not_installed'
+    case 'installing':
+      return 'installing'
+    case 'failed':
+      return 'failed'
+  }
+  if (status.uninstalled || (status.package && !status.package.installed && !status.cli)) {
+    return 'not_installed'
+  }
+  return status.signIn === 'required' ? 'needs_sign_in' : 'ready'
+}
+
+/** 判断远程调用错误是否属于旧版目标机尚未实现的新 RPC 方法。 */
+function isUnsupportedMethodError(error: unknown): boolean {
+  if (isPortError(error)) {
+    if (error.code === 'unknown_method' || error.code === 'not_found') return true
+    if (error.code === 'invalid_params' && /unknown method|not supported/i.test(error.message)) {
+      return true
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return /unknown method|method not found|not implemented|no handler/i.test(message)
+}
+
+/** 判断远程错误是否表示目标主机离线或连接断开。 */
+function isOfflineError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /offline|closed|disconnect|unavailable|not open/i.test(message)
+}
+
+/** 构造所有已配对远程主机的统一目标快照（已配对主机默认透明列出项目与 Agent）。 */
+export async function listBridgeTargets(params: {
+  hosts: readonly HostStatus[]
+  openHostIds: ReadonlySet<string>
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<HostBridgeTarget[]> {
+  const { hosts, openHostIds, callHost } = params
+  const known = hosts.filter(
+    (host) =>
+      !host.removed &&
+      !(
+        host.connection.state === 'stopped' &&
+        (host.connection.reason === 'removed' || host.connection.reason === 'other_account')
+      ),
+  )
+  return Promise.all(
+    known.map(async (host): Promise<HostBridgeTarget> => {
+      const online = openHostIds.has(host.id)
+      if (!online) {
+        return {
+          hostId: host.id,
+          name: hostDisplayName(host),
+          platform: host.platform,
+          online: false,
+          self: false,
+          projects: [],
+          agents: [],
+          load: null,
+        }
+      }
+      const [projRes, agentRes, sessRes] = await Promise.allSettled([
+        callHost(host.id, 'projects.list', undefined) as Promise<Project[]>,
+        callHost(host.id, 'agents.list', undefined) as Promise<AgentStatus[]>,
+        callHost(host.id, 'sessions.list', {}) as Promise<SessionSummary[]>,
+      ])
+      const projects =
+        projRes.status === 'fulfilled' && Array.isArray(projRes.value)
+          ? projRes.value
+              .filter((project) => !project.missing && !project.archivedAt)
+              .map((project) => ({ path: project.path, name: project.name }))
+          : []
+      const agents: HostTargetAgent[] =
+        agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
+          ? agentRes.value.flatMap((agent) => {
+              const status = bridgeAgentStatus(agent)
+              if (!status) return []
+              return [
+                {
+                  id: agent.id,
+                  name: agent.name,
+                  harnessId: agent.harnessId,
+                  harnessName: agent.harnessName,
+                  ready: status === 'ready',
+                  status,
+                  mcp: agent.kettuServer?.runs !== false && agent.capabilities?.mcpHttp !== false,
+                },
+              ]
+            })
+          : []
+      const workingSessions =
+        sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
+          ? countHostWorkingSessions(sessRes.value)
+          : 0
+      return {
+        hostId: host.id,
+        name: hostDisplayName(host),
+        platform: host.platform,
+        online: true,
+        self: false,
+        projects,
+        agents,
+        load: { cpuPct: null, memPct: null, workingSessions },
+      }
+    }),
+  )
+}
+
+/** 从旧版目标机返回的 SessionSnapshot 合成基础 RemoteSessionInspect。 */
+function inspectFromSnapshot(snap: SessionSnapshot): RemoteSessionInspect {
+  const entries = snap.entries ?? []
+  let lastReply: string | null = null
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (entry?.kind === 'agent' && entry.markdown.trim().length > 0) {
+      lastReply = entry.markdown
+      break
+    }
+  }
+  const config = snap.session.config ?? []
+  const modeOpt = config.find((opt) => opt.category === 'mode')
+  const modelOpt = config.find((opt) => opt.category === 'model')
+  const effortOpt = config.find((opt) => opt.category === 'thought_level')
+  const labelOf = (opt: (typeof config)[number] | undefined) => {
+    if (!opt || typeof opt.value !== 'string') return null
+    const found = opt.choices?.find((item) => item.value === opt.value)
+    return { id: opt.value, name: found?.name ?? opt.value }
+  }
+  const modelOptVal = typeof modelOpt?.value === 'string' ? modelOpt.value : null
+  return {
+    summary: {
+      id: snap.session.id,
+      title: snap.session.title,
+      agentId: snap.session.agentId,
+      projectPath: snap.session.projectPath,
+      scratch: false,
+      parentId: snap.session.parentId,
+      origin: snap.session.origin,
+      routine: snap.session.routine,
+      bot: snap.session.bot ?? null,
+      description: null,
+      missing: false,
+      status: snap.session.status,
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: snap.session.createdAt,
+      updatedAt: snap.session.updatedAt,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: modelOptVal,
+      pinnedAt: null,
+      archivedAt: null,
+      acpSessionId: snap.session.acpSessionId,
+    },
+    lastReply,
+    mode: labelOf(modeOpt),
+    choices: {
+      model: labelOf(modelOpt),
+      effort: labelOf(effortOpt),
+    },
+    held: snap.session.queuePaused && snap.session.queue.length > 0,
+  }
+}
+
+/** 从旧版目标机返回的 SessionSnapshot 合成基础历史轮次列表。 */
+function historyFromSnapshot(snap: SessionSnapshot): RemoteHistoryTurn[] {
+  const turns: RemoteHistoryTurn[] = []
+  let current: string[] = []
+  let number = 0
+  const flush = (): void => {
+    if (current.length === 0) return
+    number += 1
+    turns.push({
+      number,
+      agentId: snap.session.agentId,
+      agentName: snap.session.agentId,
+      text: current.join('\n\n'),
+    })
+    current = []
+  }
+  for (const entry of snap.entries ?? []) {
+    if (entry.kind === 'user') {
+      flush()
+      const text = entry.content
+        .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+        .join('\n')
+        .trim()
+      if (text) current.push(`User:\n${text}`)
+    } else if (entry.kind === 'agent' && entry.markdown.trim()) {
+      current.push(`Assistant:\n${entry.markdown.trim()}`)
+    }
+  }
+  flush()
+  return turns
+}
+
+/** 处理来自 AgentHost 的通用跨机桥调用。 */
+export async function handleHostBridgeCall(params: {
+  call: HostBridgeCall
+  hosts: readonly HostStatus[]
+  openHostIds: ReadonlySet<string>
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<HostBridgeAnswer> {
+  const { call, hosts, openHostIds, callHost } = params
+  if (call.kind === 'list_targets') {
+    const targets = await listBridgeTargets({ hosts, openHostIds, callHost })
+    return { ok: true, data: targets }
+  }
+  if (!openHostIds.has(call.hostId)) {
+    const known = hosts.find((host) => host.id === call.hostId)
+    const label = known ? hostDisplayName(known) : call.hostId
+    return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+  }
+  try {
+    switch (call.kind) {
+      case 'list_agents': {
+        try {
+          const catalog = (await callHost(call.hostId, 'sessions.toolCatalog', {
+            ...(call.agentId ? { agentId: call.agentId } : {}),
+          })) as RemoteAgentCatalog
+          return { ok: true, data: catalog }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          const statuses = (await callHost(call.hostId, 'agents.list', undefined)) as AgentStatus[]
+          const agents = (Array.isArray(statuses) ? statuses : [])
+            .filter((item) => !call.agentId || item.id === call.agentId)
+            .flatMap((item) => {
+              const status = bridgeAgentStatus(item)
+              if (!status) return []
+              return [
+                {
+                  id: item.id,
+                  name: item.name,
+                  harnessId: item.harnessId,
+                  harnessName: item.harnessName,
+                  status,
+                  offersFullAccess: true,
+                  models: null,
+                  efforts: null,
+                },
+              ]
+            })
+          return { ok: true, data: { agents, roles: [] } satisfies RemoteAgentCatalog }
+        }
+      }
+      case 'list_sessions': {
+        const list = (await callHost(
+          call.hostId,
+          'sessions.list',
+          call.projectPath ? { projectPath: call.projectPath } : {},
+        )) as SessionSummary[]
+        return { ok: true, data: Array.isArray(list) ? list : [] }
+      }
+      case 'inspect_session': {
+        try {
+          const inspected = (await callHost(call.hostId, 'sessions.toolInspect', {
+            sessionId: call.sessionId,
+          })) as RemoteSessionInspect
+          return { ok: true, data: inspected }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          const snap = (await callHost(call.hostId, 'sessions.snapshot', {
+            sessionId: call.sessionId,
+          })) as SessionSnapshot
+          return { ok: true, data: inspectFromSnapshot(snap) }
+        }
+      }
+      case 'read_history': {
+        try {
+          const res = (await callHost(call.hostId, 'sessions.toolHistory', {
+            sessionId: call.sessionId,
+          })) as { turns: RemoteHistoryTurn[] }
+          return { ok: true, data: res.turns ?? [] }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          const snap = (await callHost(call.hostId, 'sessions.snapshot', {
+            sessionId: call.sessionId,
+          })) as SessionSnapshot
+          return { ok: true, data: historyFromSnapshot(snap) }
+        }
+      }
+      case 'create_session': {
+        try {
+          const created = (await callHost(
+            call.hostId,
+            'sessions.create',
+            call.params,
+          )) as SessionSummary
+          return { ok: true, data: created }
+        } catch (error) {
+          // 兼容尚未支持 from / remoteStartedBy 字段的旧版目标主机。
+          if (
+            isPortError(error) &&
+            error.code === 'invalid_params' &&
+            (call.params.from !== undefined || call.params.remoteStartedBy !== undefined)
+          ) {
+            const legacyParams = { ...call.params }
+            delete legacyParams.from
+            delete legacyParams.remoteStartedBy
+            const created = (await callHost(
+              call.hostId,
+              'sessions.create',
+              legacyParams,
+            )) as SessionSummary
+            return { ok: true, data: created }
+          }
+          throw error
+        }
+      }
+      case 'send_session': {
+        try {
+          const delivery = (await callHost(call.hostId, 'sessions.toolSend', {
+            sessionId: call.sessionId,
+            text: call.text,
+            ...(call.from ? { from: call.from } : {}),
+            ...(call.now ? { now: true } : {}),
+          })) as RemoteToolDelivery
+          return { ok: true, data: delivery }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          await callHost(call.hostId, 'sessions.queue', {
+            sessionId: call.sessionId,
+            content: [{ type: 'text', text: call.text }],
+          })
+          return { ok: true, data: { delivered: 'queued' } satisfies RemoteToolDelivery }
+        }
+      }
+      case 'stop_session': {
+        try {
+          const stopped = (await callHost(call.hostId, 'sessions.toolStop', {
+            sessionId: call.sessionId,
+            cascade: call.cascade,
+          })) as RemoteToolStopResult
+          return { ok: true, data: stopped }
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) throw error
+          await callHost(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })
+          return {
+            ok: true,
+            data: {
+              stoppedTurn: true,
+              clearedQueue: 0,
+              stoppedSubagents: [],
+              stoppedSessions: [],
+              stoppedTasks: [],
+              alreadyIdle: false,
+            } satisfies RemoteToolStopResult,
+          }
+        }
+      }
+      case 'archive_session': {
+        await callHost(call.hostId, 'sessions.archive', {
+          sessionId: call.sessionId,
+          subSessions: true,
+        })
+        return { ok: true, data: null }
+      }
+      case 'rename_session': {
+        await callHost(call.hostId, 'sessions.rename', {
+          sessionId: call.sessionId,
+          title: call.title,
+        })
+        return { ok: true, data: null }
+      }
+    }
+  } catch (error) {
+    if (isPortError(error) && error.code === 'not_found') {
+      return { ok: false, code: 'not_found', message: error.message }
+    }
+    const message = error instanceof Error ? error.message : String(error)
+    return { ok: false, code: isOfflineError(error) ? 'offline' : 'failed', message }
+  }
+}

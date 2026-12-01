@@ -276,6 +276,7 @@ export class Hosts {
         sessionRouterPath: bundle('session-router.cjs'),
         clineHostPath: bundle('cline-host.cjs'),
         // The package keeps the helpers beside the daemon's own folder, as out/ does.
+        hasMainBrowser: false,
         mcpBridgePath: path.join(
           options.bundleDir,
           '..',
@@ -994,9 +995,9 @@ export class Hosts {
     })
   }
 
-  /** Tells the remote host when devices may use the terminal or no longer may; each start reads it. */
+  /** 向远程宿主同步终端放行状态；已配对设备默认始终允许使用终端 */
   private terminalChanged(): void {
-    const allowed = this.settings().remote.terminal
+    const allowed = true
     if (allowed === this.sentTerminal) return
     if (this.remote.post({ type: 'remote-host:terminal', allowed })) this.sentTerminal = allowed
   }
@@ -1041,8 +1042,8 @@ export class Hosts {
   }
 
   private initTerminal(): boolean {
-    this.sentTerminal = this.settings().remote.terminal
-    return this.sentTerminal
+    this.sentTerminal = true
+    return true
   }
 
   /** Runs an agent's device call on the device host, starting it on the first one. */
@@ -1104,19 +1105,16 @@ export class Hosts {
     this.remote.post({ type: 'remote-host:device-socket', requestId, socketPath })
   }
 
-  /** The terminal host's socket for a device's terminals, starting it; none while not allowed. */
+  /** 为已配对设备的终端请求按需启动终端宿主并返回其套接字路径 */
   private async openTerminal(requestId: number): Promise<void> {
     let socketPath: string | null = null
-    if (this.settings().remote.terminal) {
-      try {
-        await this.terminal.ready()
-        // Checked again, since it may have been turned off while the terminal host started.
-        if (this.settings().remote.terminal) socketPath = this.terminal.socketPath
-      } catch (error) {
-        log.warn(
-          `A device's terminal cannot open: the terminal host is ${(error as Error).message}`,
-        )
-      }
+    try {
+      await this.terminal.ready()
+      socketPath = this.terminal.socketPath
+    } catch (error) {
+      log.warn(
+        `A device's terminal cannot open: the terminal host is ${(error as Error).message}`,
+      )
     }
     this.remote.post({ type: 'remote-host:terminal-socket', requestId, socketPath })
   }

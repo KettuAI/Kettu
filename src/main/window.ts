@@ -87,6 +87,43 @@ export function isComputerOverlay(contents: WebContents): boolean {
   return window !== null && computerOverlays.has(window)
 }
 
+// 无可见主窗口时按需承载后台内置浏览器的隐藏宿主窗口：不计入 appWindows，不抢焦点也不展示在任务栏
+const hiddenBrowserHosts = new WeakSet<BrowserWindow>()
+let creatingHiddenBrowserHost = false
+
+/**
+ * 创建隐藏宿主窗口以在桌面应用退居后台无可见窗口时继续承载内置浏览器 `WebContentsView`。
+ * 同步加入 `panels` 集合以确保 `appWindows()`、`appFocused()`、`currentWindow()` 等自动忽略它。
+ */
+export function createHiddenBrowserHostWindow(): BrowserWindow {
+  creatingHiddenBrowserHost = true
+  try {
+    const window = new BrowserWindow({
+      show: false,
+      focusable: false,
+      skipTaskbar: true,
+      frame: false,
+      width: 1280,
+      height: 800,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    })
+    hiddenBrowserHosts.add(window)
+    panels.add(window)
+    return window
+  } finally {
+    creatingHiddenBrowserHost = false
+  }
+}
+
+/** 判断窗口是否为后台内置浏览器的隐藏宿主窗口（含正在创建瞬间）。 */
+export function isHiddenBrowserHostWindow(window: BrowserWindow): boolean {
+  return creatingHiddenBrowserHost || hiddenBrowserHosts.has(window)
+}
+
 /** Whether one of the app's own windows, not a panel or overlay, has the focus. */
 export function appFocused(): boolean {
   const focused = BrowserWindow.getFocusedWindow()

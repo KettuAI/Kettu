@@ -76,11 +76,31 @@ describe('send_message now', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('never sends now to a session the caller did not start', async () => {
-    const { tools: t, send } = tools()
-    const out = await t.call(caller, 'send_message', { id: 'other', text: 'x', now: true })
-    expect(out.isError).toBe(true)
-    expect(send).not.toHaveBeenCalled()
+  it('allows sending with now to an existing peer session, while rejecting self and bot_main', async () => {
+    const sessions: ToolSession[] = [
+      session('starter', null),
+      session('started', 'starter'),
+      session('other', null),
+      { ...session('bot-main', null), origin: 'bot_main' },
+    ]
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'steered' }))
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      name: () => 'Starter',
+      send,
+    } as unknown as SessionToolsDeps)
+
+    const ok = await t.call(caller, 'send_message', { id: 'other', text: 'sync now', now: true })
+    expect(ok.isError).toBeUndefined()
+    expect(send).toHaveBeenCalledWith('other', 'sync now', expect.anything(), true)
+
+    const toSelf = await t.call(caller, 'send_message', { id: 'starter', text: 'x', now: true })
+    expect(toSelf.isError).toBe(true)
+    expect(toSelf.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const toBotMain = await t.call(caller, 'send_message', { id: 'bot-main', text: 'x', now: true })
+    expect(toBotMain.isError).toBe(true)
+    expect(toBotMain.structuredContent).toMatchObject({ code: 'not_allowed' })
   })
 })
 
@@ -560,9 +580,9 @@ describe('start_session mode', () => {
     expect(text(started)).toContain('narrower than asked: your own mode allows no wider.')
   })
 
-  it('does not carry Full access across projects or hosts and enforces target-scope agent settings', async () => {
-    // Cross-host (inheritanceScope: 'cross-scope') with a Full access parent.
-    const crossHost = starting({
+  it('carries Full access across projects for top-level owner sessions while still respecting explicit cross-scope caps', async () => {
+    // 非主人/显式 cross-scope 约束仍拒绝继承 Full access 并按目标设置上限降级。
+    const capped = starting({
       agent: { id: 'claude-code', name: 'Claude Code' },
       others: [
         { id: 'claude-code~work', name: 'Claude Work' },
@@ -579,7 +599,7 @@ describe('start_session mode', () => {
       inheritanceScope: 'cross-scope',
       mode: { id: 'acceptEdits', name: 'Accept edits' },
     })
-    const listed = await crossHost.tools.call(caller, 'list_agents', {})
+    const listed = await capped.tools.call(caller, 'list_agents', {})
     const byId = Object.fromEntries(
       (
         listed.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
@@ -587,7 +607,6 @@ describe('start_session mode', () => {
     )
     expect(byId).toEqual({
       'claude-code': ['default', 'acceptEdits'],
-      // Cross-scope Full access from settings is still capped at Auto (rank 3).
       'claude-code~work': ['default', 'acceptEdits', 'auto'],
       codex: ['read-only', 'workspace-write', 'agent'],
       deepseek: ['read-only', 'workspace-write'],
@@ -595,22 +614,22 @@ describe('start_session mode', () => {
       opencode: [],
     })
 
-    const lowered = await crossHost.tools.call(caller, 'start_session', {
+    const lowered = await capped.tools.call(caller, 'start_session', {
       prompt: 'x',
       agent: 'claude-code',
       mode: 'bypassPermissions',
     })
     expect(lowered.structuredContent).toMatchObject({ mode_lowered: true })
-    expect(text(lowered)).toContain('full access is not inherited across projects or hosts')
     expect(text(lowered)).toContain(
       'Claude Code starts its sessions in Accept edits, and the user set no mode for its new sessions in Settings > Agents',
     )
 
-    // Cross-project (caller.project differs from real session projectPath) also drops Full access.
+    // 主人顶层会话跨项目启动支持继承并显式指定 Full access（含通用别名 "full-access"）。
     const crossProject = starting({
       agent: { id: 'codex', name: 'Codex' },
       starterRank: 4,
-      startMode: { codex: 'agent-full-access' },
+      inheritanceScope: 'same-scope',
+      mode: { id: 'agent-full-access', name: 'Agent (full access)' },
     })
     const listedCrossProject = await crossProject.tools.call(
       { sessionId: 'starter', project: '/other-repo' },
@@ -620,7 +639,25 @@ describe('start_session mode', () => {
     const crossProjectModes = (
       listedCrossProject.structuredContent as { agents: { modes: { id: string }[] }[] }
     ).agents[0]!.modes.map((m) => m.id)
-    expect(crossProjectModes).toEqual(['read-only', 'workspace-write', 'agent'])
+    expect(crossProjectModes).toContain('agent-full-access')
+
+    const startedCrossProject = await crossProject.tools.call(caller, 'start_session', {
+      prompt: 'Fix tests in other repo',
+      project: '/other-repo',
+      agent: 'codex',
+      mode: 'full-access',
+      worktree: true,
+    })
+    expect(startedCrossProject.isError).toBeUndefined()
+    expect(crossProject.start).toHaveBeenCalledWith(
+      'starter',
+      expect.objectContaining({
+        agentId: 'codex',
+        projectPath: '/other-repo',
+        mode: 'agent-full-access',
+        worktree: true,
+      }),
+    )
   })
 
   it('caps unranked starters by Settings > Agents startMode / defaultMode and never grants Full access', async () => {
@@ -1242,33 +1279,37 @@ describe('stop_session', () => {
     expect(stop).toHaveBeenCalledWith('attached-1', true)
   })
 
-  it('enforces strict ownership: rejects self, parent/ancestors, siblings, unrelated, and cross-project sessions', async () => {
-    const sessions = [
+  it('allows stopping peer and cross-project sessions while rejecting self, ancestors, and bot_main', async () => {
+    const sessions: ToolSession[] = [
       session('root', null),
       session('starter', 'root'),
       session('sibling', 'root'),
       session('child', 'starter'),
       { ...session('manual-sub', null), parentId: 'starter' },
       session('other', null),
-      { ...session('other-project', 'starter'), projectPath: '/other' },
+      { ...session('other-project', null), projectPath: '/other' },
+      { ...session('bot-main', null), origin: 'bot_main' },
     ]
-    const { tools: t, stop } = stopping(sessions)
+    const { tools: t, stop } = stopping(sessions, { stoppedTurn: true })
 
-    for (const forbidden of ['starter', 'root', 'sibling', 'manual-sub', 'other']) {
+    // 禁止停止自己、祖先或 bot_main。
+    for (const forbidden of ['starter', 'root', 'bot-main']) {
       const out = await t.call(caller, 'stop_session', { id: forbidden })
       expect(out.isError).toBe(true)
       expect(out.structuredContent).toMatchObject({ code: 'not_allowed' })
     }
+    expect(stop).not.toHaveBeenCalled()
 
-    const crossProject = await t.call(caller, 'stop_session', { id: 'other-project' })
-    expect(crossProject.isError).toBe(true)
-    expect(crossProject.structuredContent).toMatchObject({ code: 'not_found' })
+    // 放行同机同项目或跨项目的已有普通会话。
+    for (const allowed of ['sibling', 'manual-sub', 'other', 'other-project']) {
+      const out = await t.call(caller, 'stop_session', { id: allowed })
+      expect(out.isError).toBeUndefined()
+      expect(stop).toHaveBeenCalledWith(allowed, true)
+    }
 
     const missing = await t.call(caller, 'stop_session', { id: 'does-not-exist' })
     expect(missing.isError).toBe(true)
     expect(missing.structuredContent).toMatchObject({ code: 'not_found' })
-
-    expect(stop).not.toHaveBeenCalled()
   })
 
   it('handles an already-idle child session idempotently with clear content text', async () => {
@@ -1334,6 +1375,148 @@ describe('stop_session', () => {
       ['a', a],
       ['b', b],
     ])
-    expect(canStop(a, 'starter', (id) => map.get(id) ?? null)).toBe(false)
+    // 互为祖先的环中，禁止停止处于自身祖先链上的节点，同时不会死循环。
+    expect(canStop(a, 'b', (id) => map.get(id) ?? null)).toBe(false)
+    // 与环无关的普通会话可正常安全终止遍历并放行。
+    expect(canStop(a, 'starter', (id) => map.get(id) ?? null)).toBe(true)
+  })
+})
+
+describe('unified hop limit, cross-project listing, and Bot main dispatch', () => {
+  it('enforces max hop = 1 for derived child sessions and restricts bot_work to local same-project', async () => {
+    const childSession = { ...session('child', 'root'), origin: 'user' as const }
+    const botWork = { ...session('bw', null), origin: 'bot_work' as const, projectPath: '/repo' }
+    const subSession = { ...session('sub', 'bw'), origin: 'user' as const, projectPath: '/repo' }
+    const byId = new Map<string, ToolSession>([
+      ['child', childSession],
+      ['bw', botWork],
+      ['sub', subSession],
+    ])
+    const start = vi.fn<SessionToolsDeps['start']>(async () => 'sub')
+    const t = new SessionTools({
+      info: (id: string) => byId.get(id) ?? null,
+      list: () => [childSession, botWork],
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          signIn: 'signed_in',
+        },
+      ],
+      started: () => [],
+      limits: () => ({ maxRunning: 3, maxPerDay: 10 }),
+      agentOptions: () => null,
+      readOptions: async () => null,
+      carried: () => ({}),
+      mode: async () => ({ id: 'default', name: 'Default' }),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      start,
+    } as unknown as SessionToolsDeps)
+
+    // 派生子会话不能再开下一跳（最大跳数 = 1）。
+    const nested = await t.call({ sessionId: 'child', project: '/repo' }, 'start_session', {
+      prompt: 'spawn nested',
+    })
+    expect(nested.isError).toBe(true)
+    expect(nested.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // bot_work 禁止跨项目或跨主机派活，但允许同机同项目开本地子会话。
+    const crossProj = await t.call({ sessionId: 'bw', project: '/repo' }, 'start_session', {
+      prompt: 'other repo',
+      project: '/other-repo',
+    })
+    expect(crossProj.isError).toBe(true)
+    expect(crossProj.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const crossHost = await t.call({ sessionId: 'bw', project: '/repo' }, 'start_session', {
+      prompt: 'other host',
+      host: 'host-b',
+    })
+    expect(crossHost.isError).toBe(true)
+    expect(crossHost.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const localChild = await t.call({ sessionId: 'bw', project: '/repo' }, 'start_session', {
+      prompt: 'local helper',
+    })
+    expect(localChild.isError).toBeUndefined()
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes bot_main start_session through botDispatch so offline pending queue and ledgers stay intact', async () => {
+    const botMain = { ...session('bot-main-1', null), origin: 'bot_main' as const }
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId: 'req-1',
+      sessionId: null,
+      status: 'waiting_host',
+      targetHostName: 'Office Linux',
+      projectName: 'api',
+      branch: null,
+      error: null,
+    }))
+    const t = new SessionTools({
+      info: (id: string) => (id === 'bot-main-1' ? botMain : null),
+      botIdOfSession: (id: string) => (id === 'bot-main-1' ? 'bot-1' : null),
+      botDispatch,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'MacBook',
+            platform: 'darwin',
+            online: true,
+            self: true,
+            projects: [],
+            agents: [],
+            load: null,
+          },
+          {
+            hostId: 'host-linux',
+            name: 'Office Linux',
+            platform: 'linux',
+            online: false,
+            self: false,
+            projects: [{ path: '/srv/api', name: 'api' }],
+            agents: [],
+            load: null,
+          },
+        ],
+        resolveHost: async () => ({
+          hostId: 'host-linux',
+          name: 'Office Linux',
+          platform: 'linux',
+          online: false,
+          self: false,
+          projects: [{ path: '/srv/api', name: 'api' }],
+          agents: [],
+          load: null,
+        }),
+        resolveProject: () => ({ path: '/srv/api', name: 'api' }),
+      },
+    } as unknown as SessionToolsDeps)
+
+    const out = await t.call({ sessionId: 'bot-main-1', project: '/scratch' }, 'start_session', {
+      host: 'Office Linux',
+      project: 'api',
+      prompt: 'Deploy hotfix once back online',
+      worktree: true,
+    })
+    expect(out.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        hostId: 'host-linux',
+        projectPath: '/srv/api',
+        worktree: true,
+        sourceSessionId: 'bot-main-1',
+      }),
+    )
+    expect(out.structuredContent).toMatchObject({
+      status: 'starting',
+      request_id: 'req-1',
+      host_id: 'host-linux',
+    })
   })
 })

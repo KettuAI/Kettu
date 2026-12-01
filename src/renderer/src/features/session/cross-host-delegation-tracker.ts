@@ -1,19 +1,17 @@
-// Renderer wiring for manual cross-host task delegation (#2581):
-// binds the shared tracker state machine to the renderer's `hostAt`, session store, localStorage,
-// i18n messages, and one-click navigation into remote sessions.
+// 手动跨机派发（#2581）的前端调用入口：
+// 彻底移除旧版前端 localStorage 状态机，直接走主机侧统一调度内核 `sessions.dispatchRemote`，
+// 由发起主机持久化追踪并在目标会话完结或失败时回传结果；此处仅负责发请求、同步会话目录及一键打开目标会话。
 
 import type { SessionSummary } from '@shared/agent-host'
-import {
-  createCrossHostDelegationTracker,
-  parseStoredDelegations,
-  type ActiveCrossHostDelegation,
-  type CrossHostDelegationOutcomeDetail,
-  type ExecuteCrossHostDelegationInput,
+import type {
+  ActiveCrossHostDelegation,
+  CrossHostDelegationOutcomeDetail,
+  ExecuteCrossHostDelegationInput,
 } from '@shared/cross-host-delegation'
+import type { Platform } from '@shared/platform'
 import { hostAt, learnSessionHosts } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { readJson, writeJson } from '@renderer/lib/storage'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 
@@ -23,81 +21,59 @@ export type {
   ExecuteCrossHostDelegationInput,
 }
 
-const ACTIVE_STORAGE_KEY = 'kettu.crossHostDelegations.active'
-
-const defaultTracker = createCrossHostDelegationTracker({
-  requestAt: (hostId, method, params) => hostAt(hostId, method, params),
-  getSessionSummary: (sessionId) => useSessionsStore.getState().byId[sessionId],
-  upsertSession: (summary) => useSessionsStore.getState().upsert(summary),
-  learnSessionHost: (hostId, sessionId) => learnSessionHosts(hostId, [sessionId]),
-  unqualifyPath: (projectPath) => hostPath(projectPath),
-  readStored: () => parseStoredDelegations(readJson<unknown>(ACTIVE_STORAGE_KEY, [])),
-  writeStored: (items) => writeJson(ACTIVE_STORAGE_KEY, items),
-  newId: () =>
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `rdel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-  now: () => Date.now(),
-  language: () => i18n.language || undefined,
-  messages: {
-    get emptyTask() {
-      return i18n.t('composer:crossHostDelegation.emptyTask')
-    },
-    get untitledSession() {
-      return i18n.t('app:newSession')
-    },
-    authRequired: (agent) => i18n.t('session:remoteDelegation.authRequired', { agent }),
-    get failedGeneric() {
-      return i18n.t('session:remoteDelegation.failedGeneric')
-    },
-    get sessionRemoved() {
-      return i18n.t('session:remoteDelegation.sessionRemoved')
-    },
-    hostDisconnected: (host) => i18n.t('session:remoteDelegation.hostDisconnected', { host }),
-  },
-  onWarn: (message, error) => console.warn(message, error),
-})
-
-let initialized = false
-
-/** Initializes the singleton cross-host delegation tracker once at renderer bootstrap. */
-export function initCrossHostDelegationTracker(): void {
-  if (initialized) return
-  initialized = true
-  defaultTracker.hydrate()
-  useSessionsStore.subscribe((state, previous) => {
-    if (state.byId === previous.byId) return
-    for (const item of defaultTracker.active()) {
-      const next = state.byId[item.targetSessionId]
-      const prev = previous.byId[item.targetSessionId]
-      if (next && next !== prev) {
-        void defaultTracker.onSessionSummary(next)
-      }
-    }
-  })
-}
-
-export function executeCrossHostDelegation(
+/**
+ * 通过发起会话所在主机的统一调度内核（`sessions.dispatchRemote`）执行手动跨机派发，
+ * 并将创建出的目标会话同步注册到渲染层会话表，支持用户立刻一键跳转打开。
+ */
+export async function executeCrossHostDelegation(
   input: ExecuteCrossHostDelegationInput,
 ): Promise<{ delegationId: string; summary: SessionSummary }> {
-  return defaultTracker.delegate(input)
-}
+  const promptText = input.promptText.trim()
+  if (!promptText) {
+    throw new Error(i18n.t('composer:crossHostDelegation.emptyTask'))
+  }
+  const rawProjectPath =
+    input.targetProjectPath === null ? null : hostPath(input.targetProjectPath)
+  const targetHostId =
+    input.originHostId !== null && input.targetHostId === input.originHostId
+      ? null
+      : input.targetHostId
+  const language = i18n.language || undefined
+  const result = await hostAt(input.originHostId, 'sessions.dispatchRemote', {
+    originSessionId: input.originSessionId,
+    targetHostId,
+    targetHostName: input.targetHostName,
+    ...(input.targetHostPlatform
+      ? { targetHostPlatform: input.targetHostPlatform as Platform }
+      : {}),
+    targetProjectPath: rawProjectPath,
+    targetProjectName: input.targetProjectName,
+    targetAgentId: input.targetAgentId,
+    targetAgentName: input.targetAgentName,
+    taskText: input.taskText,
+    promptText,
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(input.worktree ? { worktree: true } : {}),
+    ...(language ? { language } : {}),
+  })
 
-export function handleCrossHostSessionRemoved(sessionId: string): void {
-  void defaultTracker.onSessionRemoved(sessionId)
-}
+  // 将目标主机返回的原始路径统一转换为当前渲染层的限定路径并写入本地索引。
+  const effectiveTargetHostId = input.targetHostId
+  const rawSummaryPath = hostPath(result.summary.projectPath)
+  const qualifiedSummary: SessionSummary =
+    effectiveTargetHostId !== null
+      ? { ...result.summary, projectPath: onHost(effectiveTargetHostId, rawSummaryPath) }
+      : { ...result.summary, projectPath: rawSummaryPath }
 
-export function handleCrossHostOpened(hostId: string): void {
-  void defaultTracker.onHostOpened(hostId)
-}
-
-export function handleCrossHostGone(hostId: string): void {
-  void defaultTracker.onHostGone(hostId)
+  if (effectiveTargetHostId !== null) {
+    learnSessionHosts(effectiveTargetHostId, [qualifiedSummary.id])
+  }
+  useSessionsStore.getState().upsert(qualifiedSummary)
+  return { delegationId: result.delegationId, summary: qualifiedSummary }
 }
 
 /**
- * Opens a remote delegated session in one click, using the live summary's qualified path when
- * available or reconstructing the qualified host path from the persisted record.
+ * 一键打开远程派发出的目标会话：优先复用已加载的实时摘要，否则按持久化记录拼装限定路径打开。
  */
 export function openRemoteDelegatedSession(target: {
   targetHostId: string | null

@@ -139,13 +139,16 @@ import {
 } from '@shared/routines'
 import { ATTACHMENT_BYTES, ATTACHMENT_LIMIT, PROMPT_BYTES, THUMB_CHARS } from '@shared/attachments'
 import { branchFormatProblem } from '@shared/branch-name'
+import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   QUEUED_COMMENTS_TEXT,
   isAgentId,
   isQueuedComments,
+  parseFromSession,
   type AgentId,
   type ContentRef,
   type FormValues,
+  type FromSession,
   type ProblemReportOutcome,
   type QuestionAnswer,
   type UserContent,
@@ -2768,6 +2771,24 @@ export function createValidators(platform: Platform): Validators {
           ...(o.bot.sourceKind !== undefined ? { sourceKind: o.bot.sourceKind } : {}),
         }
       }
+      let from: FromSession | undefined
+      if (o.from !== undefined) {
+        const parsed = parseFromSession(o.from)
+        if (!parsed) throw invalidParams('from must be a valid session origin')
+        from = parsed
+      }
+      let remoteStartedBy: RemoteStarterRef | undefined
+      if (o.remoteStartedBy !== undefined) {
+        const ref = fields(o.remoteStartedBy)
+        const refHostId = string(ref, 'hostId', ID_CHARS)
+        const refSessionId = string(ref, 'sessionId', ID_CHARS)
+        const refHostName = optionalString(ref, 'hostName', 256)
+        remoteStartedBy = {
+          hostId: refHostId,
+          sessionId: refSessionId,
+          ...(refHostName !== undefined ? { hostName: refHostName } : {}),
+        }
+      }
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -2781,6 +2802,8 @@ export function createValidators(platform: Platform): Validators {
         ...(language !== undefined ? { language } : {}),
         ...(scope !== undefined ? { scope } : {}),
         ...(bot !== undefined ? { bot } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
       }
     },
@@ -3153,6 +3176,85 @@ export function createValidators(platform: Platform): Validators {
         ...(summary !== undefined ? { summary } : {}),
         ...(error !== undefined ? { error } : {}),
         ...(at !== undefined ? { at } : {}),
+      }
+    },
+    'sessions.toolCatalog': (params) => {
+      if (params === undefined || params === null) return {}
+      const o = fields(params)
+      return o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }
+    },
+    'sessions.toolInspect': session,
+    'sessions.toolHistory': session,
+    'sessions.toolSend': (params) => {
+      const o = fields(params)
+      const text = string(o, 'text', PROMPT_BYTES)
+      let from: FromSession | undefined
+      if (o.from !== undefined) {
+        const parsed = parseFromSession(o.from)
+        if (!parsed) throw invalidParams('from must be a valid session origin')
+        from = parsed
+      }
+      if (o.now !== undefined && typeof o.now !== 'boolean') {
+        throw invalidParams('now must be a boolean')
+      }
+      return {
+        sessionId: sessionId(o),
+        text,
+        ...(from !== undefined ? { from } : {}),
+        ...(o.now !== undefined ? { now: o.now } : {}),
+      }
+    },
+    'sessions.toolStop': (params) => {
+      const o = fields(params)
+      if (o.cascade !== undefined && typeof o.cascade !== 'boolean') {
+        throw invalidParams('cascade must be a boolean')
+      }
+      return {
+        sessionId: sessionId(o),
+        ...(o.cascade !== undefined ? { cascade: o.cascade } : {}),
+      }
+    },
+    'sessions.dispatchRemote': (params) => {
+      const o = fields(params)
+      const originSessionId = string(o, 'originSessionId', ID_CHARS)
+      const targetHostId = o.targetHostId === null ? null : string(o, 'targetHostId', ID_CHARS)
+      const targetHostName = optionalString(o, 'targetHostName', 256)
+      const rawPlatform = optionalString(o, 'targetHostPlatform', 32)
+      let targetHostPlatform: Platform | undefined
+      if (rawPlatform !== undefined) {
+        if (rawPlatform !== 'darwin' && rawPlatform !== 'linux' && rawPlatform !== 'win32') {
+          throw invalidParams('targetHostPlatform must be darwin, linux, or win32')
+        }
+        targetHostPlatform = rawPlatform
+      }
+      const targetProjectPath =
+        o.targetProjectPath === null ? null : string(o, 'targetProjectPath', PATH_CHARS)
+      const targetProjectName =
+        o.targetProjectName === undefined || o.targetProjectName === null
+          ? null
+          : string(o, 'targetProjectName', 512)
+      const targetAgentName = optionalString(o, 'targetAgentName', 256)
+      const taskText = string(o, 'taskText', PROMPT_BYTES)
+      const promptText = string(o, 'promptText', PROMPT_BYTES)
+      const mode = optionalString(o, 'mode', START_MODE_CHARS)
+      if (o.worktree !== undefined && typeof o.worktree !== 'boolean') {
+        throw invalidParams('worktree must be a boolean')
+      }
+      const language = optionalLanguageTag(o)
+      return {
+        originSessionId,
+        targetHostId,
+        ...(targetHostName !== undefined ? { targetHostName } : {}),
+        ...(targetHostPlatform !== undefined ? { targetHostPlatform } : {}),
+        targetProjectPath,
+        ...(o.targetProjectName !== undefined ? { targetProjectName } : {}),
+        targetAgentId: agentId(o, 'targetAgentId'),
+        ...(targetAgentName !== undefined ? { targetAgentName } : {}),
+        taskText,
+        promptText,
+        ...(mode !== undefined ? { mode } : {}),
+        ...(o.worktree !== undefined ? { worktree: o.worktree } : {}),
+        ...(language !== undefined ? { language } : {}),
       }
     },
     'sessions.context': session,

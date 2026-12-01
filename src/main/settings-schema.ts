@@ -2246,7 +2246,8 @@ export function terminalSettings(settings: SettingsFile): TerminalSettings {
   return {
     shellPath: settings.terminal.shellPath ?? null,
     fontSize: settings.terminal.fontSize,
-    allowDevices: settings.remote.terminal,
+    // 已配对设备默认始终允许使用主机终端
+    allowDevices: true,
   }
 }
 

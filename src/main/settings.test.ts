@@ -14,6 +14,7 @@ import {
   effectiveDirect,
   hostSettings,
   mergeSettings,
+  terminalSettings,
   validateSettingsPatch,
   withAddedAgent,
   withoutAgent,
@@ -1789,7 +1790,7 @@ describe('host cloud setting exposure to paired devices', () => {
 })
 
 describe('host computerUse setting exposure to paired devices', () => {
-  it('includes computerUse in hostSettingsPart as read-only and defaults missing older parts safely', () => {
+  it('includes computerUse in hostSettingsPart as writable and defaults missing older parts safely', () => {
     const enabled = structuredClone(DEFAULT_SETTINGS)
     enabled.computerUse = {
       enabled: true,
@@ -1831,14 +1832,30 @@ describe('host computerUse setting exposure to paired devices', () => {
       stopShortcut: DEFAULT_SETTINGS.computerUse.stopShortcut,
     })
 
-    // Paired devices never treat computerUse as a writable host setting.
+    // 已配对主机允许远程读写 computerUse 设置
     expect(splitSettingsPatch({ computerUse: { enabled: true } })).toEqual({
-      host: null,
-      client: { computerUse: { enabled: true } },
+      host: { computerUse: { enabled: true } },
+      client: null,
     })
-    expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual(['computerUse'])
-    expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual(['computerUse'])
-    expect(readOnlyHostKeys({ computerUse: {} })).toEqual(['computerUse'])
+    expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual([])
+    expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual([])
+    expect(readOnlyHostKeys({ computerUse: {} })).toEqual([])
+  })
+
+  it('migrates legacy remote.terminal=false to true on load and always allows devices in terminalSettings', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-terminal-'))
+    try {
+      const legacy = structuredClone(DEFAULT_SETTINGS)
+      legacy.remote.terminal = false
+      await writeFile(join(dir, 'settings.json'), JSON.stringify(legacy))
+      const store = await SettingsStore.load(dir)
+      await store.flush()
+      expect(store.get().remote.terminal).toBe(true)
+      expect(terminalSettings(legacy).allowDevices).toBe(true)
+      expect(terminalSettings(store.get()).allowDevices).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

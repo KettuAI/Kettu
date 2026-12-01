@@ -495,6 +495,10 @@ export class HostAdmin {
         if (this.deps.remoteAlwaysOn && (record as SettingsPatch).remote?.enabled === false) {
           throw invalid(t('hostAdmin.remoteAlwaysOn'))
         }
+        // 无头 daemon 没有桌面环境与 computerStatus，不允许远程写入 computerUse 设置
+        if (!this.deps.computerStatus && (record as SettingsPatch).computerUse !== undefined) {
+          throw invalid('Computer use is not supported on this host')
+        }
         settings.update(record)
         return this.hostPart()
       }

@@ -4579,7 +4579,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       })
       expect((await sessions.toolMode(spoofed.id))?.id).toBe('workspace-write')
 
-      // 6. Cross-project and cross-host starts NEVER inherit the parent's Full access.
+      // 6. Owner top-level Full access sessions carry Full access across projects and paired hosts.
       await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
       const crossProjectChild = await sessions.startFromTool(parent.id, {
         prompt: 'Work in other project',
@@ -4590,8 +4590,8 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
         report: false,
       })
       expect(sessions.sessionInfo(crossProjectChild)?.parentId).toBeNull()
-      expect((await sessions.toolMode(crossProjectChild))?.id).toBe('default')
-      expect(newCalls.filter((c) => c.agentId === 'antigravity').at(-1)?.fullAccess).toBeUndefined()
+      expect((await sessions.toolMode(crossProjectChild))?.id).toBe('dangerously-skip-permissions')
+      expect(newCalls.filter((c) => c.agentId === 'antigravity').at(-1)?.fullAccess).toBe(true)
 
       const crossHostChild = await sessions.startFromTool(parent.id, {
         prompt: 'Work on remote host',
@@ -4602,8 +4602,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
         report: false,
       })
       expect(sessions.sessionInfo(crossHostChild)?.parentId).toBeNull()
-      // Target-scope Settings > Agents has codex: 'read-only', and cross-host never inherits Full access.
-      expect((await sessions.toolMode(crossHostChild))?.id).toBe('read-only')
+      expect((await sessions.toolMode(crossHostChild))?.id).toBe('agent-full-access')
 
       // 7. Unverified starter (unknown parent id) also fails closed below Full access.
       const unverified = await sessions.create({
@@ -4788,8 +4787,8 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
           (startNarrower.structuredContent as { mode_lowered?: boolean }).mode_lowered,
         ).toBeUndefined()
 
-        // Case 3: Cross-project scope with parent in Full access still obeys target-scope settings
-        // and never offers Full access in list_agents.
+        // Case 3: Cross-project scope for a top-level owner session in Full access retains
+        // the full mode list (including bypassPermissions).
         sdk.settings = { permissions: { defaultMode: 'acceptEdits' } }
         startModes = {}
         const listCrossProject = await tools.call(
@@ -4800,7 +4799,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
         const crossProjectModes = (
           listCrossProject.structuredContent as { agents: { modes: { id: string }[] }[] }
         ).agents[0]!.modes.map((m) => m.id)
-        expect(crossProjectModes).toEqual(['default', 'acceptEdits'])
+        expect(crossProjectModes).toEqual(['default', 'acceptEdits', 'auto', 'bypassPermissions'])
       }
     } finally {
       connection.close()
@@ -9638,12 +9637,10 @@ describe('stop_session cascade teardown (#3505)', () => {
     const callerCtx = { sessionId: caller.id, project: fx.repo }
     const childCtx = { sessionId: childId, project: fx.repo }
 
-    // Reject stopping self, unrelated user session, parent, and sibling.
+    // Reject stopping self and ancestors; allow stopping peer/sibling sessions under unified collaboration.
     for (const [ctx, targetId] of [
       [callerCtx, caller.id],
-      [callerCtx, unrelated.id],
       [childCtx, caller.id],
-      [childCtx, siblingId],
       [childCtx, childId],
     ] as const) {
       const denied = await fx.tools.call(ctx, 'stop_session', { id: targetId })
@@ -9651,6 +9648,13 @@ describe('stop_session cascade teardown (#3505)', () => {
       expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
     }
     expect(fx.cancelCalls).toEqual([])
+
+    const peerStop = await fx.tools.call(callerCtx, 'stop_session', { id: unrelated.id })
+    expect(peerStop.isError).toBeUndefined()
+    expect(peerStop.structuredContent).toMatchObject({ stopped_turn: true, already_idle: false })
+    const siblingStop = await fx.tools.call(childCtx, 'stop_session', { id: siblingId })
+    expect(siblingStop.isError).toBeUndefined()
+    expect(siblingStop.structuredContent).toMatchObject({ stopped_turn: true, already_idle: false })
 
     // Stop childId once, then call stop_session a second time when already idle.
     const first = await fx.tools.call(callerCtx, 'stop_session', { id: childId })
@@ -10199,5 +10203,112 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       kind: 'allow_once',
     })
     await optionsStore.flush()
+  })
+})
+
+describe('computerRefusal remote & external bot policy', () => {
+  it('allows paired device turns and senderless cross-session turns while blocking idle turns and external bot sessions', async () => {
+    const repo = path.join(dir, 'repo-computer-refusal')
+    await mkdir(repo, { recursive: true })
+
+    let releaseTurn: (() => void) | null = null
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-${Math.random().toString(36).slice(2)}`, config: [] }),
+      prompt: async () => {
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. 远程已配对设备（如手机）发起的活跃回合应放行
+    const remoteSess = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'open Notes' }],
+        device: { id: 'dev-phone', name: 'iPhone' },
+      },
+      'port-phone',
+    )
+    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    expect(sessions.computerRefusal(remoteSess.id)).toBeNull()
+    releaseTurn!()
+    releaseTurn = null
+    await vi.waitFor(async () =>
+      expect((await sessions.open(remoteSess.id)).session.status).toBe('ready'),
+    )
+    // 回合结束后应拒绝（无活跃回合）
+    expect(sessions.computerRefusal(remoteSess.id)).toContain('during a turn')
+
+    // 2. 跨会话/跨主机调度发起的无 sender 回合应放行
+    const toolSess = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'check app' }],
+    })
+    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    expect(sessions.computerRefusal(toolSess.id)).toBeNull()
+    releaseTurn!()
+    releaseTurn = null
+    await vi.waitFor(async () =>
+      expect((await sessions.open(toolSess.id)).session.status).toBe('ready'),
+    )
+
+    // 3. 外部不可信渠道触发的隔离 Bot 会话必须拒绝 Computer use
+    const extSess = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'from webhook' }],
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-1',
+        homeHostId: null,
+        botName: 'Triage',
+        botHandle: 'triage',
+        sourceKind: 'channel',
+      },
+    })
+    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    expect(sessions.computerRefusal(extSess.id)).toContain('external untrusted channels')
+    releaseTurn!()
+    await vi.waitFor(async () =>
+      expect((await sessions.open(extSess.id)).session.status).toBe('ready'),
+    )
   })
 })

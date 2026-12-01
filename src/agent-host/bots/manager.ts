@@ -1669,21 +1669,16 @@ export class BotManager {
     const workLines = activeWork.map(
       (r) => `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status})`,
     )
-    const accessRule =
-      bot.unassignedTargetPolicy === 'deny'
-        ? 'Unauthorized target policy: deny directly. Do not access unassigned computers or unlisted projects unless the user authorizes them in Bot settings.'
-        : 'Unauthorized target policy: ask. If the user asks to work on an unassigned paired computer or an unlisted project, call list_bot_targets to see paired computer names and call request_bot_target_access (or dispatch_bot_session) to show an interactive authorization card instead of refusing.'
     return [
       '<kettu-bot-context>',
       `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
       'Your current working directory is this Bot’s dedicated scratch workspace. You may freely read, write, and organize temporary notes, drafts, summary reports, and attachments inside this workspace.',
-      'Do NOT modify business project code directly from this main conversation. Always use Kettu MCP tools (list_bot_targets, request_bot_target_access, dispatch_bot_session, read_bot_work, send_to_bot_session, archive_bot_session) to dispatch and coordinate real sessions on authorized computers and registered projects only, then report clearly to the user.',
-      'When a target computer is offline, dispatch_bot_session saves a local pending item on Home Host until the user confirms once it returns online.',
-      accessRule,
+      'Do NOT modify business project code directly from this main conversation. Use the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work to dispatch and coordinate real sessions across this computer and paired remote computers, then report clearly to the user.',
+      'When a target computer is offline, start_session from a Bot main conversation saves a local pending item on Home Host until the user confirms once it returns online.',
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
       memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
-      `\n## Authorized computers & projects\n${targetLines.join('\n') || '(none)'}`,
+      `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
       '</kettu-bot-context>',
     ]

@@ -730,18 +730,32 @@ describe('cross-host delegation pure helpers (#2581)', () => {
     ).toEqual({ visible: true, disabled: false })
   })
 
-  it('never carries over options, permission mode, or parentId in target sessions.create params', () => {
-    const params = buildTargetSessionCreateParams({
+  it('omits options by default and forwards explicit mode (including Full access) and worktree when chosen', () => {
+    const defaultParams = buildTargetSessionCreateParams({
       agentId: 'codex',
       projectPath: onHost(HOST_PC, 'C:\\work\\app'),
       promptText: 'Run tests',
     })
-    expect(params).toEqual({
+    expect(defaultParams).toEqual({
       agentId: 'codex',
       projectPath: onHost(HOST_PC, 'C:\\work\\app'),
       prompt: [{ type: 'text', text: 'Run tests' }],
     })
-    expect(Object.keys(params).sort()).toEqual(['agentId', 'projectPath', 'prompt'])
+
+    const fullAccessWorktree = buildTargetSessionCreateParams({
+      agentId: 'codex',
+      projectPath: onHost(HOST_PC, 'C:\\work\\app'),
+      promptText: 'Run full build',
+      mode: 'full-access',
+      worktree: true,
+    })
+    expect(fullAccessWorktree).toEqual({
+      agentId: 'codex',
+      projectPath: onHost(HOST_PC, 'C:\\work\\app'),
+      prompt: [{ type: 'text', text: 'Run full build' }],
+      options: { mode: 'full-access' },
+      worktree: { base: 'HEAD' },
+    })
   })
 
   it('builds an explicit context preview and only appends context when the user opts in', () => {
@@ -938,12 +952,17 @@ describe('CrossHostDelegateDialog & RemoteDelegationEntry UI (#2581)', () => {
     )
     expect(installingAgentBtn?.disabled).toBe(true)
 
-    // Permission isolation notice and Full access warning are displayed.
-    const permissionNote = container.find((el) =>
-      el.attributes.has('data-cross-host-permission-note'),
-    )
-    expect(permissionNote?.textContent).toContain('crossHostDelegation.permissionNotice')
-    expect(permissionNote?.textContent).toContain('crossHostDelegation.fullAccessNotCarried')
+    // 源会话处于 Full access 时，权限模式默认选中 full-access，并支持切换与勾选独立 worktree。
+    const fullAccessRadio = container.find(
+      (el) => el.getAttribute('data-cross-host-permission-mode') === 'full-access',
+    )!
+    const defaultRadio = container.find(
+      (el) => el.getAttribute('data-cross-host-permission-mode') === 'default',
+    )!
+    expect(fullAccessRadio.getAttribute('aria-checked')).toBe('true')
+    expect(defaultRadio.getAttribute('aria-checked')).toBe('false')
+    const worktreeCheckbox = container.find((el) => el.attributes.has('data-cross-host-worktree'))!
+    flushSync(() => worktreeCheckbox.click())
 
     // Draft task is prefilled; context checkbox is unchecked by default (no silent history).
     const taskBox = container.find((el) => el.attributes.has('data-cross-host-task'))!
@@ -957,12 +976,15 @@ describe('CrossHostDelegateDialog & RemoteDelegationEntry UI (#2581)', () => {
 
     expect(runDelegation).toHaveBeenCalledTimes(1)
     expect(runDelegation.mock.calls[0]![0].promptText).toBe('Run Windows smoke tests')
+    expect(runDelegation.mock.calls[0]![0].mode).toBe('full-access')
+    expect(runDelegation.mock.calls[0]![0].worktree).toBe(true)
     expect(onDelegated).not.toHaveBeenCalled()
     expect(onOpenChange).not.toHaveBeenCalled()
     const errorBanner = container.find((el) => el.attributes.has('data-cross-host-error'))
     expect(errorBanner?.textContent).toContain('Target host offline')
 
-    // User opts into context, edits it, and retries -> succeeds and sends reviewed context only.
+    // User switches permission mode back to target default, opts into context, edits it, and retries.
+    flushSync(() => defaultRadio.click())
     const contextCheckbox = container.find((el) =>
       el.attributes.has('data-cross-host-include-context'),
     )!
@@ -980,6 +1002,8 @@ describe('CrossHostDelegateDialog & RemoteDelegationEntry UI (#2581)', () => {
     expect(secondCall.targetHostId).toBe(HOST_PC)
     expect(secondCall.targetAgentId).toBe('claude-code')
     expect(secondCall.targetProjectPath).toBe(onHost(HOST_PC, 'C:\\work\\app'))
+    expect(secondCall.mode).toBeUndefined()
+    expect(secondCall.worktree).toBe(true)
     expect(secondCall.promptText).toContain('Run Windows smoke tests')
     expect(secondCall.promptText).toContain('Edited context approved by user')
     expect(secondCall.promptText).not.toContain('Earlier detail')

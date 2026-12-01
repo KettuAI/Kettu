@@ -2053,18 +2053,6 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => file.remote.direct.addresses.length,
   },
-  'remote.terminal': {
-    section: 'remote',
-    row: 'terminal',
-    group: 'remote.groups.permissions',
-    name: 'remote.terminal.name',
-    description: 'remote.terminal.description',
-    keywords: 'remote.terminal.keywords',
-    part: 'host',
-    access: 'ask',
-    warning: 'agentSettings.warning.terminal',
-    ...flag('remote', 'terminal', (file) => file.remote.terminal),
-  },
   'remote.discoverable': {
     section: 'remote',
     row: 'discoverable',
