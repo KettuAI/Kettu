@@ -421,7 +421,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     outlineSummaries: true,
     promptCacheDropNotice: false,
     guidedQuestions: false,
-    autoExpandTools: 'failed',
+    autoExpandTools: 'none',
     autoExpandDepth: 'details',
     thoughtExpand: 'collapsed',
     confirmLinks: true,
