@@ -92,6 +92,9 @@ describe('which requests take the proxy', () => {
     expect(
       proxyEnvFor(new URL('https://example.com/'), { Https_Proxy: 'http://p:2' }, 'darwin'),
     ).toBeNull()
+    expect(
+      proxyEnvFor(new URL('https://example.com/'), { ALL_PROXY: '127.0.0.1:7890' }, 'win32'),
+    ).toEqual({ HTTPS_PROXY: 'http://127.0.0.1:7890' })
   })
 })
 
@@ -221,5 +224,15 @@ describe('a fetch through the proxy', () => {
     const refusing = proxyFetch(() => ({ HTTPS_PROXY: via.url }), 'darwin')
     await expect(refusing('https://kettu.test/')).rejects.toThrow(/tunnel/)
     expect(via.tunnels).toEqual(['kettu.test:443'])
+  })
+
+  it('falls back to the OS system proxy when no env proxy is set', async () => {
+    const via = await proxy((_seen, res) => res.end('from-system-proxy'))
+    const hostPort = new URL(via.url).host
+    const fetcher = proxyFetch(() => ({}), 'win32', {
+      resolveSystemProxy: async () => `PROXY ${hostPort}; DIRECT`,
+    })
+    expect(await (await fetcher('http://kettu.test/sys')).text()).toBe('from-system-proxy')
+    expect(via.seen).toHaveLength(1)
   })
 })

@@ -251,14 +251,72 @@ export class BotChannelManager {
       if (!first) {
         return { ok: false, error: 'The plugin did not return a test result.' }
       }
-      return {
+      const result = {
         ok: first.ok === true,
         ...(typeof first.label === 'string' ? { label: first.label } : {}),
         ...(typeof first.error === 'string' ? { error: first.error } : {}),
       }
+      // If a channel previously stalled in an error state (e.g. before the user enabled a proxy)
+      // and a manual test now succeeds, restart the channel so polling/WS and `/pair` resume.
+      if (result.ok) {
+        const state = this.runtimeStates.get(channelKey)?.state
+        if (state === 'error' || state === 'off') {
+          await this.restartChannel(channelKey)
+        }
+      }
+      return result
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  /** Restarts a single enabled channel if its config and Bots qualify it to run. */
+  private async restartChannel(channelKey: string): Promise<void> {
+    if (this.disposed) return
+    const installed = this.findInstalled(channelKey)
+    if (!installed) return
+    const cfg = this.configOf(channelKey)
+    const hasReadyBot = this.deps
+      .bots()
+      .some((b) => botAllowsChannel(b, channelKey, cfg.defaultBotId))
+    if (!cfg.enabled || installed.missingRequiredSettings.length > 0 || !hasReadyBot) return
+    if (this.runningKeys.has(channelKey)) {
+      this.runningKeys.delete(channelKey)
+      await this.deps.plugins
+        .deliver(
+          installed.pluginId,
+          botChannelTrigger(installed.channel.id),
+          PLUGIN_BOT_CHANNEL_EVENTS.stop,
+          { channel: installed.channel.id },
+        )
+        .catch(() => {})
+    }
+    await this.syncAll()
+  }
+
+  /** Restarts every channel that should be running (e.g. after proxy settings change). */
+  async restartRunningChannels(): Promise<void> {
+    if (this.disposed) return
+    const installedList = this.deps.plugins.installedChannels()
+    const bots = this.deps.bots()
+    for (const item of installedList) {
+      const cfg = this.configOf(item.channelKey)
+      const hasReadyBot = bots.some((b) => botAllowsChannel(b, item.channelKey, cfg.defaultBotId))
+      const shouldRun = cfg.enabled && item.missingRequiredSettings.length === 0 && hasReadyBot
+      if (!shouldRun) continue
+      if (this.runningKeys.has(item.channelKey)) {
+        this.runningKeys.delete(item.channelKey)
+        await this.deps.plugins
+          .deliver(
+            item.pluginId,
+            botChannelTrigger(item.channel.id),
+            PLUGIN_BOT_CHANNEL_EVENTS.stop,
+            { channel: item.channel.id },
+          )
+          .catch(() => {})
+      }
+    }
+    await this.syncAll()
   }
 
   /** Reconciles running channel plugins against installed plugins, shared configs, and active Bots. */
@@ -480,7 +538,7 @@ export class BotChannelManager {
       o.detail === undefined || o.detail === null
         ? null
         : typeof o.detail === 'string'
-          ? o.detail.slice(0, 200)
+          ? o.detail.slice(0, 260)
           : null
     const key = botChannelKey(pluginId, channelId)
     const prev = this.runtimeStates.get(key)

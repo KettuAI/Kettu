@@ -45,6 +45,7 @@ import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { DirectSettings, SettingsFile } from '@shared/settings'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
+import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { marketCallOf } from '../main/market-api'
@@ -280,6 +281,7 @@ export class Hosts {
         socketPath: socketPath ?? undefined,
         userAgent: daemonUserAgent(options.version, process.platform, process.arch),
         accountId: options.accountId?.() ?? null,
+        canResolveSystemProxy: true,
       }),
       startMessages: () => [
         { type: 'host:market-keys', ...options.marketKeys() },
@@ -1265,6 +1267,21 @@ export class Hosts {
           })
         }
         break
+      case 'host:resolve-proxy': {
+        const { callId, url } = message
+        if (!Number.isSafeInteger(callId)) break
+        const parsed = typeof url === 'string' && url.length <= 2048 ? URL.parse(url) : null
+        const validUrl =
+          parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+            ? parsed.href
+            : null
+        void (
+          validUrl
+            ? readOsSystemProxy(validUrl, process.platform).catch(() => null)
+            : Promise.resolve<string | null>(null)
+        ).then((proxy) => this.agent.post({ type: 'proxy-result', callId, proxy }))
+        break
+      }
       case 'host:mcp-install': {
         const { callId, entries } = message
         if (!Number.isSafeInteger(callId)) break

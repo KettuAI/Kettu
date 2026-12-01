@@ -69,6 +69,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       computer: message.computer ?? null,
       ...(message.userAgent ? { userAgent: message.userAgent } : {}),
       accountId: message.accountId ?? null,
+      canResolveSystemProxy: message.canResolveSystemProxy === true,
       send,
       git: (deps) => createGitService(deps),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
@@ -189,6 +190,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'reveal-path-result':
         if (Number.isSafeInteger(message.callId) && typeof message.ok === 'boolean') {
           withHost((h) => h.revealPathResult(message.callId, message.ok))
+        }
+        break
+      case 'proxy-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.proxy === null || typeof message.proxy === 'string')
+        ) {
+          withHost((h) => h.proxyResult(message.callId, message.proxy))
         }
         break
       case 'host:busy-request':

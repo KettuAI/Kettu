@@ -7,11 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { domainCovers } from '@shared/plugins'
 import type { ProxySettings } from '@shared/settings'
 import type { Env } from '../find-command'
+import { setLocale } from '../i18n'
 import { applyProxy } from '../shell-env'
 import {
   FETCH_REQUEST_BYTES,
   FETCH_RESPONSE_BYTES,
   createHttpsTransport,
+  formatPluginNetworkError,
   httpsTransport,
   isPublicAddress,
   isPublicHost,
@@ -798,5 +800,132 @@ describe('network.fetch through a proxy', () => {
     })
     setTimeout(() => controller.abort(new Error('cancelled')), 50)
     await expect(pending).rejects.toThrow('cancelled')
+  })
+
+  it('falls back to the OS system proxy when env vars are empty and switches cleanly when turned off', async () => {
+    const host = 'api.telegram.invalid'
+    const upstream = await startHttpsUpstream(host, (_seen, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true,"result":{"username":"demo_bot"}}')
+    })
+    const sysProxy = await startConnectProxy({ forwardPort: upstream.port })
+    let systemPac = `PROXY 127.0.0.1:${sysProxy.port}; DIRECT`
+    const transport = createHttpsTransport({
+      env: () => ({}),
+      resolveSystemProxy: async () => systemPac,
+      platform: 'win32',
+      ca: upstream.cert,
+      lookup: publicLookup((_hostname, _options, callback) =>
+        callback(null, [{ address: '127.0.0.1', family: 4 }]),
+      ),
+    })
+    const call = networkFetch(transport)
+    const ctx = { pluginId: 'p0123456789ab', permissions: [`network:${host}`] }
+
+    expect(await call.run(ctx, [`https://${host}/bot123/getMe`])).toMatchObject({
+      status: 200,
+      body: '{"ok":true,"result":{"username":"demo_bot"}}',
+    })
+    expect(sysProxy.tunnels).toEqual([`${host}:443`])
+
+    // Turning the OS system proxy off returns to direct mode guarded by publicLookup.
+    systemPac = 'DIRECT'
+    await expect(call.run(ctx, [`https://${host}/bot123/getMe`])).rejects.toThrow(
+      'resolves to an address on this computer or a private network',
+    )
+    expect(sysProxy.tunnels).toEqual([`${host}:443`])
+  })
+
+  it('supports ALL_PROXY and bare host:port proxy env vars without a scheme', async () => {
+    const host = 'api.telegram.invalid'
+    const upstream = await startHttpsUpstream(host, (_seen, res) => {
+      res.writeHead(200)
+      res.end('via-all-proxy')
+    })
+    const proxy = await startConnectProxy({ forwardPort: upstream.port })
+    const transport = createHttpsTransport({
+      env: () => ({ ALL_PROXY: `127.0.0.1:${proxy.port}` }),
+      platform: 'win32',
+      ca: upstream.cert,
+    })
+    const call = networkFetch(transport)
+    expect(
+      await call.run({ pluginId: 'p0123456789ab', permissions: [`network:${host}`] }, [
+        `https://${host}/bot123/getMe`,
+      ]),
+    ).toMatchObject({ status: 200, body: 'via-all-proxy' })
+    expect(proxy.tunnels).toEqual([`${host}:443`])
+  })
+
+  it('formats timeouts and proxy failures into actionable, credential-free hints', async () => {
+    const host = 'api.telegram.invalid'
+    const stallingProxy = await startConnectProxy({ stall: true })
+    const proxiedTransport = createHttpsTransport({
+      env: () => ({ HTTPS_PROXY: `http://alice:topsecret@127.0.0.1:${stallingProxy.port}` }),
+      platform: 'win32',
+    })
+
+    // Proxy timeout via AbortSignal.timeout surfaces proxy + target host without leaking credentials.
+    await expect(
+      proxiedTransport({
+        url: new URL(`https://${host}/bot123/getMe`),
+        method: 'GET',
+        headers: {},
+        body: null,
+        signal: AbortSignal.timeout(80),
+      }),
+    ).rejects.toThrow(
+      new RegExp(
+        `Timed out reaching ${host.replace(/\./g, '\\.')} via proxy http://127\\.0\\.0\\.1:${stallingProxy.port}.*Settings › Advanced`,
+      ),
+    )
+
+    // Ensure credentials are never leaked even when the proxy rejects or is unreachable.
+    const refusingProxy = await startConnectProxy({})
+    const refusingTransport = createHttpsTransport({
+      env: () => ({ HTTPS_PROXY: `http://alice:topsecret@127.0.0.1:${refusingProxy.port}` }),
+      platform: 'win32',
+    })
+    let refusingMessage = ''
+    try {
+      await refusingTransport({
+        url: new URL(`https://${host}/bot123/getMe`),
+        method: 'GET',
+        headers: {},
+        body: null,
+        signal: AbortSignal.timeout(5_000),
+      })
+    } catch (error) {
+      refusingMessage = (error as Error).message
+    }
+    expect(refusingMessage).toContain(`http://127.0.0.1:${refusingProxy.port}`)
+    expect(refusingMessage).toContain('Settings › Advanced')
+    expect(refusingMessage).not.toContain('topsecret')
+    expect(refusingMessage).not.toContain('alice')
+
+    // Direct timeout surfaces an actionable system/custom proxy hint in both en and zh-CN.
+    const directTimeout = formatPluginNetworkError(
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+      new URL('https://api.telegram.org/bot123/getMe'),
+      { url: null, source: 'direct' },
+    )
+    expect(directTimeout.message).toContain('api.telegram.org')
+    expect(directTimeout.message).toContain('system proxy')
+    expect(directTimeout.message).toContain('Settings › Advanced')
+    expect(directTimeout.message).not.toBe('The operation was aborted due to timeout')
+
+    setLocale('zh-CN')
+    try {
+      const zhTimeout = formatPluginNetworkError(
+        new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+        new URL('https://api.telegram.org/bot123/getMe'),
+        { url: null, source: 'direct' },
+      )
+      expect(zhTimeout.message).toContain('api.telegram.org')
+      expect(zhTimeout.message).toContain('系统代理')
+      expect(zhTimeout.message).toContain('设置 › 高级')
+    } finally {
+      setLocale('en')
+    }
   })
 })

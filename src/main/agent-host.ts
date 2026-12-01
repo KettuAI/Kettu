@@ -129,6 +129,8 @@ export interface AgentHostDeps {
   browserTabs?(): Record<string, SessionBrowserTab[]>
   /** Makes a Marketplace API call of the host's with the account's access token. */
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
+  /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
+  resolveSystemProxy?: (url: string) => Promise<string | null>
   /** An agent's settings tool reads or changes the settings. */
   settingsCall?: (call: unknown) => SettingsCallAnswer
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -461,6 +463,7 @@ export class AgentHost {
         computer: computerHostOptions(),
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
         accountId: deps.accountId?.() ?? null,
+        canResolveSystemProxy: deps.resolveSystemProxy !== undefined,
       }),
       startMessages: () => {
         const onBattery = deps.onBattery?.() ?? null
@@ -966,6 +969,20 @@ export class AgentHost {
         void revealLocalPath(targetPath, isDirectory).then((ok) =>
           this.host.post({ type: 'reveal-path-result', callId, ok }),
         )
+        break
+      }
+      case 'host:resolve-proxy': {
+        const { callId, url } = message
+        if (!Number.isSafeInteger(callId)) break
+        const parsed = typeof url === 'string' && url.length <= 2048 ? URL.parse(url) : null
+        const validUrl =
+          parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+            ? parsed.href
+            : null
+        const run = this.deps.resolveSystemProxy
+        void (
+          run && validUrl ? run(validUrl).catch(() => null) : Promise.resolve<string | null>(null)
+        ).then((proxy) => this.host.post({ type: 'proxy-result', callId, proxy }))
         break
       }
       case 'host:mcp-install': {

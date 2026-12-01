@@ -85,7 +85,7 @@ export function withoutElectronVars(env: Env, platform: Platform): Env {
   return out
 }
 
-const PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'] as const
+const PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const
 
 /**
  * A custom proxy replaces the proxy variables in both cases; on Windows, where names are
@@ -102,6 +102,7 @@ export function applyProxy(env: Env, proxy: ProxySettings, platform: Platform): 
     ['HTTP_PROXY', proxy.url],
     ['HTTPS_PROXY', proxy.url],
   ]
+  if (/^socks/i.test(proxy.url)) values.push(['ALL_PROXY', proxy.url])
   if (proxy.noProxy.trim() !== '') values.push(['NO_PROXY', proxy.noProxy.trim()])
   for (const [name, value] of values) {
     out[name] = value

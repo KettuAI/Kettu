@@ -266,6 +266,45 @@ describe('Plugin-driven BotChannelManager', () => {
     const testRes = await manager.testChannel(ghKey)
     expect(testRes).toEqual({ ok: true, label: '@demo_bot' })
   })
+
+  it('restarts running/errored channels on proxy change and recovers errored channels after a successful test', async () => {
+    const tgKey = botChannelKey('p111111111111', 'telegram')
+    await manager.configureChannel(tgKey, { enabled: true, defaultBotId: 'bot-dev' })
+    expect(deliveredEvents.filter((e) => e.event === PLUGIN_BOT_CHANNEL_EVENTS.start)).toHaveLength(
+      1,
+    )
+
+    // Simulate Telegram plugin failing initial probe (e.g. proxy was off).
+    manager.handlePluginStatus('p111111111111', {
+      channel: 'telegram',
+      state: 'error',
+      detail: 'Timed out reaching api.telegram.org directly',
+    })
+    expect(manager.listChannels().find((c) => c.channelKey === tgKey)?.state).toBe('error')
+
+    // Changing Kettu proxy settings triggers stop + start for enabled channels (not disabled ones).
+    deliveredEvents = []
+    await manager.restartRunningChannels()
+    expect(deliveredEvents.map((e) => [e.pluginId, e.event])).toEqual([
+      ['p111111111111', PLUGIN_BOT_CHANNEL_EVENTS.stop],
+      ['p111111111111', PLUGIN_BOT_CHANNEL_EVENTS.start],
+    ])
+
+    // If the channel is in error again and the user clicks "Test connection" once a proxy is on,
+    // a passing test automatically restarts the channel so long-polling and `/pair` resume.
+    manager.handlePluginStatus('p111111111111', {
+      channel: 'telegram',
+      state: 'error',
+      detail: 'Timed out reaching api.telegram.org directly',
+    })
+    deliveredEvents = []
+    const res = await manager.testChannel(tgKey)
+    expect(res).toEqual({ ok: true, label: '@demo_bot' })
+    expect(deliveredEvents.map((e) => [e.pluginId, e.event])).toEqual([
+      ['p111111111111', PLUGIN_BOT_CHANNEL_EVENTS.stop],
+      ['p111111111111', PLUGIN_BOT_CHANNEL_EVENTS.start],
+    ])
+  })
 })
 
 describe('Plugin network.custom origin lock & PluginWebSockets', () => {
@@ -336,5 +375,53 @@ describe('Plugin network.custom origin lock & PluginWebSockets', () => {
 
     sockets.closeAll('p1')
     expect(() => sockets.send('p1', { id, data: 'hi' })).toThrow(/Unknown WebSocket/)
+  })
+
+  it('wires OS system proxy and SOCKS5 proxy agents into PluginWebSockets and formats timeout errors', async () => {
+    const events: { pluginId: string; event: string; payload: unknown }[] = []
+    const seenOptions: WebSocket.ClientOptions[] = []
+    class FakeSocket extends EventEmitter {
+      readyState: number = WebSocket.OPEN
+      send() {}
+      close() {}
+      terminate() {}
+    }
+    const created: FakeSocket[] = []
+
+    const sockets = new PluginWebSockets({
+      deliver: (pluginId, event, payload) => events.push({ pluginId, event, payload }),
+      env: () => ({}),
+      resolveSystemProxy: async () => 'SOCKS5 127.0.0.1:10808; DIRECT',
+      platform: 'win32',
+      createSocket: (_url, _protocols, opts) => {
+        seenOptions.push(opts)
+        const s = new FakeSocket()
+        created.push(s)
+        return s as unknown as WebSocket
+      },
+    })
+
+    const { id } = sockets.open('p1', ['network:open.feishu.cn'], {
+      url: 'wss://open.feishu.cn/ws/v2',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(seenOptions).toHaveLength(1)
+    expect(seenOptions[0]!.agent).toBeDefined()
+    expect('lookup' in seenOptions[0]!).toBe(false)
+
+    created[0]!.emit('error', new Error('Opening handshake has timed out'))
+    expect(events).toEqual([
+      {
+        pluginId: 'p1',
+        event: 'network.ws.error',
+        payload: {
+          id,
+          message: expect.stringMatching(
+            /Timed out reaching open\.feishu\.cn via proxy socks5:\/\/127\.0\.0\.1:10808/,
+          ),
+        },
+      },
+    ])
+    sockets.dispose()
   })
 })
