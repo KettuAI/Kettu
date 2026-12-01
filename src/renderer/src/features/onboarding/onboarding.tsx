@@ -180,7 +180,9 @@ function Split({
       </aside>
       <section className="kob-left">
         <div className="kob-head">{head}</div>
-        <div className="kob-body">{children}</div>
+        <div className="kob-body">
+          <div className="kob-body__in">{children}</div>
+        </div>
         <footer className="kob-foot">{foot}</footer>
       </section>
     </div>
