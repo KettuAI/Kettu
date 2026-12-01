@@ -604,15 +604,37 @@ export class TaskEngine implements TaskSessionHooks {
         inherited,
         agents.find((a) => a.id === pick.agentId),
       )
-    const pinned = task.pins[step.id]
-    if (pinned) return { by: resolve(pinned), pickedBy: { kind: 'task_pin' }, reason: null }
-    const workflowPin = this.deps.library.pins(task.workflowId)[step.id]
-    if (workflowPin)
-      return { by: resolve(workflowPin), pickedBy: { kind: 'workflow_pin' }, reason: null }
     const previous = task.rounds.findLast((r) => r.stepId === step.id && r.by !== null)
+    const resolvePin = (pick: StepPick, kind: 'task_pin' | 'workflow_pin'): StepPick => {
+      // Keep the previous round's pick when the same unset pin already ran before agent options
+      // were cached, so populating default options later does not break session reuse on send-back.
+      if (
+        pick.model === null &&
+        pick.effort === null &&
+        pick.agentId === task.first.agentId &&
+        previous?.by &&
+        previous.pickedBy.kind === kind &&
+        previous.by.agentId === pick.agentId &&
+        previous.by.model === null
+      ) {
+        return { ...previous.by }
+      }
+      return resolve(pick)
+    }
+    const pinned = task.pins[step.id]
+    if (pinned)
+      return { by: resolvePin(pinned, 'task_pin'), pickedBy: { kind: 'task_pin' }, reason: null }
+    const workflowPin = this.deps.library.pins(task.workflowId)[step.id]
+    if (workflowPin) {
+      return {
+        by: resolvePin(workflowPin, 'workflow_pin'),
+        pickedBy: { kind: 'workflow_pin' },
+        reason: null,
+      }
+    }
     if (previous?.by) {
       return {
-        by: resolve(previous.by),
+        by: { ...previous.by },
         pickedBy: { kind: 'previous', roundId: previous.id },
         reason: null,
       }
@@ -625,7 +647,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     const held = task.ahead[step.id]
-    if (held) return { by: resolve(held.by), pickedBy: { ...held.pickedBy }, reason: held.reason }
+    if (held) return { by: { ...held.by }, pickedBy: { ...held.pickedBy }, reason: held.reason }
     if (waiting.picker) return { blocked: { kind: 'picking', roundId: waiting.picker } }
     return { blocked: { kind: 'no_picker' } }
   }

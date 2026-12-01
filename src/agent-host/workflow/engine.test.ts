@@ -2103,4 +2103,115 @@ steps:
       options: {},
     })
   })
+
+  it('reuses the step session on send-back even when agent default options become cached after round 1 starts', async () => {
+    let cachedDefault: { model: string; effort: string } | null = null
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      pickOf: (agentId, values) => ({
+        agentId,
+        model: typeof values.model === 'string' ? values.model : (cachedDefault?.model ?? null),
+        effort: typeof values.effort === 'string' ? values.effort : (cachedDefault?.effort ?? null),
+      }),
+    })
+
+    // Round 1 starts before agent options are cached, recording model: null / effort: null.
+    const task = await h.start('reviewed', {})
+    const designSession = h.sessionOf(task.id, 'design')
+    expect(h.engine.get(task.id).rounds[0]?.by).toEqual({
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+    })
+
+    // Starting the round populates the agent's cached default model and effort.
+    cachedDefault = { model: 'sonnet', effort: 'high' }
+
+    h.documents.add('art_reuse')
+    await h.engine.report(designSession, { outcome: null, note: null, artifactId: 'art_reuse' })
+    await h.engine.pick(designSession, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    const r1 = h.engine.get(task.id).rounds[0]!
+    await h.engine.review(task.id, r1.id, false, 'Cover the edge case')
+    await h.settle()
+
+    // Round 2 must reuse round 1's session and send the round-2 prompt rather than opening a new one.
+    expect(h.created).toHaveLength(1)
+    const r2 = h.engine.get(task.id).rounds[1]!
+    expect(r2).toMatchObject({
+      n: 2,
+      state: 'working',
+      sessionId: designSession,
+      pickedBy: { kind: 'previous', roundId: r1.id },
+      by: { agentId: 'claude-code', model: null, effort: null },
+    })
+    expect(h.sent).toHaveLength(1)
+    expect(h.sent[0]).toMatchObject({ sessionId: designSession })
+    expect(h.sent[0]!.text).toContain('starts again (round 2)')
+  })
+
+  it('reuses a pinned step session when default options populate mid-task, and starts fresh when the pin overrides the model', async () => {
+    let cachedDefault: { model: string; effort: string } | null = null
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      pickOf: (agentId, values) => ({
+        agentId,
+        model: typeof values.model === 'string' ? values.model : (cachedDefault?.model ?? null),
+        effort: typeof values.effort === 'string' ? values.effort : (cachedDefault?.effort ?? null),
+      }),
+    })
+    const [wf] = await h.library.list()
+    await h.library.setPin(wf!.id, 'design', {
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+    })
+
+    const task = await h.start('reviewed', {})
+    const designSession = h.sessionOf(task.id, 'design')
+    expect(h.created).toHaveLength(1)
+
+    cachedDefault = { model: 'sonnet', effort: 'high' }
+    h.documents.add('art_pin_reuse')
+    await h.engine.report(designSession, {
+      outcome: null,
+      note: null,
+      artifactId: 'art_pin_reuse',
+    })
+    await h.engine.pick(designSession, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    const r1 = h.engine.get(task.id).rounds[0]!
+    await h.engine.review(task.id, r1.id, false, 'Round 2 note')
+    await h.settle()
+
+    expect(h.created).toHaveLength(1)
+    const r2 = h.engine.get(task.id).rounds[1]!
+    expect(r2).toMatchObject({ n: 2, state: 'working', sessionId: designSession })
+    expect(h.sent.at(-1)?.text).toContain('starts again (round 2)')
+
+    // Explicitly updating the workflow pin to an override model before the next send-back starts a fresh session.
+    await h.engine.report(designSession, {
+      outcome: null,
+      note: null,
+      artifactId: 'art_pin_reuse',
+    })
+    await h.engine.pick(designSession, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    await h.library.setPin(wf!.id, 'design', {
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+    })
+    await h.engine.review(task.id, r2.id, false, 'Round 3 with opus')
+    await h.settle()
+
+    expect(h.created).toHaveLength(2)
+    expect(h.created[1]).toMatchObject({ agentId: 'claude-code', options: { model: 'opus' } })
+    const r3 = h.engine.get(task.id).rounds[2]!
+    expect(r3.sessionId).not.toBe(designSession)
+    expect(r3.by).toEqual({ agentId: 'claude-code', model: 'opus', effort: null })
+  })
 })
