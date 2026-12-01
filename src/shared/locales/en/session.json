@@ -565,8 +565,12 @@
     "triggerChild": "{{title}} ({{count}} sessions in group)",
     "triggerParent_one": "{{count}} sub-session in this group",
     "triggerParent_other": "{{count}} sub-sessions in this group",
+    "triggerParentActive_one": "{{status}} ({{count}} sub-session in this group)",
+    "triggerParentActive_other": "{{status}} ({{count}} sub-sessions in this group)",
     "subSessionCount_one": "{{count}} sub-session",
     "subSessionCount_other": "{{count}} sub-sessions",
+    "subagentCount_one": "{{count}} sub-agent",
+    "subagentCount_other": "{{count}} sub-agents",
     "memberCount_one": "{{count}} session",
     "memberCount_other": "{{count}} sessions",
     "parentBadge": "Parent",
@@ -574,18 +578,30 @@
     "activity": {
       "waiting": "{{count}} waiting",
       "running": "{{count}} running",
+      "active": "{{count}} active",
       "background": "{{count}} in background",
       "error": "{{count}} failed"
     },
     "status": {
       "waiting": "Needs approval",
       "error": "Error",
+      "failed": "Failed",
       "auth": "Sign-in required",
       "running": "Running",
       "background": "Background work",
       "starting": "Starting",
       "unread": "Updated",
+      "done": "Done",
       "idle": "Idle"
+    },
+    "finished": {
+      "title": "Finished sub-agents",
+      "listLabel": "Finished sub-agents",
+      "filterPlaceholder": "Filter finished sub-agents…",
+      "filterLabel": "Filter finished sub-agents",
+      "clearFilter": "Clear filter",
+      "noMatches": "No matching finished sub-agents",
+      "showMore": "Show more ({{count}} older)"
     },
     "usage": {
       "totalTokens": "Group tokens",

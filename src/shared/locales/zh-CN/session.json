@@ -548,25 +548,39 @@
     "listLabel": "同组会话列表",
     "triggerChild": "{{title}}（同组共 {{count}} 个会话）",
     "triggerParent_other": "同组含 {{count}} 个子会话",
+    "triggerParentActive_other": "{{status}}（同组共 {{count}} 个子会话）",
     "subSessionCount_other": "{{count}} 个子会话",
+    "subagentCount_other": "{{count}} 个子智能体",
     "memberCount_other": "共 {{count}} 个",
     "parentBadge": "父会话",
     "currentBadge": "当前",
     "activity": {
       "waiting": "{{count}} 个待确认",
       "running": "{{count}} 个运行中",
+      "active": "{{count}} 个活跃",
       "background": "{{count}} 个后台运行",
       "error": "{{count}} 个出错"
     },
     "status": {
       "waiting": "待确认",
       "error": "出错",
+      "failed": "失败",
       "auth": "需登录",
       "running": "运行中",
       "background": "后台运行",
       "starting": "启动中",
       "unread": "有更新",
+      "done": "已完成",
       "idle": "空闲"
+    },
+    "finished": {
+      "title": "已结束的子智能体",
+      "listLabel": "已结束的子智能体列表",
+      "filterPlaceholder": "筛选已结束的子智能体…",
+      "filterLabel": "筛选已结束的子智能体",
+      "clearFilter": "清除筛选",
+      "noMatches": "没有匹配的已结束子智能体",
+      "showMore": "显示更多（还有 {{count}} 个更早的）"
     },
     "usage": {
       "totalTokens": "同组 Token",

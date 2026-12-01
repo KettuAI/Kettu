@@ -1,20 +1,30 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary, SessionUsageItem } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
+import enCommon from '@shared/locales/en/common.json'
 import enSession from '@shared/locales/en/session.json'
 import zhSession from '@shared/locales/zh-CN/session.json'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import {
+  FINISHED_FILTER_THRESHOLD,
+  FINISHED_PAGE_SIZE,
   buildSessionFamily,
   familyMemberStatus,
   fetchFamilyUsages,
+  filterFinishedSubagents,
+  isFinishedSubagent,
   mergeFamilyUsageSources,
+  paginateFinishedSubagents,
+  partitionFamilyMembers,
   resolveSessionFamily,
   rollupFamilyUsage,
   selectFamilyMember,
   selectSessionFamilyMembers,
+  summarizeFamilyTrigger,
   type MemberUsageState,
 } from './session-family-model'
 
@@ -63,7 +73,27 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@renderer/lib/i18n', () => ({
   currentLocale: () => 'en',
-  i18n: { t: (key: string) => key },
+  i18n: {
+    t: (key: string, params?: Record<string, unknown>) => {
+      const lookup = (obj: Record<string, unknown>, path: string): string | undefined => {
+        let cur: unknown = obj
+        for (const part of path.split('.')) {
+          if (typeof cur !== 'object' || cur === null || !(part in cur)) return undefined
+          cur = (cur as Record<string, unknown>)[part]
+        }
+        return typeof cur === 'string' ? cur : undefined
+      }
+      const dict = enCommon as unknown as Record<string, unknown>
+      const count = typeof params?.count === 'number' ? params.count : undefined
+      const text =
+        (count === 1 ? lookup(dict, `${key}_one`) : undefined) ??
+        (count !== undefined ? lookup(dict, `${key}_other`) : undefined) ??
+        lookup(dict, key) ??
+        key
+      if (!params) return text
+      return text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params[name] ?? ''))
+    },
+  },
 }))
 
 vi.mock('@renderer/lib/host', () => ({
@@ -677,7 +707,67 @@ describe('SessionHeader & SessionFamilyPopoverContent rendering', () => {
       createElement(SessionHeader, { summary: parent, session: undefined }),
     )
     expect(parentHtml).toContain('data-testid="session-family-trigger"')
-    expect(parentHtml).toContain('1 sub-session')
+    expect(parentHtml).toContain('1 running')
+    expect(parentHtml).toContain('aria-label="1 running (1 sub-session in this group)"')
+
+    // Idle regular sub-session keeps the familiar sub-session wording.
+    const idleChild = makeSession({
+      id: 'c1',
+      parentId: 'p1',
+      title: 'Research worker',
+      createdAt: 2,
+      status: 'ready',
+    })
+    storeState.sessionsById = { p1: parent, c1: idleChild }
+    const idleParentHtml = renderToStaticMarkup(
+      createElement(SessionHeader, { summary: parent, session: undefined }),
+    )
+    expect(idleParentHtml).toContain('1 sub-session')
+  })
+
+  it('reduces chip noise when finished sub-agents dominate and ignores root activity in the chip', async () => {
+    const { SessionHeader } = await import('./session-header')
+    const root = makeSession({ id: 'root', title: 'Coordinator', createdAt: 1, status: 'running' })
+    const byId: Record<string, SessionSummary> = { root }
+    for (let i = 1; i <= 64; i++) {
+      byId[`done-${i}`] = makeSession({
+        id: `done-${i}`,
+        parentId: 'root',
+        origin: 'subagent',
+        title: `Finished worker ${i}`,
+        createdAt: 10 + i,
+        updatedAt: 100 + i,
+        status: 'ready',
+      })
+    }
+
+    // All 64 sub-agents finished (even while root itself runs): quiet sub-agent count, no false "1 running".
+    storeState.sessionsById = byId
+    const quietHtml = renderToStaticMarkup(
+      createElement(SessionHeader, { summary: root, session: undefined }),
+    )
+    expect(quietHtml).toContain('ks-family-chip--quiet')
+    expect(quietHtml).toContain('64 sub-agents')
+    expect(quietHtml).not.toContain('1 running')
+
+    // Add 1 active sub-agent: chip highlights "1 running" with subdued total "65".
+    byId['live-1'] = makeSession({
+      id: 'live-1',
+      parentId: 'root',
+      origin: 'subagent',
+      title: 'Active worker',
+      createdAt: 500,
+      updatedAt: 500,
+      status: 'running',
+    })
+    storeState.sessionsById = { ...byId }
+    const activeHtml = renderToStaticMarkup(
+      createElement(SessionHeader, { summary: root, session: undefined }),
+    )
+    expect(activeHtml).toContain('1 running')
+    expect(activeHtml).toContain('ks-family-chip__total')
+    expect(activeHtml).toContain('>65<')
+    expect(activeHtml).not.toContain('>65 sub-sessions<')
   })
 
   it('renders verifiable family usage, marks current session, and explicitly annotates missing cost', async () => {
@@ -808,5 +898,569 @@ describe('SessionHeader & SessionFamilyPopoverContent rendering', () => {
     expect(familyBefore).toEqual(familyAfter)
     expect(familyBefore.every((item, i) => item === familyAfter[i])).toBe(true)
     expect(buildSessionFamily(familyAfter, 'p1')?.childCount).toBe(1)
+  })
+})
+
+describe('partitionFamilyMembers, finished sorting, filtering, pagination & trigger summary', () => {
+  it('partitions root, regular sub-sessions, active sub-agents, and current finished sub-agent vs folded finished sub-agents', () => {
+    const root = makeSession({ id: 'root', title: 'Main session', createdAt: 1, updatedAt: 1 })
+    const regularA = makeSession({
+      id: 'reg-a',
+      parentId: 'root',
+      origin: 'user',
+      title: 'Manual follow-up A',
+      createdAt: 10,
+      updatedAt: 10,
+      status: 'ready',
+    })
+    const regularB = makeSession({
+      id: 'reg-b',
+      parentId: 'root',
+      origin: 'user',
+      title: 'Manual follow-up B',
+      createdAt: 20,
+      updatedAt: 5,
+      status: 'ready',
+    })
+    const waitOld = makeSession({
+      id: 'wait-old',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      createdAt: 30,
+      updatedAt: 100,
+    })
+    const waitNew = makeSession({
+      id: 'wait-new',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      createdAt: 31,
+      updatedAt: 200,
+    })
+    const errSub = makeSession({
+      id: 'err-sub',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'failed',
+      createdAt: 32,
+      updatedAt: 150,
+    })
+    const authSub = makeSession({
+      id: 'auth-sub',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'auth_required',
+      createdAt: 33,
+      updatedAt: 180,
+    })
+    const runOld = makeSession({
+      id: 'run-old',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'running',
+      createdAt: 34,
+      updatedAt: 300,
+    })
+    const startMid = makeSession({
+      id: 'start-mid',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'starting',
+      createdAt: 35,
+      updatedAt: 350,
+    })
+    const runNew = makeSession({
+      id: 'run-new',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'running',
+      createdAt: 36,
+      updatedAt: 400,
+    })
+    const bgSub = makeSession({
+      id: 'bg-sub',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'running',
+      phase: 'waiting_background',
+      createdAt: 37,
+      updatedAt: 500,
+    })
+    const unreadSub = makeSession({
+      id: 'unread-sub',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'ready',
+      attention: 'unread',
+      createdAt: 38,
+      updatedAt: 600,
+    })
+    const doneOlder = makeSession({
+      id: 'done-older',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'ready',
+      createdAt: 2,
+      updatedAt: 700,
+    })
+    const doneNewest = makeSession({
+      id: 'done-newest',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'ready',
+      createdAt: 3,
+      updatedAt: 950,
+    })
+    const doneCurrent = makeSession({
+      id: 'done-current',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'ready',
+      createdAt: 4,
+      updatedAt: 800,
+    })
+
+    const byId = {
+      root,
+      'reg-a': regularA,
+      'reg-b': regularB,
+      'wait-old': waitOld,
+      'wait-new': waitNew,
+      'err-sub': errSub,
+      'auth-sub': authSub,
+      'run-old': runOld,
+      'start-mid': startMid,
+      'run-new': runNew,
+      'bg-sub': bgSub,
+      'unread-sub': unreadSub,
+      'done-older': doneOlder,
+      'done-newest': doneNewest,
+      'done-current': doneCurrent,
+    }
+
+    const family = resolveSessionFamily(byId, 'done-current')!
+    const partition = partitionFamilyMembers(family.members)
+
+    expect(partition.primary.map((m) => m.summary.id)).toEqual([
+      'root',
+      'wait-new',
+      'wait-old',
+      'auth-sub',
+      'err-sub',
+      'run-new',
+      'start-mid',
+      'run-old',
+      'bg-sub',
+      'unread-sub',
+      'reg-a',
+      'reg-b',
+      'done-current',
+    ])
+    // Folded finished sub-agents exclude the currently viewed finished sub-agent and sort newest first.
+    expect(partition.finishedSubagents.map((m) => m.summary.id)).toEqual([
+      'done-newest',
+      'done-older',
+    ])
+    expect(partition.activeChildCount).toBe(6)
+    expect(
+      isFinishedSubagent(partition.primary.find((m) => m.summary.id === 'done-current')!),
+    ).toBe(true)
+    expect(isFinishedSubagent(partition.primary.find((m) => m.summary.id === 'reg-a')!)).toBe(false)
+  })
+
+  it('keeps a finished sub-agent in primary when it has an active or current descendant, and folds nested finished subtrees', () => {
+    const root = makeSession({ id: 'root', createdAt: 1, updatedAt: 1 })
+    const parentOfActive = makeSession({
+      id: 'sub-ancestor',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'ready',
+      createdAt: 10,
+      updatedAt: 100,
+    })
+    const activeGrandchild = makeSession({
+      id: 'sub-grand-live',
+      parentId: 'sub-ancestor',
+      origin: 'subagent',
+      status: 'running',
+      createdAt: 11,
+      updatedAt: 400,
+    })
+    const finishedParent = makeSession({
+      id: 'sub-done-parent',
+      parentId: 'root',
+      origin: 'subagent',
+      status: 'ready',
+      createdAt: 20,
+      updatedAt: 200,
+    })
+    const finishedChild = makeSession({
+      id: 'sub-done-child',
+      parentId: 'sub-done-parent',
+      origin: 'subagent',
+      status: 'ready',
+      createdAt: 21,
+      updatedAt: 350,
+    })
+
+    const family = resolveSessionFamily(
+      {
+        root,
+        'sub-ancestor': parentOfActive,
+        'sub-grand-live': activeGrandchild,
+        'sub-done-parent': finishedParent,
+        'sub-done-child': finishedChild,
+      },
+      'root',
+    )!
+    const partition = partitionFamilyMembers(family.members)
+
+    expect(partition.primary.map((m) => m.summary.id)).toEqual([
+      'root',
+      'sub-ancestor',
+      'sub-grand-live',
+    ])
+    expect(partition.finishedSubagents.map((m) => m.summary.id)).toEqual([
+      'sub-done-child',
+      'sub-done-parent',
+    ])
+  })
+
+  it('filters finished sub-agents by title or description and paginates accurately', () => {
+    const root = makeSession({ id: 'root', createdAt: 1, updatedAt: 1 })
+    const byId: Record<string, SessionSummary> = { root }
+    for (let i = 1; i <= 25; i++) {
+      byId[`s-${i}`] = makeSession({
+        id: `s-${i}`,
+        parentId: 'root',
+        origin: 'subagent',
+        title: i === 18 ? 'Audit OAuth Callback' : `Worker task ${i}`,
+        description: i === 7 ? 'Investigates scrollbar gutter shift' : null,
+        createdAt: 10 + i,
+        updatedAt: 1_000 + i * 10,
+        status: 'ready',
+      })
+    }
+
+    const family = resolveSessionFamily(byId, 'root')!
+    const { finishedSubagents } = partitionFamilyMembers(family.members)
+    expect(finishedSubagents).toHaveLength(25)
+    expect(finishedSubagents[0]!.summary.id).toBe('s-25')
+    expect(finishedSubagents[24]!.summary.id).toBe('s-1')
+
+    const page1 = paginateFinishedSubagents(finishedSubagents, FINISHED_PAGE_SIZE)
+    expect(page1.visible).toHaveLength(FINISHED_PAGE_SIZE)
+    expect(page1.visible[0]!.summary.id).toBe('s-25')
+    expect(page1.visible[FINISHED_PAGE_SIZE - 1]!.summary.id).toBe('s-16')
+    expect(page1.remainingCount).toBe(15)
+
+    const page2 = paginateFinishedSubagents(finishedSubagents, FINISHED_PAGE_SIZE * 2)
+    expect(page2.visible).toHaveLength(20)
+    expect(page2.remainingCount).toBe(5)
+
+    const getTitle = (s: SessionSummary) => s.title ?? s.id
+    expect(
+      filterFinishedSubagents(finishedSubagents, '  oauth ', getTitle).map((m) => m.summary.id),
+    ).toEqual(['s-18'])
+    expect(
+      filterFinishedSubagents(finishedSubagents, 'scrollbar', getTitle).map((m) => m.summary.id),
+    ).toEqual(['s-7'])
+    expect(filterFinishedSubagents(finishedSubagents, 'nonexistent', getTitle)).toEqual([])
+    expect(filterFinishedSubagents(finishedSubagents, '   ', getTitle)).toHaveLength(25)
+  })
+
+  it('summarizes header chip trigger tone with priority waiting > running > background > error > subagents > default', () => {
+    const root = makeSession({ id: 'root', createdAt: 1 })
+    const makeFinished = (id: string) =>
+      makeSession({ id, parentId: 'root', origin: 'subagent', status: 'ready', createdAt: 2 })
+
+    const withWaiting = resolveSessionFamily(
+      {
+        root,
+        w1: makeSession({
+          id: 'w1',
+          parentId: 'root',
+          origin: 'subagent',
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          createdAt: 3,
+        }),
+        f1: makeFinished('f1'),
+      },
+      'root',
+    )!
+    expect(summarizeFamilyTrigger(withWaiting)).toMatchObject({
+      tone: 'waiting',
+      primaryCount: 1,
+      totalCount: 2,
+      showSubduedTotal: true,
+    })
+
+    const withBg = resolveSessionFamily(
+      {
+        root,
+        b1: makeSession({
+          id: 'b1',
+          parentId: 'root',
+          origin: 'subagent',
+          status: 'running',
+          phase: 'waiting_background',
+          createdAt: 3,
+        }),
+        f1: makeFinished('f1'),
+      },
+      'root',
+    )!
+    expect(summarizeFamilyTrigger(withBg)).toMatchObject({
+      tone: 'background',
+      primaryCount: 1,
+      totalCount: 2,
+      showSubduedTotal: true,
+    })
+
+    const withErr = resolveSessionFamily(
+      {
+        root,
+        e1: makeSession({
+          id: 'e1',
+          parentId: 'root',
+          origin: 'subagent',
+          status: 'failed',
+          createdAt: 3,
+        }),
+        f1: makeFinished('f1'),
+      },
+      'root',
+    )!
+    expect(summarizeFamilyTrigger(withErr)).toMatchObject({
+      tone: 'error',
+      primaryCount: 1,
+      totalCount: 2,
+      showSubduedTotal: true,
+    })
+  })
+})
+
+describe('SessionFamilyPopoverContent folding, wording, rollup integrity & layout-shift guards', () => {
+  it('folds finished sub-agents by default while keeping group token and cost rollups accurate across all members', async () => {
+    const { SessionFamilyPopoverContent } = await import('./session-family-menu')
+    const now = Date.now()
+    const root = makeSession({ id: 'root', title: 'Parent task', createdAt: 1, updatedAt: now })
+    const active = makeSession({
+      id: 'active-sub',
+      parentId: 'root',
+      origin: 'subagent',
+      title: 'Live analyzer',
+      createdAt: 2,
+      updatedAt: now - 10_000,
+      status: 'running',
+    })
+    const failed = makeSession({
+      id: 'failed-sub',
+      parentId: 'root',
+      origin: 'subagent',
+      title: 'Broken scraper',
+      createdAt: 3,
+      updatedAt: now - 120_000,
+      status: 'failed',
+    })
+
+    const byId: Record<string, SessionSummary> = {
+      root,
+      'active-sub': active,
+      'failed-sub': failed,
+    }
+    const replicas: typeof storeState.replicas = {
+      root: {
+        status: 'ready',
+        state: {
+          session: { usage: makeUsage({ total: 50_000, cost: { amount: 0.2, currency: 'USD' } }) },
+        },
+      },
+      'active-sub': {
+        status: 'ready',
+        state: {
+          session: { usage: makeUsage({ total: 10_000, cost: { amount: 0.05, currency: 'USD' } }) },
+        },
+      },
+      'failed-sub': {
+        status: 'ready',
+        state: { session: { usage: null } },
+      },
+    }
+
+    for (let i = 1; i <= 12; i++) {
+      const id = `done-${i}`
+      byId[id] = makeSession({
+        id,
+        parentId: 'root',
+        origin: 'subagent',
+        title: `Finished task ${i}`,
+        createdAt: 10 + i,
+        updatedAt: now - (13 - i) * 60_000,
+        status: 'ready',
+      })
+      // Give the newest finished sub-agent usage data; leave the rest without usage data.
+      replicas[id] = {
+        status: 'ready',
+        state: {
+          session: {
+            usage:
+              i === 12
+                ? makeUsage({ total: 40_000, cost: { amount: 0.25, currency: 'USD' } })
+                : null,
+          },
+        },
+      }
+    }
+
+    storeState.sessionsById = byId
+    storeState.replicas = replicas
+    const family = resolveSessionFamily(byId, 'root')!
+
+    // Default collapsed render: primary items + collapsed footer row, rollup includes folded done-12 (50K+10K+40K = 100K, $0.50).
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(SessionFamilyPopoverContent, { family, onClose: () => undefined }),
+    )
+    expect(collapsedHtml).toContain('Parent task')
+    expect(collapsedHtml).toContain('Live analyzer')
+    expect(collapsedHtml).toContain('Broken scraper')
+    expect(collapsedHtml).toContain('Failed')
+    expect(collapsedHtml).toContain('data-testid="session-family-finished-toggle"')
+    expect(collapsedHtml).toContain('aria-expanded="false"')
+    expect(collapsedHtml).toContain('Finished sub-agents')
+    expect(collapsedHtml).toContain('>12<')
+    expect(collapsedHtml).not.toContain('data-testid="session-family-item-done-12"')
+    expect(collapsedHtml).toContain('100K')
+    expect(collapsedHtml).toContain('$0.50')
+
+    // Expanded render: newest-first batch of 10, inline filter (>8), Show more (2 older), Done wording, no repetitive No data on finished rows.
+    const expandedHtml = renderToStaticMarkup(
+      createElement(SessionFamilyPopoverContent, {
+        family,
+        onClose: () => undefined,
+        initialFinishedExpanded: true,
+      }),
+    )
+    expect(expandedHtml).toContain('aria-expanded="true"')
+    expect(expandedHtml).toContain('data-testid="session-family-finished-filter"')
+    expect(expandedHtml).toContain('data-testid="session-family-show-more"')
+    expect(expandedHtml).toContain('Show more (2 older)')
+    expect(expandedHtml).toContain('data-testid="session-family-item-done-12"')
+    expect(expandedHtml).toContain('data-testid="session-family-item-done-3"')
+    expect(expandedHtml).not.toContain('data-testid="session-family-item-done-2"')
+    expect(expandedHtml).not.toContain('data-testid="session-family-item-done-1"')
+
+    const idxDone12 = expandedHtml.indexOf('session-family-item-done-12')
+    const idxDone11 = expandedHtml.indexOf('session-family-item-done-11')
+    expect(idxDone12).toBeGreaterThan(-1)
+    expect(idxDone11).toBeGreaterThan(idxDone12)
+
+    const finishedListSlice = expandedHtml.slice(
+      expandedHtml.indexOf('data-testid="session-family-finished-list"'),
+    )
+    expect(finishedListSlice).toContain('Done')
+    expect(finishedListSlice).toContain('40K')
+    expect(finishedListSlice).not.toContain('>Idle<')
+    expect(finishedListSlice).not.toContain('No data')
+
+    // Filtered render: matching query narrows list, unmatched query shows empty state.
+    const matchedHtml = renderToStaticMarkup(
+      createElement(SessionFamilyPopoverContent, {
+        family,
+        onClose: () => undefined,
+        initialFinishedExpanded: true,
+        initialFilterQuery: 'Task 12',
+      }),
+    )
+    expect(matchedHtml).toContain('session-family-item-done-12')
+    expect(matchedHtml).not.toContain('session-family-item-done-11')
+    expect(matchedHtml).not.toContain('session-family-show-more')
+
+    const emptyHtml = renderToStaticMarkup(
+      createElement(SessionFamilyPopoverContent, {
+        family,
+        onClose: () => undefined,
+        initialFinishedExpanded: true,
+        initialFilterQuery: 'does-not-exist',
+      }),
+    )
+    expect(emptyHtml).toContain('data-testid="session-family-finished-empty"')
+    expect(emptyHtml).toContain('No matching finished sub-agents')
+
+    // Viewing a finished sub-agent keeps it in the primary list with Current + Done and excludes it from the folded group.
+    const fromFinishedFamily = resolveSessionFamily(byId, 'done-12')!
+    const fromFinishedHtml = renderToStaticMarkup(
+      createElement(SessionFamilyPopoverContent, {
+        family: fromFinishedFamily,
+        onClose: () => undefined,
+        initialFinishedExpanded: true,
+      }),
+    )
+    const primarySlice = fromFinishedHtml.slice(
+      fromFinishedHtml.indexOf('data-testid="session-family-primary-list"'),
+      fromFinishedHtml.indexOf('data-testid="session-family-finished-section"'),
+    )
+    const foldedSlice = fromFinishedHtml.slice(
+      fromFinishedHtml.indexOf('data-testid="session-family-finished-section"'),
+    )
+    expect(primarySlice).toContain('data-testid="session-family-item-done-12"')
+    expect(primarySlice).toContain('Current')
+    expect(primarySlice).toContain('Done')
+    expect(foldedSlice).toContain('>11<')
+    expect(foldedSlice).not.toContain('data-testid="session-family-item-done-12"')
+  })
+
+  it('omits the inline filter input when finished sub-agents are at or below the threshold', async () => {
+    const { SessionFamilyPopoverContent } = await import('./session-family-menu')
+    const root = makeSession({ id: 'root', title: 'Parent', createdAt: 1, updatedAt: 100 })
+    const byId: Record<string, SessionSummary> = { root }
+    for (let i = 1; i <= FINISHED_FILTER_THRESHOLD; i++) {
+      byId[`done-${i}`] = makeSession({
+        id: `done-${i}`,
+        parentId: 'root',
+        origin: 'subagent',
+        title: `Done ${i}`,
+        createdAt: 10 + i,
+        updatedAt: 100 + i,
+        status: 'ready',
+      })
+    }
+    storeState.sessionsById = byId
+    const family = resolveSessionFamily(byId, 'root')!
+    const html = renderToStaticMarkup(
+      createElement(SessionFamilyPopoverContent, {
+        family,
+        onClose: () => undefined,
+        initialFinishedExpanded: true,
+      }),
+    )
+    expect(html).not.toContain('data-testid="session-family-finished-filter"')
+    expect(html).not.toContain('data-testid="session-family-show-more"')
+  })
+
+  it('reserves a stable scrollbar gutter on .ks-family__list to prevent horizontal shift on expand/collapse', () => {
+    const cssPath = fileURLToPath(new URL('../../styles/session.css', import.meta.url))
+    const css = readFileSync(cssPath, 'utf8')
+    const listBlock = css.match(/\.ks-family__list\s*\{([^}]+)\}/)
+    expect(listBlock).not.toBeNull()
+    expect(listBlock![1]).toContain('scrollbar-gutter: stable')
+    expect(listBlock![1]).toContain('overflow-x: hidden')
+    expect(css).toMatch(/:root\[data-platform='win32'\]\s+\.ks-family__list\s*\{[^}]*padding-right/)
+
+    const headBlock = css.match(/\.ks-family__head\s*\{([^}]+)\}/)
+    expect(headBlock).not.toBeNull()
+    expect(headBlock![1]).toContain('flex: none')
+  })
+
+  it('keeps native 3x3 9-dot TurnDots/BackgroundDots indicators instead of RingSpinner in SessionFamilyMenu', () => {
+    const menuPath = fileURLToPath(new URL('./session-family-menu.tsx', import.meta.url))
+    const source = readFileSync(menuPath, 'utf8')
+    expect(source).toContain('<TurnDots')
+    expect(source).toContain('<BackgroundDots')
+    expect(source).not.toContain('RingSpinner')
   })
 })
