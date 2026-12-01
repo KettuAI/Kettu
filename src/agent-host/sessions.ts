@@ -9415,16 +9415,8 @@ export class SessionManager {
           (a, b) => samePath(a, b, this.deps.platform),
         )
     const callerRank = verifiedParent ? this.starterRank(starterRecord.id) : null
-    // 当主人顶层会话显式指定模式（例如明确要求 Full access）时，允许按目标 Agent 的显式请求档位放行上限。
-    const targetHarness = harnessOf(params.agentId)
-    const wantedRank =
-      verifiedParent && params.startedMode.wanted !== null && isRanked(targetHarness)
-        ? modeRank(targetHarness, params.startedMode.wanted)
-        : null
     const starter = verifiedParent
-      ? wantedRank !== null && (callerRank === null || wantedRank > callerRank)
-        ? wantedRank
-        : callerRank
+      ? callerRank
       : params.startedMode.starter !== null
         ? (Math.min(params.startedMode.starter, STARTED_MAX) as ModeRank)
         : null
@@ -19207,8 +19199,10 @@ export class SessionManager {
     if (entryId === null || this.stopped || live.closing) return
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'user' || !entry.from) return
+    // 回报消息本身唤醒的一轮绝不反向回报给回报者，避免会话间双向回报乒乓。
+    if (entry.from.ended !== undefined) return
     // 跨主机来源的消息由发起方主机的 SessionDispatcher 负责回报，本机仅直接回报同机源会话。
-    if (entry.from.hostId !== undefined) return
+    if (entry.from.hostId) return
     const starterId = entry.from.sessionId
     if (!starterId || starterId === live.id) return
     if (entry.from.report === false) return
