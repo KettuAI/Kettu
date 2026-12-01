@@ -4649,6 +4649,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       choices: (id) => sessions.toolChoices(id),
       held: (id) => sessions.firstHeld(id),
       send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
+      stop: (id, cascade) => sessions.stopFromTool(id, cascade),
       started: (callerId) => sessions.startedBy(callerId),
       limits: () => ({ working: 20, daily: 100, reports: 10 }),
       name: (id) => sessions.toolName(id),
@@ -9149,5 +9150,480 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     expect(setModeMock).toHaveBeenCalledWith('syn-2', 'auto')
     await sessions.flush()
     await optionsStore.flush()
+  })
+})
+
+describe('stop_session cascade teardown (#3505)', () => {
+  async function setupStopHarness(name: string) {
+    const repo = path.join(dir, name)
+    await mkdir(repo, { recursive: true })
+
+    let acpSeq = 0
+    const targets = new Map<string, SessionTarget>()
+    const activePrompts = new Map<
+      string,
+      { resolve: (out: { stopReason: StopReason; tokens: null }) => void }
+    >()
+    const promptCalls: { acpId: string; blocks: unknown }[] = []
+    const cancelCalls: string[] = []
+    const stopTaskCalls: { acpId: string; taskId: string }[] = []
+    const closeSessionCalls: string[] = []
+
+    const modeOption = (value = 'auto'): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'read-only', name: 'Read-only' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'full-access', name: 'Full access' },
+      ],
+    })
+    const sessionModes = new Map<string, string>()
+
+    const connection = {
+      isClosed: false,
+      register: (id: string, target: SessionTarget) => {
+        targets.set(id, target)
+      },
+      unregister: (id: string) => {
+        targets.delete(id)
+      },
+      reopen: () => {},
+      newSession: async () => {
+        const acpId = `acp-${++acpSeq}`
+        sessionModes.set(acpId, 'auto')
+        return { sessionId: acpId, config: [modeOption('auto')] }
+      },
+      resumeSession: async (acpId: string) => ({
+        config: [modeOption(sessionModes.get(acpId) ?? 'auto')],
+      }),
+      setConfigOption: async (acpId: string, optionId: string, value: string | boolean) => {
+        if (optionId === 'mode' && typeof value === 'string') sessionModes.set(acpId, value)
+        return [modeOption(sessionModes.get(acpId) ?? 'auto')]
+      },
+      setMode: async (acpId: string, modeId: string) => {
+        sessionModes.set(acpId, modeId)
+      },
+      closeSession: async (acpId: string) => {
+        closeSessionCalls.push(acpId)
+      },
+      prompt: (acpId: string, blocks: unknown) => {
+        promptCalls.push({ acpId, blocks })
+        return new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
+          activePrompts.set(acpId, { resolve })
+        })
+      },
+      cancel: async (acpId: string) => {
+        cancelCalls.push(acpId)
+        const pending = activePrompts.get(acpId)
+        if (pending) {
+          activePrompts.delete(acpId)
+          pending.resolve({ stopReason: 'cancelled', tokens: null })
+        }
+      },
+      stopTask: async (acpId: string, taskId: string) => {
+        stopTaskCalls.push({ acpId, taskId })
+      },
+      taskOutput: async () => ({ output: '', truncated: false }),
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Codex',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const tools = new SessionTools({
+      info: (id) => sessions.sessionInfo(id),
+      list: (projectPath) => sessions.toolSessions(projectPath),
+      lastReply: (id) => sessions.lastReply(id),
+      history: (id) => sessions.historyTurns(id),
+      rename: (id, title) => sessions.renameByAgent(id, title),
+      work: (id) => sessions.runningWork([id]),
+      archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
+      archiveNow: (id, agentName) => sessions.archiveStarted(id, agentName),
+      start: (callerId, params) => sessions.startFromTool(callerId, params),
+      carried: (callerId, agentId) => sessions.carriedOptions(callerId, agentId),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: (id) => sessions.toolChoices(id),
+      held: (id) => sessions.firstHeld(id),
+      send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
+      stop: (id, cascade) => sessions.stopFromTool(id, cascade),
+      started: (callerId) => sessions.startedBy(callerId),
+      limits: () => ({ working: 20, daily: 100, reports: 10 }),
+      name: (id) => sessions.toolName(id),
+      agentName: (id) => sessions.agentName(id),
+      agentLabel: () => 'Codex',
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as never,
+      ],
+      roles: async () => [],
+      role: async () => null,
+      mode: (id) => sessions.toolMode(id),
+      starterRank: (id) => sessions.starterRank(id),
+      inheritanceScope: (callerId, target) => sessions.inheritanceScope(callerId, target),
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+    })
+
+    return {
+      repo,
+      sessions,
+      tools,
+      targets,
+      activePrompts,
+      promptCalls,
+      cancelCalls,
+      stopTaskCalls,
+      closeSessionCalls,
+    }
+  }
+
+  it('cascades into nested subagents, background tasks, and queued turns so archive_session succeeds immediately', async () => {
+    const fx = await setupStopHarness('repo-stop-cascade-codex')
+    const caller = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
+    await fx.sessions.open(caller.id)
+    const callerCtx = { sessionId: caller.id, project: fx.repo }
+
+    const childId = await fx.sessions.startFromTool(caller.id, {
+      prompt: 'Build the module',
+      title: 'Codex worker',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => {
+      expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
+      expect(fx.activePrompts.size).toBe(1)
+    })
+
+    const childAcpId = [...fx.activePrompts.keys()][0]!
+    const childTarget = fx.targets.get(childAcpId)!
+
+    // Spawn 3 nested cancellable Codex-style subagents plus a running background shell task.
+    for (const n of [1, 2, 3]) {
+      childTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: `codex-sub-${n}`,
+            title: `Worker subagent ${n}`,
+            description: `Subagent ${n}`,
+            canCancel: true,
+            state: { kind: 'running' },
+          },
+        ],
+      })
+    }
+    childTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'bg-watch-1',
+              kind: 'shell',
+              title: 'vitest --watch',
+              status: 'running',
+              startedAt: Date.now(),
+              endedAt: null,
+              summary: null,
+            },
+          ],
+        },
+      ],
+    })
+
+    // Queue a follow-up prompt that must be cleared instead of draining after stop.
+    const queued = await fx.tools.call(callerCtx, 'send_message', {
+      id: childId,
+      text: 'Follow-up work',
+    })
+    expect(queued.isError).toBeUndefined()
+    expect(queued.structuredContent).toMatchObject({ delivered: 'queued' })
+
+    // Before stopping, archiving is rejected because of the active turn, subagents, and background task.
+    const blockedArchive = await fx.tools.call(callerCtx, 'archive_session', { id: childId })
+    expect(blockedArchive.isError).toBe(true)
+    expect(blockedArchive.structuredContent).toMatchObject({ code: 'busy' })
+
+    const promptCountBeforeStop = fx.promptCalls.length
+
+    // Stop with default cascade: true.
+    const stopped = await fx.tools.call(callerCtx, 'stop_session', { id: childId })
+    expect(stopped.isError).toBeUndefined()
+    expect(stopped.structuredContent).toMatchObject({
+      id: childId,
+      status: 'ready',
+      cascade: true,
+      stopped_turn: true,
+      cleared_queue: 1,
+      already_idle: false,
+    })
+    const payload = stopped.structuredContent as {
+      stopped_subagents: { id: string; title: string }[]
+      stopped_tasks: string[]
+    }
+    expect(payload.stopped_subagents).toHaveLength(3)
+    expect(payload.stopped_tasks).toEqual(['vitest --watch'])
+    const replyText = stopped.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+    expect(replyText).toContain(`"Codex worker" (id: ${childId})`)
+    expect(replyText).toContain('stopped 3 nested subagents')
+    expect(replyText).toContain('vitest --watch')
+
+    // Real host cancel and stopTask paths were invoked for every nested subagent, task, and target.
+    expect(fx.cancelCalls).toEqual(
+      expect.arrayContaining(['codex-sub-1', 'codex-sub-2', 'codex-sub-3', childAcpId]),
+    )
+    expect(fx.stopTaskCalls).toEqual([{ acpId: childAcpId, taskId: 'bg-watch-1' }])
+    expect(fx.sessions.runningWork([childId])).toEqual([])
+
+    // No queued follow-up drained and no redundant stop report woke the caller.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fx.promptCalls).toHaveLength(promptCountBeforeStop)
+
+    // Immediately archiving the child session now succeeds without error.
+    const archived = await fx.tools.call(callerCtx, 'archive_session', { id: childId })
+    expect(archived.isError).toBeUndefined()
+    expect(archived.structuredContent).toEqual({ id: childId, archived: 'now' })
+  })
+
+  it('cascade: false stops only the target turn without stopping nested subagents or descendant sessions', async () => {
+    const fx = await setupStopHarness('repo-stop-no-cascade')
+    const caller = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
+    await fx.sessions.open(caller.id)
+    const callerCtx = { sessionId: caller.id, project: fx.repo }
+
+    const childId = await fx.sessions.startFromTool(caller.id, {
+      prompt: 'Parent worker',
+      title: 'Child worker',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => {
+      expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
+      expect(fx.activePrompts.size).toBe(1)
+    })
+
+    const childAcpId = [...fx.activePrompts.keys()][0]!
+    const childTarget = fx.targets.get(childAcpId)!
+    childTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'nested-sub-keep',
+          title: 'Nested scout',
+          description: 'Scout',
+          canCancel: true,
+          state: { kind: 'running' },
+        },
+      ],
+    })
+
+    // Also attach a running descendant Kettu session under childId.
+    const grandchild = await fx.sessions.create({
+      agentId: 'codex',
+      projectPath: fx.repo,
+      parentId: childId,
+      startedBy: childId,
+      prompt: [{ type: 'text', text: 'Grandchild work' }],
+      title: 'Grandchild worker',
+    })
+    await vi.waitFor(() => {
+      expect(fx.sessions.sessionInfo(grandchild.id)?.status).toBe('running')
+      expect(fx.activePrompts.size).toBe(2)
+    })
+    const grandchildAcpId = [...fx.activePrompts.keys()].find((id) => id !== childAcpId)!
+
+    // Stop childId with cascade: false.
+    const partial = await fx.tools.call(callerCtx, 'stop_session', {
+      id: childId,
+      cascade: false,
+    })
+    expect(partial.isError).toBeUndefined()
+    expect(partial.structuredContent).toMatchObject({
+      id: childId,
+      cascade: false,
+      stopped_turn: true,
+      stopped_subagents: [],
+      stopped_sessions: [],
+      already_idle: false,
+    })
+
+    // Only childId was cancelled; its nested subagent and descendant session stay running.
+    expect(fx.cancelCalls).toEqual([childAcpId])
+    expect(fx.sessions.sessionInfo(grandchild.id)?.status).toBe('running')
+    expect(fx.sessions.runningWork([childId]).length).toBeGreaterThan(0)
+
+    // Archiving still fails while descendants remain running.
+    const stillBusy = await fx.tools.call(callerCtx, 'archive_session', { id: childId })
+    expect(stillBusy.isError).toBe(true)
+
+    // Now stop with cascade: true to tear down all descendants, then archive succeeds.
+    const full = await fx.tools.call(callerCtx, 'stop_session', { id: childId, cascade: true })
+    expect(full.isError).toBeUndefined()
+    expect(full.structuredContent).toMatchObject({
+      id: childId,
+      cascade: true,
+      stopped_turn: false,
+      already_idle: false,
+    })
+    expect(fx.cancelCalls).toEqual(expect.arrayContaining(['nested-sub-keep', grandchildAcpId]))
+    expect(fx.sessions.sessionInfo(grandchild.id)?.status).toBe('ready')
+    expect(fx.sessions.runningWork([childId])).toEqual([])
+
+    const archived = await fx.tools.call(callerCtx, 'archive_session', { id: childId })
+    expect(archived.isError).toBeUndefined()
+    expect(archived.structuredContent).toEqual({ id: childId, archived: 'now' })
+  })
+
+  it('tears down backing connection for uncancellable subagents during cascade stop so archive_session succeeds', async () => {
+    const fx = await setupStopHarness('repo-stop-uncancellable-subagent')
+    const caller = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
+    await fx.sessions.open(caller.id)
+    const callerCtx = { sessionId: caller.id, project: fx.repo }
+
+    const childId = await fx.sessions.startFromTool(caller.id, {
+      prompt: 'Run analysis',
+      title: 'Analysis worker',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => {
+      expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
+      expect(fx.activePrompts.size).toBe(1)
+    })
+
+    const childAcpId = [...fx.activePrompts.keys()][0]!
+    const childTarget = fx.targets.get(childAcpId)!
+    childTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'uncancellable-sub-1',
+          title: 'Opaque subagent',
+          description: 'Opaque subagent',
+          canCancel: false,
+          state: { kind: 'running' },
+        },
+      ],
+    })
+
+    const stopped = await fx.tools.call(callerCtx, 'stop_session', { id: childId })
+    expect(stopped.isError).toBeUndefined()
+    expect(stopped.structuredContent).toMatchObject({
+      id: childId,
+      stopped_turn: true,
+      already_idle: false,
+    })
+    expect(fx.closeSessionCalls).toContain(childAcpId)
+    expect(fx.sessions.runningWork([childId])).toEqual([])
+
+    const archived = await fx.tools.call(callerCtx, 'archive_session', { id: childId })
+    expect(archived.isError).toBeUndefined()
+    expect(archived.structuredContent).toEqual({ id: childId, archived: 'now' })
+  })
+
+  it('enforces ownership boundaries and handles idempotent stop on already-idle child sessions', async () => {
+    const fx = await setupStopHarness('repo-stop-ownership-idle')
+    const caller = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
+    await fx.sessions.open(caller.id)
+    const unrelated = await fx.sessions.create({
+      agentId: 'codex',
+      projectPath: fx.repo,
+      prompt: [{ type: 'text', text: 'Unrelated user task' }],
+    })
+    const childId = await fx.sessions.startFromTool(caller.id, {
+      prompt: 'Short task',
+      title: 'Quick child',
+      options: {},
+      report: false,
+    })
+    const siblingId = await fx.sessions.startFromTool(caller.id, {
+      prompt: 'Sibling task',
+      title: 'Sibling child',
+      options: {},
+      report: false,
+    })
+
+    await vi.waitFor(() => {
+      expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
+      expect(fx.sessions.sessionInfo(unrelated.id)?.status).toBe('running')
+      expect(fx.sessions.sessionInfo(siblingId)?.status).toBe('running')
+    })
+
+    const callerCtx = { sessionId: caller.id, project: fx.repo }
+    const childCtx = { sessionId: childId, project: fx.repo }
+
+    // Reject stopping self, unrelated user session, parent, and sibling.
+    for (const [ctx, targetId] of [
+      [callerCtx, caller.id],
+      [callerCtx, unrelated.id],
+      [childCtx, caller.id],
+      [childCtx, siblingId],
+      [childCtx, childId],
+    ] as const) {
+      const denied = await fx.tools.call(ctx, 'stop_session', { id: targetId })
+      expect(denied.isError).toBe(true)
+      expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(fx.cancelCalls).toEqual([])
+
+    // Stop childId once, then call stop_session a second time when already idle.
+    const first = await fx.tools.call(callerCtx, 'stop_session', { id: childId })
+    expect(first.isError).toBeUndefined()
+    expect(first.structuredContent).toMatchObject({ stopped_turn: true, already_idle: false })
+
+    const second = await fx.tools.call(callerCtx, 'stop_session', { id: childId })
+    expect(second.isError).toBeUndefined()
+    expect(second.structuredContent).toMatchObject({
+      id: childId,
+      stopped_turn: false,
+      cleared_queue: 0,
+      stopped_subagents: [],
+      stopped_sessions: [],
+      stopped_tasks: [],
+      already_idle: true,
+    })
+    const secondText = second.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+    expect(secondText).toContain('was already idle')
   })
 })

@@ -184,10 +184,10 @@ export function serviceInstructions(flags: GuideFlags, plan = true): string {
     'In-session GenUI: render_ui renders or updates an interactive configurator, live calculator, ' +
       'filterable table, chart, or multi-field form directly inside the thread, either passive or ' +
       'blocking until the user submits. Topic genui.',
-    "Sessions: start_session hands work to another Kettu session, on another of the user's agents " +
-      'from list_agents when it fits, such as a review in a read-only mode. Start one when the ' +
-      'user asks for a review or parallel work; after a substantial change, offer one in your ' +
-      'reply. Kettu tells you when its turn ends, so never wait for it in a loop. Topic sessions.',
+    'Sessions: start_session delegates work to another Kettu session (another agent from ' +
+      'list_agents when it fits, e.g. a read-only review). Start one when asked for a review or ' +
+      'parallel work; offer one after substantial changes. Kettu reports when a turn ends, so ' +
+      'never poll; stop_session halts one and its nested subagents. Topic sessions.',
     'Workflows: ' +
       (flags.suggest
         ? 'for work that needs stages or spans platforms or modules, use list_workflows to find ' +

@@ -50,6 +50,7 @@ const TARGETS = {
   start_session: ['title'],
   read_session_history: [{ session: 'id' }],
   send_message: [{ session: 'id' }],
+  stop_session: [{ session: 'id' }],
   set_plan: [],
   report_problem: ['title'],
   browser_navigate: ['url'],

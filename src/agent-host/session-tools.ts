@@ -127,6 +127,12 @@ export interface SessionToolsDeps {
    * a queued prompt on at once as Send now does.
    */
   send(sessionId: string, text: string, from: FromSession, now: boolean): Promise<ToolDelivery>
+  /**
+   * Stops a session's active turn and clears its queued turns; when `cascade` is true, also stops
+   * nested subagents, descendant sessions, and running background tasks so archiving can succeed
+   * immediately afterward.
+   */
+  stop(sessionId: string, cascade: boolean): Promise<ToolStopResult>
   /** The sessions the caller started, for the limits. */
   started(callerId: string): ToolSession[]
   /** The limits the host's settings set now. */
@@ -171,6 +177,22 @@ export interface SessionToolsDeps {
 export interface ToolDelivery {
   delivered: 'sent' | 'queued' | 'steered' | 'interrupted'
   reason?: string
+}
+
+/** A stopped child session or nested subagent reported by `stop_session`. */
+export interface StoppedSessionRef {
+  id: string
+  title: string
+}
+
+/** Result of stopping a session and optionally cascading into its descendants. */
+export interface ToolStopResult {
+  stoppedTurn: boolean
+  clearedQueue: number
+  stoppedSubagents: StoppedSessionRef[]
+  stoppedSessions: StoppedSessionRef[]
+  stoppedTasks: string[]
+  alreadyIdle: boolean
 }
 
 /** The tool's view of a status; a session waiting to sign in reads as failed, which needs the user. */
@@ -230,6 +252,32 @@ export function canTarget(
   callerId: string,
 ): boolean {
   return session.id === callerId || session.startedBy === callerId
+}
+
+/**
+ * Whether `callerId` may stop `target`: strictly limited to sessions started by `callerId` or
+ * descendants of sessions started by `callerId` (never self, parent/ancestors, or unrelated
+ * sessions).
+ */
+export function canStop(
+  target: Pick<ToolSession, 'id' | 'startedBy' | 'parentId'>,
+  callerId: string,
+  lookup: (sessionId: string) => Pick<ToolSession, 'id' | 'startedBy' | 'parentId'> | null,
+): boolean {
+  if (target.id === callerId) return false
+  const visited = new Set<string>([target.id])
+  const queue: Pick<ToolSession, 'id' | 'startedBy' | 'parentId'>[] = [target]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    if (current.startedBy === callerId) return true
+    for (const nextId of [current.startedBy, current.parentId]) {
+      if (!nextId || nextId === callerId || visited.has(nextId)) continue
+      visited.add(nextId)
+      const ancestor = lookup(nextId)
+      if (ancestor) queue.push(ancestor)
+    }
+  }
+  return false
 }
 
 export interface StartCandidate {
@@ -378,6 +426,13 @@ const NOW: Schema = {
     'Sends it into the running turn, or stops that turn and sends it next where the agent cannot ' +
     'take it mid-turn. Only when the session must change course at once: it is heading the wrong ' +
     'way, must stop, or needs a decision now. Ordinary follow-ups wait in its queue.',
+}
+const CASCADE: Schema = {
+  type: 'boolean',
+  default: true,
+  description:
+    'Also stop nested subagents, descendant sessions, and running background work under this ' +
+    'session; true by default.',
 }
 const TIME: Schema = { type: 'string', format: 'date-time' }
 
@@ -644,6 +699,37 @@ export const SESSION_TOOLS: Tool[] = [
     }),
     annotations: { destructiveHint: false, openWorldHint: true },
   },
+  {
+    name: 'stop_session',
+    title: 'Stop session',
+    description:
+      'Stops a session you started (or its descendant). By default (cascade: true), also stops ' +
+      'nested subagents, descendant sessions, and running background tasks so archive_session ' +
+      'can succeed right away.',
+    inputSchema: object({ id: ID, cascade: CASCADE }, ['id']),
+    outputSchema: output({
+      id: ID,
+      title: { type: 'string' },
+      status: { type: 'string', enum: [...TOOL_STATUSES] },
+      cascade: { type: 'boolean' },
+      stopped_turn: { type: 'boolean' },
+      cleared_queue: { type: 'integer', minimum: 0 },
+      stopped_subagents: {
+        type: 'array',
+        items: object({ id: { type: 'string' }, title: { type: 'string' } }, ['id', 'title']),
+      },
+      stopped_sessions: {
+        type: 'array',
+        items: object({ id: { type: 'string' }, title: { type: 'string' } }, ['id', 'title']),
+      },
+      stopped_tasks: {
+        type: 'array',
+        items: { type: 'string' },
+      },
+      already_idle: { type: 'boolean' },
+    }),
+    annotations: { destructiveHint: false, openWorldHint: false },
+  },
 ]
 
 const TOOL_NAMES = new Set(SESSION_TOOLS.map((tool) => tool.name))
@@ -686,7 +772,8 @@ function notAllowed(): SessionToolError {
 function busy(session: ToolSession): SessionToolError {
   return new SessionToolError(
     'busy',
-    `"${titleOf(session)}" is ${toolStatus(session.status)}. Wait for its turn to end.`,
+    `"${titleOf(session)}" is ${toolStatus(session.status)}. ` +
+      'Stop it with stop_session or wait for its turn to end.',
   )
 }
 
@@ -702,7 +789,8 @@ function stillRunningHere(running: string[]): SessionToolError {
 function stillRunning(session: ToolSession, running: string[]): SessionToolError {
   return new SessionToolError(
     'busy',
-    `"${titleOf(session)}" still runs ${listed(running)}. Wait for it to end, then archive it.`,
+    `"${titleOf(session)}" still runs ${listed(running)}. ` +
+      'Stop it with stop_session (cascade: true) or wait for it to end, then archive it.',
   )
 }
 
@@ -848,6 +936,13 @@ function now(o: Args): boolean {
   return value
 }
 
+function cascadeArg(o: Args): boolean {
+  const value = o.cascade
+  if (value === undefined || value === null) return true
+  if (typeof value !== 'boolean') throw invalid('cascade must be true or false.')
+  return value
+}
+
 function titleOf(session: Pick<ToolSession, 'title'>): string {
   return session.title ?? 'Untitled session'
 }
@@ -970,6 +1065,8 @@ export class SessionTools {
         )
       case 'send_message':
         return this.send(caller, args(input, ['id', 'text', 'report', 'now']))
+      case 'stop_session':
+        return this.stop(caller, args(input, ['id', 'cascade']))
       case HISTORY_TOOL:
         return this.history(caller, args(input, ['id', 'before_turn', 'limit']))
       default:
@@ -1613,6 +1710,67 @@ export class SessionTools {
               ? `Could not send it now (${reason}); queued for ${label}, it goes when its turn ends.`
               : `Queued for ${label}; it goes when its turn ends.`
     return result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) })
+  }
+
+  private async stop(caller: Caller, o: Args): Promise<CallToolResult> {
+    const session = this.target(caller, id(o, true))
+    const cascade = cascadeArg(o)
+    if (session.id === caller.sessionId) {
+      throw new SessionToolError(
+        'not_allowed',
+        'You cannot stop your own session. Only sessions you started or their descendants can be stopped.',
+      )
+    }
+    if (!canStop(session, caller.sessionId, (sid) => this.deps.info(sid))) {
+      throw new SessionToolError(
+        'not_allowed',
+        'You can stop only sessions you started or their descendants.',
+      )
+    }
+    const outcome = await this.deps.stop(session.id, cascade)
+    const updated = this.deps.info(session.id) ?? session
+    const title = titleOf(updated)
+    const status = toolStatus(updated.status)
+    const label = `"${title}" (id: ${updated.id})`
+    const summaryParts: string[] = []
+    if (outcome.stoppedTurn) summaryParts.push('stopped its active turn')
+    if (outcome.clearedQueue > 0) {
+      summaryParts.push(`cleared ${count(outcome.clearedQueue, 'queued turn', 'queued turns')}`)
+    }
+    if (outcome.stoppedSubagents.length > 0) {
+      summaryParts.push(
+        `stopped ${count(outcome.stoppedSubagents.length, 'nested subagent', 'nested subagents')} ` +
+          `(${outcome.stoppedSubagents.map((item) => `"${item.title}" [${item.id}]`).join(', ')})`,
+      )
+    }
+    if (outcome.stoppedSessions.length > 0) {
+      summaryParts.push(
+        `stopped ${count(outcome.stoppedSessions.length, 'descendant session', 'descendant sessions')} ` +
+          `(${outcome.stoppedSessions.map((item) => `"${item.title}" [${item.id}]`).join(', ')})`,
+      )
+    }
+    if (outcome.stoppedTasks.length > 0) {
+      summaryParts.push(
+        `stopped ${count(outcome.stoppedTasks.length, 'background task', 'background tasks')} ` +
+          `(${outcome.stoppedTasks.map((name) => `"${name}"`).join(', ')})`,
+      )
+    }
+    const message =
+      outcome.alreadyIdle || summaryParts.length === 0
+        ? `${label} was already idle (status: ${status}; cascade: ${cascade ? 'on' : 'off'}).`
+        : `Stopped ${label} (status: ${status}; cascade: ${cascade ? 'on' : 'off'}): ${summaryParts.join('; ')}.`
+    return result(message, {
+      id: updated.id,
+      title,
+      status,
+      cascade,
+      stopped_turn: outcome.stoppedTurn,
+      cleared_queue: outcome.clearedQueue,
+      stopped_subagents: outcome.stoppedSubagents,
+      stopped_sessions: outcome.stoppedSessions,
+      stopped_tasks: outcome.stoppedTasks,
+      already_idle: outcome.alreadyIdle,
+    })
   }
 }
 

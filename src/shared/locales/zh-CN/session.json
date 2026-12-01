@@ -113,6 +113,7 @@
     "start_session": "开始新会话",
     "read_session_history": "读取会话历史",
     "send_message": "发送消息",
+    "stop_session": "停止会话",
     "set_plan": "更新计划",
     "report_problem": "起草问题报告",
     "browser_navigate": "打开网页",

@@ -351,10 +351,12 @@ import {
   combineReportTexts,
   reportText,
   toolAgentStatus,
+  type StoppedSessionRef,
   type ToolChoices,
   type ToolDelivery,
   type ToolMode,
   type ToolSession,
+  type ToolStopResult,
 } from './session-tools'
 import {
   defaultMode,
@@ -900,6 +902,8 @@ interface Turn {
   entryId: string | null
   /** Steered caller prompt entry that should trigger a completion report when this turn ends. */
   reportEntryId?: string
+  /** Set when `stop_session` cancels this turn so no redundant stop report wakes the caller. */
+  suppressReport?: boolean
   /** The window or device that sent the message, which a failed turn gives it back to. */
   portId: string | null
   ended: boolean
@@ -1725,6 +1729,12 @@ const CONNECTED: ReadonlySet<SessionStatus> = new Set([
   'starting',
   'auth_required',
   'ready',
+  'running',
+  'awaiting_permission',
+])
+
+const WORKING_STATUSES: ReadonlySet<SessionStatus> = new Set([
+  'starting',
   'running',
   'awaiting_permission',
 ])
@@ -18729,11 +18739,401 @@ export class SessionManager {
   }
 
   /**
+   * Stops a session's active turn and clears its queued turns via the host cancellation path.
+   * When `cascade` is true, also stops nested native subagents, descendant Kettu sessions, and
+   * running background tasks so a subsequent `archive_session` succeeds immediately.
+   */
+  async stopFromTool(sessionId: string, cascade = true): Promise<ToolStopResult> {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) {
+      return {
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }
+    }
+
+    const stoppedSubagents: StoppedSessionRef[] = []
+    const stoppedSessions: StoppedSessionRef[] = []
+    const stoppedTasks: string[] = []
+    let clearedQueue = 0
+
+    const descendants = cascade ? this.cascadeDescendants(sessionId) : []
+    const subagentRecords = descendants.filter((item) => item.origin === 'subagent')
+    const childSessionRecords = descendants.filter((item) => item.origin !== 'subagent')
+
+    // Clear queued prompts and scheduled continuations first so stopping a turn never
+    // immediately drains the next queued prompt.
+    for (const item of [...childSessionRecords, record]) {
+      clearedQueue += this.clearQueuedForStop(item.id)
+    }
+
+    const needsDetach = new Set<string>()
+    const stoppedSubagentRoots = new Set<string>()
+
+    if (cascade) {
+      // 1. Stop running nested native subagents, deepest first.
+      for (const subRecord of subagentRecords) {
+        const subLive = this.live.get(subRecord.id)
+        if (!subLive) continue
+        const subStatus = subLive.thread.session.status
+        const running =
+          subLive.childRunning ||
+          subLive.background ||
+          subLive.permissions.size > 0 ||
+          waitingCount(subLive) > 0 ||
+          WORKING_STATUSES.has(subStatus)
+        if (!running) continue
+
+        stoppedSubagents.push({
+          id: subLive.id,
+          title:
+            subLive.thread.session.subagent?.description ??
+            sanitizedTitle(subLive.thread.session.title ?? subLive.record.title) ??
+            t('session.untitled'),
+        })
+        const root = this.rootOf(subLive)
+        if (root) stoppedSubagentRoots.add(root.id)
+        this.clearPermissions(subLive, 'cancelled')
+        const canCancel = subLive.thread.session.subagent?.canCancel === true
+        if (canCancel && subLive.connection && subLive.record.acpSessionId) {
+          await subLive.connection.cancel(subLive.record.acpSessionId).catch((error: unknown) => {
+            if (root) needsDetach.add(root.id)
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not cancel subagent ${subLive.id}: ${(error as Error).message}`,
+            )
+          })
+        } else if (root) {
+          needsDetach.add(root.id)
+        }
+        // Converge local subagent state immediately so runningWork() and archive_session() do not
+        // stay blocked waiting on an asynchronous or missing agent idle notification.
+        if (
+          subLive.childRunning ||
+          subLive.background ||
+          WORKING_STATUSES.has(subLive.thread.session.status)
+        ) {
+          this.forceSubagentStopped(subLive)
+        }
+      }
+
+      // 2. Stop descendant Kettu sessions, deepest first.
+      for (const childRecord of childSessionRecords) {
+        const childLive = this.live.get(childRecord.id)
+        if (!childLive) continue
+        const childTasks = await this.stopBackgroundForStop(
+          childLive,
+          stoppedSubagentRoots.has(childLive.id),
+          needsDetach,
+        )
+        stoppedTasks.push(...childTasks)
+        const childTurnStopped = await this.stopLiveTurnForStop(childLive, true, needsDetach)
+        if (childTurnStopped || childTasks.length > 0) {
+          stoppedSessions.push({
+            id: childLive.id,
+            title:
+              childLive.record.customTitle ??
+              sanitizedTitle(childLive.thread.session.title ?? childLive.record.title) ??
+              t('session.untitled'),
+          })
+        }
+        if (needsDetach.has(childLive.id)) {
+          await this.detachAfterCascadeStop(childLive)
+          needsDetach.delete(childLive.id)
+        }
+        if (
+          childTasks.length > 0 ||
+          childLive.background ||
+          childLive.scheduled > 0 ||
+          childLive.thread.session.waitingBackground
+        ) {
+          this.endBackground(childLive)
+        }
+        this.refreshRelease(childLive)
+      }
+    }
+
+    // 3. Stop the target session itself.
+    const targetLive = this.live.get(sessionId)
+    let stoppedTurn = false
+    if (targetLive) {
+      let targetTasks: string[] = []
+      if (cascade) {
+        targetTasks = await this.stopBackgroundForStop(
+          targetLive,
+          stoppedSubagentRoots.has(targetLive.id),
+          needsDetach,
+        )
+        stoppedTasks.push(...targetTasks)
+      }
+      stoppedTurn = await this.stopLiveTurnForStop(targetLive, cascade, needsDetach)
+      if (cascade) {
+        if (needsDetach.has(targetLive.id)) {
+          await this.detachAfterCascadeStop(targetLive)
+          needsDetach.delete(targetLive.id)
+        }
+        if (
+          targetTasks.length > 0 ||
+          targetLive.background ||
+          targetLive.scheduled > 0 ||
+          targetLive.thread.session.waitingBackground
+        ) {
+          this.endBackground(targetLive)
+        }
+      }
+      this.refreshRelease(targetLive)
+    }
+
+    const alreadyIdle =
+      !stoppedTurn &&
+      clearedQueue === 0 &&
+      stoppedSubagents.length === 0 &&
+      stoppedSessions.length === 0 &&
+      stoppedTasks.length === 0
+
+    return {
+      stoppedTurn,
+      clearedQueue,
+      stoppedSubagents,
+      stoppedSessions,
+      stoppedTasks,
+      alreadyIdle,
+    }
+  }
+
+  /**
+   * Every descendant below `sessionId` linked by `parentId` or `startedBy`, deepest first.
+   */
+  private cascadeDescendants(sessionId: string): SessionRecord[] {
+    const byId = new Map<string, SessionRecord>()
+    for (const record of this.records.values()) byId.set(record.id, record)
+    for (const live of this.live.values()) byId.set(live.id, live.record)
+    const all = [...byId.values()]
+    const visited = new Set<string>([sessionId])
+    const out: SessionRecord[] = []
+    const visit = (parentId: string): void => {
+      for (const record of all) {
+        if (visited.has(record.id)) continue
+        if (record.parentId !== parentId && record.startedBy !== parentId) continue
+        visited.add(record.id)
+        visit(record.id)
+        out.push(record)
+      }
+    }
+    visit(sessionId)
+    return out
+  }
+
+  /** Clears queued prompts and scheduled continuations on `sessionId`; returns cleared prompt count. */
+  private clearQueuedForStop(sessionId: string): number {
+    this.dropContinue(sessionId)
+    const live = this.live.get(sessionId)
+    if (!live) {
+      const stored = this.records.get(sessionId)
+      const count = stored?.pendingInterSession?.length ?? 0
+      if (count > 0 && stored) {
+        delete stored.pendingInterSession
+        this.saveIndex()
+      }
+      return count
+    }
+    const queueCount = live.thread.session.queue.length
+    const interCount = live.pendingInterSession.length
+    const heldCount = live.heldFirst ? 1 : 0
+    const cleared = queueCount + interCount + heldCount
+    live.sendNext = false
+    live.sendNextInterSession = false
+    live.heldFirst = null
+    if (live.interSessionTimer) {
+      clearTimeout(live.interSessionTimer)
+      live.interSessionTimer = null
+    }
+    if (interCount > 0) live.pendingInterSession = []
+    if (queueCount > 0 || live.thread.session.queuePaused) {
+      this.update(live, { queue: [], queuePaused: false })
+    }
+    if (cleared > 0) {
+      this.persist(live)
+      this.touch(live.id)
+    }
+    return cleared
+  }
+
+  /** Stops running background tasks/commands on a live session and records any that need detach. */
+  private async stopBackgroundForStop(
+    live: Live,
+    hadStoppedSubagents: boolean,
+    needsDetach: Set<string>,
+  ): Promise<string[]> {
+    const stopped: string[] = []
+    const tasks = live.thread.session.background ?? []
+    const running = tasks.filter((task) => task.status === 'running')
+    const canStopTask = live.connection !== null && reportsTasks(live.connection)
+    let listedScheduled = 0
+    for (const task of running) {
+      if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') listedScheduled++
+      stopped.push(task.title)
+      if (canStopTask && live.record.acpSessionId) {
+        await live.connection!.stopTask!(live.record.acpSessionId, task.id).catch(
+          (error: unknown) => {
+            needsDetach.add(live.id)
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not stop background task ${task.id} in ${live.id}: ${(error as Error).message}`,
+            )
+          },
+        )
+      } else {
+        needsDetach.add(live.id)
+      }
+    }
+    const extraScheduled = Math.max(0, live.scheduled - listedScheduled)
+    if (extraScheduled > 0) {
+      stopped.push(extraScheduled === 1 ? '1 scheduled job' : `${extraScheduled} scheduled jobs`)
+      needsDetach.add(live.id)
+    }
+    if (
+      (live.background || (!live.turn && live.thread.session.waitingBackground === true)) &&
+      stopped.length === 0 &&
+      !hadStoppedSubagents
+    ) {
+      stopped.push('background work')
+      needsDetach.add(live.id)
+    }
+    return stopped
+  }
+
+  /** Cancels a live session's active turn, waiting requests, or pending first prompt. */
+  private async stopLiveTurnForStop(
+    live: Live,
+    cascade: boolean,
+    needsDetach: Set<string>,
+  ): Promise<boolean> {
+    const hadFirst = live.first !== null
+    if (hadFirst) live.first = null
+    const activeTurn = live.turn && !live.turn.ended ? live.turn : null
+    const hadWaiting = waitingCount(live) > 0
+    const wasWorking =
+      activeTurn !== null ||
+      live.agentTurn ||
+      hadFirst ||
+      hadWaiting ||
+      WORKING_STATUSES.has(live.thread.session.status)
+    if (!wasWorking) return false
+
+    if (hadWaiting) this.clearPermissions(live, 'cancelled')
+    if (activeTurn) {
+      activeTurn.suppressReport = true
+      const ended = new Promise<void>((resolve) => activeTurn.ends.push(resolve))
+      let cancelFailed = false
+      try {
+        await this.cancel(live.id)
+      } catch (error) {
+        cancelFailed = true
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not cancel turn of session ${live.id}: ${(error as Error).message}`,
+        )
+      }
+      if (!activeTurn.ended) {
+        if (cancelFailed || activeTurn.fallback === null) {
+          if (cascade) needsDetach.add(live.id)
+          else live.unansweredCancel = activeTurn
+          this.endTurn(live, activeTurn, 'cancelled', null)
+        } else {
+          await ended
+        }
+      }
+    } else {
+      if (
+        live.connection &&
+        live.record.acpSessionId &&
+        (live.agentTurn || live.thread.session.status === 'running')
+      ) {
+        await live.connection.cancel(live.record.acpSessionId).catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not cancel session ${live.id}: ${(error as Error).message}`,
+          )
+        })
+      }
+      live.agentTurn = false
+      if (WORKING_STATUSES.has(live.thread.session.status)) {
+        this.update(live, {
+          status: 'ready',
+          turnStartedAt: null,
+          turnStartUsed: null,
+          waitingBackground: false,
+        })
+        this.persist(live)
+        this.touch(live.id)
+      }
+    }
+    // Settle any remaining non-blocking permission cards after the turn ends.
+    if (waitingCount(live) > 0) this.clearPermissions(live, 'cancelled')
+    return true
+  }
+
+  /** Converges a stopped native subagent to idle locally so archive checks see it settled. */
+  private forceSubagentStopped(child: Live): void {
+    const now = this.now()
+    const startedAt = child.childStartedAt
+    child.childRunning = false
+    child.childStartedAt = null
+    child.background = false
+    child.backgroundListed = false
+    child.scheduled = 0
+    const info = child.thread.session.subagent ?? {
+      description: child.record.description ?? null,
+      canCancel: false,
+      stateKnown: true,
+      stopReason: null,
+    }
+    const changes: Partial<SessionView> = {
+      status: 'ready',
+      error: null,
+      updatedAt: now,
+      subagent: { ...info, stateKnown: true, stopReason: 'cancelled' },
+    }
+    if (startedAt !== null) {
+      this.closeOpenEntries(child)
+      this.emit(child, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'turn_end',
+            id: this.nextId(child),
+            stopReason: 'cancelled',
+            durationMs: Math.max(0, now - startedAt),
+            after: agentEntryBefore(child.thread),
+          },
+        },
+      ])
+    }
+    this.update(child, changes)
+    this.persist(child)
+    this.touch(child.id)
+  }
+
+  /** Detaches the backing agent connection after a cascade stop when uncancellable work remained. */
+  private async detachAfterCascadeStop(live: Live): Promise<void> {
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    if (live.connection && runtime?.init.capabilities.closeSession && this.canReopen(live)) {
+      await this.detachStale(live)
+    }
+  }
+
+  /**
    * Tells the session that started this one that a turn it asked for ended: one whose first
    * message (or a steered follow-up prompt) came from it without `report: false`. Not while the
    * session closes, which the user or the host chose.
    */
   private reportTurn(live: Live, turn: Turn, stopReason: StopReason | null): void {
+    if (turn.suppressReport) return
     const starterId = live.record.startedBy
     const entryId = turn.reportEntryId ?? turn.entryId
     if (!starterId || entryId === null || this.stopped || live.closing) return

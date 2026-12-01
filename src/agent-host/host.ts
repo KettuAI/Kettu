@@ -1804,6 +1804,7 @@ export class AgentHost {
         held: (sessionId) => this.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
+        stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         started: (callerId) => this.sessions.startedBy(callerId),
         limits: () => this.settings.startedSessions,
         name: (sessionId) => this.sessions.toolName(sessionId),
