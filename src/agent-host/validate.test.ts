@@ -1105,6 +1105,22 @@ describe('createValidators', () => {
     rejects(() =>
       write({ projectPath: '/p', path: 'a.ts', text: 'x'.repeat(1024 * 1024 + 1), version: null }),
     )
+    expect(
+      write({
+        projectPath: '/p',
+        path: 'report.html',
+        text: 'x'.repeat(2_500_000),
+        version: null,
+      }),
+    ).toMatchObject({ path: 'report.html', version: null })
+    rejects(() =>
+      write({
+        projectPath: '/p',
+        path: 'report.html',
+        text: 'x'.repeat(10_000_001),
+        version: null,
+      }),
+    )
   })
 
   it('checks the paths of file operations', () => {

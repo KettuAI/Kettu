@@ -3201,9 +3201,31 @@ li[data-row-exit='dust'] > * {
   background: var(--bg-hover);
   color: var(--text-secondary);
 }
+.kp-doc__note[data-tone='warning'] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
 .kp-doc__note[data-tone='error'] {
   background: var(--danger-tint);
   color: var(--danger);
+}
+.kp-doc__note-dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  transition: background-color 120ms ease;
+}
+.kp-doc__note-dismiss:hover {
+  background: var(--bg-hover);
+}
+.kp-doc__note-dismiss:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .kp-doc__hint {
   position: absolute;

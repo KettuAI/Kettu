@@ -10,6 +10,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT } from '@shared/files'
 import { copyName, FilesService } from './files'
 import { createExec, type Exec } from './git/exec'
 import { tempFolder } from './testing/temp'
@@ -525,5 +526,116 @@ describe('FilesService nested repositories', () => {
     const listed = await files.list(root)
     expect(listed.paths).toEqual(['README.md', 'api/server.ts'])
     expect(listed.truncated).toBe(false)
+  })
+})
+
+describe('FilesService read and write size limits', () => {
+  it('raises the read and write limit to 10 MB for HTML files while keeping 1 MB for other files', async () => {
+    const { root, files } = await setup()
+    const htmlMedium = 'a'.repeat(2_500_000)
+    const htmlUpper = 'b'.repeat(HTML_PREVIEW_LIMIT)
+    const htmlTooLarge = 'c'.repeat(HTML_PREVIEW_LIMIT + 1)
+    const plainTooLarge = 'd'.repeat(FILE_READ_LIMIT + 1)
+
+    await writeFile(path.join(root, 'report.html'), htmlMedium)
+    await writeFile(path.join(root, 'PAGE.HTM'), htmlUpper)
+    await writeFile(path.join(root, 'oversize.html'), htmlTooLarge)
+    await writeFile(path.join(root, 'notes.txt'), plainTooLarge)
+    await writeFile(path.join(root, 'backup.html.bak'), plainTooLarge)
+
+    const mediumRead = await files.read(root, 'report.html')
+    expect(mediumRead.kind).toBe('text')
+    if (mediumRead.kind === 'text') {
+      expect(mediumRead.size).toBe(2_500_000)
+      expect(mediumRead.editable).toBe(true)
+    }
+
+    const upperRead = await files.read(root, 'PAGE.HTM')
+    expect(upperRead.kind).toBe('text')
+    if (upperRead.kind === 'text') {
+      expect(upperRead.size).toBe(HTML_PREVIEW_LIMIT)
+    }
+
+    expect(await files.read(root, 'oversize.html')).toEqual({
+      kind: 'too-large',
+      path: 'oversize.html',
+      size: HTML_PREVIEW_LIMIT + 1,
+      limit: HTML_PREVIEW_LIMIT,
+    })
+
+    // Non-HTML files remain capped at FILE_READ_LIMIT (1 MB).
+    expect(await files.read(root, 'notes.txt')).toEqual({
+      kind: 'too-large',
+      path: 'notes.txt',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+    expect(await files.read(root, 'backup.html.bak')).toEqual({
+      kind: 'too-large',
+      path: 'backup.html.bak',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+
+    // Agent-owned HTML files read through readAllowed follow the same HTML vs non-HTML limits.
+    const allowedHtml = await files.readAllowed(
+      path.join(root, 'report.html'),
+      path.join(root, 'report.html'),
+    )
+    expect(allowedHtml.kind).toBe('text')
+    expect(
+      await files.readAllowed(path.join(root, 'oversize.html'), path.join(root, 'oversize.html')),
+    ).toEqual({
+      kind: 'too-large',
+      path: path.join(root, 'oversize.html'),
+      size: HTML_PREVIEW_LIMIT + 1,
+      limit: HTML_PREVIEW_LIMIT,
+    })
+    expect(
+      await files.readAllowed(path.join(root, 'notes.txt'), path.join(root, 'notes.txt')),
+    ).toEqual({
+      kind: 'too-large',
+      path: path.join(root, 'notes.txt'),
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+
+    // Saving edits on a 2.5 MB HTML file succeeds, while > 10 MB HTML and > 1 MB non-HTML fail.
+    if (mediumRead.kind === 'text') {
+      const updated = `${htmlMedium}\n`
+      const written = await files.write(root, 'report.html', updated, mediumRead.version)
+      expect(written.size).toBe(updated.length)
+    }
+    await rejectsWith(files.write(root, 'report.html', htmlTooLarge, null), 'invalid_params')
+    await rejectsWith(files.write(root, 'notes.txt', plainTooLarge, null), 'invalid_params')
+  })
+
+  it('respects custom htmlRead limits when configured for tests', async () => {
+    const base = await realpath(await tempFolder('kettu-files-limits-'))
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { read: 10, htmlRead: 50 },
+    })
+    await writeFile(path.join(base, 'a.txt'), 'x'.repeat(11))
+    await writeFile(path.join(base, 'a.html'), 'x'.repeat(50))
+    await writeFile(path.join(base, 'b.html'), 'x'.repeat(51))
+
+    expect(await files.read(base, 'a.txt')).toEqual({
+      kind: 'too-large',
+      path: 'a.txt',
+      size: 11,
+      limit: 10,
+    })
+    expect((await files.read(base, 'a.html')).kind).toBe('text')
+    expect(await files.read(base, 'b.html')).toEqual({
+      kind: 'too-large',
+      path: 'b.html',
+      size: 51,
+      limit: 50,
+    })
   })
 })

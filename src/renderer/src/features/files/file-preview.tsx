@@ -12,7 +12,9 @@ import {
   type RefObject,
 } from 'react'
 import {
+  Alert02Icon,
   BrowserIcon,
+  Cancel01Icon,
   CodeIcon,
   Comment01Icon,
   FileNotFoundIcon,
@@ -26,6 +28,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { isLargeHtmlPreview } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { compareVersions } from '@shared/market-publish'
 import {
@@ -181,6 +184,18 @@ export function FilePreview({
     at: AnchorBox
   } | null>(null)
   const activeDraftPop = draftPop?.path === file.path ? draftPop : null
+  const largeHtmlKey = `${projectPath}\0${file.path}`
+  const [dismissedLargeHtml, setDismissedLargeHtml] = useState<ReadonlySet<string>>(() => new Set())
+  const showLargeHtmlBanner =
+    isLargeHtmlPreview(relPath, file.content) && !dismissedLargeHtml.has(largeHtmlKey)
+  const dismissLargeHtmlBanner = useCallback(() => {
+    setDismissedLargeHtml((current) => {
+      if (current.has(largeHtmlKey)) return current
+      const next = new Set(current)
+      next.add(largeHtmlKey)
+      return next
+    })
+  }, [largeHtmlKey])
 
   // Auto-save when leaving the window or switching away from this file.
   useEffect(() => {
@@ -399,6 +414,9 @@ export function FilePreview({
         {change && <ChangeBadge status={change} />}
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
+      {showLargeHtmlBanner && file.content?.kind === 'text' && (
+        <LargeHtmlBanner size={file.content.size} onDismiss={dismissLargeHtmlBanner} />
+      )}
       <div className="kp-doc__body">
         <Body
           projectPath={projectPath}
@@ -625,6 +643,27 @@ function Bar({ tone, children }: { tone: 'notice' | 'error' | 'muted'; children:
   return (
     <div role={tone === 'muted' ? undefined : 'status'} className="kp-doc__note" data-tone={tone}>
       {children}
+    </div>
+  )
+}
+
+/** Dismissible top warning banner for HTML files between 2 MB and 10 MB. */
+export function LargeHtmlBanner({ size, onDismiss }: { size: number; onDismiss: () => void }) {
+  const { t } = useTranslation('files')
+  return (
+    <div role="status" data-large-html-banner="" className="kp-doc__note" data-tone="warning">
+      <PaneIcon icon={Alert02Icon} size={14} />
+      <span className="min-w-0 flex-1">{t('preview.largeHtmlNotice', { size: bytes(size) })}</span>
+      <button
+        type="button"
+        data-large-html-dismiss=""
+        className="kp-doc__note-dismiss"
+        aria-label={t('preview.dismissNotice')}
+        title={t('preview.dismissNotice')}
+        onClick={onDismiss}
+      >
+        <PaneIcon icon={Cancel01Icon} size={12} />
+      </button>
     </div>
   )
 }

@@ -245,6 +245,18 @@ describe('HtmlPreviews', () => {
     expect(reached).toBe(false)
   })
 
+  it('serves HTML files larger than 2 MB over the loopback preview server', async () => {
+    const { previews, root, port } = await setup()
+    const payload = `<!doctype html><html><body>${'x'.repeat(2_500_000)}</body></html>`
+    await writeFile(path.join(root, 'large-report.html'), payload)
+    const url = new URL(await previews.url('s1', 'large-report.html'))
+    const answer = await send(port, url.pathname)
+    expect(answer.status).toBe(200)
+    expect(answer.type).toBe('text/html; charset=utf-8')
+    expect(answer.headers['content-length']).toBe(String(Buffer.byteLength(payload)))
+    expect(answer.body.length).toBe(payload.length)
+  })
+
   it('stops with every token', async () => {
     const { previews, url, port } = await setup()
     await previews.stop()
