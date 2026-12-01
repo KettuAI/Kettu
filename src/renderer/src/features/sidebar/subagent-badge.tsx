@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { GitBranchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -31,14 +32,18 @@ export function SubagentBadge({
   parent,
   subagents,
   onOpen,
+  onPopupOpenChange,
 }: {
   parent: SessionSummary
   subagents: SessionSummary[]
   /** The badge's list opened, taking the place of the row's own card. */
   onOpen: () => void
+  /** Reports open/close transitions so the owning row can hold spacing without `:has()`. */
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
+  const [mounted, setMounted] = useState(false)
   const listed = listedSubagents(subagents, showFinished)
   if (listed.length === 0) return null
   const running = listed.filter(subagentRunning).length
@@ -48,7 +53,18 @@ export function SubagentBadge({
     : t('subagents.count', { count: listed.length })
 
   return (
-    <HoverCard onOpenChange={(open) => open && onOpen()}>
+    <HoverCard
+      onOpenChange={(open) => {
+        if (open) {
+          setMounted(true)
+          onOpen()
+        }
+        onPopupOpenChange?.(open)
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setMounted(false)
+      }}
+    >
       <HoverCardTrigger
         delay={300}
         closeDelay={200}
@@ -66,30 +82,37 @@ export function SubagentBadge({
         {count}
         {running > 0 && <RingSpinner aria-hidden className="size-[9px] border-[1.25px]" />}
       </HoverCardTrigger>
-      <HoverCardContent side="bottom" align="center" sideOffset={12} className="w-[300px] p-[5px]">
-        <div className="flex items-center px-2 pt-1.5 pb-1">
-          <span className="flex-1 text-small font-medium text-tertiary">
-            {t('subagents.title')}
-          </span>
-          {running > 0 && (
-            <span className="text-caption text-tertiary tabular-nums">
-              {t('subagents.runningShort', { count: running })}
+      {mounted && (
+        <HoverCardContent
+          side="bottom"
+          align="center"
+          sideOffset={12}
+          className="w-[300px] p-[5px]"
+        >
+          <div className="flex items-center px-2 pt-1.5 pb-1">
+            <span className="flex-1 text-small font-medium text-tertiary">
+              {t('subagents.title')}
             </span>
-          )}
-        </div>
-        <ul className="flex flex-col">
-          {listed.map((child) => (
-            <li key={child.id}>
-              <SubagentItem parent={parent} child={child} />
-            </li>
-          ))}
-        </ul>
-        <div role="separator" className="mx-[3px] my-[5px] h-px bg-(--border-subtle)" />
-        <label className="flex h-[30px] items-center gap-[9px] rounded-tile px-2 text-[13.5px] text-primary">
-          <span className="min-w-0 flex-1 truncate">{t('subagents.showFinished')}</span>
-          <Switch size="sm" checked={showFinished} onCheckedChange={setShowFinishedSubagents} />
-        </label>
-      </HoverCardContent>
+            {running > 0 && (
+              <span className="text-caption text-tertiary tabular-nums">
+                {t('subagents.runningShort', { count: running })}
+              </span>
+            )}
+          </div>
+          <ul className="flex flex-col">
+            {listed.map((child) => (
+              <li key={child.id}>
+                <SubagentItem parent={parent} child={child} />
+              </li>
+            ))}
+          </ul>
+          <div role="separator" className="mx-[3px] my-[5px] h-px bg-(--border-subtle)" />
+          <label className="flex h-[30px] items-center gap-[9px] rounded-tile px-2 text-[13.5px] text-primary">
+            <span className="min-w-0 flex-1 truncate">{t('subagents.showFinished')}</span>
+            <Switch size="sm" checked={showFinished} onCheckedChange={setShowFinishedSubagents} />
+          </label>
+        </HoverCardContent>
+      )}
     </HoverCard>
   )
 }

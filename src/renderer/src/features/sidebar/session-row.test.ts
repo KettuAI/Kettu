@@ -15,21 +15,45 @@ import type { SessionNode } from '@renderer/stores/sessions'
 interface ContextMenuCapture {
   open: boolean | undefined
   onOpenChange?: (open: boolean, details?: { event?: { type?: string } }) => void
+  onOpenChangeComplete?: (open: boolean) => void
 }
 
 interface DropdownMenuCapture {
   open: boolean | undefined
   onOpenChange?: (open: boolean) => void
+  onOpenChangeComplete?: (open: boolean) => void
+}
+
+interface HoverCardCapture {
+  open: boolean | undefined
+  onOpenChange?: (open: boolean) => void
+  onOpenChangeComplete?: (open: boolean) => void
+}
+
+interface HoverCardTriggerCapture {
+  onPointerEnter?: (event?: { pointerType?: string }) => void
+  onPointerLeave?: () => void
+}
+
+interface BadgePopupCapture {
+  onPopupOpenChange?: (open: boolean) => void
 }
 
 const contextMenuRef: { current: ContextMenuCapture | null } = { current: null }
 const dropdownMenuRef: { current: DropdownMenuCapture | null } = { current: null }
+const hoverCardRef: { current: HoverCardCapture | null } = { current: null }
+const hoverCardTriggerRef: { current: HoverCardTriggerCapture | null } = { current: null }
+const worktreeBadgeRef: { current: BadgePopupCapture | null } = { current: null }
+const prBadgeRef: { current: BadgePopupCapture | null } = { current: null }
+const subagentBadgeRef: { current: BadgePopupCapture | null } = { current: null }
 const openSessionMock = vi.fn()
+const prefetchOutputsMock = vi.fn()
 
 interface MockViewState {
   main: { kind: 'session'; sessionId: string } | { kind: 'new'; agentId: null; noProject: false }
   settings: { open: boolean }
   sidebarDrawer: boolean
+  showFinishedSubagents: boolean
   expandedParents: Record<string, boolean>
   layout: {
     kind: 'pane'
@@ -43,6 +67,7 @@ const mockViewStore = create<MockViewState>()(() => ({
   main: { kind: 'new', agentId: null, noProject: false },
   settings: { open: false },
   sidebarDrawer: true,
+  showFinishedSubagents: false,
   expandedParents: {},
   layout: {
     kind: 'pane',
@@ -85,13 +110,15 @@ vi.mock('@renderer/components/ui/context-menu', () => ({
   ContextMenu: ({
     open,
     onOpenChange,
+    onOpenChangeComplete,
     children,
   }: {
     open?: boolean
     onOpenChange?: (open: boolean, details?: { event?: { type?: string } }) => void
+    onOpenChangeComplete?: (open: boolean) => void
     children?: ReactNode
   }) => {
-    contextMenuRef.current = { open, onOpenChange }
+    contextMenuRef.current = { open, onOpenChange, onOpenChangeComplete }
     return createElement('div', { 'data-context-menu': open ? 'open' : 'closed' }, children)
   },
   ContextMenuContent: ({ children }: { children?: ReactNode }) =>
@@ -103,13 +130,15 @@ vi.mock('@renderer/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({
     open,
     onOpenChange,
+    onOpenChangeComplete,
     children,
   }: {
     open?: boolean
     onOpenChange?: (open: boolean) => void
+    onOpenChangeComplete?: (open: boolean) => void
     children?: ReactNode
   }) => {
-    dropdownMenuRef.current = { open, onOpenChange }
+    dropdownMenuRef.current = { open, onOpenChange, onOpenChangeComplete }
     return createElement('div', { 'data-dropdown-menu': open ? 'open' : 'closed' }, children)
   },
   DropdownMenuContent: ({ children }: { children?: ReactNode }) =>
@@ -119,9 +148,34 @@ vi.mock('@renderer/components/ui/dropdown-menu', () => ({
 }))
 
 vi.mock('@renderer/components/ui/hover-card', () => ({
-  HoverCard: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  HoverCardContent: () => null,
-  HoverCardTrigger: ({ render }: { render?: ReactElement }) => render ?? null,
+  HoverCard: ({
+    open,
+    onOpenChange,
+    onOpenChangeComplete,
+    children,
+  }: {
+    open?: boolean
+    onOpenChange?: (open: boolean) => void
+    onOpenChangeComplete?: (open: boolean) => void
+    children?: ReactNode
+  }) => {
+    hoverCardRef.current = { open, onOpenChange, onOpenChangeComplete }
+    return createElement('div', { 'data-hover-card': open ? 'open' : 'closed' }, children)
+  },
+  HoverCardContent: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-hover-card-content': '' }, children),
+  HoverCardTrigger: ({
+    render,
+    onPointerEnter,
+    onPointerLeave,
+  }: {
+    render?: ReactElement
+    onPointerEnter?: (event?: { pointerType?: string }) => void
+    onPointerLeave?: () => void
+  }) => {
+    hoverCardTriggerRef.current = { onPointerEnter, onPointerLeave }
+    return render ?? null
+  },
 }))
 
 vi.mock('@renderer/features/shell/glyph', () => ({
@@ -204,16 +258,30 @@ vi.mock('./rename-hints', () => ({ RenameHints: () => null }))
 vi.mock('./rename-scope', () => ({ useRenameHints: () => false }))
 vi.mock('./row-exit', () => ({ isReturning: () => false, rowVariants: () => ({}) }))
 vi.mock('./row-badges', () => ({ badgeInUse: () => false }))
-vi.mock('./row-status', () => ({ rowStatus: () => 'running' }))
+vi.mock('./row-status', () => ({
+  hasSessionIndicator: (status: { running?: boolean } | null | undefined) =>
+    Boolean(status?.running),
+  rowStatus: () => ({
+    waiting: 0,
+    failed: false,
+    running: true,
+    background: null,
+    starting: false,
+    unread: false,
+  }),
+}))
 vi.mock('./session-cache', () => ({
   cacheGone: () => false,
   useGoneLabel: () => null,
   useSessionCache: () => null,
 }))
-vi.mock('./session-card', () => ({ SessionCard: () => null }))
+vi.mock('./session-card', () => ({
+  SessionCard: () => createElement('div', { 'data-session-card': '' }),
+}))
 vi.mock('./session-indicator', () => ({
   RowBody: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
-  RowEnd: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+  RowEnd: ({ children, empty }: { children?: ReactNode; empty?: boolean }) =>
+    createElement('span', { 'data-row-end': '', 'data-empty': empty ? '' : undefined }, children),
   SessionIndicator: () => null,
 }))
 vi.mock('./session-menu', () => ({
@@ -226,11 +294,26 @@ vi.mock('./session-menu-model', () => ({
   runSessionMenuAccelerator: vi.fn(),
 }))
 vi.mock('@renderer/features/session/worktree/worktree-tag', () => ({
-  WorktreeRowMark: () => null,
+  WorktreeRowMark: ({ onPopupOpenChange }: { onPopupOpenChange?: (open: boolean) => void }) => {
+    worktreeBadgeRef.current = { onPopupOpenChange }
+    return createElement('span', { 'data-worktree-mark': '' })
+  },
 }))
-vi.mock('./pr-badge', () => ({ PrBadge: () => null }))
-vi.mock('./subagent-badge', () => ({ SubagentBadge: () => null }))
-vi.mock('./use-outputs', () => ({ prefetchOutputs: vi.fn() }))
+vi.mock('./pr-badge', () => ({
+  PrBadge: ({ onPopupOpenChange }: { onPopupOpenChange?: (open: boolean) => void }) => {
+    prBadgeRef.current = { onPopupOpenChange }
+    return createElement('span', { 'data-pr-badge': '' })
+  },
+}))
+vi.mock('./subagent-badge', () => ({
+  SubagentBadge: ({ onPopupOpenChange }: { onPopupOpenChange?: (open: boolean) => void }) => {
+    subagentBadgeRef.current = { onPopupOpenChange }
+    return createElement('span', { 'data-subagent-badge': '' })
+  },
+}))
+vi.mock('./use-outputs', () => ({
+  prefetchOutputs: (...args: unknown[]) => prefetchOutputsMock(...args),
+}))
 vi.mock('./use-renaming', () => ({
   useRenaming: () => ({
     renaming: false,
@@ -538,11 +621,18 @@ beforeEach(() => {
   ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   contextMenuRef.current = null
   dropdownMenuRef.current = null
+  hoverCardRef.current = null
+  hoverCardTriggerRef.current = null
+  worktreeBadgeRef.current = null
+  prBadgeRef.current = null
+  subagentBadgeRef.current = null
   openSessionMock.mockReset()
+  prefetchOutputsMock.mockReset()
   mockViewStore.setState({
     main: { kind: 'new', agentId: null, noProject: false },
     settings: { open: false },
     sidebarDrawer: true,
+    showFinishedSubagents: false,
     expandedParents: {},
   })
 })
@@ -676,5 +766,191 @@ describe('SessionRow mobile drawer menu and touch long-press guards (#3398)', ()
     })
     expect(openSessionMock).toHaveBeenCalledTimes(1)
     expect(openSessionMock).toHaveBeenCalledWith('run-1', '/tmp/project')
+  })
+})
+
+function setupFakeWindow() {
+  const { doc, container } = createFakeDom()
+  const win = {
+    document: doc,
+    navigator: { userAgent: 'node' },
+    HTMLElement: FakeElementBase,
+    SVGElement: FakeElementBase,
+    Element: FakeElementBase,
+    Node: FakeNodeBase,
+    Document: FakeDocumentBase,
+    HTMLIFrameElement: FakeElementBase,
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout: (fn: TimerHandler, delay?: number) =>
+      globalThis.setTimeout(fn as () => void, delay),
+    clearTimeout: (id?: number) => globalThis.clearTimeout(id),
+  }
+  doc.defaultView = win
+  vi.stubGlobal('window', win)
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('Node', FakeNodeBase)
+  vi.stubGlobal('Element', FakeElementBase)
+  vi.stubGlobal('HTMLElement', FakeElementBase)
+  vi.stubGlobal('Document', FakeDocumentBase)
+  vi.stubGlobal('HTMLIFrameElement', FakeElementBase)
+  return { doc, container }
+}
+
+describe('SessionRow hover prefetch debounce, row data attributes, and lazy popovers (#3498)', () => {
+  it('cancels outputs prefetch on fast cursor sweeps and fires once after hovering past the dwell delay', async () => {
+    const { container } = setupFakeWindow()
+    const { SessionRow } = await import('./session-row')
+    const { HOVER_OUTPUTS_PREFETCH_DELAY_MS } = await import('./use-hover-prefetch')
+
+    root = createRoot(container as unknown as Element)
+    const node = makeNode('sess-sweep')
+    node.summary.updatedAt = 4200
+    act(() => {
+      root!.render(createElement(SessionRow, { node, tabStopId: null }))
+    })
+
+    // Fast sweep across the row: entering and leaving before dwell delay fires zero RPCs.
+    act(() => {
+      hoverCardTriggerRef.current?.onPointerEnter?.({ pointerType: 'mouse' })
+      vi.advanceTimersByTime(HOVER_OUTPUTS_PREFETCH_DELAY_MS - 50)
+      hoverCardTriggerRef.current?.onPointerLeave?.()
+      vi.advanceTimersByTime(500)
+    })
+    expect(prefetchOutputsMock).not.toHaveBeenCalled()
+
+    // Touch pointer enter never triggers hover outputs prefetch.
+    act(() => {
+      hoverCardTriggerRef.current?.onPointerEnter?.({ pointerType: 'touch' })
+      vi.advanceTimersByTime(500)
+    })
+    expect(prefetchOutputsMock).not.toHaveBeenCalled()
+
+    // Clicking the row cancels any pending dwell prefetch.
+    const rowButton = findNode(container, (el) => el.hasAttribute('data-sidebar-row'))
+    act(() => {
+      hoverCardTriggerRef.current?.onPointerEnter?.({ pointerType: 'mouse' })
+      vi.advanceTimersByTime(HOVER_OUTPUTS_PREFETCH_DELAY_MS - 50)
+      dispatch(rowButton!, 'pointerdown', { pointerType: 'mouse' })
+      vi.advanceTimersByTime(500)
+    })
+    expect(prefetchOutputsMock).not.toHaveBeenCalled()
+
+    // Dwelling on the row triggers prefetchOutputs exactly once at the delay threshold.
+    act(() => {
+      hoverCardTriggerRef.current?.onPointerEnter?.({ pointerType: 'mouse' })
+      vi.advanceTimersByTime(HOVER_OUTPUTS_PREFETCH_DELAY_MS - 1)
+    })
+    expect(prefetchOutputsMock).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(prefetchOutputsMock).toHaveBeenCalledTimes(1)
+    expect(prefetchOutputsMock).toHaveBeenCalledWith({ id: 'sess-sweep', updatedAt: 4200 })
+
+    // Unmounting cancels any subsequent pending prefetch.
+    prefetchOutputsMock.mockReset()
+    act(() => {
+      hoverCardTriggerRef.current?.onPointerEnter?.({ pointerType: 'mouse' })
+      vi.advanceTimersByTime(50)
+      root!.unmount()
+      root = null
+      vi.advanceTimersByTime(500)
+    })
+    expect(prefetchOutputsMock).not.toHaveBeenCalled()
+  })
+
+  it('sets explicit data-has-tools, data-has-badges, and data-badge-open attributes and mounts popover content lazily', async () => {
+    const { container } = setupFakeWindow()
+    const { SessionRow } = await import('./session-row')
+
+    root = createRoot(container as unknown as Element)
+    const plainNode = makeNode('sess-plain')
+    act(() => {
+      root!.render(createElement(SessionRow, { node: plainNode, tabStopId: null }))
+    })
+
+    const isChatRow = (el: FakeDomNode) =>
+      (el.getAttribute('class') ?? el.className).split(/\s+/).includes('ui-as-chat-row')
+
+    const plainRow = findNode(container, isChatRow)
+    expect(plainRow?.hasAttribute('data-has-tools')).toBe(true)
+    expect(plainRow?.hasAttribute('data-has-badges')).toBe(false)
+    expect(plainRow?.hasAttribute('data-badge-open')).toBe(false)
+
+    // Popover and menu contents stay unmounted while closed.
+    expect(findNode(container, (el) => el.hasAttribute('data-hover-card-content'))).toBeUndefined()
+    expect(findNode(container, (el) => el.hasAttribute('data-session-card'))).toBeUndefined()
+    expect(findNode(container, (el) => el.hasAttribute('data-context-content'))).toBeUndefined()
+    expect(findNode(container, (el) => el.hasAttribute('data-dropdown-content'))).toBeUndefined()
+
+    // Opening the HoverCard mounts its content; completing close unmounts it again.
+    act(() => {
+      hoverCardRef.current?.onOpenChange?.(true)
+    })
+    expect(findNode(container, (el) => el.hasAttribute('data-hover-card-content'))).toBeDefined()
+    expect(findNode(container, (el) => el.hasAttribute('data-session-card'))).toBeDefined()
+
+    act(() => {
+      hoverCardRef.current?.onOpenChange?.(false)
+      hoverCardRef.current?.onOpenChangeComplete?.(false)
+    })
+    expect(findNode(container, (el) => el.hasAttribute('data-hover-card-content'))).toBeUndefined()
+    expect(findNode(container, (el) => el.hasAttribute('data-session-card'))).toBeUndefined()
+
+    // Badged row with worktree + PR exposes data-has-badges and tracks overlapping badge popups.
+    const badgedNode = makeNode('sess-badged')
+    badgedNode.summary = {
+      ...badgedNode.summary,
+      worktree: { path: '/tmp/wt', branch: 'feat/perf' },
+      prs: [
+        {
+          url: 'https://github.com/KettuAI/Kettu/pull/3498',
+          owner: 'KettuAI',
+          repo: 'Kettu',
+          number: 3498,
+          state: 'open',
+          failing: false,
+        },
+      ],
+    } as SessionSummary
+    act(() => {
+      root!.render(createElement(SessionRow, { node: badgedNode, tabStopId: null }))
+    })
+    const badgedRow = findNode(container, isChatRow)
+    expect(badgedRow?.hasAttribute('data-has-badges')).toBe(true)
+    expect(badgedRow?.hasAttribute('data-badge-open')).toBe(false)
+
+    act(() => {
+      worktreeBadgeRef.current?.onPopupOpenChange?.(true)
+    })
+    expect(badgedRow?.hasAttribute('data-badge-open')).toBe(true)
+
+    // Switching from one badge popup to another keeps data-badge-open until all close.
+    act(() => {
+      prBadgeRef.current?.onPopupOpenChange?.(true)
+      worktreeBadgeRef.current?.onPopupOpenChange?.(false)
+    })
+    expect(badgedRow?.hasAttribute('data-badge-open')).toBe(true)
+
+    act(() => {
+      prBadgeRef.current?.onPopupOpenChange?.(false)
+    })
+    expect(badgedRow?.hasAttribute('data-badge-open')).toBe(false)
+
+    // Finished-only subagents set data-has-badges only when showFinishedSubagents is enabled.
+    const subagentNode = makeNode('sess-sub')
+    subagentNode.subagents = [{ ...makeNode('sub-1').summary, status: 'ready' } as SessionSummary]
+    act(() => {
+      root!.render(createElement(SessionRow, { node: subagentNode, tabStopId: null }))
+    })
+    const subRow = findNode(container, isChatRow)
+    expect(subRow?.hasAttribute('data-has-badges')).toBe(false)
+
+    act(() => {
+      mockViewStore.setState({ showFinishedSubagents: true })
+    })
+    expect(subRow?.hasAttribute('data-has-badges')).toBe(true)
   })
 })

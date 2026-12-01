@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 import type { StillRunning } from '@shared/agent-host'
+import type { KnownExpiry } from '@shared/prompt-cache'
 import type { SessionNode } from '@renderer/stores/sessions'
 
 /** What runs on after a turn: background commands, monitors, schedules, sub-agents, or unnamed tasks. */
@@ -86,6 +87,19 @@ export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
     starting: own.starting,
     unread: own.unread || node.children.some((child) => child.summary.attention === 'unread'),
   }
+}
+
+/** Whether `SessionIndicator` renders a visible status mark for this row state. */
+export function hasSessionIndicator(status: RowStatus, expiring: KnownExpiry | null): boolean {
+  return (
+    status.waiting > 0 ||
+    status.failed ||
+    status.running ||
+    Boolean(status.background) ||
+    status.starting ||
+    Boolean(expiring) ||
+    status.unread
+  )
 }
 
 /** What runs on, in words: "2 sub-agents, 1 command". */

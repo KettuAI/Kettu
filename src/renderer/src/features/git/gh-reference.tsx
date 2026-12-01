@@ -922,18 +922,31 @@ export function ReferenceHoverCard({
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
+  const [mounted, setMounted] = useState(Boolean(open))
+  if (open && !mounted) setMounted(true)
   return (
-    <HoverCard open={open} onOpenChange={onOpenChange}>
+    <HoverCard
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setMounted(true)
+        onOpenChange?.(next)
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) setMounted(false)
+      }}
+    >
       <HoverCardTrigger render={trigger} delay={400} />
-      <HoverCardContent
-        side={side}
-        align={align}
-        sideOffset={sideOffset}
-        anchor={anchor}
-        className={REFERENCE_CARD_CLASS}
-      >
-        <ReferenceCard reference={reference} hostId={hostId} sessionId={sessionId} />
-      </HoverCardContent>
+      {mounted && (
+        <HoverCardContent
+          side={side}
+          align={align}
+          sideOffset={sideOffset}
+          anchor={anchor}
+          className={REFERENCE_CARD_CLASS}
+        >
+          <ReferenceCard reference={reference} hostId={hostId} sessionId={sessionId} />
+        </HoverCardContent>
+      )}
     </HoverCard>
   )
 }

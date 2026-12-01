@@ -54,10 +54,13 @@ function useBadgeLabel(prs: SessionPullRequest[]): string {
 export function PrBadge({
   summary,
   onOpen,
+  onPopupOpenChange,
 }: {
   summary: SessionSummary
   /** The badge's card opened, taking the place of the row's own. */
   onOpen: () => void
+  /** Reports open/close transitions so the owning row can hold spacing without `:has()`. */
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   return (
     <PullRequestsBadge
@@ -65,6 +68,7 @@ export function PrBadge({
       sessionId={summary.id}
       hostId={hostOfSession(summary)}
       onOpen={onOpen}
+      onPopupOpenChange={onPopupOpenChange}
     />
   )
 }
@@ -76,6 +80,7 @@ export function PullRequestsBadge({
   sessionIdOf,
   hostId,
   onOpen,
+  onPopupOpenChange,
 }: {
   prs: SessionPullRequest[]
   /** The owning session for all listed pull requests, when there is one. */
@@ -84,12 +89,16 @@ export function PullRequestsBadge({
   sessionIdOf?: (pr: SessionPullRequest) => string | null
   hostId: string | null
   onOpen: () => void
+  /** Reports open/close transitions so the owning row can hold spacing without `:has()`. */
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   const resolveSession = (pr: SessionPullRequest): string | null =>
     sessionIdOf?.(pr) ?? sessionId ?? null
   const label = useBadgeLabel(prs)
   const self = useRef<HTMLSpanElement>(null)
   const [listOpen, setListOpen] = useState(false)
+  const [listMounted, setListMounted] = useState(false)
+  if (listOpen && !listMounted) setListMounted(true)
   // The host keeps the ones that can still change current while the row is shown.
   const openUrls = prs
     .filter((pr) => pr.state === null || pr.state === 'open' || pr.state === 'draft')
@@ -131,6 +140,7 @@ export function PullRequestsBadge({
   const change = (open: boolean) => {
     setListOpen(open)
     if (open) onOpen()
+    onPopupOpenChange?.(open)
   }
   if (prs.length === 1) {
     const pr = prs[0]!
@@ -141,28 +151,39 @@ export function PullRequestsBadge({
         hostId={hostId}
         side="right"
         trigger={badge}
-        onOpenChange={(open) => open && onOpen()}
+        onOpenChange={(open) => {
+          if (open) onOpen()
+          onPopupOpenChange?.(open)
+        }}
       />
     )
   }
   return (
-    <HoverCard open={listOpen} onOpenChange={change}>
+    <HoverCard
+      open={listOpen}
+      onOpenChange={change}
+      onOpenChangeComplete={(open) => {
+        if (!open) setListMounted(false)
+      }}
+    >
       <HoverCardTrigger delay={400} closeDelay={200} render={badge} />
-      <HoverCardContent
-        side="right"
-        align="start"
-        sideOffset={10}
-        anchor={row}
-        className="w-[340px] p-1.5"
-      >
-        <PrList
-          prs={prs}
-          ownerSessionId={sessionId}
-          sessionIdOf={resolveSession}
-          hostId={hostId}
-          onClose={() => setListOpen(false)}
-        />
-      </HoverCardContent>
+      {listMounted && (
+        <HoverCardContent
+          side="right"
+          align="start"
+          sideOffset={10}
+          anchor={row}
+          className="w-[340px] p-1.5"
+        >
+          <PrList
+            prs={prs}
+            ownerSessionId={sessionId}
+            sessionIdOf={resolveSession}
+            hostId={hostId}
+            onClose={() => setListOpen(false)}
+          />
+        </HoverCardContent>
+      )}
     </HoverCard>
   )
 }

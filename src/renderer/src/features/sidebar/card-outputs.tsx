@@ -45,26 +45,35 @@ function referencesOf(summary: SessionSummary, outputs: SessionOutputs): GitHubR
   return refs
 }
 
+const EMPTY_LIVE_ARTIFACTS: Array<
+  SessionOutputs['artifacts'][number] & { summary: ArtifactSummary | null }
+> = []
+
 /** The artifacts the session wrote that are still there, latest first. */
 function useLiveArtifacts(summary: SessionSummary, outputs: SessionOutputs) {
+  const hasArtifacts = outputs.artifacts.length > 0
+  // Only opt into the global artifact list subscription when this session actually wrote artifacts.
   useEffect(() => {
+    if (!hasArtifacts) return
     artifactListShown(true)
     return () => artifactListShown(false)
-  }, [])
+  }, [hasArtifacts])
   const hostId = hostOfSession(summary)
   useEffect(() => {
+    if (!hasArtifacts) return
     for (const a of outputs.artifacts) learnArtifactHost(a.id, hostId)
-  }, [outputs, hostId])
+  }, [hasArtifacts, outputs, hostId])
   const standing = useArtifactsStore((s) =>
-    outputs.artifacts.map((a) => artifactStanding(s, a.id)).join(),
+    hasArtifacts ? outputs.artifacts.map((a) => artifactStanding(s, a.id)).join() : '',
   )
-  const list = useArtifactsStore((s) => s.list)
+  const list = useArtifactsStore((s) => (hasArtifacts ? s.list : null))
   return useMemo(() => {
+    if (!hasArtifacts) return EMPTY_LIVE_ARTIFACTS
     const live = standing.split(',')
     return outputs.artifacts
       .filter((_, i) => live[i] === 'live')
       .map((a) => ({ ...a, summary: list?.find((item) => item.id === a.id) ?? null }))
-  }, [outputs, standing, list])
+  }, [hasArtifacts, outputs, standing, list])
 }
 
 /**

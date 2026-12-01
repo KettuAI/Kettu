@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { SessionWorktree } from '@shared/git'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -66,14 +67,29 @@ export function WorktreeBarChip({ worktree }: { worktree: SessionWorktree }) {
 export function WorktreeRowMark({
   worktree,
   onOpen,
+  onPopupOpenChange,
 }: {
   worktree: SessionWorktree
   /** The mark's tooltip opened, taking the place of the row's card. */
   onOpen: () => void
+  /** Reports open/close transitions so the owning row can hold spacing without `:has()`. */
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('session')
+  const [mounted, setMounted] = useState(false)
   return (
-    <Tooltip onOpenChange={(open) => open && onOpen()}>
+    <Tooltip
+      onOpenChange={(open) => {
+        if (open) {
+          setMounted(true)
+          onOpen()
+        }
+        onPopupOpenChange?.(open)
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setMounted(false)
+      }}
+    >
       <TooltipTrigger
         delay={400}
         render={
@@ -88,9 +104,11 @@ export function WorktreeRowMark({
       >
         <Glyph icon={WORKTREE_ICON} size={13} />
       </TooltipTrigger>
-      <TooltipContent side="right">
-        <WorktreeHint worktree={worktree} />
-      </TooltipContent>
+      {mounted && (
+        <TooltipContent side="right">
+          <WorktreeHint worktree={worktree} />
+        </TooltipContent>
+      )}
     </Tooltip>
   )
 }

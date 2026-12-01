@@ -97,6 +97,7 @@ import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { collapsedFolderStatus, folderStatusText } from './folder-status'
 import { limitRows, rowInSight, ROWS_SHOWN } from './row-limit'
+import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SessionRow } from './session-row'
 import { SortableGroup, SortableList } from './sortable-list'
@@ -506,7 +507,11 @@ function ProjectGroup({
     s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null,
   )
   const [moreOpen, setMoreOpen] = useState(false)
+  const [moreMounted, setMoreMounted] = useState(false)
+  if (moreOpen && !moreMounted) setMoreMounted(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(false)
+  if (menuOpen && !menuMounted) setMenuMounted(true)
   const [reposCardOpen, setReposCardOpen] = useState(false)
   const [reposCardMounted, setReposCardMounted] = useState(false)
   if (reposCardOpen && !reposCardMounted) setReposCardMounted(true)
@@ -541,6 +546,10 @@ function ProjectGroup({
   const tabStopId = stop?.kind === 'session' ? stop.id : null
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
   const canStart = !project?.missing && !away
+  const hasEndContent =
+    showHost ||
+    (multiRepo && Boolean(project)) ||
+    Boolean(folderSummary && hasSessionIndicator(folderSummary.row, null))
 
   const row = (
     <button
@@ -585,7 +594,7 @@ function ProjectGroup({
       <span className="ui-as-chat-folder__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
-      <RowEnd>
+      <RowEnd empty={!hasEndContent}>
         {showHost && (
           <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
             {hostName}
@@ -641,34 +650,49 @@ function ProjectGroup({
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
   }
-  const menuItems = project ? (
-    <ProjectMenuItems
-      project={project}
-      away={away}
-      onEdit={() => onEdit(project)}
-      onPin={pin}
-      onImport={() => onImport(project)}
-      onArchive={() => onArchive(project)}
-      onRemove={() => onRemove(project)}
-    />
-  ) : (
-    <NoProjectMenuItems
-      hostId={hostId}
-      pinned={noProject ? noProject.pinnedAt !== null : undefined}
-      away={away}
-      onPin={pin}
-    />
-  )
+  const menuItems =
+    menuMounted || moreMounted ? (
+      project ? (
+        <ProjectMenuItems
+          project={project}
+          away={away}
+          onEdit={() => onEdit(project)}
+          onPin={pin}
+          onImport={() => onImport(project)}
+          onArchive={() => onArchive(project)}
+          onRemove={() => onRemove(project)}
+        />
+      ) : (
+        <NoProjectMenuItems
+          hostId={hostId}
+          pinned={noProject ? noProject.pinnedAt !== null : undefined}
+          away={away}
+          onPin={pin}
+        />
+      )
+    ) : null
 
   return (
     <>
-      <div className="ui-as-chat-folder-row" data-menu={moreOpen || menuOpen || undefined}>
-        <ContextMenu onOpenChange={setMenuOpen}>
+      <div
+        className="ui-as-chat-folder-row"
+        data-has-tools=""
+        data-menu={moreOpen || menuOpen || undefined}
+      >
+        <ContextMenu
+          onOpenChange={setMenuOpen}
+          onOpenChangeComplete={(next) => {
+            if (!next) setMenuMounted(false)
+          }}
+        >
           {/* Multi-repo projects replace the path tooltip with an interactive repositories card. */}
           {multiRepo && project ? (
             <HoverCard
               open={reposCardOpen && !menuOpen && !moreOpen}
               onOpenChange={setReposCardOpen}
+              onOpenChangeComplete={(next) => {
+                if (!next) setReposCardMounted(false)
+              }}
             >
               <HoverCardTrigger
                 delay={400}
@@ -676,22 +700,22 @@ function ProjectGroup({
                 onPointerEnter={() => void loadProjectRepositories(project.path).catch(() => {})}
                 render={<ContextMenuTrigger render={row} />}
               />
-              <HoverCardContent
-                side="right"
-                align="start"
-                sideOffset={10}
-                alignOffset={-4}
-                className="w-[320px] p-1.25"
-              >
-                {reposCardMounted && (
+              {reposCardMounted && (
+                <HoverCardContent
+                  side="right"
+                  align="start"
+                  sideOffset={10}
+                  alignOffset={-4}
+                  className="w-[320px] p-1.25"
+                >
                   <ProjectReposCard
                     project={project}
                     open={open}
                     folderLabel={folderLabel}
                     onClose={() => setReposCardOpen(false)}
                   />
-                )}
-              </HoverCardContent>
+                </HoverCardContent>
+              )}
             </HoverCard>
           ) : (
             <Tooltip>
@@ -699,10 +723,16 @@ function ProjectGroup({
               {tooltip}
             </Tooltip>
           )}
-          <ContextMenuContent>{menuItems}</ContextMenuContent>
+          {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
         <span className="ui-as-chat-row__tools">
-          <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
+          <DropdownMenu
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            onOpenChangeComplete={(next) => {
+              if (!next) setMoreMounted(false)
+            }}
+          >
             <DropdownMenuTrigger
               render={
                 <button
@@ -716,7 +746,7 @@ function ProjectGroup({
             >
               <Glyph icon={MoreHorizontalIcon} size={15} />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>
+            {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
           </DropdownMenu>
           {canStart && (
             <button
