@@ -479,4 +479,114 @@ describe('guardUpdaterHttpExecutor', () => {
       executor.requests[0]!.emit('error', new Error('net::ERR_CONNECTION_RESET'))
     }).not.toThrow()
   })
+
+  it('still delivers response errors and cancellation when ClientRequest closes while response is streaming', async () => {
+    const fixture = await buildDifferentialFixture()
+    let activeResponse: FakeIncomingMessage | null = null
+    const executor = new TestElectronHttpExecutor((request) => {
+      queueMicrotask(() => {
+        const response = new FakeIncomingMessage(206, {
+          'content-type': 'multipart/byteranges; boundary=KETTU_BOUNDARY',
+        })
+        activeResponse = response
+        request.respond(response)
+        response.write('--KETTU_BOUNDARY\r\nContent-Range: bytes 0-15/64\r\n\r\nNEW_')
+        // Electron's ClientRequest can emit 'close' before IncomingMessage finishes streaming.
+        request.emit('close')
+      })
+    })
+    const updater: GuardableUpdater = {
+      httpExecutor: executor as unknown as UpdaterHttpExecutor,
+      downloadUpdate: async (token?: CancellationToken) => {
+        const downloader = new GenericDifferentialDownloader(fixture.fileInfo, executor, {
+          newUrl: new URL('https://download.kettu.sh/download/v0.1.25/Kettu-0.1.25-arm64-mac.zip'),
+          oldFile: fixture.oldFile,
+          newFile: fixture.newFile,
+          isUseMultipleRangeRequest: true,
+          requestHeaders: {},
+          cancellationToken: token ?? new CancellationToken(),
+          logger: quiet,
+        })
+        await downloader.download(fixture.oldBlockMap, fixture.newBlockMap)
+        return [fixture.newFile]
+      },
+    }
+    guardUpdaterHttpExecutor(updater, quiet)
+
+    const token = new CancellationToken()
+    const download = updater.downloadUpdate!(token)
+
+    await new Promise((done) => setTimeout(done, 10))
+    expect(activeResponse).not.toBeNull()
+
+    // Even after request closed, a mid-stream network switch error must reject instead of hanging.
+    activeResponse!.emit('error', new Error('net::ERR_NETWORK_CHANGED'))
+    await expect(download).rejects.toThrow('net::ERR_NETWORK_CHANGED')
+  })
+
+  it('aborts and destroys a streaming response on cancellation even after ClientRequest emitted close', async () => {
+    const fixture = await buildDifferentialFixture()
+    let activeResponse: FakeIncomingMessage | null = null
+    const executor = new TestElectronHttpExecutor((request) => {
+      queueMicrotask(() => {
+        const response = new FakeIncomingMessage(206, {
+          'content-type': 'multipart/byteranges; boundary=KETTU_BOUNDARY',
+        })
+        activeResponse = response
+        request.respond(response)
+        response.write('--KETTU_BOUNDARY\r\nContent-Range: bytes 0-15/64\r\n\r\nNEW_')
+        request.emit('close')
+      })
+    })
+    const updater: GuardableUpdater = {
+      httpExecutor: executor as unknown as UpdaterHttpExecutor,
+      downloadUpdate: async (token?: CancellationToken) => {
+        const downloader = new GenericDifferentialDownloader(fixture.fileInfo, executor, {
+          newUrl: new URL('https://download.kettu.sh/download/v0.1.25/Kettu-0.1.25-arm64-mac.zip'),
+          oldFile: fixture.oldFile,
+          newFile: fixture.newFile,
+          isUseMultipleRangeRequest: true,
+          requestHeaders: {},
+          cancellationToken: token ?? new CancellationToken(),
+          logger: quiet,
+        })
+        await downloader.download(fixture.oldBlockMap, fixture.newBlockMap)
+        return [fixture.newFile]
+      },
+    }
+    guardUpdaterHttpExecutor(updater, quiet)
+
+    const token = new CancellationToken()
+    const download = updater.downloadUpdate!(token)
+
+    await new Promise((done) => setTimeout(done, 10))
+    token.cancel()
+
+    await expect(download).rejects.toThrow(/cancel/i)
+    expect(activeResponse!.destroyed).toBe(true)
+  })
+
+  it('rejects a download when IncomingMessage emits aborted without error on network switch', async () => {
+    let activeResponse: FakeIncomingMessage | null = null
+    const executor = new TestElectronHttpExecutor((request) => {
+      queueMicrotask(() => {
+        const response = new FakeIncomingMessage(200)
+        activeResponse = response
+        request.respond(response)
+        response.write(Buffer.from('partial'))
+      })
+    })
+    guardUpdaterHttpExecutor(makeUpdater(executor), quiet)
+
+    const token = new CancellationToken()
+    const download = executor.downloadToBuffer(
+      new URL('https://download.kettu.sh/download/v0.1.25/update.zip'),
+      { cancellationToken: token },
+    )
+
+    await new Promise((done) => setTimeout(done, 10))
+    activeResponse!.emit('aborted')
+
+    await expect(download).rejects.toThrow(/abort/i)
+  })
 })
