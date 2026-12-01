@@ -996,6 +996,7 @@ export function registerIpcHandlers({
       account.clients().catch(() => null),
     ])
     const status = account.status()
+    if (clients && status.state === 'signed-in') void account.syncClientName()
     if (discovered.state !== 'ok' || !clients || status.state !== 'signed-in') return discovered
     const computers = accountComputers({
       listed: discovered.hosts,

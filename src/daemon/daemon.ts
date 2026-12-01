@@ -416,6 +416,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     log.error(`The account cannot be used: ${(error as Error).message}`)
   }
   // `kettu login` writes the sign-in; the daemon refreshes its tokens for the relay from it.
+  const hostName = (): string => settings.get().remote.name ?? os.hostname()
   let account: Account | null = null
   let relayToken: RelayToken | null = null
   if (accountBase) {
@@ -430,11 +431,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       clientInfo: async () =>
         clientInfo({
           kind: 'daemon',
-          name: settings.get().remote.name ?? os.hostname(),
+          name: hostName(),
           os: await nodeSystemReleaseForRun(),
           arch: process.arch,
           version: options.version,
         }),
+      deviceName: hostName,
       locale: currentLocale,
       openBrowser: () => Promise.reject(new Error('The daemon signs in with kettu login')),
       bringToFront: () => {},
@@ -691,8 +693,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   applyVerbose()
   settings.onChange((_, changed) => {
     if (changed.has('diagnostics')) applyVerbose()
+    if (changed.has('remote')) void account?.syncClientName()
   })
   running.start()
+  if (signedIn()) void account?.syncClientName()
   relayToken?.update()
   // A container names its relay in the environment, checked and applied at every start.
   const relayLink = options.env[RELAY_LINK_ENV]?.trim()

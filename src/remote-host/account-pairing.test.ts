@@ -7,6 +7,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   accountComputers,
+  attachClientKinds,
   parseReverseHost,
   type DiscoveryRequestEvent,
   type ReverseGrant,
@@ -65,12 +66,14 @@ async function setup(
     hostName?: string
     systemName?: string
     hostClientId?: string | null
+    relayClientId?: string
   } = {},
 ) {
   const relays = new FakeRelays()
   relays.accounts.set('host-token', 'account')
   relays.accounts.set('laptop-token', 'account')
   relays.accounts.set('stranger-token', 'another account')
+  if (options.relayClientId) relays.clientIds.set('host-token', options.relayClientId)
 
   const hostDir = tempDir()
   const hostKey = await generateKeyPair()
@@ -410,5 +413,54 @@ describe('pairing with a host of the account through the relay', () => {
       now,
     })
     expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
+  })
+
+  it('deduplicates an unpaired renamed host end-to-end when relay lists its clientId', async () => {
+    const family = '770e8400-e29b-41d4-a716-446655440000'
+    const t = await setup('laptop-token', {
+      hostName: 'company-windows',
+      systemName: 'DESKTOP-0N667TT',
+      hostClientId: family,
+      relayClientId: family,
+    })
+
+    const discovered = await t.client.discover(null)
+    expect(discovered).toEqual({
+      state: 'ok',
+      hosts: [
+        {
+          relayId: t.relayId,
+          publicKey: base64(t.hostKey.publicKey),
+          name: 'company-windows',
+          platform: 'darwin',
+          clientId: family,
+        },
+      ],
+    })
+    if (discovered.state !== 'ok') throw new Error('Expected ok discovery result')
+
+    const now = Date.now()
+    const clients = [
+      {
+        id: family,
+        kind: 'desktop',
+        name: 'DESKTOP-0N667TT',
+        os: 'Windows 11',
+        lastUsedAt: now - 15_000,
+        current: false,
+      },
+    ]
+    expect(
+      accountComputers({
+        listed: discovered.hosts,
+        known: [],
+        clients,
+        account: 'account',
+        now,
+      }),
+    ).toEqual([])
+    expect(attachClientKinds(discovered.hosts, clients)).toEqual([
+      { ...discovered.hosts[0], kind: 'desktop' },
+    ])
   })
 })

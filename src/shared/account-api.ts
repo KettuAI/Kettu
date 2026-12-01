@@ -54,6 +54,22 @@ export interface ClientInfo {
   user?: string
 }
 
+/**
+ * Trims and strips control characters from a client display name, capping it to what the account
+ * service accepts without splitting UTF-16 surrogate pairs; returns null when nothing remains.
+ */
+export function normalizeClientName(name: string): string | null {
+  let kept = ''
+  for (const char of name.trim()) {
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue
+    if (kept.length + char.length > MAX_NAME) break
+    kept += char
+  }
+  kept = kept.trim()
+  return kept || null
+}
+
 /** Cuts each field to what the service takes. */
 export function clientInfo(info: ClientInfo): ClientInfo {
   const cut = (text: string, max: number): string => text.trim().slice(0, max) || 'unknown'
@@ -339,6 +355,20 @@ export class AccountApi {
       .slice(0, MAX_CLIENTS)
       .map(clientOf)
       .filter((client): client is AccountClient => client !== null)
+  }
+
+  /** Updates this signed-in client's display name at the account service. */
+  async updateCurrentClientName(accessToken: string, name: string): Promise<void> {
+    const normalized = normalizeClientName(name)
+    if (!normalized) return
+    await this.request('/api/v1/me/clients/current', {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ name: normalized }),
+    })
   }
 
   /** Submits a problem report; the id it was given, such as KR-7F3K2Q. */
