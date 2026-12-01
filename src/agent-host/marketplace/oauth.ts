@@ -73,6 +73,36 @@ export function timedFetch(fetcher: Fetch = fetch, ms = REQUEST_MS): Fetch {
     })) as Fetch
 }
 
+/**
+ * Wraps fetch for dynamic client registration so an empty `client_uri` (`""`) in a 2xx JSON
+ * response is omitted before the MCP SDK validates optional URL fields. Valid URLs, non-empty
+ * invalid values, non-JSON bodies, and error responses pass through unchanged.
+ */
+export function registrationFetch(fetcher: Fetch): Fetch {
+  return (async (input: Parameters<Fetch>[0], init?: RequestInit) => {
+    const response = await fetcher(input, init)
+    if (!response.ok) return response
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(await response.clone().text())
+    } catch {
+      return response
+    }
+    if (!isRecord(parsed) || parsed.client_uri !== '') return response
+    const normalized = { ...parsed }
+    delete normalized.client_uri
+    const headers = new Headers(response.headers)
+    headers.delete('content-length')
+    headers.delete('content-encoding')
+    void response.body?.cancel()
+    return new Response(JSON.stringify(normalized), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+  }) as Fetch
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -295,6 +325,9 @@ async function callback(): Promise<{
     resolve = done
     reject = fail
   })
+  // Prevent an unhandled rejection if close() tears down the server before code() is awaited
+  // (for example, when client registration fails).
+  arrived.catch(() => {})
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (req.method !== 'GET' || url.pathname !== '/callback') {
@@ -387,7 +420,7 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
       metadata,
       clientMetadata,
       ...(scope ? { scope } : {}),
-      fetchFn,
+      fetchFn: registrationFetch(fetchFn),
     })
     const client: OAuthClientInformationMixed = {
       client_id: registered.client_id,
