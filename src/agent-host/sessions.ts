@@ -141,9 +141,11 @@ import {
   applyPatchInPlace,
   coalescePatches,
   entryMessageId,
+  failedAfterTurnEnd,
   harnessOf,
   hasTrailingRetryableNotice,
   retryableTurn,
+  trailingRetryableNotice,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
   stripToolOutputMeta,
@@ -1338,6 +1340,10 @@ const CONTINUE_RETRIES = 5
 /** What a session is sent to carry on once the window that stopped it has reset. */
 const CONTINUE_PROMPT =
   'The plan limit that stopped your last turn has reset. Continue the work from where you left off.'
+
+/** What a session is sent when retrying a failed segment after an earlier `turn_end` already settled the user's message. */
+const RETRY_CONTINUE_PROMPT =
+  'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.'
 
 /** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
 function interruptedResumePrompt(interrupted: SessionInterrupted): string {
@@ -10462,7 +10468,12 @@ export class SessionManager {
       if (reopened) {
         live = reopened
         // open() already attempted runOpening(); only continue to resend a retryable turn.
-        if (!canSend(live.thread.session.status) || !retryableTurn(live.thread)) return
+        if (
+          !canSend(live.thread.session.status) ||
+          (!retryableTurn(live.thread) && !trailingRetryableNotice(live.thread))
+        ) {
+          return
+        }
       } else {
         // A failed turn is sent again after a restart too, from its stored thread. If the latest
         // page was cut at PAGE_LIMIT before the turn's user prompt, revive the full thread first.
@@ -10480,8 +10491,20 @@ export class SessionManager {
     const status = live.thread.session.status
     const failed = canSend(status) ? retryableTurn(live.thread) : null
     if (failed) {
-      // The same prompt again, under its own entry; the turn attaches the session if it has to.
       live.used = true
+      if (failedAfterTurnEnd(live.thread, failed)) {
+        // The opening user prompt already settled before a background wakeup failed; resume in
+        // place instead of resending a stale prompt from an earlier turn segment.
+        this.startTurn(
+          live,
+          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+          this.now(),
+          null,
+          portId,
+        )
+        return
+      }
+      // The same prompt again, under its own entry; the turn attaches the session if it has to.
       this.startTurn(
         live,
         failed.prompt.content,
@@ -10489,6 +10512,17 @@ export class SessionManager {
         failed.prompt.id,
         portId,
         this.isInterSessionEntry(live.thread, failed.prompt),
+      )
+      return
+    }
+    if (canSend(status) && trailingRetryableNotice(live.thread)) {
+      live.used = true
+      this.startTurn(
+        live,
+        [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+        this.now(),
+        null,
+        portId,
       )
       return
     }
@@ -15134,7 +15168,8 @@ export class SessionManager {
   private giveBack(live: Live, turn: Turn): void {
     // Only what the user wrote goes back to a composer: never Kettu's own message, a card's answer
     // or another session's message.
-    const sent = turn.entryId === null ? undefined : live.thread.byId[turn.entryId]
+    if (turn.entryId === null) return
+    const sent = live.thread.byId[turn.entryId]
     if (sent?.kind === 'user' && (sent.kettu || sent.approval || sent.from)) return
     const held = new Set(this.deps.attachments?.held(attachmentIds(turn.written)) ?? [])
     const content = turn.written.filter(

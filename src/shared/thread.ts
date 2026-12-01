@@ -2038,27 +2038,54 @@ export function retryableTurn(state: Pick<ThreadState, 'order' | 'byId'>): Ended
 }
 
 /**
- * Whether a stored thread page ends on a retryable failure notice without containing the turn's
- * opening user prompt (for example, when PAGE_LIMIT cut a long failed turn mid-turn).
+ * The trailing retryable failure notice on a thread page when the page does not contain the turn's
+ * opening user prompt (for example, when PAGE_LIMIT or a background-wait boundary cut a long
+ * failed turn mid-turn).
  */
-export function hasTrailingRetryableNotice(state: Pick<ThreadState, 'order' | 'byId'>): boolean {
-  let found = false
+export function trailingRetryableNotice(state: Pick<ThreadState, 'order' | 'byId'>): Notice | null {
+  let notice: Notice | null = null
   for (let i = state.order.length - 1; i >= 0; i--) {
     const entry = state.byId[state.order[i]!]
     if (!entry) continue
-    if (entry.kind === 'user' && !entry.steered) return false
-    if (found) continue
+    if (entry.kind === 'user' && !entry.steered) return null
+    if (notice) continue
     if (
       entry.kind === 'notice' &&
       entry.cause &&
       (RETRYABLE_CAUSES as readonly string[]).includes(entry.cause)
     ) {
-      found = true
+      notice = entry
     } else if (entry.kind !== 'notice' && entry.kind !== 'git') {
-      return false
+      return null
     }
   }
-  return found
+  return notice
+}
+
+/**
+ * Whether a stored thread page ends on a retryable failure notice without containing the turn's
+ * opening user prompt (for example, when PAGE_LIMIT cut a long failed turn mid-turn).
+ */
+export function hasTrailingRetryableNotice(state: Pick<ThreadState, 'order' | 'byId'>): boolean {
+  return trailingRetryableNotice(state) !== null
+}
+
+/**
+ * Whether a failed turn's opening user prompt had already settled on an earlier `turn_end` before
+ * this failure (for example, a background wakeup resumed work after `waitingBackground` and then
+ * failed). Retrying such a segment should continue in place instead of resending the stale prompt.
+ */
+export function failedAfterTurnEnd(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+  turn: EndedTurn,
+): boolean {
+  const start = state.order.indexOf(turn.prompt.id)
+  const end = state.order.indexOf(turn.notice.id)
+  if (start < 0 || end <= start) return false
+  for (let i = start + 1; i < end; i++) {
+    if (state.byId[state.order[i]!]?.kind === 'turn_end') return true
+  }
+  return false
 }
 
 /** The id the agent gave a message, from its entry id (`m:<messageId>`); null when it gave none. */
