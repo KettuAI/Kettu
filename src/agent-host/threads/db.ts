@@ -46,7 +46,7 @@ import type {
 } from '../artifacts/model'
 import type { RuntimeCall } from '../artifacts/runtime/calls'
 import type { RoutineCall, RoutineCalls, RoutineRunStats } from '../routines/calls'
-import type { IndexedMessage } from '../search/messages'
+import { indexedMessage, type IndexedMessage } from '../search/messages'
 import { isDiskFullError } from '../disk-full'
 import { transaction } from '../sqlite'
 import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
@@ -640,18 +640,11 @@ function prepareAll(db: DatabaseSync) {
         AND json_extract(e.json, '$.from') IS NULL
         AND json_extract(e.json, '$.approval') IS NULL
         AND json_extract(e.json, '$.kettu') IS NULL ORDER BY e.pos`),
-    // The text of the user messages and agent replies in a range of positions, as the search
-    // index reads them; an answer a card already shows, or a message Kettu wrote itself, is no
-    // message of the user's own.
+    // Searchable entries in a range of positions, parsed with the same extractor used for live writes.
     messagesIn: sql(`
-      SELECT pos, entry_id, kind,
-        CASE kind WHEN 'agent' THEN json_extract(json, '$.markdown')
-          ELSE (SELECT group_concat(json_extract(part.value, '$.text'), char(10))
-            FROM json_each(entries.json, '$.content') AS part
-            WHERE json_extract(part.value, '$.type') = 'text') END AS text
-      FROM entries
-      WHERE session_id = ? AND pos >= ? AND pos < ? AND kind IN ('user', 'agent')
-        AND json_extract(json, '$.approval') IS NULL AND json_extract(json, '$.kettu') IS NULL
+      SELECT pos, json FROM entries
+      WHERE session_id = ? AND pos >= ? AND pos < ?
+        AND kind IN ('user', 'agent', 'tool', 'thought', 'genui')
       ORDER BY pos`),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
     threadMarks: sql('SELECT session_id, updated_at FROM threads'),
@@ -1330,24 +1323,24 @@ export class ThreadDb {
   }
 
   /**
-   * The user messages and agent replies stored at positions from `from` up to `to`, for the
-   * search index. A reply is read as stored, still streaming or not.
+   * The searchable entries stored at positions from `from` up to `to`, for the search index.
+   * Replies and thoughts are read as stored, streaming or not.
    */
   messagesIn(sessionId: string, from: number, to: number): IndexedMessage[] {
     return this.guard((sql) => {
       const out: IndexedMessage[] = []
       for (const row of sql.messagesIn.all(sessionId, from, to)) {
-        const raw = optionalText(row.text)
-        const text = (
-          row.kind === 'user' && raw !== null ? stripLegacyBotContext(raw) : raw
-        )?.trim()
-        if (!text) continue
-        out.push({
-          pos: Number(row.pos),
-          entryId: String(row.entry_id),
-          role: row.kind === 'user' ? 'user' : 'agent',
-          text,
-        })
+        const raw = optionalText(row.json)
+        if (!raw) continue
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(raw)
+        } catch {
+          continue
+        }
+        if (!isThreadEntry(parsed)) continue
+        const indexed = indexedMessage(Number(row.pos), parsed, { includeStreaming: true })
+        if (indexed) out.push(indexed)
       }
       return out
     }, [])

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { isMemoryStep, type ThreadEntry } from '@shared/thread'
 import { ToolCallCard, type ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import {
   thoughtTranslationOf,
   useThoughtTranslationsStore,
@@ -66,10 +67,16 @@ export function StepCard({
   // A step that arrived while shown draws its part of a run's timeline in (session.css).
   const [fresh] = useState(() => isFresh(sessionId, entry.id))
   const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealNonce(sessionId, entry.id)
   const autoOpen = shouldAutoExpandStep(entry, status, prefs)
-  const { open, opened, onOpenChange, opening } = useAutoExpand(autoOpen, expandPrefsKey(prefs))
+  const { open, opened, onOpenChange, opening } = useAutoExpand(
+    autoOpen,
+    expandPrefsKey(prefs),
+    revealNonce,
+  )
   const openOnError = prefs.autoExpandTools !== 'none' && prefs.autoExpandDepth !== 'groups'
   const facts = {
+    'data-entry-id': entry.id,
     status,
     startedAt,
     duration,

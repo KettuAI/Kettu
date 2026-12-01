@@ -309,7 +309,12 @@ export function PermissionEntry({
   if (permission) {
     if (command && previewsCommand(command)) {
       more.push(
-        <div key="command" data-selectable="" className="ks-permission__command">
+        <div
+          key="command"
+          data-selectable=""
+          data-search-body=""
+          className="ks-permission__command"
+        >
           <pre>
             <span aria-hidden className="select-none">
               ${' '}

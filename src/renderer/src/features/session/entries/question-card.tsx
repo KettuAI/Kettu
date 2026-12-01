@@ -203,7 +203,12 @@ export function QuestionCard({
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-search-body=""
+      className={cn('min-w-0', className)}
+    >
       <div
         ref={root}
         className="min-w-0"
@@ -425,7 +430,12 @@ export function OptionQuestionCard({
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-search-body=""
+      className={cn('min-w-0', className)}
+    >
       <div ref={root} className="min-w-0">
         <ExperimentCard
           {...shared}
@@ -493,11 +503,11 @@ export function AnsweredAsk({
       <ul className="ks-answered__list">
         {questions.map((asked, i) => (
           <li key={i}>
-            <span data-selectable="" className="ks-answered__question">
+            <span data-selectable="" data-search-body="" className="ks-answered__question">
               {asked.question}
             </span>
             {asked.answer !== undefined ? (
-              <span data-selectable="" className="ks-answered__answer">
+              <span data-selectable="" data-search-body="" className="ks-answered__answer">
                 {asked.answer}
               </span>
             ) : asked.answered ? (

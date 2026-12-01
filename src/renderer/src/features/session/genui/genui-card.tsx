@@ -20,6 +20,7 @@ import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import { openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from '../entries/helpers'
@@ -54,6 +55,7 @@ export const GenUiEntry = memo(function GenUiEntry({
 }) {
   const entry = useEntry(sessionId, entryId, 'genui')
   const animation = useEntryAnimation(sessionId, entryId)
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
 
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({
@@ -80,7 +82,14 @@ export const GenUiEntry = memo(function GenUiEntry({
   )
 
   if (!entry) return null
-  return <GenUiCardView entry={entry} callbacks={callbacks} className={animation} />
+  return (
+    <GenUiCardView
+      entry={entry}
+      callbacks={callbacks}
+      className={animation}
+      forceOpenNonce={revealNonce}
+    />
+  )
 })
 
 /**
@@ -91,10 +100,12 @@ export const GenUiCardView = memo(function GenUiCardView({
   entry,
   callbacks,
   className,
+  forceOpenNonce = 0,
 }: {
   entry: Entry
   callbacks?: GenUiCardCallbacks
   className?: string
+  forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
   const cardRef = useRef<HTMLDivElement>(null)
@@ -102,7 +113,12 @@ export const GenUiCardView = memo(function GenUiCardView({
   const [busy, setBusy] = useState(false)
   const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(forceOpenNonce > 0)
+  const [seenForce, setSeenForce] = useState(forceOpenNonce)
+  if (forceOpenNonce !== seenForce) {
+    setSeenForce(forceOpenNonce)
+    if (forceOpenNonce > 0) setExpanded(true)
+  }
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastRemoteRef = useRef(JSON.stringify(entry.state))
 
@@ -314,11 +330,15 @@ export const GenUiCardView = memo(function GenUiCardView({
             aria-hidden
             className={isSubmitted ? 'ks-genui-settled__icon--ok' : 'ks-genui-settled__icon--muted'}
           />
-          <span className="ks-genui-settled__title">{entry.title}</span>
+          <span className="ks-genui-settled__title" data-search-body="">
+            {entry.title}
+          </span>
           <span aria-hidden className="ks-genui-settled__sep">
             ·
           </span>
-          <span className="ks-genui-settled__summary">{summaryText}</span>
+          <span className="ks-genui-settled__summary" data-search-body="">
+            {summaryText}
+          </span>
           <span className="ks-genui-settled__toggle">
             <span>{expanded ? t('genui.collapse') : t('genui.expand')}</span>
             <HugeiconsIcon
@@ -343,7 +363,7 @@ export const GenUiCardView = memo(function GenUiCardView({
                 onDismiss={() => {}}
               />
             ) : (
-              <div className="ks-genui-stack">
+              <div className="ks-genui-stack" data-search-body="">
                 <GenUiNodeList nodes={bodyNodes} ctx={ctx} />
               </div>
             )}
@@ -375,7 +395,7 @@ export const GenUiCardView = memo(function GenUiCardView({
       aria-label={entry.title}
     >
       <header className="ks-genui__header">
-        <div className="ks-genui__title-group">
+        <div className="ks-genui__title-group" data-search-body="">
           <div className="ks-genui__title-row">
             <h3 className="ks-genui__title">{entry.title}</h3>
           </div>
@@ -426,7 +446,7 @@ export const GenUiCardView = memo(function GenUiCardView({
         </div>
       </header>
 
-      <div className="ks-genui__body">
+      <div className="ks-genui__body" data-search-body="">
         {isHtml ? (
           <GenUiHtmlFrame
             title={entry.title}

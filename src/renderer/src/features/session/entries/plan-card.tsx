@@ -9,6 +9,7 @@ import {
   RepeatIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
+import { foldBulk } from '@shared/search-fold'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -16,6 +17,7 @@ import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { cn } from '@renderer/lib/utils'
+import { useFindReveal, useFindRevealNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
@@ -48,7 +50,15 @@ function planMarkdown(entry: ToolEntry): string {
 }
 
 /** The plan's text, cut short when long, with a quiet button that copies it. */
-function PlanBody({ markdown, clamp = true }: { markdown: string; clamp?: boolean }) {
+function PlanBody({
+  markdown,
+  clamp = true,
+  forceOpenNonce = 0,
+}: {
+  markdown: string
+  clamp?: boolean
+  forceOpenNonce?: number
+}) {
   const { t } = useTranslation('session')
   const copy = () => {
     navigator.clipboard
@@ -68,9 +78,9 @@ function PlanBody({ markdown, clamp = true }: { markdown: string; clamp?: boolea
       >
         <Icon icon={Copy01Icon} size={14} />
       </button>
-      <div data-selectable="" className="min-w-0">
+      <div data-selectable="" data-search-body="" className="min-w-0">
         {clamp ? (
-          <Clamp maxHeight={320} more={t('planCard.showWhole')}>
+          <Clamp maxHeight={320} more={t('planCard.showWhole')} forceOpenNonce={forceOpenNonce}>
             {body}
           </Clamp>
         ) : (
@@ -88,7 +98,7 @@ function PlanChanges({ previous, markdown }: { previous: string; markdown: strin
   return (
     <div className="ks-plan__changes">
       <p className="ks-plan__label">{t('planCard.changesSince')}</p>
-      <ul data-selectable="">
+      <ul data-selectable="" data-search-body="">
         {lines.map((line, i) =>
           line.kind === 'same' ? (
             <li key={i} data-kind="same">
@@ -141,7 +151,28 @@ export function PlanCard({
     () => (choices.find((o) => o.preferred) ?? choices[0])?.id ?? '',
   )
   const [note, setNote] = useState('')
-  const [view, setView] = useState<'plan' | 'changes'>(plan.previous ? 'changes' : 'plan')
+  const findReveal = useFindReveal(sessionId, entry.id)
+  const revealNonce = findReveal?.nonce ?? 0
+  const shouldShowFullPlan = (words: readonly string[]): boolean => {
+    if (!plan.previous) return true
+    if (words.length === 0) return true
+    const changed = foldBulk(
+      planDiff(plan.previous, plan.markdown)
+        .flatMap((line) => (line.kind === 'same' ? [] : [line.text]))
+        .join('\n'),
+    )
+    return !words.every((word) => changed.includes(word))
+  }
+  const [view, setView] = useState<'plan' | 'changes'>(() =>
+    plan.previous && !(findReveal && shouldShowFullPlan(findReveal.words)) ? 'changes' : 'plan',
+  )
+  const [seenReveal, setSeenReveal] = useState(revealNonce)
+  if (revealNonce !== seenReveal) {
+    setSeenReveal(revealNonce)
+    if (findReveal && view === 'changes' && shouldShowFullPlan(findReveal.words)) {
+      setView('plan')
+    }
+  }
   const { answering, error, away, send } = useAnswering(sessionId)
   const root = useRef<HTMLDivElement>(null)
   const version = entry.planVersion ?? 1
@@ -205,7 +236,7 @@ export function PlanCard({
               {view === 'changes' && plan.previous ? (
                 <PlanChanges previous={plan.previous} markdown={plan.markdown} />
               ) : (
-                <PlanBody markdown={plan.markdown} />
+                <PlanBody markdown={plan.markdown} forceOpenNonce={revealNonce} />
               )}
               {(modes.length > 0 || choices.length > 1) && (
                 <>
@@ -277,7 +308,13 @@ export function PlanCard({
  */
 export function PlanSettled({ sessionId, entry }: { sessionId: string; entry: ToolEntry }) {
   const { t } = useTranslation('session')
-  const [open, setOpen] = useState(false)
+  const revealNonce = useFindRevealNonce(sessionId, entry.id)
+  const [open, setOpen] = useState(revealNonce > 0)
+  const [seenReveal, setSeenReveal] = useState(revealNonce)
+  if (revealNonce !== seenReveal) {
+    setSeenReveal(revealNonce)
+    if (revealNonce > 0) setOpen(true)
+  }
   const planMode = useThreadsStore((s) =>
     planModeName(s.replicas[sessionId]?.state?.session.config),
   )
@@ -332,7 +369,7 @@ export function PlanSettled({ sessionId, entry }: { sessionId: string; entry: To
           </button>
         </div>
         {keptPlanning && result.note && (
-          <p data-selectable="" className="ks-answered__quote">
+          <p data-selectable="" data-search-body="" className="ks-answered__quote">
             {result.note}
           </p>
         )}
