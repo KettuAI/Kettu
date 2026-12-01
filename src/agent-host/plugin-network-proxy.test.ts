@@ -174,4 +174,67 @@ describe('plugin network.fetch proxy wiring in AgentHost', () => {
     expect(bypassed).not.toMatch(/tunnel/i)
     expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
   })
+
+  it('routes plugin network.fetch through the OS system proxy when env has no proxy vars', async () => {
+    const systemProxy = await startRefusingProxy()
+    const customProxy = await startRefusingProxy()
+    let systemPac: string | null = `PROXY ${new URL(systemProxy.url).host}; DIRECT`
+    const settings = baseHostSettings()
+    const testHost = await startTestHost({
+      pluginHost: true,
+      settings,
+      agentEnv: {
+        HTTP_PROXY: '',
+        HTTPS_PROXY: '',
+        ALL_PROXY: '',
+        http_proxy: '',
+        https_proxy: '',
+        all_proxy: '',
+      },
+      resolveSystemProxy: async () => systemPac,
+    })
+    hosts.push(testHost)
+
+    const window = testHost.connect()
+    const folder = await writePlugin(await tempFolder('kettu-plugin-sysproxy-'))
+    const plan = await window.request('plugins.inspect', {
+      source: { kind: 'local', path: folder },
+    })
+    const { id: pluginId } = await window.request('plugins.install', { token: plan.token })
+
+    const runError = async (actionId: string): Promise<string> => {
+      const answer = await window.request('plugins.actionRun', { pluginId, actionId })
+      expect(answer.ok, actionId).toBe(false)
+      return answer.ok ? '' : (answer.error.detail ?? answer.error.code)
+    }
+
+    // 1. With no proxy env vars, plugin requests automatically use the OS system proxy.
+    const sysErr = await runError('allowed')
+    expect(sysErr).toMatch(/Proxy http:\/\/127\.0\.0\.1:\d+ could not reach/i)
+    expect(sysErr).toMatch(/tunnel|403/i)
+    expect(systemProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+    expect(customProxy.tunnels).toEqual([])
+
+    // 2. Switching to Settings › Advanced custom proxy overrides the OS system proxy.
+    await testHost.host.updateSettings({
+      ...settings,
+      proxy: { mode: 'custom', url: customProxy.url, noProxy: '' },
+    })
+    expect(await runError('allowed')).toMatch(/tunnel|403/i)
+    expect(systemProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+    expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+
+    // 3. Switching back to environment mode with DIRECT system proxy bypasses both proxies.
+    systemPac = 'DIRECT'
+    await testHost.host.updateSettings({
+      ...settings,
+      proxy: { mode: 'environment' },
+    })
+    const directErr = await runError('allowed')
+    expect(directErr).toContain(TARGET_HOST)
+    expect(directErr).toContain('Settings › Advanced')
+    expect(directErr).not.toMatch(/tunnel/i)
+    expect(systemProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+    expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
+  })
 })

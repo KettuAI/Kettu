@@ -297,6 +297,7 @@ import { Projects } from './projects'
 import { claudeOutside, type OutsideReader } from './outside-sessions'
 import { claudeCacheTtl, type CacheTtlReader } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
+import type { SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'
@@ -536,6 +537,10 @@ export interface HostOptions {
   userAgent?: string
   /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
   accountId?: string | null
+  /** Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups. */
+  canResolveSystemProxy?: boolean
+  /** Optional injected OS system proxy resolver (primarily for tests); defaults to `host:resolve-proxy`. */
+  resolveSystemProxy?: SystemProxyResolver
 }
 
 /** What the desktop app gives the host for computer use. */
@@ -786,9 +791,12 @@ export class AgentHost {
   /** Trash calls awaiting main's answer: null once done, else why not. */
   private readonly trashCalls = new Map<number, (error: string | null) => void>()
   private nextTrashCall = 1
-  /** 等待主进程在文件管理器中定位路径的结果回调。 */
+  /** Pending reveal-path requests awaiting main's answer. */
   private readonly revealCalls = new Map<number, (ok: boolean) => void>()
   private nextRevealCall = 1
+  /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
+  private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
+  private nextProxyCall = 1
   /** Settings calls awaiting main's or the daemon's answer. */
   private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
   private nextSettingsCall = 1
@@ -1002,25 +1010,36 @@ export class AgentHost {
     this.env.setProxy(options.settings.proxy)
     this.env.setConfigFolders(configFolders(catalog, options.settings))
     this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv)
-    const net = proxyFetch(() => this.env.agentEnv(), platform)
+    const resolveSystemProxy: SystemProxyResolver | undefined =
+      options.resolveSystemProxy || options.canResolveSystemProxy
+        ? (url) => this.resolveSystemProxy(url)
+        : undefined
+    const net = proxyFetch(() => this.env.agentEnv(), platform, {
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+    })
     this.pluginTransport = createHttpsTransport({
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
     this.pluginCustomTransport = createCustomHttpTransport({
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
     const pluginBinaryTransport = createBinaryHttpsTransport({
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
     const pluginCustomBinaryTransport = createCustomBinaryTransport({
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
     const publicWebTransport = createBinaryHttpsTransport({
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
       allowHttp: true,
     })
@@ -1047,6 +1066,7 @@ export class AgentHost {
       },
       customOrigins: (pluginId) => this.plugins.customOrigins(pluginId),
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
       log: (level, message) => writeLog(level, 'plugins', message),
     })
@@ -3247,6 +3267,7 @@ export class AgentHost {
     if (JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)) {
       this.env.setProxy(next.proxy)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
+      void this.bots.reconnectChannels()
     }
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)
@@ -3513,12 +3534,41 @@ export class AgentHost {
     })
   }
 
-  /** `reveal-path-result`: 主进程或 daemon 对文件管理器定位请求的应答。 */
+  /** `reveal-path-result`: main's answer to a local file-manager reveal request. */
   revealPathResult(callId: number, ok: boolean): void {
     const resolve = this.revealCalls.get(callId)
     if (!resolve) return
     this.revealCalls.delete(callId)
     resolve(ok)
+  }
+
+  /** Asks main or the daemon to resolve the OS system proxy for an http(s) URL. */
+  private async resolveSystemProxy(url: string): Promise<string | null> {
+    if (this.options.resolveSystemProxy) {
+      return this.options.resolveSystemProxy(url).catch(() => null)
+    }
+    if (!this.options.canResolveSystemProxy) return null
+    const callId = this.nextProxyCall++
+    return new Promise<string | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.proxyCalls.delete(callId)) return
+        resolve(null)
+      }, 1_500)
+      timer.unref?.()
+      this.proxyCalls.set(callId, (proxy) => {
+        clearTimeout(timer)
+        resolve(proxy)
+      })
+      this.options.send({ type: 'host:resolve-proxy', callId, url })
+    })
+  }
+
+  /** `proxy-result`: main's or the daemon's answer to an OS system proxy lookup. */
+  proxyResult(callId: number, proxy: string | null): void {
+    const resolve = this.proxyCalls.get(callId)
+    if (!resolve) return
+    this.proxyCalls.delete(callId)
+    resolve(proxy)
   }
 
   /** Reads or changes the settings through main or the daemon, which keep the file. */
@@ -5352,6 +5402,8 @@ export class AgentHost {
     this.trashCalls.clear()
     for (const resolve of this.revealCalls.values()) resolve(false)
     this.revealCalls.clear()
+    for (const resolve of this.proxyCalls.values()) resolve(null)
+    this.proxyCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.pluginSecretCalls.clear()

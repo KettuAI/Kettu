@@ -1,17 +1,30 @@
 // The host's requests to the internet, through the proxy npm and git take: the custom one from
-// Settings › Advanced, else the agents' proxy variables. The platform's fetch reads no proxy, and
-// setting the process's proxy would send the host's requests to this computer there too, so a
-// proxied request goes through `node:http` with a proxy agent of its own.
+// Settings › Advanced, else the agents' proxy variables, else the OS system proxy when available.
+// The platform's fetch reads no proxy, and setting the process's proxy would send the host's
+// requests to this computer there too, so a proxied request goes through `node:http` with a proxy
+// agent of its own (HTTP, HTTPS, or SOCKS5).
 
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
-import { BlockList, isIP } from 'node:net'
 import { pipeline, Readable, type Transform } from 'node:stream'
 import zlib from 'node:zlib'
 import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from './find-command'
+import {
+  createProxyAgent,
+  isLoopbackHost,
+  normalizeProxyUrl,
+  resolveProxyForUrl,
+  type ResolvedProxy,
+  type SystemProxyResolver,
+} from './proxy-resolve'
 
 export type Fetch = typeof fetch
+
+export interface ProxyFetchOptions {
+  /** Optional OS system proxy resolver used when no env/custom proxy applies. */
+  resolveSystemProxy?: SystemProxyResolver
+}
 
 const MAX_REDIRECTS = 20
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
@@ -34,21 +47,9 @@ const BODY_HEADERS = [
   'content-location',
 ]
 
-const LOOPBACK = new BlockList()
-LOOPBACK.addSubnet('127.0.0.0', 8, 'ipv4')
-LOOPBACK.addAddress('0.0.0.0', 'ipv4')
-LOOPBACK.addAddress('::1', 'ipv6')
-LOOPBACK.addAddress('::', 'ipv6')
-
 /** Whether a URL's host is this computer, which a request never reaches through a proxy. */
 export function isLoopback(hostname: string): boolean {
-  const host = hostname
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.$/, '')
-    .toLowerCase()
-  if (host === 'localhost' || host.endsWith('.localhost')) return true
-  const family = isIP(host)
-  return family !== 0 && LOOPBACK.check(host, family === 4 ? 'ipv4' : 'ipv6')
+  return isLoopbackHost(hostname)
 }
 
 function variable(env: Env, name: string, platform: Platform): string | undefined {
@@ -64,30 +65,52 @@ export function proxyEnvFor(url: URL, env: Env, platform: Platform): Env | null 
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
   if (isLoopback(url.hostname)) return null
   const name = url.protocol === 'https:' ? 'HTTPS_PROXY' : 'HTTP_PROXY'
-  const proxy = variable(env, name, platform)
+  const raw = variable(env, name, platform) ?? variable(env, 'ALL_PROXY', platform)
+  if (!raw) return null
+  const proxy = normalizeProxyUrl(raw)
   if (!proxy) return null
   const noProxy = variable(env, 'NO_PROXY', platform)
   return { [name]: proxy, ...(noProxy ? { NO_PROXY: noProxy } : {}) }
 }
 
 /**
- * A fetch through the proxy `env` names, read at each request. A request with no proxy to take
- * goes to the platform's fetch as it is.
+ * A fetch through the proxy `env` (or OS system proxy) names, read at each request. A request with
+ * no proxy to take goes to the platform's fetch as it is.
  */
 export function proxyFetch(
   env: () => Env,
   platform: Platform = process.platform as Platform,
+  options: ProxyFetchOptions = {},
 ): Fetch {
   return (async (input: Parameters<Fetch>[0], init?: RequestInit) => {
     const variables = env()
     const href = input instanceof Request ? input.url : String(input)
     const url = URL.parse(href)
-    if (!url || !proxyEnvFor(url, variables, platform)) return globalThis.fetch(input, init)
-    return send(new Request(input, init), variables, platform)
+    if (!url) return globalThis.fetch(input, init)
+    const initialProxy = await resolveProxyForUrl(
+      url,
+      variables,
+      platform,
+      options.resolveSystemProxy,
+    )
+    if (!initialProxy.url) return globalThis.fetch(input, init)
+    return send(
+      new Request(input, init),
+      variables,
+      platform,
+      initialProxy,
+      options.resolveSystemProxy,
+    )
   }) as Fetch
 }
 
-async function send(request: Request, env: Env, platform: Platform): Promise<Response> {
+async function send(
+  request: Request,
+  env: Env,
+  platform: Platform,
+  initialProxy: ResolvedProxy,
+  resolveSystemProxy?: SystemProxyResolver,
+): Promise<Response> {
   const { signal } = request
   signal.throwIfAborted()
   let body = request.body ? Buffer.from(await request.arrayBuffer()) : null
@@ -98,7 +121,18 @@ async function send(request: Request, env: Env, platform: Platform): Promise<Res
   }
   let url = new URL(request.url)
   for (let redirects = 0; ; redirects++) {
-    const answer = await exchange({ url, method, headers, body, env, platform, signal })
+    const resolvedProxy =
+      redirects === 0
+        ? initialProxy
+        : await resolveProxyForUrl(url, env, platform, resolveSystemProxy)
+    const answer = await exchange({
+      url,
+      method,
+      headers,
+      body,
+      proxyUrl: resolvedProxy.url,
+      signal,
+    })
     const status = answer.statusCode ?? 0
     const location = answer.headers.location
     if (!REDIRECTS.has(status) || location === undefined || request.redirect === 'manual') {
@@ -129,17 +163,16 @@ interface Exchange {
   method: string
   headers: Headers
   body: Buffer | null
-  env: Env
-  platform: Platform
+  proxyUrl: string | null
   signal: AbortSignal
 }
 
 /** One request, through the proxy its own URL takes, so a redirect can change it. */
 function exchange(options: Exchange): Promise<IncomingMessage> {
-  const { url, signal } = options
-  const client = url.protocol === 'https:' ? https : http
-  const proxyEnv = proxyEnvFor(url, options.env, options.platform)
-  const agent = new client.Agent(proxyEnv ? { proxyEnv } : {})
+  const { url, signal, proxyUrl } = options
+  const isHttps = url.protocol === 'https:'
+  const client = isHttps ? https : http
+  const agent = proxyUrl ? createProxyAgent(proxyUrl, isHttps) : false
   const headers: Record<string, string> = {}
   options.headers.forEach((value, name) => {
     headers[name] = value
@@ -148,14 +181,19 @@ function exchange(options: Exchange): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const outgoing = client.request(url, { method: options.method, headers, agent }, (answer) => {
       signal.removeEventListener('abort', abort)
+      if (agent) {
+        answer.once('close', () => agent.destroy())
+      }
       resolve(answer)
     })
     const abort = (): void => {
       outgoing.destroy(signal.reason as Error)
+      if (agent) agent.destroy()
     }
     signal.addEventListener('abort', abort, { once: true })
     outgoing.on('error', (error) => {
       signal.removeEventListener('abort', abort)
+      if (agent) agent.destroy()
       reject(signal.aborted ? signal.reason : new TypeError(error.message, { cause: error }))
     })
     outgoing.end(options.body ?? undefined)

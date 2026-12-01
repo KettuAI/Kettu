@@ -1,17 +1,30 @@
 // Host-managed WebSocket connections for Kettu plugins (`network.ws.open/send/close`).
 // Enforces the same `network:<domain>` public-only allowlist and `network.custom` explicit-origin
-// lock as `network.fetch`, caps open sockets and frame sizes per plugin, supports both UTF-8 text
-// and base64-encoded binary frames (e.g. Feishu pbbp2 protobuf), and tears down all sockets on unload.
+// lock as `network.fetch`, honors Settings › Advanced, environment, and OS system proxies (HTTP,
+// HTTPS, and SOCKS5), caps open sockets and frame sizes per plugin, supports both UTF-8 text and
+// base64-encoded binary frames (e.g. Feishu pbbp2 protobuf), and tears down all sockets on unload.
 
 import { randomUUID } from 'node:crypto'
-import https from 'node:https'
+import type http from 'node:http'
+import type https from 'node:https'
 import WebSocket, { type RawData } from 'ws'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_WS_EVENTS, PLUGIN_WS_LIMITS } from '@shared/plugin-bot-channels'
 import type { Env } from '../find-command'
-import { proxyEnvFor } from '../proxy-fetch'
+import {
+  createProxyAgent,
+  resolveProxyForUrl,
+  resolveProxyFromEnv,
+  type ResolvedProxy,
+  type SystemProxyResolver,
+} from '../proxy-resolve'
 import type { PluginApiCall } from './call'
-import { checkPluginNetworkTarget, FETCH_URL_CHARS, publicLookup } from './network'
+import {
+  checkPluginNetworkTarget,
+  FETCH_URL_CHARS,
+  formatPluginNetworkError,
+  publicLookup,
+} from './network'
 
 const MAX_HEADERS = 32
 const HEADER_NAME = /^[A-Za-z0-9-]{1,100}$/
@@ -30,7 +43,11 @@ export interface PluginWebSocketsDeps {
   deliver(pluginId: string, event: string, payload: unknown): void
   customOrigins?: (pluginId: string) => readonly string[]
   env?: () => Env
+  /** Resolves the OS system proxy when no env or custom proxy applies. */
+  resolveSystemProxy?: SystemProxyResolver
   platform?: Platform
+  /** Extra CA certificates for TLS verification (primarily used in tests). */
+  ca?: string | Buffer | Array<string | Buffer>
   log?: (level: 'info' | 'warn', message: string) => void
   /** Test seam allowing an alternate WebSocket implementation. */
   createSocket?: (
@@ -43,8 +60,9 @@ export interface PluginWebSocketsDeps {
 interface ManagedSocket {
   id: string
   pluginId: string
-  ws: WebSocket
-  agent: https.Agent | null
+  ws: WebSocket | null
+  agent: http.Agent | https.Agent | null
+  closed: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,12 +139,47 @@ export class PluginWebSockets {
     }
 
     const id = `ws_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+    const managed: ManagedSocket = { id, pluginId, ws: null, agent: null, closed: false }
+    this.sockets.set(id, managed)
+
     const httpEquivalent = new URL(url.toString().replace(/^ws/, 'http'))
-    const proxyEnv = this.deps.env
-      ? proxyEnvFor(httpEquivalent, this.deps.env(), this.platform)
+    const env = this.deps.env ? this.deps.env() : {}
+    const { resolved, bypassedByNoProxy } = resolveProxyFromEnv(httpEquivalent, env, this.platform)
+
+    if (resolved.url !== null || bypassedByNoProxy || !this.deps.resolveSystemProxy) {
+      this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, resolved)
+    } else {
+      void resolveProxyForUrl(
+        httpEquivalent,
+        env,
+        this.platform,
+        this.deps.resolveSystemProxy,
+      ).then((asyncResolved) => {
+        if (managed.closed || !this.sockets.has(id)) return
+        this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, asyncResolved)
+      })
+    }
+
+    return { id }
+  }
+
+  private attachSocket(
+    managed: ManagedSocket,
+    url: URL,
+    httpEquivalent: URL,
+    custom: boolean,
+    headers: Record<string, string>,
+    protocols: string[] | undefined,
+    resolvedProxy: ResolvedProxy,
+  ): void {
+    const { id, pluginId } = managed
+    const isSecure = url.protocol === 'wss:'
+    const agent = resolvedProxy.url
+      ? createProxyAgent(resolvedProxy.url, isSecure, {
+          ...(this.deps.ca !== undefined ? { ca: this.deps.ca } : {}),
+        })
       : null
-    const agent =
-      url.protocol === 'wss:' && proxyEnv ? new https.Agent({ proxyEnv, keepAlive: false }) : null
+    managed.agent = agent
 
     const clientOptions: WebSocket.ClientOptions = {
       headers,
@@ -134,6 +187,7 @@ export class PluginWebSockets {
       handshakeTimeout: 15_000,
       ...(agent ? { agent } : {}),
       ...(!custom && !agent ? { lookup: publicLookup() } : {}),
+      ...(isSecure && this.deps.ca !== undefined ? { ca: this.deps.ca } : {}),
     }
 
     const ws = this.deps.createSocket
@@ -142,16 +196,15 @@ export class PluginWebSockets {
         ? new WebSocket(url.toString(), protocols, clientOptions)
         : new WebSocket(url.toString(), clientOptions)
 
-    const managed: ManagedSocket = { id, pluginId, ws, agent }
-    this.sockets.set(id, managed)
+    managed.ws = ws
 
     ws.on('open', () => {
-      if (!this.sockets.has(id)) return
+      if (managed.closed || !this.sockets.has(id)) return
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.open, { id })
     })
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
-      if (!this.sockets.has(id)) return
+      if (managed.closed || !this.sockets.has(id)) return
       const buf = rawDataToBuffer(data)
       if (buf.length > PLUGIN_WS_LIMITS.maxFrameBytes) {
         ws.close(1009, 'Frame too large')
@@ -165,16 +218,18 @@ export class PluginWebSockets {
     })
 
     ws.on('error', (error: Error) => {
-      if (!this.sockets.has(id)) return
+      if (managed.closed || !this.sockets.has(id)) return
+      const formatted = formatPluginNetworkError(error, httpEquivalent, resolvedProxy)
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.error, {
         id,
-        message: error.message.slice(0, 500),
+        message: formatted.message.slice(0, 500),
       })
     })
 
     ws.on('close', (code: number, reason: Buffer) => {
       const removed = this.sockets.get(id)
       if (!removed) return
+      removed.closed = true
       this.sockets.delete(id)
       removed.agent?.destroy()
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.close, {
@@ -183,8 +238,6 @@ export class PluginWebSockets {
         reason: reason.toString('utf8').slice(0, 200),
       })
     })
-
-    return { id }
   }
 
   send(pluginId: string, rawOptions: unknown): null {
@@ -199,7 +252,7 @@ export class PluginWebSockets {
     if (!managed || managed.pluginId !== pluginId) {
       throw new Error('Unknown WebSocket id')
     }
-    if (managed.ws.readyState !== WebSocket.OPEN) {
+    if (!managed.ws || managed.ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
     const encoding = rawOptions.encoding ?? 'text'
@@ -226,11 +279,14 @@ export class PluginWebSockets {
         ? rawOptions.code
         : 1000
     const reason = typeof rawOptions.reason === 'string' ? rawOptions.reason.slice(0, 120) : ''
+    managed.closed = true
     this.sockets.delete(managed.id)
-    try {
-      managed.ws.close(code, reason)
-    } catch {
-      managed.ws.terminate()
+    if (managed.ws) {
+      try {
+        managed.ws.close(code, reason)
+      } catch {
+        managed.ws.terminate()
+      }
     }
     managed.agent?.destroy()
     return null
@@ -240,11 +296,14 @@ export class PluginWebSockets {
   closeAll(pluginId: string): void {
     for (const [id, managed] of [...this.sockets.entries()]) {
       if (managed.pluginId !== pluginId) continue
+      managed.closed = true
       this.sockets.delete(id)
-      try {
-        managed.ws.terminate()
-      } catch {
-        // Ignore teardown failures.
+      if (managed.ws) {
+        try {
+          managed.ws.terminate()
+        } catch {
+          // Ignore teardown failures.
+        }
       }
       managed.agent?.destroy()
     }
@@ -252,11 +311,14 @@ export class PluginWebSockets {
 
   dispose(): void {
     for (const [id, managed] of [...this.sockets.entries()]) {
+      managed.closed = true
       this.sockets.delete(id)
-      try {
-        managed.ws.terminate()
-      } catch {
-        // Ignore teardown failures.
+      if (managed.ws) {
+        try {
+          managed.ws.terminate()
+        } catch {
+          // Ignore teardown failures.
+        }
       }
       managed.agent?.destroy()
     }

@@ -434,6 +434,12 @@ export class BotManager {
     await this.channels.syncAll()
   }
 
+  /** Restarts active/errored channel adapters so updated proxy settings take effect immediately. */
+  async reconnectChannels(): Promise<void> {
+    if (!this.loaded) return
+    await this.channels.restartRunningChannels()
+  }
+
   /** Clears debounce timers and stops external channel adapters on host shutdown. */
   async dispose(): Promise<void> {
     for (const timer of this.reportTimers.values()) clearTimeout(timer)

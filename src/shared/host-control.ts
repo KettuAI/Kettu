@@ -135,6 +135,8 @@ export type MainToHost =
       userAgent?: string
       // The currently signed-in Kettu account id when Kettu's services are on; null when signed out.
       accountId?: string | null
+      // Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups.
+      canResolveSystemProxy?: boolean
     }
   | { type: 'host:connect'; windowId: number } // the port travels in the transfer list
   // A paired device's session, which may do less than a window. In the desktop app the port
@@ -224,8 +226,10 @@ export type MainToHost =
   | { type: 'market-result'; callId: number; answer: MarketCallAnswer }
   // The answer to a host:trash-call: null once every path is in the trash, else why one is not.
   | { type: 'trash-result'; callId: number; error: string | null }
-  // `host:reveal-path` 的应答：主进程在本地文件管理器定位或打开路径是否成功。
+  // The answer to a host:reveal-path: whether the parent revealed or opened the path.
   | { type: 'reveal-path-result'; callId: number; ok: boolean }
+  // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
+  | { type: 'proxy-result'; callId: number; proxy: string | null }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
@@ -547,8 +551,10 @@ export type HostToMain =
   | { type: 'host:market-call'; callId: number; call: MarketCall }
   // Absolute paths for the system's trash, which only main reaches; answered by trash-result.
   | { type: 'host:trash-call'; callId: number; paths: string[] }
-  // 请求主进程在系统文件管理器中打开目录或高亮文件，仅桌面端支持，由 reveal-path-result 应答。
+  // Ask main to reveal or open a local path in the system file manager; answered by reveal-path-result.
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
+  // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
+  | { type: 'host:resolve-proxy'; callId: number; url: string }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {

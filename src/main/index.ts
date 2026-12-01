@@ -281,6 +281,10 @@ async function start(): Promise<void> {
   // Release notes fetched from GitHub Releases, honoring the app's proxy without cookies or HTTP cache.
   const releaseNotesSession = session.fromPartition('kettu-release-notes', { cache: false })
   let releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(settings.get().proxy))
+  // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
+  // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
+  const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
+  const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
   // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
   const cloudOn = (): boolean => settings.get().cloud.enabled
   let accountBase = ACCOUNT_URL
@@ -710,6 +714,10 @@ async function start(): Promise<void> {
         facts: () => settingsFacts(),
         changed: (patch) => actionLog.info('settings.update', { patch, by: 'agent' }),
       }),
+    resolveSystemProxy: async (url) => {
+      await systemProxyReady
+      return systemProxySession.resolveProxy(url)
+    },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
     market: (call) =>
