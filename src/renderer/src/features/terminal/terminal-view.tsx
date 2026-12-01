@@ -23,6 +23,7 @@ import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   replaceStale,
   restartTerminal,
@@ -30,6 +31,7 @@ import {
   type TerminalState,
 } from '@renderer/stores/terminals'
 import { useViewStore } from '@renderer/stores/view'
+import { terminalCopyShortcut, terminalPasteShortcut } from './terminal-keys'
 import {
   askAboutSelection,
   copySelection,
@@ -72,6 +74,7 @@ export function TerminalView({
   const [selection, setSelection] = useState<{ x: number; y: number } | null>(null)
   const stopped = terminal.stale
   const ask = useAsk()
+  const ctrlCopyPaste = useSettingsStore((s) => s.settings.terminal.ctrlCopyPaste)
 
   useEffect(() => {
     const target = container.current
@@ -185,12 +188,12 @@ export function TerminalView({
           >
             <PaneIcon icon={Copy01Icon} size={16} />
             {t('common:actions.copy')}
-            <ContextMenuShortcut>{isMac ? '⌘C' : 'Ctrl+Shift+C'}</ContextMenuShortcut>
+            <ContextMenuShortcut>{terminalCopyShortcut(isMac, ctrlCopyPaste)}</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onClick={() => instance && void pasteClipboard(instance)}>
             <PaneIcon icon={ClipboardIcon} size={16} />
             {t('view.paste')}
-            <ContextMenuShortcut>{isMac ? '⌘V' : 'Ctrl+Shift+V'}</ContextMenuShortcut>
+            <ContextMenuShortcut>{terminalPasteShortcut(isMac, ctrlCopyPaste)}</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onClick={() => instance?.term.selectAll()}>
             <PaneIcon icon={TextSelectionIcon} size={16} />

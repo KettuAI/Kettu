@@ -461,9 +461,15 @@
       "name": "Font size",
       "description": "In pixels."
     },
+    "ctrlCopyPaste": {
+      "name": "Use Ctrl+C / Ctrl+V to copy and paste",
+      "description": "Copy selection with Ctrl+C (still sends interrupt when nothing is selected) and paste with Ctrl+V.",
+      "keywords": "ctrl+c ctrl+v ctrl+shift+c ctrl+shift+v copy paste clipboard shortcut keybinding terminal"
+    },
     "groups": {
       "shell": "Shell",
-      "display": "Display"
+      "display": "Display",
+      "shortcuts": "Shortcuts"
     }
   },
   "git": {
