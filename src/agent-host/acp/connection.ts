@@ -585,8 +585,8 @@ export class AcpConnection implements AgentConnection {
   /** The sign-in each `authenticate` in flight runs for, by its JSON-RPC id as a string. */
   private readonly signInRequests = new Map<string, SignInClient>()
   private readonly openAsks = new OpenAsks()
-  /** Sessions with a prompt in flight. */
-  private readonly prompting = new Set<string>()
+  /** Active prompt token per session, so a late exit of a closed session's prompt never clears or blocks a reopened session. */
+  private readonly prompting = new Map<string, symbol>()
   /** The tokens of the model calls of each prompt in flight, as its message chunks carried them. */
   private readonly chunkUsage = new Map<string, TokenTotals>()
   /** goose's model calls of each prompt in flight, from its own notifications, by message id. */
@@ -1353,6 +1353,9 @@ export class AcpConnection implements AgentConnection {
     if (target && this.targets.get(sessionId) !== target) return
     this.targets.delete(sessionId)
     this.pending.delete(sessionId)
+    this.prompting.delete(sessionId)
+    const access = this.agyAccess.get(sessionId)
+    if (access) access.pending = null
     this.agyPlans.delete(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
@@ -1387,6 +1390,7 @@ export class AcpConnection implements AgentConnection {
 
   close(): void {
     this.configQueues.clear()
+    this.prompting.clear()
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
     this.agyMetrics?.stop()
@@ -1537,6 +1541,9 @@ export class AcpConnection implements AgentConnection {
                 const target = this.targets.get(parentId)
                 if (commands && target && commands.onSenderEvent(childId, Date.now())) {
                   this.showCommands(target, commands)
+                  if (!this.prompting.has(parentId) && !this.runsCommands(parentId)) {
+                    void this.switchPending(parentId)
+                  }
                 }
               },
               log: (level, message) => this.hooks.log(level, message),
@@ -1931,6 +1938,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   private forgetSession(sessionId: string): void {
+    this.prompting.delete(sessionId)
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
     this.agyWindows.delete(sessionId)
@@ -1995,7 +2003,8 @@ export class AcpConnection implements AgentConnection {
       state.hadReplyText = false
       state.isCompact = sentCompact(prompt)
     }
-    this.prompting.add(sessionId)
+    const promptToken = Symbol('prompt')
+    this.prompting.set(sessionId, promptToken)
     this.agyWait?.onPromptStart(
       sessionId,
       this.targets.get(sessionId)?.context().thread.session.usage?.used ?? null,
@@ -2004,8 +2013,8 @@ export class AcpConnection implements AgentConnection {
     this.gooseCalls.delete(sessionId)
     let answer: ChainAnswer | null = null
     let markerSuggestion: PromptResult['markerSuggestion']
-    let chunked: TokenTotals | null
-    let called: TokenTotals | null
+    let chunked: TokenTotals | null = null
+    let called: TokenTotals | null = null
     let failed = false
     try {
       await this.agyMetrics?.preparePrompt(sessionId)
@@ -2029,8 +2038,10 @@ export class AcpConnection implements AgentConnection {
       const resolvedStop = isStopReason(answer.response.stopReason)
         ? answer.response.stopReason
         : 'end_turn'
-      const trailingNotice = this.agy ? (this.agyTurnNotice.get(sessionId) ?? null) : null
-      this.agyTurnNotice.delete(sessionId)
+      const currentPrompt = this.prompting.get(sessionId) === promptToken
+      const trailingNotice =
+        this.agy && currentPrompt ? (this.agyTurnNotice.get(sessionId) ?? null) : null
+      if (currentPrompt) this.agyTurnNotice.delete(sessionId)
       if (resolvedStop === 'end_turn' && trailingNotice) {
         this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
         throw new AgentRequestError(
@@ -2041,28 +2052,34 @@ export class AcpConnection implements AgentConnection {
           trailingNotice.id,
         )
       }
-      if (resolvedStop === 'end_turn') {
-        markerSuggestion = this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'end')
-      } else {
-        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+      if (currentPrompt) {
+        if (resolvedStop === 'end_turn') {
+          markerSuggestion = this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'end')
+        } else {
+          this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+        }
       }
     } catch (error) {
       failed = true
-      this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+      if (this.prompting.get(sessionId) === promptToken) {
+        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'abort')
+      }
       throw error
     } finally {
-      this.agyTurnNotice.delete(sessionId)
-      this.clearAgyCleanResume(sessionId)
-      this.prompting.delete(sessionId)
-      this.agyWait?.onPromptEnd(sessionId)
-      chunked = this.chunkUsage.get(sessionId) ?? null
-      this.chunkUsage.delete(sessionId)
-      called = this.gooseCalls.get(sessionId)?.tokens ?? null
-      this.gooseCalls.delete(sessionId)
-      const aborted = failed || answer?.response.stopReason === 'cancelled'
-      this.carryCommands(sessionId, aborted)
-      this.subagents?.turnEnded(sessionId)
-      await this.switchPending(sessionId)
+      if (this.prompting.get(sessionId) === promptToken) {
+        this.agyTurnNotice.delete(sessionId)
+        this.clearAgyCleanResume(sessionId)
+        this.prompting.delete(sessionId)
+        this.agyWait?.onPromptEnd(sessionId)
+        chunked = this.chunkUsage.get(sessionId) ?? null
+        this.chunkUsage.delete(sessionId)
+        called = this.gooseCalls.get(sessionId)?.tokens ?? null
+        this.gooseCalls.delete(sessionId)
+        const aborted = failed || answer?.response.stopReason === 'cancelled'
+        this.carryCommands(sessionId, aborted)
+        this.subagents?.turnEnded(sessionId)
+        await this.switchPending(sessionId, { aborted })
+      }
     }
     const { response, tokens, models } = answer!
     const result: PromptResult = {
@@ -2100,6 +2117,9 @@ export class AcpConnection implements AgentConnection {
       const commands = this.agyCommands.get(sessionId)
       if (commands?.onSenderEvent(update.senderSessionId, Date.now())) {
         this.showCommands(target, commands)
+        if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+          void this.switchPending(sessionId)
+        }
       }
       return
     }
@@ -2641,7 +2661,7 @@ export class AcpConnection implements AgentConnection {
     if (this.prompting.has(sessionId) || this.runsCommands(sessionId)) {
       access.pending = mode
       access.config = this.formatAgyConfig(
-        access.config,
+        this.knownAgyConfig(sessionId, access),
         access,
         this.pendingState(sessionId, access),
       )
@@ -2655,13 +2675,31 @@ export class AcpConnection implements AgentConnection {
    * Executes a pending full-access switch once turns and background work finish, serialized behind
    * any in-flight config mutation so restarts snapshot settled config.
    */
-  private async switchPending(sessionId: string): Promise<void> {
+  private async switchPending(
+    sessionId: string,
+    options: { aborted?: boolean } = {},
+  ): Promise<void> {
     if (!this.agyAccess.get(sessionId)?.pending) return
     await this.serializeConfig(sessionId, async () => {
       const access = this.agyAccess.get(sessionId)
       const mode = access?.pending
       if (!access || !mode) return
+      if (this.isClosed || this.unregistered.has(sessionId)) {
+        access.pending = null
+        return
+      }
       if (this.prompting.has(sessionId) || this.runsCommands(sessionId)) {
+        // When a turn was aborted and persistent background work still blocks restart, clear the
+        // pending switch instead of stranding the session in an indefinite wait state.
+        if (options.aborted && !this.prompting.has(sessionId)) {
+          access.pending = null
+          access.config = this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access)
+          this.targets.get(sessionId)?.apply({
+            patches: [{ op: 'session.update', changes: { config: access.config } }],
+            effects: [],
+          })
+          return
+        }
         const next = this.pendingState(sessionId, access)
         const prev = access.config.find((option) => option.id === MODE_OPTION)?.pending
         if (next && (prev?.wait !== next.wait || prev?.value !== next.value)) {
@@ -2675,7 +2713,7 @@ export class AcpConnection implements AgentConnection {
       }
       access.pending = null
       const full = mode === FULL_ACCESS
-      if (full === access.full || this.isClosed) return
+      if (full === access.full || this.isClosed || this.unregistered.has(sessionId)) return
       try {
         const config = await this.restartAgy(sessionId, access, full, mode)
         this.targets.get(sessionId)?.apply({
@@ -2708,7 +2746,8 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
-   * 重启 agy 进程以进入或退出完全访问并恢复其余配置；重启期间推送 restarting 提示，失败时回滚。
+   * Restarts the agy process to enter or leave full access while preserving other config options,
+   * reporting restarting state in the meantime and rolling back on failure.
    */
   private async restartAgy(
     sessionId: string,
@@ -2744,6 +2783,14 @@ export class AcpConnection implements AgentConnection {
         return config
       })
       .catch(async (error: unknown) => {
+        if (
+          this.unregistered.has(sessionId) ||
+          this.agyAccess.get(sessionId) !== access ||
+          this.isClosed
+        ) {
+          access.switching = null
+          throw this.toError(error)
+        }
         try {
           access.config = await this.resumeAgy(
             sessionId,
@@ -2804,6 +2851,17 @@ export class AcpConnection implements AgentConnection {
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
       throw error
+    }
+    // If Kettu detached or closed this session while session/resume was in flight, tear down the
+    // newly spawned child instead of leaving an orphaned process behind.
+    if (this.unregistered.has(sessionId) || this.agyAccess.get(sessionId) !== access) {
+      this.clearAgyCleanResume(sessionId)
+      if (!this.isClosed) {
+        void this.connection.agent
+          .request(methods.agent.session.close, { sessionId })
+          .catch(() => {})
+      }
+      throw new AgentRequestError('closed', 'The session was closed')
     }
     const managedAuto = !full && mode === AUTO_MODE
     access.full = full

@@ -799,7 +799,10 @@
     },
     "fullAccess": {
       "enterFailed": "没能切换到完全访问",
-      "leaveFailed": "没能退出完全访问"
+      "leaveFailed": "没能退出完全访问",
+      "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
+      "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
+      "cancelling": "请等待当前回合停止后再切换完全访问"
     }
   },
   "claude": {
