@@ -804,6 +804,11 @@ function optionalNumber(o: Args, key: string, min: number, max?: number): number
   return o[key] === undefined || o[key] === null ? undefined : wholeNumber(o, key, min, max)
 }
 
+/** True when an optional string argument was omitted, null, or blank whitespace. */
+function isBlankOptional(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+}
+
 function title(o: Args): string {
   const value = o.title
   if (typeof value !== 'string' || value.length === 0 || longer(value, ARTIFACT_TITLE_CHARS)) {
@@ -925,10 +930,9 @@ function edits(o: Args): Edit[] {
   }
   return value.map((item: unknown, i) => {
     const edit = args(item, ['path', 'old_text', 'new_text'])
-    const path =
-      edit.path === undefined || edit.path === null
-        ? ARTIFACT_ENTRY
-        : checkedPath(edit.path, `Edit ${i + 1}`)
+    const path = isBlankOptional(edit.path)
+      ? ARTIFACT_ENTRY
+      : checkedPath(edit.path, `Edit ${i + 1}`)
     if (typeof edit.old_text !== 'string' || edit.old_text.length === 0) {
       throw invalid(`Edit ${i + 1}: old_text must be text that is not empty.`)
     }
@@ -1527,8 +1531,7 @@ export class ArtifactTools {
   private async read(caller: Caller, o: Args): Promise<CallToolResult> {
     const artifactId = id(o)
     const version = optionalNumber(o, 'version', 1)
-    const asked =
-      o.path === undefined || o.path === null ? null : checkedPath(o.path, 'read_artifact')
+    const asked = isBlankOptional(o.path) ? null : checkedPath(o.path, 'read_artifact')
     const offset = optionalNumber(o, 'offset', 0) ?? 0
     const limit = optionalNumber(o, 'limit', 1, MAX_READ_CHARS) ?? READ_CHARS
     const reader = this.turn(caller)
@@ -2003,16 +2006,18 @@ export class ArtifactTools {
 
   /** The template `o.template` names, or null when it names none; it must be of the type given. */
   private async templateOf(o: Args): Promise<PluginTemplate | null> {
-    if (o.template === undefined || o.template === null) return null
-    const id = typeof o.template === 'string' ? o.template : ''
-    const found = (await this.deps.templates?.list())?.find((template) => template.id === id)
+    if (isBlankOptional(o.template)) return null
+    const found =
+      typeof o.template === 'string'
+        ? (await this.deps.templates?.list())?.find((template) => template.id === o.template)
+        : undefined
     if (!found || !this.types.get(found.type)) {
       throw invalid(
         `There is no template ${JSON.stringify(o.template).slice(0, 100)}; ` +
           'list_artifact_types lists them.',
       )
     }
-    if (o.type !== undefined && o.type !== null && o.type !== found.type) {
+    if (!isBlankOptional(o.type) && o.type !== found.type) {
       throw invalid(`The template ${found.id} makes a ${found.type}; give that as type.`)
     }
     return found
@@ -2064,7 +2069,7 @@ export class ArtifactTools {
       title: page.title,
     }))
     let text = type.guidance
-    if (o.reference !== undefined && o.reference !== null) {
+    if (!isBlankOptional(o.reference)) {
       const reference = typeof o.reference === 'string' ? o.reference : ''
       if (!Object.hasOwn(type.references, reference)) {
         throw invalid(
