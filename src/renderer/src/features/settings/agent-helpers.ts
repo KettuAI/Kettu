@@ -1,13 +1,13 @@
 // What the Agent and Harness sections of Settings both use that is not a component: who makes each
 // harness, a button's request state, and reading an agent's account, usage and version.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { agentNeed } from '@renderer/features/session/new-session/start-options'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, type HostRequest } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
 import {
@@ -74,21 +74,26 @@ export function signInFolder(input: {
  */
 export function useAgentReads(status: AgentStatus, options?: { force?: boolean }): boolean {
   const { request, useAgentsStore } = useHostScope()
-  const [reading, setReading] = useState(true)
+  const [done, setDone] = useState<{ id: AgentId; request: HostRequest } | null>(null)
   const force = options?.force === true
+  // Capture `force` only when opening or switching agent/host so sign-in transitions emitted by
+  // `refreshAccount` itself cannot flip `force` and restart a refresh loop.
+  const readAccount = useEffectEvent(() =>
+    request('agents.refreshAccount', { agentId: status.id, ...(force ? { force: true } : {}) }),
+  )
   useEffect(() => {
     let current = true
-    request('agents.refreshAccount', { agentId: status.id, ...(force ? { force: true } : {}) })
+    readAccount()
       .catch((e: unknown) =>
         console.warn(`Could not read the account and plan limits: ${errorMessage(e)}`),
       )
       .finally(() => {
-        if (current) setReading(false)
+        if (current) setDone({ id: status.id, request })
       })
     return () => {
       current = false
     }
-  }, [status.id, request, force])
+  }, [status.id, request])
   // Again on each state or task change, so an adapter installed or updated shows its CLI version.
   const task = status.task?.state ?? null
   useEffect(() => {
@@ -97,7 +102,7 @@ export function useAgentReads(status: AgentStatus, options?: { force?: boolean }
       .loadDetails(status.id)
       .catch((e: unknown) => console.warn(`Could not read the agent details: ${errorMessage(e)}`))
   }, [status.id, status.state, task, status.configDir?.runs, useAgentsStore])
-  return reading
+  return done?.id !== status.id || done.request !== request
 }
 
 /**
