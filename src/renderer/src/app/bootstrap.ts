@@ -105,6 +105,12 @@ import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/store
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { initSettings, useSettingsStore } from '@renderer/stores/settings'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
+import {
+  fleetHostClosed,
+  fleetHostEvent,
+  fleetHostOpened,
+  initFleetUpdates,
+} from '@renderer/stores/fleet-updates'
 import { initHosts, loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { initRemote } from '@renderer/stores/remote'
 import { initSharing } from '@renderer/stores/sharing'
@@ -339,7 +345,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     openCatalogRow(event.section, event.item, event.row, hostId)
     return
   }
-  if (hostId !== null) return hostScopeEvent(hostId, event)
+  if (hostId !== null) {
+    fleetHostEvent(hostId, event)
+    return hostScopeEvent(hostId, event)
+  }
   switch (event.type) {
     case 'environment.changed':
       useAgentsStore.setState({ environment: event.info })
@@ -627,6 +636,7 @@ export function bootstrap(): Promise<unknown> {
   if (!isWeb) {
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
+    initFleetUpdates()
     void loadHosts()
     initCrossHostDelegationTracker()
     initHostSessions({
@@ -638,6 +648,7 @@ export function bootstrap(): Promise<unknown> {
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         hostScopeOpened(hostId)
+        fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
         hostLoadOpened(hostId)
@@ -658,6 +669,7 @@ export function bootstrap(): Promise<unknown> {
         routinesHostClosed(hostId)
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
+        fleetHostClosed(hostId)
         gitHostClosed(hostId)
         autoFixHostClosed(hostId)
         const hosts = useHostsStore.getState().status?.hosts ?? null

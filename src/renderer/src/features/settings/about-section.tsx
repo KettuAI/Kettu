@@ -28,6 +28,7 @@ import {
 } from '@renderer/stores/updates'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
+import { AboutCrossHostBanner } from '@renderer/features/updates/fleet-update-card'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
 import {
   ControlError,
@@ -318,14 +319,17 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
   }
   // What the updater is doing is the row's name, as it is the news; the group says it is updates.
   return (
-    <div className="k-line">
-      <span className="ui-sg-label">
-        <b className="k-row-title">{title}</b>
-        {detail && <small>{detail}</small>}
-      </span>
-      <ControlError error={error} />
-      {action && <span className="ui-sg-control">{action}</span>}
-    </div>
+    <>
+      <div className="k-line">
+        <span className="ui-sg-label">
+          <b className="k-row-title">{title}</b>
+          {detail && <small>{detail}</small>}
+        </span>
+        <ControlError error={error} />
+        {action && <span className="ui-sg-control">{action}</span>}
+      </div>
+      {!isWeb && <AboutCrossHostBanner />}
+    </>
   )
 }
 

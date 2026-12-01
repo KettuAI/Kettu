@@ -79,6 +79,7 @@ import {
 import { proxiedFetch } from './proxy'
 import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
+import { DaemonUpdater } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
 
 const log = createLogger('daemon')
@@ -605,6 +606,29 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changed: () => running.relayChanged(),
       check: checkRelayHere,
     })
+  const updater = new DaemonUpdater({
+    version: options.version,
+    bundleDir: options.bundleDir,
+    service: options.env[SERVICE_ENV] === '1',
+    env: options.env,
+    releaseOptions: () => {
+      const current = settings.get()
+      return { cloudEnabled: current.cloud.enabled, source: current.updates.source }
+    },
+    fetch: ((input, init) =>
+      proxiedFetch(() => settings.get().proxy, options.env)(
+        String(input),
+        init ?? {},
+      )) as typeof fetch,
+    busyWork: async (timeoutMs) => {
+      const [sessions, terminals] = await Promise.all([
+        running.busySessions(timeoutMs),
+        running.busyTerminals(timeoutMs),
+      ])
+      return { sessions, terminals }
+    },
+    onChanged: (next) => admin?.updatesChanged(next),
+  })
   admin = await startDaemonAdmin({
     dataPath: options.dataPath,
     version: options.version,
@@ -613,6 +637,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     env: options.env,
     marketKeys,
     useOwnRelay: useOwn,
+    updates: updater,
     report: async (request) =>
       bundleForDevice(
         await daemonReport(
@@ -741,6 +766,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       stopped ??= (async () => {
         stopping = true
         log.info('Stopping')
+        updater.stop()
         relayToken?.stop()
         account?.stop()
         await running.stop()
