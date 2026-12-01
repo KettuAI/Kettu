@@ -49,6 +49,8 @@ export const LIST_ARGS = [
 ]
 
 export const AUTH_STATUS_ARGS = ['auth', 'status', '--hostname', 'github.com']
+export const AUTH_STATUS_JSON_ARGS = [...AUTH_STATUS_ARGS, '--json', 'hosts']
+export const AUTH_TOKEN_ARGS = ['auth', 'token', '--hostname', 'github.com', '--no-refresh']
 
 /** Arguments of `gh api` for a user, whose `avatar_url` the pull request card shows. */
 export function userArgs(login: string): string[] {
