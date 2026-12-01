@@ -4,12 +4,14 @@ import {
   applyPatches,
   coalescePatches,
   entryMessageId,
+  failedAfterTurnEnd,
   hasTrailingRetryableNotice,
   isThreadEntry,
   outOfCreditTurn,
   parseAgyInlineWarning,
   prependEntries,
   retryableTurn,
+  trailingRetryableNotice,
   stripLegacyBotContext,
   stripLegacyBotContextFromContent,
   stripLegacyBotContextFromEntry,
@@ -1268,6 +1270,24 @@ describe('retryableTurn', () => {
     expect(hasTrailingRetryableNotice(state([done, failed, { ...done, id: 'm:2' }]))).toBe(false)
     const stopped: ThreadEntry = { ...failed, cause: 'agent_stopped' }
     expect(hasTrailingRetryableNotice(state([done, stopped]))).toBe(false)
+    expect(trailingRetryableNotice(state([done, failed]))?.id).toBe('e:9')
+    expect(trailingRetryableNotice(state([user, done, failed]))).toBeNull()
+  })
+
+  it('distinguishes failures after an earlier turn_end from normal single-turn failures', () => {
+    const turnEnd: ThreadEntry = {
+      kind: 'turn_end',
+      id: 'e:5',
+      stopReason: 'end_turn',
+      durationMs: 1_000,
+    }
+    const singleTurn = state([user, done, failed])
+    const singleFailed = retryableTurn(singleTurn)!
+    expect(failedAfterTurnEnd(singleTurn, singleFailed)).toBe(false)
+
+    const wakeupTurn = state([user, done, turnEnd, { ...done, id: 'm:2' }, failed])
+    const wakeupFailed = retryableTurn(wakeupTurn)!
+    expect(failedAfterTurnEnd(wakeupTurn, wakeupFailed)).toBe(true)
   })
 })
 

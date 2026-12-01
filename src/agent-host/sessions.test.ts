@@ -6977,6 +6977,141 @@ describe('sessions.retry error recovery and subagent guard', () => {
     })
     expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Retry this long turn' }])
   })
+
+  it('continues in place instead of resending a stale user prompt when retrying a failure after an earlier turn_end', async () => {
+    const repo = path.join(dir, 'repo-wakeup-retry')
+    await mkdir(repo, { recursive: true })
+
+    const promptCalls: unknown[] = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (_acpId: string, prompt: unknown) => {
+        promptCalls.push(prompt)
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const userEntry: ThreadEntry = {
+      kind: 'user',
+      id: 'u:1',
+      content: [{ type: 'text', text: 'Earlier settled user message' }],
+    }
+    const settledEnd: ThreadEntry = {
+      kind: 'turn_end',
+      id: 'te:2',
+      stopReason: 'end_turn',
+      durationMs: 10_000,
+    }
+    const wakeupThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'th:3',
+      markdown: 'Background wakeup resumed work',
+      streaming: false,
+    }
+    const failedNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'n:4',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'NOT_FOUND (code 404): Requested entity was not found.',
+      cause: 'turn_failed',
+    }
+    const stored: StoredThread = {
+      head: { agentId: 'antigravity', acpSessionId: 'acp-wakeup-1' },
+      session: EMPTY_SESSION,
+      entries: [
+        { pos: 0, entry: userEntry },
+        { pos: 100, entry: settledEnd },
+        { pos: 101, entry: wakeupThought },
+        { pos: 102, entry: failedNotice },
+      ],
+      setAside: [],
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async () => ({
+        head: stored.head,
+        session: stored.session,
+        // Simulates a paged thread view cut after the settled turn_end.
+        entries: [wakeupThought, failedNotice],
+        from: 101,
+        older: 101,
+        plan: null,
+      }),
+      load: async () => stored,
+      write: async () => undefined,
+    }
+
+    const seed = manager({}, { threads })
+    const now = Date.now()
+    seed.file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-wakeup-retry',
+          agentId: 'antigravity',
+          acpSessionId: 'acp-wakeup-1',
+          projectPath: repo,
+          title: 'Background wakeup failed turn',
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    await seed.file.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    await sessions.retry('sess-wakeup-retry')
+    await vi.waitFor(() => {
+      expect(promptCalls).toHaveLength(1)
+    })
+    expect(promptCalls[0]).toEqual([
+      {
+        type: 'text',
+        text: 'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.',
+      },
+    ])
+  })
 })
 
 describe('compaction and context synchronization', () => {
