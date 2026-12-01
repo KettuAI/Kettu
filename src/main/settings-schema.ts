@@ -299,6 +299,8 @@ const SECTION_FIELDS = {
     textSize: oneOf('small', 'default', 'large'),
     codeSize: oneOf(...CODE_SIZES),
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
+    codeBlockWrap: isBoolean,
+    codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
     zoom: oneOf(...ZOOM_LEVELS),
     sidebarHover: isBoolean,

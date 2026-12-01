@@ -347,6 +347,16 @@
       "standard": "标准",
       "wide": "宽版"
     },
+    "codeBlockWrap": {
+      "name": "代码块默认自动换行",
+      "description": "对话中的代码块默认自动换行，包含紧凑代码块。单个代码块仍可手动切换换行。",
+      "keywords": "代码块 自动换行 折行 换行 紧凑 横向滚动 code block wrap line break"
+    },
+    "codeBlockExpand": {
+      "name": "长代码块默认展开",
+      "description": "超过 20 行的代码块默认完整展开，不再自动折叠。单个代码块仍可手动收起。",
+      "keywords": "代码块 展开 折叠 收起 长代码 显示更多 code block expand collapse fold"
+    },
     "effortControl": {
       "name": "思考强度",
       "description": "模型菜单和智能体菜单里思考强度的显示方式。",
