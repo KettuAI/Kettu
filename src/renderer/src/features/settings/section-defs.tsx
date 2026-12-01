@@ -169,6 +169,7 @@ import {
   SendKey,
   ShellPicker,
   SidebarHover,
+  TerminalCtrlCopyPaste,
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
@@ -908,36 +909,45 @@ export function useHarnessesSection(): SectionDef {
 
 export function useTerminalSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const rows: RowDef[] = [
+    {
+      id: 'shell',
+      setting: 'terminal.shell',
+      description: isWindows
+        ? t('terminal.shell.descriptionWindows')
+        : t('terminal.shell.description'),
+      group: group('shell', t('terminal.groups.shell')),
+      render: () => <ShellPicker />,
+    },
+    {
+      id: 'font-family',
+      setting: 'terminal.font-family',
+      group: group('display', t('terminal.groups.display')),
+      render: () => <FontFamily label={t('terminal.fontFamily.name')} />,
+    },
+    {
+      id: 'font-size',
+      setting: 'terminal.font-size',
+      group: group('display', t('terminal.groups.display')),
+      // The preview closes the group, with no line under it.
+      layout: 'bare',
+      render: (text) => <FontSize label={text} />,
+    },
+  ]
+  if (!isMac) {
+    rows.push({
+      id: 'ctrl-copy-paste',
+      setting: 'terminal.ctrl-copy-paste',
+      group: group('shortcuts', t('terminal.groups.shortcuts')),
+      render: () => <TerminalCtrlCopyPaste label={t('terminal.ctrlCopyPaste.name')} />,
+    })
+  }
   return {
     id: 'terminal',
     title: t('sections.terminal'),
     description: t('pages.terminal'),
     icon: ComputerTerminal01Icon,
-    rows: [
-      {
-        id: 'shell',
-        setting: 'terminal.shell',
-        description: isWindows
-          ? t('terminal.shell.descriptionWindows')
-          : t('terminal.shell.description'),
-        group: group('shell', t('terminal.groups.shell')),
-        render: () => <ShellPicker />,
-      },
-      {
-        id: 'font-family',
-        setting: 'terminal.font-family',
-        group: group('display', t('terminal.groups.display')),
-        render: () => <FontFamily label={t('terminal.fontFamily.name')} />,
-      },
-      {
-        id: 'font-size',
-        setting: 'terminal.font-size',
-        group: group('display', t('terminal.groups.display')),
-        // The preview closes the group, with no line under it.
-        layout: 'bare',
-        render: (text) => <FontSize label={text} />,
-      },
-    ],
+    rows,
   }
 }
 

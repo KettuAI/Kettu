@@ -1867,6 +1867,18 @@ const ENTRIES = {
       [12, 13, 14].map((size) => ({ value: size, label: { text: `${size}` } })),
     ),
   },
+  'terminal.ctrl-copy-paste': {
+    section: 'terminal',
+    row: 'ctrl-copy-paste',
+    group: 'terminal.groups.shortcuts',
+    name: 'terminal.ctrlCopyPaste.name',
+    description: 'terminal.ctrlCopyPaste.description',
+    keywords: 'terminal.ctrlCopyPaste.keywords',
+    part: 'desktop',
+    access: 'change',
+    on: (ctx) => ctx.desktop && ctx.platform !== 'darwin',
+    ...flag('terminal', 'ctrlCopyPaste', (file) => file.terminal.ctrlCopyPaste),
+  },
 
   // ---- Remote access
   'remote.remote': {

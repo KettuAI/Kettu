@@ -947,6 +947,21 @@ export function FontSize({ label }: { label: ReactNode }) {
   )
 }
 
+export function TerminalCtrlCopyPaste({ label }: { label: string }) {
+  const checked = useSettings().terminal.ctrlCopyPaste ?? DEFAULT_SETTINGS.terminal.ctrlCopyPaste
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ terminal: { ctrlCopyPaste: v } })}
+      />
+    </>
+  )
+}
+
 // ---- Git
 
 function ToolsPending() {

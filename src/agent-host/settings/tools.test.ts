@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
+import type { Platform } from '@shared/platform'
 import type { CatalogPlugin } from '@shared/settings-catalog'
+import enSettings from '@shared/locales/en/settings.json'
+import zhSettings from '@shared/locales/zh-CN/settings.json'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
 import type { SettingScalar } from '@shared/settings-catalog'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
@@ -27,6 +30,7 @@ function text(result: CallToolResult): string {
 
 function harness(
   options: {
+    platform?: Platform
     fullAccess?: boolean
     file?: Partial<SettingsFile>
     facts?: SettingFacts
@@ -56,7 +60,7 @@ function harness(
   }
   const pluginSets: [string, string, SettingScalar][] = []
   const tools = new SettingsTools({
-    platform: 'darwin',
+    platform: options.platform ?? 'darwin',
     read: async () => snapshot(),
     apply: async (patch) => {
       // The same checks as the Settings page.
@@ -133,6 +137,32 @@ describe('find_settings', () => {
     ])
     expect(toggled.isError).toBeUndefined()
     expect(file().appearance.closeSidePanelWithLastTab).toBe(true)
+  })
+
+  it('finds and toggles terminal.ctrl-copy-paste on Windows and Linux and hides it on macOS', async () => {
+    for (const platform of ['win32', 'linux'] as const) {
+      setLocale('en')
+      const { tools, file } = harness({ platform, fullAccess: true })
+      const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'Ctrl+C' })
+      expect(text(en)).toContain('terminal.ctrl-copy-paste')
+      expect(text(en)).toContain(enSettings.terminal.ctrlCopyPaste.name)
+      expect(text(en)).toContain('value: Off')
+
+      setLocale('zh-CN')
+      const zhKeyword = zhSettings.terminal.ctrlCopyPaste.keywords.split(' ')[4]!
+      const zh = await tools.call(CALLER, FIND_SETTINGS, { query: zhKeyword })
+      expect(text(zh)).toContain('terminal.ctrl-copy-paste')
+      expect(text(zh)).toContain(zhSettings.terminal.ctrlCopyPaste.name)
+
+      const toggled = await change(tools, [{ id: 'terminal.ctrl-copy-paste', value: true }])
+      expect(toggled.isError).toBeUndefined()
+      expect(file().terminal.ctrlCopyPaste).toBe(true)
+    }
+
+    setLocale('en')
+    const mac = harness({ platform: 'darwin', fullAccess: true })
+    const macFound = await mac.tools.call(CALLER, FIND_SETTINGS, { query: 'Ctrl+C' })
+    expect(text(macFound)).not.toContain('terminal.ctrl-copy-paste')
   })
 
   it('finds and updates appearance.app-icon in English and Chinese', async () => {

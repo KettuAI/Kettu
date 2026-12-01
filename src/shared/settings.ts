@@ -142,6 +142,7 @@ export interface SettingsFile {
     shellPath?: string // picked in a native dialog; the platform default when absent
     fontSize: 12 | 13 | 14
     fontFamily?: string // an installed face tried before the theme's code font
+    ctrlCopyPaste: boolean // Windows and Linux: Ctrl+C copies a selection and Ctrl+V pastes
   }
   // worktreeRoot: where sessions' worktrees go; null puts them beside each project.
   // autoFixMaxFailures: default consecutive AutoFix failure threshold before circuit-breaking.
@@ -446,7 +447,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   addedAgents: [],
   disabledAgents: [],
   proxy: { mode: 'environment' },
-  terminal: { fontSize: 13 },
+  terminal: { fontSize: 13, ctrlCopyPaste: false },
   git: { backgroundFetch: false, worktreeRoot: null, autoFixMaxFailures: AUTOFIX_MAX_FAILURES },
   mcp: { kettu: { off: [] } },
   marketplace: { mcp: [], skills: [] },
@@ -535,6 +536,7 @@ export interface SettingsPatch {
     shellPath?: null
     fontSize?: SettingsFile['terminal']['fontSize']
     fontFamily?: string | null // null goes back to the theme's code font
+    ctrlCopyPaste?: boolean
   }
   git?: Partial<SettingsFile['git']>
   mcp?: { kettu: { off: AgentId[] } } // the list is replaced whole

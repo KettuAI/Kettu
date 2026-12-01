@@ -791,10 +791,14 @@ describe('the terminal font', () => {
     expect((await SettingsStore.load(dir)).get().terminal).toEqual({
       fontSize: 14,
       fontFamily: 'Maple Mono NF CN',
+      ctrlCopyPaste: false,
     })
     for (const bad of ['', ' padded ', 'A", evil', "A'; x", 'A\nB', 'a{b}', 7, 'x'.repeat(101)]) {
       await save({ version: 1, terminal: { fontSize: 14, fontFamily: bad } })
-      expect((await SettingsStore.load(dir)).get().terminal).toEqual({ fontSize: 14 })
+      expect((await SettingsStore.load(dir)).get().terminal).toEqual({
+        fontSize: 14,
+        ctrlCopyPaste: false,
+      })
     }
   })
 
@@ -1927,6 +1931,40 @@ describe('Antigravity plan limits off-list setting', () => {
 
     for (const bad of ['antigravity', ['bad id'], ['antigravity', 'antigravity'], null]) {
       expect(() => validateSettingsPatch({ usage: { antigravityLimitsOff: bad } })).toThrow()
+    }
+  })
+})
+
+describe('terminal Ctrl+C / Ctrl+V copy and paste setting', () => {
+  it('defaults to false and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(false)
+    await save({ version: 1, terminal: { ctrlCopyPaste: true } })
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(true)
+    await save({ version: 1, terminal: { ctrlCopyPaste: false } })
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(false)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, terminal: { ctrlCopyPaste: bad } })
+      expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ terminal: { ctrlCopyPaste: true } })
+    expect(patch).toEqual({ terminal: { ctrlCopyPaste: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.terminal.ctrlCopyPaste).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).terminal.ctrlCopyPaste).toBe(
+      true,
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().terminal.ctrlCopyPaste).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ terminal: { ctrlCopyPaste: bad } })).toThrow()
     }
   })
 })

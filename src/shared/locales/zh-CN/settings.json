@@ -460,9 +460,15 @@
       "name": "字号",
       "description": "单位：像素。"
     },
+    "ctrlCopyPaste": {
+      "name": "使用 Ctrl+C / Ctrl+V 复制和粘贴",
+      "description": "选中文本时按 Ctrl+C 复制（未选中时仍发送中断信号），按 Ctrl+V 粘贴。",
+      "keywords": "ctrl+c ctrl+v ctrl+shift+c ctrl+shift+v 复制 粘贴 剪贴板 快捷键 终端"
+    },
     "groups": {
       "shell": "Shell",
-      "display": "显示"
+      "display": "显示",
+      "shortcuts": "快捷键"
     }
   },
   "git": {
