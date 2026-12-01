@@ -171,8 +171,8 @@ export const defaultSetup: SetupGroup[] = [
   },
 ];
 
-/** Up to this width (of the app itself, not the window) the sidebar becomes a drawer */
-const NARROW = 900;
+/** Up to this width (of the app itself, not the window) the sidebar becomes a drawer (< 760px) */
+const NARROW = 759;
 /** Matches the 380ms narrow drawer exit transition so taps cannot pass through to main mid-slide */
 const DRAWER_EXIT_MS = 380;
 
@@ -374,7 +374,7 @@ export function AppShell({
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    // Same width as the @container ui-as (max-width: 900px) rules below – measured in layout pixels, so a scaled preview stays wide
+    // Same width as the @container ui-as (max-width: 759px) rules below - measured in layout pixels, so a scaled preview stays wide
     const measure = () => {
       const next = el.offsetWidth <= NARROW;
       if (next === narrowNow.current) return;
@@ -3880,7 +3880,7 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 /* ---------- Narrow: tablet and phone ---------- */
 /* Container queries on the app itself, so a scaled 1440 px preview keeps the desktop layout */
 
-@container ui-as (max-width: 900px) {
+@container ui-as (max-width: 759px) {
   /* The main panel takes the whole width; the sidebar slides in over it as a drawer */
   .ui-as-app > .ui-as-main { grid-row: 1; grid-column: 1 / -1; margin-left: var(--frame-gap); }
   .ui-as-app > .ui-as-side {
@@ -4042,7 +4042,7 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 /* The icon that brings the sidebar back sits where the collapse icon was */
 .ui-as-app:is([data-layout="flat"], [data-shell="flat"] :not([data-layout="inset"])) > .ui-as-side-open { top: 10px; left: 12px; }
 
-@container ui-as (max-width: 900px) {
+@container ui-as (max-width: 759px) {
   /* Narrow: the main area is the whole app; the drawer slides in flat with a hairline edge */
   .ui-as-app:is([data-layout="flat"], [data-shell="flat"] :not([data-layout="inset"])) > .ui-as-main { margin: 0; border-left: 0; }
   .ui-as-app:is([data-layout="flat"], [data-shell="flat"] :not([data-layout="inset"])) > .ui-as-side {

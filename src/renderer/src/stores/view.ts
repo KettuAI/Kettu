@@ -30,7 +30,7 @@ import { newSessionFolder, newSessionProject } from '@renderer/features/split/ne
 import { isFolderMissing } from '@renderer/stores/projects'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { BotExampleId } from '@shared/bots'
-import { NARROW_WINDOW, PHONE_WINDOW } from '@renderer/features/shell/narrow'
+import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -1411,7 +1411,7 @@ export function chooseNewSessionHost(hostId: string | null, projectPath: string 
 /** Without a section, shows the one shown last; with one, switches to it even when already open. */
 export function openSettings(section: SettingsSection | null = null): void {
   // A phone shows one screen at a time, so Settings opens at its list of sections there.
-  const list = window.matchMedia(PHONE_WINDOW).matches
+  const list = isPhoneWindow()
   useViewStore.setState((s) => ({
     settings: section
       ? { open: true, section, item: null }
@@ -1445,7 +1445,7 @@ export function openHarnessSettings(harness: HarnessId | null): void {
 export function settingsBack(): void {
   const { settings } = useViewStore.getState()
   if (settings.item) openSettingsItem(settings.section ?? 'agents', null)
-  else if (settings.section && window.matchMedia(PHONE_WINDOW).matches) openSettings()
+  else if (settings.section && isPhoneWindow()) openSettings()
   else closeSettings()
 }
 
@@ -2036,9 +2036,7 @@ export function openSessionWithArtifact(sessionId: string, projectPath: string, 
 }
 
 function isPhoneViewport(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia(PHONE_WINDOW).matches
-    : false
+  return isPhoneWindow()
 }
 
 /** Whether the bottom terminal dock is open for `panel`. */

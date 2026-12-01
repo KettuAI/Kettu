@@ -17,10 +17,13 @@ export interface WindowPlacement {
   maximized: boolean
 }
 
-interface Size {
+export interface Size {
   width: number
   height: number
 }
+
+export const DEFAULT_WINDOW_SIZE: Size = { width: 1280, height: 820 }
+export const MIN_WINDOW_SIZE: Size = { width: 640, height: 600 }
 
 // How much of the title bar strip must stay on a display for a saved position to be reused.
 const VISIBLE_STRIP = { width: 100, height: 20, depth: 40 }
