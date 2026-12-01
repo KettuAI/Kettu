@@ -186,6 +186,7 @@
     "read": "Read {{ago}}",
     "notReported_one": "{{name}} doesn’t report plan usage.",
     "notReported_other": "{{name}} don’t report plan usage.",
+    "limitsOff": "Plan limit reading is off for {{name}}.",
     "notYet": "No plan usage reported yet.",
     "accounts_one": "{{count}} account",
     "accounts_other": "{{count}} accounts",

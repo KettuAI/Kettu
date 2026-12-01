@@ -664,6 +664,8 @@ export interface AgentStatus {
   balance?: AgentProvider['usage']
   balances?: ProviderBalance[]
   limitsReason?: LimitsReason
+  /** True when the user turned off plan-limit reading for this agent in Settings; absent on older hosts. */
+  limitsOff?: boolean
   /** Its sign-in and session history are shared with the vendor's own apps (Antigravity). */
   sharesSignIn?: boolean
   /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */

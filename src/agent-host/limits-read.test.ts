@@ -468,10 +468,13 @@ describe('Google Antigravity plan limits', () => {
     expect(agents.hasLimits('antigravity')).toBe(true)
     expect(agents.hasLimits('antigravity~work')).toBe(false)
     expect(agents.status('antigravity').limits).toHaveLength(2)
+    expect(agents.status('antigravity').limitsOff).toBeUndefined()
     expect(agents.status('antigravity~work')).toMatchObject({
       limits: [],
+      limitsOff: true,
       capabilities: { reports: false },
     })
+    expect(agents.status('antigravity~work').limitsReason).toBeUndefined()
     const persisted = remembered.at(-1)
     expect(persisted?.agents['antigravity~work']?.limits).toEqual([])
 
@@ -487,6 +490,7 @@ describe('Google Antigravity plan limits', () => {
       expect(runProgram).toHaveBeenCalledTimes(3)
     })
     expect(agents.status('antigravity~work').limits).toHaveLength(2)
+    expect(agents.status('antigravity~work').limitsOff).toBeUndefined()
   })
 
   it('prunes persisted limits on restore only for opted-out Antigravity agents and preserves cooldown for enabled ones', async () => {
@@ -531,7 +535,10 @@ describe('Google Antigravity plan limits', () => {
   })
 
   it('reports console-managed limitsReason and skips agy -p when signed in with an API key', async () => {
-    const { agents, runProgram } = await makeAntigravityManager({ envKeySet: true })
+    const { agents, runProgram } = await makeAntigravityManager({
+      envKeySet: true,
+      antigravityLimitsOff: ['antigravity'],
+    })
     agents.restore({
       version: 1,
       agents: {
@@ -545,6 +552,7 @@ describe('Google Antigravity plan limits', () => {
       limitsReason: 'console-managed',
       capabilities: { reports: false },
     })
+    expect(agents.status('antigravity').limitsOff).toBeUndefined()
     await agents.refreshLimits('antigravity', { force: true })
     expect(runProgram).not.toHaveBeenCalled()
   })

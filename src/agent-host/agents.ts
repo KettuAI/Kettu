@@ -6900,6 +6900,8 @@ export class AgentManager {
       slot.def.id === 'antigravity' &&
       slot.signInMethod !== null &&
       !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
+    const limitsOff =
+      slot.def.id === 'antigravity' && !consoleSignIn && !this.antigravityLimitsOn(slot.id)
     const limitsReason = consoleSignIn ? 'console-managed' : slot.def.limitsReason
     const platform = this.deps.platform
     const display = this.display(slot)
@@ -7178,6 +7180,7 @@ export class AgentManager {
       ...(slot.def.id === 'deepseek' ? { balance: slot.balance } : {}),
       ...(slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
+      ...(limitsOff ? { limitsOff: true } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
       ...(slot.def.id === 'antigravity' && isolation ? { isolation } : {}),
       ...(slot.def.sharesSignIn && !this.ownHome(slot) ? { sharesSignIn: true } : {}),

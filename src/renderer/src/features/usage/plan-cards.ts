@@ -131,12 +131,58 @@ export interface UsageCard {
 /** How the page's own read of a card's limits went, by the card's key. */
 export type LimitRead = 'reading' | 'failed'
 
+const normalizeName = (name: string): string => name.trim().toLowerCase()
+
+/**
+ * Whether plan-limit reading was manually disabled for `agent` in Settings, preferring the host's
+ * own status flag and falling back to per-host settings for older hosts without `limitsOff`.
+ */
+function isLimitsOff(
+  agent: AgentStatus,
+  hostId: string | null,
+  limitsOffByHost?: Readonly<Record<string, readonly AgentId[]>>,
+): boolean {
+  if (agent.limitsOff === true) return true
+  if (agent.harnessId !== 'antigravity' || agent.limitsReason === 'console-managed') return false
+  return (limitsOffByHost?.[hostId ?? ''] ?? []).includes(agent.id)
+}
+
+/**
+ * Whether `agent` is already represented among `cards`, so listing it again as unreported or
+ * turned off would contradict the card shown right beside the notice.
+ */
+function representedInCards(agent: AgentStatus, cards: readonly UsageCard[]): boolean {
+  const account = accountKey(agent)
+  const cardKey = account === null ? null : accountCardKey(account)
+  const name = normalizeName(agent.name)
+  return cards.some((card) => {
+    if (cardKey !== null && card.key === cardKey) return true
+    if (card.harnessId !== agent.harnessId) return false
+    if (normalizeName(card.name) === name) return true
+    if (card.places.some((place) => normalizeName(place.agentName) === name)) return true
+    const distinctAccount = cardKey !== null && card.email !== null && card.key !== cardKey
+    return !distinctAccount && card.places.some((place) => place.agentId === agent.id)
+  })
+}
+
+/** Whether two non-card entries across hosts stand for the same agent in the header note. */
+function sameListedAgent(a: AgentStatus, b: AgentStatus): boolean {
+  const aKey = accountKey(a)
+  const bKey = accountKey(b)
+  if (aKey !== null && bKey !== null && aKey === bKey) return true
+  if (a.harnessId !== b.harnessId) return false
+  if (normalizeName(a.name) === normalizeName(b.name)) return true
+  const distinctAccount = aKey !== null && bKey !== null && aKey !== bKey
+  return !distinctAccount && a.id === b.id
+}
+
 /**
  * A card per account that reports plan limits, in the computers' order and their agents': an
  * account is one card however many computers and agents it is signed in on, with its newest
  * reading in `readings`; what cannot be told to be one account stays each computer's own, and
- * OpenCode's go by provider, named without the "OpenCode" its mark shows. The agents with usage
- * that report none are listed apart, each name once, for the line under the cards.
+ * OpenCode's go by provider, named without the "OpenCode" its mark shows. Agents with usage that
+ * report none are split into genuinely unsupported (`unreported`) and manually turned off in
+ * Settings (`limitsOff`), omitting any agent already represented in `cards`.
  */
 export function usageCards(
   hosts: readonly HostAgentList[],
@@ -145,9 +191,12 @@ export function usageCards(
   used: Readonly<Record<string, readonly AgentId[]>>,
   reads: Readonly<Partial<Record<string, LimitRead>>>,
   now: number,
-): { cards: UsageCard[]; unreported: AgentStatus[] } {
+  /** Optional per-host opted-out Antigravity agent ids, as fallback for older hosts without `limitsOff`. */
+  limitsOffByHost?: Readonly<Record<string, readonly AgentId[]>>,
+): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
-  const unreported: AgentStatus[] = []
+  const unreportedCandidates: AgentStatus[] = []
+  const limitsOffCandidates: AgentStatus[] = []
   // Unidentified cards keyed by their disambiguation group (harness, or opencode provider) so we
   // can mark cards that appear on more than one shown host with an explicit host label.
   const unidentifiedGroups: { card: UsageCard; group: string }[] = []
@@ -198,7 +247,11 @@ export function usageCards(
         balances.length === 0 &&
         (perRequest || !agent.capabilities.reports)
       ) {
-        if (!unreported.some((other) => other.name === agent.name)) unreported.push(agent)
+        if (!perRequest && isLimitsOff(agent, hostId, limitsOffByHost)) {
+          limitsOffCandidates.push(agent)
+        } else {
+          unreportedCandidates.push(agent)
+        }
         continue
       }
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
@@ -255,7 +308,20 @@ export function usageCards(
     const email = card.email?.trim()
     if (email && new Set(card.places.map((place) => place.agentName)).size > 1) card.name = email
   }
-  return { cards, unreported }
+  const limitsOff: AgentStatus[] = []
+  for (const agent of limitsOffCandidates) {
+    if (representedInCards(agent, cards)) continue
+    const name = normalizeName(agent.name)
+    if (!limitsOff.some((other) => normalizeName(other.name) === name)) limitsOff.push(agent)
+  }
+  const unreported: AgentStatus[] = []
+  for (const agent of unreportedCandidates) {
+    if (representedInCards(agent, cards)) continue
+    if (limitsOff.some((other) => sameListedAgent(agent, other))) continue
+    const name = normalizeName(agent.name)
+    if (!unreported.some((other) => normalizeName(other.name) === name)) unreported.push(agent)
+  }
+  return { cards, unreported, limitsOff }
 }
 
 /**
