@@ -8,7 +8,7 @@ export type AppEvent =
   | { kind: 'close-side-tab' } // Mod+W with the side panel used last
   | { kind: 'close-bottom-terminal-tab' } // Mod+W with the bottom terminal dock used last
   | { kind: 'new-browser-tab' } // Mod+T with the browser used last
-  | { kind: 'insert-into-composer'; sessionId: string | null; text: string }
+  | { kind: 'insert-into-composer'; sessionId: string | null; text: string; paneId?: string | null }
   // Inline text (such as a dragged GitHub reference) inserted right after the active caret.
   | { kind: 'insert-at-caret'; sessionId: string | null; text: string }
   // A mention, such as a terminal's, put after the text of the composer of `draft`.

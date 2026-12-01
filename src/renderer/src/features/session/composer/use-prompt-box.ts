@@ -139,6 +139,15 @@ export function matchesFocusComposer(
 }
 
 /**
+ * Appends `added` after `current` separated by a blank line, ignoring whitespace-only drafts so
+ * inserted blocks start cleanly at the top.
+ */
+export function appendComposerText(current: string, added: string): string {
+  const existing = current.replace(/\s+$/, '')
+  return existing ? `${existing}\n\n${added}` : added
+}
+
+/**
  * The box's state, kept in the draft `draft`. `sessionId` is the session whose `insert-into-composer`
  * events it takes besides those for no session; null for New session. While `disabled`, nothing
  * is attached.
@@ -268,8 +277,8 @@ export function usePromptBox({
   /** Adds `added` after what the box holds, on lines of its own. */
   const addText = useCallback(
     (added: string) => {
-      const current = editor.current?.text() ?? ''
-      const next = current ? `${current.replace(/\s+$/, '')}\n\n${added}` : added
+      const current = editor.current?.text() ?? source.text
+      const next = appendComposerText(current, added)
       source.set(next, null)
       writeDraft(draft, next)
       editor.current?.setText(next)
@@ -367,7 +376,8 @@ export function usePromptBox({
         }
         if (
           event.kind === 'insert-into-composer' &&
-          (event.sessionId ? event.sessionId === sessionId : focused.current)
+          (event.sessionId ? event.sessionId === sessionId : focused.current) &&
+          (event.paneId == null || event.paneId === paneId)
         ) {
           closeHistory()
           addText(event.text)

@@ -1423,6 +1423,7 @@
     "edit": "修改"
   },
   "reply": {
+    "quoteButton": "引用",
     "button": "回复",
     "placeholder": "写评论…",
     "quote": "引用的文字",
