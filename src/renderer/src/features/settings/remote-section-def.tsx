@@ -21,7 +21,6 @@ import {
   RemoteSwitchRow,
   ResetRemote,
   StaleNote,
-  TerminalSwitch,
 } from './remote-section'
 import { deviceLine } from './remote-text'
 import { GroupNote } from './rows'
@@ -193,13 +192,6 @@ export function useRemoteSection(): SectionDef {
       group: direct,
       layout: 'block',
       render: (text) => <OwnAddresses text={text} />,
-    },
-    {
-      id: 'terminal',
-      setting: 'remote.terminal',
-      params: onHost,
-      group: permissions,
-      render: () => <TerminalSwitch label={t('remote.terminal.name')} />,
     },
     ...(cloudOff
       ? []

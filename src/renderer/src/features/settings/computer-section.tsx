@@ -9,13 +9,11 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { hostPlatform, isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Pill } from './controls'
 import {
   AllowedAppRow,
-  ComputerBooleanPill,
   ComputerPending,
   ComputerSwitch,
   ComputerUnavailable,
@@ -95,14 +93,13 @@ export function linuxLine(status: ComputerUseStatus, t: TFunction<'settings'>): 
 
 export interface ComputerSectionInput {
   t: TFunction<'settings'>
-  readOnly: boolean
+  /** 是否正在远程管理另一台主机（系统级权限授权仍需在目标主机本机完成，设置项可远程编辑） */
+  remote: boolean
   support: ComputerSupport
   hostName: string
   hostParams: { context?: 'web'; host?: string }
   targetPlatform: Platform
   knownRemotePlatform: Platform | null
-  enabled: boolean
-  pauseOnUse: boolean
   allowedApps: readonly ComputerApp[]
   status: ComputerUseStatus | null
   statusFailed: boolean
@@ -111,17 +108,15 @@ export interface ComputerSectionInput {
   onRemoveApp: (id: string) => void
 }
 
-/** Builds the Settings > Computer use section for local editable or remote read-only display. */
+/** 构建「设置 › Computer use」分区：本机与支持桌面控制的远程主机均支持编辑设置，仅系统权限弹窗限定在本机执行 */
 export function buildComputerUseSection({
   t,
-  readOnly,
+  remote,
   support,
   hostName,
   hostParams,
   targetPlatform,
   knownRemotePlatform,
-  enabled,
-  pauseOnUse,
   allowedApps,
   status,
   statusFailed,
@@ -136,7 +131,7 @@ export function buildComputerUseSection({
     icon: Cursor01Icon,
   }
 
-  if (readOnly && support !== 'supported') {
+  if (remote && support !== 'supported') {
     return {
       ...base,
       rows: [
@@ -160,9 +155,9 @@ export function buildComputerUseSection({
   }
 
   const showMacPermissions =
-    Boolean(status?.accessibility && status.screenRecording) && (readOnly || isMac)
-  const showWindows = readOnly ? knownRemotePlatform === 'win32' : isWindows
-  const showLinux = readOnly
+    Boolean(status?.accessibility && status.screenRecording) && (remote || isMac)
+  const showWindows = remote ? knownRemotePlatform === 'win32' : isWindows
+  const showLinux = remote
     ? Boolean(status) &&
       !showMacPermissions &&
       (knownRemotePlatform === 'linux' || status!.sessionType !== null || status!.desktop !== null)
@@ -172,14 +167,7 @@ export function buildComputerUseSection({
     unlabeled: true,
     note: (
       <>
-        {readOnly && (
-          <GroupNote>
-            {t(hostName ? 'computer.readOnly.note' : 'computer.readOnly.noteGeneric', {
-              host: hostName,
-            })}
-          </GroupNote>
-        )}
-        {readOnly && statusFailed && (
+        {remote && statusFailed && (
           <GroupNote>
             {t(
               hostName
@@ -198,7 +186,7 @@ export function buildComputerUseSection({
     'permissions',
     hostName
       ? t('computer.groups.permissions', hostParams)
-      : readOnly
+      : remote
         ? t('computer.groups.permissionsRemote')
         : t('computer.groups.permissions'),
     {
@@ -207,7 +195,7 @@ export function buildComputerUseSection({
   )
   const allowed = group('allowed-apps', t('computer.groups.allowedApps'), {
     count: allowedApps.length,
-    note: !readOnly && removeError ? <GroupNote>{removeError}</GroupNote> : undefined,
+    note: removeError ? <GroupNote>{removeError}</GroupNote> : undefined,
   })
   const rows: RowDef[] = [
     {
@@ -215,29 +203,19 @@ export function buildComputerUseSection({
       setting: 'computer-use.enabled',
       params: hostParams,
       group: main,
-      render: () =>
-        readOnly ? (
-          <ComputerBooleanPill value={enabled} />
-        ) : (
-          <ComputerSwitch label={t('computer.enabled.name')} />
-        ),
+      render: () => <ComputerSwitch label={t('computer.enabled.name')} />,
     },
     {
       id: 'pause-on-use',
       setting: 'computer-use.pause-on-use',
       group: main,
-      render: () =>
-        readOnly ? (
-          <ComputerBooleanPill value={pauseOnUse} />
-        ) : (
-          <ComputerSwitch label={t('computer.pauseOnUse.name')} setting="pauseOnUse" />
-        ),
+      render: () => <ComputerSwitch label={t('computer.pauseOnUse.name')} setting="pauseOnUse" />,
     },
     {
       id: 'stop-shortcut',
       setting: 'computer-use.stop-shortcut',
       group: main,
-      render: () => <StopShortcut readOnly={readOnly} targetPlatform={targetPlatform} />,
+      render: () => <StopShortcut targetPlatform={targetPlatform} />,
     },
     ...(showMacPermissions
       ? ([
@@ -246,7 +224,7 @@ export function buildComputerUseSection({
             setting: 'computer-use.accessibility',
             group: permissions,
             render: () =>
-              readOnly ? (
+              remote ? (
                 <PermissionStatus state={status!.accessibility!} />
               ) : (
                 <PermissionRow
@@ -261,7 +239,7 @@ export function buildComputerUseSection({
             setting: 'computer-use.screen-recording',
             group: permissions,
             render: () =>
-              readOnly ? (
+              remote ? (
                 <PermissionStatus state={status!.screenRecording!} />
               ) : (
                 <PermissionRow
@@ -313,9 +291,7 @@ export function buildComputerUseSection({
           item: { name: app.name },
           group: allowed,
           layout: 'custom',
-          render: () => (
-            <AllowedAppRow app={app} onRemove={readOnly ? undefined : () => onRemoveApp(app.id)} />
-          ),
+          render: () => <AllowedAppRow app={app} onRemove={() => onRemoveApp(app.id)} />,
         }))),
   ]
   return {
@@ -324,16 +300,16 @@ export function buildComputerUseSection({
   }
 }
 
-/** Settings > Computer use: local controls on this computer, read-only status on paired devices. */
+/** 「设置 › Computer use」：本机与支持的远程桌面主机均支持远程开关与编辑，系统权限状态照常展示 */
 export function useComputerUseSection(): SectionDef {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
-  const readOnly = isWeb || scope.hostId !== null
+  const remote = isWeb || scope.hostId !== null
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
   const hostParams = hostName ? onHost : {}
   const info = scope.useInfoStore((s) => s.info)
-  const support: ComputerSupport = !readOnly
+  const support: ComputerSupport = !remote
     ? 'supported'
     : info === null
       ? 'loading'
@@ -343,19 +319,17 @@ export function useComputerUseSection(): SectionDef {
           ? 'unsupported'
           : 'older'
   const { status, failed, reload } = useComputerStatus(support === 'supported')
-  const enabled = scope.useSettingsStore((s) => s.settings.computerUse.enabled)
-  const pauseOnUse = scope.useSettingsStore((s) => s.settings.computerUse.pauseOnUse)
   const allowedApps = scope.useSettingsStore((s) => s.settings.computerUse.allowedApps)
   const webPlatform = useWebHostStore((s) => s.host?.platform ?? null)
   const otherPlatform = useOtherHost(scope.hostId)?.platform ?? null
   const knownRemotePlatform = scope.hostId !== null ? otherPlatform : webPlatform
-  const targetPlatform: Platform = !readOnly
+  const targetPlatform: Platform = !remote
     ? platform
     : (knownRemotePlatform ?? (isWeb ? hostPlatform() : 'linux'))
   const [removeError, setRemoveError] = useState<string | null>(null)
   const remove = (id: string) => {
     setRemoveError(null)
-    useSettingsStore
+    scope.useSettingsStore
       .getState()
       .update({ computerUse: { allowedApps: allowedApps.filter((app) => app.id !== id) } })
       .catch((e: unknown) => setRemoveError(errorMessage(e)))
@@ -363,14 +337,12 @@ export function useComputerUseSection(): SectionDef {
 
   return buildComputerUseSection({
     t,
-    readOnly,
+    remote,
     support,
     hostName,
     hostParams,
     targetPlatform,
     knownRemotePlatform,
-    enabled,
-    pauseOnUse,
     allowedApps,
     status,
     statusFailed: failed,

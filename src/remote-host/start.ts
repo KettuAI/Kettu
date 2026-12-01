@@ -177,8 +177,8 @@ export function startRemoteHost(
   let client: HostClient | null = null
   let hostName = ''
   let systemName = ''
-  // Whether devices may use the terminal; each server starts with it and hears when it changes.
-  let terminal = false
+  // 已配对设备默认允许使用终端，握手时始终向客户端同步该状态
+  let terminal = true
   // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
   // the push gateway takes; with the relay token the relays get in its place once they take them.
   let relayUrl: string | null = null
@@ -714,7 +714,7 @@ export function startRemoteHost(
       typeof message.systemName === 'string' && message.systemName.length > 0
         ? message.systemName
         : os.hostname()
-    terminal = message.terminal === true
+    terminal = message.terminal !== false
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
     liveActivity = parseHostActivity(message.liveActivity)

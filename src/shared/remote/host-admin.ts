@@ -67,6 +67,7 @@ export const HOST_SETTING_KEYS = {
   startedSessions: 'all',
   updates: 'all',
   diagnostics: 'all',
+  computerUse: 'all',
   usage: ['fromComputer', 'antigravityLimitsOff'],
   remote: ['name', 'relayRegions'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -77,7 +78,6 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
-  computerUse: 'all',
   remote: ['enabled', 'terminal', 'direct', 'relay', 'ownRelayEnabled', 'ownRelay', 'discoverable'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
@@ -129,8 +129,7 @@ export interface HostSettingsPart {
    */
   cloud?: Pick<SettingsFile['cloud'], 'enabled'>
   /**
-   * Computer use settings of the host; absent from older hosts and from hosts without computer
-   * use (such as the daemon), which default to off. Read-only for paired devices.
+   * 主机的 Computer use 设置；在旧版主机或不支持桌面控制的无头 daemon 上缺省为关闭。
    */
   computerUse?: SettingsFile['computerUse']
 }
@@ -274,6 +273,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.diagnostics = diagnosticsOf(value as HostSettingsPart['diagnostics'] | undefined)
       continue
     }
+    if (section === 'computerUse') {
+      next.computerUse = computerUseOf(value as HostSettingsPart['computerUse'] | undefined)
+      continue
+    }
     if (keys === 'all') {
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
@@ -324,7 +327,6 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     next[section] = { ...own, ...(value as object) }
   }
   next.cloud = cloudOf(part.cloud)
-  next.computerUse = computerUseOf(part.computerUse)
   return next as unknown as SettingsFile
 }
 

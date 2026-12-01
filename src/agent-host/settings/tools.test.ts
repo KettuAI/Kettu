@@ -402,10 +402,10 @@ describe('change_settings', () => {
 
   it('still asks in Full access for a row that widens access, with its warning', async () => {
     const { tools, asked, recorded } = harness({ fullAccess: true })
-    void change(tools, [{ id: 'remote.terminal', value: true }])
+    void change(tools, [{ id: 'computer-use.enabled', value: true }])
     await vi.waitFor(() => expect(asked).toHaveLength(1))
     expect(recorded).toEqual([])
-    expect(asked[0]!.items[0]!.warning).toContain('run any command')
+    expect(asked[0]!.items[0]!.warning).toBeTruthy()
   })
 
   it('still asks in Full access before agents may type passwords', async () => {

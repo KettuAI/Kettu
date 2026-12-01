@@ -299,7 +299,7 @@ Use it without being asked when it fits: after you change a page or a component,
 
 ## Availability
 
-Kettu's built-in browser sits inside an open Kettu desktop window. It is unavailable in headless daemon sessions, background Routine runs, or whenever no Kettu desktop window is open; in those sessions every \`browser_*\` tool returns \`unavailable\` without creating tabs or pages.
+Kettu's built-in browser runs inside the Kettu desktop app. When a desktop window is open the user watches beside the conversation; when the desktop host is running in the background with no visible window (including mobile, web, cross-host, Bot, and Routine turns) or when a remote desktop client disconnects, the desktop host uses a hidden host window automatically. Only headless daemon sessions without a connected Kettu desktop client have no built-in browser and return \`unavailable\`.
 
 ## Opening pages
 
@@ -468,7 +468,7 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 1. Say what you will change, from what to what, before you change it.
 2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none, in one card.
-3. In Full access the rows change at once, and the thread shows a line the user can undo. In any other mode the user answers a card in this session, which waits up to 10 minutes. The rows that widen what agents, devices or the network may do always ask, in Full access too: remote access, the relay, direct connections and their port, being found by the account's devices, devices' use of the terminal, computer use, agents typing passwords, an agent's start mode, turning an agent or Kettu's MCP server off for it, raising the limits on the sessions agents start, Kettu's cloud services, the proxy and the download source.
+3. In Full access the rows change at once, and the thread shows a line the user can undo. In any other mode the user answers a card in this session, which waits up to 10 minutes. The rows that widen what agents, devices or the network may do always ask, in Full access too: remote access, the relay, direct connections and their port, being found by the account's devices, computer use, agents typing passwords, an agent's start mode, turning an agent or Kettu's MCP server off for it, raising the limits on the sessions agents start, Kettu's cloud services, the proxy and the download source.
 4. The call returns within a minute. When it says the user has not answered yet, call it again with the same changes: it shows no second card and returns what became of this one.
 5. When the user chooses Don't change or does not answer, nothing changed: do not change those rows again unless they ask.
 
@@ -512,7 +512,7 @@ Every create, change, delete and run waits for the user's answer in a card in th
 
 A Routine is not a wake-up of this session: its runs start fresh, without this conversation. To come back to this same session later, use your own scheduling if you have one. A Routine's own run can call these tools too; its card makes the run wait for the user like any request beyond its permissions.
 
-Routines run in the background without attaching a desktop window: Kettu's built-in \`browser_*\` tools require an open Kettu desktop window and return \`unavailable\` when none is open, so use \`web\` scope or command-line tools for automated checks instead of relying on the built-in browser.`
+On a desktop host, Routines can use Kettu's built-in \`browser_*\` tools even while no desktop window is open (through a hidden host window); on a headless daemon without a connected desktop client, \`browser_*\` returns \`unavailable\`, so use \`web\` scope or command-line tools there.`
 
 const mcp = () => `# Kettu's MCP servers
 

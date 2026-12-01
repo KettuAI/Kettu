@@ -468,6 +468,7 @@ export class AgentHost {
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
         accountId: deps.accountId?.() ?? null,
         canResolveSystemProxy: deps.resolveSystemProxy !== undefined,
+        hasMainBrowser: true,
       }),
       startMessages: () => {
         const onBattery = deps.onBattery?.() ?? null

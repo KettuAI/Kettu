@@ -70,6 +70,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       ...(message.userAgent ? { userAgent: message.userAgent } : {}),
       accountId: message.accountId ?? null,
       canResolveSystemProxy: message.canResolveSystemProxy === true,
+      hasMainBrowser: message.hasMainBrowser === true,
       send,
       git: (deps) => createGitService(deps),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',

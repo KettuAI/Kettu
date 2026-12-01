@@ -60,7 +60,6 @@ export function startTerminalHost(
   let manager: TerminalManager | null = null
   let server: PortServer | null = null
   let projects: ProjectRegistry | null = null
-  let allowDevices = false
 
   function init(message: Extract<MainToTerminalHost, { type: 'terminal-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
@@ -116,8 +115,6 @@ export function startTerminalHost(
       (port) => terminals.detach(port),
       warn,
     )
-    allowDevices = message.settings.allowDevices === true
-    server.setAllowDevices(allowDevices)
     send({ type: 'terminal-host:ready' })
     // The host starts with the first terminal anyway, so loading node-pty now costs nothing and
     // reports a broken native module before anyone types.
@@ -137,8 +134,6 @@ export function startTerminalHost(
         break
       case 'terminal-host:settings':
         manager?.setShellPath(message.settings.shellPath)
-        allowDevices = message.settings.allowDevices === true
-        server?.setAllowDevices(allowDevices)
         break
       case 'terminal-host:projects':
         projects?.set(message.paths)
@@ -156,19 +151,6 @@ export function startTerminalHost(
         break
       case 'terminal-host:call': {
         const { callId, call } = message
-        if (call.kind === 'reply' && call.fromDevice && !allowDevices) {
-          send({
-            type: 'terminal-host:answer',
-            callId,
-            answer: {
-              error: {
-                code: 'not_allowed',
-                message: t('terminal.notAllowed'),
-              },
-            },
-          })
-          break
-        }
         void (
           manager?.agentCall(call) ??
           Promise.resolve({

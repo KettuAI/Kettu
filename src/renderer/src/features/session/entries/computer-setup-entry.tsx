@@ -204,14 +204,22 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
 
   const index = entry.steps.indexOf(step)
   const granting = step !== 'enable' && asked.has(step)
+  // 开关步骤（enable）可在任意已配对客户端远程开启，仅系统级权限授权受 OS 限制须在目标主机本机完成
+  const canAct = here || step === 'enable'
 
   const doStep = async () => {
-    if (busy || !here) return
+    if (busy || !canAct) return
     setBusy('step')
     setError(null)
     try {
       if (step === 'enable') {
-        await useSettingsStore.getState().update({ computerUse: { enabled: true } })
+        if (!isWeb && hostId !== null) {
+          await window.kettu.hosts.request(hostId, 'settings.update', {
+            patch: { computerUse: { enabled: true } },
+          })
+        } else {
+          await useSettingsStore.getState().update({ computerUse: { enabled: true } })
+        }
       } else {
         await window.kettu.computer.requestPermission(step)
         setAsked((was) => new Set(was).add(step))
@@ -241,18 +249,18 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
     <div
       ref={card}
       data-entry-id={entryId}
-      data-elsewhere={here ? undefined : ''}
+      data-elsewhere={canAct ? undefined : ''}
       className={cn('min-w-0', animation)}
     >
       <ApprovalCard
         className="ks-setup"
         title={
-          here
+          canAct
             ? t(`computerSetup.${step}.title`)
             : t('computerSetup.elsewhere', { host: where ?? t('computerSetup.thatComputer') })
         }
         description={
-          here
+          canAct
             ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
             : t('computerSetup.elsewhereBody', { agent: agentName })
         }
@@ -272,7 +280,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
         onApprove={() => doStep()}
         onDeny={() => void decline()}
         preview={
-          here ? (
+          canAct ? (
             <div className="ks-setup__body">
               <Picture step={step} waiting={granting} />
               <div className="ks-setup__steps">

@@ -17,11 +17,10 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { ControlError, Pill, SetButton, SettingSwitch, Skel } from './controls'
 import { EmptyCard, ItemLine, Thing } from './rows'
 
-/** The switch, on this computer's own settings when edited locally. */
+/** 当前所选主机（本机或已配对远程桌面主机）的 Computer use 布尔开关 */
 export function ComputerSwitch({
   label,
   setting = 'enabled',
@@ -29,7 +28,8 @@ export function ComputerSwitch({
   label: string
   setting?: 'enabled' | 'pauseOnUse'
 }) {
-  const checked = useSettingsStore((s) => s.settings.computerUse[setting])
+  const { useSettingsStore: useScopedSettings } = useHostScope()
+  const checked = useScopedSettings((s) => s.settings.computerUse[setting])
   const [error, setError] = useState<string | null>(null)
   return (
     <>
@@ -39,7 +39,7 @@ export function ComputerSwitch({
         checked={checked}
         onChange={(on) => {
           setError(null)
-          useSettingsStore
+          useScopedSettings
             .getState()
             .update({ computerUse: { [setting]: on } })
             .catch((e: unknown) => setError(errorMessage(e)))
@@ -216,7 +216,7 @@ export function StopShortcut({
   }
   const save = (next: string) => {
     setError(null)
-    useSettingsStore
+    useScopedSettings
       .getState()
       .update({ computerUse: { stopShortcut: next === fallback ? '' : next } })
       .catch((e: unknown) => setError(errorMessage(e)))
@@ -248,7 +248,7 @@ export function StopShortcut({
           error ??
           (hint
             ? t(
-                platform === 'darwin'
+                targetPlatform === 'darwin'
                   ? 'computer.stopShortcut.invalidMac'
                   : 'computer.stopShortcut.invalid',
               )
@@ -285,7 +285,7 @@ export function StopShortcut({
             </span>
           ) : (
             <KbdGroup>
-              {acceleratorKeys(shortcut, platform).map((key, index) => (
+              {acceleratorKeys(shortcut, targetPlatform).map((key, index) => (
                 <Kbd key={index}>{key}</Kbd>
               ))}
             </KbdGroup>

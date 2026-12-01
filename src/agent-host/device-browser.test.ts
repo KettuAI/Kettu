@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
-import { answerOf, DeviceBrowserCalls } from './device-browser'
+import { answerOf, browserTarget, DeviceBrowserCalls } from './device-browser'
 
 describe('answerOf', () => {
   it('keeps the codes that tell the agent how a wait on the user ended', () => {
@@ -90,5 +90,48 @@ describe('DeviceBrowserCalls forwards', () => {
     })
     expect(companionBlocked).toMatchObject({ error: { code: 'not_allowed' } })
     expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('browserTarget fallback', () => {
+  const desktopDevice = { id: 'dev-mac-a', name: 'Mac A', browser: true as const }
+  const phoneDevice = { id: 'dev-iphone', name: 'iPhone' }
+
+  it('routes to the connected desktop client port when available', () => {
+    const ports = {
+      deviceOf: (portId: string) => (portId === 'port-a' ? desktopDevice : null),
+      browserPort: () => null,
+    }
+    expect(
+      browserTarget({ portId: 'port-a', device: desktopDevice }, ports, true),
+    ).toEqual({ kind: 'device', portId: 'port-a' })
+  })
+
+  it('falls back to main on a desktop host when the remote desktop client disconnects', () => {
+    const disconnectedPorts = {
+      deviceOf: () => null,
+      browserPort: () => null,
+    }
+    expect(
+      browserTarget({ portId: 'port-a', device: desktopDevice }, disconnectedPorts, true),
+    ).toEqual({ kind: 'main' })
+  })
+
+  it('returns gone on a headless daemon when the remote desktop client disconnects', () => {
+    const disconnectedPorts = {
+      deviceOf: () => null,
+      browserPort: () => null,
+    }
+    expect(
+      browserTarget({ portId: 'port-a', device: desktopDevice }, disconnectedPorts, false),
+    ).toEqual({ kind: 'gone' })
+  })
+
+  it('routes mobile devices and turns without a sender directly to main', () => {
+    const emptyPorts = { deviceOf: () => null, browserPort: () => null }
+    expect(
+      browserTarget({ portId: 'port-phone', device: phoneDevice }, emptyPorts, false),
+    ).toEqual({ kind: 'main' })
+    expect(browserTarget(null, emptyPorts, false)).toEqual({ kind: 'main' })
   })
 })
