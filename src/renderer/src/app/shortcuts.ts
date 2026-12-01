@@ -180,6 +180,19 @@ export function useKeyboardShortcuts(): void {
           return run(event, () => toggleSideChatFocus(sessionId, inside))
         }
       }
+      // Prompt jump directory for the session in focus (Mod+J is reserved for side chat).
+      if (
+        key === 'j' &&
+        event.shiftKey &&
+        !editing &&
+        !inTerminal &&
+        view.main.kind === 'session' &&
+        !view.settings.open &&
+        !usedPane() &&
+        (!layerOpen() || shown('[data-prompt-jump-popover]'))
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'toggle-prompt-jump' }))
+      }
       if (
         event.shiftKey &&
         !editing &&

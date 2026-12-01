@@ -35,6 +35,7 @@ import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
+import { PromptJumpNavigator } from './prompt-jump-navigator'
 import { hoverReply } from './reply-hover'
 import { ReplyMarks } from './reply-marks'
 import { ReplyToSelection } from './reply-selection'
@@ -1112,6 +1113,14 @@ export const Thread = memo(function Thread({
         <JumpToLatest sessionId={sessionId} working={working} onJump={resumeFollowBottom} />
         <OlderLoading sessionId={sessionId} />
         <MessageOutline sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
+        <PromptJumpNavigator
+          key={`prompt-jump-${sessionId}`}
+          sessionId={sessionId}
+          working={working}
+          viewport={viewport}
+          content={content}
+          jumps={jumps}
+        />
         <RevealTarget sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
         <FindInSession
           key={`find-${sessionId}`}
