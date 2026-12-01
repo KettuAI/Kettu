@@ -30,10 +30,12 @@ export function clearSessionOutputsCache(): void {
   notify()
 }
 
-/** Drops one session's cached outputs and triggers mounted readers (board & sidebar) to refresh. */
+/**
+ * Marks one session's cached outputs stale and triggers mounted readers (board & sidebar)
+ * to revalidate while keeping the last known outputs visible until the fresh response arrives.
+ */
 export function invalidateSessionOutputs(sessionId: string): void {
   if (!sessionId) return
-  kept.delete(sessionId)
   const prefix = `${sessionId}:`
   for (const key of inFlight.keys()) {
     if (key.startsWith(prefix)) inFlight.delete(key)
@@ -88,17 +90,26 @@ export function prefetchOutputs(
   return pending
 }
 
-/** What the session made, from its host; null while it is read. */
+/**
+ * What the session made, from its host. Returns `null` before the session has loaded once,
+ * and keeps the last known outputs for the same `sessionId` while revalidating after `updatedAt`
+ * or `revision` changes.
+ */
 export function useOutputs(summary: SessionSummary | null | undefined): SessionOutputs | null {
   const id = summary?.id ?? ''
   const updatedAt = summary?.updatedAt ?? 0
+  const epoch = useSyncExternalStore(
+    subscribe,
+    () => cacheEpoch,
+    () => 0,
+  )
   const revision = useSyncExternalStore(
     subscribe,
     () => (id ? (revisionBySession.get(id) ?? 0) : 0),
     () => 0,
   )
   const [read, setRead] = useState<{ key: string; outputs: SessionOutputs } | null>(null)
-  const key = `${id}:${updatedAt}:${revision}`
+  const key = `${epoch}:${id}:${updatedAt}:${revision}`
   const stored = id ? kept.get(id) : undefined
   const cached =
     stored && stored.updatedAt === updatedAt && stored.revision === revision ? stored.outputs : null
@@ -118,5 +129,6 @@ export function useOutputs(summary: SessionSummary | null | undefined): SessionO
 
   if (!id) return null
   if (cached !== null) return cached
+  if (stored) return stored.outputs
   return read?.key === key ? read.outputs : null
 }

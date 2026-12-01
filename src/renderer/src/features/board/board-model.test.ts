@@ -21,7 +21,9 @@ import {
   boardChildKeys,
   boardChildren,
   boardSubagents,
+  detectDrawerAutoPeek,
   isBoardChild,
+  snapshotPartitions,
 } from './board-model'
 import { classifyIssue, classifyPullRequest } from './status-model'
 
@@ -329,5 +331,96 @@ describe('board status priority tiers and folding (#3059)', () => {
       'artifacts',
     ])
     expect(normalizeBoardSectionOrder(null)).toEqual([...BOARD_SECTION_IDS])
+  })
+})
+
+describe('detectDrawerAutoPeek and snapshotPartitions (#3500)', () => {
+  const emptyKeys = { shown: [], folded: [] }
+
+  it('skips auto-peek while a section is loading or before its baseline stabilizes', () => {
+    const loadingBaseline = snapshotPartitions(
+      {
+        agents: emptyKeys,
+        terminals: emptyKeys,
+        status: { shown: ['pr-1'], folded: [] },
+        artifacts: emptyKeys,
+      },
+      { status: false },
+    )
+    expect(loadingBaseline.status).toBeNull()
+
+    // While still loading (ready: false), moving items never triggers auto-peek.
+    expect(
+      detectDrawerAutoPeek(
+        snapshotPartitions({
+          agents: emptyKeys,
+          terminals: emptyKeys,
+          status: { shown: ['pr-1'], folded: [] },
+          artifacts: emptyKeys,
+        }),
+        {
+          agents: emptyKeys,
+          terminals: emptyKeys,
+          status: { shown: [], folded: ['pr-1'] },
+          artifacts: emptyKeys,
+        },
+        { ready: { status: false } },
+      ),
+    ).toEqual([])
+
+    // Transitioning from null baseline (loading) to loaded establishes baseline without peeking.
+    expect(
+      detectDrawerAutoPeek(
+        loadingBaseline,
+        {
+          agents: emptyKeys,
+          terminals: emptyKeys,
+          status: { shown: ['pr-2'], folded: ['pr-1'] },
+          artifacts: emptyKeys,
+        },
+        { ready: { status: true }, sectionOpen: { status: true } },
+      ),
+    ).toEqual([])
+  })
+
+  it('respects collapsed parent sections and manually toggled drawers while preserving open-section auto-peek', () => {
+    const baseline = snapshotPartitions({
+      agents: { shown: ['ag-1'], folded: [] },
+      terminals: emptyKeys,
+      status: { shown: ['pr-1'], folded: [] },
+      artifacts: emptyKeys,
+    })
+    const next = {
+      agents: { shown: [], folded: ['ag-1'] },
+      terminals: emptyKeys,
+      status: { shown: [], folded: ['pr-1'] },
+      artifacts: emptyKeys,
+    }
+
+    // Collapsed Status section must not auto-peek, while expanded Agents still auto-peeks.
+    expect(
+      detectDrawerAutoPeek(baseline, next, {
+        ready: { agents: true, status: true },
+        sectionOpen: { agents: true, status: false },
+      }),
+    ).toEqual(['agents'])
+
+    // Manually collapsed or manually expanded `+N` drawer skips auto-peek.
+    expect(
+      detectDrawerAutoPeek(baseline, next, {
+        ready: { agents: true, status: true },
+        sectionOpen: { agents: true, status: true },
+        historyOpen: { status: false, agents: true },
+      }),
+    ).toEqual([])
+
+    // Open section with untouched drawer still auto-peeks on a real shown -> folded transition.
+    expect(
+      detectDrawerAutoPeek(baseline, next, {
+        ready: { agents: true, status: true },
+        sectionOpen: { agents: true, status: true },
+        historyOpen: {},
+      }),
+    ).toEqual(['agents', 'status'])
   })
 })

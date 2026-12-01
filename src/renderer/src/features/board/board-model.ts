@@ -256,18 +256,38 @@ export interface DrawerPartitionKeys {
   folded: readonly string[]
 }
 
+export interface DrawerPartitionSnapshot {
+  shown: Set<string>
+  folded: Set<string>
+}
+
+export interface DrawerAutoPeekOptions {
+  /** Per-section readiness flag; sections whose data is still loading (`false`) skip auto-peek. */
+  ready?: Partial<Record<DrawerSectionId, boolean>>
+  /** Per-section parent open state; collapsed sections (`false`) never trigger auto-peek. */
+  sectionOpen?: Partial<Record<DrawerSectionId, boolean>>
+  /** Per-section manual `+N` drawer state; manually toggled drawers (`true` or `false`) skip auto-peek. */
+  historyOpen?: Partial<Record<DrawerSectionId, boolean>>
+}
+
 /**
  * Returns section ids where an item moved from the visible list into the folded `+N` drawer
- * between consecutive renders (skipping initial mount and session switches).
+ * between consecutive renders (skipping initial mount, session switches, loading transitions,
+ * collapsed sections, and manually toggled drawers).
  */
 export function detectDrawerAutoPeek(
-  prev: Record<DrawerSectionId, { shown: Set<string>; folded: Set<string> }> | null,
+  prev: Record<DrawerSectionId, DrawerPartitionSnapshot | null> | null,
   next: Record<DrawerSectionId, DrawerPartitionKeys>,
+  options?: DrawerAutoPeekOptions,
 ): DrawerSectionId[] {
   if (!prev) return []
   const triggered: DrawerSectionId[] = []
   for (const id of DRAWER_SECTIONS) {
+    if (options?.ready?.[id] === false) continue
+    if (options?.sectionOpen?.[id] === false) continue
+    if (options?.historyOpen?.[id] !== undefined) continue
     const p = prev[id]
+    if (!p) continue
     const n = next[id]
     if (n.folded.some((key) => p.shown.has(key) && !p.folded.has(key))) {
       triggered.push(id)
@@ -276,13 +296,18 @@ export function detectDrawerAutoPeek(
   return triggered
 }
 
+function snapshotPartition(keys: DrawerPartitionKeys): DrawerPartitionSnapshot {
+  return { shown: new Set(keys.shown), folded: new Set(keys.folded) }
+}
+
 export function snapshotPartitions(
   keys: Record<DrawerSectionId, DrawerPartitionKeys>,
-): Record<DrawerSectionId, { shown: Set<string>; folded: Set<string> }> {
+  ready?: Partial<Record<DrawerSectionId, boolean>>,
+): Record<DrawerSectionId, DrawerPartitionSnapshot | null> {
   return {
-    agents: { shown: new Set(keys.agents.shown), folded: new Set(keys.agents.folded) },
-    terminals: { shown: new Set(keys.terminals.shown), folded: new Set(keys.terminals.folded) },
-    status: { shown: new Set(keys.status.shown), folded: new Set(keys.status.folded) },
-    artifacts: { shown: new Set(keys.artifacts.shown), folded: new Set(keys.artifacts.folded) },
+    agents: ready?.agents === false ? null : snapshotPartition(keys.agents),
+    terminals: ready?.terminals === false ? null : snapshotPartition(keys.terminals),
+    status: ready?.status === false ? null : snapshotPartition(keys.status),
+    artifacts: ready?.artifacts === false ? null : snapshotPartition(keys.artifacts),
   }
 }
