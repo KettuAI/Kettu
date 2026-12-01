@@ -8,6 +8,7 @@ import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared
 import { isStartMode } from '@shared/agents'
 import type { HostSettings } from '@shared/settings'
 import { isAgentId, isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
+import { peerSpeedOptionId } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
 import { JsonFile, type LogFn } from './storage'
@@ -195,6 +196,10 @@ export class AgentOptionsStore {
     const remembered = REMEMBERED_CATEGORIES.has(option.category)
       ? { ...current.remembered, [option.id]: value }
       : current.remembered
+    if (REMEMBERED_CATEGORIES.has(option.category)) {
+      const peer = peerSpeedOptionId(option.id)
+      if (peer !== null) delete remembered[peer]
+    }
     const next = { ...current, remembered, levels: withLevels(current.levels, config) }
     const model = option.category === 'model' ? modelInUse(config) : null
     this.put(model ? withRecent(next, model) : next)

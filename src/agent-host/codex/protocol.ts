@@ -419,6 +419,8 @@ export interface ModelServiceTier {
 
 export interface Model {
   id: string
+  /** Underlying model slug, which may differ from `id` for aliased or custom entries. */
+  model?: string
   displayName: string
   description: string
   hidden?: boolean
