@@ -1618,18 +1618,33 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    const openingText =
-      params.text.trim() ||
-      params.content?.find((b): b is Extract<UserContent, { type: 'text' }> => b.type === 'text')
-        ?.text
-    const sessionId = await this.ensureMainSession(bot.id, openingText)
-    this.unattendedRounds.set(bot.id, 0)
-    this.unattendedLimitNoticed.delete(bot.id)
-
     const blocks: UserContent[] =
       params.content && params.content.length > 0
         ? [...params.content]
-        : [{ type: 'text', text: params.text }]
+        : params.text.trim()
+          ? [{ type: 'text', text: params.text }]
+          : []
+    if (blocks.length === 0) {
+      throw invalidParams('Message cannot be empty.')
+    }
+    const firstText = blocks.find(
+      (b): b is Extract<UserContent, { type: 'text' }> => b.type === 'text' && b.text.trim() !== '',
+    )?.text
+    let firstAttachmentName: string | undefined
+    for (const block of blocks) {
+      if (
+        block.type === 'ref' &&
+        block.ref.kind === 'attachment' &&
+        block.ref.attachment.name.trim() !== ''
+      ) {
+        firstAttachmentName = block.ref.attachment.name
+        break
+      }
+    }
+    const openingText = params.text.trim() || firstText || firstAttachmentName
+    const sessionId = await this.ensureMainSession(bot.id, openingText)
+    this.unattendedRounds.set(bot.id, 0)
+    this.unattendedLimitNoticed.delete(bot.id)
 
     if (options.trackAsOther) {
       this.enqueueMainTurn(bot.id, sessionId, { kind: 'other' })

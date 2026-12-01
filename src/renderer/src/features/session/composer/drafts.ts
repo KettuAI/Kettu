@@ -17,6 +17,14 @@ import { removeKey } from '@renderer/lib/storage'
 /** The New session screen's draft, kept like a session's until the session it starts exists. */
 export const NEW_SESSION_DRAFT = 'new'
 
+/** Prefix for a Bot's initial empty main-conversation draft before its first turn starts. */
+export const BOT_DRAFT_PREFIX = 'bot:'
+
+/** Draft key for a Bot's empty composer before its first turn creates a main session. */
+export function botDraftId(botId: string): string {
+  return `${BOT_DRAFT_PREFIX}${botId}`
+}
+
 /** Selected target agent for manually delegating the composer's task into a child session. */
 export interface DelegateTarget {
   agentId: AgentId
@@ -385,7 +393,7 @@ export function draftIds(): string[] {
  */
 export function draftedSessions(): string[] {
   return draftIds().filter((id) => {
-    if (id === NEW_SESSION_DRAFT) return false
+    if (id === NEW_SESSION_DRAFT || id.startsWith(BOT_DRAFT_PREFIX)) return false
     const draft = read(id)
     return (
       draft.text.trim() !== '' ||

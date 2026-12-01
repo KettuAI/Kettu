@@ -249,6 +249,7 @@ describe('shared component accessible button labels in Simplified Chinese (#2898
       'features/session/composer/composer.tsx',
       'features/session/new-session.tsx',
       'features/tasks/task-page.tsx',
+      'features/bots/bot-workbench.tsx',
     ]) {
       const source = readRendererFile(file)
       expect(source, file).toContain('discardRecording:')

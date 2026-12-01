@@ -4,7 +4,7 @@
 // - 主对话区：已有主会话时复用原生 SessionView；首次空态复用原生 ChatComposer + SendButton + 轻起手建议。
 // - 右侧纸片：5 标签 BotWorkPanel（Work / Files / Role / Memory / Channels）。
 
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Clock01Icon,
   Delete02Icon,
@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import { filterAuthorizedTargets, type BotHostTarget, type BotView } from '@shared/bots'
+import type { SlashCommand } from '@shared/thread'
 import { ChatComposer, type ComposerAddSection } from '@renderer/components/affect/chat-composer'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -52,16 +53,26 @@ import {
 } from '@renderer/components/ui/resizable'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { SendButton } from '@renderer/features/session/composer/send-button'
+import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
+import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
+import { useAddMenu } from '@renderer/features/session/composer/add-menu'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
+import { attachmentsBlock, dropAttachments } from '@renderer/features/session/composer/attachments'
+import { botDraftId, clearDraft, hasMessage } from '@renderer/features/session/composer/drafts'
+import { PromptBox } from '@renderer/features/session/composer/prompt-box'
+import { SendButton } from '@renderer/features/session/composer/send-button'
+import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
+import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
+import { useSlashCommands } from '@renderer/features/session/composer/use-slash-commands'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { isPhoneWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { isMod } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -72,8 +83,10 @@ import {
   useBotsStore,
 } from '@renderer/stores/bots'
 import { archivedBotMainSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { openBotEditor, openNewSession } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
+import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { BotProjectsChip } from './bot-projects-chip'
 import { BotWorkPanel, type BotPanelTab } from './bot-work-panel'
 
@@ -81,6 +94,7 @@ const PANEL_OPEN_KEY = 'kettu:bot-panel-open'
 const PANEL_DEFAULT_SIZE = '432px'
 const PANEL_MIN_WIDTH = 340
 const MAIN_MIN_WIDTH = 360
+const NO_COMMANDS: SlashCommand[] = []
 
 /** 读取右侧 Bot 面板的展开偏好，默认展开（符合首次直达在线状态与渠道入口的设计约定）。 */
 function readPanelOpenPreference(): boolean {
@@ -103,7 +117,6 @@ function writePanelOpenPreference(open: boolean): void {
 
 export default function BotWorkbench({ botId }: { botId: string }) {
   const { t } = useTranslation('bots')
-  const { t: tc } = useTranslation('composer')
   const bot = useBotsStore((s) => s.byId[botId])
   const targets = useBotsStore((s) => s.targets)
   const channels = useBotsStore((s) => s.channels)
@@ -113,7 +126,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const setPaused = useBotsStore((s) => s.setPaused)
   const resetMain = useBotsStore((s) => s.resetMain)
   const remove = useBotsStore((s) => s.remove)
-  const sendMain = useBotsStore((s) => s.sendMain)
   const dispatch = useBotsStore((s) => s.dispatch)
   const sessionsById = useSessionsStore((s) => s.byId)
   const archivedMainThreads = useSessionsStore(
@@ -130,8 +142,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   )
   const [panelTab, setPanelTab] = useState<BotPanelTab>('work')
   const [quickOpen, setQuickOpen] = useState(false)
-  const [firstPrompt, setFirstPrompt] = useState('')
-  const [sending, setSending] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [viewingHistory, setViewingHistory] = useState<{
     botId: string
@@ -140,7 +150,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [keepSessions, setKeepSessions] = useState(true)
   const [deleting, setDeleting] = useState(false)
-  const firstInputRef = useRef<HTMLTextAreaElement>(null)
 
   const activeHistory = useMemo(() => {
     if (!viewingHistory || viewingHistory.botId !== botId) return null
@@ -223,39 +232,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   }
 
-  const submitFirstPrompt = async () => {
-    const text = firstPrompt.trim()
-    if (!text || sending || bot.paused) return
-    setSending(true)
-    try {
-      await sendMain(bot.id, text)
-      setFirstPrompt('')
-      setViewingHistory(null)
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setSending(false)
-    }
-  }
-
-  const handleFirstKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      void submitFirstPrompt()
-    }
-  }
-
-  const applyStarter = (text: string) => {
-    setFirstPrompt(text)
-    requestAnimationFrame(() => {
-      const el = firstInputRef.current
-      if (el) {
-        el.focus()
-        el.setSelectionRange(text.length, text.length)
-      }
-    })
-  }
-
   const handleResetMain = async () => {
     if (resetting) return
     setResetting(true)
@@ -273,47 +249,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     setDeleting(true)
     try {
       await remove(bot.id, keepSessions)
+      const draft = botDraftId(bot.id)
+      dropAttachments(draft)
+      clearDraft(draft)
       setDeleteOpen(false)
       openNewSession(null, null)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
       setDeleting(false)
-    }
-  }
-
-  const addSections: ComposerAddSection[] = [
-    {
-      rows: [
-        {
-          id: 'dispatch',
-          label: t('workbench.quickDispatch'),
-          description: t('workbench.quickDispatchTitle'),
-          icon: <Glyph icon={SentIcon} size={14} />,
-          disabled: bot.paused,
-        },
-        {
-          id: 'channels',
-          label: t('tabs.channels'),
-          description: t('channels.installChannelPlugin'),
-          icon: <Glyph icon={PlugSocketIcon} size={14} />,
-        },
-        {
-          id: 'edit',
-          label: t('editBot'),
-          description: t('channels.configRowTitle'),
-          icon: <Glyph icon={PencilEdit02Icon} size={14} />,
-        },
-      ],
-    },
-  ]
-
-  const onComposerAttach = (id: string) => {
-    if (id === 'dispatch') setQuickOpen(true)
-    else if (id === 'channels') {
-      setPanelOpen(true)
-      setPanelTab('channels')
-    } else if (id === 'edit') {
-      openBotEditor(bot.id)
     }
   }
 
@@ -567,120 +510,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         ) : bot.mainSessionId ? (
           <SessionView key={bot.mainSessionId} sessionId={bot.mainSessionId} hideHeader />
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 pb-14">
-            <div className="mb-6 flex max-w-[440px] flex-col items-center text-center">
-              <BotAvatar
-                avatar={bot.avatar}
-                name={bot.name}
-                botId={bot.id}
-                size={56}
-                status={bot.status}
-              />
-              <h2 className="mt-3.5 text-[20px] leading-snug font-semibold tracking-tight text-primary">
-                {bot.name}
-              </h2>
-              <p className="mt-1 text-[13px] leading-relaxed text-tertiary">
-                {bot.description || t('workbench.emptyBody', { name: bot.name })}
-              </p>
-            </div>
-
-            <div className="kettu-composer w-full max-w-[680px]" data-variant="new">
-              <ChatComposer
-                field={
-                  <textarea
-                    ref={firstInputRef}
-                    rows={2}
-                    value={firstPrompt}
-                    disabled={bot.paused || sending}
-                    onChange={(e) => setFirstPrompt(e.target.value)}
-                    onKeyDown={handleFirstKeyDown}
-                    placeholder={t('workbench.placeholder', {
-                      name: bot.name,
-                      handle: bot.handle,
-                    })}
-                    aria-label={t('workbench.placeholder', {
-                      name: bot.name,
-                      handle: bot.handle,
-                    })}
-                    className="ui-ccc__message min-h-[46px] w-full resize-none bg-transparent text-[14px] leading-relaxed text-primary placeholder:text-(--text-placeholder) focus:outline-none"
-                  />
-                }
-                onFieldFocus={() => firstInputRef.current?.focus()}
-                addSections={addSections}
-                onAttach={onComposerAttach}
-                approvalModes={[]}
-                models={[]}
-                start={<BotProjectsChip bot={bot} />}
-                modelSlot={
-                  <button
-                    type="button"
-                    onClick={() => openBotEditor(bot.id)}
-                    title={t('editor.harness')}
-                    className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium text-secondary transition-colors hover:bg-(--bg-hover) hover:text-primary"
-                  >
-                    <AgentMark agent={bot.agentId} size={14} hostId={null} />
-                    <span className="truncate">{bot.model || agentName(bot.agentId, null)}</span>
-                  </button>
-                }
-                voice={false}
-                send={
-                  <SendButton
-                    disabled={!firstPrompt.trim() || sending || bot.paused}
-                    label={t('workbench.send')}
-                    onClick={() => void submitFirstPrompt()}
-                  />
-                }
-                labels={{
-                  composer: t('workbench.placeholder', { name: bot.name, handle: bot.handle }),
-                  add: tc('attachments.add'),
-                  addMenu: tc('attachments.add'),
-                }}
-                foot={
-                  bot.paused ? (
-                    <div className="ui-as-composer__tray kettu-tray">
-                      <TrayStyles />
-                      <span className="ml-auto inline-flex items-center gap-1.5 px-1.5 text-[12px] text-tertiary">
-                        <span className="size-1.5 rounded-full bg-(--warning)" />
-                        <span>{t('paused')}</span>
-                      </span>
-                    </div>
-                  ) : null
-                }
-              />
-            </div>
-
-            <div className="mt-4 flex max-w-[640px] flex-wrap justify-center gap-1.5">
-              <button
-                type="button"
-                disabled={bot.paused}
-                onClick={() => applyStarter(t('workbench.starter1'))}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary disabled:opacity-45"
-              >
-                <Glyph icon={SparklesIcon} size={12} className="text-tertiary" />
-                <span>{t('workbench.starter1')}</span>
-              </button>
-              <button
-                type="button"
-                disabled={bot.paused}
-                onClick={() => applyStarter(t('workbench.starter2'))}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary disabled:opacity-45"
-              >
-                <Glyph icon={Task01Icon} size={12} className="text-tertiary" />
-                <span>{t('workbench.starter2')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPanelOpen(true)
-                  setPanelTab('channels')
-                }}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary"
-              >
-                <Glyph icon={PlugSocketIcon} size={12} className="text-tertiary" />
-                <span>{t('workbench.starter3')}</span>
-              </button>
-            </div>
-          </div>
+          <BotEmptyComposer
+            key={bot.id}
+            bot={bot}
+            onSent={() => setViewingHistory(null)}
+            onQuickDispatch={() => setQuickOpen(true)}
+            onOpenChannels={() => {
+              setPanelOpen(true)
+              setPanelTab('channels')
+            }}
+          />
         )}
       </div>
     </div>
@@ -778,6 +617,306 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  )
+}
+
+/**
+ * Initial empty-conversation composer for a Bot before its first turn creates `mainSessionId`.
+ * Reuses the standard PromptBox, attachment pipeline, file drop overlay, and `+` menu so the
+ * very first message has full parity with New Session and Session composers.
+ */
+export function BotEmptyComposer({
+  bot,
+  onSent,
+  onQuickDispatch,
+  onOpenChannels,
+}: {
+  bot: BotView
+  onSent: () => void
+  onQuickDispatch: () => void
+  onOpenChannels: () => void
+}) {
+  const { t } = useTranslation('bots')
+  const { t: tc } = useTranslation('composer')
+  const sendMain = useBotsStore((s) => s.sendMain)
+  const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const draft = botDraftId(bot.id)
+  const disabled = bot.paused || sending
+  const botAgentName = agentName(bot.agentId, null)
+
+  const drop = useFileDrop(bot.paused ? null : draft, sending)
+  const box = usePromptBox({
+    draft,
+    sessionId: null,
+    projectPath: null,
+    noProject: true,
+    hostId: null,
+    disabled,
+  })
+  const { attachments, artifacts, editor } = box
+  const slashCommands = useSlashCommands(null, NO_COMMANDS, NO_COMMANDS)
+  const commands = useMemo(
+    () => slashCommands.filter((command) => command.name !== 'btw'),
+    [slashCommands],
+  )
+  const add = useAddMenu({
+    box,
+    agentName: botAgentName,
+    commands,
+  })
+
+  const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
+  const held = heldBy === null ? null : attachmentsBlock(attachments, box.source.text)
+  const holdsMessage = useBoxText(box, (text) => hasMessage(text, attachments, artifacts))
+  const canSend = !disabled && holdsMessage && !held
+  const blocked = bot.paused ? t('paused') : (held?.message ?? null)
+
+  useEffect(() => {
+    if (!bot.paused && !isPhoneWindow()) editor.current?.focus()
+  }, [bot.paused, editor])
+
+  const submitFirstPrompt = async () => {
+    if (!canSend || sendingRef.current) return
+    const taken = box.take()
+    const { text, content } = buildBotFirstPromptContent(taken)
+    if (content.length === 0) return
+    sendingRef.current = true
+    setSending(true)
+    try {
+      await sendMain(bot.id, text, { content })
+      onSent()
+    } catch (error) {
+      box.restore(taken)(error)
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
+
+  const blockedEnter = useBlockedEnter({
+    reason: blocked,
+    waiting: blocked !== null && blocked === held?.message && held.adding,
+    source: box.source,
+    attachments,
+    send: () => void submitFirstPrompt(),
+  })
+  const shownError =
+    box.error ?? (held && !held.adding ? held.message : null) ?? blockedEnter.refused
+
+  const onKeyDown = (event: globalThis.KeyboardEvent) => {
+    if (event.key !== 'Enter') return
+    if (event.isComposing || event.keyCode === 229) return
+    const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
+    if (!sends) return
+    event.preventDefault()
+    if (canSend) void submitFirstPrompt()
+    else if (holdsMessage) blockedEnter.enter()
+  }
+
+  const applyStarter = (text: string) => {
+    if (disabled) return
+    box.update(text)
+    requestAnimationFrame(() => box.focus())
+  }
+
+  const addSections: ComposerAddSection[] = [
+    ...add.sections.map((section) => ({
+      ...section,
+      rows: section.rows.map((row) => ({
+        ...row,
+        disabled: row.disabled || disabled,
+      })),
+    })),
+    {
+      rows: [
+        {
+          id: 'dispatch',
+          label: t('workbench.quickDispatch'),
+          description: t('workbench.quickDispatchTitle'),
+          icon: <Glyph icon={SentIcon} size={14} />,
+          disabled,
+        },
+        {
+          id: 'channels',
+          label: t('tabs.channels'),
+          description: t('channels.installChannelPlugin'),
+          icon: <Glyph icon={PlugSocketIcon} size={14} />,
+        },
+        {
+          id: 'edit',
+          label: t('editBot'),
+          description: t('channels.configRowTitle'),
+          icon: <Glyph icon={PencilEdit02Icon} size={14} />,
+        },
+      ],
+    },
+  ]
+
+  const onComposerAttach = (id: string) => {
+    if (id === 'dispatch') {
+      if (!disabled) onQuickDispatch()
+    } else if (id === 'channels') {
+      onOpenChannels()
+    } else if (id === 'edit') {
+      openBotEditor(bot.id)
+    } else if (!disabled) {
+      add.onAttach(id)
+    }
+  }
+
+  const placeholder = t('workbench.placeholder', {
+    name: bot.name,
+    handle: bot.handle,
+  })
+
+  return (
+    <div
+      data-bot-empty-drop-zone=""
+      className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      {...drop.handlers}
+    >
+      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 pb-14">
+        <div className="mb-6 flex max-w-[440px] flex-col items-center text-center">
+          <BotAvatar
+            avatar={bot.avatar}
+            name={bot.name}
+            botId={bot.id}
+            size={56}
+            status={bot.status}
+          />
+          <h2 className="mt-3.5 text-[20px] leading-snug font-semibold tracking-tight text-primary">
+            {bot.name}
+          </h2>
+          <p className="mt-1 text-[13px] leading-relaxed text-tertiary">
+            {bot.description || t('workbench.emptyBody', { name: bot.name })}
+          </p>
+        </div>
+
+        <div
+          className="kettu-composer w-full max-w-[680px]"
+          data-composer=""
+          data-composer-session={draft}
+          data-variant="new"
+        >
+          <ChatComposer
+            field={
+              <PromptBox
+                box={box}
+                agentId={bot.agentId}
+                hostId={null}
+                agentName={botAgentName}
+                commands={commands}
+                placeholder={placeholder}
+                label={placeholder}
+                size={{
+                  minHeight: 'calc(2 * var(--prose-size) + 14px)',
+                  padding: '0',
+                  lineHeight: 'calc(var(--prose-size) + 7px)',
+                }}
+                onKeyDown={onKeyDown}
+              />
+            }
+            onFieldFocus={box.focus}
+            addSections={addSections}
+            onAttach={onComposerAttach}
+            addRequest={box.addRequest}
+            approvalModes={[]}
+            models={[]}
+            start={<BotProjectsChip bot={bot} />}
+            modelSlot={
+              <button
+                type="button"
+                onClick={() => openBotEditor(bot.id)}
+                title={t('editor.harness')}
+                className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium text-secondary transition-colors hover:bg-(--bg-hover) hover:text-primary"
+              >
+                <AgentMark agent={bot.agentId} size={14} hostId={null} />
+                <span className="truncate">{bot.model || botAgentName}</span>
+              </button>
+            }
+            voice={false}
+            send={
+              blocked && holdsMessage ? (
+                <Tooltip>
+                  <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                    <SendButton disabled label={t('workbench.send')} />
+                  </TooltipTrigger>
+                  <TooltipContent>{blocked}</TooltipContent>
+                </Tooltip>
+              ) : (
+                <SendButton
+                  disabled={!canSend}
+                  label={t('workbench.send')}
+                  onClick={() => void submitFirstPrompt()}
+                />
+              )
+            }
+            labels={{
+              composer: placeholder,
+              add: tc('attachments.add'),
+              addMenu: tc('attachments.add'),
+              approvalMenu: tc('controls.permissionMode'),
+              selected: (label) => tc('controls.selected', { label }),
+              voiceInput: tc('controls.voiceInput'),
+              discardRecording: tc('controls.discardRecording'),
+              useRecording: tc('controls.useRecording'),
+            }}
+            foot={
+              bot.paused || shownError ? (
+                <div className="ui-as-composer__tray kettu-tray">
+                  <TrayStyles />
+                  {shownError && (
+                    <p className="kettu-tray__error" role="alert" title={shownError}>
+                      {shownError}
+                    </p>
+                  )}
+                  {bot.paused && (
+                    <span className="ml-auto inline-flex items-center gap-1.5 px-1.5 text-[12px] text-tertiary">
+                      <span className="size-1.5 rounded-full bg-(--warning)" />
+                      <span>{t('paused')}</span>
+                    </span>
+                  )}
+                </div>
+              ) : null
+            }
+          />
+        </div>
+
+        <div className="mt-4 flex max-w-[640px] flex-wrap justify-center gap-1.5">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => applyStarter(t('workbench.starter1'))}
+            className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary disabled:opacity-45"
+          >
+            <Glyph icon={SparklesIcon} size={12} className="text-tertiary" />
+            <span>{t('workbench.starter1')}</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => applyStarter(t('workbench.starter2'))}
+            className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary disabled:opacity-45"
+          >
+            <Glyph icon={Task01Icon} size={12} className="text-tertiary" />
+            <span>{t('workbench.starter2')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenChannels}
+            className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary"
+          >
+            <Glyph icon={PlugSocketIcon} size={12} className="text-tertiary" />
+            <span>{t('workbench.starter3')}</span>
+          </button>
+        </div>
+      </div>
+
+      <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
+    </div>
   )
 }
 
