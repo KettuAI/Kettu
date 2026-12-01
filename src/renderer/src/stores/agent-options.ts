@@ -72,21 +72,32 @@ export async function loadAgentOptions(): Promise<void> {
   }
 }
 
+const hostOptionReads = new Map<string, Promise<void>>()
+
 /** Reads another host's cached options, as when a connection to it opens. */
-export async function readHostAgentOptions(hostId: string): Promise<void> {
-  let byId: OptionsById | null = null
-  try {
-    const list = await hostAt(hostId, 'agents.options', undefined)
-    byId = Object.fromEntries(list.map((o) => [o.agentId, o]))
-  } finally {
-    // A failed read still counts as read, so the menu shows each agent's own defaults.
-    useAgentOptionsStore.setState((s) => ({
-      hosts: { ...s.hosts, [hostId]: byId ?? s.hosts[hostId] ?? {} },
-    }))
-  }
+export function readHostAgentOptions(hostId: string): Promise<void> {
+  const existing = hostOptionReads.get(hostId)
+  if (existing) return existing
+  const run = (async () => {
+    let byId: OptionsById | null = null
+    try {
+      const list = await hostAt(hostId, 'agents.options', undefined)
+      byId = Object.fromEntries(list.map((o) => [o.agentId, o]))
+    } finally {
+      // A failed read still counts as read, so the menu shows each agent's own defaults.
+      useAgentOptionsStore.setState((s) => ({
+        hosts: { ...s.hosts, [hostId]: byId ?? s.hosts[hostId] ?? {} },
+      }))
+    }
+  })().finally(() => {
+    if (hostOptionReads.get(hostId) === run) hostOptionReads.delete(hostId)
+  })
+  hostOptionReads.set(hostId, run)
+  return run
 }
 
 export function forgetHostAgentOptions(hostId: string): void {
+  hostOptionReads.delete(hostId)
   useAgentOptionsStore.setState((s) => {
     if (!(hostId in s.hosts)) return s
     const hosts = { ...s.hosts }
