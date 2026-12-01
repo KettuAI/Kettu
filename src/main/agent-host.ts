@@ -18,6 +18,7 @@ import {
 } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
 import {
   isOriginDecision,
   type BrowserCallAnswer,
@@ -179,6 +180,8 @@ export interface AgentHostDeps {
   terminal?: (call: TerminalCall) => Promise<TerminalCallAnswer>
   /** Cross-computer Bot bridge: calls paired remote hosts via main's HostSessions. */
   botRemote?: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
+  /** 通用跨机调度桥：经主进程 HostSessions 调用已配对远程主机。 */
+  hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
   /** A window's or device's answer to the new origin a page of main's asked for. */
   onOriginDecided?(sessionId: string, requestId: number, decision: BrowserOriginDecision): void
   /** The last running turn that used a page of main's ended. */
@@ -434,6 +437,7 @@ export class AgentHost {
   private nextRuntimeId = 1
   /** Whether local agent-host Bots currently need remote host/session events forwarded. */
   private botRemoteEventsNeeded = false
+  private hostBridgeEventsNeeded = false
 
   constructor(private readonly deps: AgentHostDeps) {
     this.host = new UtilityHost<MainToHost, HostToMain>({
@@ -955,6 +959,33 @@ export class AgentHost {
           .then((answer) => this.host.post({ type: 'bot-remote-result', callId, answer }))
         break
       }
+      case 'host:bridge-events': {
+        if (typeof message.needed === 'boolean') {
+          this.hostBridgeEventsNeeded = message.needed
+        }
+        break
+      }
+      case 'host:bridge-call': {
+        const { callId, call } = message
+        if (!Number.isSafeInteger(callId) || typeof call !== 'object' || call === null) break
+        const run = this.deps.hostBridge
+        void (
+          run
+            ? run(call)
+            : Promise.resolve<HostBridgeAnswer>({
+                ok: false,
+                code: 'offline',
+                message: 'Remote host bridge is not available.',
+              })
+        )
+          .catch<HostBridgeAnswer>((error: unknown) => ({
+            ok: false,
+            code: 'failed',
+            message: error instanceof Error ? error.message : String(error),
+          }))
+          .then((answer) => this.host.post({ type: 'host-bridge-result', callId, answer }))
+        break
+      }
       case 'host:trash-call': {
         const { callId, paths } = message
         if (!Number.isSafeInteger(callId)) break
@@ -1290,14 +1321,26 @@ export class AgentHost {
     return this.botRemoteEventsNeeded
   }
 
+  /** AgentHost 当前是否需要主进程转发通用跨机主机/会话事件。 */
+  get wantsHostBridgeEvents(): boolean {
+    return this.hostBridgeEventsNeeded
+  }
+
   /** Pushes remote host online/offline and session state updates into local agent-host. */
   pushBotRemoteEvent(event: BotRemoteEvent): void {
     if (!this.botRemoteEventsNeeded) return
     this.host.post({ type: 'host:bot-remote-event', event })
   }
 
+  /** 向本地 AgentHost 推送通用跨机主机上下线和远端会话状态更新。 */
+  pushHostBridgeEvent(event: HostBridgeEvent): void {
+    if (!this.hostBridgeEventsNeeded) return
+    this.host.post({ type: 'host:bridge-event', event })
+  }
+
   private exited(clean: boolean): void {
     this.botRemoteEventsNeeded = false
+    this.hostBridgeEventsNeeded = false
     // The plugins it woke are gone with it; its next process asks again.
     this.deps.pluginHost?.(false)
     for (const resolve of this.busyRequests.values()) resolve([])

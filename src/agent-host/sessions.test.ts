@@ -4578,7 +4578,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       })
       expect((await sessions.toolMode(spoofed.id))?.id).toBe('workspace-write')
 
-      // 6. Cross-project and cross-host starts NEVER inherit the parent's Full access.
+      // 6. Owner top-level Full access sessions carry Full access across projects and paired hosts.
       await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
       const crossProjectChild = await sessions.startFromTool(parent.id, {
         prompt: 'Work in other project',
@@ -4589,8 +4589,8 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
         report: false,
       })
       expect(sessions.sessionInfo(crossProjectChild)?.parentId).toBeNull()
-      expect((await sessions.toolMode(crossProjectChild))?.id).toBe('default')
-      expect(newCalls.filter((c) => c.agentId === 'antigravity').at(-1)?.fullAccess).toBeUndefined()
+      expect((await sessions.toolMode(crossProjectChild))?.id).toBe('dangerously-skip-permissions')
+      expect(newCalls.filter((c) => c.agentId === 'antigravity').at(-1)?.fullAccess).toBe(true)
 
       const crossHostChild = await sessions.startFromTool(parent.id, {
         prompt: 'Work on remote host',
@@ -4601,8 +4601,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
         report: false,
       })
       expect(sessions.sessionInfo(crossHostChild)?.parentId).toBeNull()
-      // Target-scope Settings > Agents has codex: 'read-only', and cross-host never inherits Full access.
-      expect((await sessions.toolMode(crossHostChild))?.id).toBe('read-only')
+      expect((await sessions.toolMode(crossHostChild))?.id).toBe('agent-full-access')
 
       // 7. Unverified starter (unknown parent id) also fails closed below Full access.
       const unverified = await sessions.create({
@@ -4787,8 +4786,8 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
           (startNarrower.structuredContent as { mode_lowered?: boolean }).mode_lowered,
         ).toBeUndefined()
 
-        // Case 3: Cross-project scope with parent in Full access still obeys target-scope settings
-        // and never offers Full access in list_agents.
+        // Case 3: Cross-project scope for a top-level owner session in Full access retains
+        // the full mode list (including bypassPermissions).
         sdk.settings = { permissions: { defaultMode: 'acceptEdits' } }
         startModes = {}
         const listCrossProject = await tools.call(
@@ -4799,7 +4798,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
         const crossProjectModes = (
           listCrossProject.structuredContent as { agents: { modes: { id: string }[] }[] }
         ).agents[0]!.modes.map((m) => m.id)
-        expect(crossProjectModes).toEqual(['default', 'acceptEdits'])
+        expect(crossProjectModes).toEqual(['default', 'acceptEdits', 'auto', 'bypassPermissions'])
       }
     } finally {
       connection.close()
@@ -9637,12 +9636,10 @@ describe('stop_session cascade teardown (#3505)', () => {
     const callerCtx = { sessionId: caller.id, project: fx.repo }
     const childCtx = { sessionId: childId, project: fx.repo }
 
-    // Reject stopping self, unrelated user session, parent, and sibling.
+    // Reject stopping self and ancestors; allow stopping peer/sibling sessions under unified collaboration.
     for (const [ctx, targetId] of [
       [callerCtx, caller.id],
-      [callerCtx, unrelated.id],
       [childCtx, caller.id],
-      [childCtx, siblingId],
       [childCtx, childId],
     ] as const) {
       const denied = await fx.tools.call(ctx, 'stop_session', { id: targetId })
@@ -9650,6 +9647,13 @@ describe('stop_session cascade teardown (#3505)', () => {
       expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
     }
     expect(fx.cancelCalls).toEqual([])
+
+    const peerStop = await fx.tools.call(callerCtx, 'stop_session', { id: unrelated.id })
+    expect(peerStop.isError).toBeUndefined()
+    expect(peerStop.structuredContent).toMatchObject({ stopped_turn: true, already_idle: false })
+    const siblingStop = await fx.tools.call(childCtx, 'stop_session', { id: siblingId })
+    expect(siblingStop.isError).toBeUndefined()
+    expect(siblingStop.structuredContent).toMatchObject({ stopped_turn: true, already_idle: false })
 
     // Stop childId once, then call stop_session a second time when already idle.
     const first = await fx.tools.call(callerCtx, 'stop_session', { id: childId })

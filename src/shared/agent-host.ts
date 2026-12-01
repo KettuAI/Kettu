@@ -67,6 +67,16 @@ import type {
   FolderList,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
+import type {
+  RemoteAgentCatalog,
+  RemoteDispatchParams,
+  RemoteDispatchResult,
+  RemoteHistoryTurn,
+  RemoteSessionInspect,
+  RemoteStarterRef,
+  RemoteToolDelivery,
+  RemoteToolStopResult,
+} from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ProjectIcon } from './project-icon'
@@ -216,6 +226,7 @@ import type {
   RemoteDelegationOutcome,
   RemoteDelegationPhase,
   FormValues,
+  FromSession,
   MarketPublishAsk,
   SessionSnapshot,
   SessionStatus,
@@ -1799,6 +1810,10 @@ export interface HostContract {
       scope?: PermissionScope
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
+      // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
+      from?: FromSession
+      // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
+      remoteStartedBy?: RemoteStarterRef
     }
     result: SessionSummary
   }
@@ -2363,6 +2378,36 @@ export interface HostContract {
   'sessions.recordRemoteDelegation': {
     params: RemoteDelegationRecordParams
     result: { entryId: string }
+  }
+  // 统一跨机调度 RPC：返回本机可用 Agent、选项缓存与角色列表。
+  'sessions.toolCatalog': {
+    params: { agentId?: AgentId }
+    result: RemoteAgentCatalog
+  }
+  // 统一跨机调度 RPC：返回单会话摘要、最新完整回复、权限模式与模型选项。
+  'sessions.toolInspect': {
+    params: { sessionId: string }
+    result: RemoteSessionInspect
+  }
+  // 统一跨机调度 RPC：返回单会话的全部格式化轮次历史，用于远端分页读取。
+  'sessions.toolHistory': {
+    params: { sessionId: string }
+    result: { turns: RemoteHistoryTurn[] }
+  }
+  // 统一跨机调度 RPC：向任意会话发送后续消息或紧急插话（含来源标注）。
+  'sessions.toolSend': {
+    params: { sessionId: string; text: string; from?: FromSession; now?: boolean }
+    result: RemoteToolDelivery
+  }
+  // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
+  'sessions.toolStop': {
+    params: { sessionId: string; cascade?: boolean }
+    result: RemoteToolStopResult
+  }
+  // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
+  'sessions.dispatchRemote': {
+    params: RemoteDispatchParams
+    result: RemoteDispatchResult
   }
   'sessions.context': { params: { sessionId: string }; result: ContextBreakdown | null }
   'sessions.contextEstimates': { params: { sessionId: string }; result: ContextEstimates | null }
@@ -3170,6 +3215,12 @@ export const HOST_METHODS = [
   'sessions.delegateAgents',
   'sessions.delegate',
   'sessions.recordRemoteDelegation',
+  'sessions.toolCatalog',
+  'sessions.toolInspect',
+  'sessions.toolHistory',
+  'sessions.toolSend',
+  'sessions.toolStop',
+  'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',
   'sessions.queue',

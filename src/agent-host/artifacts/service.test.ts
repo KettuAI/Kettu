@@ -81,6 +81,7 @@ describe('the servers a session attaches with', () => {
       'remember',
       'update_memory',
       'forget_memory',
+      'list_targets',
       'list_agents',
       'list_sessions',
       'get_session',
@@ -938,5 +939,107 @@ describe('structuredContent text fallback through call_kettu_tool', () => {
     expect(preserved.isError).toBeUndefined()
     expect(texts(preserved)).toBe('already has text')
     expect(preserved.structuredContent).toEqual({ id: 'item-100', status: 'ok' })
+  })
+})
+
+describe('MCP tool exposure by session role', () => {
+  it('crops SESSION_TOOLS and BOT_TOOLS cleanly for normal, bot_main, and derived child sessions', async () => {
+    const infoById: Record<string, { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null }> = {
+      'user-top': { origin: 'user', startedBy: null },
+      'bot-main': { origin: 'bot_main', startedBy: null },
+      'derived-child': { origin: 'user', startedBy: 'user-top' },
+    }
+    const deps = {
+      log: () => {},
+      appVersion: '0.0.0-test',
+      store: { list: async () => [] },
+      types: { list: async () => [], get: async () => null },
+      templates: { list: () => [] },
+      sessionTitle: () => 'Session',
+      runningTurn: () => false,
+      sessionOf: () => null,
+      subagentCall: () => false,
+      plan: { set: async () => {} },
+      report: { add: async () => ({ id: 'r1' }) },
+      sessions: {
+        info: (id: string) => {
+          const role = infoById[id]
+          if (!role) return null
+          return {
+            id,
+            title: id,
+            agentId: 'claude-code',
+            projectPath: '/repo',
+            status: 'ready',
+            updatedAt: 1,
+            parentId: null,
+            startedBy: role.startedBy,
+            archived: false,
+            origin: role.origin,
+          }
+        },
+      },
+      bots: {
+        call: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+      },
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const listAndCall = async (sessionId: string) => {
+      const [server] = service.servers(sessionId, '/repo', false)
+      if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+      const post = async (method: string, params: Record<string, unknown> = {}) => {
+        const res = await fetch(server.url, {
+          method: 'POST',
+          headers: {
+            ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        })
+        return (await res.json()) as { result: { tools?: Tool[] } & CallToolResult }
+      }
+      const listed = (await post('tools/list')).result.tools?.map((tool) => tool.name) ?? []
+      return { listed, call: (name: string) => post('tools/call', { name, arguments: {} }) }
+    }
+
+    // 普通顶层会话：完整 SESSION_TOOLS + 交接/管理类 BOT 工具，严禁 Bot 专属派活工具
+    const userTop = await listAndCall('user-top')
+    expect(userTop.listed).toContain('list_targets')
+    expect(userTop.listed).toContain('start_session')
+    expect(userTop.listed).toContain('handoff_to_bot')
+    expect(userTop.listed).toContain('list_bots')
+    expect(userTop.listed).not.toContain('dispatch_bot_session')
+    expect(userTop.listed).not.toContain('read_bot_work')
+    expect(userTop.listed).not.toContain('send_to_bot_session')
+    const denied = await userTop.call('dispatch_bot_session')
+    expect(denied.result.isError).toBe(true)
+    expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // Bot 主对话：完整统一 SESSION_TOOLS + read_bot_work/管理类 BOT 工具，不再双轨暴露旧 Bot 派活工具
+    const botMain = await listAndCall('bot-main')
+    expect(botMain.listed).toContain('list_targets')
+    expect(botMain.listed).toContain('start_session')
+    expect(botMain.listed).toContain('read_bot_work')
+    expect(botMain.listed).toContain('list_bots')
+    expect(botMain.listed).not.toContain('dispatch_bot_session')
+    expect(botMain.listed).not.toContain('handoff_to_bot')
+
+    // 派生子会话（叶子节点）：仅受控自管理会话工具，禁止再开子会话或调用任何 Bot 工具
+    const child = await listAndCall('derived-child')
+    expect(child.listed).toContain('get_session')
+    expect(child.listed).toContain('read_session_history')
+    expect(child.listed).toContain('rename_session')
+    expect(child.listed).toContain('archive_session')
+    expect(child.listed).not.toContain('list_targets')
+    expect(child.listed).not.toContain('start_session')
+    expect(child.listed).not.toContain('send_message')
+    expect(child.listed).not.toContain('stop_session')
+    expect(child.listed).not.toContain('list_bots')
+    expect(child.listed).not.toContain('handoff_to_bot')
   })
 })

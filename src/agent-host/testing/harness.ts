@@ -322,6 +322,8 @@ export interface TestHostOptions {
   resolveSystemProxy?: HostOptions['resolveSystemProxy']
   /** The limits on the sessions agents start, the defaults unless given. */
   startedSessions?: HostSettings['startedSessions']
+  /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
+  hostBridge?: HostOptions['hostBridge']
 }
 
 export interface TestHost {
@@ -498,6 +500,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     usageWorker: (file) => inUsageWorker(file, options.usageReaders),
     ...(options.usageReaders ? { usageReaders: options.usageReaders } : {}),
     ...(options.cacheTtl ? { cacheTtl: options.cacheTtl } : {}),
+    ...(options.hostBridge ? { hostBridge: options.hostBridge } : {}),
     homeDir: dir,
   })
   started = host

@@ -28,6 +28,7 @@ export function FromSessionCard({ from, children }: { from: FromSession; childre
   useTranslation('session')
   const sender = useSender(from.sessionId)
   const title = sender?.title ?? from.title
+  const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
   return (
     <figure className="ks-from">
       <figcaption className="ks-from__head">
@@ -38,10 +39,10 @@ export function FromSessionCard({ from, children }: { from: FromSession; childre
             className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
             onClick={() => openSession(sender.id, sender.projectPath)}
           >
-            {title}
+            {displayTitle}
           </button>
         ) : (
-          <span className="min-w-0 truncate">{title}</span>
+          <span className="min-w-0 truncate">{displayTitle}</span>
         )}
         <HugeiconsIcon
           icon={ArrowTurnBackwardIcon}
@@ -93,7 +94,8 @@ export function ReportLine({
   const sender = useSender(from.sessionId)
   const today = useClock(dayStart)
   const title = sender?.title ?? from.title
-  const display = sessionReportDisplay(ended, title, today)
+  const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
+  const display = sessionReportDisplay(ended, displayTitle, today)
   const done = ended.stopReason === 'end_turn'
   const stopped = ended.stopReason === 'cancelled'
   return (
@@ -118,7 +120,7 @@ export function ReportLine({
             title={display.openLabel}
             onClick={() => openSessionReport(sender, ended)}
           >
-            <span className="truncate">{title}</span>
+            <span className="truncate">{displayTitle}</span>
             {display.roundLabel && (
               <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
                 · {display.roundLabel}
@@ -133,7 +135,7 @@ export function ReportLine({
           </button>
         ) : (
           <span className="flex min-w-0 items-center gap-1">
-            <span className="truncate font-medium">{title}</span>
+            <span className="truncate font-medium">{displayTitle}</span>
             {display.roundLabel && (
               <span className="shrink-0 text-muted-foreground tabular-nums">
                 · {display.roundLabel}

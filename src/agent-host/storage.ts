@@ -16,6 +16,7 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
+import type { RemoteStarterRef } from '@shared/host-dispatch'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import type { SessionTaskRef } from '@shared/workflow'
 import {
@@ -435,6 +436,8 @@ export interface SessionRecord {
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
+  /** 跨主机派生来源标识；存在时表示该会话是远端主机派生的叶子节点，禁止再跨机套娃。 */
+  remoteStartedBy?: RemoteStarterRef
   configDir?: string // the configuration folder picked for its agent when it was created
   pullRequests?: string[] // the pull requests it opened, oldest first, by their github.com URL
   dismissedReferences?: string[] // GitHub PR/issue/stack URLs the user detached from this session
@@ -1311,6 +1314,18 @@ function sessionFoldersOf(value: unknown): { folders?: string[] } {
   return folders.length > 1 ? { folders } : {}
 }
 
+function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
+  if (!isRecord(value)) return null
+  if (!isString(value.hostId) || value.hostId === '') return null
+  if (!isString(value.sessionId) || value.sessionId === '') return null
+  const hostName = isString(value.hostName) && value.hostName !== '' ? value.hostName : undefined
+  return {
+    hostId: value.hostId,
+    sessionId: value.sessionId,
+    ...(hostName !== undefined ? { hostName } : {}),
+  }
+}
+
 export function parseSessionsFile(data: Record<string, unknown>): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
@@ -1373,6 +1388,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
+      ...(parseRemoteStarter(item.remoteStartedBy)
+        ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }
+        : {}),
       ...(isString(item.configDir) && item.configDir !== '' ? { configDir: item.configDir } : {}),
       ...pullRequestsOf(item.pullRequests),
       ...dismissedReferencesOf(item.dismissedReferences),
