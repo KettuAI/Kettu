@@ -13,6 +13,27 @@ export const WEB_CLIENT = 'kettu-web'
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code'
 const TIMEOUT_MS = 15_000
+/**
+ * Refresh token rotation needs a generous HTTP timeout so slow proxies can finish delivering the
+ * newly rotated token; aborting mid-flight leaves the server rotated while the client still holds
+ * the superseded token.
+ */
+export const REFRESH_TIMEOUT_MS = 30_000
+/**
+ * Bounded prompt backoff delays after a transient refresh failure, keeping retries well inside the
+ * account service's 120s refresh-token reuse grace window.
+ */
+export const REFRESH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 10_000]
+/**
+ * Never start another refresh retry once this much time has elapsed since the initial attempt,
+ * staying strictly inside the server's 120s grace window.
+ */
+export const REFRESH_RETRY_WINDOW_MS = 100_000
+/**
+ * Escalating cooldowns after an exhausted transient refresh round, preventing tight retry storms
+ * while the device is completely offline.
+ */
+export const REFRESH_FAILURE_COOLDOWN_MS: readonly number[] = [15_000, 30_000, 60_000]
 /** A report's bundle on a slow connection. */
 const UPLOAD_TIMEOUT_MS = 5 * 60_000
 // An access token is treated as expired this long before the service says, for clock drift.
@@ -188,12 +209,22 @@ function parseJson(text: string): Record<string, unknown> | null {
   }
 }
 
+export interface AccountApiOptions {
+  /** HTTP timeout for `grant_type=refresh_token` requests; defaults to `REFRESH_TIMEOUT_MS`. */
+  refreshTimeoutMs?: number
+}
+
 export class AccountApi {
+  private readonly refreshTimeoutMs: number
+
   constructor(
     readonly base: string,
     private readonly fetch: AccountFetch,
     private readonly now: () => number = Date.now,
-  ) {}
+    options?: AccountApiOptions,
+  ) {
+    this.refreshTimeoutMs = options?.refreshTimeoutMs ?? REFRESH_TIMEOUT_MS
+  }
 
   exchangeCode(input: {
     code: string
@@ -211,11 +242,14 @@ export class AccountApi {
   }
 
   refresh(clientId: string, refreshToken: string): Promise<TokenSet> {
-    return this.token({
-      grant_type: 'refresh_token',
-      client_id: clientId,
-      refresh_token: refreshToken,
-    })
+    return this.token(
+      {
+        grant_type: 'refresh_token',
+        client_id: clientId,
+        refresh_token: refreshToken,
+      },
+      this.refreshTimeoutMs,
+    )
   }
 
   pollDevice(deviceCode: string): Promise<TokenSet> {
@@ -341,8 +375,8 @@ export class AccountApi {
     return { token, expiresAt }
   }
 
-  private async token(fields: Record<string, string>): Promise<TokenSet> {
-    const body = await this.form('/api/oauth/token', fields)
+  private async token(fields: Record<string, string>, timeoutMs?: number): Promise<TokenSet> {
+    const body = await this.form('/api/oauth/token', fields, timeoutMs)
     const { access_token, refresh_token, expires_in } = body
     if (!isText(access_token) || !isText(refresh_token) || typeof expires_in !== 'number') {
       throw this.unexpected('/api/oauth/token')
@@ -354,8 +388,12 @@ export class AccountApi {
     }
   }
 
-  private async form(path: string, fields: Record<string, string>) {
-    const body = await this.request(path, { method: 'POST', body: new URLSearchParams(fields) })
+  private async form(path: string, fields: Record<string, string>, timeoutMs?: number) {
+    const body = await this.request(
+      path,
+      { method: 'POST', body: new URLSearchParams(fields) },
+      timeoutMs,
+    )
     if (!body) throw this.unexpected(path)
     return body
   }
@@ -377,7 +415,12 @@ export class AccountApi {
     } catch (error) {
       throw new AccountNetworkError(`Could not reach ${this.base}: ${(error as Error).message}`)
     }
-    const text = await response.text().catch(() => '')
+    let text: string
+    try {
+      text = await response.text()
+    } catch (error) {
+      throw new AccountNetworkError(`Could not reach ${this.base}: ${(error as Error).message}`)
+    }
     const body = parseJson(text)
     if (response.ok) {
       if (text && !body) throw this.unexpected(path)
@@ -457,4 +500,83 @@ export function signInFailure(error: unknown): SignInFailure {
       : 'service'
   }
   return 'local'
+}
+
+/**
+ * True when a token refresh failed for a transient transport or server reason (timeout, abort,
+ * DNS/proxy drop, HTTP 408, or HTTP 5xx). Saved credentials must never be cleared on these errors.
+ */
+export function isTransientRefreshError(error: unknown): boolean {
+  if (error instanceof AccountNetworkError) return true
+  if (error instanceof AccountServiceError) {
+    return error.status >= 500 || error.status === 408
+  }
+  return false
+}
+
+/**
+ * True only when the account service explicitly rejected the sign-in with a 4xx revocation
+ * (`invalid_grant` or `account_disabled`). Never true for timeouts, network drops, or 5xx errors.
+ */
+export function isRevokedRefreshError(error: unknown): error is AccountServiceError {
+  if (!(error instanceof AccountServiceError)) return false
+  if (error.status < 400 || error.status >= 500) return false
+  return error.code === 'invalid_grant' || error.code === 'account_disabled'
+}
+
+export interface RefreshRetryOptions {
+  delaysMs?: readonly number[]
+  windowMs?: number
+  now?: () => number
+  signal?: AbortSignal
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+}
+
+function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error('Aborted'))
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new Error('Aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    ;(timer as { unref?: () => void }).unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * Retries a refresh request on transient network/timeout/5xx failures using short bounded backoff
+ * that stays strictly within the server's grace window. Non-transient errors (such as explicit
+ * `invalid_grant`) propagate immediately without retrying.
+ */
+export async function retryRefresh<T>(
+  attempt: () => Promise<T>,
+  options: RefreshRetryOptions = {},
+): Promise<T> {
+  const delays = options.delaysMs ?? REFRESH_RETRY_DELAYS_MS
+  const windowMs = options.windowMs ?? REFRESH_RETRY_WINDOW_MS
+  const now = options.now ?? Date.now
+  const sleep = options.sleep ?? waitForRetry
+  const signal = options.signal
+  const startedAt = now()
+  for (let retry = 0; ; retry++) {
+    try {
+      return await attempt()
+    } catch (error) {
+      if (!isTransientRefreshError(error) || retry >= delays.length) throw error
+      if (signal?.aborted) throw error
+      const delay = delays[retry]!
+      if (now() - startedAt + delay >= windowMs) throw error
+      try {
+        await sleep(delay, signal)
+      } catch {
+        throw error
+      }
+      if (signal?.aborted) throw error
+    }
+  }
 }

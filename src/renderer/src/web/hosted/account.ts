@@ -17,6 +17,8 @@ import {
   AccountServiceError,
   clientInfo,
   DEVICE_LIMIT,
+  isRevokedRefreshError,
+  retryRefresh,
   signedOutReason,
   signInFailure,
   WEB_CLIENT,
@@ -60,6 +62,9 @@ export interface HostedAccountOptions {
   locale(): 'en' | 'zh-CN'
   /** What it takes from the browser; tests give their own. */
   env?: AccountEnv
+  now?: () => number
+  refreshRetryDelaysMs?: readonly number[]
+  refreshRetryWindowMs?: number
 }
 
 /** What the account takes from the browser. */
@@ -142,8 +147,11 @@ function samePage(back: string): string {
 export class HostedAccount {
   private readonly env: AccountEnv
   private readonly api: AccountEnv['api']
+  private readonly now: () => number
   private stored: Stored | null = null
   private access: { token: string; expiresAt: number } | null = null
+  private refreshing: Promise<string | null> | null = null
+  private refreshBackoffAbort: AbortController | null = null
   private signedOut: { reason: SignedOutReason | null; failure: SignInFailure | null } = {
     reason: null,
     failure: null,
@@ -154,6 +162,7 @@ export class HostedAccount {
   constructor(private readonly options: HostedAccountOptions) {
     this.env = options.env ?? browserEnv(options.accountUrl)
     this.api = this.env.api
+    this.now = options.now ?? Date.now
   }
 
   /** Another tab signed out or in; it is told once, after `load`. */
@@ -229,16 +238,19 @@ export class HostedAccount {
 
   /** Reads the account again; a sign-in the service ended comes back signed out, saying why. */
   async check(): Promise<AccountStatus> {
+    let refused: string | null = null
     for (let tries = 0; tries < 2; tries++) {
-      const token = await this.accessToken()
+      const token = await this.ensureAccessToken(refused)
       if (!token || !this.stored) return this.status()
       try {
-        await this.keep(this.stored.refreshToken, await this.api.me(token))
+        const me = await this.api.me(token)
+        if (this.stored) await this.keep(this.stored.refreshToken, me)
         return this.status()
       } catch (error) {
         // An access token the service no longer takes, as once the client was signed out from the
         // account page: a refresh then says why, or gets a new one.
         if (error instanceof AccountServiceError && error.status === 401 && tries === 0) {
+          refused = token
           this.access = null
           continue
         }
@@ -253,11 +265,27 @@ export class HostedAccount {
    * An access token for the relay, refreshed when needed; null while signed out, or when none can
    * be had now, as without the network. A sign-in the service ended signs out here.
    */
-  async accessToken(): Promise<string | null> {
+  accessToken(): Promise<string | null> {
+    return this.ensureAccessToken(null)
+  }
+
+  private async ensureAccessToken(refused: string | null): Promise<string | null> {
     if (!this.stored) return null
-    if (this.access && this.access.expiresAt > Date.now()) return this.access.token
+    if (this.access && this.access.token !== refused && this.access.expiresAt > this.now()) {
+      return this.access.token
+    }
+    if (!this.refreshing) {
+      const run = (async () => {
+        try {
+          return await this.refresh(refused)
+        } finally {
+          this.refreshing = null
+        }
+      })()
+      this.refreshing = run
+    }
     try {
-      return await this.refresh()
+      return await this.refreshing
     } catch (error) {
       await this.failed(error)
       return null
@@ -266,6 +294,8 @@ export class HostedAccount {
 
   /** Signs out at the service, then forgets the sign-in here, even when the service is away. */
   async signOut(): Promise<AccountStatus> {
+    this.refreshBackoffAbort?.abort()
+    await this.refreshing?.catch(() => undefined)
     const stored = this.stored
     if (stored) {
       await this.env.lock(async () => {
@@ -313,8 +343,11 @@ export class HostedAccount {
     this.env.broadcast()
   }
 
-  private async refresh(): Promise<string | null> {
+  private async refresh(refused: string | null): Promise<string | null> {
     return this.env.lock(async () => {
+      if (this.access && this.access.token !== refused && this.access.expiresAt > this.now()) {
+        return this.access.token
+      }
       // Another tab may have used the token since this one read it.
       const kept = await this.read()
       if (!kept) {
@@ -322,11 +355,25 @@ export class HostedAccount {
         this.emit()
         return null
       }
-      const tokens = await this.api.refresh(WEB_CLIENT, kept.refreshToken)
-      this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+      const abort = new AbortController()
+      this.refreshBackoffAbort = abort
+      let tokens: TokenSet
+      try {
+        tokens = await retryRefresh(() => this.api.refresh(WEB_CLIENT, kept.refreshToken), {
+          delaysMs: this.options.refreshRetryDelaysMs,
+          windowMs: this.options.refreshRetryWindowMs,
+          now: this.now,
+          signal: abort.signal,
+        })
+      } finally {
+        if (this.refreshBackoffAbort === abort) this.refreshBackoffAbort = null
+      }
+      // Persist the rotated refresh token to storage before updating in-memory access state or
+      // releasing the lock, so concurrent callers and reloads never reuse the old refresh token.
       const next: Stored = { ...kept, refreshToken: tokens.refreshToken }
       await this.env.record.put(next)
       this.stored = next
+      this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
       return tokens.accessToken
     })
   }
@@ -349,14 +396,15 @@ export class HostedAccount {
 
   /** A refused refresh signs out, with the service's reason; anything else keeps the sign-in. */
   private async failed(error: unknown): Promise<void> {
-    if (!(error instanceof AccountServiceError)) return
-    if (error.code !== 'invalid_grant' && error.code !== 'account_disabled') return
+    if (!isRevokedRefreshError(error)) return
     await this.forget(
       error.code === 'account_disabled' ? 'disabled' : signedOutReason(error.reason),
     )
   }
 
   private async forget(reason: SignedOutReason | null): Promise<void> {
+    this.refreshBackoffAbort?.abort()
+    if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     await this.env.record.remove().catch(() => undefined)
     this.stored = null
     this.access = null

@@ -79,7 +79,6 @@ import {
 import { proxiedFetch } from './proxy'
 import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
-import { DaemonSignIn } from './sign-in'
 import { readSshPort, writeSshPort } from './ssh-port'
 
 const log = createLogger('daemon')
@@ -486,20 +485,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   delete hostEnv[SERVICE_ENV]
   const reportShelf = new ReportShelf(reportsFolder(options.dataPath))
-  let signIn: DaemonSignIn | null = null
-  try {
-    signIn = new DaemonSignIn(
-      new AccountApi(
-        accountBaseUrl(options.env),
-        proxiedFetch(() => settings.get().proxy, options.env),
-      ),
-      accountFile(options.dataPath),
-      NO_SYSTEM_ENCRYPTION,
-      (message) => log.warn(message),
-    )
-  } catch (error) {
-    log.warn(`Problem reports cannot be submitted: ${(error as Error).message}`)
-  }
   // The data folder is the user's alone, which is all that guards the keys without encryption.
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(options.dataPath),
@@ -640,8 +625,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       ),
     submitReport: async (ref) => {
       const shelved = reportShelf.get(ref)
-      if (!shelved?.request || !signIn) return { ok: false, reason: 'failed' }
-      return submitBundle(shelved.file, shelved.request.description, options.version, signIn)
+      if (!shelved?.request || !account) return { ok: false, reason: 'failed' }
+      // Reuse the daemon's single Account instance so report submission shares its single-flight
+      // refresh lock and never races with relay/market token rotations.
+      return submitBundle(shelved.file, shelved.request.description, options.version, account)
     },
     diagnostics: {
       status: () => daemonDiagnosticsStatus(),

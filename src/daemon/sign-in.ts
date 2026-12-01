@@ -6,6 +6,8 @@ import type { ReportSubmitFailure } from '@shared/report'
 import {
   AccountServiceError,
   DAEMON_CLIENT,
+  isRevokedRefreshError,
+  retryRefresh,
   submitFailure,
   type AccountApi,
   type ReportUpload,
@@ -21,6 +23,11 @@ import type { IdentityCipher } from '../main/remote-identity'
 
 class NotSignedIn extends Error {}
 
+export interface DaemonSignInOptions {
+  retryDelaysMs?: readonly number[]
+  retryWindowMs?: number
+}
+
 export class DaemonSignIn {
   private access: { token: string; expiresAt: number } | null = null
   private refreshing: Promise<string> | null = null
@@ -31,6 +38,7 @@ export class DaemonSignIn {
     private readonly cipher: IdentityCipher,
     private readonly warn: (message: string) => void,
     private readonly now: () => number = Date.now,
+    private readonly options: DaemonSignInOptions = {},
   ) {}
 
   async signedIn(): Promise<boolean> {
@@ -52,8 +60,9 @@ export class DaemonSignIn {
       }
     } catch (error) {
       if (error instanceof NotSignedIn) return { ok: false, reason: 'signed_out' }
-      if (error instanceof AccountServiceError && error.code === 'invalid_grant') {
-        // The service ended this sign-in, so it is forgotten here too, as the desktop app does.
+      if (isRevokedRefreshError(error)) {
+        // The service explicitly ended this sign-in, so it is forgotten here too, as the desktop
+        // app does. Transient network/timeout/5xx failures keep the stored credentials intact.
         this.access = null
         await removeAccount(this.file).catch(() => undefined)
         return { ok: false, reason: 'signed_out' }
@@ -67,16 +76,29 @@ export class DaemonSignIn {
     if (access && access.token !== refused && access.expiresAt > this.now()) {
       return Promise.resolve(access.token)
     }
-    this.refreshing ??= this.refresh().finally(() => {
-      this.refreshing = null
-    })
-    return this.refreshing
+    if (this.refreshing) return this.refreshing
+    const run = (async () => {
+      try {
+        return await this.refresh()
+      } finally {
+        this.refreshing = null
+      }
+    })()
+    this.refreshing = run
+    return run
   }
 
   private async refresh(): Promise<string> {
     const stored = await readAccount(this.file, this.warn)
     if (!stored) throw new NotSignedIn()
-    const tokens = await this.api.refresh(DAEMON_CLIENT, await openToken(stored, this.cipher))
+    const refreshToken = await openToken(stored, this.cipher)
+    const tokens = await retryRefresh(() => this.api.refresh(DAEMON_CLIENT, refreshToken), {
+      delaysMs: this.options.retryDelaysMs,
+      windowMs: this.options.retryWindowMs,
+      now: this.now,
+    })
+    // Persist the newly rotated refresh token atomically before exposing the new access token or
+    // releasing the single-flight lock.
     await writeAccount(this.file, {
       ...stored,
       ...(await sealToken(tokens.refreshToken, this.cipher)),

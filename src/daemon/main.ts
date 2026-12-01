@@ -486,6 +486,9 @@ async function report(
     }
     if (!submit) return 0
     const submitted = await submitBundle(built.file, request.description, version, signIn)
+    // Submitting from the CLI may have rotated or cleared the stored refresh token; notify a
+    // running daemon so it reloads the newest token instead of reusing the superseded one.
+    await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
     if (!submitted.ok) throw new Failure(NOT_SUBMITTED[submitted.reason])
     out(
       `Submitted as ${submitted.id}. To tell us what happened, open an issue with it:\n` +
