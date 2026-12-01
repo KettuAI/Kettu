@@ -175,9 +175,15 @@ function grouped(messages: StoredMessage[]): RequestPart[] {
     if (kind === 'session/prompt') text = textOf(params?.prompt)
     else if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk')
       text = str(obj(update?.content)?.text) ?? ''
-    else if (kind === 'tool_call') text = str(update?.title) ?? ''
-    else if (kind === 'result') text = str(obj(m.result)?.stopReason) ?? ''
-    else if (kind === 'error') text = str(obj(m.error)?.message) ?? ''
+    else if (kind === 'agent_message' || kind === 'agent_thought') text = textOf(update?.content)
+    else if (kind === 'tool_call' || kind === 'tool_call_update') text = str(update?.title) ?? ''
+    else if (kind === 'state_update') {
+      const state = str(update?.state) ?? ''
+      const reason = str(update?.stopReason)
+      text = reason ? `${state} (${reason})` : state
+    } else if (kind === 'result') {
+      text = str(obj(m.result)?.stopReason) ?? (str(obj(m.result)?.messageId) ? 'accepted' : '')
+    } else if (kind === 'error') text = str(obj(m.error)?.message) ?? ''
     const group = groups.get(kind) ?? {
       part: { kind: 'other', label: kind, preview: '', bytes: 0, count: 0 },
       text: '',
@@ -194,17 +200,24 @@ function grouped(messages: StoredMessage[]): RequestPart[] {
   return [...groups.values()].map((g) => g.part)
 }
 
-/** A session's turns: each `session/prompt` Kettu sent, up to the agent's answer to it. */
+/** A session's turns: each `session/prompt` Kettu sent, up to the v1 answer or v2 idle `state_update`. */
 export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
   const turns: RequestTurn[] = []
-  let current: { turn: RequestTurn; rpcId: string | null; messages: StoredMessage[] } | null = null
+  let current: {
+    turn: RequestTurn
+    rpcId: string | null
+    v2: boolean
+    messages: StoredMessage[]
+  } | null = null
   const finish = (end: StoredMessage | null) => {
     if (!current) return
     const { turn, messages: own } = current
     const sent = own.filter((m) => m.direction === 'out')
     const received = own.filter((m) => m.direction === 'in')
     const seen: { kind: RequestActionKind; label: string; tool?: string }[] = []
+    const seenToolCalls = new Set<string>()
     let result: Rec | null = null
+    let idleUpdate: Rec | null = null
     let failed: string | null = null
     // The tokens of each model call, for an agent that reports them on a chunk of its own.
     let chunked: RequestTokens | null = null
@@ -220,19 +233,32 @@ export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
       }
       const update = obj(obj(m.params)?.update)
       const kind = str(update?.sessionUpdate)
-      if (kind === 'tool_call') {
-        const toolKind = str(update?.kind) ?? 'other'
-        seen.push({
-          kind: TOOL_KINDS[toolKind] ?? 'tool',
-          label: str(update?.title) ?? toolKind,
-          tool: str(update?.title) ?? toolKind,
-        })
-      } else if (kind === 'agent_thought_chunk' && !seen.some((s) => s.kind === 'thinking')) {
+      if (kind === 'tool_call' || kind === 'tool_call_update') {
+        const toolCallId = str(update?.toolCallId)
+        if (kind === 'tool_call' || (toolCallId !== null && !seenToolCalls.has(toolCallId))) {
+          if (toolCallId !== null) seenToolCalls.add(toolCallId)
+          const toolKind = str(update?.kind) ?? 'other'
+          seen.push({
+            kind: TOOL_KINDS[toolKind] ?? 'tool',
+            label: str(update?.title) ?? toolKind,
+            tool: str(update?.title) ?? toolKind,
+          })
+        }
+      } else if (
+        (kind === 'agent_thought_chunk' || kind === 'agent_thought') &&
+        !seen.some((s) => s.kind === 'thinking')
+      ) {
         seen.push({ kind: 'thinking', label: 'Thinking' })
-      } else if (kind === 'agent_message_chunk' && !seen.some((s) => s.kind === 'reply')) {
+      } else if (
+        (kind === 'agent_message_chunk' || kind === 'agent_message') &&
+        !seen.some((s) => s.kind === 'reply')
+      ) {
         seen.push({ kind: 'reply', label: 'Reply' })
       }
-      const usage = kind === 'agent_message_chunk' ? obj(obj(update?._meta)?.usage) : null
+      const usage =
+        kind === 'agent_message_chunk' || kind === 'agent_message'
+          ? obj(obj(update?._meta)?.usage)
+          : null
       if (usage) chunked = addTokens(chunked, acpTokens(usage))
       const call = message.method === GOOSE_SESSION_UPDATE ? gooseCallUsage(m.params) : null
       if (call && (call.messageId === null || !calledIds.has(call.messageId))) {
@@ -240,14 +266,22 @@ export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
         called = addTokens(called, acpTokens({ ...call.usage }))
       }
       if (message === end) {
-        result = obj(m.result)
-        failed = str(obj(m.error)?.message)
+        if (kind === 'state_update' && str(update?.state) === 'idle') {
+          idleUpdate = update
+          if (str(update?.stopReason) === 'error') {
+            failed = str(obj(update?.error)?.message) ?? 'error'
+          }
+        } else {
+          result = obj(m.result)
+          failed = str(obj(m.error)?.message)
+        }
       }
     }
     const actions: RequestAction[] = summarizeActions(seen)
     const first = own[0]!
     const last = own.at(-1)!
-    const stop = str(result?.stopReason)
+    const stop = str(idleUpdate?.stopReason) ?? str(result?.stopReason)
+    const finalUsage = obj(idleUpdate?.usage) ?? obj(result?.usage)
     const request: ModelRequest = {
       id: turn.id,
       turnId: turn.id,
@@ -257,8 +291,7 @@ export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
       params: [],
       requestId: null,
       stop,
-      tokens:
-        called ?? (obj(result?.usage) ? acpTokens(obj(result?.usage)) : (chunked ?? emptyTokens())),
+      tokens: called ?? (finalUsage ? acpTokens(finalUsage) : (chunked ?? emptyTokens())),
       actions,
       sent: grouped(sent),
       received: grouped(received),
@@ -291,6 +324,7 @@ export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
           requests: [],
         },
         rpcId: m.id === undefined || m.id === null ? null : String(m.id),
+        v2: false,
         messages: [message],
       }
       continue
@@ -300,9 +334,29 @@ export function acpTurns(messages: readonly StoredMessage[]): RequestTurn[] {
     if (message.direction === 'in' && !message.method) {
       try {
         const m = JSON.parse(message.text) as Rec
-        if (current.rpcId !== null && String(m.id) === current.rpcId) finish(message)
+        if (current.rpcId !== null && String(m.id) === current.rpcId) {
+          const res = obj(m.result)
+          // ACP v2 acknowledges insertion with `{ messageId }` and no `stopReason`; the turn ends
+          // later on the idle `state_update`. Pre-insertion errors and v1 responses end immediately.
+          if (!m.error && res && str(res.messageId) !== null && str(res.stopReason) === null) {
+            current.v2 = true
+          } else {
+            finish(message)
+          }
+        }
       } catch {
         // Not the answer.
+      }
+    } else if (message.direction === 'in' && message.method === 'session/update') {
+      try {
+        const m = JSON.parse(message.text) as Rec
+        const update = obj(obj(m.params)?.update)
+        if (str(update?.sessionUpdate) === 'state_update') {
+          current.v2 = true
+          if (str(update?.state) === 'idle') finish(message)
+        }
+      } catch {
+        // Ignore malformed update JSON.
       }
     }
   }

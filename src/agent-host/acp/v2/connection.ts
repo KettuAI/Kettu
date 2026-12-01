@@ -1,0 +1,1273 @@
+// One ACP v2 connection to an agent process, through the official SDK's experimental v2 API.
+//
+// In ACP v2, `session/prompt` returns `{ messageId }` as soon as the user message is inserted;
+// foreground progress, completion, stop reasons and post-insertion errors arrive asynchronously
+// via `state_update` notifications. This class bridges that state machine onto Kettu's neutral
+// `AgentConnection` contract.
+
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { Readable, Writable } from 'node:stream'
+import {
+  client,
+  ContentBlock,
+  IdleStateUpdate,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+  SessionUpdate,
+  StateUpdate,
+  type AnyMessage,
+  type ClientConnection,
+  type InitializeResponse,
+  type McpServer as AcpV2McpServer,
+  type Stream,
+} from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import {
+  harnessOf,
+  type AgentId,
+  type BackgroundTaskView,
+  type ConfigOption,
+  type SlashCommand,
+  type TokenTotals,
+} from '@shared/thread'
+import {
+  AgentRequestError,
+  optionAnswer,
+  type AgentConnection,
+  type AgentInit,
+  type ForkPoint,
+  type ListedSession,
+  type McpServer,
+  type ModelTokens,
+  type OpenedSession,
+  type PermissionAnswer,
+  type PromptBlock,
+  type PromptResult,
+  type SessionOptions,
+  type SessionSetup,
+  type SessionTarget,
+  type SignInClient,
+} from '../../connection'
+import type { AgentTransport } from '../../driver'
+import { t } from '../../i18n'
+import { addTokenTotals, isStopReason } from '../../session-updates'
+import { forkPointMeta, forksAtMessage } from '../fork-point'
+import {
+  DELETE_AGAIN_MS,
+  hiddenRemoval,
+  promptsHidden,
+  sessionMeta,
+  type Removal,
+} from '../hidden-sessions'
+import {
+  GOOSE_SESSION_UPDATE,
+  gooseCallUsage,
+  mapAuthStatus,
+  mapModelUsage,
+  mapReportedAuthStatus,
+  mapTokenTotals,
+} from '../mapper'
+import { ownTitles } from '../own-titles'
+import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
+import type { AcpHooks, AcpTransport } from '../connection'
+import {
+  mapV2AuthMethod,
+  mapV2Commands,
+  mapV2Config,
+  mapV2PermissionRequest,
+  mapV2SessionUpdate,
+  mapV2TokenTotals,
+} from './mapper'
+import { V2TerminalTracker } from './terminals'
+
+const AUTH_REQUIRED = -32000
+const PENDING_SESSIONS = 32
+const PENDING_UPDATES = 2_000
+const PENDING_TTL_MS = 60_000
+const CLOSED_SESSIONS = 256
+
+const V2_CLIENT_CAPABILITIES = {
+  auth: { terminal: {} },
+  elicitation: { url: {} },
+  session: { promptSuggestions: {} },
+  _meta: { [DELEGATED_SIGN_IN]: true },
+}
+
+const V2_GOOSE_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  _meta: { ...V2_CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
+}
+
+type IdleOutcome =
+  { kind: 'ok'; result: PromptResult } | { kind: 'error'; error: AgentRequestError }
+
+interface ActivePrompt {
+  accepted: boolean
+  sawActive: boolean
+  deferredIdle: IdleOutcome | null
+  resolve(result: PromptResult): void
+  reject(error: unknown): void
+}
+
+interface ReplayState {
+  expected: boolean
+  sawComplete: boolean
+}
+
+interface SessionRunState {
+  state: 'idle' | 'running' | 'requires_action' | 'unknown'
+  activePrompt: ActivePrompt | null
+  agentTurnActive: boolean
+  /** Message IDs submitted by Kettu in the current live session, to avoid duplicate user rows. */
+  echoedUserMessages: Set<string>
+  /** Commands received in `session/new` / `session/resume` before `register` ran. */
+  setupCommands: SlashCommand[] | null
+  /** Tool calls currently advertising `capabilities.cancel`. */
+  cancelableTools: Set<string>
+  /** Terminals currently advertising `capabilities.cancel`. */
+  cancelableTerminals: Set<string>
+  /** Tracked titles for tool calls to label background work rows. */
+  toolTitles: Map<string, string>
+  /** Replay progress during `session/resume` with `replayFrom`. */
+  replay: ReplayState | null
+}
+
+function newRunState(): SessionRunState {
+  return {
+    state: 'idle',
+    activePrompt: null,
+    agentTurnActive: false,
+    echoedUserMessages: new Set(),
+    setupCommands: null,
+    cancelableTools: new Set(),
+    cancelableTerminals: new Set(),
+    toolTitles: new Map(),
+    replay: null,
+  }
+}
+
+function v2Transport(transport: AcpTransport | AgentTransport): { stream: Stream; close(): void } {
+  if ('kind' in transport && transport.kind === 'stdio') {
+    const stream = ndJsonStream(
+      Writable.toWeb(transport.stdin as Writable) as WritableStream<Uint8Array>,
+      Readable.toWeb(transport.stdout as Readable) as ReadableStream<Uint8Array>,
+    )
+    return { stream, close: () => {} }
+  }
+  return { stream: transport.stream as Stream, close: () => transport.close() }
+}
+
+/** Converts Kettu prompt blocks into ACP v2 content blocks. */
+function v2ContentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
+  return prompt.map((block): ContentBlock => {
+    switch (block.type) {
+      case 'text':
+        return { type: 'text', text: block.text }
+      case 'image':
+        return {
+          type: 'image',
+          mimeType: block.mimeType,
+          data: block.data,
+          ...(block.uri !== undefined ? { uri: block.uri } : {}),
+        }
+      case 'resource_link':
+        return {
+          type: 'resource_link',
+          uri: block.uri,
+          name: block.name,
+          ...(block.mimeType !== undefined ? { mimeType: block.mimeType } : {}),
+          ...(block.size !== undefined ? { size: block.size } : {}),
+        }
+      case 'resource':
+        return {
+          type: 'resource',
+          resource: {
+            uri: block.resource.uri,
+            mimeType: block.resource.mimeType,
+            text: block.resource.text,
+          },
+        }
+    }
+  })
+}
+
+/**
+ * Converts Kettu's MCP servers into ACP v2's tagged union form.
+ * Drops legacy SSE servers (removed in v2), deduplicates names, and enforces absolute stdio paths.
+ */
+export function v2McpServers(
+  servers: readonly McpServer[] | undefined,
+  supported: { stdio: boolean; http: boolean },
+): AcpV2McpServer[] {
+  const result: AcpV2McpServer[] = []
+  const seen = new Set<string>()
+  for (const server of servers ?? []) {
+    if (seen.has(server.name)) continue
+    if (server.type === 'stdio') {
+      if (!supported.stdio || !path.isAbsolute(server.command)) continue
+      seen.add(server.name)
+      result.push({
+        type: 'stdio',
+        name: server.name,
+        command: server.command,
+        ...(server.args.length > 0 ? { args: [...server.args] } : {}),
+        ...(server.env.length > 0
+          ? { env: server.env.map(({ name, value }) => ({ name, value })) }
+          : {}),
+      })
+    } else if (server.type === 'http') {
+      if (!supported.http) continue
+      seen.add(server.name)
+      result.push({
+        type: 'http',
+        name: server.name,
+        url: server.url,
+        ...(server.headers.length > 0
+          ? { headers: server.headers.map(({ name, value }) => ({ name, value })) }
+          : {}),
+      })
+    }
+  }
+  return result
+}
+
+function routerText(error: RequestError): string {
+  const data = error.data as { reason?: unknown; folder?: unknown } | null
+  if (data?.reason === 'folder_missing') {
+    return t('agent.sessionFolderMissing', { folder: String(data.folder ?? '(none)') })
+  }
+  if (data?.reason === 'no_session_flag') return t('agent.noSessionFlag')
+  return error.message
+}
+
+const GLM_MISSING_KEY = /no api key found.*Z_AI_API_KEY/i
+
+function glmMissingKeyText(error: RequestError): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  if (typeof details === 'string' && GLM_MISSING_KEY.test(details)) return details
+  if (GLM_MISSING_KEY.test(error.message)) return error.message
+  return null
+}
+
+export class AcpV2Connection implements AgentConnection {
+  private readonly connection: ClientConnection
+  private readonly targets = new Map<string, SessionTarget>()
+  private readonly pending = new Map<string, { at: number; updates: SessionUpdate[] }>()
+  private readonly unregistered = new Set<string>()
+  private readonly collectors = new Map<string, (update: SessionUpdate) => void>()
+  private readonly runs = new Map<string, SessionRunState>()
+  private readonly subagentParents = new Map<string, string>()
+  private readonly terminals = new V2TerminalTracker()
+  private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
+  private readonly unprompted = new Set<string>()
+  private removal: Removal | null = null
+  private signIn: SignInClient | null = null
+  private readonly signInRequests = new Map<string, SignInClient>()
+  private hasAuthMethods = false
+  private supportsAdditionalDirectories = false
+  private supportsSystemPrompt = false
+  private mcpSupport = { stdio: false, http: false }
+
+  private constructor(
+    private readonly transport: { stream: Stream; close(): void },
+    private readonly hooks: AcpHooks,
+    private readonly skipTraffic = false,
+  ) {
+    const app = client({ name: 'Kettu' })
+      .onNotification(methods.client.session.update, (ctx) => {
+        this.deliver(ctx.params.sessionId, ctx.params.update)
+      })
+      .onRequest(methods.client.session.requestPermission, async (ctx) => {
+        const target = this.targets.get(ctx.params.sessionId)
+        if (!target) {
+          hooks.log('warn', `Permission request for unknown session ${ctx.params.sessionId}`)
+          return { outcome: { outcome: 'cancelled' as const } }
+        }
+        const run = this.runOf(ctx.params.sessionId)
+        const mapped = mapV2PermissionRequest(ctx.params, target.context(), {
+          sessionId: ctx.params.sessionId,
+          terminals: this.terminals,
+          echoedUserMessages: run.echoedUserMessages,
+        })
+        let answer: PermissionAnswer
+        try {
+          answer = await target.requestPermission(
+            {
+              toolCallId: mapped.toolCallId,
+              toolEntryId: mapped.entryId,
+              output: mapped.output,
+              options: mapped.options,
+              ...(mapped.reason ? { reason: mapped.reason } : {}),
+            },
+            ctx.signal,
+          )
+        } catch {
+          return { outcome: { outcome: 'cancelled' as const } }
+        }
+        const picked = optionAnswer(answer)
+        if (picked === 'cancelled') return { outcome: { outcome: 'cancelled' as const } }
+        return { outcome: { outcome: 'selected' as const, optionId: picked.optionId } }
+      })
+      .onRequest(methods.client.elicitation.create, async (ctx) => {
+        const page = requestUrlElicitation(ctx.params)
+        const signIn = page ? this.signInRequests.get(page.requestId) : undefined
+        if (!page || !signIn) {
+          const sessionId = (ctx.params as { sessionId?: unknown }).sessionId
+          hooks.ignored(
+            typeof sessionId === 'string' ? sessionId : null,
+            `elicitation/create (${String(ctx.params.mode)}) outside a sign-in`,
+          )
+          return { action: 'decline' as const }
+        }
+        if (signIn.signal.aborted) return { action: 'cancel' as const }
+        signIn.openLink(page.url)
+        return { action: 'accept' as const }
+      })
+      .onNotification(methods.client.elicitation.complete, () => {})
+      .onNotification(methods.client.auth.statusUpdate, (ctx) => {
+        const status = mapReportedAuthStatus(ctx.params)
+        if (!status) hooks.ignored(null, 'auth/status_update with an unknown shape')
+        else {
+          hooks.authState?.(status.state)
+          if (status.account) hooks.account(status.account)
+        }
+      })
+      .onNotification(
+        '_auth/status_update',
+        (params: unknown) => params,
+        (ctx) => {
+          const account = mapAuthStatus(ctx.params)
+          if (account) hooks.account(account)
+          else hooks.ignored(null, '_auth/status_update with an unknown shape')
+        },
+      )
+      .onNotification(
+        GOOSE_SESSION_UPDATE,
+        (params: unknown) => params,
+        (ctx) => this.countGooseCall(ctx.params),
+      )
+      .onNotification('*', (ctx) => {
+        if (!ctx.method.startsWith('$/')) hooks.ignored(null, `notification ${ctx.method}`)
+      })
+
+    this.connection = app.connect(this.tap(transport.stream))
+    void this.connection.closed.then(() => this.rejectAllActivePrompts())
+  }
+
+  static connect(
+    transport: AcpTransport | AgentTransport,
+    hooks: AcpHooks,
+    options?: { skipTraffic?: boolean },
+  ): AcpV2Connection {
+    return new AcpV2Connection(v2Transport(transport), hooks, options?.skipTraffic ?? false)
+  }
+
+  private get goose(): boolean {
+    return this.hooks.agentId === 'goose'
+  }
+
+  private tap(stream: Stream): Stream {
+    const hooks = this.hooks
+    const skipTraffic = this.skipTraffic
+    const readable = stream.readable.pipeThrough(
+      new TransformStream<AnyMessage, AnyMessage>({
+        transform: (message, controller) => {
+          if (!skipTraffic) hooks.traffic('in', message)
+          controller.enqueue(message)
+        },
+      }),
+    )
+    const writer = stream.writable.getWriter()
+    const writable = new WritableStream<AnyMessage>({
+      write: (message) => {
+        if (!skipTraffic) hooks.traffic('out', message)
+        if (this.signIn && 'method' in message && message.method === methods.agent.auth.login) {
+          if ('id' in message && message.id !== undefined && message.id !== null) {
+            this.signInRequests.set(String(message.id), this.signIn)
+          }
+        }
+        return writer.write(message)
+      },
+      close: () => writer.close(),
+      abort: (reason) => writer.abort(reason),
+    })
+    return { readable, writable }
+  }
+
+  private runOf(sessionId: string): SessionRunState {
+    let run = this.runs.get(sessionId)
+    if (!run) {
+      run = newRunState()
+      this.runs.set(sessionId, run)
+    }
+    return run
+  }
+
+  private rejectAllActivePrompts(): void {
+    const closedError = new AgentRequestError('closed', 'The agent connection closed')
+    for (const [sessionId, run] of this.runs) {
+      const active = run.activePrompt
+      if (active) {
+        run.activePrompt = null
+        active.reject(closedError)
+      }
+      if (run.agentTurnActive) {
+        run.agentTurnActive = false
+        this.targets.get(sessionId)?.apply({
+          patches: [],
+          effects: [{ kind: 'agentTurn', phase: 'failed', error: closedError }],
+        })
+      }
+    }
+  }
+
+  private countGooseCall(params: unknown): void {
+    const sessionId = (params as { sessionId?: unknown } | null | undefined)?.sessionId
+    if (typeof sessionId !== 'string') return
+    const run = this.runs.get(sessionId)
+    if (!run?.activePrompt && !run?.agentTurnActive) return
+    if (this.targets.get(sessionId)?.context().replaying) return
+    const call = gooseCallUsage(params)
+    if (!call) return
+    const turn = this.gooseCalls.get(sessionId) ?? { tokens: null, ids: new Set<string>() }
+    if (call.messageId !== null) {
+      if (turn.ids.has(call.messageId)) return
+      turn.ids.add(call.messageId)
+    }
+    const tokens = mapTokenTotals(call.usage)
+    if (tokens) turn.tokens = addTokenTotals(turn.tokens, tokens)
+    this.gooseCalls.set(sessionId, turn)
+  }
+
+  private deliver(sessionId: string, update: SessionUpdate): void {
+    const run = this.runOf(sessionId)
+
+    // Track entity metadata needed for cancellation, background task labels and subagents.
+    if (SessionUpdate.isToolCallUpdate(update)) {
+      if (typeof update.title === 'string' && update.title !== '') {
+        run.toolTitles.set(update.toolCallId, update.title)
+      }
+      if (update.capabilities !== undefined) {
+        if (update.capabilities?.cancel != null) run.cancelableTools.add(update.toolCallId)
+        else run.cancelableTools.delete(update.toolCallId)
+      }
+      if (
+        update.status === 'completed' ||
+        update.status === 'failed' ||
+        update.status === 'cancelled'
+      ) {
+        run.cancelableTools.delete(update.toolCallId)
+      }
+    } else if (SessionUpdate.isTerminalUpdate(update)) {
+      if (update.capabilities !== undefined) {
+        if (update.capabilities?.cancel != null) run.cancelableTerminals.add(update.terminalId)
+        else run.cancelableTerminals.delete(update.terminalId)
+      }
+      if (update.exitStatus != null) {
+        run.cancelableTerminals.delete(update.terminalId)
+      }
+    } else if (SessionUpdate.isSubagentUpdate(update)) {
+      this.subagentParents.set(update.sessionId, sessionId)
+    } else if (SessionUpdate.isReplayComplete(update)) {
+      if (run.replay) run.replay.sawComplete = true
+      return
+    } else if (SessionUpdate.isStateUpdate(update)) {
+      this.handleStateUpdate(sessionId, run, update)
+      return
+    }
+
+    const collector = this.collectors.get(sessionId)
+    if (collector) {
+      collector(update)
+      return
+    }
+
+    const target = this.targets.get(sessionId)
+    if (target) {
+      const out = mapV2SessionUpdate(update, target.context(), {
+        sessionId,
+        terminals: this.terminals,
+        echoedUserMessages: run.echoedUserMessages,
+      })
+      if (out.patches.length > 0 || out.effects.length > 0) target.apply(out)
+      return
+    }
+
+    if (this.unregistered.has(sessionId)) {
+      this.hooks.ignored(sessionId, 'update for a session Kettu closed')
+      return
+    }
+
+    const now = Date.now()
+    for (const [id, entry] of this.pending) {
+      if (now - entry.at > PENDING_TTL_MS) {
+        this.pending.delete(id)
+        this.hooks.ignored(id, `${entry.updates.length} updates for a session Kettu does not have`)
+      }
+    }
+    let entry = this.pending.get(sessionId)
+    if (!entry) {
+      if (this.pending.size >= PENDING_SESSIONS) {
+        this.hooks.ignored(sessionId, 'update for an unknown session')
+        return
+      }
+      entry = { at: now, updates: [] }
+      this.pending.set(sessionId, entry)
+    }
+    if (entry.updates.length < PENDING_UPDATES) entry.updates.push(update)
+  }
+
+  private handleStateUpdate(sessionId: string, run: SessionRunState, update: StateUpdate): void {
+    const prevState = run.state
+    const nextState =
+      update.state === 'running' ||
+      update.state === 'idle' ||
+      update.state === 'requires_action' ||
+      update.state === 'unknown'
+        ? update.state
+        : 'unknown'
+    run.state = nextState
+
+    // Emit background work snapshot whenever reported on `state_update`.
+    const background = (update as { background?: readonly unknown[] | null }).background
+    if (Array.isArray(background)) {
+      this.emitBackground(sessionId, run, background)
+    }
+
+    // Subagent child sessions have their own foreground state; never drive a parent's prompt.
+    if (this.subagentParents.has(sessionId)) return
+
+    if (nextState === 'running' || nextState === 'requires_action') {
+      if (run.activePrompt) {
+        run.activePrompt.sawActive = true
+      } else if (!run.agentTurnActive && !this.collectors.has(sessionId)) {
+        run.agentTurnActive = true
+        this.targets.get(sessionId)?.apply({
+          patches: [],
+          effects: [{ kind: 'agentTurn', phase: 'started' }],
+        })
+      }
+      return
+    }
+
+    if (!StateUpdate.isIdle(update)) return
+
+    // Repeated idle snapshots are idempotent and do not signal another completion.
+    const becameIdle = prevState !== 'idle' || run.activePrompt !== null || run.agentTurnActive
+    if (!becameIdle) return
+
+    const outcome = this.idleOutcome(sessionId, update)
+    const active = run.activePrompt
+    if (active) {
+      if (active.accepted) {
+        run.activePrompt = null
+        this.settleActive(active, outcome)
+      } else if (active.sawActive) {
+        active.deferredIdle = outcome
+      }
+      return
+    }
+
+    if (run.agentTurnActive) {
+      run.agentTurnActive = false
+      const target = this.targets.get(sessionId)
+      if (target) {
+        target.apply({
+          patches: [],
+          effects: [
+            outcome.kind === 'ok'
+              ? { kind: 'agentTurn', phase: 'ended', result: outcome.result }
+              : { kind: 'agentTurn', phase: 'failed', error: outcome.error },
+          ],
+        })
+      }
+    }
+  }
+
+  private idleOutcome(sessionId: string, update: IdleStateUpdate & { state: 'idle' }): IdleOutcome {
+    const called = this.gooseCalls.get(sessionId)?.tokens ?? null
+    this.gooseCalls.delete(sessionId)
+
+    if (IdleStateUpdate.isError(update)) {
+      const err = update.error
+      const message = err?.message ?? t('notice.turnFailed')
+      const code = typeof err?.code === 'number' ? err.code : null
+      return {
+        kind: 'error',
+        error: new AgentRequestError(
+          code === AUTH_REQUIRED ? 'auth_required' : 'agent_error',
+          message,
+          code,
+          err?.data,
+        ),
+      }
+    }
+
+    const tokens = mapV2TokenTotals(update.usage)
+    const models: ModelTokens[] = mapModelUsage(update._meta)
+    return {
+      kind: 'ok',
+      result: {
+        stopReason: isStopReason(update.stopReason) ? update.stopReason : 'end_turn',
+        tokens: (this.goose ? called : null) ?? tokens,
+        models,
+      },
+    }
+  }
+
+  private settleActive(active: ActivePrompt, outcome: IdleOutcome): void {
+    if (outcome.kind === 'error') active.reject(outcome.error)
+    else active.resolve(outcome.result)
+  }
+
+  private emitBackground(sessionId: string, run: SessionRunState, items: readonly unknown[]): void {
+    const target = this.targets.get(sessionId)
+    if (!target) return
+    const now = Date.now()
+    const tasks: BackgroundTaskView[] = []
+    for (const raw of items) {
+      if (typeof raw !== 'object' || raw === null) continue
+      const item = raw as {
+        type?: unknown
+        terminalId?: unknown
+        toolCallId?: unknown
+        sessionId?: unknown
+      }
+      if (item.type === 'terminal' && typeof item.terminalId === 'string') {
+        const term = this.terminals.get(sessionId, item.terminalId)
+        tasks.push({
+          id: `term:${item.terminalId}`,
+          kind: 'shell',
+          title: term?.command ?? item.terminalId,
+          ...(term?.command ? { command: term.command } : {}),
+          status: term?.exitStatus ? 'completed' : 'running',
+          startedAt: term?.startedAt ?? now,
+          endedAt: term?.endedAt ?? null,
+          summary: null,
+        })
+      } else if (item.type === 'tool_call' && typeof item.toolCallId === 'string') {
+        const entryId = `t:${item.toolCallId}`
+        const title = run.toolTitles.get(item.toolCallId) ?? item.toolCallId
+        tasks.push({
+          id: `tool:${item.toolCallId}`,
+          kind: 'other',
+          title,
+          status: 'running',
+          startedAt: now,
+          endedAt: null,
+          summary: null,
+          ...(run.cancelableTools.has(item.toolCallId) ? {} : { entryId }),
+        })
+      }
+    }
+    const running = items.length > 0
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'tasks', tasks },
+        { kind: 'backgroundRunning', running, listed: true },
+      ],
+    })
+  }
+
+  register(sessionId: string, target: SessionTarget): void {
+    this.targets.set(sessionId, target)
+    this.unregistered.delete(sessionId)
+    const run = this.runOf(sessionId)
+    if (run.setupCommands !== null) {
+      const commands = run.setupCommands
+      run.setupCommands = null
+      target.apply({
+        patches: [{ op: 'session.update', changes: { commands } }],
+        effects: [],
+      })
+    }
+    const early = this.pending.get(sessionId)
+    if (!early) return
+    this.pending.delete(sessionId)
+    for (const update of early.updates) {
+      const out = mapV2SessionUpdate(update, target.context(), {
+        sessionId,
+        terminals: this.terminals,
+        echoedUserMessages: run.echoedUserMessages,
+      })
+      if (out.patches.length > 0 || out.effects.length > 0) target.apply(out)
+    }
+  }
+
+  unregister(sessionId: string, target?: SessionTarget): void {
+    if (target && this.targets.get(sessionId) !== target) return
+    this.targets.delete(sessionId)
+    this.pending.delete(sessionId)
+    this.unregistered.add(sessionId)
+    if (this.unregistered.size > CLOSED_SESSIONS) {
+      this.unregistered.delete(this.unregistered.values().next().value!)
+    }
+  }
+
+  reopen(sessionId: string): void {
+    this.unregistered.delete(sessionId)
+  }
+
+  rootOf(id: string): string {
+    return this.targets.has(id) ? id : (this.subagentParents.get(id) ?? id)
+  }
+
+  get closed(): Promise<void> {
+    return this.connection.closed
+  }
+
+  get isClosed(): boolean {
+    return this.connection.signal.aborted
+  }
+
+  get systemPromptAppend(): boolean {
+    return this.supportsSystemPrompt
+  }
+
+  get reportsBack(): boolean {
+    return true
+  }
+
+  close(): void {
+    this.terminals.clearAll()
+    this.connection.close()
+    this.transport.close()
+  }
+
+  private async call<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run()
+    } catch (error) {
+      throw this.toError(error)
+    }
+  }
+
+  private toError(error: unknown): AgentRequestError {
+    if (error instanceof AgentRequestError) return error
+    if (error instanceof RequestError) {
+      const moved = this.hooks.movedAccounts
+      if (moved?.refusal.test(error.message)) {
+        this.hooks.accountRefused?.()
+        return new AgentRequestError('agent_error', t(moved.refused), error.code, {
+          movedTo: moved.to,
+          refusal: error.message,
+        })
+      }
+      if (error.code === AUTH_REQUIRED) {
+        return new AgentRequestError('auth_required', error.message, error.code, error.data)
+      }
+      if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {
+        const missingKey = glmMissingKeyText(error)
+        if (missingKey !== null) {
+          return new AgentRequestError('auth_required', missingKey, error.code, error.data)
+        }
+      }
+      return new AgentRequestError('agent_error', routerText(error), error.code, error.data)
+    }
+    if (this.connection.signal.aborted) {
+      return new AgentRequestError('closed', 'The agent connection closed')
+    }
+    return new AgentRequestError('agent_error', (error as Error)?.message ?? String(error))
+  }
+
+  async initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
+    const init: InitializeResponse = await this.call(() =>
+      this.connection.agent.request(
+        methods.agent.initialize,
+        {
+          protocolVersion: PROTOCOL_VERSION,
+          info: { name: 'Kettu', title: 'Kettu', version: appVersion },
+          capabilities: this.goose ? V2_GOOSE_CLIENT_CAPABILITIES : V2_CLIENT_CAPABILITIES,
+        },
+        signal ? { cancellationSignal: signal } : undefined,
+      ),
+    )
+    if (init.protocolVersion !== 2) {
+      throw new Error(
+        t('agent.protocolVersion', {
+          agent: this.hooks.name ?? t('agent.theAgent'),
+          version: String(init.protocolVersion),
+        }),
+      )
+    }
+    const caps = init.capabilities ?? {}
+    const session = caps.session ?? null
+    const hasSession = session !== null
+    const authMethods = (init.authMethods ?? []).map(mapV2AuthMethod)
+    this.hasAuthMethods = authMethods.length > 0
+    this.supportsAdditionalDirectories = session?.additionalDirectories != null
+    this.supportsSystemPrompt = session?.systemPrompt != null
+    this.mcpSupport = {
+      stdio: session?.mcp?.stdio != null,
+      http: session?.mcp?.http != null,
+    }
+
+    const result: AgentInit = {
+      protocolVersion: init.protocolVersion,
+      name: init.info.title ?? init.info.name ?? null,
+      version: init.info.version ?? null,
+      capabilities: {
+        // Advertising `capabilities.session` commits the agent to list, resume (with replayFrom),
+        // close, prompt, cancel and update as baseline methods.
+        loadSession: hasSession,
+        listSessions: hasSession,
+        listAllSessions: hasSession,
+        resumeSession: hasSession,
+        closeSession: hasSession,
+        deleteSession: session?.delete != null,
+        forkSession: session?.fork != null,
+        forkAtMessage: session?.fork != null && forksAtMessage(init.info),
+        ownTitles: ownTitles(init.info),
+        logout: this.hasAuthMethods,
+        authStatus: caps.auth?.status != null,
+        steering:
+          (init._meta as { steering?: { supported?: unknown } } | null | undefined)?.steering
+            ?.supported === true,
+        additionalDirectories: this.supportsAdditionalDirectories,
+        mcpHttp: this.mcpSupport.http,
+        mcpSse: false,
+        mcpStdio: this.mcpSupport.stdio,
+        prompt: {
+          image: session?.prompt?.image != null,
+          audio: session?.prompt?.audio != null,
+          embeddedContext: session?.prompt?.embeddedContext != null,
+        },
+      },
+      authMethods,
+      raw: init.capabilities ?? null,
+    }
+    this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
+    return result
+  }
+
+  private extraDirectories(
+    options: SessionOptions,
+  ): { additionalDirectories: string[] } | Record<string, never> {
+    if (!this.supportsAdditionalDirectories || !options.additionalDirectories?.length) return {}
+    return { additionalDirectories: [...options.additionalDirectories] }
+  }
+
+  private applySetupCommands(sessionId: string, commands: SlashCommand[]): void {
+    const target = this.targets.get(sessionId)
+    if (target) {
+      target.apply({
+        patches: [{ op: 'session.update', changes: { commands } }],
+        effects: [],
+      })
+      this.runOf(sessionId).setupCommands = null
+    } else {
+      this.runOf(sessionId).setupCommands = commands
+    }
+  }
+
+  private clearChildrenOf(parentId: string): void {
+    for (const [childId, parent] of this.subagentParents) {
+      if (parent === parentId) this.subagentParents.delete(childId)
+    }
+  }
+
+  async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
+    const meta = sessionMeta(this.hooks.agentId, options)
+    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
+    const response = await this.call(() =>
+      this.connection.agent.request(methods.agent.session.new, {
+        cwd,
+        ...this.extraDirectories(options),
+        ...(servers.length > 0 ? { mcpServers: servers } : {}),
+        ...(this.supportsSystemPrompt && options.systemPromptAppend
+          ? {
+              systemPrompt: {
+                mode: 'append' as const,
+                content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+              },
+            }
+          : {}),
+        ...(meta ? { _meta: meta } : {}),
+      }),
+    )
+    if (options.hidden && !promptsHidden(this.removal)) this.unprompted.add(response.sessionId)
+    // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
+    this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
+    return {
+      sessionId: response.sessionId,
+      config: mapV2Config(response.configOptions),
+    }
+  }
+
+  async loadSession(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions = {},
+  ): Promise<SessionSetup> {
+    const meta = sessionMeta(this.hooks.agentId, options)
+    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
+    this.clearChildrenOf(sessionId)
+    const run = this.runOf(sessionId)
+    run.replay = { expected: true, sawComplete: false }
+    let response
+    try {
+      response = await this.call(() =>
+        this.connection.agent.request(methods.agent.session.resume, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          ...(servers.length > 0 ? { mcpServers: servers } : {}),
+          replayFrom: { type: 'start' },
+          ...(meta ? { _meta: meta } : {}),
+        }),
+      )
+    } finally {
+      const replay = run.replay
+      run.replay = null
+      if (replay?.expected && !replay.sawComplete && !this.isClosed) {
+        this.hooks.log('warn', `ACP v2 replay for ${sessionId} ended without replay_complete`)
+      }
+    }
+    this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
+    return { config: mapV2Config(response.configOptions) }
+  }
+
+  async resumeSession(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions = {},
+  ): Promise<SessionSetup> {
+    const meta = sessionMeta(this.hooks.agentId, options)
+    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
+    this.clearChildrenOf(sessionId)
+    const response = await this.call(() =>
+      this.connection.agent.request(methods.agent.session.resume, {
+        sessionId,
+        cwd,
+        ...this.extraDirectories(options),
+        ...(servers.length > 0 ? { mcpServers: servers } : {}),
+        ...(meta ? { _meta: meta } : {}),
+      }),
+    )
+    this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
+    return { config: mapV2Config(response.configOptions) }
+  }
+
+  async forkSession(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions = {},
+    point?: ForkPoint,
+  ): Promise<OpenedSession> {
+    const meta = sessionMeta(this.hooks.agentId, options)
+    const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
+    const servers = v2McpServers(options.mcpServers, this.mcpSupport)
+    const response = await this.call(() =>
+      this.connection.agent.request(methods.agent.session.fork, {
+        sessionId,
+        cwd,
+        ...this.extraDirectories(options),
+        ...(servers.length > 0 ? { mcpServers: servers } : {}),
+        ...(forkMeta ? { _meta: forkMeta } : {}),
+      }),
+    )
+    this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
+    return {
+      sessionId: response.sessionId,
+      config: mapV2Config(response.configOptions),
+    }
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    await this.call(() => this.connection.agent.request(methods.agent.session.close, { sessionId }))
+    this.forgetSession(sessionId)
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.call(() =>
+      this.connection.agent.request(methods.agent.session.delete, { sessionId }),
+    )
+    this.forgetSession(sessionId)
+  }
+
+  private forgetSession(sessionId: string): void {
+    const run = this.runs.get(sessionId)
+    if (run?.activePrompt) {
+      const active = run.activePrompt
+      run.activePrompt = null
+      active.resolve({ stopReason: 'cancelled', tokens: null, models: [] })
+    }
+    this.runs.delete(sessionId)
+    this.terminals.clearSession(sessionId)
+    this.clearChildrenOf(sessionId)
+    this.gooseCalls.delete(sessionId)
+  }
+
+  async listSessions(
+    cwd: string | null,
+    cursor: string | null,
+  ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
+    const response = await this.call(() =>
+      this.connection.agent.request(methods.agent.session.list, {
+        ...(cwd ? { cwd } : {}),
+        ...(cursor ? { cursor } : {}),
+      }),
+    )
+    return {
+      sessions: response.sessions.map((info) => ({
+        sessionId: info.sessionId,
+        title: info.title ?? null,
+        updatedAt: info.updatedAt ?? null,
+        cwd: info.cwd,
+      })),
+      nextCursor: response.nextCursor ?? null,
+    }
+  }
+
+  async prompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+  ): Promise<PromptResult> {
+    if (this.unprompted.has(sessionId)) {
+      throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
+    }
+    const run = this.runOf(sessionId)
+    this.gooseCalls.delete(sessionId)
+
+    // If an agent-initiated foreground turn is already active, join it cleanly.
+    if (run.agentTurnActive) {
+      run.agentTurnActive = false
+      this.targets.get(sessionId)?.apply({
+        patches: [],
+        effects: [{ kind: 'agentTurn', phase: 'joined' }],
+      })
+    }
+
+    let resolveTurn!: (result: PromptResult) => void
+    let rejectTurn!: (error: unknown) => void
+    const turnDone = new Promise<PromptResult>((resolve, reject) => {
+      resolveTurn = resolve
+      rejectTurn = reject
+    })
+
+    const active: ActivePrompt = {
+      accepted: false,
+      sawActive: run.state === 'running' || run.state === 'requires_action',
+      deferredIdle: null,
+      resolve: resolveTurn,
+      reject: rejectTurn,
+    }
+    run.activePrompt = active
+
+    try {
+      const response = await this.call(() =>
+        this.connection.agent.request(methods.agent.session.prompt, {
+          sessionId,
+          prompt: v2ContentBlocks(prompt),
+          idempotencyKey: randomUUID(),
+        }),
+      )
+      run.echoedUserMessages.add(response.messageId)
+      sent?.(response.messageId)
+      active.accepted = true
+      if (active.deferredIdle) {
+        const outcome = active.deferredIdle
+        active.deferredIdle = null
+        if (run.activePrompt === active) run.activePrompt = null
+        this.settleActive(active, outcome)
+      }
+    } catch (error) {
+      if (run.activePrompt === active) run.activePrompt = null
+      throw error
+    }
+
+    return turnDone
+  }
+
+  async collect(sessionId: string, text: string): Promise<string[]> {
+    const order: string[] = []
+    const byId = new Map<string, string>()
+    this.pending.delete(sessionId)
+    this.collectors.set(sessionId, (update) => {
+      if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
+        if (!byId.has(update.messageId)) {
+          order.push(update.messageId)
+          byId.set(update.messageId, update.content.text)
+        } else {
+          byId.set(update.messageId, byId.get(update.messageId)! + update.content.text)
+        }
+      } else if (SessionUpdate.isAgentMessage(update) && update.content !== undefined) {
+        const content = (update.content ?? [])
+          .map((block) => (ContentBlock.isText(block) ? block.text : ''))
+          .join('')
+        if (!byId.has(update.messageId)) order.push(update.messageId)
+        byId.set(update.messageId, content)
+      }
+    })
+    try {
+      await this.prompt(sessionId, [{ type: 'text', text }])
+    } finally {
+      this.collectors.delete(sessionId)
+      this.unregister(sessionId)
+    }
+    return order.map((id) => byId.get(id) ?? '')
+  }
+
+  async steer(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+  ): Promise<'injected' | 'promptRequired'> {
+    const run = this.runs.get(sessionId)
+    if (!run || (!run.activePrompt && run.state !== 'running' && run.state !== 'requires_action')) {
+      return 'promptRequired'
+    }
+    const response = await this.call(() =>
+      this.connection.agent.request(methods.agent.session.prompt, {
+        sessionId,
+        prompt: v2ContentBlocks(prompt),
+        idempotencyKey: randomUUID(),
+      }),
+    )
+    run.echoedUserMessages.add(response.messageId)
+    return 'injected'
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    await this.call(() => this.connection.agent.notify(methods.agent.session.cancel, { sessionId }))
+  }
+
+  async stopTask(sessionId: string, taskId: string): Promise<void> {
+    const run = this.runs.get(sessionId)
+    if (!run) return
+    if (taskId.startsWith('term:')) {
+      const terminalId = taskId.slice('term:'.length)
+      if (!run.cancelableTerminals.has(terminalId)) return
+      await this.call(() =>
+        this.connection.agent.request(methods.agent.terminal.cancel, { sessionId, terminalId }),
+      )
+      return
+    }
+    if (taskId.startsWith('tool:')) {
+      const toolCallId = taskId.slice('tool:'.length)
+      if (!run.cancelableTools.has(toolCallId)) return
+      await this.call(() =>
+        this.connection.agent.request(methods.agent.toolCall.cancel, { sessionId, toolCallId }),
+      )
+    }
+  }
+
+  async taskOutput(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ output: string; truncated: boolean }> {
+    if (taskId.startsWith('term:')) {
+      const terminalId = taskId.slice('term:'.length)
+      const tail = this.terminals.readTail(sessionId, terminalId)
+      if (tail) return tail
+    }
+    return { output: '', truncated: false }
+  }
+
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    // Dedicated `session/set_mode` was removed in v2; route to the mode config option instead.
+    const config = this.targets.get(sessionId)?.context().thread.session.config ?? []
+    const option = config.find((item) => item.category === 'mode')
+    await this.setConfigOption(sessionId, option?.id ?? 'mode', modeId)
+  }
+
+  async setConfigOption(
+    sessionId: string,
+    optionId: string,
+    value: string | boolean,
+  ): Promise<ConfigOption[]> {
+    const response = await this.call(() =>
+      this.connection.agent.request(
+        methods.agent.session.setConfigOption,
+        typeof value === 'boolean'
+          ? { sessionId, configId: optionId, type: 'boolean' as const, value }
+          : { sessionId, configId: optionId, type: 'id' as const, value },
+      ),
+    )
+    return mapV2Config(response.configOptions)
+  }
+
+  async authenticate(methodId: string, client?: SignInClient): Promise<void> {
+    if (!this.hasAuthMethods) return
+    const options = client
+      ? { cancellationSignal: client.signal, stopWaitingOnCancel: true }
+      : undefined
+    const request = (meta?: Record<string, unknown>) =>
+      this.call(() =>
+        this.connection.agent.request(
+          methods.agent.auth.login,
+          meta ? { methodId, _meta: meta } : { methodId },
+          options,
+        ),
+      )
+    this.signIn = client ?? null
+    try {
+      if (methodId !== DELEGATED_SIGN_IN || !client) {
+        await request()
+        return
+      }
+      const started = delegatedSignInStart(await request({ action: 'start' }))
+      if (!started) throw new AgentRequestError('agent_error', t('agent.noSignInPage'))
+      client.openLink(started.url)
+      await request({ action: 'complete', attemptId: started.attemptId })
+    } finally {
+      if (this.signIn === client) this.signIn = null
+      for (const [id, signIn] of this.signInRequests) {
+        if (signIn === client) this.signInRequests.delete(id)
+      }
+    }
+  }
+
+  async readAuthStatus(): Promise<void> {
+    const response = await this.call(() =>
+      this.connection.agent.request(methods.agent.auth.status, {}),
+    )
+    const status = mapReportedAuthStatus(response)
+    if (!status) {
+      this.hooks.ignored(null, 'auth/status with an unknown shape')
+      return
+    }
+    this.hooks.authState?.(status.state)
+    if (status.account) this.hooks.account(status.account)
+  }
+
+  async logout(): Promise<void> {
+    if (!this.hasAuthMethods) return
+    await this.call(() => this.connection.agent.request(methods.agent.auth.logout, {}))
+  }
+
+  async request<T>(method: string, params?: unknown): Promise<T> {
+    return this.call(() => this.connection.agent.request(method, params ?? {})) as Promise<T>
+  }
+
+  get hiddenSessions(): boolean {
+    return promptsHidden(this.removal)
+  }
+
+  get unpromptedSessions(): boolean {
+    return this.removal !== null
+  }
+
+  async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
+    this.unregister(sessionId)
+    this.unprompted.delete(sessionId)
+    const removal = this.removal
+    if (!removal) return
+    const failed = (error: unknown): void => {
+      if (!this.isClosed) log((error as Error).message)
+    }
+    if (removal === 'close' || removal === 'close-unprompted') {
+      await this.closeSession(sessionId).catch(failed)
+      return
+    }
+    await this.deleteSession(sessionId).catch(failed)
+    for (const delay of removal === 'delete-again' ? DELETE_AGAIN_MS : []) {
+      setTimeout(() => void this.deleteSession(sessionId).catch(failed), delay).unref()
+    }
+  }
+}
+
+export type V2AgentId = AgentId

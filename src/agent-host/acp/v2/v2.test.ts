@@ -1,0 +1,755 @@
+// End-to-end and unit tests for ACP v2 mapper, terminal tracker, v2 connection,
+// and dual-stack v1/v2 negotiation.
+
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { agent as v1Agent, methods as v1Methods } from '@agentclientprotocol/sdk/unstable'
+import {
+  agent as v2Agent,
+  agentProtocolRouter,
+  methods as v2Methods,
+  type AgentApp as V2AgentApp,
+} from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import {
+  applyPatches,
+  threadFromSnapshot,
+  type ThreadEntry,
+  type ThreadState,
+} from '@shared/thread'
+import { describe, expect, it, vi } from 'vitest'
+import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../../connection'
+import {
+  newTurnScope,
+  type MapperContext,
+  type MapperEffect,
+  type MapperOutput,
+} from '../../session-updates'
+import { inProcessTransport, type AcpHooks } from '../connection'
+import { DualAcpConnection } from '../negotiate'
+import { AcpV2Connection, v2McpServers } from './connection'
+import {
+  mapV2AuthMethod,
+  mapV2Commands,
+  mapV2Config,
+  mapV2Diff,
+  mapV2PermissionRequest,
+  mapV2SessionUpdate,
+} from './mapper'
+import { patchMeta, TASK_OUTPUT_BYTES, V2TerminalTracker } from './terminals'
+
+function makeTarget(options?: {
+  onPermission?: (req: PermissionRequest, signal: AbortSignal) => Promise<PermissionAnswer>
+}) {
+  let thread: ThreadState = threadFromSnapshot({
+    session: {
+      id: 'kettu-s1',
+      agentId: 'fake-agent',
+      projectPath: '/repo',
+      acpSessionId: 's1',
+      status: 'ready',
+      title: null,
+      config: [],
+      commands: [],
+      usage: null,
+      error: null,
+      turnStartedAt: null,
+      turnStartUsed: null,
+      createdAt: 1,
+      updatedAt: 1,
+      parentId: null,
+      origin: 'user',
+      subagent: null,
+      routine: null,
+      queue: [],
+      queuePaused: false,
+    },
+    entries: [],
+    seq: 0,
+  })
+  const scope = newTurnScope()
+  let seq = 0
+  let replaying = false
+  const effects: MapperEffect[] = []
+  const permissions: PermissionRequest[] = []
+
+  const context = (): MapperContext => ({
+    thread,
+    replaying,
+    cancelling: false,
+    scope,
+    now: 1000,
+    nextId: () => `e:${++seq}`,
+    sessionIdFor: (id) => `k:${id}`,
+  })
+
+  const target: SessionTarget = {
+    context,
+    apply(output: MapperOutput) {
+      if (output.patches.length > 0) thread = applyPatches(thread, output.patches)
+      effects.push(...output.effects)
+    },
+    async requestPermission(request, signal) {
+      permissions.push(request)
+      target.apply(request.output)
+      if (options?.onPermission) return options.onPermission(request, signal)
+      const allow = request.options.find((o) => o.kind === 'allow_once') ?? request.options[0]
+      return allow ? { optionId: allow.id } : 'cancelled'
+    },
+    send: () => {},
+    startMode: () => null,
+  }
+
+  return {
+    target,
+    context,
+    effects,
+    permissions,
+    setReplaying: (value: boolean) => {
+      replaying = value
+    },
+    thread: () => thread,
+    entries: (): ThreadEntry[] => thread.order.map((id) => thread.byId[id]!),
+  }
+}
+
+function makeHooks(extra: Partial<AcpHooks> = {}): {
+  hooks: AcpHooks
+  traffic: { direction: 'in' | 'out'; message: unknown }[]
+  ignored: { sessionId: string | null; what: string }[]
+  accounts: unknown[]
+  authStates: string[]
+} {
+  const traffic: { direction: 'in' | 'out'; message: unknown }[] = []
+  const ignored: { sessionId: string | null; what: string }[] = []
+  const accounts: unknown[] = []
+  const authStates: string[] = []
+  const hooks: AcpHooks = {
+    traffic: (direction, message) => traffic.push({ direction, message }),
+    account: (acc) => accounts.push(acc),
+    authState: (state) => authStates.push(state),
+    ignored: (sessionId, what) => ignored.push({ sessionId, what }),
+    log: () => {},
+    name: 'Fake Agent',
+    ...extra,
+  }
+  return { hooks, traffic, ignored, accounts, authStates }
+}
+
+async function loadFakeV2Agent(): Promise<(opts?: Record<string, unknown>) => V2AgentApp> {
+  const url = pathToFileURL(path.resolve('tools/fake-agent/v2.ts')).href
+  const mod = (await import(/* @vite-ignore */ url)) as {
+    createFakeV2Agent: (opts?: Record<string, unknown>) => V2AgentApp
+  }
+  return mod.createFakeV2Agent
+}
+
+describe('ACP v2 terminals and metadata patches', () => {
+  it('patches metadata key-by-key, clears keys with null, and clears whole object with null', () => {
+    expect(patchMeta({ a: 1, b: 2 }, undefined)).toEqual({ a: 1, b: 2 })
+    expect(patchMeta({ a: 1, b: 2 }, { b: null, c: 3 })).toEqual({ a: 1, c: 3 })
+    expect(patchMeta({ a: 1 }, null)).toBeNull()
+  })
+
+  it('decodes split UTF-8 chunks, strips ANSI escapes, replaces on snapshot, and bounds readTail to 8 KiB', () => {
+    const tracker = new V2TerminalTracker()
+    tracker.applyUpdate('s1', { terminalId: 't1', command: 'echo', cwd: '/repo' }, 100)
+    const raw = Buffer.from('\u001b[32m你好世界\u001b[0m\r\n', 'utf8')
+    // Split right in the middle of a 3-byte UTF-8 sequence.
+    const r1 = tracker.applyChunk(
+      's1',
+      { terminalId: 't1', data: raw.subarray(0, 7).toString('base64') },
+      101,
+    )
+    const r2 = tracker.applyChunk(
+      's1',
+      { terminalId: 't1', data: raw.subarray(7).toString('base64') },
+      102,
+    )
+    expect(r1.appended + r2.appended).toBe('你好世界\n')
+
+    // Authoritative snapshot replaces previous bytes completely.
+    const snap = tracker.applyUpdate(
+      's1',
+      {
+        terminalId: 't1',
+        output: {
+          data: Buffer.from('A'.repeat(TASK_OUTPUT_BYTES + 200), 'utf8').toString('base64'),
+        },
+      },
+      103,
+    )
+    expect(snap.outputReplaced).toBe(true)
+    const tail = tracker.readTail('s1', 't1')
+    expect(tail?.truncated).toBe(true)
+    expect(Buffer.byteLength(tail!.output, 'utf8')).toBe(TASK_OUTPUT_BYTES)
+  })
+})
+
+describe('ACP v2 mapper', () => {
+  it('supports whole-message upsert, chunk append, null clear, and omitted-content no-op', () => {
+    const state = makeTarget()
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'agent_message',
+          messageId: 'm1',
+          content: [{ type: 'text', text: 'Hello' }],
+        },
+        state.context(),
+      ),
+    )
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'agent_message_chunk',
+          messageId: 'm1',
+          content: { type: 'text', text: ' world' },
+        },
+        state.context(),
+      ),
+    )
+    // Omitted content leaves text untouched.
+    state.target.apply(
+      mapV2SessionUpdate({ sessionUpdate: 'agent_message', messageId: 'm1' }, state.context()),
+    )
+    expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: 'Hello world' }])
+
+    // Explicit null clears content.
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'agent_message', messageId: 'm1', content: null },
+        state.context(),
+      ),
+    )
+    expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: '' }])
+  })
+
+  it('handles tool_call_update three-state patches, tool_call_content_chunk, and structured diffs', () => {
+    const state = makeTarget()
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c1',
+          title: 'Edit file',
+          kind: 'edit',
+          status: 'paused',
+        },
+        state.context(),
+      ),
+    )
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_content_chunk',
+          toolCallId: 'c1',
+          content: {
+            type: 'diff',
+            changes: [
+              { operation: 'move', oldPath: '/repo/a.ts', path: '/repo/b.ts', fileType: 'text' },
+            ],
+            patch: { format: 'git_patch', text: 'diff --git /repo/a.ts /repo/b.ts\n' },
+          },
+        },
+        state.context(),
+      ),
+    )
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'cancelled', title: null },
+        state.context(),
+      ),
+    )
+    const entry = state.entries()[0]
+    expect(entry?.kind).toBe('tool')
+    if (entry?.kind === 'tool') {
+      expect(entry.status).toBe('cancelled')
+      expect(entry.locations).toEqual([{ path: '/repo/b.ts' }])
+      expect(entry.content[0]).toMatchObject({ type: 'markdown' })
+      if (entry.content[0]?.type === 'markdown') {
+        expect(entry.content[0].markdown).toContain('Moved `/repo/a.ts` -> `/repo/b.ts`')
+        expect(entry.content[0].markdown).toContain('```diff')
+      }
+    }
+    const patchless = mapV2Diff({
+      changes: [{ operation: 'delete', path: '/repo/logo.png', fileType: 'binary' }],
+    })
+    expect(patchless).toEqual({
+      type: 'markdown',
+      markdown: '- Deleted `/repo/logo.png` (binary)',
+    })
+  })
+
+  it('maps v2 config options, commands/skills, auth methods, plans, usage cost patch, and permissions', () => {
+    const config = mapV2Config([
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'sonnet',
+        options: [
+          {
+            groupId: 'fast',
+            name: 'Fast Models',
+            options: [{ value: 'sonnet', name: 'Sonnet' }],
+          },
+        ],
+      },
+      {
+        configId: 'turbo',
+        name: 'Turbo',
+        category: 'speed',
+        type: 'boolean',
+        currentValue: true,
+      },
+    ])
+    expect(config).toEqual([
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'sonnet',
+        choices: [{ value: 'sonnet', name: 'Sonnet', group: 'Fast Models' }],
+      },
+      {
+        id: 'turbo',
+        name: 'Turbo',
+        category: 'other',
+        type: 'boolean',
+        value: true,
+      },
+    ])
+
+    const cmds = mapV2Commands([
+      {
+        type: 'command',
+        name: 'test',
+        description: 'Run tests',
+        input: { type: 'text', hint: 'pattern' },
+      },
+      { type: 'skill', name: 'audit', description: 'Security audit' },
+      { type: '_vendor_action' as `_${string}`, name: 'hidden', description: 'Ignored' },
+    ])
+    expect(cmds).toEqual([
+      { name: 'test', description: 'Run tests', inputHint: 'pattern' },
+      { name: 'audit', description: 'Security audit', kind: 'skill' },
+    ])
+
+    expect(
+      mapV2AuthMethod({
+        methodId: 'cli',
+        type: 'terminal',
+        name: 'Terminal login',
+        args: ['--login'],
+        env: [{ name: 'A', value: '1' }],
+      }),
+    ).toEqual({
+      id: 'cli',
+      name: 'Terminal login',
+      type: 'terminal',
+      args: ['--login'],
+      env: { A: '1' },
+    })
+
+    const state = makeTarget()
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'usage_update',
+          used: 1000,
+          size: 100000,
+          cost: { amount: 0.5, currency: 'USD' },
+        },
+        state.context(),
+      ),
+    )
+    // Omitted cost preserves prior cost; null clears it.
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'usage_update', used: 2000, size: 100000 },
+        state.context(),
+      ),
+    )
+    expect(state.thread().session.usage?.cost).toEqual({ amount: 0.5, currency: 'USD' })
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'usage_update', used: 2000, size: 100000, cost: null },
+        state.context(),
+      ),
+    )
+    expect(state.thread().session.usage?.cost).toBeNull()
+
+    // Plans (items + markdown + removed).
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'plan_update',
+          plan: {
+            type: 'items',
+            planId: 'p1',
+            entries: [{ content: 'Step 1', priority: 'high', status: 'cancelled' }],
+          },
+        },
+        state.context(),
+      ),
+    )
+    expect(state.entries().find((e) => e.id === 'p:p1')).toEqual({
+      kind: 'plan',
+      id: 'p:p1',
+      items: [{ content: 'Step 1', priority: 'high', status: 'completed' }],
+    })
+    state.target.apply(
+      mapV2SessionUpdate({ sessionUpdate: 'plan_removed', planId: 'p1' }, state.context()),
+    )
+    expect(state.entries().find((e) => e.id === 'p:p1')).toEqual({
+      kind: 'plan',
+      id: 'p:p1',
+      items: [],
+    })
+
+    // Permission without subject creates a generic synthetic tool entry.
+    const perm = mapV2PermissionRequest(
+      {
+        sessionId: 's1',
+        title: 'Approve network request?',
+        description: 'Connects to example.com',
+        options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+      },
+      state.context(),
+    )
+    expect(perm.reason).toBe('Connects to example.com')
+    expect(perm.options).toEqual([{ id: 'yes', name: 'Allow', kind: 'allow_once' }])
+    expect(perm.output.patches[0]).toMatchObject({ op: 'entry.add' })
+  })
+
+  it('filters v2 MCP servers by supported transport, uniqueness, and absolute stdio commands', () => {
+    const servers = v2McpServers(
+      [
+        { type: 'stdio', name: 'fs', command: '/usr/bin/mcp-fs', args: ['--ro'], env: [] },
+        { type: 'stdio', name: 'rel', command: 'relative-bin', args: [], env: [] },
+        { type: 'stdio', name: 'fs', command: '/usr/bin/dup', args: [], env: [] },
+        { type: 'sse', name: 'old', url: 'http://127.0.0.1/sse', headers: [] },
+        { type: 'http', name: 'kettu', url: 'http://127.0.0.1/mcp', headers: [] },
+      ],
+      { stdio: true, http: true },
+    )
+    expect(servers).toEqual([
+      { type: 'stdio', name: 'fs', command: '/usr/bin/mcp-fs', args: ['--ro'] },
+      { type: 'http', name: 'kettu', url: 'http://127.0.0.1/mcp' },
+    ])
+  })
+})
+
+describe('ACP v2 connection end-to-end', () => {
+  it('completes prompt lifecycle, streaming terminals, diffs, permissions, background cancel, and replay', async () => {
+    const createFakeV2Agent = await loadFakeV2Agent()
+    const { hooks, accounts, authStates } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(createFakeV2Agent()), hooks)
+
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(2)
+    expect(init.capabilities).toMatchObject({
+      loadSession: true,
+      listSessions: true,
+      listAllSessions: true,
+      resumeSession: true,
+      closeSession: true,
+      deleteSession: true,
+      forkSession: true,
+      logout: true,
+      authStatus: true,
+      mcpStdio: true,
+      mcpHttp: true,
+      mcpSse: false,
+    })
+    expect(init.authMethods).toHaveLength(2)
+
+    await conn.readAuthStatus()
+    expect(authStates).toEqual(['authenticated'])
+    expect(accounts[0]).toMatchObject({ label: 'Fake v2 Pro' })
+
+    const opened = await conn.newSession('/repo')
+    const state = makeTarget()
+    conn.register(opened.sessionId, state.target)
+    // Commands returned in `session/new` were applied on register.
+    expect(state.thread().session.commands.map((c) => c.name)).toEqual(['compact', 'review'])
+
+    // 1. Standard prompt returns messageId via `sent` callback and settles on idle `state_update`.
+    const sentIds: string[] = []
+    const res1 = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }], (id) =>
+      sentIds.push(id),
+    )
+    expect(sentIds).toHaveLength(1)
+    expect(res1.stopReason).toBe('end_turn')
+    expect(res1.tokens).toMatchObject({ total: 150, input: 100, output: 50 })
+    expect(state.entries().some((e) => e.kind === 'agent' && e.markdown === 'Echo v2: hello')).toBe(
+      true,
+    )
+
+    // 2. Post-insertion error arrives as idle `stopReason: 'error'` and rejects `prompt()`.
+    await expect(
+      conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:error]' }]),
+    ).rejects.toThrow('Simulated v2 post-insertion failure')
+
+    // 3. Command permission subject.
+    const resPerm = await conn.prompt(opened.sessionId, [
+      { type: 'text', text: '[v2:permission-command]' },
+    ])
+    expect(resPerm.stopReason).toBe('end_turn')
+    expect(state.permissions).toHaveLength(1)
+    expect(
+      state.entries().some((e) => e.kind === 'agent' && e.markdown === 'Permission outcome: allow'),
+    ).toBe(true)
+
+    // 4. Streaming agent-owned terminal with split UTF-8 bytes.
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:terminal]' }])
+    const termTool = state.entries().find((e) => e.kind === 'tool' && e.title === 'Run tests')
+    expect(termTool?.kind).toBe('tool')
+    if (termTool?.kind === 'tool') {
+      const joined = termTool.content.map((c) => (c.type === 'markdown' ? c.markdown : '')).join('')
+      expect(joined).toContain('hello 中')
+    }
+
+    // 5. Background work list + `taskOutput` + `stopTask` via `terminal/cancel`.
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:background]' }])
+    const tasksEffect = [...state.effects]
+      .reverse()
+      .find((e): e is Extract<MapperEffect, { kind: 'tasks' }> => e.kind === 'tasks')
+    expect(tasksEffect?.tasks).toHaveLength(1)
+    const bgTaskId = tasksEffect!.tasks[0]!.id
+    expect(bgTaskId.startsWith('term:')).toBe(true)
+    const out = await conn.taskOutput(opened.sessionId, bgTaskId)
+    expect(out.output).toContain('listening on :3000')
+    await conn.stopTask(opened.sessionId, bgTaskId)
+    await vi.waitFor(() => {
+      const latest = [...state.effects]
+        .reverse()
+        .find((e): e is Extract<MapperEffect, { kind: 'tasks' }> => e.kind === 'tasks')
+      expect(latest?.tasks).toEqual([])
+    })
+
+    // 6. Set config option with `type: 'id'` and `type: 'boolean'`.
+    const cfg1 = await conn.setConfigOption(opened.sessionId, 'mode', 'code')
+    expect(cfg1.find((c) => c.id === 'mode')?.value).toBe('code')
+    const cfg2 = await conn.setConfigOption(opened.sessionId, 'fast', true)
+    expect(cfg2.find((c) => c.id === 'fast')?.value).toBe(true)
+
+    // 7. List sessions across all directories (`cwd: null`).
+    const listed = await conn.listSessions(null, null)
+    expect(listed.sessions.some((s) => s.sessionId === opened.sessionId)).toBe(true)
+
+    // 8. Replay via `loadSession` (`session/resume` + `replayFrom: { type: 'start' }` + `replay_complete`).
+    const replayed = makeTarget()
+    replayed.setReplaying(true)
+    conn.register(opened.sessionId, replayed.target)
+    await conn.loadSession(opened.sessionId, '/repo')
+    replayed.setReplaying(false)
+    expect(replayed.entries().some((e) => e.kind === 'user')).toBe(true)
+    expect(
+      replayed.entries().some((e) => e.kind === 'agent' && e.markdown === 'Echo v2: hello'),
+    ).toBe(true)
+
+    // 9. Cancellation while running.
+    const slowTurn = conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:slow]' }])
+    await new Promise((r) => setTimeout(r, 20))
+    await conn.cancel(opened.sessionId)
+    expect((await slowTurn).stopReason).toBe('cancelled')
+
+    await conn.closeSession(opened.sessionId)
+    conn.close()
+  })
+
+  it('emits agentTurn effects for agent-initiated foreground turns', async () => {
+    let clientCtx: { notify: (method: string, params: unknown) => Promise<void> } | null = null
+    const app = v2Agent({ name: 'proactive' })
+      .onConnect((conn) => {
+        clientCtx = conn.client as unknown as typeof clientCtx
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'proactive', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-pro' }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.prompt, () => ({ messageId: 'u1' }))
+
+    const { hooks } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    const state = makeTarget()
+    conn.register(sessionId, state.target)
+
+    await clientCtx!.notify(v2Methods.client.session.update, {
+      sessionId,
+      update: { sessionUpdate: 'state_update', state: 'running' },
+    })
+    await clientCtx!.notify(v2Methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message',
+        messageId: 'bg-reply',
+        content: [{ type: 'text', text: 'Background job finished.' }],
+      },
+    })
+    await clientCtx!.notify(v2Methods.client.session.update, {
+      sessionId,
+      update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+    })
+
+    await vi.waitFor(() => {
+      const phases = state.effects
+        .filter((e): e is Extract<MapperEffect, { kind: 'agentTurn' }> => e.kind === 'agentTurn')
+        .map((e) => e.phase)
+      expect(phases).toEqual(['started', 'ended'])
+    })
+    conn.close()
+  })
+})
+
+describe('DualAcpConnection protocol negotiation', () => {
+  it('selects v2 on a dual-stack router with a single wire initialize and no duplicate traffic', async () => {
+    const createFakeV2Agent = await loadFakeV2Agent()
+    let v1Inits = 0
+    const v1 = v1Agent({ name: 'v1' }).onRequest(v1Methods.agent.initialize, () => {
+      v1Inits++
+      return {
+        protocolVersion: 1,
+        agentInfo: { name: 'v1', version: '1.0.0' },
+        agentCapabilities: { loadSession: true },
+      }
+    })
+    const router = agentProtocolRouter().withV1(v1).withV2(createFakeV2Agent())
+    const { hooks, traffic } = makeHooks()
+    const conn = DualAcpConnection.connect(inProcessTransport(router), hooks)
+
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(2)
+    expect(conn.protocolVersion).toBe(2)
+    expect(v1Inits).toBe(0)
+
+    const initOut = traffic.filter(
+      (t) => t.direction === 'out' && (t.message as { method?: string })?.method === 'initialize',
+    )
+    expect(initOut).toHaveLength(1)
+
+    const { sessionId } = await conn.newSession('/repo')
+    const state = makeTarget()
+    conn.register(sessionId, state.target)
+    const res = await conn.prompt(sessionId, [{ type: 'text', text: 'dual-v2' }])
+    expect(res.stopReason).toBe('end_turn')
+    conn.close()
+  })
+
+  it('falls back seamlessly to v1 for v1-only agents while preserving v1 clientCapabilities', async () => {
+    let seenCaps: unknown = null
+    const v1 = v1Agent({ name: 'v1-only' })
+      .onRequest(v1Methods.agent.initialize, (ctx) => {
+        seenCaps = ctx.params.clientCapabilities
+        return {
+          protocolVersion: 1,
+          agentInfo: { name: 'v1-only', version: '1.0.0' },
+          agentCapabilities: { loadSession: true },
+        }
+      })
+      .onRequest(v1Methods.agent.session.new, () => ({ sessionId: 'v1-s1' }))
+      .onRequest(v1Methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+
+    const { hooks } = makeHooks()
+    const conn = DualAcpConnection.connect(inProcessTransport(v1), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(1)
+    expect(conn.protocolVersion).toBe(1)
+    expect(seenCaps).toMatchObject({
+      auth: { terminal: true },
+      subagents: {},
+      elicitation: { url: {} },
+    })
+
+    const { sessionId } = await conn.newSession('/repo')
+    const res = await conn.prompt(sessionId, [{ type: 'text', text: 'hi v1' }])
+    expect(res.stopReason).toBe('end_turn')
+    conn.close()
+  })
+
+  it('retries with strict v1 initialize if a legacy agent rejects protocolVersion 2', async () => {
+    const toAgent = new TransformStream<unknown, unknown>()
+    const toClient = new TransformStream<unknown, unknown>()
+    const reader = toAgent.readable.getReader()
+    const writer = toClient.writable.getWriter()
+    const seenVersions: number[] = []
+
+    void (async () => {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const msg = value as {
+          id: string | number
+          method: string
+          params: Record<string, unknown>
+        }
+        if (msg.method === 'initialize') {
+          const pv = msg.params.protocolVersion as number
+          seenVersions.push(pv)
+          if (pv !== 1) {
+            await writer.write({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: 'Only protocolVersion 1 supported' },
+            })
+          } else {
+            await writer.write({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'strict-v1', version: '0.1.0' },
+                agentCapabilities: { loadSession: false },
+              },
+            })
+          }
+        }
+      }
+    })()
+
+    const { hooks } = makeHooks()
+    const conn = DualAcpConnection.connect(
+      {
+        kind: 'messages',
+        stream: { readable: toClient.readable, writable: toAgent.writable },
+        close: () => {
+          void toAgent.writable.close().catch(() => {})
+        },
+      },
+      hooks,
+    )
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(1)
+    expect(conn.protocolVersion).toBe(1)
+    expect(seenVersions).toEqual([2, 1])
+    conn.close()
+  })
+
+  it('honors explicit protocol: 1 override even against a dual-stack router', async () => {
+    const createFakeV2Agent = await loadFakeV2Agent()
+    const v1 = v1Agent({ name: 'v1' }).onRequest(v1Methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentInfo: { name: 'v1-forced', version: '1.0.0' },
+      agentCapabilities: { loadSession: true },
+    }))
+    const router = agentProtocolRouter().withV1(v1).withV2(createFakeV2Agent())
+    const { hooks } = makeHooks({ protocol: 1 })
+    const conn = DualAcpConnection.connect(inProcessTransport(router), hooks)
+
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(1)
+    expect(init.name).toBe('v1-forced')
+    expect(conn.protocolVersion).toBe(1)
+    conn.close()
+  })
+})

@@ -70,9 +70,11 @@ class Child {
   }
 }
 
-/** The JSON-RPC code for a request that names a session the router has no child for. */
+/** JSON-RPC error codes the router reports. */
+const INVALID_REQUEST = -32600
 const INVALID_PARAMS = -32602
 const INTERNAL_ERROR = -32603
+const SESSION_NOT_FOUND = -32002
 
 /** How long a released session's child may take to exit before the router kills it. */
 const CLOSE_KILL_MS = 5_000
@@ -185,10 +187,13 @@ function sessionIdOf(params: unknown): string | null {
   return typeof id === 'string' ? id : null
 }
 
-/** Adds `sessionCapabilities.close`, which the router provides over pi-acp's single sessions. */
+/** Adds `sessionCapabilities.close` on ACP v1; in v2 `session/close` is baseline under `capabilities.session`. */
 function withClose(result: unknown): unknown {
   if (typeof result !== 'object' || result === null) return result
   const response = result as Record<string, unknown>
+  if (typeof response.protocolVersion === 'number' && response.protocolVersion >= 2) {
+    return response
+  }
   const capabilities =
     typeof response.agentCapabilities === 'object' && response.agentCapabilities !== null
       ? (response.agentCapabilities as Record<string, unknown>)
@@ -264,6 +269,7 @@ export class SessionRouter {
   private readonly hostRequests = new Map<JsonRpcId, Deferred>()
   private control: Child | null = null
   private initializeParams: unknown = null
+  private protocolVersion = 1
   private nextId = 1
   private stopping = false
   private stopped = false
@@ -295,15 +301,44 @@ export class SessionRouter {
   // The host's messages.
 
   private receiveHost(line: string): void {
-    const message = parse(line)
-    if (!message) return
+    const raw = parseJson(line)
+    if (raw === null) return
+    if (Array.isArray(raw)) {
+      this.sendHost({
+        jsonrpc: '2.0',
+        id: null as unknown as JsonRpcId,
+        error: { code: INVALID_REQUEST, message: 'JSON-RPC batch requests are not supported' },
+      })
+      return
+    }
+    if (typeof raw !== 'object') return
+    const message = raw as RpcMessage
     if (message.method !== undefined) {
+      if (message.id === null) {
+        this.sendHost({
+          jsonrpc: '2.0',
+          id: null as unknown as JsonRpcId,
+          error: { code: INVALID_REQUEST, message: 'Request id must not be null' },
+        })
+        return
+      }
       if (message.id !== undefined)
         void this.hostRequest(message.id, message.method, message.params)
       else this.hostNotification(message.method, message.params)
     } else if (message.id !== undefined) {
       this.hostResponse(message)
     }
+  }
+
+  private unknownSessionError(sessionId: string): RpcError {
+    if (this.protocolVersion >= 2) {
+      return {
+        code: SESSION_NOT_FOUND,
+        message: `Unknown session ${sessionId}`,
+        data: { sessionId },
+      }
+    }
+    return { code: INVALID_PARAMS, message: `Unknown session ${sessionId}` }
   }
 
   private async hostRequest(id: JsonRpcId, method: string, params: unknown): Promise<void> {
@@ -316,6 +351,8 @@ export class SessionRouter {
           this.readHelp(),
         ])
         if (answer.error) return this.sendError(id, answer.error)
+        const negotiated = (answer.result as { protocolVersion?: unknown } | null)?.protocolVersion
+        if (typeof negotiated === 'number') this.protocolVersion = negotiated
         const listedFlag =
           help !== null && this.sessionFlag !== null && listsFlag(help, this.sessionFlag)
             ? this.sessionFlag
@@ -328,16 +365,13 @@ export class SessionRouter {
       if (method === 'session/load' || method === 'session/resume') {
         return await this.loadSession(id, method, params)
       }
-      if (method === 'session/close') return this.closeSession(id, params)
+      if (method === 'session/close') return await this.closeSession(id, params)
       if (method === 'session/delete') return await this.deleteSession(id, params)
       const sessionId = sessionIdOf(params)
       if (sessionId !== null) {
         const child = this.childOf(sessionId)
         if (!child) {
-          return this.sendError(id, {
-            code: INVALID_PARAMS,
-            message: `Unknown session ${sessionId}`,
-          })
+          return this.sendError(id, this.unknownSessionError(sessionId))
         }
         const answer = await this.request(child, method, params)
         return answer.error ? this.sendError(id, answer.error) : this.sendResult(id, answer.result)
@@ -482,7 +516,7 @@ export class SessionRouter {
     }
   }
 
-  private closeSession(id: JsonRpcId, params: unknown): void {
+  private async closeSession(id: JsonRpcId, params: unknown): Promise<void> {
     const sessionId = sessionIdOf(params)
     // A session in another's process is only forgotten: ending the process would end its host.
     if (sessionId !== null && this.guests.delete(sessionId)) return this.sendResult(id, {})
@@ -490,7 +524,17 @@ export class SessionRouter {
     if (sessionId !== null && child) {
       this.sessions.delete(sessionId)
       this.dropGuests(child)
-      // Its stdin closes, so pi-acp exits; a child that does not is killed after the limit.
+      if (this.protocolVersion >= 2 && !child.gone) {
+        // In v2, let the child emit final updates and idle `cancelled` state before shutting down.
+        await Promise.race([
+          this.request(child, 'session/close', params).catch(() => {}),
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, CLOSE_KILL_MS)
+            timer.unref?.()
+          }),
+        ])
+      }
+      // Its stdin closes, so the child exits; a child that does not is killed after the limit.
       this.endChild(child)
       const timer = setTimeout(() => this.killChild(child), CLOSE_KILL_MS)
       timer.unref?.()
@@ -865,13 +909,19 @@ export class SessionRouter {
   }
 }
 
-function parse(line: string): RpcMessage | null {
+function parseJson(line: string): unknown {
   try {
-    const parsed: unknown = JSON.parse(line)
-    return typeof parsed === 'object' && parsed !== null ? (parsed as RpcMessage) : null
+    return JSON.parse(line) as unknown
   } catch {
     return null
   }
+}
+
+function parse(line: string): RpcMessage | null {
+  const parsed = parseJson(line)
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+    ? (parsed as RpcMessage)
+    : null
 }
 
 // The host starts this file as

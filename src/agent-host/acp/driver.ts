@@ -1,12 +1,13 @@
 // ACP over the stdio of the agent's process: the driver of every agent that speaks ACP.
+// Negotiates ACP v2 automatically and falls back to ACP v1 for v1-only agents.
 
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { FolderConnections } from '../folder-connections'
-import { AcpConnection } from './connection'
+import { DualAcpConnection } from './negotiate'
 
-function connect(transport: AgentTransport, context: DriverContext): AcpConnection {
+function connect(transport: AgentTransport, context: DriverContext): DualAcpConnection {
   const { def, hooks, spec, env, home } = context
-  return AcpConnection.connect(transport, {
+  return DualAcpConnection.connect(transport, {
     ...hooks,
     agentId: def.id,
     name: def.name,

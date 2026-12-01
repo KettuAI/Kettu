@@ -458,4 +458,93 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     expect(code).toBe(42)
     expect(stderr).toContain('ENOSPC: no space left on device')
   })
+
+  it('preserves ACP v2 capabilities, returns -32002 for unknown sessions, and rejects JSON-RPC batches', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-v2-')))
+    dirs.push(dir)
+    const v2Child = path.join(dir, 'v2-adapter.mjs')
+    await writeFile(
+      v2Child,
+      `
+import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        protocolVersion: 2,
+        info: { name: 'v2-child', version: '1.0.0' },
+        capabilities: { session: {} },
+      },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'v2-1' } }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, v2Child], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+    const replies: Record<string, unknown>[] = []
+    const waiters = new Map<string, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      replies.push(msg)
+      const key = String(msg.id)
+      const fn = waiters.get(key)
+      if (fn) {
+        waiters.delete(key)
+        fn(msg)
+      }
+    })
+    const sendRaw = (idKey: string, payload: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(idKey, resolve)
+        router.stdin!.write(`${JSON.stringify(payload)}\n`)
+      })
+
+    const init = await sendRaw('1', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: 2, info: { name: 'test', version: '1.0' }, capabilities: {} },
+    })
+    expect(init.result).toEqual({
+      protocolVersion: 2,
+      info: { name: 'v2-child', version: '1.0.0' },
+      capabilities: { session: {} },
+    })
+    expect((init.result as Record<string, unknown>).agentCapabilities).toBeUndefined()
+
+    const missing = await sendRaw('2', {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/prompt',
+      params: { sessionId: 'does-not-exist', prompt: [{ type: 'text', text: 'hi' }] },
+    })
+    expect(missing.error).toEqual({
+      code: -32002,
+      message: 'Unknown session does-not-exist',
+      data: { sessionId: 'does-not-exist' },
+    })
+
+    const batch = await sendRaw('null', [
+      { jsonrpc: '2.0', id: 3, method: 'session/list', params: {} },
+    ])
+    expect(batch).toMatchObject({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600 },
+    })
+  })
 })

@@ -3177,7 +3177,7 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
       title: 'Read file',
     })
     // Held newline from the first segment was flushed before the tool call.
-    expect(agentMarkdowns(base)).toEqual(['Checking file.\n'])
+    await vi.waitFor(() => expect(agentMarkdowns(base)).toEqual(['Checking file.\n']))
 
     await agy.notify({
       sessionUpdate: 'agent_message_chunk',

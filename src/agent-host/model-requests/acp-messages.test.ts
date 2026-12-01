@@ -248,4 +248,111 @@ describe('AcpMessages', () => {
       tokens: { input: 1200 },
     })
   })
+
+  it('tracks ACP v2 turns across prompt acceptance through idle state_update', () => {
+    const store = new AcpMessages()
+    store.add(AGENT, 'out', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'session/prompt',
+      params: { sessionId: 's2', prompt: [{ type: 'text', text: 'Run checks' }] },
+    })
+    // v2 prompt response acknowledges insertion with messageId only; turn stays running.
+    store.add(AGENT, 'in', { jsonrpc: '2.0', id: 1, result: { messageId: 'u1' } })
+    expect(acpTurns(store.of(AGENT, 's2'))[0]!.requests[0]!.status).toBe('running')
+
+    store.add(AGENT, 'in', {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 's2', update: { sessionUpdate: 'state_update', state: 'running' } },
+    })
+    store.add(AGENT, 'in', {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 's2',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc1',
+          kind: 'execute',
+          title: 'npm test',
+          status: 'in_progress',
+        },
+      },
+    })
+    store.add(AGENT, 'in', {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 's2',
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed' },
+      },
+    })
+    store.add(AGENT, 'in', {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 's2',
+        update: {
+          sessionUpdate: 'agent_message',
+          messageId: 'a1',
+          content: [{ type: 'text', text: 'All green.' }],
+        },
+      },
+    })
+    store.add(AGENT, 'in', {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 's2',
+        update: {
+          sessionUpdate: 'state_update',
+          state: 'idle',
+          stopReason: 'end_turn',
+          usage: { inputTokens: 800, outputTokens: 200, totalTokens: 1000 },
+        },
+      },
+    })
+
+    const [turn] = acpTurns(store.of(AGENT, 's2'))
+    expect(turn!.requests[0]).toMatchObject({
+      status: 'done',
+      stop: 'end_turn',
+      tokens: { input: 800, output: 200 },
+    })
+    expect(turn!.requests[0]!.actions).toEqual([
+      { kind: 'run', label: 'npm test', count: 1 },
+      { kind: 'reply', label: 'Reply', count: 1 },
+    ])
+  })
+
+  it('marks an ACP v2 turn failed when idle state_update carries stopReason error', () => {
+    const store = new AcpMessages()
+    store.add(AGENT, 'out', {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/prompt',
+      params: { sessionId: 's3', prompt: [{ type: 'text', text: 'Fail' }] },
+    })
+    store.add(AGENT, 'in', { jsonrpc: '2.0', id: 2, result: { messageId: 'u2' } })
+    store.add(AGENT, 'in', {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 's3',
+        update: {
+          sessionUpdate: 'state_update',
+          state: 'idle',
+          stopReason: 'error',
+          error: { code: -32001, message: 'Rate limited' },
+        },
+      },
+    })
+    const [turn] = acpTurns(store.of(AGENT, 's3'))
+    expect(turn!.requests[0]).toMatchObject({
+      status: 'failed',
+      stop: 'error',
+      error: 'Rate limited',
+    })
+  })
 })
