@@ -113,4 +113,18 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(panel).toContain('[bot.id, memoryChanges]')
     expect(panel).toContain('mainSessionLastTurnEndedAt')
   })
+
+  it('wires PromptBox, attachment pipeline, file drop overlay, and standard add menu in the Bot initial empty composer (#3221)', () => {
+    expect(workbench).toContain('<PromptBox')
+    expect(workbench).toContain('usePromptBox(')
+    expect(workbench).toContain('useAddMenu(')
+    expect(workbench).toContain('useFileDrop(')
+    expect(workbench).toContain('<DropOverlay')
+    expect(workbench).toContain('botDraftId(')
+    expect(workbench).toContain('attachmentsBlock(')
+    expect(workbench).toContain('voice={false}')
+    expect(workbench).toContain('voiceInput:')
+    expect(workbench).toContain('discardRecording:')
+    expect(workbench).toContain('useRecording:')
+  })
 })

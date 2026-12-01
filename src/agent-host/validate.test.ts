@@ -2837,4 +2837,51 @@ describe('worktree requests', () => {
     // autofix.retry must enforce the same strict PR URL check (L-6).
     rejects(() => posix['autofix.retry']({ prUrl: 'https://github.com/acme/kettu/pull/0' }))
   })
+
+  it('validates bots.sendMain with text, attachment-only content, and empty-message rejection (#3221)', () => {
+    const attachmentRef = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-img-1' } },
+    }
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: '',
+        content: [attachmentRef],
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      text: '',
+      content: [
+        {
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: { id: 'att-img-1' } },
+        },
+      ],
+    })
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Inspect this screenshot',
+        content: [{ type: 'text', text: 'Inspect this screenshot' }, attachmentRef],
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      text: 'Inspect this screenshot',
+    })
+    // Empty text without structured content must be rejected so no blank main session is created.
+    rejects(() =>
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: '   ',
+      }),
+    )
+    rejects(() =>
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: '',
+        content: [],
+      }),
+    )
+  })
 })

@@ -2925,4 +2925,75 @@ describe('BotManager & BotTools', () => {
     const selfIdle = targetsIdle.find((t) => t.self)
     expect(selfIdle?.load?.workingSessions).toBe(0)
   })
+
+  it('forwards structured image and file attachments on the initial sendMain turn and rejects empty prompts (#3221)', async () => {
+    const bot = await manager.create({
+      name: 'Triage Bot',
+      handle: 'triage',
+      agentId: 'claude-code',
+    })
+
+    // Empty text with no content must fail before creating a main session.
+    await expect(manager.sendMain({ botId: bot.id, text: '   ' })).rejects.toThrow()
+    expect(sessions.createdMainTitles).toHaveLength(0)
+
+    const imageAttachment = {
+      id: 'att-img-1',
+      type: 'image' as const,
+      name: 'Image 1',
+      uri: null,
+      mimeType: 'image/png',
+      size: 2048,
+      sent: null,
+      thumb: 'data:image/png;base64,AAAA',
+      blob: null,
+    }
+    const fileAttachment = {
+      id: 'att-file-1',
+      type: 'file' as const,
+      name: 'crash.log',
+      uri: 'file:///tmp/crash.log',
+      mimeType: 'text/plain',
+      size: 512,
+      sent: null,
+      thumb: null,
+      blob: null,
+    }
+
+    // Attachment-only first message creates the main session using the first attachment's name and forwards the attachment ref.
+    const first = await manager.sendMain({
+      botId: bot.id,
+      text: '',
+      content: [{ type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } }],
+    })
+    expect(first.bot.mainSessionId).toBe(first.sessionId)
+    expect(sessions.createdMainTitles.at(-1)).toEqual({
+      sessionId: first.sessionId,
+      title: 'Image 1',
+    })
+    expect(sessions.bridge.sendMessage).toHaveBeenLastCalledWith(first.sessionId, [
+      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+    ])
+
+    // Text + multiple attachments on a fresh main thread preserves the full UserContent block array.
+    await manager.resetMain(bot.id)
+    const second = await manager.sendMain({
+      botId: bot.id,
+      text: 'Analyze this screenshot and log',
+      content: [
+        { type: 'text', text: 'Analyze this screenshot and log' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+        { type: 'ref', ref: { kind: 'attachment', attachment: fileAttachment } },
+      ],
+    })
+    expect(sessions.createdMainTitles.at(-1)).toEqual({
+      sessionId: second.sessionId,
+      title: 'Analyze this screenshot and log',
+    })
+    expect(sessions.bridge.sendMessage).toHaveBeenLastCalledWith(second.sessionId, [
+      { type: 'text', text: 'Analyze this screenshot and log' },
+      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+      { type: 'ref', ref: { kind: 'attachment', attachment: fileAttachment } },
+    ])
+  })
 })

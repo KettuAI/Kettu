@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  botDraftId,
   clearDraft,
+  draftIds,
   draftedSessions,
   flushDraft,
   parseDraft,
@@ -39,7 +41,7 @@ const comment = (id: string, entryId = 'e1'): DraftComment => ({
 
 beforeEach(() => {
   store.clear()
-  for (const id of ['s1', 's2']) clearDraft(id)
+  for (const id of ['s1', 's2', botDraftId('bot-1')]) clearDraft(id)
 })
 
 describe('a draft with comments', () => {
@@ -172,5 +174,23 @@ describe('a draft with a delegated agent recipient', () => {
         }),
       ).delegateTarget,
     ).toBeNull()
+  })
+})
+
+describe('a Bot empty composer draft (#3221)', () => {
+  it('persists under a bot-prefixed draft id while staying excluded from draftedSessions', () => {
+    const botDraft = botDraftId('bot-1')
+    writeDraft(botDraft, 'Inspect build failure')
+    flushDraft(botDraft)
+    writeDraft('s1', 'Regular session draft')
+    flushDraft('s1')
+
+    expect(readDraft(botDraft)).toBe('Inspect build failure')
+    expect(draftIds()).toContain(botDraft)
+    expect(draftedSessions()).toEqual(['s1'])
+
+    clearDraft(botDraft)
+    expect(readDraft(botDraft)).toBe('')
+    expect(draftIds()).not.toContain(botDraft)
   })
 })

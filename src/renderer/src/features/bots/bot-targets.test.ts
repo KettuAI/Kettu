@@ -85,11 +85,16 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@renderer/lib/host', () => ({
   host: vi.fn(async () => []),
+  hostAt: vi.fn(async () => []),
+  attachmentHost: () => null,
+  artifactHost: () => null,
+  learnAttachmentHost: () => {},
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }))
 
 vi.mock('@renderer/stores/bots', () => ({
   useBotsStore: (selector: (s: typeof mockBotsState) => unknown) => selector(mockBotsState),
+  sortedBots: () => [],
   requestsOfBot: () => [],
   isBotBoundToChannel: () => false,
   countBotHistoricalSessions: () => 0,
@@ -110,8 +115,9 @@ vi.mock('@renderer/stores/sessions', () => ({
 }))
 
 vi.mock('@renderer/stores/view', () => ({
-  useViewStore: (selector: (s: { sidebarCollapsed: boolean }) => unknown) =>
-    selector({ sidebarCollapsed: false }),
+  useViewStore: (selector: (s: { sidebarCollapsed: boolean; main: { kind: string } }) => unknown) =>
+    selector({ sidebarCollapsed: false, main: { kind: 'bot' } }),
+  shownSidePane: () => null,
   toggleSidebar: vi.fn(),
   openBot: vi.fn(),
   openBotEditor: vi.fn(),
@@ -119,6 +125,8 @@ vi.mock('@renderer/stores/view', () => ({
   openNewSession: vi.fn(),
   openRoutine: vi.fn(),
   openSession: vi.fn(),
+  openArtifact: vi.fn(),
+  openArtifactTab: vi.fn(),
 }))
 
 vi.mock('@renderer/features/marketplace/plugin-hooks', () => ({

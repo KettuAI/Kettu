@@ -3235,10 +3235,15 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.sendMain': (params) => {
       const o = fields(params)
+      const text = boundedText(o, 'text', TEXT_CHARS)
+      const content = o.content === undefined ? undefined : promptContent(o.content)
+      if (content === undefined && text.trim() === '') {
+        throw invalidParams(t('validate.promptEmpty'))
+      }
       return {
         botId: string(o, 'botId', ID_CHARS),
-        text: boundedText(o, 'text', TEXT_CHARS),
-        ...(o.content === undefined ? {} : { content: promptContent(o.content) }),
+        text,
+        ...(content === undefined ? {} : { content }),
         ...(o.sourceSessionId === undefined
           ? {}
           : { sourceSessionId: string(o, 'sourceSessionId', ID_CHARS) }),

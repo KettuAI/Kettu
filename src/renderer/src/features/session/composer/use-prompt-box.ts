@@ -116,7 +116,8 @@ export function useBoxText<T>(
   select: (text: string, caret: number | null) => T,
 ): T {
   const { source } = box
-  return useSyncExternalStore(source.subscribe, () => select(source.text, source.caret))
+  const read = () => select(source.text, source.caret)
+  return useSyncExternalStore(source.subscribe, read, read)
 }
 
 /**
