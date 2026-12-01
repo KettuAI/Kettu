@@ -23,6 +23,7 @@ export const MODE_GLYPH: Record<ModeLook, IconSvgElement> = {
 }
 
 const LOOKS: Record<string, ModeLook> = {
+  ask: 'asks',
   default: 'asks',
   'read-only': 'asks',
   'workspace-write': 'edits',
@@ -31,6 +32,7 @@ const LOOKS: Record<string, ModeLook> = {
   plan: 'plan',
   auto: 'auto',
   agent: 'auto',
+  'full-access': 'full',
 }
 
 export function modeLook(value: string | undefined): ModeLook {

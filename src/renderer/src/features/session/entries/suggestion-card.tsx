@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  ArrowDown01Icon,
   ArrowRight01Icon,
   BookOpen01Icon,
   CancelCircleIcon,
@@ -15,14 +16,30 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { isFullAccessMode } from '@shared/agents'
+import {
+  effectiveModeOf,
+  isWorkflowPermissionMode,
+  WORKFLOW_PERMISSION_MODES,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import { keptTool, type StartItem, type StartProgress, type SuggestedTool } from '@shared/workflow'
 import type { Workflow, WorkflowStep, WorkflowSuggestion } from '@shared/workflow'
-import type { ToolEntry } from '@shared/thread'
+import type { AgentId, ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { ConnectButton } from '@renderer/features/marketplace/connect'
 import { useConnection } from '@renderer/features/marketplace/hooks'
@@ -38,6 +55,7 @@ import { HostScopeContext, hostScope, LOCAL_SCOPE, useHostScope } from '@rendere
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { listOf, localStepName, WORKFLOW_ICON } from '../new-session/workflow-picks'
 import { useSessionView } from '../use-thread'
@@ -176,6 +194,9 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const [error, setError] = useState<string | null>(null)
   const [file, setFile] = useState(false)
   const [blocked, setBlocked] = useState<string[]>([])
+  const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | 'inherit'>(
+    'inherit',
+  )
   const answer = card.answer
   const save = card.purpose === 'save'
   const starting = answer.kind === 'starting'
@@ -206,8 +227,8 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
 
   const answerWith = async (kind: 'start' | 'decline' | 'another' | 'save' | 'not_save') => {
     setError(null)
-    // The first step goes on as this session does: its agent and its values but the mode, which
-    // Kettu sets for every step.
+    // Pass non-mode session options along with the chosen task-level permission policy (inheriting
+    // the originating session's effective mode by default, or applying an explicit override).
     const options =
       kind === 'start'
         ? Object.fromEntries(
@@ -224,6 +245,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         id: card.id,
         answer: kind,
         ...(options ? { options } : {}),
+        ...(kind === 'start' ? { permissionMode } : {}),
         ...(language ? { language } : {}),
       })
       useSuggestionsStore.getState().receive(view)
@@ -284,7 +306,32 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         preview={
           <div className="flex min-w-0 flex-col gap-3">
             <Chart card={card} agent={agent} />
-            {save ? <SaveFacts card={card} /> : !failed && !starting && <Facts card={card} />}
+            {save ? (
+              <SaveFacts card={card} />
+            ) : (
+              !failed &&
+              !starting && (
+                <Facts
+                  card={card}
+                  sourceAgentId={summary?.agentId ?? card.agentId}
+                  sourceConfig={config}
+                  permissionMode={permissionMode}
+                  onPermissionModeChange={setPermissionMode}
+                  disabled={away}
+                />
+              )
+            )}
+            {failed && !save && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-secondary">
+                <PermissionPicker
+                  sourceAgentId={summary?.agentId ?? card.agentId}
+                  sourceConfig={config}
+                  value={permissionMode}
+                  onChange={setPermissionMode}
+                  disabled={away}
+                />
+              </div>
+            )}
             {waiting && card.tools.length > 0 && !save && (
               <Tools tools={card.tools} onBlocked={setBlocked} />
             )}
@@ -382,14 +429,28 @@ function rough(ms: number): string {
   return runningFor(Math.max(step, Math.round(minutes / step) * step) * 60_000)
 }
 
-function Facts({ card }: { card: WorkflowSuggestion }) {
+function Facts({
+  card,
+  sourceAgentId,
+  sourceConfig,
+  permissionMode,
+  onPermissionModeChange,
+  disabled,
+}: {
+  card: WorkflowSuggestion
+  sourceAgentId: AgentId
+  sourceConfig: readonly ConfigOption[] | undefined
+  permissionMode: WorkflowPermissionMode | 'inherit'
+  onPermissionModeChange: (next: WorkflowPermissionMode | 'inherit') => void
+  disabled: boolean
+}) {
   const { t } = useTranslation('session')
   const steps = card.workflow.steps
   const agents = steps.filter((s) => s.by === 'agent').length
   const branches = steps.some((s) => s.outcomes.some((o) => o.to.length > 1))
   const { pastMs, worktree } = card.facts
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-secondary">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-secondary">
       <Fact icon={Clock01Icon}>
         {pastMs === null
           ? t('workflow.card.firstRun')
@@ -403,7 +464,127 @@ function Facts({ card }: { card: WorkflowSuggestion }) {
           {worktree ? t('workflow.card.worktree') : t('workflow.card.projectFolder')}
         </Fact>
       )}
+      <PermissionPicker
+        sourceAgentId={sourceAgentId}
+        sourceConfig={sourceConfig}
+        value={permissionMode}
+        onChange={onPermissionModeChange}
+        disabled={disabled}
+      />
     </div>
+  )
+}
+
+function PermissionPicker({
+  sourceAgentId,
+  sourceConfig,
+  value,
+  onChange,
+  disabled,
+}: {
+  sourceAgentId: AgentId
+  sourceConfig: readonly ConfigOption[] | undefined
+  value: WorkflowPermissionMode | 'inherit'
+  onChange: (next: WorkflowPermissionMode | 'inherit') => void
+  disabled: boolean
+}) {
+  const { t } = useTranslation('session')
+  const effective = sourceConfig ? effectiveModeOf(sourceAgentId, sourceConfig) : null
+  const inheritedName = effective
+    ? effective.planning
+      ? t('workflow.permission.modes.ask.name')
+      : (sourceConfig
+          ?.find((o) => o.id === effective.optionId)
+          ?.choices?.find((c) => c.value === effective.value)?.name ?? effective.value)
+    : null
+  const inheritedLook = effective
+    ? modeLook(effective.planning ? 'default' : effective.value)
+    : 'asks'
+  const activeLook = value === 'inherit' ? inheritedLook : modeLook(value)
+  const isFull =
+    value === 'full-access' ||
+    (value === 'inherit' &&
+      effective !== null &&
+      !effective.planning &&
+      isFullAccessMode(effective.value))
+  const triggerLabel =
+    value === 'inherit'
+      ? inheritedName
+        ? t('workflow.permission.inheritBadge', { mode: inheritedName })
+        : t('workflow.permission.inherit')
+      : t(`workflow.permission.modes.${value}.name`)
+  const inheritHint = inheritedName
+    ? t('workflow.permission.inheritHintNamed', { mode: inheritedName })
+    : t('workflow.permission.inheritHintDefault')
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={t('workflow.permission.label')}
+            className={cn(
+              'inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-(--thread-line) bg-card px-2 py-0.5 text-meta transition-colors hover:text-primary disabled:opacity-50',
+              isFull ? 'text-danger hover:text-danger' : 'text-secondary',
+            )}
+          />
+        }
+      >
+        <Glyph
+          icon={MODE_GLYPH[activeLook]}
+          size={13}
+          className={cn('shrink-0', isFull ? 'text-danger' : 'text-tertiary')}
+        />
+        <span className="min-w-0 truncate">{triggerLabel}</span>
+        <Glyph icon={ArrowDown01Icon} size={11} className="shrink-0 text-tertiary" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-76">
+        <DropdownMenuLabel>{t('workflow.permission.label')}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next) => {
+            const str = String(next)
+            if (str === 'inherit' || isWorkflowPermissionMode(str)) onChange(str)
+          }}
+        >
+          <DropdownMenuRadioItem value="inherit" closeOnClick className="py-1.5">
+            <Glyph
+              icon={MODE_GLYPH[inheritedLook]}
+              size={14}
+              className="mt-0.5 shrink-0 self-start text-icon"
+            />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate font-medium">{t('workflow.permission.inherit')}</span>
+              <span className="truncate text-meta text-tertiary">{inheritHint}</span>
+            </span>
+          </DropdownMenuRadioItem>
+          <DropdownMenuSeparator />
+          {WORKFLOW_PERMISSION_MODES.map((level) => {
+            const look = modeLook(level)
+            const danger = look === 'full'
+            return (
+              <DropdownMenuRadioItem key={level} value={level} closeOnClick className="py-1.5">
+                <Glyph
+                  icon={MODE_GLYPH[look]}
+                  size={14}
+                  className={cn('mt-0.5 shrink-0 self-start', danger ? 'text-danger' : 'text-icon')}
+                />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className={cn('truncate font-medium', danger && 'text-danger')}>
+                    {t(`workflow.permission.modes.${level}.name`)}
+                  </span>
+                  <span className="truncate text-meta text-tertiary">
+                    {t(`workflow.permission.modes.${level}.description`)}
+                  </span>
+                </span>
+              </DropdownMenuRadioItem>
+            )
+          })}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

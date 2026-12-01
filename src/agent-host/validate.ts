@@ -77,6 +77,7 @@ import {
 import { catalogSkillId, skillRepositoryId, type SkillSource } from '@shared/marketplace'
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
+import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
@@ -761,6 +762,13 @@ function stepPicks(value: unknown): Record<string, StepPick> {
   return out
 }
 
+function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'inherit' | undefined {
+  const value = o.permissionMode
+  if (value === undefined) return undefined
+  if (value === 'inherit' || isWorkflowPermissionMode(value)) return value
+  throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   const pace = o.pace
@@ -768,6 +776,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const title = optionalString(o, 'title', TASK_TITLE_CHARS)
   const paceReason = optionalNote(o, 'paceReason', PICK_REASON_CHARS)
   const from = o.from === undefined ? undefined : { sessionId: sessionId(fields(o.from)) }
+  const permissionMode = optionalWorkflowPermissionMode(o)
   const language = optionalLanguageTag(o)
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
@@ -778,6 +787,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(paceReason === undefined ? {} : { paceReason }),
     agentId: agentId(o),
     options: configValues(o.options ?? {}),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
@@ -806,12 +816,14 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
   if (!SUGGESTION_ANSWERS.has(o.answer)) {
     throw invalidParams('answer must be start, decline, another, reconsider, save or not_save')
   }
+  const permissionMode = optionalWorkflowPermissionMode(o)
   const language = optionalLanguageTag(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(language === undefined ? {} : { language }),
   }
 }

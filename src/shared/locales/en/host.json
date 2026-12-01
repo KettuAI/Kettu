@@ -723,7 +723,10 @@
       "keepPlanning": "Keep planning"
     },
     "allowEdit": "Allow this edit",
-    "acceptEdits": "Allow all edits in this session"
+    "acceptEdits": "Allow all edits in this session",
+    "allowSession": "Always allow in this session",
+    "allowSessionMode": "Switch this session to {{mode}}",
+    "allowSessionDescription": "Allow tool requests for the rest of this session"
   },
   "content": {
     "audioTooLarge": "Audio, {{size}}, too large to show",

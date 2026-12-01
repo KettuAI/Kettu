@@ -294,6 +294,9 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     arrows: arrowsOf(task),
     needs: needsOf(task),
     from: task.from ? { ...task.from } : null,
+    ...(task.permission !== undefined
+      ? { permission: task.permission ? { ...task.permission } : null }
+      : {}),
     deliverables: deliverablesOf(task, pullRequests),
   }
 }

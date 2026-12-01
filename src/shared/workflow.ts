@@ -4,6 +4,7 @@
 
 import { isAgentId } from './agents'
 import type { CatalogServer, SkillSource } from './marketplace'
+import type { TaskPermissionPolicy, WorkflowPermissionMode } from './permission-modes'
 import type { AgentId } from './thread'
 
 export const WORKFLOW_FORMAT = 1
@@ -451,6 +452,8 @@ export interface TaskView extends TaskSummary {
   needs: TaskNeed[]
   /** The session whose agent suggested it, when it came from a suggestion card. */
   from: { sessionId: string } | null
+  /** Task-level permission policy applied across steps; absent from an older host. */
+  permission?: TaskPermissionPolicy | null
   /** What it delivered so far; absent from an older host. */
   deliverables?: TaskDeliverable[]
 }
@@ -465,6 +468,12 @@ export interface TaskStart {
   /** The first step's agent and its option values, as New session's tray chose them. */
   agentId: AgentId
   options: Record<string, string | boolean>
+  /**
+   * Explicit task-level permission mode override, or `'inherit'` to inherit the originating
+   * session's effective permission mode. When omitted, tasks started from a session inherit that
+   * session's effective mode while tasks from New session use any mode in `options` or defaults.
+   */
+  permissionMode?: WorkflowPermissionMode | 'inherit'
   /** Who does steps for this task only, by step id. */
   pins?: Record<string, StepPick>
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */

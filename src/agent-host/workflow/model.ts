@@ -2,6 +2,7 @@
 // host writes these records; the check on reading guards what the engine relies on.
 
 import { isAgentId } from '@shared/agents'
+import { isTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
 import {
   DELIVERABLE_DETAIL_CHARS,
   DELIVERABLE_PATH_CHARS,
@@ -118,6 +119,8 @@ export interface TaskRecord {
   paceReason: string | null
   /** The first step's agent and the tray's option values for it. */
   first: { agentId: AgentId; options: Record<string, string | boolean> }
+  /** Task-level permission policy applied across steps; absent from records stored before it. */
+  permission?: TaskPermissionPolicy | null
   pins: Record<string, StepPick>
   status: TaskStatus
   end: TaskEnd | null
@@ -398,6 +401,9 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     isRecord(first) &&
     isAgentId(first.agentId) &&
     isRecord(first.options) &&
+    (value.permission === undefined ||
+      value.permission === null ||
+      isTaskPermissionPolicy(value.permission)) &&
     isRecord(value.pins) &&
     Object.values(value.pins).every(isStepPick) &&
     STATUSES.has(value.status) &&
