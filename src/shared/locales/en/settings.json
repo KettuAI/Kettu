@@ -2009,6 +2009,7 @@
       "signed_out": "This code reaches its host through the Kettu relay, which needs a Kettu account. Sign in here in Settings › Account, then try again.",
       "self": "This is this computer’s own pairing code. To connect another device to this computer, scan or paste it on that device.",
       "other_host": "This pairing link is for a different computer, not {{name}}. Open Add device on {{name}} and paste that link instead.",
+      "device_limit": "Your account has reached its device limit. Sign out an existing device or upgrade your plan, then try again.",
       "update_client": "Kettu on this computer is too old for this host. Update it and try again.",
       "update_host": "Kettu on the host is too old for this computer. Update it there and try again.",
       "retry": "Retry",

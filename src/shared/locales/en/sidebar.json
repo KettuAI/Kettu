@@ -749,6 +749,8 @@
     "notNow": "Not now",
     "kind": {
       "ios": "iPhone",
+      "android": "Android phone",
+      "harmonyos": "HarmonyOS phone",
       "web": "browser",
       "desktop": "other computer",
       "daemon": "other computer"

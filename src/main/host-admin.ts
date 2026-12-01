@@ -22,6 +22,8 @@ import {
   isHostAdminMethod,
   readOnlyHostKeys,
   splitSettingsPatch,
+  type AccountAttachParams,
+  type AccountAttachResult,
   type DeviceReport,
   type DiagnosticsStatus,
   type DiagnosticsStopRecordingResult,
@@ -34,6 +36,7 @@ import {
   type JoinedDevice,
   type JoinedVia,
 } from '@shared/remote/host-admin'
+import { isAccountId } from '@shared/remote/protocol'
 import type { PairingState } from '@shared/remote/pairing'
 import { parseReportRequest, type ReportRequest, type ReportSubmitResult } from '@shared/report'
 import type { RemoteStatus } from '@shared/remote/status'
@@ -260,6 +263,8 @@ export interface HostAdminDeps {
   report?: (request: ReportRequest) => Promise<DeviceReport>
   /** Submits a bundle `report` gave, with the host's own sign-in. */
   submitReport?: (ref: string) => Promise<ReportSubmitResult>
+  /** 为未登录的 daemon 挂载代签发账号凭证；桌面端不提供此回调，直接返回 unsupported。 */
+  attachAccount?: (params: AccountAttachParams) => Promise<AccountAttachResult>
   /** Remote access is always on, as under the daemon, so a device may not turn it off. */
   remoteAlwaysOn?: boolean
   /** Kettu's cloud services have no switch on this host, as under the daemon, so they stay on. */
@@ -845,6 +850,40 @@ export class HostAdmin {
         const { ref } = fields(params)
         if (typeof ref !== 'string' || ref.length > 100) throw invalid("ref must be a bundle's id")
         return this.deps.submitReport(ref)
+      }
+      case 'account.attach': {
+        const record = fields(params)
+        const account = fields(record.account)
+        const id = account.id
+        const email = account.email
+        const name = account.name
+        const avatarUrl = account.avatarUrl
+        const subscription = record.subscription
+        const refreshToken = record.refreshToken
+        if (
+          !isAccountId(id) ||
+          typeof email !== 'string' ||
+          email.length === 0 ||
+          email.length > 320 ||
+          (name !== null && (typeof name !== 'string' || name.length > 100)) ||
+          (avatarUrl !== null && (typeof avatarUrl !== 'string' || avatarUrl.length > 2048)) ||
+          typeof subscription !== 'string' ||
+          subscription.length === 0 ||
+          subscription.length > 64 ||
+          typeof refreshToken !== 'string' ||
+          refreshToken.length === 0 ||
+          refreshToken.length > 4096
+        ) {
+          throw invalid('account.attach params are invalid')
+        }
+        if (!this.deps.attachAccount) {
+          return { status: 'unsupported', accountId: null, clientId: null }
+        }
+        return this.deps.attachAccount({
+          account: { id, email, name, avatarUrl },
+          subscription,
+          refreshToken,
+        })
       }
     }
   }

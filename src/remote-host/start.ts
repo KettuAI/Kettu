@@ -5,8 +5,11 @@
 
 import os from 'node:os'
 import path from 'node:path'
+import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
   AdminAnswer,
+  DaemonClientMeta,
+  DelegateDaemonAnswer,
   HostActivitySnapshot,
   MainToRemoteHost,
   OwnRelayInit,
@@ -22,7 +25,7 @@ import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { isPortError } from '@shared/port-rpc'
 import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
-import { isAccountId } from '@shared/remote/protocol'
+import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
 import { parseSshAddress, parseSshManageAction, type SshManageResult } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
@@ -81,6 +84,9 @@ import { clearUploads } from './uploads'
 
 /** How long an owner's call may wait for the parent, which may reach the network for it. */
 const ADMIN_TIMEOUT_MS = 60_000
+
+/** 向父进程请求代签发 daemon 凭证的超时时间。 */
+const DELEGATE_DAEMON_TIMEOUT_MS = 30_000
 
 /** How long reading a relay's region list may take. */
 const RELAY_INFO_TIMEOUT_MS = 15_000
@@ -224,8 +230,33 @@ export function startRemoteHost(
   let discoverable = false
   // The Kettu account this computer is signed in to, as a host and as a device alike.
   let account: string | null = null
+  // 仅 daemon 主机在 init 中传入的静态系统与用户元数据。
+  let daemonInfo: DaemonClientMeta | null = null
   const adminCalls = new Map<number, (answer: AdminAnswer) => void>()
   let nextAdminCall = 1
+  const delegateCalls = new Map<number, (answer: DelegateDaemonAnswer) => void>()
+  let nextDelegateCall = 1
+
+  /** 向父进程请求为未登录 daemon 代签发独立凭证，超时后按失败返回。 */
+  function delegateDaemon(
+    clientInfo: WelcomeDaemonClientInfo,
+    mode: DaemonDelegationMode,
+  ): Promise<DelegateDaemonAnswer> {
+    const requestId = nextDelegateCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(
+        () => finish({ ok: false, reason: 'network' }),
+        DELEGATE_DAEMON_TIMEOUT_MS,
+      )
+      const finish = (answer: DelegateDaemonAnswer): void => {
+        clearTimeout(timer)
+        delegateCalls.delete(requestId)
+        resolve(answer)
+      }
+      delegateCalls.set(requestId, finish)
+      send({ type: 'remote-host:delegate-daemon', requestId, clientInfo, mode })
+    })
+  }
 
   /** Asks the parent to run an owner's call; answered with an error when it does not in time. */
   function admin(deviceId: string, method: HostAdminMethod, params: unknown): Promise<AdminAnswer> {
@@ -362,6 +393,22 @@ export function startRemoteHost(
       relay: onRelay,
       relayId: () => relayId,
       reverseHosts: () => init?.reverseHosts === true && client !== null,
+      ...(daemonInfo
+        ? {
+            daemon: () => ({
+              // 仅在启用自建中继且关闭官方中继时视为纯自建豁免。
+              ownRelayOnly: ownRelay !== null && !relayEnabled,
+              clientInfo: {
+                kind: 'daemon' as const,
+                name: (hostName || systemName || 'Kettu Daemon').slice(0, 100),
+                os: daemonInfo!.os,
+                arch: daemonInfo!.arch,
+                version: appVersion,
+                ...(daemonInfo!.user ? { user: daemonInfo!.user } : {}),
+              },
+            }),
+          }
+        : {}),
       joined: (device, via) => {
         const { id, name, platform } = device
         send({ type: 'remote-host:device-joined', device: { id, name, platform }, via })
@@ -686,6 +733,11 @@ export function startRemoteHost(
           return added !== null
         },
       },
+      daemonAccount: {
+        delegate: delegateDaemon,
+        revoke: (refreshToken) => send({ type: 'remote-host:revoke-daemon', refreshToken }),
+        check: () => send({ type: 'remote-host:account-check' }),
+      },
       isForwardPortReserved: (port) => {
         const direct = live?.direct.status
         if (direct?.state === 'listening' && direct.port === port) return true
@@ -724,6 +776,21 @@ export function startRemoteHost(
     }
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
+    if (
+      message.daemonInfo &&
+      typeof message.daemonInfo.os === 'string' &&
+      message.daemonInfo.os.length > 0 &&
+      typeof message.daemonInfo.arch === 'string' &&
+      message.daemonInfo.arch.length > 0
+    ) {
+      daemonInfo = {
+        os: message.daemonInfo.os,
+        arch: message.daemonInfo.arch,
+        ...(typeof message.daemonInfo.user === 'string' && message.daemonInfo.user.length > 0
+          ? { user: message.daemonInfo.user }
+          : {}),
+      }
+    }
     if (message.relay && typeof message.relay.url === 'string') {
       relayUrl = message.relay.url
       ownRelay = ownOf(message.relay.own)
@@ -1082,6 +1149,27 @@ export function startRemoteHost(
               : { code: 'internal', message: t('remote.hostCouldNotAnswer') },
           })
         } else answer({ result: message.result })
+        break
+      }
+      case 'remote-host:daemon-delegated': {
+        const answer = delegateCalls.get(message.requestId)
+        if (!answer) break
+        if (message.ok) {
+          answer({
+            ok: true,
+            familyId: message.familyId,
+            account: message.account,
+            subscription: message.subscription,
+            refreshToken: message.refreshToken,
+          })
+        } else {
+          answer({
+            ok: false,
+            reason: message.reason,
+            ...(message.devices !== undefined ? { devices: message.devices } : {}),
+            ...(message.maxDevices !== undefined ? { maxDevices: message.maxDevices } : {}),
+          })
+        }
         break
       }
       case 'remote-host:admin-event': {

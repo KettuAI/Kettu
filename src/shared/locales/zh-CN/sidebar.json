@@ -679,6 +679,8 @@
     "notNow": "以后再说",
     "kind": {
       "ios": "iPhone",
+      "android": "Android 手机",
+      "harmonyos": "鸿蒙手机",
       "web": "浏览器",
       "desktop": "另一台电脑",
       "daemon": "另一台电脑"

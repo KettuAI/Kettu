@@ -127,7 +127,7 @@ export interface RemoteOffer {
   /** The client's sign-in at the account service. */
   clientId: string
   name: string
-  kind: 'ios' | 'web' | 'desktop' | 'daemon'
+  kind: 'ios' | 'android' | 'harmonyos' | 'web' | 'desktop' | 'daemon'
 }
 
 /** How recently a computer the relay does not list used the account to count as on. */

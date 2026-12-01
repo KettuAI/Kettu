@@ -63,6 +63,8 @@ export interface DaemonAdminOptions {
   report?: HostAdminDeps['report']
   /** Submits a bundle `report` gave, with the daemon's sign-in. */
   submitReport?: HostAdminDeps['submitReport']
+  /** 为未登录的 daemon 挂载代签发账号凭证。 */
+  attachAccount?: HostAdminDeps['attachAccount']
   /** Daemon diagnostics state and verbose record cleanup (no desktop recording or restart). */
   diagnostics?: HostAdminDeps['diagnostics']
   /** Remote self-updater when this daemon runs as an install-script service. */
@@ -98,6 +100,7 @@ export async function startDaemonAdmin({
   home = os.homedir(),
   report,
   submitReport,
+  attachAccount,
   diagnostics,
   updates = null,
   marketKeys,
@@ -211,6 +214,7 @@ export async function startDaemonAdmin({
     cloudAlwaysOn: true,
     report,
     submitReport,
+    attachAccount,
     send: (event, deviceId, except) => hosts.adminEvent(event, deviceId, except),
   })
   settings.onChange((next, changed) => {

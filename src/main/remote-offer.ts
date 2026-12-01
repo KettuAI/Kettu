@@ -10,7 +10,13 @@ import type { RemoteOffer } from '@shared/remote/discovery'
 export const OFFER_CHECK_MS = 10 * 60_000
 
 /** The kinds of client that use another computer: phones, tablets, browsers and desktop apps. */
-const USERS: ReadonlySet<AccountClient['kind']> = new Set(['ios', 'web', 'desktop'])
+const USERS: ReadonlySet<AccountClient['kind']> = new Set([
+  'ios',
+  'android',
+  'harmonyos',
+  'web',
+  'desktop',
+])
 
 export interface RemoteOffersOptions {
   /** Signed in with Kettu's services on, remote access off and no paired device. */
