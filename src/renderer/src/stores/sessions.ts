@@ -591,6 +591,40 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   },
 }))
 
+/**
+ * Updates a session's unread attention state optimistically in the local store and persists the
+ * change through its owning host, rolling back only if the host request fails while the
+ * optimistic value still stands.
+ */
+export async function markSessionUnread(sessionId: string, unread: boolean): Promise<void> {
+  const prev = useSessionsStore.getState().byId[sessionId]
+  const target = unread ? 'unread' : 'none'
+  const optimistic =
+    prev !== undefined &&
+    ((unread && prev.attention === 'none') || (!unread && prev.attention === 'unread'))
+  if (optimistic) {
+    useSessionsStore.getState().upsert({ ...prev, attention: target })
+  }
+  try {
+    await host('sessions.markUnread', { sessionId, unread })
+  } catch (error) {
+    if (optimistic) {
+      const current = useSessionsStore.getState().byId[sessionId]
+      if (current && current.attention === target) {
+        useSessionsStore.getState().upsert({ ...current, attention: prev.attention })
+      }
+    }
+    throw error
+  }
+}
+
+/** Marks multiple sessions as read in parallel, settling each host update independently. */
+export async function markSessionsRead(sessionIds: readonly string[]): Promise<void> {
+  const unique = [...new Set(sessionIds)]
+  if (unique.length === 0) return
+  await Promise.allSettled(unique.map((sessionId) => markSessionUnread(sessionId, false)))
+}
+
 /** Whether a folder is the scratch folder of a session started with No project. */
 export function isScratchFolder(byId: Record<string, SessionSummary>, path: string): boolean {
   return Object.values(byId).some((s) => s.scratch && s.projectPath === path)

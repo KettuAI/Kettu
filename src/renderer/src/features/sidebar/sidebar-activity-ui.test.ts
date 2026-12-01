@@ -22,6 +22,42 @@ let mockIsMac = true
 let mockLocale: 'en' | 'zh-CN' = 'en'
 const recordedButtons: RecordedButton[] = []
 const recordedRows: RecordedSessionRow[] = []
+const hostMock = vi.fn().mockResolvedValue(undefined)
+
+function recordNativeButton(type: unknown, props: unknown): void {
+  if (type === 'button' && props && typeof props === 'object') {
+    const attrs = props as Record<string, unknown>
+    if (typeof attrs.onClick === 'function') {
+      recordedButtons.push({ attrs, onClick: attrs.onClick as () => void })
+    }
+  }
+}
+
+vi.mock('react/jsx-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react/jsx-runtime')>()
+  return {
+    ...actual,
+    jsx: ((type: unknown, props: unknown, key?: unknown) => {
+      recordNativeButton(type, props)
+      return (actual.jsx as (...args: unknown[]) => unknown)(type, props, key)
+    }) as typeof actual.jsx,
+    jsxs: ((type: unknown, props: unknown, key?: unknown) => {
+      recordNativeButton(type, props)
+      return (actual.jsxs as (...args: unknown[]) => unknown)(type, props, key)
+    }) as typeof actual.jsxs,
+  }
+})
+
+vi.mock('react/jsx-dev-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react/jsx-dev-runtime')>()
+  return {
+    ...actual,
+    jsxDEV: ((type: unknown, props: unknown, ...rest: unknown[]) => {
+      recordNativeButton(type, props)
+      return (actual.jsxDEV as (...args: unknown[]) => unknown)(type, props, ...rest)
+    }) as typeof actual.jsxDEV,
+  }
+})
 
 function lookup(
   catalog: Record<string, unknown>,
@@ -105,6 +141,7 @@ vi.mock('@renderer/lib/platform', () => ({
   },
   isWeb: false,
   hasBand: false,
+  menuCollisionPadding: 8,
   formatShortcut: (shortcut: string) =>
     mockIsMac ? shortcut.replace('Mod+', '⌘') : shortcut.replace('Mod+', 'Ctrl+'),
 }))
@@ -116,7 +153,7 @@ vi.mock('@renderer/lib/storage', () => ({
 
 vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => String(error),
-  host: vi.fn(),
+  host: (...args: unknown[]) => hostMock(...args),
   hostAt: vi.fn(),
 }))
 
@@ -178,13 +215,16 @@ vi.mock('./session-row', () => ({
     node,
     tabStopId,
     context,
+    onOpen: onRowOpen,
   }: {
     node: { summary: SessionSummary }
     tabStopId: string | null
     context?: string
+    onOpen?: (summary: SessionSummary) => void
   }) => {
     const onOpen = () => {
       openSession(node.summary.id, node.summary.projectPath)
+      onRowOpen?.(node.summary)
     }
     recordedRows.push({
       sessionId: node.summary.id,
@@ -215,9 +255,10 @@ vi.mock('./host-label', () => ({
 }))
 
 import { AppShell } from '@renderer/components/affect/app-shell'
+import { createLayout } from '@renderer/features/split/layout'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { markSessionUnread, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, setSidebarView, showSearch, useViewStore } from '@renderer/stores/view'
 import { SidebarList } from './app-sidebar'
 import { SidebarHeadActions } from './sidebar-head-actions'
@@ -259,11 +300,15 @@ beforeEach(() => {
   mockLocale = 'en'
   recordedButtons.length = 0
   recordedRows.length = 0
+  hostMock.mockReset()
+  hostMock.mockResolvedValue(undefined)
   useSessionsStore.setState({ byId: {}, loaded: true, error: null })
   useProjectsStore.setState({ projects: [], noProjects: {}, loaded: true, error: null })
   useHostsStore.setState({ status: null, kept: [] })
   useViewStore.setState({
     main: { kind: 'launch' },
+    layout: createLayout(),
+    visiblePanes: [],
     searchOpen: false,
     searchInit: null,
     sidebarView: 'projects',
@@ -412,5 +457,188 @@ describe('SidebarList Activity view rendering and interactions (#2563)', () => {
     expect(zhHtml).toContain(zhSidebar.activity.emptyTitle)
     expect(zhHtml).toContain(zhSidebar.activity.backToProjects)
     showSearch(false)
+  })
+})
+
+describe('Activity Recently completed section and unread dot (#3448)', () => {
+  it('shows the unread blue dot and localized summary on the Activity button when completed unread sessions exist', () => {
+    useProjectsStore.setState({ projects: [fakeProject('/work/kettu', 'Kettu')], loaded: true })
+    useSessionsStore.setState({
+      byId: {
+        done1: fakeSession('done1', {
+          title: 'Finished refactor',
+          status: 'ready',
+          attention: 'unread',
+          updatedAt: 500,
+        }),
+        done2: fakeSession('done2', {
+          title: 'Finished tests',
+          status: 'ready',
+          attention: 'unread',
+          updatedAt: 400,
+        }),
+      },
+      loaded: true,
+    })
+
+    const enHtml = renderToStaticMarkup(createElement(SidebarHeadActions))
+    expect(enHtml).toContain('data-activity-unread=""')
+    expect(enHtml).toContain('data-activity-dot="completed"')
+    expect(enHtml).toContain('bg-(--shell-accent)')
+    expect(enHtml).toContain('aria-description="2 recently completed"')
+
+    mockLocale = 'zh-CN'
+    const zhHtml = renderToStaticMarkup(createElement(SidebarHeadActions))
+    expect(zhHtml).toContain('data-activity-dot="completed"')
+    expect(zhHtml).toContain('aria-description="2 个刚完成"')
+  })
+
+  it('keeps recently completed unread sessions in Activity and removes an item once opened and marked read', async () => {
+    useProjectsStore.setState({
+      projects: [fakeProject('/work/kettu', 'Kettu'), fakeProject('/work/docs', 'Docs')],
+      loaded: true,
+    })
+    useSessionsStore.setState({
+      byId: {
+        run: fakeSession('run', {
+          title: 'Running task',
+          projectPath: '/work/kettu',
+          status: 'running',
+          phase: 'writing',
+          updatedAt: 300,
+        }),
+        done: fakeSession('done', {
+          title: 'Completed background task',
+          projectPath: '/work/docs',
+          status: 'ready',
+          attention: 'unread',
+          updatedAt: 400,
+        }),
+        read: fakeSession('read', {
+          title: 'Already read task',
+          projectPath: '/work/docs',
+          status: 'ready',
+          attention: 'none',
+          updatedAt: 900,
+        }),
+      },
+      loaded: true,
+    })
+    setSidebarView('activity')
+
+    const beforeHtml = renderToStaticMarkup(createElement(SidebarList))
+    expect(beforeHtml).toContain('data-activity-section="running"')
+    expect(beforeHtml).toContain('data-activity-section="completed"')
+    expect(beforeHtml).toContain(enSidebar.activity.completed)
+    expect(beforeHtml).toContain(enSidebar.activity.markAllRead)
+    expect(beforeHtml).toContain('Completed background task')
+    expect(beforeHtml).not.toContain('Already read task')
+    expect(beforeHtml).not.toContain('data-activity-empty=""')
+
+    const completedRow = recordedRows.find((row) => row.sessionId === 'done')
+    expect(completedRow).toBeDefined()
+    completedRow!.onOpen()
+    await Promise.resolve()
+
+    expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'done' })
+    expect(hostMock).toHaveBeenCalledWith('sessions.markUnread', {
+      sessionId: 'done',
+      unread: false,
+    })
+    expect(useSessionsStore.getState().byId.done?.attention).toBe('none')
+
+    // Even after navigating away to another session, the opened item stays cleared from Activity
+    // while remaining in the regular project list.
+    openSession('run', '/work/kettu')
+    recordedRows.length = 0
+    const afterHtml = renderToStaticMarkup(createElement(SidebarList))
+    expect(afterHtml).not.toContain('data-activity-section="completed"')
+    expect(afterHtml).not.toContain('Completed background task')
+    expect(afterHtml).toContain('Running task')
+
+    setSidebarView('projects')
+    recordedRows.length = 0
+    const projectsHtml = renderToStaticMarkup(createElement(SidebarList))
+    expect(projectsHtml).toContain('Completed background task')
+  })
+
+  it('does not show empty state when only recently completed items exist, and clears all via Mark all read', async () => {
+    useProjectsStore.setState({ projects: [fakeProject('/work/kettu', 'Kettu')], loaded: true })
+    useSessionsStore.setState({
+      byId: {
+        done1: fakeSession('done1', {
+          title: 'First completed',
+          status: 'ready',
+          attention: 'unread',
+          updatedAt: 500,
+        }),
+        done2: fakeSession('done2', {
+          title: 'Second completed',
+          status: 'ready',
+          attention: 'unread',
+          updatedAt: 400,
+        }),
+      },
+      loaded: true,
+    })
+    setSidebarView('activity')
+
+    const html = renderToStaticMarkup(createElement(SidebarList))
+    expect(html).not.toContain('data-activity-empty=""')
+    expect(html).toContain('data-activity-section="completed"')
+    expect(html).toContain('data-activity-mark-all-read=""')
+
+    const markAllBtn = recordedButtons.find((b) => 'data-activity-mark-all-read' in b.attrs)
+    expect(markAllBtn).toBeDefined()
+    markAllBtn!.onClick?.()
+    await Promise.resolve()
+
+    expect(hostMock).toHaveBeenCalledWith('sessions.markUnread', {
+      sessionId: 'done1',
+      unread: false,
+    })
+    expect(hostMock).toHaveBeenCalledWith('sessions.markUnread', {
+      sessionId: 'done2',
+      unread: false,
+    })
+    expect(useSessionsStore.getState().byId.done1?.attention).toBe('none')
+    expect(useSessionsStore.getState().byId.done2?.attention).toBe('none')
+
+    const clearedListHtml = renderToStaticMarkup(createElement(SidebarList))
+    expect(clearedListHtml).toContain('data-activity-empty=""')
+
+    const clearedHeadHtml = renderToStaticMarkup(createElement(SidebarHeadActions))
+    expect(clearedHeadHtml).not.toContain('data-activity-dot=')
+    expect(clearedHeadHtml).not.toContain('data-activity-unread=')
+
+    // Verify Simplified Chinese section title and Mark all read action label as well.
+    mockLocale = 'zh-CN'
+    useSessionsStore.setState({
+      byId: {
+        doneZh: fakeSession('doneZh', {
+          title: '已完成任务',
+          status: 'ready',
+          attention: 'unread',
+          updatedAt: 600,
+        }),
+      },
+      loaded: true,
+    })
+    const zhHtml = renderToStaticMarkup(createElement(SidebarList))
+    expect(zhHtml).toContain(zhSidebar.activity.completed)
+    expect(zhHtml).toContain(zhSidebar.activity.markAllRead)
+  })
+
+  it('rolls back optimistic read state if the host rejects sessions.markUnread', async () => {
+    useSessionsStore.setState({
+      byId: {
+        done: fakeSession('done', { status: 'ready', attention: 'unread', updatedAt: 500 }),
+      },
+      loaded: true,
+    })
+    hostMock.mockRejectedValueOnce(new Error('host offline'))
+
+    await expect(markSessionUnread('done', false)).rejects.toThrow('host offline')
+    expect(useSessionsStore.getState().byId.done?.attention).toBe('unread')
   })
 })
