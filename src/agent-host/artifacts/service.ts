@@ -761,10 +761,11 @@ export class ArtifactService {
     return grant?.gateway ? gatewayList(tools, grant.gated.size > 0) : tools
   }
 
-  /** 解析指定会话的身份与派生状态，用于 MCP 按角色裁剪工具暴露。 */
+  /** Resolves the caller session's role and flags for role-scoped MCP tool exposure. */
   private sessionRoleOf(sessionId: string | null): {
     origin: ToolSessionOrigin | null
     isDerived: boolean
+    routineAllowSubsessions?: boolean
   } {
     if (!sessionId) return { origin: null, isDerived: false }
     const info =
@@ -773,6 +774,9 @@ export class ArtifactService {
     return {
       origin: info.origin ?? 'user',
       isDerived: info.startedBy !== null,
+      ...(info.origin === 'routine'
+        ? { routineAllowSubsessions: info.routineAllowSubsessions === true }
+        : {}),
     }
   }
 
@@ -1562,7 +1566,10 @@ export class ArtifactService {
                 'stop_session, archive_session) or handoff_to_bot instead.',
             },
           ],
-          structuredContent: { code: 'not_allowed', message: `Tool "${name}" is not available in this session.` },
+          structuredContent: {
+            code: 'not_allowed',
+            message: `Tool "${name}" is not available in this session.`,
+          },
           isError: true,
         }
       }

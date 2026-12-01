@@ -2635,6 +2635,48 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates workflows.save and optional pace / autoAgent on tasks.start', () => {
+    expect(
+      posix['workflows.save']({
+        text: 'format: 1\nname: Demo\nsteps: []\n',
+        approve: true,
+      }),
+    ).toEqual({
+      text: 'format: 1\nname: Demo\nsteps: []\n',
+      approve: true,
+    })
+    expect(
+      posix['workflows.save']({
+        workflowId: 'demo-flow',
+        text: 'format: 1\nname: Demo\nsteps: []\n',
+      }),
+    ).toEqual({
+      workflowId: 'demo-flow',
+      text: 'format: 1\nname: Demo\nsteps: []\n',
+    })
+    rejects(() => posix['workflows.save']({ workflowId: '../bad', text: 'format: 1' }))
+    rejects(() => posix['workflows.save']({ text: 123 }))
+
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'codex',
+        autoAgent: true,
+      }),
+    ).toMatchObject({ pace: 'balanced', autoAgent: true })
+    rejects(() =>
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'codex',
+        autoAgent: 'yes',
+      }),
+    )
+  })
+
   it('validates sessions.recordRemoteDelegation payloads strictly', () => {
     const valid = posix['sessions.recordRemoteDelegation']
     expect(
@@ -3187,5 +3229,81 @@ describe('worktree requests', () => {
     rejects(() => posix['bots.show']({ botId: '' }))
     rejects(() => posix['bots.show']({}))
     rejects(() => posix['bots.show']({ botId: 123 }))
+  })
+
+  it('validates Routine permissionMode/allowSubsessions, Bot ownerPermissionMode, and sessions.create permissionMode', () => {
+    const routineBase = {
+      name: 'Nightly',
+      prompt: 'Check build',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+    }
+    expect(
+      posix['routines.create']({
+        ...routineBase,
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+      }),
+    ).toMatchObject({ permissionMode: 'full-access', allowSubsessions: true })
+    expect(
+      posix['routines.update']({
+        routineId: 'r-0123456789ab',
+        changes: { permissionMode: null, allowSubsessions: false },
+      }),
+    ).toEqual({
+      routineId: 'r-0123456789ab',
+      changes: { permissionMode: null, allowSubsessions: false },
+    })
+    rejects(() => posix['routines.create']({ ...routineBase, permissionMode: 'invalid' }))
+    rejects(() => posix['routines.create']({ ...routineBase, allowSubsessions: 'yes' }))
+
+    expect(
+      posix['bots.create']({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'codex',
+        ownerPermissionMode: 'auto',
+      }),
+    ).toMatchObject({ ownerPermissionMode: 'auto' })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { ownerPermissionMode: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { ownerPermissionMode: null },
+    })
+    rejects(() =>
+      posix['bots.create']({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'codex',
+        ownerPermissionMode: 'root',
+      }),
+    )
+
+    expect(
+      posix['sessions.create']({
+        agentId: 'claude-code',
+        projectPath: null,
+        permissionMode: 'full-access',
+      }),
+    ).toMatchObject({ permissionMode: 'full-access' })
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'claude-code',
+        projectPath: null,
+        permissionMode: 'invalid',
+      }),
+    )
   })
 })

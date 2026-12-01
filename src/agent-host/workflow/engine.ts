@@ -569,51 +569,6 @@ export class TaskEngine implements TaskSessionHooks {
   ): Promise<TaskView> {
     const resolved = given ?? (await this.deps.library.resolve(params.workflowId))
     const projectPath = await this.deps.resolveProject(params.projectPath)
-    const inheritedOptions = from
-      ? ((await this.deps.sourceOptions?.(from.sessionId, params.agentId)) ?? {})
-      : {}
-    const modeKey = modeOptionIdFor(params.agentId)
-    const unrankedModeKey =
-      modeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
-    const explicitModeValue =
-      modeKey !== null && typeof params.options[modeKey] === 'string'
-        ? (params.options[modeKey] as string)
-        : unrankedModeKey !== null
-          ? (params.options[unrankedModeKey] as string)
-          : typeof params.options[SYNTHETIC_MODE_ID] === 'string'
-            ? (params.options[SYNTHETIC_MODE_ID] as string)
-            : undefined
-    const codexPlanning =
-      harnessOf(params.agentId) === 'codex' &&
-      params.options[CODEX_COLLABORATION_OPTION_ID] === 'plan'
-    const strippedOptions: Record<string, string | boolean> = {}
-    for (const [id, value] of Object.entries(params.options)) {
-      if (
-        id === SYNTHETIC_MODE_ID ||
-        (modeKey !== null && id === modeKey) ||
-        (unrankedModeKey !== null && id === unrankedModeKey) ||
-        (codexPlanning && id === CODEX_COLLABORATION_OPTION_ID)
-      ) {
-        continue
-      }
-      strippedOptions[id] = value
-    }
-    const permission: TaskPermissionPolicy | null =
-      params.permissionMode !== undefined && params.permissionMode !== 'inherit'
-        ? explicitTaskPermission({ permissionMode: params.permissionMode })
-        : params.permissionMode !== 'inherit' && codexPlanning
-          ? explicitTaskPermission({ permissionMode: 'ask' })
-          : params.permissionMode !== 'inherit' && explicitModeValue !== undefined
-            ? explicitTaskPermission({ agentId: params.agentId, mode: explicitModeValue })
-            : from
-              ? ((await this.deps.sourcePermission?.(from.sessionId)) ?? null)
-              : null
-    const startOptions = mergeWorkflowOptions(
-      null,
-      params.agentId,
-      inheritedOptions,
-      strippedOptions,
-    )
     const first = resolved.workflow.steps[0]!
     const workflowPins = this.deps.library.pins(resolved.id)
     const firstHostSpec =
@@ -626,14 +581,83 @@ export class TaskEngine implements TaskSessionHooks {
         this.deps.remote?.selfHostId() ?? '',
         this.deps.remote?.selfHostName() ?? '',
       )
+    let effectiveAgentId = params.agentId
+    if (
+      params.autoAgent &&
+      first.by === 'agent' &&
+      !firstIsRemote &&
+      !params.pins?.[first.id] &&
+      !workflowPins[first.id]
+    ) {
+      const now = this.now()
+      const pool = this.deps
+        .agents()
+        .filter(
+          (a) =>
+            !a.disabled &&
+            !a.missing &&
+            a.kettu &&
+            this.deps.library.autoPick(a.id, a.apiKey).allowed &&
+            blockedFor(a, { agentId: a.id, model: null, effort: null }, first, now) === null,
+        )
+      const preferred = pool.find((a) => !a.apiKey) ?? pool[0]
+      if (preferred) effectiveAgentId = preferred.id
+    }
+    const inheritedOptions = from
+      ? ((await this.deps.sourceOptions?.(from.sessionId, effectiveAgentId)) ?? {})
+      : {}
+    const modeKey = modeOptionIdFor(effectiveAgentId)
+    const unrankedModeKey =
+      modeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
+    const explicitModeValue =
+      modeKey !== null && typeof params.options[modeKey] === 'string'
+        ? (params.options[modeKey] as string)
+        : unrankedModeKey !== null
+          ? (params.options[unrankedModeKey] as string)
+          : typeof params.options[SYNTHETIC_MODE_ID] === 'string'
+            ? (params.options[SYNTHETIC_MODE_ID] as string)
+            : undefined
+    const codexPlanning =
+      harnessOf(effectiveAgentId) === 'codex' &&
+      params.options[CODEX_COLLABORATION_OPTION_ID] === 'plan'
+    const strippedOptions: Record<string, string | boolean> = {}
+    if (effectiveAgentId === params.agentId) {
+      for (const [id, value] of Object.entries(params.options)) {
+        if (
+          id === SYNTHETIC_MODE_ID ||
+          (modeKey !== null && id === modeKey) ||
+          (unrankedModeKey !== null && id === unrankedModeKey) ||
+          (codexPlanning && id === CODEX_COLLABORATION_OPTION_ID)
+        ) {
+          continue
+        }
+        strippedOptions[id] = value
+      }
+    }
+    const permission: TaskPermissionPolicy | null =
+      params.permissionMode !== undefined && params.permissionMode !== 'inherit'
+        ? explicitTaskPermission({ permissionMode: params.permissionMode })
+        : params.permissionMode !== 'inherit' && codexPlanning
+          ? explicitTaskPermission({ permissionMode: 'ask' })
+          : params.permissionMode !== 'inherit' && explicitModeValue !== undefined
+            ? explicitTaskPermission({ agentId: effectiveAgentId, mode: explicitModeValue })
+            : from
+              ? ((await this.deps.sourcePermission?.(from.sessionId)) ?? null)
+              : null
+    const startOptions = mergeWorkflowOptions(
+      null,
+      effectiveAgentId,
+      inheritedOptions,
+      strippedOptions,
+    )
     if (first.by === 'agent' && !firstIsRemote) {
-      const pick = this.deps.pickOf(params.agentId, startOptions)
+      const pick = this.deps.pickOf(effectiveAgentId, startOptions)
       const agent = this.deps.agents().find((a) => a.id === pick.agentId)
       const blocked = blockedFor(agent, pick, first, this.now())
       if (blocked && blocked.kind === 'unusable') {
         throw new HostError(
           'restricted',
-          t('tasks.cannotStep', { agent: agent?.name ?? params.agentId }),
+          t('tasks.cannotStep', { agent: agent?.name ?? effectiveAgentId }),
         )
       }
     }
@@ -668,7 +692,7 @@ export class TaskEngine implements TaskSessionHooks {
               ...(params.worktree?.branch ? { branch: params.worktree.branch } : {}),
               text: params.text,
             },
-            { agentId: params.agentId, options: startOptions },
+            { agentId: effectiveAgentId, options: startOptions },
           )
         : null,
     ])
@@ -683,9 +707,9 @@ export class TaskEngine implements TaskSessionHooks {
       workflowSource: resolved.source,
       workflowHash: resolved.hash,
       workflow: resolved.workflow,
-      pace: params.pace,
+      pace: params.pace ?? 'balanced',
       paceReason: params.paceReason?.trim() || null,
-      first: { agentId: params.agentId, options: { ...startOptions } },
+      first: { agentId: effectiveAgentId, options: { ...startOptions } },
       ...(permission ? { permission } : {}),
       pins: structuredClone(params.pins ?? {}),
       status: 'running',

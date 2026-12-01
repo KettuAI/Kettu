@@ -54,14 +54,42 @@ export const RoutineChangeEntry = memo(function RoutineChangeEntry({
   )
 })
 
-type Field = 'name' | 'schedule' | 'project' | 'agent' | 'scope' | 'timeLimit' | 'enabled'
+type Field =
+  | 'name'
+  | 'schedule'
+  | 'project'
+  | 'agent'
+  | 'scope'
+  | 'permissionMode'
+  | 'allowSubsessions'
+  | 'timeLimit'
+  | 'enabled'
 
 /** Which rows each card lists, in order; a change lists only what differs, its name always. */
 const FIELDS: Record<RoutineAction, readonly Field[]> = {
-  create: ['name', 'schedule', 'project', 'agent', 'scope', 'timeLimit'],
-  update: ['name', 'enabled', 'schedule', 'project', 'agent', 'scope', 'timeLimit'],
+  create: [
+    'name',
+    'schedule',
+    'project',
+    'agent',
+    'scope',
+    'permissionMode',
+    'allowSubsessions',
+    'timeLimit',
+  ],
+  update: [
+    'name',
+    'enabled',
+    'schedule',
+    'project',
+    'agent',
+    'scope',
+    'permissionMode',
+    'allowSubsessions',
+    'timeLimit',
+  ],
   delete: ['name', 'schedule', 'project', 'agent'],
-  run: ['name', 'scope'],
+  run: ['name', 'scope', 'permissionMode', 'allowSubsessions'],
 }
 
 /** Words for a Routine's settings, in the window's language, for the session's host. */
@@ -88,6 +116,23 @@ function useWords(hostId: string | null) {
         return `${tr(`permission.level.${routine.scope.level}.name`)} · ${
           routine.scope.web ? t('routineChange.web') : t('routineChange.noWeb')
         }`
+      case 'permissionMode':
+        switch (routine.permissionMode) {
+          case 'ask':
+            return tr('permission.mode.ask')
+          case 'accept-edits':
+            return tr('permission.mode.acceptEdits')
+          case 'auto':
+            return tr('permission.mode.auto')
+          case 'full-access':
+            return tr('permission.mode.fullAccess')
+          default:
+            return tr('permission.mode.followScope')
+        }
+      case 'allowSubsessions':
+        return routine.allowSubsessions
+          ? tr('permission.allowSubsessions.allowed')
+          : tr('permission.allowSubsessions.blocked')
       case 'timeLimit':
         return minutesLabel(routine.timeLimitMinutes)
       case 'enabled':
@@ -106,6 +151,8 @@ function useLabels(): Record<Field | 'prompt', string> {
     project: tr('routine.project'),
     agent: tr('routine.agent'),
     scope: tr('routine.permissions'),
+    permissionMode: tr('permission.mode.name'),
+    allowSubsessions: tr('permission.allowSubsessions.cardLabel'),
     timeLimit: tr('routine.timeLimit'),
     prompt: tr('routine.prompt'),
   }
@@ -150,12 +197,21 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
   const words = useWords(hostId)
   const labels = useLabels()
   const { routine, before } = entry
-  const rows: { field: Field; from: string | null; to: string }[] = []
+  const rows: { field: Field; from: string | null; to: string; danger?: boolean }[] = []
   for (const field of FIELDS[entry.action]) {
+    if (!before) {
+      if (field === 'permissionMode' && !routine.permissionMode) continue
+      if (field === 'allowSubsessions' && !routine.allowSubsessions) continue
+    }
     const to = words(field, routine)
     const from = before ? words(field, before) : null
     if (before && field !== 'name' && from === to) continue
-    rows.push({ field, from: from === to ? null : from, to })
+    rows.push({
+      field,
+      from: from === to ? null : from,
+      to,
+      danger: field === 'permissionMode' && routine.permissionMode === 'full-access',
+    })
   }
   const promptChanged = before !== null && before.prompt !== routine.prompt
   const showPrompt = entry.action === 'create' || promptChanged
@@ -182,7 +238,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
                   </span>
                 </>
               )}
-              <ins>{row.to}</ins>
+              <ins data-danger={row.danger ? 'true' : undefined}>{row.to}</ins>
             </span>
           </li>
         ))}

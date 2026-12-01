@@ -7,9 +7,11 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   CommandLineIcon,
+  ComputerIcon,
   Delete02Icon,
   Flag02Icon,
   MoreHorizontalIcon,
+  PencilEdit02Icon,
   PlugSocketIcon,
   RefreshIcon,
   SparklesIcon,
@@ -45,8 +47,14 @@ import { errorCode, errorMessage } from '@renderer/lib/host'
 import { optionsOn, picksOf, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, openSettings, type MarketplaceTab } from '@renderer/stores/view'
+import {
+  openSession,
+  openSettings,
+  openWorkflowEditor,
+  type MarketplaceTab,
+} from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { homeShort } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
@@ -167,6 +175,16 @@ export function WorkflowListing({
         </span>
         <span className="k-mkt-head__act">
           <HeadUpdate entry={entry} name={name} tab={tab} />
+          {entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin' && (
+            <Button
+              size="md"
+              variant="secondary"
+              icon={<Icon icon={PencilEdit02Icon} size={14} />}
+              onClick={() => openWorkflowEditor(entry.id, scope.hostId)}
+            >
+              {t('workflow.editButton')}
+            </Button>
+          )}
           {state === 'ready' ? (
             <span className="k-mkt-head__on">
               <Icon icon={Tick02Icon} size={14} />
@@ -792,9 +810,16 @@ function StepRow({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
+  const others = useOtherHosts()
   const [open, setOpen] = useState(false)
   const tools = [...step.tools.mcp, ...step.tools.skills]
   const prompt = step.prompt.trim()
+  const pin = entry.pins[step.id] ?? null
+  const targetHost = pin?.host ?? step.host ?? null
+  const targetProject = pin?.project ?? step.project ?? null
+  const targetHostLabel = targetHost
+    ? (others.find((h) => h.id === targetHost || h.name === targetHost)?.name ?? targetHost)
+    : null
   return (
     <div className="k-workflow-steps__row" role="row">
       <span role="cell" className="k-workflow-steps__node">
@@ -856,6 +881,18 @@ function StepRow({
             {step.hint && <small>{t('workflow.steps.hint', { hint: step.hint })}</small>}
           </>
         )}
+        {(targetHostLabel || targetProject) && (
+          <small className="inline-flex items-center gap-1 text-link">
+            <Icon icon={ComputerIcon} size={12} />
+            <span>
+              {targetHostLabel && targetProject
+                ? `${targetHostLabel} · ${basename(targetProject)}`
+                : targetHostLabel
+                  ? t('workflow.steps.onHost', { host: targetHostLabel })
+                  : basename(targetProject!)}
+            </span>
+          </small>
+        )}
         {tools.length > 0 && <small>{t('workflow.steps.uses', { tools: tools.join(', ') })}</small>}
       </span>
       <span role="cell" className="k-workflow-steps__who">
@@ -884,8 +921,12 @@ function AutoMark() {
 /** A pin as text: the agent's mark, the model and the effort. */
 function PinLabel({ pick }: { pick: StepPick }) {
   const { hostId } = useHostScope()
+  const others = useOtherHosts()
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[pick.agentId])
   const names = pinNames(entry, pick)
+  const hostName = pick.host
+    ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
+    : null
   return (
     <span className="k-workflow-agent" title={agentName(pick.agentId, hostId)}>
       <AgentMark agent={pick.agentId} size={14} />
@@ -893,6 +934,7 @@ function PinLabel({ pick }: { pick: StepPick }) {
         {names.model ? splitName(names.model)[1] : agentName(pick.agentId, hostId)}
       </span>
       {names.effort && <span className="k-workflow-agent__effort">{names.effort}</span>}
+      {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )
 }

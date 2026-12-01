@@ -17,6 +17,11 @@ import {
 } from '@shared/git'
 import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
+import {
+  isTaskPermissionPolicy,
+  isWorkflowPermissionMode,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import type { SessionTaskRef } from '@shared/workflow'
 import {
@@ -425,6 +430,13 @@ export interface SessionRecord {
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
   /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
   sessionAlwaysAllow?: true
+  /**
+   * Persisted task/routine/owner-bot permission policy ceiling so sub-sessions started from this
+   * session inherit the right ceiling even after an idle release or host restart.
+   */
+  permissionPolicy?: TaskPermissionPolicy
+  /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
+  routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
   description: string | null
   branch: string | null
@@ -719,6 +731,16 @@ function routineOf(value: unknown): Routine | null {
     }
     options.push({ id: option.id, value: option.value })
   }
+  if (
+    value.permissionMode !== undefined &&
+    value.permissionMode !== null &&
+    !isWorkflowPermissionMode(value.permissionMode)
+  ) {
+    return null
+  }
+  if (value.allowSubsessions !== undefined && typeof value.allowSubsessions !== 'boolean') {
+    return null
+  }
   return {
     id,
     name,
@@ -729,6 +751,8 @@ function routineOf(value: unknown): Routine | null {
     options,
     trigger: { kind: 'schedule', schedule: value.trigger.schedule },
     scope: value.scope,
+    ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
+    ...(value.allowSubsessions !== undefined ? { allowSubsessions: value.allowSubsessions } : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
     enabled: value.enabled,
@@ -1405,6 +1429,12 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...routineRefOf(item.routine),
       ...taskRefOf(item.task),
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
+      ...(isTaskPermissionPolicy(item.permissionPolicy)
+        ? { permissionPolicy: item.permissionPolicy }
+        : {}),
+      ...(typeof item.routineAllowSubsessions === 'boolean'
+        ? { routineAllowSubsessions: item.routineAllowSubsessions }
+        : {}),
       ...botRefOf(item.bot),
       description: item.description,
       branch: item.branch,

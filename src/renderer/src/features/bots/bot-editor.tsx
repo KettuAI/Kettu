@@ -14,6 +14,7 @@ import {
   Delete02Icon,
   File01Icon,
   LaptopIcon,
+  LockKeyIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -45,6 +46,7 @@ import {
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { TIME_LIMITS, type PermissionScope, type TimeLimitMinutes } from '@shared/routines'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -212,6 +214,9 @@ export default function BotEditorPage({
   const [scope, setScope] = useState<PermissionScope>(
     existing?.scope ?? initialExample?.scope ?? { level: 'edit', web: true },
   )
+  const [ownerPermissionMode, setOwnerPermissionMode] = useState<WorkflowPermissionMode | null>(
+    existing?.ownerPermissionMode ?? null,
+  )
   const [maxConcurrent, setMaxConcurrent] = useState(
     existing?.limits.maxConcurrent ??
       initialExample?.limits.maxConcurrent ??
@@ -281,6 +286,7 @@ export default function BotEditorPage({
     setAvatar(spec.avatar)
     setPendingUpload(null)
     setScope(spec.scope)
+    setOwnerPermissionMode(null)
     setMaxConcurrent(spec.limits.maxConcurrent)
     setMaxDaily(spec.limits.maxDaily)
     setTimeLimitMinutes(spec.limits.timeLimitMinutes)
@@ -297,6 +303,7 @@ export default function BotEditorPage({
     setAvatar({ kind: 'preset', preset: 'architect', palette: 'fox' })
     setPendingUpload(null)
     setScope({ level: 'edit', web: true })
+    setOwnerPermissionMode(null)
     setMaxConcurrent(DEFAULT_BOT_LIMITS.maxConcurrent)
     setMaxDaily(DEFAULT_BOT_LIMITS.maxDaily)
     setTimeLimitMinutes(DEFAULT_BOT_LIMITS.timeLimitMinutes)
@@ -415,6 +422,7 @@ export default function BotEditorPage({
             authorizedHosts,
             unassignedTargetPolicy,
             scope,
+            ownerPermissionMode,
             limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
             roleMarkdown,
           })
@@ -428,6 +436,7 @@ export default function BotEditorPage({
             authorizedHosts,
             unassignedTargetPolicy,
             scope,
+            ...(ownerPermissionMode !== null ? { ownerPermissionMode } : {}),
             limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
             roleMarkdown,
           })
@@ -1221,6 +1230,125 @@ export default function BotEditorPage({
               <section className="kbe-card kbe-card--spaced">
                 <div className="kbe-row">
                   <span className="kbe-label">
+                    <b>{t('editor.ownerPermissionMode')}</b>
+                    <small>{t('editor.ownerPermissionModeNote')}</small>
+                  </span>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          data-tone={ownerPermissionMode === 'full-access' ? 'danger' : undefined}
+                          className="kbe-select-btn kbe-select-btn--mode"
+                          aria-label={t('editor.ownerPermissionMode')}
+                        />
+                      }
+                    >
+                      <span className="truncate">
+                        {ownerPermissionMode === 'ask'
+                          ? t('editor.ownerPermissionModeAsk')
+                          : ownerPermissionMode === 'accept-edits'
+                            ? t('editor.ownerPermissionModeAcceptEdits')
+                            : ownerPermissionMode === 'auto'
+                              ? t('editor.ownerPermissionModeAuto')
+                              : ownerPermissionMode === 'full-access'
+                                ? t('editor.ownerPermissionModeFullAccess')
+                                : t('editor.ownerPermissionModeFollow')}
+                      </span>
+                      <Glyph icon={ArrowDown01Icon} size={14} className="kbe-select-btn__chev" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-60">
+                      <DropdownMenuItem
+                        onClick={() => setOwnerPermissionMode(null)}
+                        className="flex items-center justify-between gap-3 py-1.5"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-[12.5px] font-medium text-primary">
+                            {t('editor.ownerPermissionModeFollow')}
+                          </span>
+                          <span className="block text-[11px] text-tertiary">
+                            {t('editor.ownerPermissionModeFollowDesc')}
+                          </span>
+                        </span>
+                        {ownerPermissionMode === null && (
+                          <Glyph
+                            icon={Tick02Icon}
+                            size={14}
+                            className="shrink-0 text-(--control-on)"
+                          />
+                        )}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      {[
+                        {
+                          value: 'ask' as const,
+                          label: t('editor.ownerPermissionModeAsk'),
+                          desc: t('editor.ownerPermissionModeAskDesc'),
+                          danger: false,
+                        },
+                        {
+                          value: 'accept-edits' as const,
+                          label: t('editor.ownerPermissionModeAcceptEdits'),
+                          desc: t('editor.ownerPermissionModeAcceptEditsDesc'),
+                          danger: false,
+                        },
+                        {
+                          value: 'auto' as const,
+                          label: t('editor.ownerPermissionModeAuto'),
+                          desc: t('editor.ownerPermissionModeAutoDesc'),
+                          danger: false,
+                        },
+                        {
+                          value: 'full-access' as const,
+                          label: t('editor.ownerPermissionModeFullAccess'),
+                          desc: t('editor.ownerPermissionModeFullAccessDesc'),
+                          danger: true,
+                        },
+                      ].map((opt) => (
+                        <DropdownMenuItem
+                          key={opt.value}
+                          onClick={() => setOwnerPermissionMode(opt.value)}
+                          className="flex items-center justify-between gap-3 py-1.5"
+                        >
+                          <span className="min-w-0">
+                            <span
+                              className={
+                                opt.danger
+                                  ? 'block text-[12.5px] font-medium text-(--danger)'
+                                  : 'block text-[12.5px] font-medium text-primary'
+                              }
+                            >
+                              {opt.label}
+                            </span>
+                            <span className="block text-[11px] text-tertiary">{opt.desc}</span>
+                          </span>
+                          {ownerPermissionMode === opt.value && (
+                            <Glyph
+                              icon={Tick02Icon}
+                              size={14}
+                              className="shrink-0 text-(--control-on)"
+                            />
+                          )}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+                {ownerPermissionMode === 'full-access' && (
+                  <div className="kbe-danger-banner" role="note">
+                    <Glyph icon={Alert02Icon} size={15} />
+                    <span>{t('editor.ownerPermissionModeFullWarning')}</span>
+                  </div>
+                )}
+                <div className="kbe-trust-strip">
+                  <Glyph icon={LockKeyIcon} size={13} />
+                  <span>{t('editor.ownerPermissionTrustNote')}</span>
+                </div>
+              </section>
+
+              <section className="kbe-card kbe-card--spaced">
+                <div className="kbe-row">
+                  <span className="kbe-label">
                     <b>{t('editor.maxConcurrent')}</b>
                     <small>{t('editor.maxConcurrentNote')}</small>
                   </span>
@@ -1470,6 +1598,20 @@ export default function BotEditorPage({
                     <b>
                       {t(`editor.scopeShort.${scope.level}`)} ·{' '}
                       {scope.web ? t('editor.previewWebOn') : t('editor.previewWebOff')}
+                    </b>
+                  </div>
+                  <div className="kbe-kv-row">
+                    <span>{t('editor.previewOwnerMode')}</span>
+                    <b data-danger={ownerPermissionMode === 'full-access' ? 'true' : undefined}>
+                      {ownerPermissionMode === 'ask'
+                        ? t('editor.ownerPermissionModeAsk')
+                        : ownerPermissionMode === 'accept-edits'
+                          ? t('editor.ownerPermissionModeAcceptEdits')
+                          : ownerPermissionMode === 'auto'
+                            ? t('editor.ownerPermissionModeAuto')
+                            : ownerPermissionMode === 'full-access'
+                              ? t('editor.ownerPermissionModeFullAccess')
+                              : t('editor.previewOwnerModeFollow')}
                     </b>
                   </div>
                   <div className="kbe-kv-row">

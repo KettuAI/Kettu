@@ -76,8 +76,10 @@ type PageView =
       hostId?: string | null
       from?: SessionView
     }
-  // A task's page, opened from its row in the sidebar: its timeline, or with `flow`, its flowchart.
+  // A task's page, opened from its row in the sidebar: its flowchart (default) or timeline.
   | { kind: 'task'; taskId: string; flow?: true }
+  // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
+  | { kind: 'workflow-editor'; workflowId: string | null; hostId?: string | null }
 
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
@@ -1248,10 +1250,21 @@ function marketplaceView(
   }
 }
 
-/** A task's page, on its timeline unless `flow` asks for its flowchart. */
-export function openTask(taskId: string, { flow = false }: { flow?: boolean } = {}): void {
+/** A task's page, on its flowchart by default unless `flow: false` asks for its timeline. */
+export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {}): void {
   useViewStore.setState((s) => ({
     main: flow ? { kind: 'task', taskId, flow: true } : { kind: 'task', taskId },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
+/** Opens the dual-mode workflow editor (`workflowId === null` creates a new workflow). */
+export function openWorkflowEditor(workflowId: string | null, hostId?: string | null): void {
+  useViewStore.setState((s) => ({
+    main:
+      hostId !== undefined
+        ? { kind: 'workflow-editor', workflowId, hostId }
+        : { kind: 'workflow-editor', workflowId },
     settings: { ...s.settings, open: false },
   }))
 }
@@ -2612,6 +2625,8 @@ export function viewKey(view: HistoryView): string {
       return `artifact:${view.id}`
     case 'task':
       return `task:${view.taskId}`
+    case 'workflow-editor':
+      return `workflow-editor:${view.hostId ?? ''}:${view.workflowId ?? 'new'}`
     default:
       return view.kind
   }

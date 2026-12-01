@@ -20,6 +20,7 @@ import '@xyflow/react/dist/base.css'
 import {
   Add01Icon,
   ArrowExpand01Icon,
+  ComputerIcon,
   MinusSignIcon,
   SparklesIcon,
   Tick02Icon,
@@ -47,7 +48,6 @@ import {
   laneMiddle,
   layoutFlow,
   pathOf,
-  sideways,
   type FlowEdge,
   type FlowLayout,
   type FlowMetrics,
@@ -67,39 +67,33 @@ import {
   type Word,
 } from './model'
 import { PinEditor } from './pin-editor'
-import { textWidth } from './wrapped-lines'
 
 /** Rounds that can still go on, so a step with one cannot be pinned. */
 const LIVE = new Set(['queued', 'starting', 'working', 'picking', 'reviewing', 'person', 'stuck'])
 
 /**
- * The chart runs from the left as the suggestion card's does, on the same layout: `nodeH` is a
- * step's width once turned, `nodeW` its height, `rowGap` the room between columns and `colGap`
- * between steps stacked in one.
+ * Top-down vertical swimlane flowchart metrics: each step is a generous card stacked downwards,
+ * parallel steps sit side by side in the same row, and send-back arrows run on right-hand lanes.
  */
 const METRICS: FlowMetrics = {
-  nodeW: 90,
-  nodeH: 200,
+  nodeW: 264,
+  nodeH: 96,
   endSize: 28,
   colGap: 20,
-  rowGap: 48,
-  laneStart: 34,
-  laneGap: 20,
-  labelRoom: 0,
+  rowGap: 36,
+  laneStart: 36,
+  laneGap: 22,
+  labelRoom: 96,
   slot: 16,
-  inset: 24,
-  bend: 16,
-  pad: 16,
+  inset: 22,
+  bend: 14,
+  pad: 20,
 }
-// A step's width: its padding and who does it with the gap after it, around its widest line.
-const NODE_X = 12 + 12 + 24 + 8 + 2
-const NODE_MIN_W = 156
-const NODE_MAX_W = 280
 /** The chart is shown at 100% when it fits, and shrunk no further than this to fit. */
-const MIN_FIT = 0.78
+const MIN_FIT = 0.72
 /** Room kept around the chart when it is placed, and above it when the pane has more. */
-const MARGIN = 32
-const TOP = 48
+const MARGIN = 28
+const TOP = 32
 
 interface StepFacts {
   id: string
@@ -194,13 +188,13 @@ function waitsOn(view: TaskView, stepId: string): string[] {
 }
 
 /**
- * Where the chart sits in a pane of `size`: at 100% when it fits, else shrunk to fit down to
- * MIN_FIT; centred across, or past that kept on `focusX`, the step at work; near the top.
+ * Where the vertical chart sits in a pane of `size`: at 100% when it fits, else shrunk to fit down
+ * to MIN_FIT; centered horizontally, and vertically focused on `focusY` (the active step).
  */
 function placement(
   layout: FlowLayout,
   size: { width: number; height: number },
-  focusX: number,
+  focusY: number,
 ): Viewport {
   const zoom = Math.max(
     MIN_FIT,
@@ -212,28 +206,42 @@ function placement(
   )
   const width = layout.width * zoom
   const height = layout.height * zoom
-  const x =
-    width <= size.width - MARGIN * 2
-      ? (size.width - width) / 2
-      : Math.min(MARGIN, Math.max(size.width - MARGIN - width, size.width / 2 - focusX * zoom))
-  const y = height + MARGIN * 2 > size.height ? MARGIN : Math.min(TOP, (size.height - height) / 2)
+  const x = (size.width - width) / 2
+  const y =
+    height <= size.height - MARGIN * 2
+      ? Math.min(TOP, (size.height - height) / 2)
+      : Math.min(MARGIN, Math.max(size.height - MARGIN - height, size.height / 2 - focusY * zoom))
   return { x, y, zoom }
 }
 
-type StepNodeData = { view: TaskView; stepId: string; index: number; who: string }
+type StepNodeData = {
+  view: TaskView
+  stepId: string
+  index: number
+  who: string
+  selected: boolean
+  onSelect?: (stepId: string) => void
+}
 type EndNodeData = { end: TaskEnd; reached: boolean }
 type EdgeData = { view: TaskView; edge: FlowEdge }
 
 /**
- * The task's workflow as a flowchart from the left, the suggestion card's chart at work, on a
- * canvas that pans and zooms: each step with who does it and its state, solid arrows for the path
- * taken and quiet ones for the rest, arrows back and early ends dashed on lanes below and above,
- * with how often they were taken. A step opens its session; one not started yet can be pinned.
+ * The task's workflow as a top-down vertical flowchart on a pan/zoom canvas: each step shows its
+ * agent/model, cross-host badge and live state. Clicking selects the step for the right inspector
+ * sheet; double-clicking an active/finished step opens its full session.
  */
-export function Flowchart({ view }: { view: TaskView }) {
+export function Flowchart({
+  view,
+  selectedStepId = null,
+  onSelectStep,
+}: {
+  view: TaskView
+  selectedStepId?: string | null
+  onSelectStep?: (stepId: string) => void
+}) {
   return (
     <ReactFlowProvider>
-      <Canvas view={view} />
+      <Canvas view={view} selectedStepId={selectedStepId} onSelectStep={onSelectStep} />
     </ReactFlowProvider>
   )
 }
@@ -241,7 +249,15 @@ export function Flowchart({ view }: { view: TaskView }) {
 const NODE_TYPES = { step: StepNode, end: EndNode }
 const EDGE_TYPES = { flow: FlowArrow }
 
-function Canvas({ view }: { view: TaskView }) {
+function Canvas({
+  view,
+  selectedStepId,
+  onSelectStep,
+}: {
+  view: TaskView
+  selectedStepId: string | null
+  onSelectStep?: (stepId: string) => void
+}) {
   const { t } = useTranslation(['tasks', 'session'])
   const hostId = hostOfPath(view.projectPath)
   // A step the user sees says so on its node, so its send-back is not drawn as a loop.
@@ -261,40 +277,22 @@ function Canvas({ view }: { view: TaskView }) {
       }),
     ),
   )
-  // Each step as wide as its words need, within bounds, a column as its widest; the state's pill
-  // as wide as Not started, so a step keeps its width as it runs. Longer words are cut, and whole
-  // in its title.
-  const lengths = useMemo(() => {
-    const chip = textWidth(t('flow.notStarted'), 11, 600) + 16
-    return new Map(
-      view.workflow.steps.map((step, i) => {
-        const beside = besideText(factsOf(view, step.id), i, t)
-        const words = Math.max(
-          textWidth(stepTitle(view.workflow, step.id), 13, 500),
-          textWidth(who[i]!, 12, 400),
-          chip + (beside ? 6 + textWidth(beside.join(t('separator')), 11, 400) : 0),
-        )
-        return [step.id, Math.min(NODE_MAX_W, Math.max(NODE_MIN_W, Math.ceil(words) + NODE_X))]
-      }),
-    )
-  }, [view, who, t])
-  const layout = useMemo(
-    () => sideways(layoutFlow(drawn, METRICS, (id) => lengths.get(id) ?? METRICS.nodeH)),
-    [drawn, lengths],
-  )
+  const layout = useMemo(() => layoutFlow(drawn, METRICS), [drawn])
   const nodes = useMemo<Node[]>(
     () => [
       ...layout.nodes.map((n) => ({
         id: n.id,
         type: 'step',
         position: { x: n.x, y: n.y },
-        width: n.length,
-        height: METRICS.nodeW,
+        width: METRICS.nodeW,
+        height: n.length,
         data: {
           view,
           stepId: n.id,
           index: view.workflow.steps.findIndex((s) => s.id === n.id),
           who: who[view.workflow.steps.findIndex((s) => s.id === n.id)] ?? '',
+          selected: selectedStepId === n.id,
+          onSelect: onSelectStep,
         } satisfies StepNodeData,
       })),
       ...layout.ends.map((e) => ({
@@ -306,7 +304,7 @@ function Canvas({ view }: { view: TaskView }) {
         data: { end: e.end, reached: view.end === e.end } satisfies EndNodeData,
       })),
     ],
-    [layout, view, who],
+    [layout, view, who, selectedStepId, onSelectStep],
   )
   // Quiet arrows first, so the path taken is drawn over them.
   const edges = useMemo<Edge[]>(
@@ -322,13 +320,13 @@ function Canvas({ view }: { view: TaskView }) {
         })),
     [layout, view],
   )
-  // The step at work, which a chart too wide for the pane is placed on.
-  const focusX = useMemo(() => {
+  // The step at work, which a tall chart centers vertically around.
+  const focusY = useMemo(() => {
     const lit = view.steps.find(
       (s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error',
     )
     const node = layout.nodes.find((n) => n.id === (lit ?? view.steps[0])?.id)
-    return node ? node.x + node.length / 2 : 0
+    return node ? node.y + node.length / 2 : 0
   }, [view.steps, layout])
 
   const box = useRef<HTMLDivElement>(null)
@@ -348,21 +346,18 @@ function Canvas({ view }: { view: TaskView }) {
     return () => observer.disconnect()
   }, [])
   const flow = useReactFlow()
-  // The step at work when the chart is placed again; a step starting moves nothing by itself.
-  const focus = useRef(focusX)
+  const focus = useRef(focusY)
   useEffect(() => {
-    focus.current = focusX
-  }, [focusX])
+    focus.current = focusY
+  }, [focusY])
   const fit = useCallback(() => {
     if (size) void flow.setViewport(placement(layout, size, focus.current))
   }, [flow, layout, size])
-  // Placed again when the chart or the pane changes; a pan or zoom stays until then.
   useEffect(fit, [fit])
-  // Started from a suggestion card, the chart grows out of the card's.
   useChartMorph(view.id, box, size !== null, (): ChartRect | null => {
     const el = box.current
     if (!el || !size) return null
-    const at = placement(layout, size, focusX)
+    const at = placement(layout, size, focusY)
     const rect = el.getBoundingClientRect()
     return {
       left: rect.left + at.x,
@@ -385,7 +380,7 @@ function Canvas({ view }: { view: TaskView }) {
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
-          defaultViewport={placement(layout, size, focusX)}
+          defaultViewport={placement(layout, size, focusY)}
           minZoom={0.3}
           maxZoom={1.5}
           nodesDraggable={false}
@@ -522,7 +517,7 @@ function EndNode({ data }: NodeProps) {
   const { t } = useTranslation('tasks')
   return (
     <div className="relative flex size-full flex-col items-center">
-      <Handle type="target" position={Position.Left} isConnectable={false} className="invisible!" />
+      <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
       <span
         className={cn(
           'grid size-full place-items-center rounded-full bg-(--thread-card) shadow-(--thread-card-shadow)',
@@ -547,17 +542,24 @@ function EndNode({ data }: NodeProps) {
 }
 
 function StepNode({ data }: NodeProps) {
-  const { view, stepId, index, who } = data as StepNodeData
+  const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
   return (
     <>
-      <Handle type="target" position={Position.Left} isConnectable={false} className="invisible!" />
+      <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
       <Handle
         type="source"
-        position={Position.Right}
+        position={Position.Bottom}
         isConnectable={false}
         className="invisible!"
       />
-      <StepCard view={view} facts={factsOf(view, stepId)} index={index} who={who} />
+      <StepCard
+        view={view}
+        facts={factsOf(view, stepId)}
+        index={index}
+        who={who}
+        selected={selected}
+        onSelect={onSelect}
+      />
     </>
   )
 }
@@ -587,11 +589,15 @@ function StepCard({
   facts,
   index,
   who,
+  selected,
+  onSelect,
 }: {
   view: TaskView
   facts: StepFacts
   index: number
   who: string
+  selected: boolean
+  onSelect?: (stepId: string) => void
 }) {
   const { t } = useTranslation(['tasks', 'session'])
   const [pinning, setPinning] = useState(false)
@@ -601,7 +607,8 @@ function StepCard({
   const session = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const canOpenSession = Boolean(session || (sessionId && facts.round?.hostId))
   const live = view.rounds.some((r) => r.stepId === facts.id && LIVE.has(r.state))
-  const canPin = !canOpenSession && view.status === 'running' && facts.by === 'agent' && !live
+  const canPin =
+    !onSelect && !canOpenSession && view.status === 'running' && facts.by === 'agent' && !live
   const round = facts.round
   const picked =
     facts.by === 'you'
@@ -646,14 +653,15 @@ function StepCard({
     .join('\n')
   const notReached = facts.state === 'not_reached' && !round
   const className = cn(
-    'relative flex size-full flex-col justify-center gap-1 rounded-[10px] bg-(--thread-card) px-3 py-2.5 text-left shadow-(--thread-card-shadow) outline-none',
-    action &&
+    'relative flex size-full flex-col justify-center gap-1 rounded-[12px] bg-surface px-3 py-2.5 text-left shadow-(--thread-card-shadow) outline-none transition-shadow',
+    (onSelect || action) &&
       'cursor-pointer hover:shadow-(--shell-card-shadow-hover) focus-visible:ring-[1.5px] focus-visible:ring-(--focus)',
     facts.state === 'running' &&
-      'shadow-[0_0_0_1px_var(--focus),0_0_0_4px_var(--shell-accent-soft)]',
+      'shadow-[0_0_0_1px_var(--control-on),0_0_0_4px_var(--control-on-tint)]',
     facts.state === 'waiting' &&
       'bg-transparent shadow-none outline-1 -outline-offset-1 outline-(--thread-line-strong) outline-dashed',
-    pinning && 'shadow-[0_0_0_1.5px_var(--focus),0_0_0_4.5px_var(--shell-accent-soft)]',
+    (selected || pinning) &&
+      'shadow-[0_0_0_1.5px_var(--control-on),0_0_0_4.5px_var(--control-on-tint)]',
   )
   const body = (
     <>
@@ -667,6 +675,12 @@ function StepCard({
         >
           {facts.name}
         </span>
+        {facts.remoteHost && (
+          <span className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded-md bg-(--control-on-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--control-on)">
+            <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
+            <span className="truncate">{facts.remoteHost}</span>
+          </span>
+        )}
       </span>
       <span
         className={cn(
@@ -688,6 +702,23 @@ function StepCard({
       </span>
     </>
   )
+  if (onSelect) {
+    return (
+      <button
+        type="button"
+        title={title}
+        onClick={() => onSelect(facts.id)}
+        onDoubleClick={() => {
+          if (canOpenSession && sessionId) {
+            openStepSession(sessionId, view.projectPath, round?.hostId, round?.projectPath)
+          }
+        }}
+        className={className}
+      >
+        {body}
+      </button>
+    )
+  }
   if (canOpenSession && sessionId) {
     return (
       <button

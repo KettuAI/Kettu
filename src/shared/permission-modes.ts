@@ -134,14 +134,22 @@ export function effectiveModeOf(
       : candidate.id === knownId,
   )
   if (!option || typeof option.value !== 'string') return null
+  // When an in-turn Full access upgrade is pending restart (e.g. Antigravity), the active turn
+  // already auto-approves permissions, so treat the pending Full access mode as effective too.
+  const effectiveValue =
+    option.pending &&
+    typeof option.pending.value === 'string' &&
+    isFullAccessMode(option.pending.value)
+      ? option.pending.value
+      : option.value
   const planning =
-    option.value === PLAN_MODE ||
+    effectiveValue === PLAN_MODE ||
     (harness === 'codex' &&
       config.some(
         (candidate) =>
           candidate.id === CODEX_COLLABORATION_OPTION_ID && candidate.value === PLAN_MODE,
       ))
-  return { optionId: option.id, value: option.value, planning }
+  return { optionId: option.id, value: effectiveValue, planning }
 }
 
 /** Finds the target mode option in `config`, if present. */

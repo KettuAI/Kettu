@@ -20,6 +20,8 @@ import {
   type WorkflowEntry,
   type WorkflowOrigin,
   type WorkflowProblem,
+  type WorkflowSaveParams,
+  type WorkflowSaveResult,
   type WorkflowSource,
   type StepPick,
 } from '@shared/workflow'
@@ -455,6 +457,69 @@ export class WorkflowLibrary {
       return this.write(text, 'github', { kind: 'github', url: source.url })
     }
     return this.write(source.text, 'file', { kind: 'file', name: source.name })
+  }
+
+  /**
+   * Creates or overwrites a user-authored workflow YAML from the editor and optionally approves
+   * the saved revision when it parses cleanly. Plugin-owned workflows remain read-only.
+   */
+  async saveUserWorkflow(params: WorkflowSaveParams): Promise<WorkflowSaveResult> {
+    const { text, approve } = params
+    if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES) {
+      throw invalidParams(t('workflow.tooLarge'))
+    }
+    let id = params.workflowId
+    const now = this.now()
+    if (id !== undefined) {
+      if (!ID.test(id)) throw notFound(t('workflow.notFound'))
+      const existing = await this.readOne(id)
+      const record = this.data.entries[id]
+      if (existing.text === null && !record) throw notFound(t('workflow.notFound'))
+      if (record?.origin?.kind === 'plugin') {
+        throw new HostError('restricted', t('plugins.fromPlugin', { plugin: record.origin.plugin }))
+      }
+      await mkdir(this.deps.dir, { recursive: true })
+      await writeFileAtomic(this.fileOf(id), text)
+      const nextRecord: LibraryRecord = record ?? {
+        source: 'user',
+        origin: null,
+        addedAt: now,
+        approved: null,
+      }
+      this.markReplaced(nextRecord, text)
+      this.data.entries[id] = nextRecord
+    } else {
+      const existing = await this.readLibrary()
+      if (existing.length >= MAX_LIBRARY) {
+        throw new HostError('restricted', t('workflow.libraryFull'))
+      }
+      const parsed = parseWorkflow(text)
+      const taken = new Set(existing.map((r) => r.id))
+      const base = workflowSlug(parsed.workflow?.name ?? 'workflow')
+      let nextId = base
+      for (let n = 2; taken.has(nextId); n++) {
+        nextId = `${base}-${n}`.slice(0, WORKFLOW_ID_CHARS)
+      }
+      id = nextId
+      await mkdir(this.deps.dir, { recursive: true })
+      await writeFileAtomic(this.fileOf(id), text)
+      this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
+    }
+
+    const saved = await this.readOne(id)
+    const record = this.data.entries[id]!
+    if (approve && saved.workflow) {
+      await this.keepApproved(id, text)
+      this.approvedSynced.set(id, saved.hash)
+      record.approved = saved.hash
+      record.approvedAt = now
+      delete record.changedHash
+      delete record.changedAt
+    }
+    this.save()
+    this.deps.changed?.()
+    const entry = this.entryOf(saved, record.source)
+    return { entry, text, problems: entry.problems }
   }
 
   /** The Kettu Marketplace's listings the library has a workflow of. */

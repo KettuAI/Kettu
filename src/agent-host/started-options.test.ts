@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest'
+import type { AgentOptions } from '@shared/agent-host'
+import {
+  matchServiceTier,
+  offered,
+  offeredServiceTierMeta,
+  offeredServiceTiers,
+  pickedValues,
+  unrankedModesOf,
+} from './started-options'
+
+function agentOptions(config: AgentOptions['config']): AgentOptions {
+  return {
+    agentId: 'codex',
+    config,
+    levels: {},
+    remembered: {},
+    observedAt: 1,
+  }
+}
+
+describe('started-options service_tier and unranked mode helpers (#3089, #3460)', () => {
+  it('exposes boolean Codex fast-mode as standard/fast service tiers and maps pickedValues to booleans', () => {
+    const opts = agentOptions([
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-5',
+        choices: [{ value: 'gpt-5', name: 'GPT-5' }],
+      },
+      {
+        id: 'fast-mode',
+        name: 'Fast mode',
+        description: '1.5x faster inference',
+        category: 'model_config',
+        type: 'boolean',
+        value: false,
+      },
+    ])
+
+    expect(offeredServiceTierMeta(opts)).toEqual({
+      optionId: 'fast-mode',
+      type: 'boolean',
+      tiers: [
+        { id: 'standard', name: 'Standard' },
+        { id: 'fast', name: 'Fast mode', description: '1.5x faster inference' },
+      ],
+    })
+    expect(offered(opts).serviceTiers).toEqual([
+      { id: 'standard', name: 'Standard' },
+      { id: 'fast', name: 'Fast mode', description: '1.5x faster inference' },
+    ])
+
+    expect(pickedValues(opts, {}, { serviceTier: 'fast' }, { id: 'codex', name: 'Codex' })).toEqual(
+      { values: { 'fast-mode': true } },
+    )
+    expect(pickedValues(opts, {}, { serviceTier: '1.5x' }, { id: 'codex', name: 'Codex' })).toEqual(
+      { values: { 'fast-mode': true } },
+    )
+    expect(
+      pickedValues(
+        opts,
+        { 'fast-mode': true },
+        { serviceTier: 'standard' },
+        { id: 'codex', name: 'Codex' },
+      ),
+    ).toEqual({ values: { 'fast-mode': false } })
+  })
+
+  it('exposes multi-tier proxy service_tier selects and matches ids, names, and multiplier tokens', () => {
+    const opts = agentOptions([
+      {
+        id: 'service_tier',
+        name: 'Speed tier',
+        category: 'model_config',
+        type: 'select',
+        value: 'standard',
+        choices: [
+          { value: 'standard', name: 'Standard (1x)' },
+          { value: 'priority', name: 'Priority (1.5x)', description: '1.5x faster' },
+          { value: 'turbo', name: 'Turbo (2x)' },
+        ],
+      },
+    ])
+
+    const tiers = offeredServiceTiers(opts)
+    expect(tiers).toEqual([
+      { id: 'standard', name: 'Standard (1x)' },
+      { id: 'priority', name: 'Priority (1.5x)', description: '1.5x faster' },
+      { id: 'turbo', name: 'Turbo (2x)' },
+    ])
+
+    expect(matchServiceTier(tiers!, 'priority')?.id).toBe('priority')
+    expect(matchServiceTier(tiers!, '1.5x')?.id).toBe('priority')
+    expect(matchServiceTier(tiers!, '1.5倍速')?.id).toBe('priority')
+    expect(matchServiceTier(tiers!, '2x')?.id).toBe('turbo')
+    expect(matchServiceTier(tiers!, 'default')?.id).toBe('standard')
+    expect(matchServiceTier(tiers!, 'unknown')).toBeNull()
+
+    expect(pickedValues(opts, {}, { serviceTier: '1.5x' }, { id: 'codex', name: 'Codex' })).toEqual(
+      { values: { service_tier: 'priority' } },
+    )
+
+    const invalid = pickedValues(opts, {}, { serviceTier: '10x' }, { id: 'codex', name: 'Codex' })
+    expect('error' in invalid && invalid.error).toContain('has no service_tier 10x')
+  })
+
+  it('returns an actionable error when service_tier is requested on an agent with no speed option', () => {
+    const opts = agentOptions([])
+    const invalid = pickedValues(
+      opts,
+      {},
+      { serviceTier: 'fast' },
+      { id: 'claude-code', name: 'Claude Code' },
+    )
+    expect('error' in invalid && invalid.error).toContain('offers no choice of service_tier')
+  })
+
+  it('extracts native select modes for unranked harnesses only when unambiguous', () => {
+    const opencodeOpts: AgentOptions = {
+      agentId: 'opencode',
+      config: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'build',
+          choices: [
+            { value: 'build', name: 'Build', description: 'Apply changes' },
+            { value: 'plan', name: 'Plan', description: 'Read-only planning' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    expect(unrankedModesOf(opencodeOpts)).toEqual({
+      optionId: 'mode',
+      modes: [
+        { id: 'build', name: 'Build', description: 'Apply changes' },
+        { id: 'plan', name: 'Plan', description: 'Read-only planning' },
+      ],
+    })
+
+    // Ambiguous multiple mode select options return null.
+    const ambiguous: AgentOptions = {
+      ...opencodeOpts,
+      config: [
+        ...opencodeOpts.config,
+        {
+          id: 'mode_extra',
+          name: 'Extra Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'a',
+          choices: [{ value: 'a', name: 'A' }],
+        },
+      ],
+    }
+    expect(unrankedModesOf(ambiguous)).toBeNull()
+  })
+})

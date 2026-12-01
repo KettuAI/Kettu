@@ -10,6 +10,11 @@ import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
+  isWorkflowPermissionMode,
+  WORKFLOW_PERMISSION_MODES,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
+import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
@@ -151,6 +156,19 @@ const SETTINGS: Record<string, object> = {
   web: {
     type: 'boolean',
     description: 'Whether its runs may fetch pages and search the web; false by default.',
+  },
+  permissionMode: {
+    type: ['string', 'null'],
+    enum: [...WORKFLOW_PERMISSION_MODES, null],
+    description:
+      'Optional session permission preset for runs: ask, accept-edits, auto, or full-access; ' +
+      'null (default) keeps the scope-gated sandbox.',
+  },
+  allowSubsessions: {
+    type: 'boolean',
+    description:
+      'Whether runs of this Routine may call start_session to spawn sub-sessions (false by default). ' +
+      'When true, sub-sessions are capped to this Routine permission ceiling.',
   },
   timeLimitMinutes: {
     type: 'integer',
@@ -517,6 +535,19 @@ function webOf(value: unknown): boolean {
   return value
 }
 
+function permissionModeOf(value: unknown): WorkflowPermissionMode | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (isWorkflowPermissionMode(value)) return value
+  throw new Refusal('permissionMode must be ask, accept-edits, auto, full-access or null.')
+}
+
+function allowSubsessionsOf(value: unknown): boolean | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') throw new Refusal('allowSubsessions must be true or false.')
+  return value
+}
+
 function timeLimitOf(value: unknown): Routine['timeLimitMinutes'] {
   if (!isTimeLimit(value)) {
     throw new Refusal(`timeLimitMinutes must be one of ${TIME_LIMITS.join(', ')}.`)
@@ -609,12 +640,15 @@ export class RoutineTools {
         (run.startedAt !== null ? ` at ${localTime(run.startedAt)}` : '') +
         (run.error ? ` (${run.error.message})` : '')
       : 'no runs yet'
+    const permissionExtra =
+      (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
+      (view.allowSubsessions ? ', sub-sessions allowed' : '')
     const line =
       `- ${view.id} "${view.name}": ${state}${next}\n` +
       `  schedule: ${scheduleText(schedule)}\n` +
       `  agent ${view.agentId} (${this.agentName(view.agentId)}${model ? `, ${model}` : ''}); ` +
       `project ${view.projectPath ?? "the Routine's own folder"}; ` +
-      `scope ${view.scope.level} (${LEVEL_WORDS[view.scope.level]}), ${view.scope.web ? 'web' : 'no web'}; ` +
+      `scope ${view.scope.level} (${LEVEL_WORDS[view.scope.level]}), ${view.scope.web ? 'web' : 'no web'}${permissionExtra}; ` +
       `time limit ${view.timeLimitMinutes} minutes\n` +
       `  ${runText}; ${view.runs} run${view.runs === 1 ? '' : 's'} on record, ${view.sessions} with a session`
     return {
@@ -633,6 +667,8 @@ export class RoutineTools {
         project: view.projectPath,
         scope: view.scope.level,
         web: view.scope.web,
+        permissionMode: view.permissionMode ?? null,
+        allowSubsessions: view.allowSubsessions === true,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
         lastRun: view.lastRun ? runData(view.lastRun) : null,
@@ -780,6 +816,10 @@ export class RoutineTools {
       model: names.model,
       effort: names.effort,
       scope: routine.scope,
+      ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
+      ...(routine.allowSubsessions !== undefined
+        ? { allowSubsessions: routine.allowSubsessions }
+        : {}),
       timeLimitMinutes: routine.timeLimitMinutes,
       enabled: routine.enabled,
     }
@@ -853,6 +893,8 @@ export class RoutineTools {
       level: o.scope === undefined || o.scope === null ? DEFAULT_SCOPE.level : levelOf(o.scope),
       web: o.web === undefined || o.web === null ? DEFAULT_SCOPE.web : webOf(o.web),
     }
+    const permissionMode = permissionModeOf(o.permissionMode)
+    const allowSubsessions = allowSubsessionsOf(o.allowSubsessions)
     const draft: RoutineDraft = {
       name,
       prompt,
@@ -861,6 +903,8 @@ export class RoutineTools {
       options,
       trigger: { kind: 'schedule', schedule },
       scope,
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
+      ...(allowSubsessions !== undefined ? { allowSubsessions } : {}),
       timeLimitMinutes:
         o.timeLimitMinutes === undefined || o.timeLimitMinutes === null
           ? DEFAULT_TIME_LIMIT
@@ -939,6 +983,16 @@ export class RoutineTools {
         web: hasWeb ? webOf(o.web) : view.scope.web,
       }
       if (scope.level !== view.scope.level || scope.web !== view.scope.web) changes.scope = scope
+    }
+    if ('permissionMode' in o && o.permissionMode !== undefined) {
+      const nextMode = permissionModeOf(o.permissionMode) ?? null
+      if (nextMode !== (view.permissionMode ?? null)) changes.permissionMode = nextMode
+    }
+    if (o.allowSubsessions !== undefined && o.allowSubsessions !== null) {
+      const nextAllow = allowSubsessionsOf(o.allowSubsessions)
+      if (nextAllow !== undefined && nextAllow !== (view.allowSubsessions === true)) {
+        changes.allowSubsessions = nextAllow
+      }
     }
     if (o.timeLimitMinutes !== undefined && o.timeLimitMinutes !== null) {
       const limit = timeLimitOf(o.timeLimitMinutes)

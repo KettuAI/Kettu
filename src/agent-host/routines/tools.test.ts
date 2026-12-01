@@ -407,3 +407,62 @@ describe('strict-schema null optional arguments', () => {
     await pending
   })
 })
+
+describe('Routine permissionMode and allowSubsessions (#2885)', () => {
+  it('propagates permissionMode and allowSubsessions on create, update, card fields, and list output', async () => {
+    const h = harness()
+    const pendingCreate = create(h.tools, {
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.asked[0]!.routine).toMatchObject({
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    h.answer({ decision: 'confirm' })
+    await pendingCreate
+    expect(h.created[0]).toMatchObject({
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+
+    const listed = await h.tools.call(CALLER, LIST_ROUTINES, {})
+    expect(text(listed)).toContain('mode full-access')
+    expect(text(listed)).toContain('sub-sessions allowed')
+
+    // Updating permissionMode back to null and disabling allowSubsessions produces a targeted diff.
+    const pendingUpdate = h.tools.call(CALLER, UPDATE_ROUTINE, {
+      routine: 'r-00000000000f',
+      permissionMode: null,
+      allowSubsessions: false,
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    expect(h.asked[1]!.before).toMatchObject({
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    expect(h.asked[1]!.routine).toMatchObject({
+      permissionMode: null,
+      allowSubsessions: false,
+    })
+    h.answer({ decision: 'confirm' })
+    await pendingUpdate
+    expect(h.updated[0]).toEqual([
+      'r-00000000000f',
+      { permissionMode: null, allowSubsessions: false },
+    ])
+  })
+
+  it('rejects invalid permissionMode and non-boolean allowSubsessions', async () => {
+    const h = harness()
+    const badMode = await create(h.tools, { permissionMode: 'god-mode' })
+    expect(badMode.isError).toBe(true)
+    expect(text(badMode)).toContain('permissionMode')
+
+    const badSub = await create(h.tools, { allowSubsessions: 'yes' })
+    expect(badSub.isError).toBe(true)
+    expect(text(badSub)).toContain('allowSubsessions')
+    expect(h.asked).toEqual([])
+  })
+})

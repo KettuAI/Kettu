@@ -103,13 +103,20 @@ export async function dispatchRemoteBotSession(params: {
   const { call, host, callHost } = params
   const hostLabel = host?.name ?? call.hostId
 
-  if (isRestrictedBotScope(call.scope) && !remoteHostSupportsSessionScope(host)) {
+  const ownerTier = call.bot.sourceKind === 'main' ? (call.permissionMode ?? null) : null
+  const needsScopeGuard = ownerTier === null && isRestrictedBotScope(call.scope)
+  if (needsScopeGuard && !remoteHostSupportsSessionScope(host)) {
     return {
       ok: false,
       code: 'failed',
       message: `Remote computer "${hostLabel}" is running an older version of Kettu that does not enforce Bot permission scopes. Upgrade Kettu on "${hostLabel}" before dispatching work there.`,
     }
   }
+
+  const options: Record<string, string | boolean> = {}
+  if (call.model) options.model = call.model
+  if (call.bot.sourceKind === 'main' && call.mode) options.mode = call.mode
+  if (call.serviceTier) options.service_tier = call.serviceTier
 
   try {
     const created = (await callHost(call.hostId, 'sessions.create', {
@@ -118,8 +125,9 @@ export async function dispatchRemoteBotSession(params: {
       prompt: [{ type: 'text', text: call.prompt }],
       title: call.title,
       scope: call.scope,
+      ...(ownerTier ? { permissionMode: ownerTier } : {}),
       bot: call.bot,
-      ...(call.model ? { options: { model: call.model } } : {}),
+      ...(Object.keys(options).length > 0 ? { options } : {}),
       ...(call.worktree ? { worktree: { base: 'HEAD' } } : {}),
     })) as SessionSummary
     return { ok: true, data: { sessionId: created.id, branch: created.branch } }

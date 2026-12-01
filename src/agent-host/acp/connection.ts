@@ -608,9 +608,8 @@ export class AcpConnection implements AgentConnection {
   /** agy offers full access, once `initialize` has answered. */
   private fullAccess = false
 
-  offersFullAccess(): boolean {
-    return this.fullAccess
-  }
+  /** Exposed only for Antigravity connections, where full access depends on the router flag. */
+  readonly offersFullAccess?: () => boolean
   /** The session router accepts per-session `--app-data-dir` routing, once `initialize` answered. */
   private agyAppDataDirRouting = false
   /** Resolved `app_data_dir` for loaded/resumed agy sessions (e.g. `'antigravity'` for IDE). */
@@ -906,6 +905,7 @@ export class AcpConnection implements AgentConnection {
           platform,
           ...(hooks.home ? { home: hooks.home } : {}),
         })
+      this.offersFullAccess = () => this.fullAccess
       this.readContext = async (sessionId) => {
         const win = this.agyWindows.get(sessionId)
         while (win?.maxGenPromise) await win.maxGenPromise

@@ -252,9 +252,11 @@ describe('the mode of a started session', () => {
     ).toBe('auto')
   })
 
-  it('never grants Full access for unranked starters or when allowFullAccess is false', () => {
-    expect(startedCeiling(null, 'claude-code', 'bypassPermissions', 'same-scope')).toBe(3)
-    expect(startedCeiling(null, 'codex', 'agent-full-access', 'same-scope')).toBe(3)
+  it('allows Full access for same-scope unranked owner starters, caps cross-scope and allowFullAccess=false', () => {
+    expect(startedCeiling(null, 'claude-code', 'bypassPermissions', 'same-scope')).toBe(4)
+    expect(startedCeiling(null, 'codex', 'agent-full-access', 'same-scope')).toBe(4)
+    expect(startedCeiling(null, 'claude-code', 'bypassPermissions', 'cross-scope')).toBe(3)
+    expect(startedCeiling(null, 'codex', 'agent-full-access', 'cross-scope')).toBe(3)
     expect(startableModes('claude-code', FULL_ACCESS_RANK, { allowFullAccess: false })).toEqual([
       'default',
       'acceptEdits',

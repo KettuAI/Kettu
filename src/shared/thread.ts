@@ -13,6 +13,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import type { Platform } from './platform'
+import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
 import type { PromptCacheDrop } from './prompt-cache'
 import type {
@@ -1348,6 +1349,8 @@ export interface RoutineCardFields {
   model: string | null
   effort: string | null
   scope: PermissionScope
+  permissionMode?: WorkflowPermissionMode | null
+  allowSubsessions?: boolean
   timeLimitMinutes: TimeLimitMinutes
   enabled: boolean
 }
@@ -1608,11 +1611,7 @@ export interface SshAccessEntry {
 }
 
 export type SshExecPhase =
-  | 'pending_exec'
-  | 'canary_running'
-  | 'pending_rollout'
-  | 'rolling'
-  | 'settled'
+  'pending_exec' | 'canary_running' | 'pending_rollout' | 'rolling' | 'settled'
 
 export interface SshExecNodeOutcome {
   serverId: string
@@ -3223,6 +3222,13 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
     (value.model === null || typeof value.model === 'string') &&
     (value.effort === null || typeof value.effort === 'string') &&
     isPermissionScope(value.scope) &&
+    (value.permissionMode === undefined ||
+      value.permissionMode === null ||
+      value.permissionMode === 'ask' ||
+      value.permissionMode === 'accept-edits' ||
+      value.permissionMode === 'auto' ||
+      value.permissionMode === 'full-access') &&
+    (value.allowSubsessions === undefined || typeof value.allowSubsessions === 'boolean') &&
     isTimeLimit(value.timeLimitMinutes) &&
     typeof value.enabled === 'boolean'
   )

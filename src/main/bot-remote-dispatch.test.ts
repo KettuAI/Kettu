@@ -130,6 +130,53 @@ describe('dispatchRemoteBotSession', () => {
       expect(res.message).toMatch(/upgrade kettu/i)
     }
   })
+
+  it('forwards owner permissionMode, explicit mode, and serviceTier only for main-origin dispatches and strips them for external channels', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-session-2', branch: null }))
+    const ownerRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        permissionMode: 'full-access',
+        mode: 'agent-full-access',
+        serviceTier: 'fast',
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(ownerRes.ok).toBe(true)
+    expect(callHost).toHaveBeenCalledWith(
+      expect.any(String),
+      'sessions.create',
+      expect.objectContaining({
+        permissionMode: 'full-access',
+        options: { model: 'o3', mode: 'agent-full-access', service_tier: 'fast' },
+      }),
+    )
+
+    callHost.mockClear()
+    const channelRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        permissionMode: 'full-access',
+        mode: 'agent-full-access',
+        serviceTier: 'fast',
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'channel',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(channelRes.ok).toBe(true)
+    const sentPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(sentPayload?.permissionMode).toBeUndefined()
+    expect(sentPayload?.options).toEqual({ model: 'o3', service_tier: 'fast' })
+  })
 })
 
 describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {

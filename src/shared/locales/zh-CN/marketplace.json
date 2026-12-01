@@ -671,7 +671,13 @@
       "yours": "你的",
       "community": "社区"
     },
-    "yoursEmpty": "还没有。在任意会话里让智能体帮你写一个，它会在这里等你批准。",
+    "yoursEmpty": "还没有。新建一个工作流，或在任意会话里让智能体帮你写一个。",
+    "editButton": "编排",
+    "create": {
+      "rowTitle": "新建工作流",
+      "rowLine": "在可视化画布与 YAML 双模编排器中编排多步流程",
+      "rowButton": "新建"
+    },
     "readFailed": "无法读取工作流：{{error}}",
     "readFailedTitle": "无法读取工作流",
     "missingTitle": "找不到这个工作流",
@@ -793,6 +799,7 @@
       "first": "第一步：你开始时选的智能体",
       "reviews": "审查 {{steps}}；不能是同一个智能体加同一个模型",
       "hint": "“{{hint}}”",
+      "onHost": "运行在 {{host}}",
       "uses": "使用 {{tools}}"
     },
     "pin": {

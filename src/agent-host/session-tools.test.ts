@@ -7,6 +7,7 @@ import { threadTurns, type RenderedTurn } from './carried-context'
 import {
   canStop,
   SessionTools,
+  sessionToolsForRole,
   sliceReply,
   type SessionToolsDeps,
   type ToolDelivery,
@@ -660,10 +661,11 @@ describe('start_session mode', () => {
     )
   })
 
-  it('caps unranked starters by Settings > Agents startMode / defaultMode and never grants Full access', async () => {
+  it('caps cross-scope callers by Settings > Agents startMode / defaultMode and allows same-scope unranked owner callers up to Full access', async () => {
     const withSetting = starting({
       agent: { id: 'codex', name: 'Codex' },
       starterRank: null,
+      inheritanceScope: 'cross-scope',
       startMode: 'read-only',
       mode: { id: 'read-only', name: 'Read-only' },
     })
@@ -679,6 +681,7 @@ describe('start_session mode', () => {
     const withDefault = starting({
       agent: { id: 'antigravity', name: 'Google Antigravity' },
       starterRank: null,
+      inheritanceScope: 'cross-scope',
       mode: { id: 'default', name: 'Default' },
     })
     const outDefault = await withDefault.tools.call(caller, 'start_session', {
@@ -691,27 +694,50 @@ describe('start_session mode', () => {
         'set no mode for its new sessions in Settings > Agents.',
     )
 
-    // Even if Settings > Agents sets Full access, an unranked parent stays capped below Full access.
-    const fullSetting = starting({
+    // Cross-scope callers remain capped below Full access even when Settings > Agents is Full access.
+    const crossFull = starting({
       agent: { id: 'claude-code', name: 'Claude Code' },
       starterRank: null,
+      inheritanceScope: 'cross-scope',
       startMode: { 'claude-code': 'bypassPermissions' },
       defaultMode: { 'claude-code': 'default' },
       mode: { id: 'auto', name: 'Auto' },
     })
-    const listedFull = await fullSetting.tools.call(caller, 'list_agents', {})
-    const fullAgents = (
-      listedFull.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
+    const listedCross = await crossFull.tools.call(caller, 'list_agents', {})
+    const crossAgents = (
+      listedCross.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
     ).agents
-    expect(fullAgents[0]!.modes.map((m) => m.id)).toEqual(['default', 'acceptEdits', 'auto'])
+    expect(crossAgents[0]!.modes.map((m) => m.id)).toEqual(['default', 'acceptEdits', 'auto'])
 
-    const startedFull = await fullSetting.tools.call(caller, 'start_session', {
+    const startedCross = await crossFull.tools.call(caller, 'start_session', {
       prompt: 'x',
       agent: 'claude-code',
       mode: 'bypassPermissions',
     })
-    expect(text(startedFull)).toContain(
-      'sessions started without a ranked parent mode cannot start in full access',
+    expect(text(startedCross)).toContain('full access is not inherited for this scope')
+
+    // Same-scope unranked owner callers (e.g. Pi / OpenCode / Gemini) are not artificially capped at Auto.
+    const ownerUnranked = starting({
+      agent: { id: 'claude-code', name: 'Claude Code' },
+      starterRank: null,
+      inheritanceScope: 'same-scope',
+      mode: { id: 'bypassPermissions', name: 'Full access' },
+    })
+    const listedOwner = await ownerUnranked.tools.call(caller, 'list_agents', {})
+    const ownerAgents = (
+      listedOwner.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
+    ).agents
+    expect(ownerAgents[0]!.modes.map((m) => m.id)).toContain('bypassPermissions')
+
+    const startedOwner = await ownerUnranked.tools.call(caller, 'start_session', {
+      prompt: 'x',
+      agent: 'claude-code',
+      mode: 'full-access',
+    })
+    expect(startedOwner.isError).toBeUndefined()
+    expect(ownerUnranked.start).toHaveBeenCalledWith(
+      'starter',
+      expect.objectContaining({ mode: 'bypassPermissions' }),
     )
   })
 
@@ -1518,5 +1544,276 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
       request_id: 'req-1',
       host_id: 'host-linux',
     })
+  })
+
+  it('forwards mode and service_tier from bot_main start_session into botDispatch', async () => {
+    const botMain = { ...session('bot-main-2', null), origin: 'bot_main' as const }
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
+      requestId: 'req-2',
+      sessionId: 'work-2',
+      status: 'running',
+      targetHostName: 'MacBook',
+      projectName: 'api',
+      branch: null,
+      error: null,
+    }))
+    const t = new SessionTools({
+      info: (id: string) => (id === 'bot-main-2' ? botMain : null),
+      botIdOfSession: (id: string) => (id === 'bot-main-2' ? 'bot-1' : null),
+      botDispatch,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'MacBook',
+            platform: 'darwin',
+            online: true,
+            self: true,
+            projects: [{ path: '/repo/api', name: 'api' }],
+            agents: [],
+            load: null,
+          },
+        ],
+        resolveHost: async () => ({
+          hostId: null,
+          name: 'MacBook',
+          platform: 'darwin',
+          online: true,
+          self: true,
+          projects: [{ path: '/repo/api', name: 'api' }],
+          agents: [],
+          load: null,
+        }),
+        resolveProject: () => ({ path: '/repo/api', name: 'api' }),
+      },
+    } as unknown as SessionToolsDeps)
+
+    const out = await t.call({ sessionId: 'bot-main-2', project: '/scratch' }, 'start_session', {
+      project: 'api',
+      agent: 'codex',
+      mode: 'full-access',
+      service_tier: '1.5x',
+      prompt: 'Run fast build',
+    })
+    expect(out.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        agentId: 'codex',
+        mode: 'full-access',
+        serviceTier: '1.5x',
+      }),
+    )
+  })
+})
+
+describe('unranked target modes, service_tier, and Routine subsession guard', () => {
+  it('lists and accepts native mode values for unranked targets (e.g. OpenCode build/plan)', async () => {
+    const opencodeOptions: AgentOptions = {
+      agentId: 'opencode',
+      config: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'build',
+          choices: [
+            { value: 'build', name: 'Build', description: 'Apply edits' },
+            { value: 'plan', name: 'Plan', description: 'Read-only planning' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    const { tools: t, start } = starting({
+      agent: { id: 'opencode', name: 'OpenCode' },
+      cached: opencodeOptions,
+      starterRank: null,
+      inheritanceScope: 'same-scope',
+    })
+
+    const listed = await t.call(caller, 'list_agents', {})
+    expect(listed.isError).toBeUndefined()
+    expect(listed.structuredContent).toMatchObject({
+      agents: [
+        {
+          id: 'opencode',
+          modes: [
+            { id: 'build', name: 'Build', description: 'Apply edits' },
+            { id: 'plan', name: 'Plan', description: 'Read-only planning' },
+          ],
+        },
+      ],
+    })
+
+    const started = await t.call(caller, 'start_session', {
+      prompt: 'Plan the migration',
+      agent: 'opencode',
+      mode: 'plan',
+    })
+    expect(started.isError).toBeUndefined()
+    expect(start).toHaveBeenCalledWith(
+      'starter',
+      expect.objectContaining({
+        agentId: 'opencode',
+        options: { mode: 'plan' },
+      }),
+    )
+
+    const badMode = await t.call(caller, 'start_session', {
+      prompt: 'Invalid mode',
+      agent: 'opencode',
+      mode: 'nonexistent',
+    })
+    expect(badMode.isError).toBe(true)
+    expect(badMode.structuredContent).toMatchObject({ code: 'not_allowed' })
+  })
+
+  it('lists and forwards Codex fast-mode and proxy service_tier options (#3089, #3460)', async () => {
+    const codexSpeedOptions: AgentOptions = {
+      agentId: 'codex',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'gpt-5',
+          choices: [{ value: 'gpt-5', name: 'GPT-5' }],
+        },
+        {
+          id: 'service_tier',
+          name: 'Speed tier',
+          category: 'model_config',
+          type: 'select',
+          value: 'standard',
+          choices: [
+            { value: 'standard', name: 'Standard (1x)' },
+            { value: 'priority', name: 'Priority (1.5x)' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    const { tools: t, start } = starting({
+      cached: codexSpeedOptions,
+      starterRank: 4,
+      inheritanceScope: 'same-scope',
+    })
+
+    const listed = await t.call(caller, 'list_agents', {})
+    expect(listed.isError).toBeUndefined()
+    expect(listed.structuredContent).toMatchObject({
+      agents: [
+        {
+          id: 'codex',
+          service_tiers: [
+            { id: 'standard', name: 'Standard (1x)' },
+            { id: 'priority', name: 'Priority (1.5x)' },
+          ],
+        },
+      ],
+    })
+    expect(text(listed)).toContain('service_tiers')
+
+    const started = await t.call(caller, 'start_session', {
+      prompt: 'Fast check',
+      service_tier: '1.5x',
+    })
+    expect(started.isError).toBeUndefined()
+    expect(start).toHaveBeenCalledWith(
+      'starter',
+      expect.objectContaining({
+        options: expect.objectContaining({ service_tier: 'priority' }),
+      }),
+    )
+
+    const badTier = await t.call(caller, 'start_session', {
+      prompt: 'Too fast',
+      service_tier: '99x',
+    })
+    expect(badTier.isError).toBe(true)
+    expect(badTier.structuredContent).toMatchObject({ code: 'invalid' })
+  })
+
+  it('hides and blocks start_session for routines unless allowSubsessions is explicitly enabled (#2885)', async () => {
+    const restrictedTools = sessionToolsForRole({
+      origin: 'routine',
+      isDerived: false,
+      routineAllowSubsessions: false,
+    }).map((tool) => tool.name)
+    expect(restrictedTools).not.toContain('start_session')
+
+    const allowedTools = sessionToolsForRole({
+      origin: 'routine',
+      isDerived: false,
+      routineAllowSubsessions: true,
+    }).map((tool) => tool.name)
+    expect(allowedTools).toContain('start_session')
+
+    const routineClosed: ToolSession = {
+      ...session('routine-1', null),
+      origin: 'routine',
+      routineAllowSubsessions: false,
+    }
+    const routineOpen: ToolSession = {
+      ...session('routine-2', null),
+      origin: 'routine',
+      routineAllowSubsessions: true,
+    }
+    const start = vi.fn<SessionToolsDeps['start']>(async () => 'child-1')
+    const t = new SessionTools({
+      info: (id: string) =>
+        id === 'routine-1'
+          ? routineClosed
+          : id === 'routine-2'
+            ? routineOpen
+            : id === 'child-1'
+              ? { ...session('child-1', 'routine-2'), origin: 'user' as const }
+              : null,
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      now: () => NOW,
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      roles: async () => [],
+      role: async () => null,
+      startMode: () => undefined,
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      carried: () => ({}),
+      agentOptions: () => CODEX_OPTIONS,
+      readOptions: async () => {},
+      start,
+      mode: async () => ({ id: 'agent-full-access', name: 'Full access' }),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+    } as unknown as SessionToolsDeps)
+
+    const denied = await t.call({ sessionId: 'routine-1', project: '/repo' }, 'start_session', {
+      prompt: 'Try spawn',
+    })
+    expect(denied.isError).toBe(true)
+    expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(start).not.toHaveBeenCalled()
+
+    const allowed = await t.call({ sessionId: 'routine-2', project: '/repo' }, 'start_session', {
+      prompt: 'Allowed spawn',
+    })
+    expect(allowed.isError).toBeUndefined()
+    expect(start).toHaveBeenCalledTimes(1)
   })
 })

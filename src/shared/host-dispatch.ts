@@ -57,8 +57,16 @@ export interface RemoteAgentCatalogEntry {
   offersFullAccess: boolean
   startMode?: string
   defaultMode?: string | null
+  /** Optional native mode choices for unranked harnesses that expose a select mode option. */
+  modes?: { id: string; name: string; description: string }[]
   models: { id: string; name: string; efforts: string[] | null }[] | null
   efforts: string[] | null
+  /** Optional speed tiers offered by this agent (e.g. Codex fast-mode or proxy service_tier). */
+  serviceTiers?: { id: string; name: string; description?: string }[] | null
+  /** Underlying config option id for `serviceTiers` (`service_tier` or `fast-mode`). */
+  serviceTierOptionId?: string
+  /** Underlying config option type for `serviceTiers`. */
+  serviceTierOptionType?: 'select' | 'boolean'
 }
 
 /** 远端主机的角色目录条目。 */

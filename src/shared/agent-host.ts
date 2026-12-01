@@ -19,11 +19,7 @@ import type {
   AutoFixWatch,
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
-import type {
-  SshAccessLease,
-  SshLeaseDurationMinutes,
-  SshTestResult,
-} from './ssh-vault'
+import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -204,6 +200,8 @@ import type {
   ApprovedWorkflow,
   SessionTaskRef,
   WorkflowAddSource,
+  WorkflowSaveParams,
+  WorkflowSaveResult,
   WireWorkflowEntry,
   WorkflowSettings,
   WorkflowSettingsChange,
@@ -1822,6 +1820,8 @@ export interface HostContract {
       language?: string
       // Optional permission ceiling enforced on the session (e.g. remote Bot work sessions).
       scope?: PermissionScope
+      // Optional owner-only permission preset for Bot work sessions (ignored for non-main sources).
+      permissionMode?: WorkflowPermissionMode | null
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
       // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
@@ -2073,6 +2073,8 @@ export interface HostContract {
   }
   // Unapproved until `workflows.approve` names the hash the user was shown.
   'workflows.add': { params: WorkflowAddSource; result: WireWorkflowEntry }
+  // Creates or updates a user-authored workflow YAML from the editor and optionally approves it.
+  'workflows.save': { params: WorkflowSaveParams; result: WorkflowSaveResult }
   // Reads a GitHub workflow again; a changed file waits for approval again.
   'workflows.update': {
     params: { workflowId: string }
@@ -3373,6 +3375,7 @@ export const HOST_METHODS = [
   'workflows.list',
   'workflows.read',
   'workflows.add',
+  'workflows.save',
   'workflows.update',
   'workflows.approve',
   'workflows.remove',
