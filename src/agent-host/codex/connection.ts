@@ -360,8 +360,9 @@ function extractConfiguredMcp(
  * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
  * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
  * folder's own servers off, since Kettu runs those the user let start; the question tool in
- * Default mode, where Codex otherwise asks in plain text; and with Kettu's memory Codex's own off,
- * so it neither reads its memories nor makes them from it.
+ * Default mode, where Codex otherwise asks in plain text; `mcp_tool_list_changed` so Codex
+ * refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
+ * memory Codex's own off, so it neither reads its memories nor makes them from it.
  */
 function sessionConfig(
   cwd: string,
@@ -370,7 +371,12 @@ function sessionConfig(
   configured: ConfiguredMcpServers | null = null,
 ): Record<string, JsonValue> {
   const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
-  const features: Record<string, JsonValue> = { default_mode_request_user_input: true }
+  const features: Record<string, JsonValue> = {
+    default_mode_request_user_input: true,
+    // Codex gates `notifications/tools/list_changed` catalog refreshes behind this flag
+    // (off by default since 0.165.0; Kettu requires >= 0.166.0).
+    mcp_tool_list_changed: true,
+  }
   const config: Record<string, JsonValue> = {
     // Codex keeps a folder's trust by its repository's root, which the user may have trusted.
     projects: Object.fromEntries(

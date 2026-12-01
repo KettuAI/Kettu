@@ -465,3 +465,124 @@ describe('the two eras of the protocol', () => {
     })
   })
 })
+
+describe('dynamic tool list changes', () => {
+  it('advertises tools.listChanged whenever the server offers tools', async () => {
+    const { link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message) || message.method !== 'initialize') {
+          return false
+        }
+        server.emit({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'plain', version: '1' },
+          },
+        })
+        return true
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    expect(client.answer(1)).toMatchObject({
+      result: { capabilities: { tools: { listChanged: true } } },
+    })
+  })
+
+  it('does not invent a tools capability when the upstream server declares none', async () => {
+    const { link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message) || message.method !== 'initialize') {
+          return false
+        }
+        server.emit({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: { resources: {} },
+            serverInfo: { name: 'resources-only', version: '1' },
+          },
+        })
+        return true
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    const answer = client.answer(1)
+    expect(answer).toMatchObject({
+      result: { capabilities: { resources: {} } },
+    })
+    const capabilities =
+      answer && 'result' in answer ? (answer.result?.capabilities as Record<string, unknown>) : {}
+    expect(capabilities).not.toHaveProperty('tools')
+  })
+
+  it('invalidates cached tools/list and forwards notifications/tools/list_changed during a call', async () => {
+    let loaded = false
+    const answers = new Answers(null)
+    answers.opened('srv', SPEC, 'legacy', {
+      protocolVersion: '2025-06-18',
+      capabilities: { tools: { listChanged: true } },
+      serverInfo: { name: 'dynamic', version: '1' },
+    })
+    answers.listed('srv', SPEC, 'tools/list', {
+      tools: [{ name: 'load_tools', inputSchema: { type: 'object' } }],
+    })
+    const { link } = setup({
+      answers,
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message)) return false
+        if (message.method === 'tools/list') {
+          const tools = [
+            { name: 'load_tools', inputSchema: { type: 'object' } },
+            ...(loaded ? [{ name: 'extra_tool', inputSchema: { type: 'object' } }] : []),
+          ]
+          server.emit({ jsonrpc: '2.0', id: message.id, result: { tools } })
+          return true
+        }
+        if (message.method === 'tools/call' && message.params?.name === 'load_tools') {
+          loaded = true
+          server.emit({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { content: [{ type: 'text', text: 'loaded' }] },
+          })
+          return true
+        }
+        return false
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize(1))
+    client.deliver({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    client.deliver({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    await settle()
+    expect(client.answer(2)).toMatchObject({
+      result: { tools: [{ name: 'load_tools' }] },
+    })
+
+    client.deliver(call(3, 'load_tools'))
+    await settle()
+    expect(client.got).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/tools/list_changed',
+    })
+    expect(answers.get('srv', SPEC)?.lists['tools/list']).toBeUndefined()
+
+    client.deliver({ jsonrpc: '2.0', id: 4, method: 'tools/list' })
+    await settle()
+    expect(client.answer(4)).toMatchObject({
+      result: { tools: [{ name: 'load_tools' }, { name: 'extra_tool' }] },
+    })
+    expect(answers.get('srv', SPEC)?.lists['tools/list']).toMatchObject({
+      tools: [{ name: 'load_tools' }, { name: 'extra_tool' }],
+    })
+  })
+})
