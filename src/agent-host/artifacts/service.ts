@@ -70,6 +70,7 @@ import {
   topicTools,
   unknownTool,
   withArguments,
+  withTextFallback,
 } from '../tool-gateway'
 import {
   CHANGE_SETTINGS,
@@ -1260,7 +1261,7 @@ export class ArtifactService {
         )
       }
       if (name === GATEWAY_TOOL && grant.gateway) {
-        return this.callGateway(sdk, grant, caller, input, flags)
+        return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags))
       }
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
         const query = (input as { query?: unknown } | undefined)?.query
@@ -1269,7 +1270,7 @@ export class ArtifactService {
           ...(await this.gatedTools(grant)),
         ])
       }
-      return this.callTool(sdk, grant, caller, name, input, flags)
+      return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags))
     })
     return server
   }
@@ -1295,7 +1296,9 @@ export class ArtifactService {
     if (!tool) return unknownTool(call.tool, tools)
     if (call.arguments === undefined) return described(tool)
     try {
-      const result = await this.callTool(sdk, grant, caller, tool.name, call.arguments, flags)
+      const result = withTextFallback(
+        await this.callTool(sdk, grant, caller, tool.name, call.arguments, flags),
+      )
       if (!result.isError) return result
       // A plugin's tool that took its arguments and then failed has nothing in them to correct.
       if (
@@ -1370,7 +1373,7 @@ export class ArtifactService {
     }
     if (call.arguments === undefined) return described(tool, server.name)
     try {
-      const result = await router.call(server, caller, tool.name, call.arguments)
+      const result = withTextFallback(await router.call(server, caller, tool.name, call.arguments))
       return result.isError ? withArguments(result, tool) : result
     } catch (error) {
       return withArguments(fail((error as Error).message), tool)

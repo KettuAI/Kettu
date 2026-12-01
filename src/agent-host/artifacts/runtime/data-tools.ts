@@ -19,6 +19,8 @@ import { CapabilityError } from './dispatcher'
 
 export const DATA_WRITES_PER_MINUTE = 300
 const MINUTE_MS = 60_000
+const MAX_DATA_TEXT_CHARS = 64 * 1024
+const MAX_DOC_LINE_CHARS = 8 * 1024
 
 type Schema = Record<string, unknown>
 
@@ -197,6 +199,36 @@ function result(text: string, value: Record<string, unknown>): CallToolResult {
   return { content: [{ type: 'text', text }], structuredContent: value }
 }
 
+function boundedJson(value: unknown, maxChars: number): string {
+  let json: string
+  try {
+    json = JSON.stringify(value) ?? 'null'
+  } catch {
+    json = String(value)
+  }
+  return json.length > maxChars ? `${json.slice(0, maxChars)}... (truncated)` : json
+}
+
+function docsText(
+  header: string,
+  docs: readonly { id: string; version: number; value: unknown }[],
+): string {
+  if (docs.length === 0) return header
+  const lines: string[] = []
+  let used = header.length
+  for (let i = 0; i < docs.length; i++) {
+    const doc = docs[i]!
+    const line = `- ${doc.id} (version ${doc.version}): ${boundedJson(doc.value, MAX_DOC_LINE_CHARS)}`
+    if (lines.length > 0 && used + line.length + 1 > MAX_DATA_TEXT_CHARS) {
+      lines.push(`... and ${docs.length - i} more documents`)
+      break
+    }
+    lines.push(line)
+    used += line.length + 1
+  }
+  return `${header}\n${lines.join('\n')}`
+}
+
 /** What the agent is told when a call is refused: the code and what to do next. */
 function refusal(error: CapabilityError, artifact: unknown): CallToolResult {
   const message =
@@ -256,7 +288,7 @@ export class DataTools {
       const doc = await data.get(actor, reach, collection, checkDocId(o.doc_id))
       return result(
         doc
-          ? `${collection}/${doc.id} is at version ${doc.version}.`
+          ? `${collection}/${doc.id} is at version ${doc.version}.\n\n${boundedJson(doc.value, MAX_DATA_TEXT_CHARS)}`
           : `${collection} has no document ${String(o.doc_id)}.`,
         { document: doc ? docOut(doc) : null },
       )
@@ -274,18 +306,16 @@ export class DataTools {
         checkOrder(o.order_by),
         limit,
       )
-      return result(`${docs.length} documents of ${collection} match.`, {
+      return result(docsText(`${docs.length} documents of ${collection} match.`, docs), {
         documents: docs.map(docOut),
       })
     }
     const after = o.after === undefined || o.after === null ? null : checkDocId(o.after)
     const { docs, next } = await data.list(actor, reach, collection, after, limit)
-    return result(
-      next
-        ? `${docs.length} documents of ${collection}; read on with after ${next}.`
-        : `${docs.length} documents of ${collection}.`,
-      { documents: docs.map(docOut), next },
-    )
+    const header = next
+      ? `${docs.length} documents of ${collection}; read on with after ${next}.`
+      : `${docs.length} documents of ${collection}.`
+    return result(docsText(header, docs), { documents: docs.map(docOut), next })
   }
 
   private allowWrite(sessionId: string): void {

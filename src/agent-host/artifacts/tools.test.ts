@@ -739,4 +739,62 @@ describe('deleting a comment thread', () => {
     const comments = await tools.call(caller, 'read_comments', { id, resolved: null })
     expect(comments.isError).toBeUndefined()
   })
+
+  it('includes file text, pagination offset, ids, versions and comment threads in content text', async () => {
+    const textOf = (result: Awaited<ReturnType<ArtifactTools['call']>>) =>
+      result.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
+
+    const created = await tools.call(caller, 'create_artifact', {
+      title: 'Dashboard',
+      html: '<h1>Hello World</h1>',
+      files: [{ path: 'styles.css', content: 'h1 { color: red; }' }],
+      note: 'Initial draft',
+    })
+    const id = (created.structuredContent as { id: string }).id
+
+    const readPage = await tools.call(caller, 'read_artifact', { id, offset: 0, limit: 10 })
+    const readText = textOf(readPage)
+    expect(readText).toContain('Files: index.html')
+    expect(readText).toContain('styles.css')
+    expect(readText).toContain('read on from offset 10')
+    expect(readText).toContain('<h1>Hello ')
+    expect(readPage.structuredContent).toMatchObject({
+      id,
+      text: '<h1>Hello ',
+      next_offset: 10,
+    })
+
+    const listed = await tools.call(caller, 'list_artifacts', {})
+    expect(textOf(listed)).toContain(`- ${id} "Dashboard"`)
+    expect(listed.structuredContent).toMatchObject({
+      artifacts: [expect.objectContaining({ id, title: 'Dashboard' })],
+    })
+
+    const versions = await tools.call(caller, 'list_artifact_versions', { id })
+    expect(textOf(versions)).toContain('- v1 (')
+    expect(textOf(versions)).toContain('Initial draft')
+
+    const thread = await store.addThread(id, {
+      anchor: {
+        version: 1,
+        path: 'index.html',
+        page: null,
+        offset: 0,
+        tag: 'h1',
+        text: 'Hello World',
+        missing: false,
+      },
+      author: { person: 'owner', session: null },
+      body: 'Make the title shorter',
+    })
+    const comments = await tools.call(caller, 'read_comments', { id })
+    const commentsText = textOf(comments)
+    expect(commentsText).toContain(thread.id)
+    expect(commentsText).toContain('index.html')
+    expect(commentsText).toContain('<h1> @0')
+    expect(commentsText).toContain('Make the title shorter')
+    expect(comments.structuredContent).toMatchObject({
+      threads: [expect.objectContaining({ thread: thread.id })],
+    })
+  })
 })

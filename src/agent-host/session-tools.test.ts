@@ -1009,3 +1009,125 @@ describe('read_session_history', () => {
     expect(history.isError).toBeUndefined()
   })
 })
+
+describe('content text fallback for clients that ignore structuredContent', () => {
+  it('includes the created session id and agent in start_session content text', async () => {
+    const { tools: t } = starting({ mode: { id: 'agent-full-access', name: 'Full access' } })
+    const out = await t.call(caller, 'start_session', { prompt: 'Run checks' })
+    expect(out.isError).toBeUndefined()
+    expect(text(out)).toContain('Started "started" (id: started, agent: codex)')
+    expect(text(out)).toContain('Full access (agent-full-access)')
+    expect(out.structuredContent).toMatchObject({
+      id: 'started',
+      agent: 'codex',
+      started_by_you: true,
+    })
+  })
+
+  it('lists session ids, titles, agents, statuses and flags in list_sessions content text', async () => {
+    const sessions: ToolSession[] = [
+      {
+        ...session('starter', null),
+        title: 'Main task',
+        agentId: 'antigravity',
+        status: 'running',
+        updatedAt: Date.UTC(2026, 11, 1, 11, 0, 0),
+      },
+      {
+        ...session('child-uuid-1', 'starter'),
+        title: 'Subagent worker',
+        agentId: 'codex',
+        status: 'ready',
+        updatedAt: Date.UTC(2026, 11, 1, 10, 30, 0),
+      },
+      {
+        ...session('archived-uuid-2', 'starter'),
+        title: 'Old run',
+        agentId: 'claude-code',
+        status: 'closed',
+        archived: true,
+        updatedAt: Date.UTC(2026, 11, 1, 9, 0, 0),
+      },
+    ]
+    const deps = {
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      list: () => sessions,
+      lastReply: async () => null,
+      history: async () => [],
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      agentLabel: () => 'Codex',
+    } as unknown as SessionToolsDeps
+    const t = new SessionTools(deps)
+
+    const active = await t.call(caller, 'list_sessions', {})
+    expect(active.isError).toBeUndefined()
+    const activeText = text(active)
+    expect(activeText).toContain('2 sessions, newest first.')
+    expect(activeText).toContain(
+      '- starter "Main task" (agent: antigravity, status: running, you, updated: 2026-12-01T11:00:00.000Z)',
+    )
+    expect(activeText).toContain(
+      '- child-uuid-1 "Subagent worker" (agent: codex, status: ready, started by you, parent: starter, updated: 2026-12-01T10:30:00.000Z)',
+    )
+    expect(activeText).not.toContain('archived-uuid-2')
+    expect((active.structuredContent as { sessions: { id: string }[] }).sessions).toHaveLength(2)
+
+    const withArchived = await t.call(caller, 'list_sessions', {
+      include_archived: true,
+      limit: 2,
+    })
+    expect(withArchived.isError).toBeUndefined()
+    const archivedText = text(withArchived)
+    expect(archivedText).toContain('3 sessions; the newest 2 are listed.')
+    expect(archivedText).toContain('starter')
+    expect(archivedText).toContain('child-uuid-1')
+    expect(archivedText).not.toContain('archived-uuid-2')
+
+    const allArchived = await t.call(caller, 'list_sessions', { include_archived: true })
+    expect(text(allArchived)).toContain(
+      '- archived-uuid-2 "Old run" (agent: claude-code, status: closed, started by you, parent: starter, archived, updated: 2026-12-01T09:00:00.000Z)',
+    )
+  })
+
+  it('includes session ids in get_session, rename_session, archive_session and send_message text', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('starter', null), title: 'Starter', status: 'running' },
+      { ...session('child-1', 'starter'), title: 'Worker', status: 'ready' },
+    ]
+    const deps = {
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      list: () => sessions,
+      lastReply: async () => 'Done.',
+      rename: (id: string, value: string) => {
+        const found = sessions.find((item) => item.id === id)
+        if (found) found.title = value
+      },
+      work: () => [],
+      archiveAfterTurn: vi.fn(),
+      archiveNow: vi.fn(async () => {}),
+      send: vi.fn(async () => ({ delivered: 'sent' as const })),
+      name: () => 'Starter',
+      agentName: () => 'Codex',
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+    } as unknown as SessionToolsDeps
+    const t = new SessionTools(deps)
+
+    const got = await t.call(caller, 'get_session', {})
+    expect(text(got)).toContain('Starter (id: starter, agent: codex)')
+    expect(got.structuredContent).toMatchObject({ id: 'starter' })
+
+    const renamed = await t.call(caller, 'rename_session', { id: 'child-1', title: 'Renamed' })
+    expect(text(renamed)).toContain('child-1')
+    expect(renamed.structuredContent).toMatchObject({ id: 'child-1', title: 'Renamed' })
+
+    const sent = await t.call(caller, 'send_message', { id: 'child-1', text: 'Continue' })
+    expect(text(sent)).toContain('id: child-1')
+    expect(sent.structuredContent).toEqual({ id: 'child-1', delivered: 'sent' })
+
+    const archived = await t.call(caller, 'archive_session', { id: 'child-1' })
+    expect(text(archived)).toContain('id: child-1')
+    expect(archived.structuredContent).toEqual({ id: 'child-1', archived: 'now' })
+  })
+})
