@@ -198,7 +198,11 @@
     "read_mcp_server": "查看 MCP 服务器",
     "check_mcp_server": "检查 MCP 服务器",
     "add_mcp_server": "添加 MCP 服务器",
-    "switch_mcp_servers": "开关 MCP 服务器"
+    "switch_mcp_servers": "开关 MCP 服务器",
+    "ssh_list_servers": "列出托管 SSH 服务器",
+    "ssh_request_access": "申请 SSH 访问授权",
+    "ssh_read_file": "读取远程 SSH 文件",
+    "ssh_exec": "执行 SSH 命令"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",
@@ -2290,5 +2294,89 @@
   "extensionUi": {
     "statusLabel": "扩展状态",
     "widgetsLabel": "扩展部件"
+  },
+  "ssh": {
+    "level": {
+      "read": "仅只读",
+      "exec": "只读 + 执行"
+    },
+    "duration": {
+      "minutes": "{{minutes}} 分钟",
+      "session": "本次会话"
+    },
+    "targets": {
+      "showMore_other": "展开其余 {{count}} 台服务器",
+      "collapse": "收起列表"
+    },
+    "approvedFrom": "批准设备：{{device}}",
+    "access": {
+      "cardLabel": "SSH 访问申请",
+      "title": "{{agent}} 请求 SSH 访问",
+      "subtitle_other": "{{host}} 上的 {{count}} 台服务器",
+      "prodNotice": "包含生产环境服务器。所有生产命令仍需逐条弹窗审批（即使处于 Full Access 模式）。",
+      "durationLabel": "授权时长",
+      "deny": "拒绝",
+      "allowReadOnly": "仅允许只读",
+      "allow": "允许访问",
+      "revoke": "撤销",
+      "revokedToast": "已撤销 SSH 授权并强制断开连接。",
+      "settledGranted_other": "已授予 {{count}} 台服务器的 SSH {{level}} 访问（{{duration}}）",
+      "settledRevoked_other": "已撤销 {{count}} 台服务器的 SSH 访问",
+      "settledDenied_other": "已拒绝 {{count}} 台服务器的 SSH 访问",
+      "settledTimeout": "SSH 访问申请已超时",
+      "settledCancelled": "SSH 访问申请已取消"
+    },
+    "exec": {
+      "cardLabel": "SSH 命令执行审批",
+      "title_other": "在 {{count}} 台服务器执行 SSH 命令",
+      "subtitle": "由 {{agent}} 经 {{host}} 发起",
+      "highRiskBadge": "高危命令",
+      "fullAccessGuard": "Full Access 强门禁",
+      "highRiskWarning": "检测到潜在破坏性命令，请在执行前仔细核对目标主机与参数。",
+      "copyCommand": "复制命令",
+      "copied": "已复制命令。",
+      "canaryToggle": "先在 1 台试跑，确认输出后再全量执行",
+      "cancel": "取消",
+      "runOne": "执行命令",
+      "runAll": "在全部 {{count}} 台执行",
+      "runCanary": "先在 {{alias}} 试跑",
+      "runningCanary": "正在 {{alias}} 上试跑命令…",
+      "rollingProgress": "正在批量执行（已完成 {{completed}}/{{total}}，失败 {{failed}}）…",
+      "settledOk_other": "SSH 命令已在 {{count}} 台服务器执行成功",
+      "settledPartial": "SSH 命令执行完成：成功 {{succeeded}} 台，失败 {{failed}} 台",
+      "settledCircuitBroken": "已触发自动熔断：成功 {{succeeded}} 台，失败 {{failed}} 台，跳过 {{skipped}} 台",
+      "settledAbortedCanary": "试跑后已中止全量执行",
+      "settledDenied": "已取消 SSH 命令执行",
+      "settledTimeout": "SSH 命令审批已超时",
+      "settledCancelled": "SSH 命令执行已中断"
+    },
+    "canary": {
+      "cardLabel": "SSH 试跑结果确认",
+      "passedTitle": "{{alias}} 试跑成功",
+      "failedTitle": "{{alias}} 试跑失败",
+      "meta": "退出码 {{code}} · {{ms}} ms · 剩余 {{remaining}} 台",
+      "noOutput": "命令无输出内容。",
+      "failedAdvice": "试跑节点执行失败，建议立即中止，避免故障扩散至其余服务器。",
+      "abort_other": "中止（跳过其余 {{count}} 台）",
+      "abortRecommended": "中止全量执行",
+      "continue_other": "继续执行其余 {{count}} 台",
+      "forceContinue_other": "忽略失败并继续（{{count}} 台）"
+    },
+    "nodeStatus": {
+      "ok": "退出码 {{code}}",
+      "failed": "失败（{{code}}）",
+      "skipped": "已跳过"
+    },
+    "alert": {
+      "mismatchTitle": "已阻断：{{alias}} 主机公钥指纹发生变更",
+      "mismatchBody": "远程主机返回的 SSH 公钥与本机固定指纹不一致。已强制中止连接以防中间人攻击。",
+      "inspectInSettings": "前往设置核查",
+      "host": "主机",
+      "expected": "已固定指纹",
+      "received": "实际收到",
+      "unverifiedTitle": "已阻断：未验证的 SSH 主机 {{alias}}",
+      "unverifiedBody": "请先在「设置 › SSH 服务器」中测试并信任 {{host}} 的主机指纹，智能体才能发起连接。",
+      "openSettings": "打开设置"
+    }
   }
 }

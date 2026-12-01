@@ -339,7 +339,7 @@ export class SshVault {
     let keyAlgorithm = existing?.keyAlgorithm
     let keyFingerprint = existing?.keyFingerprint
     let hasPassphrase = existing?.hasPassphrase
-    let keyFilePath = existing?.keyFilePath
+    let keyFilePath: string | undefined
 
     if (input.authType === 'managed_key') {
       const keyPem = input.privateKey?.trim()

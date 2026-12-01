@@ -145,7 +145,9 @@ export class SshSecretsStore {
             decoded = sanitizeSecretsMap(JSON.parse(dec.result) as unknown)
           } catch (error) {
             options.log.error('Could not decrypt ssh-secrets.json', error)
-            throw new Error('Could not decrypt SSH credentials from system keychain.')
+            throw new Error('Could not decrypt SSH credentials from system keychain.', {
+              cause: error,
+            })
           }
         }
       } else {

@@ -78,6 +78,7 @@ import {
 import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
 import { useMemorySection } from './memory-section'
+import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 
 const FLASH_MS = 1200
 
@@ -191,6 +192,7 @@ function SettingsLayout({
       useArtifactsSection(),
       useSharingSection(),
       useTerminalSection(),
+      useSshServersSection(),
       useComputerUseSection(),
     ],
     [useRemoteSection(), useAdvancedSection()],

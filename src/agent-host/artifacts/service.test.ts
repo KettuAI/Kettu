@@ -130,6 +130,11 @@ describe('the servers a session attaches with', () => {
       'delete_bot',
       // Declarative inline GenUI cards are pure safe UI and never execute arbitrary code.
       'render_ui',
+      // Managed SSH tools gate access and commands through Kettu's own approval cards.
+      'ssh_list_servers',
+      'ssh_request_access',
+      'ssh_read_file',
+      'ssh_exec',
       'read_kettu_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',

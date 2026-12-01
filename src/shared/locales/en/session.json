@@ -213,7 +213,11 @@
     "read_mcp_server": "Read MCP server",
     "check_mcp_server": "Check MCP server",
     "add_mcp_server": "Add MCP server",
-    "switch_mcp_servers": "Turn MCP servers on or off"
+    "switch_mcp_servers": "Turn MCP servers on or off",
+    "ssh_list_servers": "List managed SSH servers",
+    "ssh_request_access": "Request SSH access",
+    "ssh_read_file": "Read remote SSH file",
+    "ssh_exec": "Run SSH command"
   },
   "agyTool": {
     "invoke_subagent": "Start sub-agent",
@@ -2400,5 +2404,99 @@
   "extensionUi": {
     "statusLabel": "Extension status",
     "widgetsLabel": "Extension widgets"
+  },
+  "ssh": {
+    "level": {
+      "read": "Read-only",
+      "exec": "Read + Exec"
+    },
+    "duration": {
+      "minutes": "{{minutes}} min",
+      "session": "This session"
+    },
+    "targets": {
+      "showMore_one": "Show {{count}} more server",
+      "showMore_other": "Show {{count}} more servers",
+      "collapse": "Show fewer"
+    },
+    "approvedFrom": "Approved on {{device}}",
+    "access": {
+      "cardLabel": "SSH access request",
+      "title": "{{agent}} requests SSH access",
+      "subtitle_one": "{{count}} server on {{host}}",
+      "subtitle_other": "{{count}} servers on {{host}}",
+      "prodNotice": "Includes production servers. Every production command will still ask for approval, even in Full Access mode.",
+      "durationLabel": "Lease duration",
+      "deny": "Deny",
+      "allowReadOnly": "Allow read-only",
+      "allow": "Allow access",
+      "revoke": "Revoke",
+      "revokedToast": "SSH access revoked and connections closed.",
+      "settledGranted_one": "Granted {{level}} SSH access to {{count}} server ({{duration}})",
+      "settledGranted_other": "Granted {{level}} SSH access to {{count}} servers ({{duration}})",
+      "settledRevoked_one": "Revoked SSH access to {{count}} server",
+      "settledRevoked_other": "Revoked SSH access to {{count}} servers",
+      "settledDenied_one": "Denied SSH access to {{count}} server",
+      "settledDenied_other": "Denied SSH access to {{count}} servers",
+      "settledTimeout": "SSH access request timed out",
+      "settledCancelled": "SSH access request cancelled"
+    },
+    "exec": {
+      "cardLabel": "SSH command approval",
+      "title_one": "Run SSH command on {{count}} server",
+      "title_other": "Run SSH command on {{count}} servers",
+      "subtitle": "Requested by {{agent}} via {{host}}",
+      "highRiskBadge": "High risk",
+      "fullAccessGuard": "Full Access guard",
+      "highRiskWarning": "Potentially destructive command detected — review carefully before running.",
+      "copyCommand": "Copy command",
+      "copied": "Command copied.",
+      "canaryToggle": "Run on 1 canary server first, then confirm rollout",
+      "cancel": "Cancel",
+      "runOne": "Run command",
+      "runAll": "Run on all {{count}} servers",
+      "runCanary": "Run canary on {{alias}}",
+      "runningCanary": "Running canary on {{alias}}…",
+      "rollingProgress": "Running across servers ({{completed}}/{{total}}, {{failed}} failed)…",
+      "settledOk_one": "SSH command succeeded on {{count}} server",
+      "settledOk_other": "SSH command succeeded on {{count}} servers",
+      "settledPartial": "SSH command finished: {{succeeded}} succeeded, {{failed}} failed",
+      "settledCircuitBroken": "Circuit breaker tripped: {{succeeded}} ok, {{failed}} failed, {{skipped}} skipped",
+      "settledAbortedCanary": "Aborted rollout after canary",
+      "settledDenied": "SSH command cancelled",
+      "settledTimeout": "SSH command approval timed out",
+      "settledCancelled": "SSH command interrupted"
+    },
+    "canary": {
+      "cardLabel": "SSH canary verification",
+      "passedTitle": "Canary succeeded on {{alias}}",
+      "failedTitle": "Canary failed on {{alias}}",
+      "meta": "exit {{code}} · {{ms}} ms · {{remaining}} remaining",
+      "noOutput": "Command produced no output.",
+      "failedAdvice": "The canary server failed. Aborting is recommended before affecting remaining servers.",
+      "abort_one": "Abort ({{count}} skipped)",
+      "abort_other": "Abort ({{count}} skipped)",
+      "abortRecommended": "Abort rollout",
+      "continue_one": "Continue on remaining {{count}} server",
+      "continue_other": "Continue on remaining {{count}} servers",
+      "forceContinue_one": "Continue anyway ({{count}} server)",
+      "forceContinue_other": "Continue anyway ({{count}} servers)"
+    },
+    "nodeStatus": {
+      "ok": "exit {{code}}",
+      "failed": "failed ({{code}})",
+      "skipped": "skipped"
+    },
+    "alert": {
+      "mismatchTitle": "Blocked: SSH host key changed for {{alias}}",
+      "mismatchBody": "The remote host presented a different SSH public key than pinned. Connection aborted to protect against MITM attacks.",
+      "inspectInSettings": "Inspect in Settings",
+      "host": "Host",
+      "expected": "Expected",
+      "received": "Received",
+      "unverifiedTitle": "Blocked: unverified SSH host {{alias}}",
+      "unverifiedBody": "Verify and trust the fingerprint of {{host}} in Settings › SSH servers before agents can connect.",
+      "openSettings": "Open Settings"
+    }
   }
 }
