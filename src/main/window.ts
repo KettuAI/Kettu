@@ -5,7 +5,7 @@ import type { Locale } from '@shared/locale'
 import { DEFAULT_SETTINGS, type SettingsFile, type ZoomLevel } from '@shared/settings'
 import type { Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
-import { currentWindowIcon } from './app-icon'
+import { applyWindowAppIcon, currentWindowIcon } from './app-icon'
 import { attachContextMenu } from './context-menu'
 import { JsonFileWriter, readJsonFile } from './json-file'
 import { createLogger } from './log'
@@ -249,6 +249,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     },
   })
 
+  applyWindowAppIcon(window)
   options.state.track(window)
   watchPage(window, start !== 'hidden')
   // Set on every load: webPreferences.zoomFactor would come back on a reload after the user
