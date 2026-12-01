@@ -649,7 +649,12 @@
     "fileInTheWay": "{{path}} 不是文件夹，不能把文件夹放进去",
     "tooManyCopies": "{{name}} 的副本太多了",
     "notExist": "{{path}} 不存在",
-    "previewRefused": "{{path}} 在文件夹外或是隐藏文件，不能预览",
+    "previewFileUri": "{{path}} 使用了不支持直接预览的 file:// 链接，请使用项目文件夹内的文件",
+    "previewOutsideProject": "{{path}} 在项目文件夹之外，无法预览",
+    "previewInsideGit": "{{path}} 在受保护的 .git 目录内，无法预览",
+    "previewSensitive": "{{path}} 位于受保护的敏感目录或敏感文件中，无法预览",
+    "previewHiddenFile": "{{path}} 是以“.”开头的隐藏文件，无法预览",
+    "previewInvalidPath": "{{path}} 不是项目文件夹内的有效路径",
     "previewNotHtml": "{{path}} 不是 HTML 文件"
   },
   "worktree": {
