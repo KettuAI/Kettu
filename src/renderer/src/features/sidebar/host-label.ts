@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next'
-import { useOtherHost } from '@renderer/stores/hosts'
+import { useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 
-/** A host's name, this computer's as "This computer". */
+/** A host's display name: custom local name when set, otherwise "This computer" for local. */
 export function useHostLabel(hostId: string | null): string {
   const { t } = useTranslation('sidebar')
   const host = useOtherHost(hostId)
-  return hostId === null ? t('hosts.thisComputer') : (host?.name ?? t('hosts.unknown'))
+  const localLabel = useLocalHostLabel(t('hosts.thisComputer'))
+  return hostId === null ? localLabel : (host?.name ?? t('hosts.unknown'))
 }

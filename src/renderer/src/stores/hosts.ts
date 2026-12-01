@@ -2,24 +2,32 @@ import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
-import type {
-  HostConnection,
-  HostsStatus,
-  HostStatus,
-  SshManageResult,
-  SshRoute,
+import {
+  hostDisplayName,
+  normalizeHostDisplayName,
+  type HostConnection,
+  type HostsStatus,
+  type HostStatus,
+  type SshManageResult,
+  type SshRoute,
 } from '@shared/remote/hosts'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { useSettingsStore } from './settings'
 import { reattachTerminals } from './terminals'
 import { THIS_COMPUTER, useViewStore } from './view'
 
 /** What the window shows of another host this computer connects to. */
 export interface OtherHost {
   id: string
+  /** Effective display name: custom alias when set, otherwise the host's reported hostname. */
   name: string
+  /** Reported hostname when overridden by a local display name. */
+  hostName?: string
   platform: Platform
+  /** Last known Kettu or daemon version reported by the host. */
+  version?: string
   connection: HostConnection
   /** When a connection last opened or ended; while one is open, when it opened. */
   lastOnlineAt: number | null
@@ -56,7 +64,9 @@ function readKept(): OtherHost[] {
           {
             id: value.id,
             name: value.name,
+            ...(typeof value.hostName === 'string' ? { hostName: value.hostName } : {}),
             platform: (value.platform ?? 'linux') as Platform,
+            ...(typeof value.version === 'string' ? { version: value.version } : {}),
             // Each is tried again at launch.
             connection: { state: 'connecting' as const },
             lastOnlineAt: typeof value.lastOnlineAt === 'number' ? value.lastOnlineAt : null,
@@ -99,9 +109,62 @@ export async function updateSshHost(id: string, version: string): Promise<void> 
 
 export const dismissSshUpdate = (id: string): void => setSshUpdate(id, null)
 
-/** The other hosts, sorted by name: as reported, or as kept until they are. */
+function toOtherHost(host: HostStatus): OtherHost {
+  const displayName = hostDisplayName(host)
+  return {
+    id: host.id,
+    name: displayName,
+    ...(host.displayName && host.displayName !== host.name ? { hostName: host.name } : {}),
+    platform: host.platform,
+    version: host.version,
+    connection: host.connection,
+    lastOnlineAt: host.lastOnlineAt,
+    ...(host.ssh ? { ssh: host.ssh } : {}),
+  }
+}
+
+/**
+ * Effective label for this computer in sidebar headers and host selectors:
+ * uses the explicit custom local name (`remote.name`) when set, otherwise falls back to
+ * the localized default label (such as "This computer" / "This Mac").
+ */
+export function localHostLabel(
+  customName: string | null | undefined,
+  self: Pick<HostsStatus['self'], 'name' | 'systemName'> | null | undefined,
+  fallback: string,
+): string {
+  const trimmed = customName?.trim()
+  if (trimmed) return trimmed
+  const selfName = self?.name?.trim()
+  const systemName = self?.systemName?.trim()
+  if (selfName && systemName && selfName !== systemName) return selfName
+  return fallback
+}
+
+/**
+ * Computes the next `remote.name` value from user input: clears to null when blank or equal to
+ * the system hostname so the local computer name falls back cleanly.
+ */
+export function nextLocalHostName(
+  currentCustomName: string | null,
+  systemName: string,
+  draft: string,
+): { changed: boolean; value: string | null } {
+  const normalized = normalizeHostDisplayName(draft)
+  const value = normalized === null || normalized === systemName ? null : normalized
+  return { changed: value !== currentCustomName, value }
+}
+
+/** Reactive label for this computer across sidebar headers and host selectors. */
+export function useLocalHostLabel(fallback: string): string {
+  const customName = useSettingsStore((s) => s.settings.remote.name)
+  const self = useHostsStore((s) => s.status?.self ?? null)
+  return localHostLabel(customName, self, fallback)
+}
+
+/** The other hosts, sorted by display name: as reported, or as kept until they are. */
 export function otherHosts(state: HostsStore): OtherHost[] {
-  const hosts: OtherHost[] = state.status?.hosts ?? state.kept
+  const hosts: OtherHost[] = state.status?.hosts ? state.status.hosts.map(toOtherHost) : state.kept
   return [...hosts].sort((a, b) => a.name.localeCompare(b.name))
 }
 
@@ -219,11 +282,13 @@ export function initHosts(): void {
     if (!status.hosts) return
     writeJson(
       KEPT_KEY,
-      status.hosts.map(({ id, name, platform, lastOnlineAt }) => ({
-        id,
-        name,
-        platform,
-        lastOnlineAt,
+      status.hosts.map((host) => ({
+        id: host.id,
+        name: hostDisplayName(host),
+        ...(host.displayName && host.displayName !== host.name ? { hostName: host.name } : {}),
+        platform: host.platform,
+        version: host.version,
+        lastOnlineAt: host.lastOnlineAt,
       })),
     )
   })

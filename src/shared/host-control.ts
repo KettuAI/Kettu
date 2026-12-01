@@ -815,6 +815,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:pair-host-close'; pairId: number }
   // Renames this computer on a host it is connected to; the host's `renamed` answers.
   | { type: 'remote-host:rename-on-host'; id: string; name: string }
+  // Sets or clears the local custom display name (alias) for a known host.
+  | { type: 'remote-host:host-display-name'; id: string; name: string | null }
   // The addresses a known host is tried at, as the owner edited them here.
   | { type: 'remote-host:host-addresses'; id: string; addresses: DirectAddress[] }
   // Forgets a host here; nothing changes on it.

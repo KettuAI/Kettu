@@ -101,10 +101,13 @@ export class HostStore {
     const key = publicKeyBytes(host.publicKey)
     if (!key) return null
     const id = await deviceId(key)
-    if (!this.byId.has(id) && this.byId.size >= MAX_HOSTS) return null
+    const existing = this.byId.get(id)
+    if (!existing && this.byId.size >= MAX_HOSTS) return null
     const now = this.now()
+    const displayName = host.displayName !== undefined ? host.displayName : existing?.displayName
     const added: KnownHost = {
       ...host,
+      ...(displayName !== undefined ? { displayName } : {}),
       id,
       addresses: uniqueAddresses(host.addresses),
       addedAt: now,

@@ -4,6 +4,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import {
+  hostDisplayName,
   MAX_HOST_ADDRESSES,
   type HostPairingState,
   type HostStatus,
@@ -37,9 +38,18 @@ import {
   RemoveSshHost,
 } from './host-ssh-manage'
 import { openHostSettings } from './host-sections'
-import { changeHost, configuredRelay, platformName, routeName, routeText } from './host-text'
+import {
+  changeHost,
+  configuredRelay,
+  hostVersionText,
+  isOlderHostVersion,
+  nextHostDisplayName,
+  platformName,
+  routeName,
+  routeText,
+} from './host-text'
 import { HostLoadGroup } from './host-load'
-import { HostState } from './hosts-section'
+import { HostState, InlineHostName } from './hosts-section'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { GroupLabel, GroupNote, ItemPageHeader, Notice, RowFrame, RowGroup, RowText } from './rows'
 import {
@@ -94,9 +104,17 @@ export function HostPage({ id }: { id: string }) {
 
 function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () => void }) {
   const { t } = useTranslation('settings')
-  const { name } = host
+  const name = hostDisplayName(host)
+  const original = host.displayName && host.displayName !== host.name ? host.name : null
   const version = useHostsStore((s) => s.status?.self.version ?? null)
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
+  const remoteVersion = host.version.trim()
+  const pairedOlder = isOlderHostVersion(remoteVersion, version)
+  const saveDisplayName = async (draft: string): Promise<string | null> => {
+    const next = nextHostDisplayName(host.displayName, host.name, draft)
+    if (!next.changed) return null
+    return changeHost(t, host, () => window.kettu.hosts.setDisplayName(host.id, next.value))
+  }
   return (
     <>
       <ItemPageHeader
@@ -104,12 +122,22 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
         onBack={back}
         item={host.id}
         icon={<DeviceTile large icon={<HostIcon platform={host.platform} />} />}
-        title={name}
+        title={
+          <InlineHostName
+            value={name}
+            placeholder={host.name}
+            label={t('hosts.rename.host', { name })}
+            onSave={saveDisplayName}
+          />
+        }
         subtitle={[
+          original,
           platformName(host.platform),
-          t('hosts.version', { version: host.version }),
+          hostVersionText(t, host.version),
           t('hosts.page.added', { date: monthDay(host.addedAt) }),
-        ].join(' · ')}
+        ]
+          .filter((part): part is string => !!part)
+          .join(' \u00b7 ')}
       >
         <HostState host={host} />
       </ItemPageHeader>
@@ -184,6 +212,13 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <EditAddresses host={host} />
                 </RowFrame>
+                {remoteVersion && (
+                  <Fact name={t('hosts.page.kettu.name')}>
+                    {pairedOlder
+                      ? t('hosts.page.kettu.older', { version: remoteVersion })
+                      : remoteVersion}
+                  </Fact>
+                )}
               </>
             )}
           </RowGroup>
@@ -260,10 +295,11 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
   const { t } = useTranslation('settings')
   if (host.connection.state !== 'stopped') return null
   const { reason } = host.connection
+  const name = hostDisplayName(host)
   return (
     <Notice
       variant="warning"
-      title={t(`hosts.page.${reason}.title`, { name: host.name })}
+      title={t(`hosts.page.${reason}.title`, { name })}
       action={
         reason === 'removed' && (
           <SetButton onClick={onAddAgain}>{t('hosts.page.removed.action')}</SetButton>
@@ -272,7 +308,7 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
     >
       {reason === 'removed' && host.ssh
         ? t('hosts.page.removed.sshBody')
-        : t(`hosts.page.${reason}.body`, { name: host.name })}
+        : t(`hosts.page.${reason}.body`, { name })}
     </Notice>
   )
 }
@@ -280,6 +316,7 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
 /** This computer's name on the host, which changes while the host is online. */
 function DeviceNameField({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
+  const name = hostDisplayName(host)
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const online = host.connection.state === 'online'
@@ -303,7 +340,7 @@ function DeviceNameField({ host }: { host: HostStatus }) {
     <>
       <ControlError error={error} />
       <SetInput
-        aria-label={t('hosts.add.nameLabel', { name: host.name })}
+        aria-label={t('hosts.add.nameLabel', { name })}
         value={draft ?? host.deviceName}
         disabled={!online}
         maxLength={256}
@@ -464,23 +501,25 @@ function UpdateHostRelayFlow({
     requestAnimationFrame(() => input.current?.focus())
   }
 
+  const name = hostDisplayName(host)
+
   return (
     <AddHostBody
       step={step}
       draft={draft}
       link={link}
       inputRef={input}
-      title={t('hosts.page.updateRelay.title', { name: host.name })}
+      title={t('hosts.page.updateRelay.title', { name })}
       hint={
         <Trans
           t={t}
           i18nKey="hosts.page.updateRelay.hint"
-          values={{ name: host.name }}
+          values={{ name }}
           components={{ code: <code className="k-code" /> }}
         />
       }
       submitLabel={t('hosts.page.updateRelay.submit')}
-      targetName={host.name}
+      targetName={name}
       onDraft={(text) => {
         setDraft(text)
         if (step.kind === 'paste' && step.invalid) setStep({ kind: 'paste', invalid: false })
@@ -540,7 +579,7 @@ function EditAddresses({ host }: { host: HostStatus }) {
         }}
       >
         <SettingsDialogContent>
-          <SettingsDialogHeader title={t('hosts.page.editTitle', { name: host.name })}>
+          <SettingsDialogHeader title={t('hosts.page.editTitle', { name: hostDisplayName(host) })}>
             {t('hosts.page.editBody')}
           </SettingsDialogHeader>
           <SettingsDialogBody>
@@ -648,9 +687,11 @@ function RemoveHost({ host }: { host: HostStatus }) {
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('hosts.page.remove.title', { name: host.name })}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {t('hosts.page.remove.title', { name: hostDisplayName(host) })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('hosts.page.remove.body', { name: host.name })}
+              {t('hosts.page.remove.body', { name: hostDisplayName(host) })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {error && <p className="text-xs text-danger">{error}</p>}

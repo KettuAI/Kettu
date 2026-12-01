@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   foldedHost,
+  hostDisplayName,
   MAX_HOST_ALIASES,
   mergeHostAliases,
+  normalizeHostDisplayName,
   parseHostPairingState,
   parseIdentityFile,
   parseHostStatus,
@@ -141,6 +143,42 @@ describe('parseKnownHost with an SSH route', () => {
         aliases: Array.from({ length: MAX_HOST_ALIASES + 1 }, (_, i) => `old-${i}`),
       }),
     ).toBeNull()
+  })
+
+  it('keeps a valid custom displayName and rejects malformed ones', () => {
+    expect(parseKnownHost({ ...host, displayName: 'WSL Ubuntu' })).toEqual({
+      ...host,
+      displayName: 'WSL Ubuntu',
+    })
+    for (const bad of [
+      '',
+      '   ',
+      ' leading',
+      'trailing ',
+      'bad\u0007name',
+      'bad\u007fname',
+      'a'.repeat(65),
+      123,
+      null,
+    ]) {
+      expect(parseKnownHost({ ...host, displayName: bad })).toBeNull()
+    }
+  })
+})
+
+describe('hostDisplayName and normalizeHostDisplayName', () => {
+  it('prefers displayName when set and falls back to hostname when absent', () => {
+    expect(hostDisplayName({ name: 'SuGerady', displayName: 'WSL Ubuntu' })).toBe('WSL Ubuntu')
+    expect(hostDisplayName({ name: 'SuGerady' })).toBe('SuGerady')
+    expect(hostDisplayName({ name: 'SuGerady', displayName: undefined })).toBe('SuGerady')
+  })
+
+  it('trims, strips control chars, caps length, and returns null for blank input', () => {
+    expect(normalizeHostDisplayName('  WSL\u0007 Ubuntu  ')).toBe('WSL Ubuntu')
+    expect(normalizeHostDisplayName('   ')).toBeNull()
+    expect(normalizeHostDisplayName('')).toBeNull()
+    expect(normalizeHostDisplayName(null)).toBeNull()
+    expect(normalizeHostDisplayName('x'.repeat(80))).toBe('x'.repeat(64))
   })
 })
 

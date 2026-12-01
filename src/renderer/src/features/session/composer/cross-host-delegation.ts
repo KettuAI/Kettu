@@ -8,7 +8,12 @@ import type { AccountStatus } from '@shared/account'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { buildTargetSessionCreateParams, promptPreviewOf } from '@shared/cross-host-delegation'
 import type { Platform } from '@shared/platform'
-import { foldedHost, type HostConnection, type HostsStatus } from '@shared/remote/hosts'
+import {
+  foldedHost,
+  hostDisplayName,
+  type HostConnection,
+  type HostsStatus,
+} from '@shared/remote/hosts'
 import { harnessOf, type AgentId, type HarnessId, type ThreadState } from '@shared/thread'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import type { HostAgents } from '@renderer/stores/agents'
@@ -99,7 +104,7 @@ export function pairedHostTargets(input: PairedHostFilterInput): PairedHostTarge
     const availability = availabilityOf(host.connection)
     targets.push({
       hostId: host.id,
-      name: host.name,
+      name: hostDisplayName(host),
       platform: host.platform,
       availability,
       selectable: availability === 'online',

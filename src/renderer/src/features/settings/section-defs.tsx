@@ -22,6 +22,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
+import { hostDisplayName } from '@shared/remote/hosts'
 import { USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { programHere } from '@renderer/features/agents/harness-problem'
@@ -1341,7 +1342,15 @@ function useDesktopHostsSection(): SectionDef {
       setting: 'hosts.this-computer',
       item: {
         name: status?.self.name ?? t('hosts.self.label'),
-        description: t('hosts.self.label'),
+        description: [
+          t('hosts.self.label'),
+          status?.self.systemName && status.self.systemName !== status.self.name
+            ? status.self.systemName
+            : null,
+          status?.self.version ? t('hosts.version', { version: status.self.version }) : null,
+        ]
+          .filter((part): part is string => !!part)
+          .join(' \u00b7 '),
       },
       group: list,
       layout: 'custom',
@@ -1350,7 +1359,7 @@ function useDesktopHostsSection(): SectionDef {
     ...(hosts ?? []).map((host): RowDef => ({
       id: host.id,
       setting: 'hosts.hosts',
-      item: { name: host.name, description: hostLine(t, host) },
+      item: { name: hostDisplayName(host), description: hostLine(t, host) },
       group: list,
       layout: 'custom',
       render: () => <HostRow host={host} />,

@@ -485,6 +485,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       pairDiscovered: () => unsupported('connect to other hosts'),
       matchPairing: () => unsupported('connect to other hosts'),
       rename: () => unsupported('connect to other hosts'),
+      setDisplayName: () => unsupported('connect to other hosts'),
       setAddresses: () => unsupported('connect to other hosts'),
       remove: () => unsupported('connect to other hosts'),
       retry: () => unsupported('connect to other hosts'),

@@ -46,7 +46,7 @@ import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
@@ -93,7 +93,8 @@ export const TaskRow = memo(function TaskRow({
   const hostId = hostOfPath(task.projectPath)
   const otherHost = useOtherHost(hostId)
   const away = isAway(otherHost?.connection ?? null)
-  const hostName = hostId === null ? t('sidebar:hosts.thisComputer') : (otherHost?.name ?? '')
+  const localHostName = useLocalHostLabel(t('sidebar:hosts.thisComputer'))
+  const hostName = hostId === null ? localHostName : (otherHost?.name ?? '')
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )

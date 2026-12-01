@@ -1,0 +1,388 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TFunction } from 'i18next'
+import enSettings from '@shared/locales/en/settings.json'
+import type { HostsStatus, HostStatus } from '@shared/remote/hosts'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+
+const mockSettingsState = vi.hoisted(() => ({
+  settings: {
+    remote: { name: null as string | null },
+    cloud: { enabled: true },
+  } as SettingsFile,
+}))
+
+const mockRemoteState = vi.hoisted(() => ({
+  status: null as { hostName: string; systemName: string } | null,
+}))
+
+vi.mock('zustand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('zustand')>()
+  return {
+    ...actual,
+    create:
+      <T>() =>
+      (initializer: Parameters<ReturnType<typeof actual.create<T>>>[0]) => {
+        const store = actual.create<T>()(initializer)
+        const hook = <U = T>(selector: (state: T) => U = (s) => s as unknown as U): U =>
+          selector(store.getState())
+        return Object.assign(hook, store)
+      },
+  }
+})
+
+vi.mock('@renderer/lib/platform', () => ({
+  hasBand: false,
+  isMac: false,
+  isRelayPage: false,
+  isWeb: false,
+  platform: 'win32',
+}))
+
+vi.mock('@renderer/lib/i18n', () => ({
+  currentLocale: () => 'en',
+}))
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) => translate(key, params),
+  }),
+  Trans: ({ i18nKey }: { i18nKey: string }) => createElement('span', null, i18nKey),
+}))
+
+vi.mock('@renderer/stores/settings', () => ({
+  useSettingsStore: Object.assign(
+    <T>(selector: (state: typeof mockSettingsState) => T): T => selector(mockSettingsState),
+    {
+      getState: () => mockSettingsState,
+    },
+  ),
+}))
+
+vi.mock('@renderer/stores/remote', () => ({
+  useRemoteStore: Object.assign(
+    <T>(selector: (state: typeof mockRemoteState) => T): T => selector(mockRemoteState),
+    {
+      getState: () => mockRemoteState,
+    },
+  ),
+}))
+
+vi.mock('@renderer/stores/host-load', () => ({
+  useLoadWatch: () => undefined,
+  useLiveLoad: () => null,
+  useLoadUnsupported: () => false,
+}))
+
+vi.mock('@renderer/stores/view', () => ({
+  THIS_COMPUTER: '__local__',
+  openSettings: vi.fn(),
+  openSettingsItem: vi.fn(),
+  useViewStore: Object.assign(
+    <T>(selector: (state: { hostFilter: string | null; hostOrder: string[] }) => T): T =>
+      selector({ hostFilter: null, hostOrder: [] }),
+    {
+      getState: () => ({ hostFilter: null, hostOrder: [] }),
+      subscribe: vi.fn(() => () => {}),
+    },
+  ),
+}))
+
+vi.mock('@renderer/stores/terminals', () => ({
+  reattachTerminals: vi.fn(),
+}))
+
+import { HostPage } from './host-page'
+import { HostPicker } from './host-picker'
+import { HostRow, SelfRow } from './hosts-section'
+import { hostRowLine, isOlderHostVersion, nextHostDisplayName } from './host-text'
+import {
+  localHostLabel,
+  nextLocalHostName,
+  otherHosts,
+  useHostsStore,
+} from '@renderer/stores/hosts'
+import { useHostLabel } from '@renderer/features/sidebar/host-label'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
+import { useHostName } from '@renderer/stores/window-host'
+
+function lookup(catalog: Record<string, unknown>, key: string): string {
+  const clean = key.includes(':') ? key.slice(key.indexOf(':') + 1) : key
+  const found = clean.split('.').reduce<unknown>((cur, part) => {
+    if (cur && typeof cur === 'object' && part in (cur as Record<string, unknown>)) {
+      return (cur as Record<string, unknown>)[part]
+    }
+    return undefined
+  }, catalog)
+  return typeof found === 'string' ? found : key
+}
+
+function translate(key: string, params?: Record<string, unknown>): string {
+  const fallbacks: Record<string, string> = {
+    'hosts.thisComputer': 'This computer',
+    'hosts.unknown': 'Unknown computer',
+    'place.thisComputer': 'This computer',
+    'place.unknownHost': 'Unknown computer',
+    'windowHost.thisComputer': 'This computer',
+    'windowHost.thisMac': 'This Mac',
+    'windowHost.unknown': 'Unknown computer',
+  }
+  const raw = lookup(enSettings as Record<string, unknown>, key)
+  const template = raw === key ? (fallbacks[key] ?? key) : raw
+  if (!params) return template
+  return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+    params[name] !== undefined ? String(params[name]) : `{{${name}}}`,
+  )
+}
+
+const tSettings = ((key: string, params?: Record<string, unknown>) =>
+  translate(key, params)) as unknown as TFunction<'settings'>
+
+function makeHost(overrides: Partial<HostStatus> = {}): HostStatus {
+  return {
+    id: '0123456789abcdef0123456789abcdef',
+    publicKey: 'AAAA',
+    name: 'SuGerady',
+    platform: 'linux',
+    version: '0.1.34',
+    addresses: [],
+    deviceName: 'Windows',
+    addedAt: 1_700_000_000_000,
+    lastOnlineAt: 1_700_000_100_000,
+    removed: false,
+    ssh: { target: 'wsl-local', port: 41234 },
+    connection: { state: 'online', address: { host: '127.0.0.1', port: 41234 } },
+    ...overrides,
+  }
+}
+
+function makeStatus(overrides: Partial<HostsStatus> = {}): HostsStatus {
+  return {
+    self: {
+      name: 'SuGerady',
+      systemName: 'SuGerady',
+      platform: 'win32',
+      version: '0.1.40',
+      model: '',
+    },
+    hosts: [makeHost()],
+    plainTextKey: false,
+    keyFailed: false,
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  mockSettingsState.settings = structuredClone(DEFAULT_SETTINGS)
+  mockRemoteState.status = null
+  useHostsStore.setState({
+    status: makeStatus(),
+    kept: [],
+    discovered: null,
+    connecting: null,
+    sshUpdates: {},
+  })
+})
+
+describe('host name normalization and local/remote consistency', () => {
+  it('computes next local host name cleanly and clears back to null when blank or matching systemName', () => {
+    expect(nextLocalHostName(null, 'SuGerady', '  Windows PC  ')).toEqual({
+      changed: true,
+      value: 'Windows PC',
+    })
+    expect(nextLocalHostName('Windows PC', 'SuGerady', '   ')).toEqual({
+      changed: true,
+      value: null,
+    })
+    expect(nextLocalHostName('Windows PC', 'SuGerady', 'SuGerady')).toEqual({
+      changed: true,
+      value: null,
+    })
+    expect(nextLocalHostName('Windows PC', 'SuGerady', 'Windows PC')).toEqual({
+      changed: false,
+      value: 'Windows PC',
+    })
+  })
+
+  it('computes next remote host display name and clears back to null when blank or matching hostname', () => {
+    expect(nextHostDisplayName(undefined, 'SuGerady', '  WSL Ubuntu  ')).toEqual({
+      changed: true,
+      value: 'WSL Ubuntu',
+    })
+    expect(nextHostDisplayName('WSL Ubuntu', 'SuGerady', '   ')).toEqual({
+      changed: true,
+      value: null,
+    })
+    expect(nextHostDisplayName('WSL Ubuntu', 'SuGerady', 'SuGerady')).toEqual({
+      changed: true,
+      value: null,
+    })
+    expect(nextHostDisplayName('WSL Ubuntu', 'SuGerady', 'WSL Ubuntu')).toEqual({
+      changed: false,
+      value: 'WSL Ubuntu',
+    })
+  })
+
+  it('reflects custom local and remote names across store, sidebar headers, and host selectors', () => {
+    const wsl = makeHost({ displayName: 'WSL Ubuntu' })
+    mockSettingsState.settings.remote.name = 'Windows PC'
+    useHostsStore.setState({
+      status: makeStatus({
+        self: {
+          name: 'Windows PC',
+          systemName: 'SuGerady',
+          platform: 'win32',
+          version: '0.1.40',
+          model: '',
+        },
+        hosts: [wsl],
+      }),
+    })
+
+    // Store exposes effective displayName as name and preserves original hostname.
+    const listed = otherHosts(useHostsStore.getState())
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.name).toBe('WSL Ubuntu')
+    expect(listed[0]?.hostName).toBe('SuGerady')
+    expect(listed[0]?.version).toBe('0.1.34')
+
+    // Sidebar label hook, composer host info hook, and window-host name hook all stay consistent.
+    const Probe = () => {
+      const localSidebar = useHostLabel(null)
+      const remoteSidebar = useHostLabel(wsl.id)
+      const localInfo = useHostInfo(null)
+      const remoteInfo = useHostInfo(wsl.id)
+      const hostName = useHostName()
+      return createElement(
+        'div',
+        null,
+        `sidebar:${localSidebar}|${remoteSidebar};info:${localInfo.name}|${remoteInfo.name};window:${hostName(null)}|${hostName(wsl.id)}`,
+      )
+    }
+    const html = renderToStaticMarkup(createElement(Probe))
+    expect(html).toContain('sidebar:Windows PC|WSL Ubuntu')
+    expect(html).toContain('info:Windows PC|WSL Ubuntu')
+    expect(html).toContain('window:Windows PC|WSL Ubuntu')
+
+    // HostPicker shows custom local name on the trigger button.
+    const pickerHtml = renderToStaticMarkup(createElement(HostPicker, { hostId: null }))
+    expect(pickerHtml).toContain('Windows PC')
+
+    // Clearing local custom name falls back cleanly to the default label for selectors and hostname for self.
+    expect(
+      localHostLabel(null, { name: 'SuGerady', systemName: 'SuGerady' }, 'This computer'),
+    ).toBe('This computer')
+
+    // Clearing both local and remote custom names restores fallback names across all hooks.
+    mockSettingsState.settings.remote.name = null
+    const clearedWsl = makeHost({ displayName: undefined })
+    useHostsStore.setState({
+      status: makeStatus({
+        self: {
+          name: 'SuGerady',
+          systemName: 'SuGerady',
+          platform: 'win32',
+          version: '0.1.40',
+          model: '',
+        },
+        hosts: [clearedWsl],
+      }),
+    })
+    const fallbackHtml = renderToStaticMarkup(createElement(Probe))
+    expect(fallbackHtml).toContain('sidebar:This computer|SuGerady')
+    expect(fallbackHtml).toContain('info:This computer|SuGerady')
+    expect(fallbackHtml).toContain('window:This computer|SuGerady')
+    const fallbackPickerHtml = renderToStaticMarkup(createElement(HostPicker, { hostId: null }))
+    expect(fallbackPickerHtml).toContain('This computer')
+  })
+})
+
+describe('Settings > Computers list and detail version & alias display', () => {
+  it('shows local Kettu version, rename action, and original hostname when local computer is renamed', () => {
+    const html = renderToStaticMarkup(
+      createElement(SelfRow, {
+        self: {
+          name: 'Windows PC',
+          systemName: 'SuGerady',
+          platform: 'win32',
+          version: '0.1.40',
+          model: '',
+        },
+      }),
+    )
+    expect(html).toContain('Windows PC')
+    expect(html).toContain('SuGerady')
+    expect(html).toContain('Kettu 0.1.40')
+    expect(html).toContain('aria-label="Rename this computer"')
+  })
+
+  it('shows remote SSH and paired host Kettu versions and rename action in Computers list, online and offline', () => {
+    const sshOnlineOlder = makeHost({ displayName: 'WSL Ubuntu', version: '0.1.34' })
+    const sshLine = hostRowLine(tSettings, sshOnlineOlder, '0.1.40')
+    expect(sshLine).toContain('SuGerady')
+    expect(sshLine).toContain('SSH \u00b7 wsl-local')
+    expect(sshLine).toContain('Kettu 0.1.34 (older)')
+
+    const html = renderToStaticMarkup(createElement(HostRow, { host: sshOnlineOlder }))
+    expect(html).toContain('WSL Ubuntu')
+    expect(html).toContain('SuGerady')
+    expect(html).toContain('SSH \u00b7 wsl-local')
+    expect(html).toContain('Kettu 0.1.34 (older)')
+    expect(html).toContain('aria-label="Rename WSL Ubuntu"')
+
+    // Offline daemon still surfaces its last known version.
+    const offlineHost = makeHost({
+      displayName: undefined,
+      version: '0.1.40',
+      connection: { state: 'offline' },
+    })
+    const offlineLine = hostRowLine(tSettings, offlineHost, '0.1.40')
+    expect(offlineLine).toBe('SSH \u00b7 wsl-local \u00b7 Kettu 0.1.40')
+
+    // Paired non-SSH host shows relay/route and version too.
+    const pairedHost = makeHost({
+      ssh: undefined,
+      name: 'Studio Mac',
+      platform: 'darwin',
+      version: '0.1.40',
+      connection: { state: 'online', relay: 'https://relay.kettu.sh', region: 'Tokyo' },
+    })
+    expect(hostRowLine(tSettings, pairedHost, '0.1.40')).toBe(
+      'Kettu relay \u00b7 Tokyo \u00b7 Kettu 0.1.40',
+    )
+
+    // Blank version is omitted cleanly without trailing separator.
+    const noVersion = makeHost({ version: '' })
+    expect(hostRowLine(tSettings, noVersion, '0.1.40')).toBe('SSH \u00b7 wsl-local')
+  })
+
+  it('detects older remote versions safely', () => {
+    expect(isOlderHostVersion('0.1.34', '0.1.40')).toBe(true)
+    expect(isOlderHostVersion('0.1.40', '0.1.40')).toBe(false)
+    expect(isOlderHostVersion('0.1.41', '0.1.40')).toBe(false)
+    expect(isOlderHostVersion('', '0.1.40')).toBe(false)
+    expect(isOlderHostVersion('0.1.34', null)).toBe(false)
+  })
+
+  it('renders HostPage with custom display name, original hostname subtitle, and Kettu version for paired hosts', () => {
+    const paired = makeHost({
+      id: 'abcdef0123456789abcdef0123456789',
+      ssh: undefined,
+      name: 'SuGerady',
+      displayName: 'Cloud VM 1',
+      platform: 'linux',
+      version: '0.1.34',
+      connection: { state: 'online', relay: 'https://relay.kettu.sh', region: 'Tokyo' },
+    })
+    useHostsStore.setState({
+      status: makeStatus({ hosts: [paired] }),
+    })
+
+    const html = renderToStaticMarkup(createElement(HostPage, { id: paired.id }))
+    expect(html).toContain('Cloud VM 1')
+    expect(html).toContain('SuGerady')
+    expect(html).toContain('Kettu 0.1.34')
+    expect(html).toContain('0.1.34, older than this computer')
+  })
+})

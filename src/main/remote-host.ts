@@ -727,6 +727,12 @@ export class RemoteHost {
     return this.host?.post({ type: 'remote-host:rename-on-host', id, name }) ?? false
   }
 
+  /** Sets or clears a local display name for a known host; false when it is not known. */
+  setHostDisplayName(id: string, name: string | null): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:host-display-name', id, name }) ?? false
+  }
+
   /** Sets the addresses a host is tried at; false when it is not known. */
   setHostAddresses(id: string, addresses: DirectAddress[]): boolean {
     if (!this.hostList?.some((entry) => entry.id === id)) return false

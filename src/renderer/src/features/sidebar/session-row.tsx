@@ -24,7 +24,13 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
+import {
+  awayHosts,
+  isAway,
+  sidebarHosts,
+  useLocalHostLabel,
+  useOtherHost,
+} from '@renderer/stores/hosts'
 import { sessionDirectoryTag } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -99,7 +105,8 @@ export const SessionRow = memo(function SessionRow({
   const otherHost = useOtherHost(hostId)
   // What an offline host's session last said is not known to hold, so it shows no state.
   const away = isAway(otherHost?.connection ?? null)
-  const hostName = hostId === null ? t('hosts.thisComputer') : (otherHost?.name ?? '')
+  const localHostName = useLocalHostLabel(t('hosts.thisComputer'))
+  const hostName = hostId === null ? localHostName : (otherHost?.name ?? '')
   const shownId = useViewStore((s) =>
     s.main.kind === 'session' && !s.settings.open ? s.main.sessionId : null,
   )

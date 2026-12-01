@@ -1261,6 +1261,14 @@ export function startRemoteHost(
           })
         }
         break
+      case 'remote-host:host-display-name':
+        if (
+          typeof message.id === 'string' &&
+          (message.name === null || typeof message.name === 'string')
+        ) {
+          withClient((c) => c.setDisplayName(message.id, message.name))
+        }
+        break
       case 'remote-host:host-addresses':
         if (typeof message.id === 'string' && Array.isArray(message.addresses)) {
           withClient((c) => c.setAddresses(message.id, uniqueAddresses(message.addresses)))

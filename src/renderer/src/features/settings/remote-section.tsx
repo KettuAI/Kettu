@@ -21,6 +21,7 @@ import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { nextLocalHostName } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import {
   CONFIRM,
@@ -211,7 +212,9 @@ function RetryDirect() {
   return (
     <>
       <ControlError error={error} />
-      {!readOnly && <SetButton onClick={focusDirectPort}>{t('remote.status.changePort')}</SetButton>}
+      {!readOnly && (
+        <SetButton onClick={focusDirectPort}>{t('remote.status.changePort')}</SetButton>
+      )}
       <SetButton
         loading={refresh.phase === 'turning'}
         icon={<Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />}
@@ -265,10 +268,9 @@ export function HostNameField({ label }: { label: string }) {
   const [apply, error] = useApply()
   const commit = (): void => {
     if (draft === null) return
-    const next = [...draft.trim()].slice(0, 64).join('').trim()
+    const next = nextLocalHostName(name, systemName, draft)
     setDraft(null)
-    const kept = next === '' || next === systemName ? null : next
-    if (kept !== name) apply({ remote: { name: kept } })
+    if (next.changed) apply({ remote: { name: next.value } })
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -371,9 +373,7 @@ export function NoDevices() {
       : hostName
         ? 'remote.readOnly.emptyHint'
         : 'remote.readOnly.emptyHintGeneric'
-    return (
-      <EmptyRow title={t('remote.devices.emptyTitle')} hint={t(hintKey, { host: hostName })} />
-    )
+    return <EmptyRow title={t('remote.devices.emptyTitle')} hint={t(hintKey, { host: hostName })} />
   }
   return (
     <>

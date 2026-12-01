@@ -1880,7 +1880,13 @@
       "badge": "Local",
       "label": "This computer"
     },
+    "rename": {
+      "self": "Rename this computer",
+      "host": "Rename {{name}}",
+      "placeholder": "Hostname: {{hostname}}"
+    },
     "version": "Kettu {{version}}",
+    "versionOlder": "Kettu {{version}} (older)",
     "via": {
       "direct": "Direct",
       "directAt": "Direct · {{address}}",

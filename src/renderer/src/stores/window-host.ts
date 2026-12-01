@@ -11,7 +11,15 @@ import { isMac } from '@renderer/lib/platform'
 import type { HostAgentList } from '@renderer/lib/plan-readings'
 import { agentsOn, listedAgents, useAgentsStore } from './agents'
 import { hostScope, LOCAL_SCOPE, type HostScope } from './host-scope'
-import { isAway, otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
+import {
+  isAway,
+  otherHosts,
+  shownHosts,
+  useHostsStore,
+  useLocalHostLabel,
+  useOtherHosts,
+  type OtherHost,
+} from './hosts'
 import { hostOfSession, useSessionsStore } from './sessions'
 import { useViewStore } from './view'
 
@@ -113,16 +121,17 @@ export function useNamesHosts(): boolean {
   return useHostsStore((s) => otherHosts(s).length > 0)
 }
 
-/** A host's name as the pages write it: "This Mac" or "This computer" for this computer. */
+/** A host's display name as the pages write it: custom name when set, else default label or hostname. */
 export function useHostName(): (hostId: string | null) => string {
   const { t } = useTranslation('shell')
-  const hosts = useHostsStore((s) => s.status?.hosts ?? s.kept)
+  const hosts = useOtherHosts()
+  const localLabel = useLocalHostLabel(t(isMac ? 'windowHost.thisMac' : 'windowHost.thisComputer'))
   return useCallback(
     (hostId) => {
-      if (hostId === null) return t(isMac ? 'windowHost.thisMac' : 'windowHost.thisComputer')
+      if (hostId === null) return localLabel
       return hosts.find((h) => h.id === hostId)?.name ?? t('windowHost.unknown')
     },
-    [hosts, t],
+    [hosts, localLabel, t],
   )
 }
 

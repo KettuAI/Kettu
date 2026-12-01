@@ -2,6 +2,7 @@
 // whether it is reached. An artifact of this computer's takes the window's own.
 
 import type { ArtifactRecord } from '@shared/remote/host-admin'
+import { hostDisplayName } from '@shared/remote/hosts'
 import { artifactHost } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useConnectionStore } from '@renderer/stores/connection'
@@ -91,7 +92,9 @@ export function whenArtifactHostConnected(id: string): Promise<void> {
 /** The name of the computer the artifact is kept on: another host's own, or null for this one. */
 export function useArtifactHostName(id: string | null): string | null {
   const hostId = id === null ? null : artifactHost(id)
-  return useHostsStore((s) =>
-    hostId === null ? null : (s.status?.hosts?.find((h) => h.id === hostId)?.name ?? null),
-  )
+  return useHostsStore((s) => {
+    if (hostId === null) return null
+    const host = s.status?.hosts?.find((h) => h.id === hostId)
+    return host ? hostDisplayName(host) : null
+  })
 }

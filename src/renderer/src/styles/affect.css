@@ -4611,7 +4611,7 @@ li[data-row-exit='dust'] > * {
   position: relative;
   pointer-events: none;
 }
-:is(.kettu-settings, .kettu-sd) .k-item > :not(.k-hit) :is(button, a, [role='switch']) {
+:is(.kettu-settings, .kettu-sd) .k-item > :not(.k-hit) :is(button, a, input, [role='switch']) {
   pointer-events: auto;
 }
 :is(.kettu-settings, .kettu-sd) .k-chevron {

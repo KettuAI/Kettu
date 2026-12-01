@@ -26,7 +26,7 @@ import {
   type HostAttention,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
-import { HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
+import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
@@ -864,6 +864,7 @@ async function start(): Promise<void> {
   const hostsStatus = (): HostsStatus => ({
     self: {
       name: hostName(),
+      systemName: hostname(),
       platform: process.platform,
       version: app.getVersion(),
       model: computerModel,
@@ -928,7 +929,7 @@ async function start(): Promise<void> {
         settings.get(),
         (sessionId, requestId, optionId) =>
           hostSessions.request(hostId, 'permissions.respond', { sessionId, requestId, optionId }),
-        { id: hostId, name: host.name },
+        { id: hostId, name: hostDisplayName(host) },
       )
     },
     ended: (hostId) => {
@@ -949,7 +950,7 @@ async function start(): Promise<void> {
       agentHost.pushBotRemoteEvent({
         kind: 'host_online',
         hostId,
-        hostName: known?.name ?? hostId,
+        hostName: known ? hostDisplayName(known) : hostId,
       })
     },
     event: (hostId, event) => {
@@ -1081,7 +1082,7 @@ async function start(): Promise<void> {
     island.remoteHosts(
       (remoteHost.hosts ?? [])
         .filter((host) => !host.removed)
-        .map((host) => ({ id: host.id, name: host.name })),
+        .map((host) => ({ id: host.id, name: hostDisplayName(host) })),
     )
     if (remoteHost.hosts !== null) {
       trayHostAgents?.syncHosts(

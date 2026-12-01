@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
-import type { HostStatus } from '@shared/remote/hosts'
+import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { changeHost, platformName, routeName, routeText } from './host-text'
 import { SetButton } from './controls'
 import { DeviceTile, HostIcon } from './remote-parts'
@@ -35,6 +35,7 @@ export function Added({
   onDone: () => void
 }) {
   const { t } = useTranslation('settings')
+  const displayName = hostDisplayName(host)
   const [name, setName] = useState(host.deviceName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -57,29 +58,31 @@ export function Added({
         <div className="kettu-sd__row">
           <DeviceTile large icon={<HostIcon platform={host.platform} />} />
           <span className="ui-sg-label">
-            <b>{t(updated ? 'hosts.add.updated' : 'hosts.add.added', { name: host.name })}</b>
+            <b>{t(updated ? 'hosts.add.updated' : 'hosts.add.added', { name: displayName })}</b>
             <small>
               {[
                 platformName(host.platform),
-                t('hosts.version', { version: host.version }),
+                host.version.trim() ? t('hosts.version', { version: host.version.trim() }) : null,
                 updated ? routeText(t, host) : routeName(t, host),
-              ].join(' · ')}
+              ]
+                .filter((part): part is string => !!part)
+                .join(' \u00b7 ')}
             </small>
           </span>
         </div>
         {updated && (
-          <p className="kettu-sd__text">{t('hosts.add.updatedBody', { name: host.name })}</p>
+          <p className="kettu-sd__text">{t('hosts.add.updatedBody', { name: displayName })}</p>
         )}
         {note}
         {!updated && (
           <SettingsField
-            label={t('hosts.add.nameLabel', { name: host.name })}
+            label={t('hosts.add.nameLabel', { name: displayName })}
             htmlFor="host-device-name"
             hint={
               error ? (
                 <span className="kettu-sd__error">{error}</span>
               ) : (
-                t('hosts.add.nameHint', { name: host.name })
+                t('hosts.add.nameHint', { name: displayName })
               )
             }
           >

@@ -1,7 +1,7 @@
 import { ArrowDown01Icon, ComputerIcon, ServerStack02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
-import { isAway, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
+import { isAway, useHostsStore, useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { openHostSettings } from './host-sections'
 
 /**
@@ -13,6 +13,7 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
   const hosts = useOtherHosts()
   const self = useHostsStore((s) => s.status?.self.name ?? null)
   const selfLabel = self ? t('hostPicker.self', { name: self }) : t('hostPicker.selfUnnamed')
+  const selfTriggerLabel = useLocalHostLabel(t('hostPicker.selfUnnamed'))
   const chosen = hostId === null ? null : hosts.find((host) => host.id === hostId)
   return (
     <div className="kettu-settings__scope">
@@ -47,9 +48,7 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
             <span className="k-select__lead">
               <Icon icon={hostId === null ? ComputerIcon : ServerStack02Icon} size={14} />
             </span>
-            <span className="k-select__value">
-              {chosen ? chosen.name : t('hostPicker.selfUnnamed')}
-            </span>
+            <span className="k-select__value">{chosen ? chosen.name : selfTriggerLabel}</span>
             <Icon icon={ArrowDown01Icon} size={14} />
           </button>
         )}

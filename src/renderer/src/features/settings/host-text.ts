@@ -1,7 +1,13 @@
 import type { TFunction } from 'i18next'
+import { compareVersions } from '@shared/market-publish'
 import { platformName } from '@shared/platform'
 import { addressText, isLocalHost } from '@shared/remote/address'
-import type { HostChangeFailure, HostStatus } from '@shared/remote/hosts'
+import {
+  hostDisplayName,
+  normalizeHostDisplayName,
+  type HostChangeFailure,
+  type HostStatus,
+} from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { hostOwnRelay, RELAY_URL, trustedRelay } from '@shared/remote/relay'
 import { localizedRegionName } from '@shared/remote/relay-regions'
@@ -86,13 +92,70 @@ export function routeName(
   return isLocalHost(connection.address.host) ? t('hosts.via.lan') : t('hosts.via.direct')
 }
 
-/** The line under a host's name: its system, Kettu's version and how it is reached. */
+const SEP = ' \u00b7 '
+
+/** Whether a remote host's reported Kettu/daemon version is strictly older than this computer's. */
+export function isOlderHostVersion(
+  hostVersion: string | null | undefined,
+  selfVersion: string | null | undefined,
+): boolean {
+  const remote = hostVersion?.trim() ?? ''
+  const local = selfVersion?.trim() ?? ''
+  if (!remote || !local) return false
+  return compareVersions(remote, local) < 0
+}
+
+/** Formatted Kettu version string for a host, or null when no version is known. */
+export function hostVersionText(
+  t: TFunction<'settings'>,
+  version: string | null | undefined,
+  selfVersion?: string | null,
+  stopped = false,
+): string | null {
+  const trimmed = version?.trim() ?? ''
+  if (!trimmed) return null
+  if (!stopped && isOlderHostVersion(trimmed, selfVersion)) {
+    return t('hosts.versionOlder', { version: trimmed })
+  }
+  return t('hosts.version', { version: trimmed })
+}
+
+/**
+ * Computes the next local display name for a remote host: clears back to null when blank or
+ * identical to the host's reported hostname.
+ */
+export function nextHostDisplayName(
+  currentDisplayName: string | undefined,
+  hostname: string,
+  draft: string,
+): { changed: boolean; value: string | null } {
+  const normalized = normalizeHostDisplayName(draft)
+  const value = normalized === null || normalized === hostname ? null : normalized
+  return { changed: value !== (currentDisplayName ?? null), value }
+}
+
+/** The line under a host's name in Settings > Computers: original hostname (if aliased), route, and version. */
+export function hostRowLine(
+  t: TFunction<'settings'>,
+  host: Pick<HostStatus, 'name' | 'displayName' | 'version' | 'connection' | 'ssh' | 'relay'>,
+  selfVersion?: string | null,
+): string {
+  const original = host.displayName && host.displayName !== host.name ? host.name : null
+  const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
+  return [original, routeText(t, host), version].filter((part): part is string => !!part).join(SEP)
+}
+
+/** The line under a host's name for search indexing: original hostname (if aliased), system, version, and route. */
 export function hostLine(t: TFunction<'settings'>, host: HostStatus): string {
+  const original = host.displayName && host.displayName !== host.name ? host.name : null
   return [
+    original,
     platformName(host.platform),
-    t('hosts.version', { version: host.version }),
+    hostVersionText(t, host.version),
     routeText(t, host),
-  ].join(' · ')
+  ]
+    .filter((part): part is string => !!part)
+    .join(SEP)
 }
 
 // Read when the text is made; the switch changes rarely and Settings redraws when it does.
@@ -127,12 +190,12 @@ export function connectionText(
 /** Changes a host through main: null once done, else what to show for it. */
 export async function changeHost(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'name'>,
+  host: Pick<HostStatus, 'name' | 'displayName'>,
   change: () => Promise<HostChangeFailure | null>,
 ): Promise<string | null> {
   try {
     const failure = await change()
-    return failure === null ? null : t(`hosts.failed.${failure}`, { name: host.name })
+    return failure === null ? null : t(`hosts.failed.${failure}`, { name: hostDisplayName(host) })
   } catch (error) {
     return errorMessage(error)
   }
