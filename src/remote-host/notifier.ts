@@ -145,6 +145,8 @@ export interface NotifierOptions {
   notifiesItself?(deviceId: string): boolean
   /** Whether the device is connected and in front, so it shows a notice in the app instead. */
   foreground?(deviceId: string): boolean
+  /** Sessions the device last showed in front (retained while backgrounded) to prefer on its Live Activity. */
+  focusedSessions?(deviceId: string): readonly string[]
   send(job: PushJob): void
   /** Cancels a queued or retrying push for the same device and key. */
   cancel?(deviceId: string, key: string): void
@@ -519,7 +521,8 @@ export class Notifier {
       if (!supportsV2) return false
       if (job.payload.kind !== 'error' && !allowRich) return false
     }
-    const current = this.pickActivityPayload(choices, allowRich, supportsV2)
+    const focusedSessions = this.options.focusedSessions?.(job.deviceId) ?? []
+    const current = this.pickActivityPayload(choices, allowRich, supportsV2, focusedSessions)
     if (!current) return false
     if (job.action === 'start') {
       if (!canStartActivity(current)) return false
@@ -732,7 +735,10 @@ export class Notifier {
     return latest
   }
 
-  private limitExpiry(limit: NonNullable<HostActivitySnapshot['limit']>, now: number): number | null {
+  private limitExpiry(
+    limit: NonNullable<HostActivitySnapshot['limit']>,
+    now: number,
+  ): number | null {
     const cap = (limit.pausedAt ?? now) + LIMIT_ACTIVITY_MS
     if (limit.resetsAt === undefined) return cap
     return Math.min(cap, limit.resetsAt)
@@ -794,10 +800,12 @@ export class Notifier {
     choices: NotificationChoices,
     allowRich: boolean,
     supportsV2 = allowRich,
+    focusedSessions: readonly string[] = [],
   ): LiveActivityPayload | null {
     const snap = this.hostActivity
     const now = this.now()
     const isMuted = (sessionId: string): boolean => choices.muted.includes(sessionId)
+    const focused = new Set(focusedSessions)
 
     // P1: waiting permission / question requests (highest priority; supported by all iOS versions).
     if (choices.permission) {
@@ -806,7 +814,11 @@ export class Notifier {
         if (!isMuted(sessionId)) count += ids.size
       }
       if (count > 0) {
+        const focusedWaiting =
+          focusedSessions.find((sessionId) => !isMuted(sessionId) && this.waiting.has(sessionId)) ??
+          null
         const latest =
+          focusedWaiting ??
           this.order.findLast((sessionId) => !isMuted(sessionId)) ??
           [...this.waiting.keys()].find((sessionId) => !isMuted(sessionId)) ??
           null
@@ -830,7 +842,11 @@ export class Notifier {
           sessionId: latest,
           title: att?.title ?? meta?.title ?? null,
           ...(body ? { body } : {}),
-          ...(meta?.agentId ? { agentId: meta.agentId } : att?.agentId ? { agentId: att.agentId } : {}),
+          ...(meta?.agentId
+            ? { agentId: meta.agentId }
+            : att?.agentId
+              ? { agentId: att.agentId }
+              : {}),
           ...(att?.requestId ? { requestId: att.requestId } : {}),
           ...(att?.actions ? { actions: att.actions } : {}),
           ...(meta?.since ? { since: meta.since } : {}),
@@ -846,9 +862,10 @@ export class Notifier {
 
     // P2: recent unread error session within the 15-minute window (shown even in needs-you-only mode on v2 devices).
     if (choices.errors) {
-      const err = snap.error.find(
+      const recentErrors = snap.error.filter(
         (item) => !isMuted(item.sessionId) && now - item.endedAt < ERROR_ACTIVITY_MS,
       )
+      const err = recentErrors.find((item) => focused.has(item.sessionId)) ?? recentErrors[0]
       if (err) {
         return {
           kind: 'error',
@@ -864,10 +881,14 @@ export class Notifier {
 
     if (!allowRich) return null
 
-    // P3: running session (prefer top-level session over subagent)
+    // P3: running session (prefer the session the device left from, then its running child, then top-level)
     const activeRunning = snap.running.filter((item) => !isMuted(item.sessionId))
     if (activeRunning.length > 0) {
-      const top = activeRunning.find((item) => !item.parentId) ?? activeRunning[0]!
+      const top =
+        activeRunning.find((item) => focused.has(item.sessionId)) ??
+        activeRunning.find((item) => item.parentId != null && focused.has(item.parentId)) ??
+        activeRunning.find((item) => !item.parentId) ??
+        activeRunning[0]!
       return {
         kind: 'running',
         sessionId: top.sessionId,
@@ -885,9 +906,10 @@ export class Notifier {
 
     // P4: recently finished unread turn within the 2-minute window (outranks plan limits)
     if (choices.turnEnded) {
-      const done = snap.ended.find(
+      const recentEnded = snap.ended.filter(
         (item) => !isMuted(item.sessionId) && now - item.endedAt < ENDED_ACTIVITY_MS,
       )
+      const done = recentEnded.find((item) => focused.has(item.sessionId)) ?? recentEnded[0]
       if (done) {
         return {
           kind: 'turn-ended',
@@ -948,9 +970,10 @@ export class Notifier {
     // D1: `onlyAway` blocks remote push-to-start while the user is at the desktop, but does not
     // forcibly end an already-active Live Activity with an update token started from the phone.
     const canKeepWhenHeld = Boolean(tokens?.update)
+    const focusedSessions = this.options.focusedSessions?.(deviceId) ?? []
     const rawPayload =
       enabled && choices && (!held || canKeepWhenHeld)
-        ? this.pickActivityPayload(choices, allowRich, supportsV2)
+        ? this.pickActivityPayload(choices, allowRich, supportsV2, focusedSessions)
         : null
     const payload = rawPayload
 

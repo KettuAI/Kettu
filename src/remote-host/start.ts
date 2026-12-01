@@ -402,6 +402,7 @@ export function startRemoteHost(
             token: () => relayToken,
             showing: (deviceId, sessionId) => server.showing(deviceId, sessionId),
             foreground: (deviceId) => server.foreground(deviceId),
+            focusedSessions: (deviceId) => server.focusedSessions(deviceId),
             tell: (deviceId, message) => server.withdrawn(deviceId, message),
             storeKey: webPushStoreKey(Buffer.from(options.privateKey, 'base64')),
             log,

@@ -5466,9 +5466,9 @@ export class AgentHost {
     }
 
     const activity: HostActivitySnapshot = {
-      running: running.slice(0, 10),
-      error: error.slice(0, 3),
-      ended: ended.slice(0, 3),
+      running: running.slice(0, 50),
+      error: error.slice(0, 10),
+      ended: ended.slice(0, 10),
       limit,
       waitingMeta,
     }
