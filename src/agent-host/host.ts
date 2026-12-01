@@ -1247,6 +1247,7 @@ export class AgentHost {
               ...found,
               roleMarkdown: this.bots.roleOf(found.id),
               status: 'idle',
+              unread: found.unread === true,
               activeCount: 0,
               needsYouCount: 0,
               pendingHostCount: 0,
@@ -2476,6 +2477,7 @@ export class AgentHost {
         seen: (sessionId) => {
           options.send({ type: 'host:seen', sessionId })
           this.scheduleActivity()
+          void this.bots.onSessionSeen(sessionId)
         },
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         completed: () => void this.star.turnCompleted(),
@@ -2563,6 +2565,10 @@ export class AgentHost {
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
+        isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
+        markRead: (sessionId) => {
+          if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
+        },
         countWorkingSessions: () => this.sessions.countWorkingSessions(),
         upsertDispatchEntry: (sessionId, entry) =>
           this.sessions.upsertBotDispatchEntry(sessionId, entry),
@@ -3250,6 +3256,7 @@ export class AgentHost {
       this.emitBrowserTabs(sessionId, tabs)
     }
     this.sessions.portClosed(portId)
+    this.bots.portClosed(portId)
     this.artifacts.portClosed(portId)
     this.gitRetains.dropPort(portId)
     this.git?.releaseAll(portId)
@@ -6172,6 +6179,7 @@ export class AgentHost {
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
       'bots.get': ({ botId }) => this.bots.get(botId),
+      'bots.show': ({ botId }, { portId }) => this.bots.show(botId, portId),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),

@@ -145,7 +145,14 @@ vi.mock('@renderer/stores/projects', () => ({
   },
 }))
 vi.mock('@renderer/stores/bots', () => ({
-  useBotsStore: { getState: () => ({ load: vi.fn(() => Promise.resolve()) }) },
+  useBotsStore: {
+    getState: () => ({
+      byId: {},
+      load: vi.fn(() => Promise.resolve()),
+      clearUnreadLocal: vi.fn(),
+    }),
+    subscribe: vi.fn(() => () => {}),
+  },
 }))
 vi.mock('@renderer/stores/routines', () => ({
   routinesHostClosed: vi.fn(),
@@ -218,6 +225,7 @@ vi.mock('@renderer/stores/view', () => ({
   resetLayout: vi.fn(),
   restoreLayout: vi.fn(),
   savedLayout: null,
+  shownBotId: () => null,
   shownLayoutSessions: () => [],
   useViewStore: {
     getState: () => ({ main: { kind: 'launch' }, layout: {}, projectPath: null }),

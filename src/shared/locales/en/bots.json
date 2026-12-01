@@ -31,7 +31,8 @@
     "noActiveWork": "No active work",
     "subReady": "Ready",
     "subNeedsYou": "{{count}} waiting for you",
-    "subWorking": "{{count}} working"
+    "subWorking": "{{count}} working",
+    "unread": "Unread"
   },
   "status": {
     "needs_you": "Needs you",

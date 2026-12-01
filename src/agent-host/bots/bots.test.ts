@@ -147,6 +147,8 @@ function makeFakeSessionBridge() {
   const mainSessions = new Map<string, { botId: string; nonEmpty: boolean }>()
   const repliesBySession = new Map<string, string | null>()
   const runningSessions = new Set<string>()
+  const inFrontSessions = new Set<string>()
+  const markedRead: string[] = []
   const handoffUpdateErrors = new Set<string>()
 
   const bridge: BotSessionBridge = {
@@ -217,6 +219,10 @@ function makeFakeSessionBridge() {
       [...mainSessions.values()].filter((m) => m.botId === botId && m.nonEmpty).length,
     isBotMainNonEmpty: (sessionId) => mainSessions.get(sessionId)?.nonEmpty ?? false,
     isSessionRunning: (sessionId) => runningSessions.has(sessionId),
+    isSessionInFront: (sessionId) => inFrontSessions.has(sessionId),
+    markRead: vi.fn((sessionId) => {
+      markedRead.push(sessionId)
+    }),
     upsertDispatchEntry: vi.fn((sessionId, entry) => {
       dispatches.push({ sessionId, requestId: entry.requestId, status: entry.status })
     }),
@@ -254,6 +260,8 @@ function makeFakeSessionBridge() {
     handoffs,
     repliesBySession,
     runningSessions,
+    inFrontSessions,
+    markedRead,
     handoffUpdateErrors,
   }
 }
@@ -502,6 +510,7 @@ describe('BotManager & BotTools', () => {
               ...b,
               roleMarkdown: '',
               status: 'idle',
+              unread: b.unread === true,
               activeCount: 0,
               needsYouCount: 0,
               pendingHostCount: 0,
@@ -1009,6 +1018,7 @@ describe('BotManager & BotTools', () => {
                 ...b,
                 roleMarkdown: '',
                 status: 'idle',
+                unread: b.unread === true,
                 activeCount: 0,
                 needsYouCount: 0,
                 pendingHostCount: 0,
@@ -2286,6 +2296,7 @@ describe('BotManager & BotTools', () => {
                 ...found,
                 roleMarkdown: '',
                 status: 'idle',
+                unread: found.unread === true,
                 activeCount: 0,
                 needsYouCount: 0,
                 pendingHostCount: 0,
@@ -2995,5 +3006,218 @@ describe('BotManager & BotTools', () => {
       { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
       { type: 'ref', ref: { kind: 'attachment', attachment: fileAttachment } },
     ])
+  })
+
+  it('marks a Bot unread when its main conversation finishes in background, clears on open, and persists across reload (#3473)', async () => {
+    const bot = await manager.create({
+      name: 'Release Bot',
+      handle: 'release',
+      agentId: 'claude-code',
+    })
+    expect(bot.unread).toBe(false)
+
+    // User triggers a main turn and is NOT viewing the Bot (e.g. switched to another session).
+    const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Draft release notes' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'running',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(false)
+
+    // Main turn finishes while the user is elsewhere -> Bot becomes unread and persists to disk.
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    const unreadView = await manager.get(bot.id)
+    expect(unreadView.unread).toBe(true)
+    const botEvents = events.filter(
+      (e): e is Extract<HostEvent, { type: 'bot.changed' }> =>
+        e.type === 'bot.changed' && e.bot.id === bot.id,
+    )
+    expect(botEvents.at(-1)?.bot.unread).toBe(true)
+
+    // Persists across a fresh BotManager reload.
+    const reloadedUnread = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    expect((await reloadedUnread.get(bot.id)).unread).toBe(true)
+    await reloadedUnread.dispose()
+
+    // User opens the Bot -> unread clears, main session is marked read, and cleared state persists.
+    await manager.show(bot.id, 'port-1')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(sessions.markedRead).toContain(sessionId)
+
+    const reloadedCleared = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => settings,
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    expect((await reloadedCleared.get(bot.id)).unread).toBe(false)
+    await reloadedCleared.dispose()
+
+    // Leaving the Bot followed by an unarmed idle summary update must NOT re-mark it unread.
+    await manager.show(null, 'port-1')
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(false)
+  })
+
+  it('marks a Bot unread when dispatched work (local, remote, or Routine) finishes in background and clears on open (#3473)', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      authorizedHosts: [
+        { hostId: null, projectMode: 'all_projects', projects: [] },
+        { hostId: 'host-linux', projectMode: 'all_projects', projects: [] },
+      ],
+    })
+
+    // 1. Local dispatched work finishes while user is NOT viewing this Bot (even without a main session).
+    const localReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Run tests',
+      prompt: 'Run unit tests',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: localReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    // Opening the Bot clears unread.
+    await manager.show(bot.id, 'port-1')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+
+    // Leave Bot view before remote dispatched work finishes.
+    await manager.show(null, 'port-1')
+    remoteTargets[0]!.online = true
+    const remoteReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Check API logs',
+      prompt: 'Inspect production logs',
+    })
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux',
+      sessionId: remoteReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    // Opening clears again; leaving and completing a Routine run marks unread.
+    await manager.show(bot.id, 'port-1')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    await manager.show(null, 'port-1')
+
+    const routine = {
+      id: 'rt-1',
+      name: 'Nightly audit',
+      prompt: 'Audit dependencies',
+      options: [],
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['routine']
+    const run = {
+      id: 'run-1',
+      status: 'succeeded',
+      output: 'All checks passed',
+      endedAt: Date.now(),
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['run']
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run,
+      sessionId: 'sess-routine-1',
+      projectPath: '/Users/dev/app',
+      scope: { level: 'read', web: false },
+      agentId: 'claude-code',
+    })
+    await manager.notifyRoutineRunEnded(bot.id, routine, run)
+    expect((await manager.get(bot.id)).unread).toBe(true)
+  })
+
+  it('does NOT mark a Bot unread when work finishes while the user is already viewing it, and resumes tracking after portClosed (#3473)', async () => {
+    const bot = await manager.create({
+      name: 'Live Bot',
+      handle: 'live',
+      agentId: 'claude-code',
+    })
+
+    // User is actively viewing the Bot workbench on port-1.
+    await manager.show(bot.id, 'port-1')
+
+    // Main turn finishes while viewing -> stays read.
+    const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Summarize status' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(false)
+
+    // Dispatched work finishes while viewing -> stays read.
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Lint check',
+      prompt: 'Run eslint',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.get(bot.id)).unread).toBe(false)
+
+    // Also respects sessions.show directly on the Bot main session (e.g. mobile/legacy client).
+    manager.portClosed('port-1')
+    sessions.inFrontSessions.add(sessionId)
+    await manager.sendMain({ botId: bot.id, text: 'Follow up' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(false)
+
+    // Once no client views either the Bot or its main session, background completion marks unread.
+    sessions.inFrontSessions.delete(sessionId)
+    await manager.sendMain({ botId: bot.id, text: 'Background follow up' })
+    sessions.runningSessions.add(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+    sessions.runningSessions.delete(sessionId)
+    await manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    expect((await manager.get(bot.id)).unread).toBe(true)
+
+    // Seeing the main session directly via SessionManager clears unread as well.
+    await manager.onSessionSeen(sessionId)
+    expect((await manager.get(bot.id)).unread).toBe(false)
   })
 })
