@@ -564,11 +564,31 @@ describe("a device's notifications", () => {
     })
     await device.port.open(session.id)
     expect(t.server.showing(t.phone.id, session.id)).toBe(true)
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
     await device.send({ type: 'pace', ms: 1000 })
     await expect.poll(() => t.server.showing(t.phone.id, session.id)).toBe(false)
+    // Focused sessions remain remembered across backgrounding so Live Activity keeps following them.
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
     await device.send({ type: 'pace', ms: 0 })
     await device.port.request('sessions.show', { sessionIds: [] })
     expect(t.server.showing(t.phone.id, session.id)).toBe(false)
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([])
+
+    // Re-open the session, then disconnect: focus survives background disconnect until a fresh
+    // connection starts without showing a session (such as a cold relaunch on Home) or removal.
+    await device.port.request('sessions.show', { sessionIds: [session.id] })
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
+    device.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
+
+    const relaunched = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    await relaunched.first
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([])
+    await relaunched.port.request('sessions.show', { sessionIds: [session.id] })
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([session.id])
+    await t.server.removeDevice(t.phone.id)
+    expect(t.server.focusedSessions(t.phone.id)).toEqual([])
   })
 
   it('notifies notifications when a foreground device enters the background or disconnects', async () => {

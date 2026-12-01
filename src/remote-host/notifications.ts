@@ -54,6 +54,8 @@ export interface DeviceNotificationsOptions {
   showing(deviceId: string, sessionId: string): boolean
   /** Whether the device is connected and in the foreground, as a browser's page in view. */
   foreground(deviceId: string): boolean
+  /** Sessions the device last showed in front (retained while backgrounded) for Live Activity focus. */
+  focusedSessions?(deviceId: string): readonly string[]
   /** Sends a message to the device's connected sessions, if it has any. */
   tell(deviceId: string, message: NotificationsWithdrawn): void
   /** The key browsers' subscriptions are sealed with in the device file. */
@@ -218,7 +220,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     return null
   }
   const running: HostActivityRunning[] = []
-  for (const item of raw.running.slice(0, 20)) {
+  for (const item of raw.running.slice(0, 50)) {
     if (typeof item !== 'object' || item === null) continue
     const r = item as Record<string, unknown>
     if (
@@ -409,6 +411,7 @@ export class DeviceNotifications {
         return Boolean(push?.web && !push.target && options.foreground(deviceId))
       },
       foreground: options.foreground,
+      ...(options.focusedSessions ? { focusedSessions: options.focusedSessions } : {}),
       send: (job) => {
         const spentUpdateToken =
           job.type === 'activity' && job.action === 'end'

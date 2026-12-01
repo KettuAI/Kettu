@@ -261,6 +261,8 @@ export class RemoteServer {
   private readonly sessions = new Set<DeviceSession>()
   /** Each session's token for its device's next hello to resume it, used once. */
   private readonly tokens = new Map<string, DeviceSession>()
+  /** Most recent `sessions.show` ids per device, retained across backgrounding and disconnects. */
+  private readonly focusedByDevice = new Map<string, string[]>()
   private refusedCount = 0
   private refusedTimer: ReturnType<typeof setTimeout> | null = null
   private refusedUnreported = false
@@ -363,6 +365,34 @@ export class RemoteServer {
     return false
   }
 
+  /** Sessions the device last showed in front, retained while backgrounded or disconnected. */
+  focusedSessions(deviceId: string): readonly string[] {
+    return this.focusedByDevice.get(deviceId) ?? []
+  }
+
+  /** Records the device's latest `sessions.show` list so Live Activity updates follow it. */
+  setFocusedSessions(deviceId: string, sessionIds: string[]): void {
+    if (sessionIds.length === 0) {
+      this.focusedByDevice.delete(deviceId)
+    } else {
+      this.focusedByDevice.set(deviceId, sessionIds)
+    }
+  }
+
+  /**
+   * Clears remembered focus when a device starts a fresh session (for example after a cold app
+   * relaunch on Home), unless another connected session for the same device currently shows one.
+   */
+  clearStaleFocusedSessions(deviceId: string): void {
+    const active = new Set<string>()
+    for (const session of this.sessions) {
+      if (session.device.id === deviceId && session.connected) {
+        for (const id of session.shownSessions) active.add(id)
+      }
+    }
+    this.setFocusedSessions(deviceId, [...active])
+  }
+
   /** Tells the device's sessions that go on which notifications it should close. */
   withdrawn(deviceId: string, message: NotificationsWithdrawn): void {
     for (const session of this.sessions) {
@@ -411,6 +441,7 @@ export class RemoteServer {
     const removed = await removing
     await Promise.all(closing)
     if (removed) {
+      this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
       this.options.activity.record(id, { kind: 'removed', by })
       this.options.changed()
@@ -1300,6 +1331,11 @@ class DeviceSession {
     return this.foreground && this.shown.has(sessionId)
   }
 
+  /** Sessions currently reported on screen by this session. */
+  get shownSessions(): ReadonlySet<string> {
+    return this.shown
+  }
+
   /** Whether the session goes on, connected or waiting for its device. */
   get live(): boolean {
     return this.state === 'open' || this.state === 'away'
@@ -1308,6 +1344,7 @@ class DeviceSession {
   /** Runs on the connection whose hello opened it. */
   start(connection: DeviceConnection): void {
     this.connection = connection
+    this.server.clearStaleFocusedSessions(this.device.id)
     const port = this.port!
     // Sent before the port's listener is set, so nothing from the agent host comes before it.
     this.welcome(connection, null)
@@ -1873,10 +1910,15 @@ class DeviceSession {
     this.titles.request(id, method)
     if (method === 'sessions.show') {
       const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
+      const list = Array.isArray(ids)
+        ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
+        : []
       // The agent host refuses a list that is not one, and the device then shows nothing.
-      this.shown = new Set(
-        Array.isArray(ids) ? ids.filter((value): value is string => typeof value === 'string') : [],
-      )
+      this.shown = new Set(list)
+      this.server.setFocusedSessions(this.device.id, list)
+      if (!this.foreground) {
+        this.server.options.notifications?.()?.deviceChanged()
+      }
     }
     if (typeof id === 'number' && Object.hasOwn(NOTED, method as string)) {
       const kind = NOTED[method as keyof typeof NOTED]
