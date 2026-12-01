@@ -1293,17 +1293,19 @@ export function closeHiddenArtifacts(hidden: ReadonlySet<string>): void {
 
 /**
  * The New session screen, in the given project, with No project, or in the selected project; a
- * shown one keeps its agent, and its No project unless given a project.
+ * shown one keeps its agent, and its No project unless given a project. `hostId` targets a host
+ * when opening without a project (null for this computer).
  */
 export function openNewSession(
   projectPath: string | null,
   agentId: AgentId | null,
   noProject = false,
+  hostId?: string | null,
 ): void {
   useViewStore.setState((s) => ({
     ...withLayout(
       s,
-      showViewInLayout(s.layout, newSessionView(s, projectPath, agentId, noProject)),
+      showViewInLayout(s.layout, newSessionView(s, projectPath, agentId, noProject, hostId)),
       true,
     ),
     settings: { ...s.settings, open: false },
@@ -1333,11 +1335,12 @@ export function placeNewSession(
   projectPath: string | null,
   agentId: AgentId | null,
   noProject = false,
+  hostId?: string | null,
 ): void {
   useViewStore.setState((s) =>
     withLayout(
       s,
-      showViewInLayout(s.layout, newSessionView(s, projectPath, agentId, noProject)),
+      showViewInLayout(s.layout, newSessionView(s, projectPath, agentId, noProject, hostId)),
       true,
     ),
   )
@@ -1349,12 +1352,18 @@ function newSessionView(
   projectPath: string | null,
   agentId: AgentId | null,
   noProject: boolean,
+  requestedHostId?: string | null,
 ): PaneView {
   const draft =
     s.main.kind === 'new' ? { ...s.main, projectPath: s.projectPath } : s.newSessionDraft
   const kept = noProject || (projectPath === null && !!draft?.noProject)
-  // An explicitly requested project decides the host; otherwise the draft's choice stays.
-  const hostId = projectPath === null && !kept ? draft?.hostId : undefined
+  // An explicitly requested project decides the host; otherwise an explicit host or the draft's choice stays.
+  const hostId =
+    projectPath !== null
+      ? undefined
+      : requestedHostId !== undefined
+        ? requestedHostId
+        : draft?.hostId
   return {
     kind: 'new',
     agentId: draft ? draft.agentId : agentId,
@@ -1384,11 +1393,11 @@ function chooseNewSession(change: {
   })
 }
 
-/** Chooses where New session starts: a project, or null for No project, on this computer. */
-export function chooseNewSessionProject(projectPath: string | null): void {
+/** Chooses where New session starts: a project, or null for No project on `hostId` (local by default). */
+export function chooseNewSessionProject(projectPath: string | null, hostId?: string | null): void {
   const pane = newSessionPane(useViewStore.getState().layout)
   chooseNewSession({
-    hostId: projectPath === null ? null : hostOfPath(projectPath),
+    hostId: projectPath === null ? (hostId ?? null) : hostOfPath(projectPath),
     noProject: projectPath === null,
     projectPath: projectPath ?? (pane?.view.kind === 'new' ? pane.view.projectPath : null),
   })

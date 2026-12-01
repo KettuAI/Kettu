@@ -234,7 +234,11 @@ export function NoProjectMenuItems({
     switch (item) {
       case 'newSession':
         return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={() => newSession(null, true)}>
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            onClick={() => newSession(null, true, hostId)}
+          >
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
             <DropdownMenuShortcut>{formatShortcut('Mod+N')}</DropdownMenuShortcut>

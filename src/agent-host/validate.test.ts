@@ -665,6 +665,35 @@ describe('createValidators', () => {
     rejects(() => windows['paths.drives']({ letters: ['C', 'D'] }))
   })
 
+  it('validates paths.mkdir parent path and single folder name on POSIX and Windows', () => {
+    expect(posix['paths.mkdir']({ parent: '/Users/me', name: 'new-app' })).toEqual({
+      parent: '/Users/me',
+      name: 'new-app',
+    })
+    expect(posix['paths.mkdir']({ parent: '~', name: 'notes' })).toEqual({
+      parent: '~',
+      name: 'notes',
+    })
+    rejects(() => posix['paths.mkdir']({ parent: 'relative', name: 'app' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me\0', name: 'app' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me', name: '' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me', name: '   ' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me', name: '.' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me', name: '..' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me', name: 'a/b' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me', name: 'a\\b' }))
+    rejects(() => posix['paths.mkdir']({ parent: '/Users/me', name: 'bad\0name' }))
+
+    expect(windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'new-app' })).toEqual({
+      parent: 'C:\\Users\\me',
+      name: 'new-app',
+    })
+    rejects(() => windows['paths.mkdir']({ parent: '/posix', name: 'app' }))
+    rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'CON' }))
+    rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'bad:name' }))
+    rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'trailing.' }))
+  })
+
   it('requires an absolute project path to archive or unarchive a project', () => {
     for (const method of ['projects.archive', 'projects.unarchive'] as const) {
       expect(posix[method]({ path: '/Users/me/app' })).toEqual({ path: '/Users/me/app' })

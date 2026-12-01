@@ -1035,7 +1035,24 @@
       "open": "Open",
       "thisPc": "This PC",
       "drives": "Drives",
-      "noDrives": "No drives found."
+      "noDrives": "No drives found.",
+      "newFolder": "New folder",
+      "newFolderLabel": "New folder name",
+      "newFolderPlaceholder": "Folder name",
+      "createFolder": "Create",
+      "cancelNewFolder": "Cancel",
+      "noProjectHint": "Start in a scratch workspace on {{host}}",
+      "folderError": {
+        "empty": "Enter a folder name.",
+        "dot": "Folder name cannot be \".\" or \"..\".",
+        "separator": "Folder name cannot contain path separators.",
+        "nul": "Folder name is not valid.",
+        "control": "Folder name cannot contain control characters.",
+        "tooLong": "Folder name is too long.",
+        "windowsChars": "Folder name cannot contain < > : \" | ? * on Windows.",
+        "windowsTrailing": "Folder name cannot end with a period or space on Windows.",
+        "windowsReserved": "That folder name is reserved on Windows."
+      }
     },
     "role": {
       "group": "Roles",

@@ -2,18 +2,30 @@
 // marks Git repositories, and a Windows host's drives above their roots. The chosen folder becomes
 // a project on that host; nothing is copied here.
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react'
 import {
   AlertCircleIcon,
   ArrowRight01Icon,
   ArrowUp02Icon,
+  Cancel01Icon,
+  FolderAddIcon,
   GitBranchIcon,
   HardDriveIcon,
   InformationCircleIcon,
   ReloadIcon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { normalizeFolderName, validateFolderName } from '@shared/folder-name'
 import type { Platform } from '@shared/platform'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { FolderClosedMark } from '@renderer/components/affect/app-shell'
@@ -44,6 +56,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { onHost } from '@renderer/lib/host-paths'
@@ -51,7 +64,7 @@ import { formatShortcut, isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { HostScopeContext, hostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { homeStart, separator } from '@renderer/web/host-path'
 import {
   crumbs,
@@ -76,6 +89,7 @@ export function HostFolderDialog({
   open,
   onOpenChange,
   onOpened,
+  onNoProject,
   pickOnly = false,
 }: {
   hostId: string | null
@@ -83,6 +97,8 @@ export function HostFolderDialog({
   onOpenChange: (open: boolean) => void
   /** The project added on the host, or the picked folder when `pickOnly` is true. */
   onOpened: (projectPath: string) => void
+  /** Optional handler to start in the host's No project scratch workspace instead of picking a folder. */
+  onNoProject?: () => void
   /** When true, returns the selected folder without registering it as a separate project. */
   pickOnly?: boolean
 }) {
@@ -102,6 +118,7 @@ export function HostFolderDialog({
               hostId={hostId}
               list={list}
               onOpened={onOpened}
+              onNoProject={onNoProject}
               pickOnly={pickOnly}
             />
           </HostScopeContext.Provider>
@@ -115,11 +132,13 @@ function Browser({
   hostId,
   list,
   onOpened,
+  onNoProject,
   pickOnly,
 }: {
   hostId: string
   list: RefObject<HTMLDivElement | null>
   onOpened: (path: string) => void
+  onNoProject?: () => void
   pickOnly: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
@@ -128,6 +147,8 @@ function Browser({
   const name = host?.name ?? ''
   // An older host lists no drives, so a drive's root stays the top, as before.
   const drives = useHostHas('drives') === true && platform === 'win32'
+  // An older host without `paths.mkdir` hides the New folder action once its info arrives.
+  const supportsMkdir = useHostHas('mkdir') !== false
   const listId = useId()
   // The home folder, as `~` until the host's answer says where it is.
   const [folder, setFolder] = useState(() => homeStart(platform))
@@ -136,7 +157,13 @@ function Browser({
   const [selected, setSelected] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  const [creatingFolder, setCreatingFolder] = useState(false)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const pendingScrollPath = useRef<string | null>(null)
   const trail = useRef<HTMLElement>(null)
+  const newFolderInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let live = true
@@ -159,11 +186,15 @@ function Browser({
   const completion = current && 'completion' in current ? current.completion : null
   // The drives are a place to go into, not a folder to open.
   const atDrives = folder === DRIVES
-  const folders = completion
-    ? foldersOf(completion, platform)
-    : current && 'drives' in current
-      ? drivesOf(current.drives)
-      : []
+  const folders = useMemo(
+    () =>
+      completion
+        ? foldersOf(completion, platform)
+        : current && 'drives' in current
+          ? drivesOf(current.drives)
+          : [],
+    [completion, current, platform],
+  )
   const shownFolder = completion?.folder ?? folder
   const path = selected ?? (completion ? completion.folder : null)
   // A folder that cannot be read still has a parent to go back to.
@@ -181,9 +212,28 @@ function Browser({
     if (nav) nav.scrollLeft = nav.scrollWidth
   }, [shownFolder])
 
+  // Auto-focus the inline folder-name input as soon as folder creation starts.
+  useEffect(() => {
+    if (!creatingFolder) return
+    newFolderInput.current?.focus()
+  }, [creatingFolder])
+
+  // Scroll the newly created folder into view once the refreshed directory listing arrives.
+  useEffect(() => {
+    const target = pendingScrollPath.current
+    if (!target) return
+    const idx = folders.findIndex((f) => f.path === target)
+    if (idx < 0) return
+    document.getElementById(`${listId}-${idx}`)?.scrollIntoView({ block: 'nearest' })
+    pendingScrollPath.current = null
+  }, [folders, listId])
+
   const go = (next: string) => {
     setSelected(null)
     setFailed(null)
+    setCreatingFolder(false)
+    setNewFolderName('')
+    setCreateError(null)
     setFolder(next)
     list.current?.focus()
   }
@@ -193,7 +243,71 @@ function Browser({
     setAttempt((n) => n + 1)
   }
 
-  const canOpen = !!path && !opening && !!completion
+  const canCreateFolder = supportsMkdir && !atDrives && !!completion && !opening && !creating
+
+  const startCreatingFolder = () => {
+    if (!canCreateFolder) return
+    if (creatingFolder) {
+      newFolderInput.current?.focus()
+      newFolderInput.current?.select()
+      return
+    }
+    setCreatingFolder(true)
+    setNewFolderName('')
+    setCreateError(null)
+    setFailed(null)
+  }
+
+  const cancelCreatingFolder = () => {
+    if (creating) return
+    setCreatingFolder(false)
+    setNewFolderName('')
+    setCreateError(null)
+    list.current?.focus()
+  }
+
+  const submitCreateFolder = async () => {
+    if (!completion || creating) return
+    const trimmed = normalizeFolderName(newFolderName)
+    const problem = validateFolderName(trimmed, platform)
+    if (problem !== null) {
+      setCreateError(t(`newSession.hostFolders.folderError.${problem}`))
+      newFolderInput.current?.focus()
+      return
+    }
+    setCreating(true)
+    setCreateError(null)
+    try {
+      const created = await hostAt(hostId, 'paths.mkdir', {
+        parent: completion.folder,
+        name: trimmed,
+      })
+      setCreatingFolder(false)
+      setNewFolderName('')
+      setCreateError(null)
+      setSelected(created.path)
+      pendingScrollPath.current = created.path
+      setAttempt((n) => n + 1)
+      list.current?.focus()
+    } catch (error) {
+      setCreateError(errorMessage(error))
+      requestAnimationFrame(() => newFolderInput.current?.focus())
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const chooseNoProject = () => {
+    if (!onNoProject || opening || creating) return
+    if (useProjectsStore.getState().noProjects[noProjectKey(hostId)] === undefined) {
+      void hostAt(hostId, 'projects.noProject', undefined)
+        .then((noProjectState) => useProjectsStore.getState().setNoProject(hostId, noProjectState))
+        .catch(() => {})
+    }
+    onNoProject()
+  }
+
+  const canOpen = !!path && !opening && !!completion && !creatingFolder
 
   const openProject = async () => {
     if (!path || !canOpen) return
@@ -308,6 +422,22 @@ function Browser({
               )
             })}
           </nav>
+          {supportsMkdir && (
+            <>
+              <Separator orientation="vertical" className="mx-1.5 h-4 data-vertical:self-center" />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={!canCreateFolder}
+                onClick={startCreatingFolder}
+                className="h-7 shrink-0 gap-1 rounded-lg px-2 text-xs text-secondary hover:text-primary"
+              >
+                <Glyph icon={FolderAddIcon} size={14} />
+                <span>{t('newSession.hostFolders.newFolder')}</span>
+              </Button>
+            </>
+          )}
         </div>
       </div>
       <div className="flex h-7 items-center justify-between gap-3 px-6 text-hint text-tertiary">
@@ -396,7 +526,7 @@ function Browser({
               </EmptyTitle>
             </EmptyHeader>
           </Empty>
-        ) : folders.length === 0 ? (
+        ) : folders.length === 0 && !creatingFolder ? (
           <Empty className="h-full border-0 p-6">
             <EmptyHeader>
               <EmptyMedia className="size-14 [&_svg]:size-full!">
@@ -408,7 +538,71 @@ function Browser({
           </Empty>
         ) : (
           <>
-            <GlideHighlight className="bg-raised shadow-raised" />
+            {creatingFolder && completion && !atDrives && (
+              <div className="mb-1 rounded-lg bg-raised px-2.5 py-1.5 shadow-raised">
+                <div className="flex items-center gap-2">
+                  <span className="size-6.5 shrink-0 [&_svg]:size-full!">
+                    <FolderClosedMark />
+                  </span>
+                  <input
+                    ref={newFolderInput}
+                    type="text"
+                    value={newFolderName}
+                    disabled={creating}
+                    placeholder={t('newSession.hostFolders.newFolderPlaceholder')}
+                    aria-label={t('newSession.hostFolders.newFolderLabel')}
+                    aria-invalid={createError !== null || undefined}
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      setNewFolderName(event.target.value)
+                      if (createError) setCreateError(null)
+                    }}
+                    onKeyDown={(event) => {
+                      event.stopPropagation()
+                      if (event.key === 'Escape') {
+                        event.preventDefault()
+                        cancelCreatingFolder()
+                      } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        void submitCreateFolder()
+                      }
+                    }}
+                    className="h-7 min-w-0 flex-1 rounded-md bg-card px-2 text-ui text-primary shadow-outline outline-none placeholder:text-tertiary focus-ring disabled:opacity-60"
+                  />
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    disabled={creating}
+                    aria-label={t('newSession.hostFolders.createFolder')}
+                    onClick={() => void submitCreateFolder()}
+                  >
+                    {creating ? <Spinner /> : <Glyph icon={Tick02Icon} size={14} />}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    disabled={creating}
+                    aria-label={t('newSession.hostFolders.cancelNewFolder')}
+                    onClick={cancelCreatingFolder}
+                  >
+                    <Glyph icon={Cancel01Icon} size={14} />
+                  </Button>
+                </div>
+                {createError && (
+                  <p
+                    role="alert"
+                    className="mt-1.5 flex items-center gap-1.5 pl-8.5 text-xs text-danger"
+                  >
+                    <Glyph icon={AlertCircleIcon} size={13} className="shrink-0" />
+                    <span className="min-w-0 break-words">{createError}</span>
+                  </p>
+                )}
+              </div>
+            )}
+            {folders.length > 0 && <GlideHighlight className="bg-raised shadow-raised" />}
             {folders.map((entry, i) => (
               <FolderRow
                 key={entry.path}
@@ -423,6 +617,33 @@ function Browser({
           </>
         )}
       </div>
+      {onNoProject && !pickOnly && (
+        <div className="px-5 pt-3">
+          <button
+            type="button"
+            disabled={opening || creating}
+            onClick={chooseNoProject}
+            className="group flex w-full items-center gap-2.5 rounded-xl bg-(--tray) px-3 py-2 text-left shadow-outline outline-none transition-colors hover:bg-hover focus-ring disabled:pointer-events-none disabled:opacity-50 [--tray:var(--bg-subtle)] dark:[--tray:var(--bg-app)]"
+          >
+            <span className="grid size-6.5 shrink-0 place-items-center rounded-md bg-card text-secondary shadow-outline">
+              <Glyph icon={NO_PROJECT_ICON} size={15} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-ui font-medium text-primary">
+                {t('newSession.noProject')}
+              </span>
+              <span className="truncate text-hint text-tertiary">
+                {t('newSession.hostFolders.noProjectHint', { host: name })}
+              </span>
+            </span>
+            <Glyph
+              icon={ArrowRight01Icon}
+              size={13}
+              className="shrink-0 text-tertiary transition-transform group-hover:translate-x-0.5 group-hover:text-primary"
+            />
+          </button>
+        </div>
+      )}
       <DialogFooter className="flex-row items-center justify-between gap-3 px-5 pt-4 pb-5 sm:justify-between">
         {failed ? (
           <p role="alert" className="flex min-w-0 items-center gap-1.5 text-xs text-danger">

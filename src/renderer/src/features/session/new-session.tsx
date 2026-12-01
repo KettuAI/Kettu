@@ -195,7 +195,7 @@ export function NewSessionView({
     !parent && !noProject && !!project && !!startPath && isFolderMissing(project, startPath)
   // Side panel tools require an existing project folder (or the parent session's folder).
   const toolsPath = startPath && (parent || !folderMissing) ? startPath : null
-  const hostId = startPath === null ? (noProject ? null : chosenHost) : hostOfPath(startPath)
+  const hostId = startPath === null ? chosenHost : hostOfPath(startPath)
   const installed = useAgentsStore((s) => {
     // This computer's agents are read after launch; until then the chosen agent stands.
     if (hostId === null && !s.loaded) return !!chosenId
@@ -624,6 +624,7 @@ function DraftComposer({
         preparedId,
         worktree,
         role?.ref ?? null,
+        hostId,
       )
     } finally {
       sending.current = false

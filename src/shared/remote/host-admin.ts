@@ -439,6 +439,8 @@ export interface HostInfo extends AppInfo {
   pinnedModels?: boolean
   /** Listing a Windows host's drives, with `paths.drives`; absent from hosts before it. */
   drives?: boolean
+  /** Creating a folder on the host with `paths.mkdir`; absent from hosts before it. */
+  mkdir?: boolean
   /**
    * Reading the host's computer use state (`computer.status` and read-only `computerUse` in
    * `settings.get`), which the desktop app has and the daemon does not; absent from hosts before

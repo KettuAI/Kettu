@@ -1433,6 +1433,7 @@ async function start(): Promise<void> {
       partThumbnails: true,
       pinnedModels: true,
       drives: true,
+      mkdir: true,
       computerUse: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],

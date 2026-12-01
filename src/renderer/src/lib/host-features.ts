@@ -15,6 +15,7 @@ export type HostFeature = keyof Pick<
   | 'partThumbnails'
   | 'pinnedModels'
   | 'drives'
+  | 'mkdir'
   | 'ownRelay'
   | 'computerUse'
   | 'dualRelay'

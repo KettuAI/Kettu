@@ -58,6 +58,11 @@ import { isBotChannelReplyMode, parseBotChannelKey } from '@shared/plugin-bot-ch
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import { isComputerAppDecision } from '@shared/computer-use'
 import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
+import {
+  FOLDER_NAME_MAX_CHARS,
+  folderNameErrorMessage,
+  validateFolderName,
+} from '@shared/folder-name'
 import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
@@ -2680,6 +2685,18 @@ export function createValidators(platform: Platform): Validators {
       return { path: value }
     },
     'paths.drives': none,
+    'paths.mkdir': (params) => {
+      const o = fields(params)
+      const parent = string(o, 'parent', PATH_CHARS)
+      if (parent.includes('\0')) throw invalidParams('parent contains a NUL character')
+      if (!isCompletablePath(parent, platform)) {
+        throw invalidParams('parent must be an absolute path or start with ~')
+      }
+      const name = string(o, 'name', FOLDER_NAME_MAX_CHARS)
+      const problem = validateFolderName(name, platform)
+      if (problem !== null) throw invalidParams(folderNameErrorMessage(problem))
+      return { parent, name }
+    },
     'sessions.list': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
       const result: HostParams<'sessions.list'> = {}

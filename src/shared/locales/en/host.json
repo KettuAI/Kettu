@@ -2006,6 +2006,13 @@
     "folderInOtherProject": "{{path}} already belongs to {{name}}",
     "nameTooLong": "Project name must be at most {{max}} characters"
   },
+  "paths": {
+    "alreadyExists": "A folder or file named \"{{name}}\" already exists here",
+    "permissionDenied": "Cannot create a folder in {{path}}: permission denied",
+    "parentNotFound": "Parent folder does not exist: {{path}}",
+    "parentNotFolder": "Not a folder: {{path}}",
+    "invalidName": "Invalid folder name: {{name}}"
+  },
   "process": {
     "toolTimedOut": "{{name}} did not finish within {{ms}} ms"
   },

@@ -160,23 +160,25 @@ describe('noProjectMenuGroups and disabled states', () => {
     ])
   })
 
-  it('shows pin and showArchived for remote No project when pinning is supported', () => {
+  it('shows newSession, pin, and showArchived for remote No project when pinning is supported', () => {
     expect(noProjectMenuGroups({ local: false, canPin: true, away: false })).toEqual([
-      ['pin'],
+      ['newSession', 'pin'],
       ['showArchived'],
     ])
   })
 
-  it('shows only showArchived with no empty groups for older remote hosts without No project pin', () => {
+  it('shows newSession and showArchived with no empty groups for older remote hosts without No project pin', () => {
     expect(noProjectMenuGroups({ local: false, canPin: false, away: false })).toEqual([
+      ['newSession'],
       ['showArchived'],
     ])
   })
 
-  it('disables pin and showArchived while the remote host is away', () => {
-    expect(isNoProjectMenuItemDisabled('newSession', { away: true })).toBe(false)
+  it('disables newSession, pin, and showArchived while the remote host is away', () => {
+    expect(isNoProjectMenuItemDisabled('newSession', { away: true })).toBe(true)
     expect(isNoProjectMenuItemDisabled('pin', { away: true })).toBe(true)
     expect(isNoProjectMenuItemDisabled('showArchived', { away: true })).toBe(true)
+    expect(isNoProjectMenuItemDisabled('newSession', { away: false })).toBe(false)
     expect(isNoProjectMenuItemDisabled('pin', { away: false })).toBe(false)
     expect(isNoProjectMenuItemDisabled('showArchived', { away: false })).toBe(false)
   })

@@ -1,5 +1,8 @@
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DRIVE_WAIT_MS, listDrives } from './path-completion'
+import { createDirectory, DRIVE_WAIT_MS, listDrives } from './path-completion'
 
 const folder = { isDirectory: () => true }
 const file = { isDirectory: () => false }
@@ -61,5 +64,114 @@ describe('listDrives', () => {
       await expect(listDrives(platform, stat)).resolves.toEqual([])
       expect(asked).toEqual([])
     }
+  })
+})
+
+describe('createDirectory', () => {
+  const dirs: string[] = []
+
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  it('creates a new folder inside an existing parent directory on disk', async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkdir-'))
+    dirs.push(parent)
+
+    const created = await createDirectory(parent, 'new-project', process.platform, os.homedir())
+    const expected = path.join(parent, 'new-project')
+    expect(created).toEqual({ path: expected })
+    expect((await stat(expected)).isDirectory()).toBe(true)
+  })
+
+  it('expands a ~ parent path relative to home', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkdir-home-'))
+    dirs.push(home)
+
+    const created = await createDirectory('~', 'scratch-dir', process.platform, home)
+    const expected = path.join(home, 'scratch-dir')
+    expect(created).toEqual({ path: expected })
+    expect((await stat(expected)).isDirectory()).toBe(true)
+  })
+
+  it('fails with conflict when a folder or file with the same name already exists', async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkdir-exists-'))
+    dirs.push(parent)
+    await createDirectory(parent, 'existing', process.platform, os.homedir())
+    await writeFile(path.join(parent, 'taken-file'), 'data')
+
+    await expect(
+      createDirectory(parent, 'existing', process.platform, os.homedir()),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      createDirectory(parent, 'taken-file', process.platform, os.homedir()),
+    ).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  it('fails with not_found when the parent directory does not exist', async () => {
+    const missing = path.join(os.tmpdir(), `kettu-mkdir-missing-${Date.now()}`)
+    await expect(
+      createDirectory(missing, 'child', process.platform, os.homedir()),
+    ).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it('fails with invalid_params when parent is a file rather than a folder', async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkdir-file-'))
+    dirs.push(parent)
+    const filePath = path.join(parent, 'not-a-dir')
+    await writeFile(filePath, 'hello')
+
+    await expect(
+      createDirectory(filePath, 'child', process.platform, os.homedir()),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('rejects invalid folder names and traversal attempts before touching the filesystem', async () => {
+    const mkdirMock = vi.fn()
+    const statMock = vi.fn()
+
+    for (const badName of ['', '   ', '.', '..', 'a/b', 'a\\b', '../escape', 'x\0y']) {
+      await expect(
+        createDirectory('/work', badName, 'linux', '/home/dev', {
+          stat: statMock,
+          mkdir: mkdirMock,
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+    }
+    expect(statMock).not.toHaveBeenCalled()
+    expect(mkdirMock).not.toHaveBeenCalled()
+  })
+
+  it('surfaces permission errors cleanly when mkdir fails with EACCES or EROFS', async () => {
+    for (const errCode of ['EACCES', 'EPERM', 'EROFS'] as const) {
+      const denied = Object.assign(new Error(`${errCode}: permission denied`), { code: errCode })
+      await expect(
+        createDirectory('/protected', 'app', 'linux', '/home/dev', {
+          stat: async () => folder,
+          mkdir: async () => {
+            throw denied
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+    }
+  })
+
+  it('creates a single folder under Windows drive roots and validates Windows-specific names', async () => {
+    const createdPaths: string[] = []
+    const result = await createDirectory('C:\\', 'Projects', 'win32', 'C:\\Users\\dev', {
+      stat: async () => folder,
+      mkdir: async (target) => {
+        createdPaths.push(target)
+      },
+    })
+    expect(result).toEqual({ path: 'C:\\Projects' })
+    expect(createdPaths).toEqual(['C:\\Projects'])
+
+    await expect(
+      createDirectory('C:\\Users\\dev', 'CON', 'win32', 'C:\\Users\\dev', {
+        stat: async () => folder,
+        mkdir: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
   })
 })
