@@ -100,18 +100,19 @@ describe('collapsedFolderStatus', () => {
     expect(collapsedFolderStatus(tree, { collapsed: true })).toBeNull()
   })
 
-  it('prioritizes waiting > failed > running > starting > unread', () => {
+  it('prioritizes waiting > failed > running > interrupted > starting > unread', () => {
     const unreadOnly = sessionTree(
       { s1: summary('s1', { status: 'ready', attention: 'unread' }) },
       '/proj/a',
     )
     expect(collapsedFolderStatus(unreadOnly, { collapsed: true })).toEqual({
       kind: 'unread',
-      counts: { waiting: 0, failed: 0, running: 0, starting: 0, unread: 1 },
+      counts: { waiting: 0, failed: 0, running: 0, interrupted: 0, starting: 0, unread: 1 },
       row: {
         waiting: 0,
         failed: false,
         running: false,
+        interrupted: false,
         background: null,
         starting: false,
         unread: true,
@@ -127,8 +128,25 @@ describe('collapsedFolderStatus', () => {
     )
     expect(collapsedFolderStatus(withStarting, { collapsed: true })).toMatchObject({
       kind: 'starting',
-      counts: { waiting: 0, failed: 0, running: 0, starting: 1, unread: 1 },
-      row: { starting: true, running: false, unread: true },
+      counts: { waiting: 0, failed: 0, running: 0, interrupted: 0, starting: 1, unread: 1 },
+      row: { starting: true, running: false, interrupted: false, unread: true },
+    })
+
+    const withInterrupted = sessionTree(
+      {
+        s1: summary('s1', { status: 'ready', attention: 'unread' }),
+        s2: summary('s2', { status: 'starting' }),
+        s3: summary('s3', {
+          status: 'closed',
+          interrupted: { at: 200, reason: 'restart' },
+        }),
+      },
+      '/proj/a',
+    )
+    expect(collapsedFolderStatus(withInterrupted, { collapsed: true })).toMatchObject({
+      kind: 'interrupted',
+      counts: { waiting: 0, failed: 0, running: 0, interrupted: 1, starting: 1, unread: 1 },
+      row: { running: false, interrupted: true, starting: true, unread: true },
     })
 
     const withRunning = sessionTree(
@@ -136,13 +154,17 @@ describe('collapsedFolderStatus', () => {
         s1: summary('s1', { status: 'ready', attention: 'unread' }),
         s2: summary('s2', { status: 'starting' }),
         s3: summary('s3', { status: 'running', phase: 'writing' }),
+        s4: summary('s4', {
+          status: 'closed',
+          interrupted: { at: 200, reason: 'crash' },
+        }),
       },
       '/proj/a',
     )
     expect(collapsedFolderStatus(withRunning, { collapsed: true })).toMatchObject({
       kind: 'running',
-      counts: { waiting: 0, failed: 0, running: 1, starting: 1, unread: 1 },
-      row: { running: true, starting: true, unread: true },
+      counts: { waiting: 0, failed: 0, running: 1, interrupted: 1, starting: 1, unread: 1 },
+      row: { running: true, interrupted: true, starting: true, unread: true },
     })
 
     const withFailed = sessionTree(
@@ -155,8 +177,8 @@ describe('collapsedFolderStatus', () => {
     )
     expect(collapsedFolderStatus(withFailed, { collapsed: true })).toMatchObject({
       kind: 'failed',
-      counts: { waiting: 0, failed: 2, running: 1, starting: 0, unread: 0 },
-      row: { waiting: 0, failed: true, running: true },
+      counts: { waiting: 0, failed: 2, running: 1, interrupted: 0, starting: 0, unread: 0 },
+      row: { waiting: 0, failed: true, running: true, interrupted: false },
     })
 
     const withWaiting = sessionTree(
@@ -171,11 +193,12 @@ describe('collapsedFolderStatus', () => {
     // An awaiting_permission session counts once under waiting and is not double-counted as running.
     expect(collapsedFolderStatus(withWaiting, { collapsed: true })).toEqual({
       kind: 'waiting',
-      counts: { waiting: 1, failed: 1, running: 1, starting: 0, unread: 1 },
+      counts: { waiting: 1, failed: 1, running: 1, interrupted: 0, starting: 0, unread: 1 },
       row: {
         waiting: 1,
         failed: true,
         running: true,
+        interrupted: false,
         background: null,
         starting: false,
         unread: true,
@@ -340,64 +363,68 @@ describe('folderStatusText', () => {
   const tZh = makeT('zh-CN')
 
   it('formats single-bucket summaries with singular and plural copy in English and Chinese', () => {
-    expect(
-      folderStatusText(tEn, { waiting: 1, failed: 0, running: 0, starting: 0, unread: 0 }),
-    ).toBe('1 session waiting for you')
-    expect(
-      folderStatusText(tEn, { waiting: 2, failed: 0, running: 0, starting: 0, unread: 0 }),
-    ).toBe('2 sessions waiting for you')
-    expect(
-      folderStatusText(tEn, { waiting: 0, failed: 1, running: 0, starting: 0, unread: 0 }),
-    ).toBe('1 session with an error')
-    expect(
-      folderStatusText(tEn, { waiting: 0, failed: 2, running: 0, starting: 0, unread: 0 }),
-    ).toBe('2 sessions with errors')
-    expect(
-      folderStatusText(tEn, { waiting: 0, failed: 0, running: 1, starting: 0, unread: 0 }),
-    ).toBe('1 session running')
-    expect(
-      folderStatusText(tEn, { waiting: 0, failed: 0, running: 3, starting: 0, unread: 0 }),
-    ).toBe('3 sessions running')
-    expect(
-      folderStatusText(tEn, { waiting: 0, failed: 0, running: 0, starting: 1, unread: 0 }),
-    ).toBe('1 session starting')
-    expect(
-      folderStatusText(tEn, { waiting: 0, failed: 0, running: 0, starting: 0, unread: 1 }),
-    ).toBe('1 unread session')
-    expect(
-      folderStatusText(tEn, { waiting: 0, failed: 0, running: 0, starting: 0, unread: 2 }),
-    ).toBe('2 unread sessions')
+    const empty = { waiting: 0, failed: 0, running: 0, interrupted: 0, starting: 0, unread: 0 }
+    expect(folderStatusText(tEn, { ...empty, waiting: 1 })).toBe('1 session waiting for you')
+    expect(folderStatusText(tEn, { ...empty, waiting: 2 })).toBe('2 sessions waiting for you')
+    expect(folderStatusText(tEn, { ...empty, failed: 1 })).toBe('1 session with an error')
+    expect(folderStatusText(tEn, { ...empty, failed: 2 })).toBe('2 sessions with errors')
+    expect(folderStatusText(tEn, { ...empty, running: 1 })).toBe('1 session running')
+    expect(folderStatusText(tEn, { ...empty, running: 3 })).toBe('3 sessions running')
+    expect(folderStatusText(tEn, { ...empty, interrupted: 1 })).toBe('1 interrupted session')
+    expect(folderStatusText(tEn, { ...empty, interrupted: 2 })).toBe('2 interrupted sessions')
+    expect(folderStatusText(tEn, { ...empty, starting: 1 })).toBe('1 session starting')
+    expect(folderStatusText(tEn, { ...empty, unread: 1 })).toBe('1 unread session')
+    expect(folderStatusText(tEn, { ...empty, unread: 2 })).toBe('2 unread sessions')
 
-    expect(
-      folderStatusText(tZh, { waiting: 1, failed: 0, running: 0, starting: 0, unread: 0 }),
-    ).toBe('1 个会话等待确认')
-    expect(
-      folderStatusText(tZh, { waiting: 0, failed: 1, running: 0, starting: 0, unread: 0 }),
-    ).toBe('1 个会话出错')
-    expect(
-      folderStatusText(tZh, { waiting: 0, failed: 0, running: 2, starting: 0, unread: 0 }),
-    ).toBe('2 个会话运行中')
-    expect(
-      folderStatusText(tZh, { waiting: 0, failed: 0, running: 0, starting: 1, unread: 0 }),
-    ).toBe('1 个会话正在启动')
-    expect(
-      folderStatusText(tZh, { waiting: 0, failed: 0, running: 0, starting: 0, unread: 2 }),
-    ).toBe('2 个会话有未读回复')
+    expect(folderStatusText(tZh, { ...empty, waiting: 1 })).toBe('1 个会话等待确认')
+    expect(folderStatusText(tZh, { ...empty, failed: 1 })).toBe('1 个会话出错')
+    expect(folderStatusText(tZh, { ...empty, running: 2 })).toBe('2 个会话运行中')
+    expect(folderStatusText(tZh, { ...empty, interrupted: 2 })).toBe('2 个会话已中断')
+    expect(folderStatusText(tZh, { ...empty, starting: 1 })).toBe('1 个会话正在启动')
+    expect(folderStatusText(tZh, { ...empty, unread: 2 })).toBe('2 个会话有未读回复')
   })
 
   it('joins multiple buckets in priority order', () => {
     expect(
-      folderStatusText(tEn, { waiting: 1, failed: 1, running: 2, starting: 0, unread: 3 }),
+      folderStatusText(tEn, {
+        waiting: 1,
+        failed: 1,
+        running: 2,
+        interrupted: 0,
+        starting: 0,
+        unread: 3,
+      }),
     ).toBe('1 session waiting for you · 1 error · 2 running · 3 unread')
     expect(
-      folderStatusText(tEn, { waiting: 0, failed: 0, running: 2, starting: 0, unread: 1 }),
-    ).toBe('2 sessions running · 1 unread')
+      folderStatusText(tEn, {
+        waiting: 0,
+        failed: 0,
+        running: 2,
+        interrupted: 1,
+        starting: 0,
+        unread: 1,
+      }),
+    ).toBe('2 sessions running · 1 interrupted · 1 unread')
 
     expect(
-      folderStatusText(tZh, { waiting: 1, failed: 1, running: 2, starting: 0, unread: 3 }),
+      folderStatusText(tZh, {
+        waiting: 1,
+        failed: 1,
+        running: 2,
+        interrupted: 0,
+        starting: 0,
+        unread: 3,
+      }),
     ).toBe('1 个会话等待确认 · 1 个出错 · 2 个运行中 · 3 个未读')
     expect(
-      folderStatusText(tZh, { waiting: 0, failed: 0, running: 2, starting: 0, unread: 1 }),
-    ).toBe('2 个会话运行中 · 1 个未读')
+      folderStatusText(tZh, {
+        waiting: 0,
+        failed: 0,
+        running: 2,
+        interrupted: 1,
+        starting: 0,
+        unread: 1,
+      }),
+    ).toBe('2 个会话运行中 · 1 个已中断 · 1 个未读')
   })
 })

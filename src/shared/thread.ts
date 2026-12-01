@@ -168,6 +168,26 @@ export interface SessionView {
    * `setStatus` and `setWidget`). Absent or null when none are active.
    */
   extensionUi?: ExtensionUiView | null
+  /**
+   * Persisted marker set when an actively running turn was interrupted by a host restart, update,
+   * or unexpected crash. Cleared once the user resumes, sends a new prompt, dismisses, or archives.
+   */
+  interrupted?: SessionInterrupted | null
+}
+
+/** Why an actively running session was interrupted before its turn finished. */
+export type SessionInterruptedReason = 'update' | 'restart' | 'crash'
+
+/** Persisted metadata describing a running session interrupted by a restart, update, or crash. */
+export interface SessionInterrupted {
+  /** Epoch ms when the interruption was recorded (shutdown time or last active heartbeat). */
+  at: number
+  /** What interrupted the turn: an app update, a graceful restart/quit, or an unexpected crash. */
+  reason: SessionInterruptedReason
+  /** True when the turn was waiting for user approval or input when interrupted. */
+  waitingForUser?: boolean
+  /** Previous app version when interrupted by an update restart. */
+  fromVersion?: string
 }
 
 /** Placement of an agent extension text widget relative to the session composer. */

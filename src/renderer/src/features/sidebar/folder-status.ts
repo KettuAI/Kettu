@@ -4,12 +4,14 @@ import type { TaskSummary } from '@shared/workflow'
 import type { SessionNode } from '@renderer/stores/sessions'
 import type { RowStatus } from './row-status'
 
-export type FolderIndicatorKind = 'waiting' | 'failed' | 'running' | 'starting' | 'unread'
+export type FolderIndicatorKind =
+  'waiting' | 'failed' | 'running' | 'interrupted' | 'starting' | 'unread'
 
 export interface FolderStatusCounts {
   waiting: number
   failed: number
   running: number
+  interrupted: number
   starting: number
   unread: number
 }
@@ -27,6 +29,7 @@ const PRIORITY: readonly FolderIndicatorKind[] = [
   'waiting',
   'failed',
   'running',
+  'interrupted',
   'starting',
   'unread',
 ]
@@ -46,6 +49,9 @@ function classifySession(node: SessionNode): FolderIndicatorKind | null {
   }
   if (isActivelyRunning(summary)) {
     return 'running'
+  }
+  if (summary.interrupted) {
+    return 'interrupted'
   }
   if (summary.status === 'starting') {
     return 'starting'
@@ -88,6 +94,7 @@ export function collapsedFolderStatus(
     waiting: 0,
     failed: 0,
     running: 0,
+    interrupted: 0,
     starting: 0,
     unread: 0,
   }
@@ -117,6 +124,7 @@ export function collapsedFolderStatus(
       waiting: counts.waiting,
       failed: counts.failed > 0,
       running: counts.running > 0,
+      interrupted: counts.interrupted > 0,
       background: null,
       starting: counts.starting > 0,
       unread: counts.unread > 0,
@@ -132,6 +140,8 @@ function primaryText(t: TFunction<'sidebar'>, kind: FolderIndicatorKind, count: 
       return t('folderStatus.failed', { count })
     case 'running':
       return t('folderStatus.running', { count })
+    case 'interrupted':
+      return t('folderStatus.interrupted', { count })
     case 'starting':
       return t('folderStatus.starting', { count })
     case 'unread':
@@ -147,6 +157,8 @@ function shortText(t: TFunction<'sidebar'>, kind: FolderIndicatorKind, count: nu
       return t('folderStatus.short.failed', { count })
     case 'running':
       return t('folderStatus.short.running', { count })
+    case 'interrupted':
+      return t('folderStatus.short.interrupted', { count })
     case 'starting':
       return t('folderStatus.short.starting', { count })
     case 'unread':

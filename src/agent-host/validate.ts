@@ -2916,6 +2916,8 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.retry': session,
     'sessions.cancelContinue': session,
+    'sessions.resumeInterrupted': session,
+    'sessions.dismissInterrupted': session,
     'sessions.rewind': (params) => {
       const o = fields(params)
       // An empty composer keeps nothing for Put back.

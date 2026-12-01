@@ -26,6 +26,8 @@ import {
   type AgentId,
   type PromptCache,
   type QueuedPrompt,
+  type SessionInterrupted,
+  type SessionInterruptedReason,
   type UserContent,
 } from '@shared/thread'
 import {
@@ -503,6 +505,8 @@ export interface SessionRecord {
   imported?: true
   /** True once the session has recorded at least one conversation message or dispatch card. */
   hasMessages?: true
+  /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
+  interrupted?: SessionInterrupted
 }
 
 /** An edit from a message, until the next send cuts the agent's own session or Put back undoes it. */
@@ -747,6 +751,27 @@ export interface ReturnedFile {
   messages: { sessionId: string | null; content: UserContent[]; at: number }[]
 }
 
+/** One user session actively executing a turn when the host last snapshotted running state. */
+export interface RunningSessionSnapshot {
+  sessionId: string
+  /** Epoch ms when the turn started, or when it was last recorded active. */
+  startedAt: number
+  /** True when the turn was awaiting user approval or input. */
+  waitingForUser: boolean
+}
+
+/**
+ * Persisted live snapshot of actively running user sessions so a subsequent launch can identify
+ * turns interrupted by a graceful quit/restart, update relaunch, or unexpected crash.
+ */
+export interface RunningSessionsFile {
+  version: 1
+  updatedAt: number
+  /** True only when written during `SessionManager.shutdown()`, distinguishing restart from crash. */
+  gracefulShutdown: boolean
+  sessions: RunningSessionSnapshot[]
+}
+
 /** Agent processes, and what they left behind, not yet seen gone; the next host stops them. */
 export interface AgentProcessesFile {
   version: 1
@@ -988,7 +1013,9 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
       endedAt: value.endedAt,
-      ...(typeof value.workedMs === 'number' && Number.isFinite(value.workedMs) && value.workedMs >= 0
+      ...(typeof value.workedMs === 'number' &&
+      Number.isFinite(value.workedMs) &&
+      value.workedMs >= 0
         ? { workedMs: value.workedMs }
         : {}),
       ...(typeof value.changedFiles === 'number' &&
@@ -1410,6 +1437,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
+      ...interruptedOf(item.interrupted),
     })
   }
   return {
@@ -1774,6 +1802,88 @@ function leftSubSessionsOf(value: unknown): { leftSubSessions?: string[] } {
   if (!Array.isArray(value)) return {}
   const ids = [...new Set(value.filter((id): id is string => isString(id) && id !== ''))]
   return ids.length > 0 ? { leftSubSessions: ids } : {}
+}
+
+const INTERRUPTED_REASONS: ReadonlySet<unknown> = new Set<SessionInterruptedReason>([
+  'update',
+  'restart',
+  'crash',
+])
+
+function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
+  if (!isRecord(value)) return {}
+  if (!isTime(value.at) || !INTERRUPTED_REASONS.has(value.reason)) return {}
+  const waitingForUser = value.waitingForUser === true ? true : undefined
+  const fromVersion =
+    isString(value.fromVersion) && value.fromVersion !== '' && value.fromVersion.length <= 256
+      ? value.fromVersion
+      : undefined
+  return {
+    interrupted: {
+      at: value.at,
+      reason: value.reason as SessionInterruptedReason,
+      ...(waitingForUser ? { waitingForUser } : {}),
+      ...(fromVersion ? { fromVersion } : {}),
+    },
+  }
+}
+
+const RUNNING_SESSIONS_VERSION = 1
+const RUNNING_SESSIONS_MIGRATIONS: Record<number, Migration> = {}
+const RUNNING_SESSIONS_MAX = 200
+
+export function parseRunningSessionsFile(
+  data: Record<string, unknown>,
+): RunningSessionsFile | string {
+  if (!Array.isArray(data.sessions)) return 'sessions is not a list'
+  const updatedAt = isTime(data.updatedAt) ? data.updatedAt : 0
+  const gracefulShutdown = data.gracefulShutdown === true
+  const byId = new Map<string, RunningSessionSnapshot>()
+  for (const item of data.sessions) {
+    if (
+      !isRecord(item) ||
+      !isString(item.sessionId) ||
+      item.sessionId === '' ||
+      item.sessionId.length > 256 ||
+      typeof item.waitingForUser !== 'boolean'
+    ) {
+      continue
+    }
+    const startedAt = isTime(item.startedAt) ? item.startedAt : updatedAt
+    const existing = byId.get(item.sessionId)
+    if (existing) {
+      if (item.waitingForUser) existing.waitingForUser = true
+      if (startedAt > existing.startedAt) existing.startedAt = startedAt
+    } else if (byId.size < RUNNING_SESSIONS_MAX) {
+      byId.set(item.sessionId, {
+        sessionId: item.sessionId,
+        startedAt,
+        waitingForUser: item.waitingForUser,
+      })
+    }
+  }
+  return {
+    version: 1,
+    updatedAt,
+    gracefulShutdown,
+    sessions: [...byId.values()],
+  }
+}
+
+export function runningSessionsFile(
+  userDataPath: string,
+  log: LogFn,
+): JsonFile<RunningSessionsFile> {
+  return new JsonFile<RunningSessionsFile>({
+    file: path.join(userDataPath, 'state', 'running-sessions.json'),
+    version: RUNNING_SESSIONS_VERSION,
+    migrations: RUNNING_SESSIONS_MIGRATIONS,
+    parse: parseRunningSessionsFile,
+    empty: () => ({ version: 1, updatedAt: 0, gracefulShutdown: false, sessions: [] }),
+    log,
+    // Written immediately on active turn transitions so a hard crash retains the latest snapshot.
+    debounceMs: 0,
+  })
 }
 
 export function sessionsFile(userDataPath: string, log: LogFn): JsonFile<SessionsFile> {
