@@ -9391,6 +9391,11 @@ export class SessionManager {
         return this.snapshot(sessionId, undefined, images)
       }
     }
+    // A removed agent cannot replay a session; show what is stored without entering a retryable
+    // failed state.
+    if (!this.deps.agents.has(record.agentId)) {
+      return this.storedSnapshot(record, await this.hydratePage(sessionId, page))
+    }
     if (record.origin === 'subagent' && record.parentId) {
       // agy 历史子代理在本地无缓存时，使用一次性独立临时进程单条回放并落盘，避免污染父 agy 进程。
       if (harnessOf(record.agentId) === 'antigravity' && record.acpSessionId !== '') {
@@ -10698,6 +10703,11 @@ export class SessionManager {
       !stored ||
       isEmptyStoredThread(record, stored.entries.length, 0, null, stored.setAside.length)
     ) {
+      // Keep a removed agent's uncached session closed so operations such as switching agents can
+      // still take over instead of failing in an unrecoverable replay.
+      if (!this.deps.agents.has(record.agentId)) {
+        return this.makeLive(record, true, 'closed')
+      }
       // Nothing stored, an empty cached replay, or nothing readable: replay from the agent.
       const live = this.makeLive(record, true, 'starting')
       await this.runOpening(live)
@@ -10726,7 +10736,8 @@ export class SessionManager {
       this.deps.outside !== undefined &&
       harnessOf(record.agentId) === 'claude-code' &&
       record.origin === 'user' &&
-      record.acpSessionId !== ''
+      record.acpSessionId !== '' &&
+      this.deps.agents.has(record.agentId)
     )
   }
 
@@ -15655,9 +15666,8 @@ export class SessionManager {
 
   /** How the agent answers side questions, by what it is known to do. */
   private sideRouteOf(agentId: AgentId): SideChatRoute {
-    const capabilities = this.deps.agents.has(agentId)
-      ? this.deps.agents.status(agentId).capabilities
-      : null
+    if (!this.deps.agents.has(agentId)) return 'none'
+    const capabilities = this.deps.agents.status(agentId).capabilities
     return sideRouteWith(agentId, capabilities)
   }
 

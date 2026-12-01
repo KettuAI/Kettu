@@ -28,6 +28,8 @@ export interface HostAgents {
 export interface AgentsStore extends HostAgents {
   /** The agents of each other host this computer connects to, by its id; the rest is this computer's. */
   hosts: Record<string, HostAgents>
+  /** Other hosts whose full agent list has been read since connecting. */
+  hostsLoaded: Record<string, true>
   environment: EnvironmentInfo | null
   /** Each agent's page in Settings, read when it shows; kept so it does not flash empty. */
   details: Partial<Record<AgentId, AgentDetails>>
@@ -75,6 +77,7 @@ export function createAgentsStore(request: HostRequest): AgentsStoreHook {
     byId: {},
     order: [],
     hosts: {},
+    hostsLoaded: {},
     environment: null,
     details: {},
     loaded: false,
@@ -218,6 +221,22 @@ export function agentsOn(
   return hostId === null ? state : (state.hosts[hostId] ?? NO_AGENTS)
 }
 
+/**
+ * Whether `agentId` is no longer registered on `hostId`: a default agent marked
+ * `registered: false`, or an added agent absent once that host's agent list has loaded.
+ */
+export function isAgentRemoved(
+  state: Pick<AgentsStore, 'byId' | 'order' | 'hosts' | 'loaded'> & {
+    hostsLoaded?: Record<string, true>
+  },
+  agentId: AgentId,
+  hostId: string | null = null,
+): boolean {
+  const status = agentsOn(state, hostId).byId[agentId]
+  if (status) return status.registered === false
+  return hostId === null ? state.loaded : state.hostsLoaded?.[hostId] === true
+}
+
 function setHost(hostId: string, change: (agents: HostAgents) => HostAgents): void {
   useAgentsStore.setState((state) => ({
     hosts: { ...state.hosts, [hostId]: change(state.hosts[hostId] ?? NO_AGENTS) },
@@ -227,7 +246,10 @@ function setHost(hostId: string, change: (agents: HostAgents) => HostAgents): vo
 /** Reads another host's agents, as when a connection to it opens. */
 export async function readHostAgents(hostId: string): Promise<void> {
   const statuses = await hostAt(hostId, 'agents.list', undefined)
-  setHost(hostId, () => listOf(statuses))
+  useAgentsStore.setState((state) => ({
+    hosts: { ...state.hosts, [hostId]: listOf(statuses) },
+    hostsLoaded: { ...state.hostsLoaded, [hostId]: true },
+  }))
 }
 
 export function hostAgentChanged(hostId: string, status: AgentStatus): void {
@@ -260,10 +282,12 @@ function withoutAgent(agents: HostAgents, agentId: AgentId): HostAgents {
 /** Forgets the agents of a host this computer no longer connects to. */
 export function forgetHostAgents(hostId: string): void {
   useAgentsStore.setState((state) => {
-    if (!(hostId in state.hosts)) return state
+    if (!(hostId in state.hosts) && !(hostId in state.hostsLoaded)) return state
     const hosts = { ...state.hosts }
+    const hostsLoaded = { ...state.hostsLoaded }
     delete hosts[hostId]
-    return { hosts }
+    delete hostsLoaded[hostId]
+    return { hosts, hostsLoaded }
   })
 }
 

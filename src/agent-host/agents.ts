@@ -1872,7 +1872,11 @@ export class AgentManager {
     config: readonly ConfigOption[],
     legacy?: unknown,
   ): ConfigOption[] {
-    return this.driver(this.slot(agentId)).restoreConfig?.(config, legacy) ?? [...config]
+    // Removed added agents no longer have their own slot; fall back to the harness slot so
+    // stored threads remain readable without throwing Unknown agent.
+    const slot = this.slots.get(agentId) ?? this.slots.get(harnessOf(agentId))
+    if (!slot) return [...config]
+    return this.driver(slot).restoreConfig?.(config, legacy) ?? [...config]
   }
 
   private driver(slot: Slot): AgentDriver {
@@ -5558,8 +5562,9 @@ export class AgentManager {
    * failed; a failure is logged.
    */
   async readConfig(agentId: AgentId, folder: string): Promise<ConfigOption[] | null> {
-    if (this.isDisabled(agentId)) return null
-    const slot = this.slot(agentId)
+    if (!this.has(agentId) || this.isDisabled(agentId)) return null
+    const slot = this.slots.get(agentId)
+    if (!slot) return null
     await slot.optionsRun?.catch(() => {})
     await slot.firstOptionsRun?.catch(() => {})
     return this.openForOptions(slot, folder, true)
