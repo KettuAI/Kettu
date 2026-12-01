@@ -53,6 +53,13 @@ export type ThoughtExpandMode = (typeof THOUGHT_EXPAND_MODES)[number]
 export type LightModel =
   { mode: 'small' } | { mode: 'session' } | { mode: 'pinned'; agentId: AgentId; model: string }
 
+/**
+ * The model Kettu asks when translating thinking summaries. `follow`: use the general lightweight
+ * task model setting; `pinned`: override thinking translation with one dedicated agent and model.
+ */
+export type ThinkingTranslationModel =
+  { mode: 'follow' } | { mode: 'pinned'; agentId: AgentId; model: string }
+
 /** A pinned model's id at most, in characters. */
 export const LIGHT_MODEL_CHARS = 200
 
@@ -77,6 +84,7 @@ export interface SettingsFile {
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     lightModel: LightModel // replaced whole
+    thinkingTranslationModel: ThinkingTranslationModel // replaced whole
   }
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
@@ -407,6 +415,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     continueAfterLimit: true,
     agentPasswords: false,
     lightModel: { mode: 'small' },
+    thinkingTranslationModel: { mode: 'follow' },
   },
   thread: {
     outlineSummaries: true,
@@ -607,6 +616,7 @@ export interface HostSettings {
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   lightModel: LightModel // which model Kettu's own requests ask
+  thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions
   computerUse: ComputerUseSettings
   // Kettu's download service may be asked, as for the harness compatibility manifest: off in

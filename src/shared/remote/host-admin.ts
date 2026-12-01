@@ -51,6 +51,7 @@ export const HOST_SETTING_KEYS = {
     'continueAfterLimit',
     'agentPasswords',
     'lightModel',
+    'thinkingTranslationModel',
   ],
   agents: 'all',
   addedAgents: 'all',
@@ -85,7 +86,10 @@ export interface HostSettingsPart {
   general: Pick<
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
-  >
+  > & {
+    /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
+    thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
+  }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
@@ -290,6 +294,20 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     }
     // A key the host's part leaves out is unset there, as an unpicked shell is.
     const own = pick(next[section] as object, keys, false)
+    if (section === 'general') {
+      const hostGeneral = (value as Partial<HostSettingsPart['general']> | undefined) ?? {}
+      next.general = {
+        ...own,
+        ...hostGeneral,
+        lightModel: hostGeneral.lightModel
+          ? structuredClone(hostGeneral.lightModel)
+          : structuredClone(DEFAULT_SETTINGS.general.lightModel),
+        thinkingTranslationModel: hostGeneral.thinkingTranslationModel
+          ? structuredClone(hostGeneral.thinkingTranslationModel)
+          : structuredClone(DEFAULT_SETTINGS.general.thinkingTranslationModel),
+      }
+      continue
+    }
     if (section === 'usage') {
       const hostUsage = (value as HostSettingsPart['usage'] | undefined) ?? {
         fromComputer: DEFAULT_SETTINGS.usage.fromComputer,

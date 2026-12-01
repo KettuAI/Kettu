@@ -61,8 +61,15 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
     record.view === 'translation' &&
     record.translation !== null
   const translationAgent = record.agent?.trim() || null
-  const translationSource = translationAgent
-    ? t('thoughtTranslation.translatedBy', { agent: translationAgent })
+  const translationModel = record.model?.trim() || null
+  const translationAttribution =
+    translationAgent && translationModel
+      ? translationAgent.toLowerCase() === translationModel.toLowerCase()
+        ? translationAgent
+        : `${translationAgent} · ${translationModel}`
+      : (translationAgent ?? translationModel)
+  const translationSource = translationAttribution
+    ? t('thoughtTranslation.translatedBy', { agent: translationAttribution })
     : null
   const displayedMarkdown = showingTranslation ? record.translation! : markdown
 

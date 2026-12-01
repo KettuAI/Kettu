@@ -509,6 +509,16 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  'general.thinking-translation-model': {
+    section: 'general',
+    row: 'thinking-translation-model',
+    group: 'general.groups.sessions',
+    name: 'general.thinkingTranslationModel.name',
+    description: 'general.thinkingTranslationModel.description',
+    keywords: 'general.thinkingTranslationModel.keywords',
+    part: 'host',
+    kind: 'info',
+  },
   'general.background': {
     section: 'general',
     row: 'background',

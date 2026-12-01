@@ -4,6 +4,7 @@ import type { AgentConnection } from './connection'
 import {
   cleanThoughtTranslation,
   resolveThoughtTranslationTarget,
+  runThoughtTranslationWithFallback,
   THOUGHT_TRANSLATE_OUTPUT_CHARS,
   thoughtTranslationPrompt,
   translateThoughtSummary,
@@ -134,9 +135,9 @@ describe('cleanThoughtTranslation', () => {
 })
 
 describe('translateThoughtSummary', () => {
-  it('reuses a hidden lightweight session, picks the small model, and removes it afterwards', async () => {
+  it('reuses a hidden lightweight session, picks the small model, reports its resolved model name, and removes it afterwards', async () => {
     const { runtime, newSession, setConfigOption, collect, removeHidden } = makeRuntime()
-    const translated = await translateThoughtSummary(runtime, {
+    const result = await translateThoughtSummary(runtime, {
       dir: '/tmp/reports',
       text: 'Investigating the cache key mismatch.',
       language: 'zh-CN',
@@ -144,7 +145,10 @@ describe('translateThoughtSummary', () => {
       log: vi.fn(),
     })
 
-    expect(translated).toBe('分析问题根因。')
+    expect(result).toEqual({
+      translation: '分析问题根因。',
+      model: 'Claude Haiku 4',
+    })
     expect(newSession).toHaveBeenCalledWith('/tmp/reports', { hidden: 'titles' })
     expect(setConfigOption).toHaveBeenCalledWith('hidden-1', 'model', 'claude-haiku-4')
     expect(collect).toHaveBeenCalledTimes(1)
@@ -152,6 +156,49 @@ describe('translateThoughtSummary', () => {
     expect(collect.mock.calls[0]![1]).toContain('Investigating the cache key mismatch.')
     expect(collect.mock.calls[0]![1]).toContain('zh-CN')
     expect(removeHidden).toHaveBeenCalledWith('hidden-1', expect.any(Function))
+  })
+
+  it('reports the pinned model display name and falls back to session default or null when config omits models', async () => {
+    const pinned = makeRuntime()
+    const pinnedResult = await translateThoughtSummary(pinned.runtime, {
+      dir: '/tmp/reports',
+      text: 'Checking pinned override.',
+      language: 'zh-CN',
+      model: { small: false, model: 'claude-haiku-4', pinned: true },
+      log: vi.fn(),
+    })
+    expect(pinnedResult).toEqual({
+      translation: '分析问题根因。',
+      model: 'Claude Haiku 4',
+    })
+
+    const sessionDefault = makeRuntime()
+    const defaultResult = await translateThoughtSummary(sessionDefault.runtime, {
+      dir: '/tmp/reports',
+      text: 'Keeping session default model.',
+      language: 'zh-CN',
+      model: { small: false, model: null },
+      log: vi.fn(),
+    })
+    expect(defaultResult).toEqual({
+      translation: '分析问题根因。',
+      model: 'Claude Sonnet 4',
+    })
+
+    const noConfig = makeRuntime({
+      newSession: vi.fn().mockResolvedValue({ sessionId: 'hidden-2', config: [] }),
+    })
+    const noConfigResult = await translateThoughtSummary(noConfig.runtime, {
+      dir: '/tmp/reports',
+      text: 'No model config available.',
+      language: 'zh-CN',
+      model: { small: true, model: null },
+      log: vi.fn(),
+    })
+    expect(noConfigResult).toEqual({
+      translation: '分析问题根因。',
+      model: null,
+    })
   })
 
   it('rejects cleanly when the agent cannot remove hidden sessions', async () => {
@@ -186,6 +233,75 @@ describe('translateThoughtSummary', () => {
 })
 
 describe('resolveThoughtTranslationTarget', () => {
+  it('prefers the dedicated thinking translation model when pinned and available', () => {
+    expect(
+      resolveThoughtTranslationTarget({
+        lightModel: { mode: 'pinned', agentId: 'claude-code', model: 'claude-haiku-4' },
+        thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'gpt-5-mini' },
+        thinkingTranslationAgentAvailable: true,
+        sessionAgentId: 'claude-code',
+        sessionAgentAvailable: true,
+        sessionModel: 'claude-sonnet-4',
+        preferredAgentId: 'claude-code',
+        fallbackLightAgentId: 'opencode',
+      }),
+    ).toEqual({
+      agentId: 'codex',
+      model: { small: false, model: 'gpt-5-mini', pinned: true },
+    })
+  })
+
+  it('falls back to lightModel when thinkingTranslationModel is set to follow or its agent is unavailable/unsupported', () => {
+    expect(
+      resolveThoughtTranslationTarget({
+        lightModel: { mode: 'small' },
+        thinkingTranslationModel: { mode: 'follow' },
+        sessionAgentId: 'claude-code',
+        sessionAgentAvailable: true,
+        sessionModel: 'claude-sonnet-4',
+        preferredAgentId: 'codex',
+        fallbackLightAgentId: 'opencode',
+      }),
+    ).toEqual({
+      agentId: 'claude-code',
+      model: { small: true, model: 'claude-sonnet-4' },
+    })
+
+    // Override agent disabled/removed -> falls back cleanly to lightModel.
+    expect(
+      resolveThoughtTranslationTarget({
+        lightModel: { mode: 'pinned', agentId: 'claude-code', model: 'claude-haiku-4' },
+        thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'gpt-5-mini' },
+        thinkingTranslationAgentAvailable: false,
+        sessionAgentId: 'claude-code',
+        sessionAgentAvailable: true,
+        sessionModel: 'claude-sonnet-4',
+        preferredAgentId: 'claude-code',
+        fallbackLightAgentId: 'opencode',
+      }),
+    ).toEqual({
+      agentId: 'claude-code',
+      model: { small: false, model: 'claude-haiku-4', pinned: true },
+    })
+
+    // Override agent cannot run hidden sessions cleanly -> falls back to lightModel.
+    expect(
+      resolveThoughtTranslationTarget({
+        lightModel: { mode: 'small' },
+        thinkingTranslationModel: { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5' },
+        thinkingTranslationAgentAvailable: true,
+        sessionAgentId: 'claude-code',
+        sessionAgentAvailable: true,
+        sessionModel: 'claude-sonnet-4',
+        preferredAgentId: 'codex',
+        fallbackLightAgentId: 'opencode',
+      }),
+    ).toEqual({
+      agentId: 'claude-code',
+      model: { small: true, model: 'claude-sonnet-4' },
+    })
+  })
+
   it('uses the session agent and lightweight model setting when hidden sessions are supported', () => {
     expect(
       resolveThoughtTranslationTarget({
@@ -257,5 +373,144 @@ describe('resolveThoughtTranslationTarget', () => {
         fallbackLightAgentId: null,
       }),
     ).toBeNull()
+  })
+})
+
+describe('runThoughtTranslationWithFallback (#3485)', () => {
+  it('uses the dedicated thinking translation model and returns its resolved agent and model', async () => {
+    const codex = makeRuntime({
+      newSession: vi.fn().mockResolvedValue({
+        sessionId: 'hidden-codex',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'gpt-5.5',
+            choices: [
+              { value: 'gpt-5.5', name: 'GPT-5.5' },
+              { value: 'gpt-5.5-mini', name: 'GPT-5.5 mini' },
+            ],
+          },
+        ],
+      }),
+      collect: vi.fn().mockResolvedValue(['<translation>专用模型译文。</translation>']),
+    })
+    const claude = makeRuntime()
+    const ensureReady = vi.fn(async (agentId: string) =>
+      agentId === 'codex' ? codex.runtime : claude.runtime,
+    )
+    const names = { codex: 'Codex', 'claude-code': 'Claude Code' } as Record<string, string>
+
+    const result = await runThoughtTranslationWithFallback({
+      lightModel: { mode: 'small' },
+      thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5-mini' },
+      thinkingTranslationAgentAvailable: true,
+      sessionAgentId: 'claude-code',
+      sessionAgentAvailable: true,
+      sessionModel: 'claude-sonnet-4',
+      preferredAgentId: 'claude-code',
+      fallbackLightAgentId: 'claude-code',
+      dir: '/tmp/reports',
+      text: 'Checking dedicated override.',
+      language: 'zh-CN',
+      ensureReady,
+      agentName: (id) => names[id] ?? id,
+      log: vi.fn(),
+    })
+
+    expect(result).toEqual({
+      translation: '专用模型译文。',
+      agentId: 'codex',
+      agent: 'Codex',
+      model: 'GPT-5.5 mini',
+    })
+    expect(ensureReady).toHaveBeenCalledTimes(1)
+    expect(ensureReady).toHaveBeenCalledWith('codex')
+    expect(codex.setConfigOption).toHaveBeenCalledWith('hidden-codex', 'model', 'gpt-5.5-mini')
+    expect(claude.newSession).not.toHaveBeenCalled()
+  })
+
+  it('falls back to lightModel when the overridden pinned model is no longer offered by its agent', async () => {
+    const codex = makeRuntime({
+      newSession: vi.fn().mockResolvedValue({
+        sessionId: 'hidden-codex',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'gpt-5.5',
+            choices: [{ value: 'gpt-5.5', name: 'GPT-5.5' }],
+          },
+        ],
+      }),
+    })
+    const claude = makeRuntime({
+      collect: vi.fn().mockResolvedValue(['<translation>回退轻量模型译文。</translation>']),
+    })
+    const ensureReady = vi.fn(async (agentId: string) =>
+      agentId === 'codex' ? codex.runtime : claude.runtime,
+    )
+    const log = vi.fn()
+    const names = { codex: 'Codex', 'claude-code': 'Claude Code' } as Record<string, string>
+
+    const result = await runThoughtTranslationWithFallback({
+      lightModel: { mode: 'small' },
+      thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'removed-model' },
+      thinkingTranslationAgentAvailable: true,
+      sessionAgentId: 'claude-code',
+      sessionAgentAvailable: true,
+      sessionModel: 'claude-sonnet-4',
+      preferredAgentId: 'claude-code',
+      fallbackLightAgentId: 'claude-code',
+      dir: '/tmp/reports',
+      text: 'Checking model fallback.',
+      language: 'zh-CN',
+      ensureReady,
+      agentName: (id) => names[id] ?? id,
+      log,
+    })
+
+    expect(result).toEqual({
+      translation: '回退轻量模型译文。',
+      agentId: 'claude-code',
+      agent: 'Claude Code',
+      model: 'Claude Haiku 4',
+    })
+    expect(ensureReady).toHaveBeenNthCalledWith(1, 'codex')
+    expect(ensureReady).toHaveBeenNthCalledWith(2, 'claude-code')
+    expect(claude.setConfigOption).toHaveBeenCalledWith('hidden-1', 'model', 'claude-haiku-4')
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('removed-model'))
+  })
+
+  it('falls back to lightModel when thinkingTranslationModel is set to follow', async () => {
+    const claude = makeRuntime()
+    const ensureReady = vi.fn(async () => claude.runtime)
+    const result = await runThoughtTranslationWithFallback({
+      lightModel: { mode: 'small' },
+      thinkingTranslationModel: { mode: 'follow' },
+      sessionAgentId: 'claude-code',
+      sessionAgentAvailable: true,
+      sessionModel: 'claude-sonnet-4',
+      preferredAgentId: null,
+      fallbackLightAgentId: 'claude-code',
+      dir: '/tmp/reports',
+      text: 'Following lightModel.',
+      language: 'zh-CN',
+      ensureReady,
+      agentName: () => 'Claude Code',
+      log: vi.fn(),
+    })
+
+    expect(result).toEqual({
+      translation: '分析问题根因。',
+      agentId: 'claude-code',
+      agent: 'Claude Code',
+      model: 'Claude Haiku 4',
+    })
+    expect(ensureReady).toHaveBeenCalledWith('claude-code')
   })
 })

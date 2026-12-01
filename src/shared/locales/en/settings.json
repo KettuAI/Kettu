@@ -118,6 +118,15 @@
       "hiddenAgentsNote": "Only agents whose temporary sessions can be removed without leaving history appear here.",
       "hiddenAgentsList": "Not shown: {{agents}}"
     },
+    "thinkingTranslationModel": {
+      "name": "Thinking translation model",
+      "description": "Model used to translate thinking summaries. Follows the lightweight task model by default.",
+      "keywords": "thinking translation model thought translate reasoning summary override dedicated light model",
+      "follow": "Follow lightweight model",
+      "followHint": "Uses the model for lightweight tasks",
+      "unavailableAgent": "{{agent}} is unavailable — falls back to the lightweight task model",
+      "unavailableModel": "{{model}} is unavailable on {{agent}} — falls back to the lightweight task model"
+    },
     "background": {
       "name": "Run in the background",
       "descriptionMac": "Keeps sessions and routines running in the menu bar after you close the window.",
