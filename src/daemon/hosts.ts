@@ -47,6 +47,7 @@ import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { DirectSettings, SettingsFile } from '@shared/settings'
+import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import { t } from '../main/i18n'
@@ -144,6 +145,12 @@ export interface HostsOptions {
   settings(): SettingsFile
   /** The Marketplace's key store, values and OAuth sign-ins, which follows the agent host's init. */
   marketKeys(): MarketKeysPush
+  /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
+  sshVault?(): SshVaultSnapshot
+  /** Managed SSH secrets pushed strictly into agent-host memory at start and on change. */
+  sshSecrets?(): SshSecretsPush
+  /** Appends an SSH audit record emitted by agent-host to the host-local audit log. */
+  onSshAudit?(record: SshAuditRecord): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows the agent host's init. */
@@ -295,6 +302,12 @@ export class Hosts {
       }),
       startMessages: () => [
         { type: 'host:market-keys', ...options.marketKeys() },
+        ...(options.sshVault
+          ? [{ type: 'host:ssh-vault' as const, vault: options.sshVault() }]
+          : []),
+        ...(options.sshSecrets
+          ? [{ type: 'host:ssh-secrets' as const, secrets: options.sshSecrets() }]
+          : []),
         { type: 'host:market-account', account: options.marketAccount() },
         { type: 'host:account', accountId: options.accountId?.() ?? null },
       ],
@@ -808,6 +821,16 @@ export class Hosts {
     this.agent.post({ type: 'host:market-keys', ...contents })
   }
 
+  /** Pushes updated Managed SSH topology snapshot to agent-host. */
+  sshVaultChanged(vault: SshVaultSnapshot): void {
+    this.agent.post({ type: 'host:ssh-vault', vault })
+  }
+
+  /** Pushes updated Managed SSH secrets directly into agent-host memory. */
+  sshSecretsChanged(secrets: SshSecretsPush): void {
+    this.agent.post({ type: 'host:ssh-secrets', secrets })
+  }
+
   /** Passes a change of the settings to the hosts that read it, as main does. */
   settingsChanged(changed: ReadonlySet<SettingsSection>): void {
     const settings = this.settings()
@@ -1252,6 +1275,11 @@ export class Hosts {
         break
       case 'host:market-oauth':
         this.options.marketOAuth?.(message.serverId, message.state)
+        break
+      case 'host:ssh-audit':
+        if (typeof message.record === 'object' && message.record !== null) {
+          this.options.onSshAudit?.(message.record)
+        }
         break
       case 'host:first-start':
         this.options.firstStart?.(message.harnesses)

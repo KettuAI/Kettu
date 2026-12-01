@@ -15,6 +15,12 @@ import {
 import type { Platform } from './platform'
 import type { LastRequest } from './model-requests'
 import type { PromptCacheDrop } from './prompt-cache'
+import type {
+  HighRiskMatch,
+  SshAccessLevel,
+  SshLeaseDurationMinutes,
+  SshServerTier,
+} from './ssh-vault'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
 import type { BrowserOriginAnswer } from './browser'
 import {
@@ -716,6 +722,9 @@ export type ThreadEntry =
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
   | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
   | GenUiEntry // In-session interactive Generative UI card rendered by the agent
+  | SshAccessEntry // Managed SSH session lease request card and folded decision row
+  | SshExecEntry // Managed SSH command execution approval, canary confirmation and rollout summary
+  | SshAlertEntry // Hard security block for SSH host key mismatch or unverified server
 
 /** Source location of a configuration warning reported by an agent (e.g. Codex `config.toml`). */
 export interface ConfigWarningSource {
@@ -1560,6 +1569,105 @@ export interface BotHandoffEntry {
   summary: string | null
   /** Optional linked work requests dispatched by the Bot while fulfilling this handoff. */
   dispatches?: BotHandoffDispatchRef[]
+  after: string | null
+}
+
+/** Snapshot of one target server shown inside SSH approval cards. */
+export interface SshEntryTarget {
+  id: string
+  alias: string
+  endpoint: string
+  tier: SshServerTier
+  jumpAlias?: string
+}
+
+export type SshAccessOutcome =
+  | {
+      kind: 'granted'
+      leaseId: string
+      level: SshAccessLevel
+      durationMinutes: SshLeaseDurationMinutes
+      revoked?: true
+      closedConnections?: number
+    }
+  | { kind: 'denied' | 'expired' | 'ended' }
+
+/** Card 1: session-scoped Managed SSH access lease request and its folded R1 row. */
+export interface SshAccessEntry {
+  kind: 'ssh_access'
+  id: string
+  targets: SshEntryTarget[]
+  groupLabel?: string
+  requestedLevel: SshAccessLevel
+  reason: string
+  defaultDurationMinutes: SshLeaseDurationMinutes
+  expiresAt: number
+  outcome: SshAccessOutcome | null
+  device?: FromDevice
+  after: string | null
+}
+
+export type SshExecPhase =
+  | 'pending_exec'
+  | 'canary_running'
+  | 'pending_rollout'
+  | 'rolling'
+  | 'settled'
+
+export interface SshExecNodeOutcome {
+  serverId: string
+  alias: string
+  status: 'ok' | 'failed' | 'timeout' | 'skipped' | 'cancelled'
+  exitCode: number | null
+  durationMs: number
+  stdout?: string
+  stderr?: string
+  truncated?: boolean
+  error?: string
+}
+
+export type SshExecOutcome =
+  | {
+      kind: 'done' | 'stopped_on_error' | 'canary_stopped' | 'cancelled'
+      nodes: SshExecNodeOutcome[]
+      stoppedAtAlias?: string
+      durationMs: number
+    }
+  | { kind: 'denied' | 'expired' | 'ended' }
+
+/** Cards 2 & 3: Managed SSH command approval, canary rollout confirmation, and execution summary. */
+export interface SshExecEntry {
+  kind: 'ssh_exec'
+  id: string
+  targets: SshEntryTarget[]
+  command: string
+  cwd?: string
+  hasProduction: boolean
+  highRiskMatches: HighRiskMatch[]
+  defaultCanary: boolean
+  canaryTargetAlias: string
+  fullAccessOverride: boolean
+  expiresAt: number | null
+  phase: SshExecPhase
+  canaryResult?: SshExecNodeOutcome
+  progress?: { completed: number; total: number; currentAlias?: string }
+  outcome: SshExecOutcome | null
+  device?: FromDevice
+  after: string | null
+}
+
+/** Card 4: Hard security refusal when a remote host key changed or is not yet verified. */
+export interface SshAlertEntry {
+  kind: 'ssh_alert'
+  id: string
+  alertKind: 'host_key_mismatch' | 'unverified_host'
+  serverId: string
+  alias: string
+  endpoint: string
+  expectedAlgorithm?: string
+  expectedFingerprint?: string
+  receivedAlgorithm?: string
+  receivedFingerprint?: string
   after: string | null
 }
 
@@ -2874,6 +2982,37 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.asked === 'boolean' &&
         (value.expiresAt === null || typeof value.expiresAt === 'number') &&
         (value.outcome === null || isSettingsChangeOutcome(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'ssh_access':
+      return (
+        Array.isArray(value.targets) &&
+        (value.requestedLevel === 'read' || value.requestedLevel === 'exec') &&
+        typeof value.reason === 'string' &&
+        typeof value.expiresAt === 'number' &&
+        (value.outcome === null || isRecord(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'ssh_exec':
+      return (
+        Array.isArray(value.targets) &&
+        typeof value.command === 'string' &&
+        typeof value.hasProduction === 'boolean' &&
+        Array.isArray(value.highRiskMatches) &&
+        typeof value.defaultCanary === 'boolean' &&
+        typeof value.canaryTargetAlias === 'string' &&
+        typeof value.fullAccessOverride === 'boolean' &&
+        (value.expiresAt === null || typeof value.expiresAt === 'number') &&
+        typeof value.phase === 'string' &&
+        (value.outcome === null || isRecord(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'ssh_alert':
+      return (
+        (value.alertKind === 'host_key_mismatch' || value.alertKind === 'unverified_host') &&
+        typeof value.serverId === 'string' &&
+        typeof value.alias === 'string' &&
+        typeof value.endpoint === 'string' &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'project_mcp':

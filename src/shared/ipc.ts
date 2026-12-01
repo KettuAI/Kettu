@@ -65,6 +65,18 @@ import type {
   SharingStatus,
   SharingTarget,
 } from './sharing'
+import type {
+  ManagedSshServer,
+  SshAuditQuery,
+  SshAuditRecord,
+  SshBatchImportOptions,
+  SshBulkUpdatePatch,
+  SshCredentialMeta,
+  SshCredentialUpsertInput,
+  SshImportCandidate,
+  SshServerUpsertInput,
+  SshVaultSnapshot,
+} from './ssh-vault'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -484,6 +496,33 @@ export interface IpcInvokeContract {
     args: [agentId: string, variable: string, value: string | null]
     result: void
   }
+  'ssh-vault:get': { args: []; result: SshVaultSnapshot }
+  'ssh-vault:set-enabled': { args: [enabled: boolean]; result: SshVaultSnapshot }
+  'ssh-vault:upsert-server': { args: [input: SshServerUpsertInput]; result: ManagedSshServer }
+  'ssh-vault:bulk-update-servers': {
+    args: [ids: string[], patch: SshBulkUpdatePatch]
+    result: SshVaultSnapshot
+  }
+  'ssh-vault:delete-servers': { args: [ids: string[]]; result: SshVaultSnapshot }
+  'ssh-vault:trust-host-keys': {
+    args: [entries: { serverId: string; algorithm: string; fingerprint: string }[]]
+    result: SshVaultSnapshot
+  }
+  'ssh-vault:upsert-credential': {
+    args: [input: SshCredentialUpsertInput]
+    result: SshCredentialMeta
+  }
+  'ssh-vault:delete-credential': { args: [id: string]; result: SshVaultSnapshot }
+  'ssh-vault:discover-config': {
+    args: []
+    result: { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+  }
+  'ssh-vault:import-servers': {
+    args: [candidates: SshImportCandidate[], options?: SshBatchImportOptions]
+    result: { imported: ManagedSshServer[]; skipped: string[] }
+  }
+  'ssh-vault:query-audit': { args: [query?: SshAuditQuery]; result: SshAuditRecord[] }
+  'ssh-vault:export-audit': { args: []; result: string }
   'remote:status': { args: []; result: RemoteStatus }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
@@ -661,6 +700,7 @@ export interface IpcEventContract {
   'artifact:page-error': ArtifactPageErrorEvent
   'account:changed': AccountStatus
   'sharing:changed': SharingStatus
+  'ssh-vault:changed': SshVaultSnapshot
   'remote:changed': RemoteStatus
   'island:changed': IslandState
   /** Sent only to the page that opened the code. */
@@ -909,6 +949,29 @@ export interface KettuApi {
      */
     setKeys(patch: MarketKeysPatch): Promise<MarketKeyState>
     setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void>
+  }
+  /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
+  sshVault: {
+    get(): Promise<SshVaultSnapshot>
+    setEnabled(enabled: boolean): Promise<SshVaultSnapshot>
+    upsertServer(input: SshServerUpsertInput): Promise<ManagedSshServer>
+    bulkUpdateServers(ids: string[], patch: SshBulkUpdatePatch): Promise<SshVaultSnapshot>
+    deleteServers(ids: string[]): Promise<SshVaultSnapshot>
+    trustHostKeys(
+      entries: { serverId: string; algorithm: string; fingerprint: string }[],
+    ): Promise<SshVaultSnapshot>
+    upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
+    deleteCredential(id: string): Promise<SshVaultSnapshot>
+    discoverConfig(): Promise<
+      { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+    >
+    importServers(
+      candidates: SshImportCandidate[],
+      options?: SshBatchImportOptions,
+    ): Promise<{ imported: ManagedSshServer[]; skipped: string[] }>
+    queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
+    exportAudit(): Promise<string>
+    onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
   }
   /** Remote access: devices paired with this computer, and pairing more. */
   remote: {

@@ -17,6 +17,7 @@ import type {
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
 import type { ControlOutcome } from './control'
+import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
 import type { MediaGrantRecord } from './media'
@@ -161,6 +162,9 @@ export type MainToHost =
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
     }
+  // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
+  | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
+  | { type: 'host:ssh-secrets'; secrets: SshSecretsPush }
   | { type: 'mcp-install-result'; callId: number; error: string | null }
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
@@ -591,6 +595,8 @@ export type HostToMain =
   | { type: 'host:plugin-host'; run: boolean }
   // The index of the themes plugins bring changed, so the themes are read again.
   | { type: 'host:plugin-themes' }
+  // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
+  | { type: 'host:ssh-audit'; record: SshAuditRecord }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =

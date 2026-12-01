@@ -19,6 +19,11 @@ import type {
   AutoFixWatch,
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
+import type {
+  SshAccessLease,
+  SshLeaseDurationMinutes,
+  SshTestResult,
+} from './ssh-vault'
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -933,6 +938,7 @@ export type McpToolGroup =
   | 'routines'
   | 'mcp'
   | 'bots'
+  | 'ssh'
   | 'plugins'
 
 export interface McpToolSummary {
@@ -3020,6 +3026,46 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: void
   }
+  // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
+  'sessions.answerSshAccess': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: 'allow' | 'allow_readonly' | 'deny'
+      durationMinutes?: SshLeaseDurationMinutes
+    }
+    result: void
+  }
+  'sessions.answerSshExec': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: 'run' | 'deny'
+      canary?: boolean
+      canaryAlias?: string
+    }
+    result: void
+  }
+  'sessions.answerSshRollout': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: 'continue' | 'stop'
+    }
+    result: void
+  }
+  'ssh.listLeases': {
+    params: { sessionId?: string } | void
+    result: SshAccessLease[]
+  }
+  'ssh.revokeLease': {
+    params: { leaseId?: string; all?: boolean }
+    result: { revoked: number }
+  }
+  'ssh.probeServers': {
+    params: { serverIds: string[] }
+    result: SshTestResult[]
+  }
 }
 
 export type HostMethod = keyof HostContract
@@ -3486,6 +3532,12 @@ export const HOST_METHODS = [
   'computer.handBack',
   'computer.show',
   'computer.declineSetup',
+  'sessions.answerSshAccess',
+  'sessions.answerSshExec',
+  'sessions.answerSshRollout',
+  'ssh.listLeases',
+  'ssh.revokeLease',
+  'ssh.probeServers',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -3514,6 +3566,7 @@ export type HostEvent =
   | { type: 'agent.status'; status: AgentStatus }
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
+  | { type: 'ssh.leases'; leases: SshAccessLease[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
   // `noProject` is absent from hosts that cannot pin No project.

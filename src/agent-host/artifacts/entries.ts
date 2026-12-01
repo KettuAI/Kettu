@@ -38,6 +38,9 @@ type OwnEntry = Extract<
       | 'remote_delegation'
       | 'takeover'
       | 'genui'
+      | 'ssh_access'
+      | 'ssh_exec'
+      | 'ssh_alert'
   }
 >
 
@@ -184,6 +187,9 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'turn_end':
     case 'takeover':
     case 'genui':
+    case 'ssh_access':
+    case 'ssh_exec':
+    case 'ssh_alert':
       return true
     case 'notice':
       return entry.after !== undefined

@@ -278,6 +278,12 @@ export function settled(entry: ThreadEntry): ThreadEntry {
     case 'genui':
       // Blocking GenUI cards waiting on a turn dismiss on disconnect; passive cards stay active.
       return entry.status === 'waiting' ? { ...entry, status: 'dismissed' } : entry
+    case 'ssh_access':
+      return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
+    case 'ssh_exec':
+      return entry.outcome === null
+        ? { ...entry, phase: 'settled', outcome: { kind: 'ended' } }
+        : entry
     case 'tool': {
       const open = entry.status === 'pending' || entry.status === 'in_progress'
       if (!open && entry.permission === null) return entry

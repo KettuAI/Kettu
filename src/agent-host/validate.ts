@@ -4622,6 +4622,84 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
+    'sessions.answerSshAccess': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'allow' && o.decision !== 'allow_readonly' && o.decision !== 'deny') {
+        throw invalidParams('decision must be allow, allow_readonly, or deny')
+      }
+      const dur = o.durationMinutes
+      if (dur !== undefined && dur !== 15 && dur !== 30 && dur !== 0) {
+        throw invalidParams('durationMinutes must be 15, 30, or 0')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+        ...(dur === undefined ? {} : { durationMinutes: dur }),
+      }
+    },
+    'sessions.answerSshExec': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'run' && o.decision !== 'deny') {
+        throw invalidParams('decision must be run or deny')
+      }
+      if (o.canary !== undefined && typeof o.canary !== 'boolean') {
+        throw invalidParams('canary must be a boolean')
+      }
+      if (o.canaryAlias !== undefined && (typeof o.canaryAlias !== 'string' || o.canaryAlias.length > 80)) {
+        throw invalidParams('canaryAlias must be a string')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+        ...(o.canary === undefined ? {} : { canary: o.canary }),
+        ...(o.canaryAlias === undefined ? {} : { canaryAlias: o.canaryAlias }),
+      }
+    },
+    'sessions.answerSshRollout': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'continue' && o.decision !== 'stop') {
+        throw invalidParams('decision must be continue or stop')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+      }
+    },
+    'ssh.listLeases': (params) => {
+      if (params === undefined) return undefined
+      const o = fields(params)
+      return o.sessionId === undefined ? {} : { sessionId: sessionId(o) }
+    },
+    'ssh.revokeLease': (params) => {
+      const o = fields(params)
+      if (o.leaseId !== undefined && (typeof o.leaseId !== 'string' || o.leaseId.length > ID_CHARS)) {
+        throw invalidParams('leaseId must be a valid string')
+      }
+      if (o.all !== undefined && typeof o.all !== 'boolean') {
+        throw invalidParams('all must be a boolean')
+      }
+      return {
+        ...(o.leaseId === undefined ? {} : { leaseId: o.leaseId }),
+        ...(o.all === undefined ? {} : { all: o.all }),
+      }
+    },
+    'ssh.probeServers': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.serverIds) || o.serverIds.length === 0 || o.serverIds.length > 100) {
+        throw invalidParams('serverIds must be an array of 1 to 100 ids')
+      }
+      const ids: string[] = []
+      for (const item of o.serverIds) {
+        if (typeof item !== 'string' || item.length === 0 || item.length > ID_CHARS) {
+          throw invalidParams('serverIds must contain valid id strings')
+        }
+        ids.push(item)
+      }
+      return { serverIds: ids }
+    },
     'memory.overview': none,
     'memory.list': (params) => ({ scope: memoryScope(fields(params).scope, platform) }),
     'memory.save': (params) => {

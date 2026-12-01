@@ -130,6 +130,19 @@ import {
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
+import type {
+  SshAccessAnswer,
+  SshAccessAskDraft,
+  SshAlertDraft,
+  SshExecAnswer,
+  SshExecAskDraft,
+  SshRolloutAnswer,
+} from './ssh/tools'
+import type { SshSessionMode } from './ssh/policy'
+import {
+  SSH_APPROVAL_WAIT_MS,
+  type SshLeaseDurationMinutes,
+} from '@shared/ssh-vault'
 import {
   buildGenUiFallbackMarkdown,
   formatGenUiActionNotice,
@@ -1863,6 +1876,12 @@ export class SessionManager {
   private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
   /** Pending Bot Just-In-Time target authorization cards, indexed by entry id. */
   private readonly botTargetWaits = new Map<string, (answer: BotTargetAccessAnswer) => void>()
+  /** Pending Managed SSH access lease cards, indexed by entry id. */
+  private readonly sshAccessWaits = new Map<string, (answer: SshAccessAnswer) => void>()
+  /** Pending Managed SSH command execution cards, indexed by entry id. */
+  private readonly sshExecWaits = new Map<string, (answer: SshExecAnswer) => void>()
+  /** Pending Managed SSH canary rollout continuation cards, indexed by entry id. */
+  private readonly sshRolloutWaits = new Map<string, (answer: SshRolloutAnswer) => void>()
   /** Turn completion waiters registered by automated PR AutoFix runs, indexed by session id. */
   private readonly autoFixTurnWaits = new Map<
     string,
@@ -4593,7 +4612,343 @@ export class SessionManager {
     resolve?.(answer)
   }
 
-  /** 在 Bot 专属隔离工作域中创建主会话（不加入普通项目列表）；`workspaceScoped` 为 true 时限定域内可读写。 */
+  /** Prompts Card 1: session-scoped Managed SSH access lease request. */
+  sshAccessAsked(
+    sessionId: string,
+    draft: SshAccessAskDraft,
+    waitMs = SSH_APPROVAL_WAIT_MS,
+  ): { entryId: string; answer: Promise<SshAccessAnswer> } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: Extract<ThreadEntry, { kind: 'ssh_access' }> = {
+      kind: 'ssh_access',
+      id: this.nextId(live),
+      ...draft,
+      expiresAt: Date.now() + waitMs,
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    live.origins.set(`ssh-access:${entry.id}`, entry.id)
+    this.emit(live, [{ op: 'entry.add', entry }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    const body = t('attention.sshAccess', { count: draft.targets.length })
+    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const answer = new Promise<SshAccessAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleSshAccessWait(sessionId, entry.id, { decision: 'expired' }),
+        waitMs,
+      )
+      this.sshAccessWaits.set(entry.id, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+    return { entryId: entry.id, answer }
+  }
+
+  answerSshAccess(
+    sessionId: string,
+    entryId: string,
+    decision: 'allow' | 'allow_readonly' | 'deny',
+    durationMinutes?: SshLeaseDurationMinutes,
+    device?: FromDevice,
+  ): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'ssh_access') {
+      throw notFound(t('session.waiting.ssh.gone'))
+    }
+    if (entry.outcome !== null || !this.sshAccessWaits.has(entryId)) {
+      throw new HostError('not_found', t('session.waiting.ssh.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (decision === 'deny') {
+      this.settleSshAccessWait(sessionId, entryId, { decision: 'deny', device })
+      return
+    }
+    this.settleSshAccessWait(sessionId, entryId, {
+      decision,
+      durationMinutes: durationMinutes ?? entry.defaultDurationMinutes,
+      device,
+    })
+  }
+
+  sshAccessSettled(
+    sessionId: string,
+    entryId: string,
+    outcome: Extract<ThreadEntry, { kind: 'ssh_access' }>['outcome'],
+    device?: FromDevice,
+  ): void {
+    const live = this.live.get(sessionId)
+    if (!live || live.thread.byId[entryId]?.kind !== 'ssh_access') return
+    live.origins.delete(`ssh-access:${entryId}`)
+    this.emit(live, [
+      {
+        op: 'entry.update',
+        id: entryId,
+        changes: { outcome, ...(device ? { device } : {}) },
+      },
+    ])
+    this.stopWaiting(live)
+    this.touch(live.id)
+    this.updateBadge()
+  }
+
+  sshLeaseRevoked(sessionId: string, leaseId: string, closedConnections: number): void {
+    const live = this.live.get(sessionId)
+    if (!live) return
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (
+        entry?.kind === 'ssh_access' &&
+        entry.outcome?.kind === 'granted' &&
+        entry.outcome.leaseId === leaseId
+      ) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id,
+            changes: {
+              outcome: {
+                ...entry.outcome,
+                revoked: true,
+                closedConnections,
+              },
+            },
+          },
+        ])
+      }
+    }
+  }
+
+  /** Prompts Card 2: Managed SSH command execution approval. */
+  sshExecAsked(
+    sessionId: string,
+    draft: SshExecAskDraft,
+    waitMs = SSH_APPROVAL_WAIT_MS,
+  ): { entryId: string; answer: Promise<SshExecAnswer> } | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: Extract<ThreadEntry, { kind: 'ssh_exec' }> = {
+      kind: 'ssh_exec',
+      id: this.nextId(live),
+      ...draft,
+      expiresAt: Date.now() + waitMs,
+      phase: 'pending_exec',
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    live.origins.set(`ssh-exec:${entry.id}`, entry.id)
+    this.emit(live, [{ op: 'entry.add', entry }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    // Keep lock-screen push body redacted (counts + tier only, never the raw command).
+    const body = draft.hasProduction
+      ? t('attention.sshExecProd', { count: draft.targets.length })
+      : t('attention.sshExec', { count: draft.targets.length })
+    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const answer = new Promise<SshExecAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleSshExecWait(sessionId, entry.id, { decision: 'expired' }),
+        waitMs,
+      )
+      this.sshExecWaits.set(entry.id, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+    return { entryId: entry.id, answer }
+  }
+
+  sshExecDirect(sessionId: string, draft: SshExecAskDraft): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: Extract<ThreadEntry, { kind: 'ssh_exec' }> = {
+      kind: 'ssh_exec',
+      id: this.nextId(live),
+      ...draft,
+      expiresAt: null,
+      phase: 'rolling',
+      progress: { completed: 0, total: draft.targets.length },
+      outcome: null,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    return entry.id
+  }
+
+  sshExecUpdated(
+    sessionId: string,
+    entryId: string,
+    changes: Partial<
+      Pick<
+        Extract<ThreadEntry, { kind: 'ssh_exec' }>,
+        'phase' | 'canaryResult' | 'progress' | 'expiresAt' | 'outcome' | 'device'
+      >
+    >,
+  ): void {
+    const live = this.live.get(sessionId)
+    if (!live || live.thread.byId[entryId]?.kind !== 'ssh_exec') return
+    if (changes.phase === 'settled') {
+      live.origins.delete(`ssh-exec:${entryId}`)
+      live.origins.delete(`ssh-rollout:${entryId}`)
+    }
+    this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
+    if (changes.phase === 'settled') {
+      this.stopWaiting(live)
+      this.updateBadge()
+    }
+    this.touch(live.id)
+  }
+
+  answerSshExec(
+    sessionId: string,
+    entryId: string,
+    decision: 'run' | 'deny',
+    canary?: boolean,
+    canaryAlias?: string,
+    device?: FromDevice,
+  ): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'ssh_exec') {
+      throw notFound(t('session.waiting.ssh.gone'))
+    }
+    if (entry.phase !== 'pending_exec' || !this.sshExecWaits.has(entryId)) {
+      throw new HostError('not_found', t('session.waiting.ssh.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (decision === 'deny') {
+      this.settleSshExecWait(sessionId, entryId, { decision: 'deny', device })
+      return
+    }
+    this.settleSshExecWait(sessionId, entryId, {
+      decision: 'run',
+      canary: canary ?? entry.defaultCanary,
+      canaryAlias: canaryAlias ?? entry.canaryTargetAlias,
+      device,
+    })
+  }
+
+  /** Prompts Card 3: Canary result confirmation before continuing rollout. */
+  sshRolloutAsked(
+    sessionId: string,
+    entryId: string,
+    waitMs = SSH_APPROVAL_WAIT_MS,
+  ): Promise<SshRolloutAnswer> {
+    const live = this.live.get(sessionId)
+    if (!live || live.thread.byId[entryId]?.kind !== 'ssh_exec') {
+      return Promise.resolve({ decision: 'ended' })
+    }
+    live.origins.set(`ssh-rollout:${entryId}`, entryId)
+    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { expiresAt: Date.now() + waitMs } }])
+    const status = live.thread.session.status
+    if (status === 'running' || status === 'ready') {
+      this.update(live, { status: 'awaiting_permission' })
+    }
+    this.touch(live.id)
+    this.updateBadge()
+    const body = t('attention.sshCanary')
+    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entryId })
+    return new Promise<SshRolloutAnswer>((resolve) => {
+      const timer = setTimeout(
+        () => this.settleSshRolloutWait(sessionId, entryId, { decision: 'expired' }),
+        waitMs,
+      )
+      this.sshRolloutWaits.set(entryId, (given) => {
+        clearTimeout(timer)
+        resolve(given)
+      })
+    })
+  }
+
+  answerSshRollout(
+    sessionId: string,
+    entryId: string,
+    decision: 'continue' | 'stop',
+    device?: FromDevice,
+  ): void {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    const entry = live?.thread.byId[entryId]
+    if (!live || entry?.kind !== 'ssh_exec') {
+      throw notFound(t('session.waiting.ssh.gone'))
+    }
+    if (entry.phase !== 'pending_rollout' || !this.sshRolloutWaits.has(entryId)) {
+      throw new HostError('not_found', t('session.waiting.ssh.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    this.settleSshRolloutWait(sessionId, entryId, { decision, device })
+  }
+
+  /** Records Card 4: hard security block for host key mismatch or unverified host. */
+  sshAlertRecorded(sessionId: string, draft: SshAlertDraft): void {
+    const live = this.live.get(sessionId)
+    if (!live) return
+    const entry: Extract<ThreadEntry, { kind: 'ssh_alert' }> = {
+      kind: 'ssh_alert',
+      id: this.nextId(live),
+      ...draft,
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+  }
+
+  private settleSshAccessWait(sessionId: string, entryId: string, answer: SshAccessAnswer): void {
+    const resolve = this.sshAccessWaits.get(entryId)
+    this.sshAccessWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`ssh-access:${entryId}`)
+      this.stopWaiting(live)
+      this.updateBadge()
+    }
+    resolve?.(answer)
+  }
+
+  private settleSshExecWait(sessionId: string, entryId: string, answer: SshExecAnswer): void {
+    const resolve = this.sshExecWaits.get(entryId)
+    this.sshExecWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`ssh-exec:${entryId}`)
+      this.stopWaiting(live)
+      this.updateBadge()
+    }
+    resolve?.(answer)
+  }
+
+  private settleSshRolloutWait(sessionId: string, entryId: string, answer: SshRolloutAnswer): void {
+    const resolve = this.sshRolloutWaits.get(entryId)
+    this.sshRolloutWaits.delete(entryId)
+    const live = this.live.get(sessionId)
+    if (live) {
+      live.origins.delete(`ssh-rollout:${entryId}`)
+      this.stopWaiting(live)
+      this.updateBadge()
+    }
+    resolve?.(answer)
+  }
+
+  /** Creates a Bot main session bound to its workspace directory. */
   async createBotMainSession(params: {
     bot: Bot
     workspaceDir: string
@@ -17020,6 +17375,19 @@ export class SessionManager {
         this.settleGenUi(live.id, entryId, { kind: 'ended' })
         continue
       }
+      // End unanswered Managed SSH cards when the turn finishes.
+      if (requestId.startsWith('ssh-access:')) {
+        this.settleSshAccessWait(live.id, entryId, { decision: 'ended' })
+        continue
+      }
+      if (requestId.startsWith('ssh-exec:')) {
+        this.settleSshExecWait(live.id, entryId, { decision: 'ended' })
+        continue
+      }
+      if (requestId.startsWith('ssh-rollout:')) {
+        this.settleSshRolloutWait(live.id, entryId, { decision: 'ended' })
+        continue
+      }
       live.origins.delete(requestId)
       this.originRequests.delete(requestId)
       const entry = live.thread.byId[entryId]
@@ -18079,6 +18447,37 @@ export class SessionManager {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
     if (!record || record.origin !== 'user' || record.startedBy) return false
     return this.starterRank(sessionId) === 4
+  }
+
+  /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
+  sshSessionMode(sessionId: string): {
+    mode: SshSessionMode
+    unattended: boolean
+    agentName: string
+  } {
+    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
+    if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
+    const agentName = this.deps.agents.name(record.agentId)
+    const unattended = record.origin === 'routine'
+    const harness = harnessOf(record.agentId)
+    const config = this.live.get(sessionId)?.thread.session.config ?? []
+    const optionId = modeOptionId(record.agentId)
+    const rawMode = config.find((option) => option.id === optionId)?.value
+    const planning =
+      rawMode === 'plan' ||
+      (harness === 'codex' &&
+        config.some((option) => option.id === CODEX_COLLABORATION_ID && option.value === 'plan'))
+    if (planning) return { mode: 'plan', unattended, agentName }
+    const rank = starterRank(harness, typeof rawMode === 'string' ? rawMode : undefined, false)
+    const mode: SshSessionMode =
+      rank === 4
+        ? 'full_access'
+        : rank === 3 || rank === 2
+          ? 'auto'
+          : rank === 1
+            ? 'ask'
+            : 'unknown'
+    return { mode, unattended, agentName }
   }
 
   /**

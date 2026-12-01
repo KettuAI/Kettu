@@ -70,6 +70,8 @@ export interface DaemonAdminOptions {
   /** Remote self-updater when this daemon runs as an install-script service. */
   updates?: (AdminUpdates & { supported?: boolean }) | null
   marketKeys: HostAdminDeps['marketKeys']
+  sshVault?: HostAdminDeps['sshVault']
+  sshAudit?: HostAdminDeps['sshAudit']
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay: AdminRemote['useOwnRelay']
 }
@@ -104,6 +106,8 @@ export async function startDaemonAdmin({
   diagnostics,
   updates = null,
   marketKeys,
+  sshVault = null,
+  sshAudit = null,
   useOwnRelay,
 }: DaemonAdminOptions): Promise<HostAdmin> {
   const canUpdate = Boolean(updates && updates.supported !== false)
@@ -199,6 +203,7 @@ export async function startDaemonAdmin({
         computerUse: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],
+        sshVault: Boolean(sshVault),
       }
     },
     restart: (which) => void hosts.restart(which),
@@ -208,6 +213,8 @@ export async function startDaemonAdmin({
     diagnostics: diagnostics ?? null,
     themes,
     marketKeys,
+    sshVault,
+    sshAudit,
     thumbnail: null,
     png: null,
     remoteAlwaysOn: true,

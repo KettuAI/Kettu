@@ -160,6 +160,9 @@ import {
 import { buildGenUiStandaloneArtifactHtml } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
+import { probeManagedSshServer } from './ssh/client-pool'
+import { SshTools } from './ssh/tools'
+import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
 import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion } from './artifacts/types/export'
@@ -829,6 +832,15 @@ export class AgentHost {
   readonly dispatcher: SessionDispatcher
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   private readonly genuiTools: GenUiTools
+  /** Managed SSH Servers tool group, pool, and lease manager. */
+  private readonly sshTools: SshTools
+  private sshVault: SshVaultSnapshot = {
+    enabled: false,
+    servers: [],
+    credentials: [],
+    plainTextSecrets: false,
+  }
+  private sshSecrets: SshSecretsPush = { byId: {}, plainText: false }
   /** What was put off or refused, to publish later. */
   private readonly publishDrafts: PublishDrafts
   /** The Marketplace tools of Kettu's MCP service. */
@@ -1192,6 +1204,25 @@ export class AgentHost {
       create: (sessionId, request) => this.sessions.genuiCreated(sessionId, request, GENUI_WAIT_MS),
       update: (sessionId, entryId, request) =>
         this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
+    })
+    this.sshTools = new SshTools({
+      hostName: () => os.hostname() || 'This computer',
+      vault: () => this.sshVault,
+      secrets: () => this.sshSecrets,
+      sessionMode: (sessionId) => this.sessions.sshSessionMode(sessionId),
+      askAccess: (sessionId, draft) => this.sessions.sshAccessAsked(sessionId, draft),
+      settleAccess: (sessionId, entryId, outcome, device) =>
+        this.sessions.sshAccessSettled(sessionId, entryId, outcome, device),
+      markLeaseRevokedOnEntry: (sessionId, leaseId, closed) =>
+        this.sessions.sshLeaseRevoked(sessionId, leaseId, closed),
+      askExec: (sessionId, draft) => this.sessions.sshExecAsked(sessionId, draft),
+      recordExecDirect: (sessionId, draft) => this.sessions.sshExecDirect(sessionId, draft),
+      updateExec: (sessionId, entryId, changes) =>
+        this.sessions.sshExecUpdated(sessionId, entryId, changes),
+      askRollout: (sessionId, entryId) => this.sessions.sshRolloutAsked(sessionId, entryId),
+      recordAlert: (sessionId, draft) => this.sessions.sshAlertRecorded(sessionId, draft),
+      audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
+      onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -1806,6 +1837,7 @@ export class AgentHost {
       mcp: this.mcpTools,
       bots: this.botTools,
       genui: this.genuiTools,
+      ssh: this.sshTools,
       plugins: this.pluginTools,
       skills: {
         of: (sessionId) => {
@@ -2305,6 +2337,7 @@ export class AgentHost {
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
+          this.sshTools.abortSession(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
             this.options.send({ type: 'host:device-turn-ended', sessionId })
           }
@@ -2491,7 +2524,10 @@ export class AgentHost {
         },
         ended: (sessionIds) => {
           this.browserTabs.removeSessions(sessionIds)
-          for (const sid of sessionIds) this.bots.clearTemporaryGrantsForSession(sid)
+          for (const sid of sessionIds) {
+            this.bots.clearTemporaryGrantsForSession(sid)
+            this.sshTools.cleanupSession(sid)
+          }
           this.htmlPreviews.end(sessionIds)
           options.send({ type: 'host:sessions-ended', sessionIds })
         },
@@ -4100,6 +4136,20 @@ export class AgentHost {
     if (!resolve) return
     this.marketCalls.delete(callId)
     resolve(answer)
+  }
+
+  /** Updates the host-local Managed SSH vault snapshot; turning off immediately disconnects all sessions. */
+  setSshVault(vault: SshVaultSnapshot): void {
+    const wasEnabled = this.sshVault.enabled
+    this.sshVault = vault
+    if (wasEnabled && !vault.enabled) {
+      this.sshTools.disconnectAll()
+    }
+  }
+
+  /** Replaces Managed SSH secret material in memory (never written by agent-host or sent to clients). */
+  setSshSecrets(secrets: SshSecretsPush): void {
+    this.sshSecrets = secrets
   }
 
   /**
@@ -7023,6 +7073,36 @@ export class AgentHost {
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) =>
         memoryCall(() => sessions.undoMemory(sessionId, entryId)),
+      'sessions.answerSshAccess': (
+        { sessionId, entryId, decision, durationMinutes },
+        { device },
+      ) =>
+        sessions.answerSshAccess(sessionId, entryId, decision, durationMinutes, fromDevice(device)),
+      'sessions.answerSshExec': (
+        { sessionId, entryId, decision, canary, canaryAlias },
+        { device },
+      ) =>
+        sessions.answerSshExec(sessionId, entryId, decision, canary, canaryAlias, fromDevice(device)),
+      'sessions.answerSshRollout': ({ sessionId, entryId, decision }, { device }) =>
+        sessions.answerSshRollout(sessionId, entryId, decision, fromDevice(device)),
+      'ssh.listLeases': (params) => this.sshTools.leases.listActive(params?.sessionId),
+      'ssh.revokeLease': ({ leaseId, all }) => {
+        if (all) return { revoked: this.sshTools.leases.revokeAll().length }
+        if (!leaseId) return { revoked: 0 }
+        return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }
+      },
+      'ssh.probeServers': async ({ serverIds }) => {
+        const snap = this.sshVault
+        const targets = serverIds
+          .map((id) => snap.servers.find((s) => s.id === id))
+          .filter((s): s is NonNullable<typeof s> => Boolean(s))
+        const results = await Promise.all(
+          targets.map((server) =>
+            probeManagedSshServer(server, snap.servers, snap.credentials, this.sshSecrets),
+          ),
+        )
+        return results
+      },
       'memory.overview': () => memoryCall(() => memory.overview()),
       'memory.list': ({ scope }) => memoryCall(() => memory.list(scope)),
       'memory.save': ({ scope, id, draft }) =>

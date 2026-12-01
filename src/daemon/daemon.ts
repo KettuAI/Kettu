@@ -44,6 +44,9 @@ import { MarketUnauthorized, runMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
+import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
+import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
+import { SshVault, sshVaultFile } from '../main/ssh-vault'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
 import { nodeSystemReleaseForRun } from '../main/system-name'
@@ -499,6 +502,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     changed: (contents) => hosts?.marketKeysChanged(contents),
     log: createLogger('market-keys'),
   })
+  const sshSecrets = await SshSecretsStore.load({
+    file: sshSecretsFile(options.dataPath),
+    cipher: null,
+    changed: (secrets) => hosts?.sshSecretsChanged(secrets),
+    log: createLogger('ssh-secrets'),
+  })
+  const sshVault = await SshVault.load({
+    file: sshVaultFile(options.dataPath),
+    secrets: sshSecrets,
+    changed: (snapshot) => {
+      hosts?.sshVaultChanged(snapshot)
+      admin?.sshVaultChanged(snapshot)
+    },
+    log: createLogger('ssh-vault'),
+  })
+  const sshAudit = new SshAuditLog(sshAuditFile(options.dataPath), createLogger('ssh-audit'))
   settings.onChange((_, changed) => {
     if (changed.has('marketplace')) marketKeys.prune()
   })
@@ -524,6 +543,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     settings: () => settings.get(),
     marketKeys: () => marketKeys.contentsForHost(),
+    sshVault: () => sshVault.snapshot(),
+    sshSecrets: () => sshSecrets.pushPayload(),
+    onSshAudit: (record) => void sshAudit.append(record),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
     mcpBackupKey: () =>
@@ -655,6 +677,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     hosts: running,
     env: options.env,
     marketKeys,
+    sshVault,
+    sshAudit,
     useOwnRelay: useOwn,
     updates: updater,
     report: async (request) =>
@@ -797,7 +821,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         relayToken?.stop()
         account?.stop()
         await running.stop()
-        await Promise.all([settings.flush(), marketKeys.flush()])
+        await Promise.all([settings.flush(), marketKeys.flush(), sshAudit.flush()])
         // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
         await release(server, options.controlSocket)
         log.info('Stopped')
