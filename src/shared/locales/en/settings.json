@@ -229,6 +229,14 @@
       "floating": "Floating cards",
       "side": "Side panel"
     },
+    "newSessionBoard": {
+      "name": "New session board",
+      "description": "Whether new sessions open the right-hand board automatically. Narrow windows (< 1100 px) and phone viewports always start closed, and manually opening or closing a session’s board stays remembered for that session.",
+      "keywords": "board new session default open auto wide screen last used remember floating rail panel",
+      "off": "Off",
+      "wide": "Wide screens",
+      "last": "Last used"
+    },
     "guidedQuestions": {
       "name": "Auto-advance and review questions",
       "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",

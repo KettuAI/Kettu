@@ -313,7 +313,7 @@ export async function createSession(
       if (showCreatedSession(current.paneId, summary.id, summary.projectPath)) {
         if (projectPath !== null) void assignTerminals(projectPath, summary.id)
       } else {
-        openSession(summary.id, summary.projectPath)
+        openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
       }
     }
   } catch (error) {
@@ -542,7 +542,7 @@ export async function forkSession(
     throw error
   }
   useSessionsStore.getState().upsert(summary)
-  openSession(summary.id, summary.projectPath)
+  openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
 }
 
 export function cancelPendingSession(): void {

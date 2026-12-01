@@ -252,6 +252,14 @@ export function readBoardPlacement(value: unknown): BoardPlacement {
   return value === 'side' ? 'side' : 'floating'
 }
 
+/** Whether newly created sessions automatically open the right-hand session board. */
+export type NewSessionBoardMode = 'off' | 'wide' | 'last'
+
+/** Validates a persisted new-session board mode, defaulting existing and invalid values to `'off'`. */
+export function readNewSessionBoardMode(value: unknown): NewSessionBoardMode {
+  return value === 'wide' || value === 'last' ? value : 'off'
+}
+
 /** Fallback tab when moving the terminal out of a side panel that may still hold other tabs. */
 export type SidePanelFallback = SidePane | { docKey: string } | null
 
@@ -340,8 +348,14 @@ interface ViewStore {
   bottomTerminalOpen: Record<string, true>
   /** Where the board renders: floating cards beside the thread, or docked in the side panel. */
   boardPlacement: BoardPlacement
+  /** Whether newly created sessions automatically open the right-hand board. */
+  newSessionBoardMode: NewSessionBoardMode
+  /** Most recent explicit user open/close state for the session board, used by `'last'` mode. */
+  boardLastOpen: boolean
   /** Sessions whose floating board rail is open while `boardPlacement === 'floating'`. */
   floatingBoardOpen: Record<string, true>
+  /** Explicit board open/close override recorded on a New session draft panel before handoff (not persisted). */
+  boardDraftChoice: Record<string, boolean>
   /** Session panels currently too narrow to show floating board cards beside the thread (not persisted). */
   narrowBoardPanels: Record<string, true>
   /** How the Artifacts page groups and sorts, for the whole app. */
@@ -370,6 +384,8 @@ interface Persisted {
   terminalPlacement?: TerminalPlacement
   bottomTerminals?: Record<string, true>
   boardPlacement?: BoardPlacement
+  newSessionBoardMode?: NewSessionBoardMode
+  boardLastOpen?: boolean
   floatingBoardOpen?: Record<string, true>
   /** One pane per column, the pane in focus; read back as the split a restart opens. */
   layout?: unknown
@@ -410,6 +426,9 @@ export const useViewStore = create<ViewStore>()(() => ({
   showFinishedSubagents: saved.showFinishedSubagents === true,
   renamingIn: null,
   ...savedPanels(saved),
+  newSessionBoardMode: readNewSessionBoardMode(saved.newSessionBoardMode),
+  boardLastOpen: saved.boardLastOpen === true,
+  boardDraftChoice: {},
   narrowBoardPanels: {},
   sideArtifactPage: {},
   sidePaneMaximized: false,
@@ -648,6 +667,8 @@ useViewStore.subscribe((state) => {
       terminalPlacement: state.terminalPlacement,
       bottomTerminals: remembered(state.bottomTerminalOpen),
       boardPlacement: state.boardPlacement,
+      newSessionBoardMode: state.newSessionBoardMode,
+      boardLastOpen: state.boardLastOpen,
       floatingBoardOpen: remembered(state.floatingBoardOpen),
       layout: saveLayout(state.layout),
       artifactsDisplay: state.artifactsView,
@@ -848,7 +869,11 @@ export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string 
   return state.main.kind === 'bot' ? state.main.botId : null
 }
 
-export function openSession(sessionId: string, projectPath: string): void {
+export function openSession(
+  sessionId: string,
+  projectPath: string,
+  options?: { created?: boolean },
+): void {
   const before = useViewStore.getState()
   if (
     before.sidebarDrawer ||
@@ -857,10 +882,33 @@ export function openSession(sessionId: string, projectPath: string): void {
   ) {
     armStopGuard()
   }
-  useViewStore.setState((s) => ({
-    ...withLayout(s, showViewInLayout(s.layout, { kind: 'session', sessionId, projectPath }), true),
-    settings: { ...s.settings, open: false },
-  }))
+  useViewStore.setState((s) => {
+    const layoutChanges = withLayout(
+      s,
+      showViewInLayout(s.layout, { kind: 'session', sessionId, projectPath }),
+      true,
+    )
+    const nextLayout = layoutChanges.layout ?? s.layout
+    const autoBoard = options?.created
+      ? withNewSessionBoardDefault(
+          s,
+          sessionId,
+          {
+            sidePane: s.sidePane,
+            sideTabs: s.sideTabs,
+            floatingBoardOpen: s.floatingBoardOpen,
+            sidePaneMaximized: s.sidePaneMaximized,
+            focusedPanel: shownPanel({ ...s, ...layoutChanges, layout: nextLayout }),
+          },
+          undefined,
+        )
+      : {}
+    return {
+      ...layoutChanges,
+      ...autoBoard,
+      settings: { ...s.settings, open: false },
+    }
+  })
 }
 
 /**
@@ -991,16 +1039,48 @@ export function showCreatedSession(
   if (!pane || pane.view.kind !== 'new') return false
   const from = panelOf(pane.view) ?? (pane.view.noProject ? null : newSessionPanel(projectPath))
   inPlace(() =>
-    useViewStore.setState((s) => ({
-      ...withLayout(
+    useViewStore.setState((s) => {
+      const layoutChanges = withLayout(
         s,
         setPaneViewInLayout(s.layout, paneId, { kind: 'session', sessionId, projectPath }),
         true,
-      ),
-      ...(from ? handPanel(s, from, sessionId) : {}),
-    })),
+      )
+      const handedPanels = from ? handPanel(s, from, sessionId) : null
+      const explicitDraftChoice = from ? s.boardDraftChoice[from] : undefined
+      const boardDraftChoice =
+        from && from in s.boardDraftChoice
+          ? withoutKey(s.boardDraftChoice, from)
+          : s.boardDraftChoice
+      const nextLayout = layoutChanges.layout ?? s.layout
+      const autoBoard = withNewSessionBoardDefault(
+        s,
+        sessionId,
+        {
+          sidePane: handedPanels?.sidePane ?? s.sidePane,
+          sideTabs: handedPanels?.sideTabs ?? s.sideTabs,
+          floatingBoardOpen: handedPanels?.floatingBoardOpen ?? s.floatingBoardOpen,
+          sidePaneMaximized: s.sidePaneMaximized,
+          focusedPanel: shownPanel({ ...s, ...layoutChanges, layout: nextLayout }),
+        },
+        explicitDraftChoice,
+      )
+      return {
+        ...layoutChanges,
+        ...(handedPanels ?? {}),
+        ...(boardDraftChoice !== s.boardDraftChoice ? { boardDraftChoice } : {}),
+        ...autoBoard,
+      }
+    }),
   )
   return true
+}
+
+/** Returns a shallow copy of `record` with `key` omitted, or `record` itself when absent. */
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
 }
 
 /** New session's side panel, given to the session it created and closed for the next one. */
@@ -1591,6 +1671,20 @@ export function leaveEmptySidePanel(panel: string): void {
   useViewStore.setState((s) => (s.sidePane[panel] ? emptySidePanelState(s, panel) : s))
 }
 
+/** Records a manual user board open/close transition (and draft override when applicable). */
+function boardManualChange(
+  s: Pick<ViewStore, 'boardDraftChoice'>,
+  panel: string,
+  open: boolean,
+): Pick<ViewStore, 'boardLastOpen'> & Partial<Pick<ViewStore, 'boardDraftChoice'>> {
+  return {
+    boardLastOpen: open,
+    ...(isNewSessionPanel(panel)
+      ? { boardDraftChoice: { ...s.boardDraftChoice, [panel]: open } }
+      : {}),
+  }
+}
+
 /**
  * Shows a kind in a session's side panel, a one-per-session kind joining the row as its tab, or
  * closes the panel when it already shows that kind. The row and its tabs stay when it closes.
@@ -1598,20 +1692,36 @@ export function leaveEmptySidePanel(panel: string): void {
 export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): void {
   useViewStore.setState((s) => {
     const shown = s.sidePane[panel] === pane
-    if ((open ?? !shown) === shown) return s
-    if (shown) return closedPanel(s, panel)
+    const next = open ?? !shown
+    const dockedBoard = pane === 'board' && !isBoardFloatingNow(s, panel)
+    if (next === shown) {
+      if (dockedBoard && isNewSessionPanel(panel) && s.boardDraftChoice[panel] !== next) {
+        return { boardDraftChoice: { ...s.boardDraftChoice, [panel]: next } }
+      }
+      return s
+    }
+    const boardPatch = dockedBoard ? boardManualChange(s, panel, next) : {}
+    if (shown) return { ...closedPanel(s, panel), ...boardPatch }
     return {
       sidePane: withPane(s.sidePane, panel, pane),
       sideTabs: withTab(s.sideTabs, panel, pane),
       // Changing tabs keeps a maximized panel as it is; opening it starts beside the thread.
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...boardPatch,
     }
   })
 }
 
 /** Folds a session's side panel away; its button opens it again on what it showed. */
 export function closeSidePanel(panel: string): void {
-  useViewStore.setState((s) => (s.sidePane[panel] ? closedPanel(s, panel) : s))
+  useViewStore.setState((s) => {
+    if (!s.sidePane[panel]) return s
+    const closingBoard = s.sidePane[panel] === 'board' && !isBoardFloatingNow(s, panel)
+    return {
+      ...closedPanel(s, panel),
+      ...(closingBoard ? boardManualChange(s, panel, false) : {}),
+    }
+  })
 }
 
 /** Adds a one-per-session tab to a panel's row without showing it. */
@@ -1636,10 +1746,12 @@ export function openSingleTab(
     const key = `${tab}:`
     const order = s.sideOrder[panel] ?? []
     const after = !alreadyOpen && fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
+    const dockedBoard = tab === 'board' && !isBoardFloatingNow(s, panel)
     return {
       sidePane: withPane(s.sidePane, panel, tab),
       sideTabs: withTab(s.sideTabs, panel, tab),
       sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
+      ...(dockedBoard ? boardManualChange(s, panel, true) : {}),
       ...(after >= 0 &&
         !order.includes(key) && {
           sideOrder: { ...s.sideOrder, [panel]: order.toSpliced(after + 1, 0, key) },
@@ -1657,7 +1769,11 @@ export function removeSideTab(panel: string, tab: SingleTab): void {
     const kept = tabs.filter((other) => other !== tab)
     if (kept.length > 0) sideTabs[panel] = kept
     else delete sideTabs[panel]
-    return { sideTabs }
+    const closingBoard = tab === 'board' && !isBoardFloatingNow(s, panel)
+    return {
+      sideTabs,
+      ...(closingBoard ? boardManualChange(s, panel, false) : {}),
+    }
   })
 }
 
@@ -1667,8 +1783,16 @@ export function toggleBoard(sessionId: string, open?: boolean): void {
     useViewStore.setState((s) => {
       const currentlyOpen = s.floatingBoardOpen[sessionId] === true
       const next = open ?? !currentlyOpen
-      if (next === currentlyOpen) return s
-      return { floatingBoardOpen: withFloatingBoardOpen(s.floatingBoardOpen, sessionId, next) }
+      if (next === currentlyOpen) {
+        if (isNewSessionPanel(sessionId) && s.boardDraftChoice[sessionId] !== next) {
+          return { boardDraftChoice: { ...s.boardDraftChoice, [sessionId]: next } }
+        }
+        return s
+      }
+      return {
+        floatingBoardOpen: withFloatingBoardOpen(s.floatingBoardOpen, sessionId, next),
+        ...boardManualChange(s, sessionId, next),
+      }
     })
     return
   }
@@ -2188,6 +2312,112 @@ export function setTerminalPlacement(
 
 /** Minimum session stage width (px) required to place floating board cards beside the thread rather than overlaying it. */
 export const MIN_FLOATING_BOARD_STAGE_PX = 720
+
+/** Minimum viewport width (px) at which newly created sessions may auto-open the right-hand board. */
+export const WIDE_BOARD_WINDOW_PX = 1100
+
+/** Media query matching wide desktop viewports eligible for auto-opening the session board. */
+export const WIDE_BOARD_WINDOW = `(min-width: ${WIDE_BOARD_WINDOW_PX}px)`
+
+/**
+ * Whether the current viewport is wide enough (`>= 1100 px`, non-phone) for newly created sessions
+ * to auto-open the right-hand board without crowding the conversation.
+ */
+export function isWideBoardViewport(phone = isPhoneViewport()): boolean {
+  if (phone || typeof window === 'undefined') return false
+  if (
+    typeof window.innerWidth === 'number' &&
+    Number.isFinite(window.innerWidth) &&
+    window.innerWidth > 0
+  ) {
+    return window.innerWidth >= WIDE_BOARD_WINDOW_PX
+  }
+  return typeof window.matchMedia === 'function'
+    ? window.matchMedia(WIDE_BOARD_WINDOW).matches
+    : false
+}
+
+/**
+ * Resolves whether a newly created session should open the right-hand board by default under the
+ * configured `newSessionBoardMode`, enforcing wide-viewport (`>= 1100 px`) and non-phone protection.
+ */
+export function shouldAutoOpenNewSessionBoard(
+  state: Pick<ViewStore, 'newSessionBoardMode' | 'boardLastOpen'>,
+  options?: { wide?: boolean; phone?: boolean },
+): boolean {
+  if (state.newSessionBoardMode === 'off') return false
+  const phone = options?.phone ?? isPhoneViewport()
+  if (phone) return false
+  const wide = options?.wide ?? isWideBoardViewport(phone)
+  if (!wide) return false
+  if (state.newSessionBoardMode === 'wide') return true
+  return state.boardLastOpen === true
+}
+
+/** Updates the setting controlling whether newly created sessions open the right-hand board. */
+export function setNewSessionBoardMode(mode: NewSessionBoardMode): void {
+  const normalized = readNewSessionBoardMode(mode)
+  useViewStore.setState((s) =>
+    s.newSessionBoardMode === normalized ? s : { newSessionBoardMode: normalized },
+  )
+}
+
+function withNewSessionBoardDefault(
+  s: Pick<
+    ViewStore,
+    'boardPlacement' | 'newSessionBoardMode' | 'boardLastOpen' | 'floatingBoardOpen'
+  >,
+  sessionId: string,
+  base: {
+    sidePane: Record<string, SidePane>
+    sideTabs: Record<string, SingleTab[]>
+    floatingBoardOpen: Record<string, true>
+    sidePaneMaximized: boolean
+    focusedPanel: string | null
+  },
+  explicitDraftChoice: boolean | undefined,
+  options?: { wide?: boolean; phone?: boolean },
+): Partial<ViewStore> {
+  if (explicitDraftChoice !== undefined) return {}
+  const phone = options?.phone ?? isPhoneViewport()
+  if (!shouldAutoOpenNewSessionBoard(s, { wide: options?.wide, phone })) return {}
+  if (isBoardFloatingNow(s, sessionId, phone)) {
+    if (base.floatingBoardOpen[sessionId] === true) return {}
+    return {
+      floatingBoardOpen: withFloatingBoardOpen(base.floatingBoardOpen, sessionId, true),
+    }
+  }
+  // Docked ('side') mode: open board tab only when the panel is not already showing another side tab.
+  if (base.sidePane[sessionId]) return {}
+  return {
+    sidePane: withPane(base.sidePane, sessionId, 'board'),
+    sideTabs: withTab(base.sideTabs, sessionId, 'board'),
+    ...(base.focusedPanel === sessionId ? { sidePaneMaximized: false } : {}),
+  }
+}
+
+/** Applies the configured new-session board default to a freshly created session. */
+export function applyNewSessionBoardDefault(
+  sessionId: string,
+  options?: { wide?: boolean; phone?: boolean },
+): void {
+  useViewStore.setState((s) => {
+    const patch = withNewSessionBoardDefault(
+      s,
+      sessionId,
+      {
+        sidePane: s.sidePane,
+        sideTabs: s.sideTabs,
+        floatingBoardOpen: s.floatingBoardOpen,
+        sidePaneMaximized: s.sidePaneMaximized,
+        focusedPanel: shownPanel(s),
+      },
+      undefined,
+      options,
+    )
+    return Object.keys(patch).length > 0 ? patch : s
+  })
+}
 
 /**
  * Whether `panel` currently uses floating board layout (`boardPlacement === 'floating'` and non-phone

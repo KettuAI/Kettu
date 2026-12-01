@@ -39,20 +39,27 @@ async function setupEnv(
   initialStorage: Record<string, string> = {},
   phone = false,
   client: 'desktop' | 'web' = phone ? 'web' : 'desktop',
+  windowWidth: number | null = phone ? 390 : 1280,
+  wideMediaMatch = false,
 ) {
   vi.resetModules()
   const storage = memoryStorage(initialStorage)
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
   Object.defineProperty(globalThis, 'window', {
     value: {
+      ...(windowWidth !== null ? { innerWidth: windowWidth } : {}),
       kettu: {
         platform: 'darwin',
         client,
         systemLocale: 'en',
         browser: { selectTab: vi.fn() },
       },
-      matchMedia: () => ({
-        matches: phone,
+      matchMedia: (query: string) => ({
+        matches: query.includes('min-width')
+          ? windowWidth !== null
+            ? windowWidth >= 1100
+            : wideMediaMatch
+          : phone,
         addEventListener: () => {},
         removeEventListener: () => {},
       }),
@@ -322,5 +329,312 @@ describe('board placement defaults, persistence and switching (#3094, #3349)', (
       desktopNarrow.view.isFloatingBoardOpen(desktopNarrow.view.useViewStore.getState(), PANEL),
     ).toBe(true)
     expect(desktopNarrow.view.useViewStore.getState().sidePane[PANEL]).toBeUndefined()
+  })
+})
+
+describe('new session default board setting (#3499)', () => {
+  it('defaults to off, validates persisted modes, and round-trips newSessionBoardMode and boardLastOpen', async () => {
+    vi.useFakeTimers()
+    const fresh = await setupEnv()
+    expect(fresh.view.useViewStore.getState().newSessionBoardMode).toBe('off')
+    expect(fresh.view.useViewStore.getState().boardLastOpen).toBe(false)
+
+    expect(fresh.view.readNewSessionBoardMode('off')).toBe('off')
+    expect(fresh.view.readNewSessionBoardMode('wide')).toBe('wide')
+    expect(fresh.view.readNewSessionBoardMode('last')).toBe('last')
+    for (const bad of [undefined, null, '', 'always', 'on', true, 123, {}, []]) {
+      expect(fresh.view.readNewSessionBoardMode(bad)).toBe('off')
+    }
+
+    fresh.view.setNewSessionBoardMode('wide')
+    expect(fresh.view.useViewStore.getState().newSessionBoardMode).toBe('wide')
+    fresh.view.toggleBoard(PANEL, true)
+    expect(fresh.view.useViewStore.getState().boardLastOpen).toBe(true)
+
+    vi.advanceTimersByTime(350)
+    const savedRaw = fresh.storage.store.get('view:v1')
+    expect(savedRaw).toBeTruthy()
+    const saved = JSON.parse(savedRaw!) as Record<string, unknown>
+    expect(saved.newSessionBoardMode).toBe('wide')
+    expect(saved.boardLastOpen).toBe(true)
+
+    const reloaded = await setupEnv({ 'view:v1': savedRaw! })
+    expect(reloaded.view.useViewStore.getState().newSessionBoardMode).toBe('wide')
+    expect(reloaded.view.useViewStore.getState().boardLastOpen).toBe(true)
+
+    const invalidRestored = await setupEnv({
+      'view:v1': JSON.stringify({
+        newSessionBoardMode: 'always',
+        boardLastOpen: 'yes',
+      }),
+    })
+    expect(invalidRestored.view.useViewStore.getState().newSessionBoardMode).toBe('off')
+    expect(invalidRestored.view.useViewStore.getState().boardLastOpen).toBe(false)
+  })
+
+  it('resolves wide-screen protection (>= 1100px, non-phone) across off, wide, and last modes', async () => {
+    const exactWide = await setupEnv({}, false, 'desktop', 1100)
+    expect(exactWide.view.isWideBoardViewport()).toBe(true)
+    expect(
+      exactWide.view.shouldAutoOpenNewSessionBoard({
+        newSessionBoardMode: 'off',
+        boardLastOpen: true,
+      }),
+    ).toBe(false)
+    expect(
+      exactWide.view.shouldAutoOpenNewSessionBoard({
+        newSessionBoardMode: 'wide',
+        boardLastOpen: false,
+      }),
+    ).toBe(true)
+    expect(
+      exactWide.view.shouldAutoOpenNewSessionBoard({
+        newSessionBoardMode: 'last',
+        boardLastOpen: false,
+      }),
+    ).toBe(false)
+    expect(
+      exactWide.view.shouldAutoOpenNewSessionBoard({
+        newSessionBoardMode: 'last',
+        boardLastOpen: true,
+      }),
+    ).toBe(true)
+
+    const justBelowWide = await setupEnv({}, false, 'desktop', 1099)
+    expect(justBelowWide.view.isWideBoardViewport()).toBe(false)
+    expect(
+      justBelowWide.view.shouldAutoOpenNewSessionBoard({
+        newSessionBoardMode: 'wide',
+        boardLastOpen: true,
+      }),
+    ).toBe(false)
+    expect(
+      justBelowWide.view.shouldAutoOpenNewSessionBoard({
+        newSessionBoardMode: 'last',
+        boardLastOpen: true,
+      }),
+    ).toBe(false)
+
+    const webPhone = await setupEnv({}, true, 'web', 390)
+    expect(webPhone.view.isWideBoardViewport()).toBe(false)
+    expect(
+      webPhone.view.shouldAutoOpenNewSessionBoard({
+        newSessionBoardMode: 'wide',
+        boardLastOpen: true,
+      }),
+    ).toBe(false)
+    expect(
+      webPhone.view.shouldAutoOpenNewSessionBoard(
+        { newSessionBoardMode: 'wide', boardLastOpen: true },
+        { wide: true, phone: true },
+      ),
+    ).toBe(false)
+
+    // Falls back to matchMedia when innerWidth is unavailable.
+    const matchMediaNarrow = await setupEnv({}, false, 'desktop', null, false)
+    expect(matchMediaNarrow.view.isWideBoardViewport()).toBe(false)
+    const matchMediaWide = await setupEnv({}, false, 'desktop', null, true)
+    expect(matchMediaWide.view.isWideBoardViewport()).toBe(true)
+  })
+
+  it('auto-opens floating board on wide screens in wide mode, protects narrow/mobile viewports, and preserves per-session manual close', async () => {
+    vi.useFakeTimers()
+    const { storage, view, layout } = await setupEnv({}, false, 'desktop', 1440)
+    view.setNewSessionBoardMode('wide')
+
+    // Regular project new session opens floating board automatically on wide viewport.
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    const pane1 = view.newSessionAt()!
+    expect(view.showCreatedSession(pane1, 'sess-w1', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-w1')).toBe(true)
+
+    // No-project new session also opens floating board automatically on wide viewport.
+    view.restoreLayout(
+      layout.createLayout({ kind: 'new', agentId: null, projectPath: null, noProject: true }),
+    )
+    const paneNoProject = view.newSessionAt()!
+    expect(view.showCreatedSession(paneNoProject, 'sess-noproj', '/scratch/s1')).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-noproj')).toBe(true)
+
+    // Fallback created-session open (e.g., fork or switched pane) also honors the setting.
+    view.openSession('sess-forked', PROJECT, { created: true })
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-forked')).toBe(true)
+
+    // Manually closing sess-w1 must persist when switching away and coming back, even in wide mode.
+    view.toggleBoard('sess-w1')
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-w1')).toBe(false)
+
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    const pane2 = view.newSessionAt()!
+    expect(view.showCreatedSession(pane2, 'sess-w2', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-w2')).toBe(true)
+
+    // Switching back to sess-w1 respects its explicit manual close.
+    view.openSession('sess-w1', PROJECT)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-w1')).toBe(false)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-w2')).toBe(true)
+
+    // Explicit draft close overrides wide auto-open for that draft, without affecting the next draft.
+    const draftPanel = view.newSessionPanel(PROJECT)
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    view.toggleBoard(draftPanel, false)
+    const paneExplicitClosed = view.newSessionAt()!
+    expect(view.showCreatedSession(paneExplicitClosed, 'sess-draft-closed', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-draft-closed')).toBe(false)
+
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    const paneAfterDraft = view.newSessionAt()!
+    expect(view.showCreatedSession(paneAfterDraft, 'sess-after-draft', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-after-draft')).toBe(true)
+
+    // Persisted state survives reload without reopening manually closed sessions.
+    vi.advanceTimersByTime(350)
+    const reloaded = await setupEnv(
+      { 'view:v1': storage.store.get('view:v1')! },
+      false,
+      'desktop',
+      1440,
+    )
+    expect(reloaded.view.useViewStore.getState().newSessionBoardMode).toBe('wide')
+    expect(
+      reloaded.view.isFloatingBoardOpen(reloaded.view.useViewStore.getState(), 'sess-w1'),
+    ).toBe(false)
+    expect(
+      reloaded.view.isFloatingBoardOpen(reloaded.view.useViewStore.getState(), 'sess-w2'),
+    ).toBe(true)
+
+    // Narrow desktop (< 1100px) and web phone keep new sessions closed even in wide mode.
+    const narrow = await setupEnv({}, false, 'desktop', 960)
+    narrow.view.setNewSessionBoardMode('wide')
+    narrow.view.restoreLayout(
+      narrow.layout.createLayout({ ...narrow.layout.newSessionView(), projectPath: PROJECT }),
+    )
+    expect(
+      narrow.view.showCreatedSession(narrow.view.newSessionAt()!, 'sess-narrow', PROJECT),
+    ).toBe(true)
+    expect(
+      narrow.view.isFloatingBoardOpen(narrow.view.useViewStore.getState(), 'sess-narrow'),
+    ).toBe(false)
+
+    const phone = await setupEnv({}, true, 'web', 390)
+    phone.view.setNewSessionBoardMode('wide')
+    phone.view.restoreLayout(
+      phone.layout.createLayout({ ...phone.layout.newSessionView(), projectPath: PROJECT }),
+    )
+    expect(phone.view.showCreatedSession(phone.view.newSessionAt()!, 'sess-phone', PROJECT)).toBe(
+      true,
+    )
+    expect(phone.view.isFloatingBoardOpen(phone.view.useViewStore.getState(), 'sess-phone')).toBe(
+      false,
+    )
+    expect(phone.view.useViewStore.getState().sidePane['sess-phone']).toBeUndefined()
+  })
+
+  it('tracks the last manual open/close state in last mode while protecting narrow viewports and per-session overrides', async () => {
+    const { view, layout } = await setupEnv({}, false, 'desktop', 1280)
+    view.setNewSessionBoardMode('last')
+
+    // Before any manual open, new sessions start closed.
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-l1', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l1')).toBe(false)
+
+    // Manually opening sess-l1 remembers last open = true, so sess-l2 auto-opens.
+    view.toggleBoard('sess-l1', true)
+    expect(view.useViewStore.getState().boardLastOpen).toBe(true)
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-l2', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l2')).toBe(true)
+
+    // Manually closing sess-l2 updates last open = false without affecting sess-l1.
+    view.toggleBoard('sess-l2', false)
+    expect(view.useViewStore.getState().boardLastOpen).toBe(false)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l1')).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l2')).toBe(false)
+
+    // Next new session sess-l3 starts closed.
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-l3', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l3')).toBe(false)
+
+    // Manually opening sess-l3 sets last open = true; shrinking below 1100px still protects sess-l4
+    // without overwriting the saved last-open preference.
+    view.toggleBoard('sess-l3', true)
+    expect(view.useViewStore.getState().boardLastOpen).toBe(true)
+
+    ;(window as { innerWidth: number }).innerWidth = 900
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-l4', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l4')).toBe(false)
+    expect(view.useViewStore.getState().boardLastOpen).toBe(true)
+
+    // Widening back above 1100px restores auto-open for sess-l5, while sess-l2 remains closed.
+    ;(window as { innerWidth: number }).innerWidth = 1280
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-l5', PROJECT)).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l5')).toBe(true)
+    view.openSession('sess-l2', PROJECT)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-l2')).toBe(false)
+  })
+
+  it('behaves consistently in docked side placement mode without clobbering existing draft tabs', async () => {
+    const { view, layout, openSurfaces } = await setupEnv({}, false, 'desktop', 1280)
+    openSurfaces.moveBoardPlacement('side')
+    view.setNewSessionBoardMode('wide')
+    view.useViewStore.setState({ sidePaneMaximized: true })
+
+    // Wide screen new session opens docked board tab and clears maximized side pane.
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-s1', PROJECT)).toBe(true)
+    expect(view.useViewStore.getState().sidePane['sess-s1']).toBe('board')
+    expect(view.useViewStore.getState().sideTabs['sess-s1']).toContain('board')
+    expect(view.useViewStore.getState().sidePaneMaximized).toBe(false)
+
+    // Closing the docked board via closeSidePanel updates boardLastOpen and persists per session.
+    view.closeSidePanel('sess-s1')
+    expect(view.useViewStore.getState().sidePane['sess-s1']).toBeUndefined()
+    expect(view.useViewStore.getState().boardLastOpen).toBe(false)
+
+    // Draft with another side tab (files) already open keeps files instead of forcing board over it.
+    const draftPanel = view.newSessionPanel(PROJECT)
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    view.toggleSidePane(draftPanel, 'files', true)
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-s-files', PROJECT)).toBe(true)
+    expect(view.useViewStore.getState().sidePane['sess-s-files']).toBe('files')
+
+    // Returning to sess-s1 keeps its docked board closed.
+    view.openSession('sess-s1', PROJECT)
+    expect(view.useViewStore.getState().sidePane['sess-s1']).toBeUndefined()
+
+    // Last mode in docked placement tracks openSingleTab / toggleSidePane / removeSideTab cleanly.
+    view.setNewSessionBoardMode('last')
+    view.openSingleTab('sess-s1', 'board')
+    expect(view.useViewStore.getState().boardLastOpen).toBe(true)
+
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-s2', PROJECT)).toBe(true)
+    expect(view.useViewStore.getState().sidePane['sess-s2']).toBe('board')
+
+    // Switching placement floating <-> side preserves boardLastOpen and per-session open state.
+    openSurfaces.moveBoardPlacement('floating')
+    expect(view.useViewStore.getState().boardLastOpen).toBe(true)
+    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), 'sess-s2')).toBe(true)
+    openSurfaces.moveBoardPlacement('side')
+    expect(view.useViewStore.getState().boardLastOpen).toBe(true)
+    expect(view.useViewStore.getState().sidePane['sess-s2']).toBe('board')
+
+    // Removing the board tab marks last manual state closed so sess-s3 stays closed.
+    view.removeSideTab('sess-s2', 'board')
+    expect(view.useViewStore.getState().boardLastOpen).toBe(false)
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-s3', PROJECT)).toBe(true)
+    expect(view.useViewStore.getState().sidePane['sess-s3']).toBeUndefined()
+
+    // Narrow viewport (< 1100px) protects docked side mode as well.
+    view.setNewSessionBoardMode('wide')
+    ;(window as { innerWidth: number }).innerWidth = 980
+    view.restoreLayout(layout.createLayout({ ...layout.newSessionView(), projectPath: PROJECT }))
+    expect(view.showCreatedSession(view.newSessionAt()!, 'sess-s-narrow', PROJECT)).toBe(true)
+    expect(view.useViewStore.getState().sidePane['sess-s-narrow']).toBeUndefined()
   })
 })
