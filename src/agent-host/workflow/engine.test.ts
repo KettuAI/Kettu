@@ -236,6 +236,10 @@ async function harness(
     pullRequests?: Record<string, string[]>
     /** What each role suggests, by its reference. */
     roles?: Record<string, RoleHint>
+    /** Inherited options provided for a source session and target agent. */
+    sourceOptions?: TaskEngineDeps['sourceOptions']
+    optionsOf?: TaskEngineDeps['optionsOf']
+    pickOf?: TaskEngineDeps['pickOf']
   } = {},
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-tasks-'))
@@ -354,12 +358,20 @@ async function harness(
     resolveProject: async (value) => value,
     agents: () =>
       options.agents ?? [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
-    optionsOf: (pick): Record<string, string> => (pick.model ? { model: pick.model } : {}),
-    pickOf: (agentId, values) => ({
-      agentId,
-      model: typeof values.model === 'string' ? values.model : 'sonnet',
-      effort: null,
-    }),
+    optionsOf:
+      options.optionsOf ??
+      ((pick): Record<string, string> => ({
+        ...(pick.model ? { model: pick.model } : {}),
+        ...(pick.effort ? { effort: pick.effort } : {}),
+      })),
+    pickOf:
+      options.pickOf ??
+      ((agentId, values) => ({
+        agentId,
+        model: typeof values.model === 'string' ? values.model : 'sonnet',
+        effort: typeof values.effort === 'string' ? values.effort : null,
+      })),
+    ...(options.sourceOptions ? { sourceOptions: options.sourceOptions } : {}),
     events: {
       changed: (view) => events.changed.push(view),
       removed: () => {},
@@ -1930,5 +1942,276 @@ steps:
       stuck: null,
       document: { artifactId: 'art_saved', version: 1, title: 'Design' },
     })
+  })
+
+  it('inherits the main session non-default model and effort for same-agent steps, safely falls back cross-agent, and respects explicit overrides', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel', { model: 'opus' })
+    const split = h.sessionOf(task.id, 'split')
+    const reported = await h.engine.report(split, done)
+    expect(reported.accepted).toBe(true)
+    expect(reported.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
+
+    // Same-agent step without an explicit model override inherits the main/starting model;
+    // cross-agent step on codex (which does not offer opus) safely falls back to codex default.
+    const picked = await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: null, effort: null, reason: 'same agent' },
+      { step: 'back', agent: 'codex', model: null, effort: null, reason: 'cross agent' },
+    ])
+    expect(picked.accepted).toBe(true)
+    await h.settle()
+
+    const view = h.engine.get(task.id)
+    expect(view.rounds.find((r) => r.stepId === 'front')?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+    })
+    expect(view.rounds.find((r) => r.stepId === 'back')?.by).toEqual({
+      agentId: 'codex',
+      model: null,
+      effort: null,
+    })
+    const frontStart = h.created.find((c) => c.task.stepId === 'front')
+    const backStart = h.created.find((c) => c.task.stepId === 'back')
+    expect(frontStart?.options).toEqual({ model: 'opus' })
+    expect(backStart?.options).toEqual({})
+  })
+
+  it('inherits the main session model for pinned steps without an explicit model override and respects explicit pin overrides', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel', { model: 'opus' })
+    await h.engine.pinStep(task.id, 'front', {
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+    })
+    await h.engine.pinStep(task.id, 'back', {
+      agentId: 'claude-code',
+      model: 'sonnet',
+      effort: 'low',
+    })
+    const split = h.sessionOf(task.id, 'split')
+    const reported = await h.engine.report(split, done)
+    expect(reported.accepted).toBe(true)
+    expect(reported.next).toEqual({ kind: 'start', steps: ['front', 'back'] })
+    await h.settle()
+
+    const frontStart = h.created.find((c) => c.task.stepId === 'front')
+    const backStart = h.created.find((c) => c.task.stepId === 'back')
+    expect(frontStart?.options).toEqual({ model: 'opus' })
+    expect(backStart?.options).toEqual({ model: 'sonnet', effort: 'low' })
+    const view = h.engine.get(task.id)
+    expect(view.rounds.find((r) => r.stepId === 'front')?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+    })
+    expect(view.rounds.find((r) => r.stepId === 'back')?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'sonnet',
+      effort: 'low',
+    })
+  })
+
+  it('inherits the source session non-default model and effort on start and across steps when options are omitted', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      sourceOptions: (sessionId, agentId): Record<string, string | boolean> => {
+        if (sessionId !== 'main-chat') return {}
+        return agentId === 'claude-code' ? { model: 'opus', effort: 'high' } : {}
+      },
+    })
+    const task = await h.start('parallel', {}, { sessionId: 'main-chat' })
+
+    // Step 0 inherits the source session model and effort even when start options were empty.
+    expect(h.created[0]).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'opus', effort: 'high' },
+    })
+
+    const split = h.sessionOf(task.id, 'split')
+    const reported = await h.engine.report(split, done)
+    expect(reported.accepted).toBe(true)
+    expect(reported.facts?.task.inherited).toEqual({
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+    })
+
+    // Step 1 on same agent with omitted model/effort inherits opus + high;
+    // Step 2 on codex (without opus) safely falls back to codex default.
+    const picked = await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: null, effort: null, reason: 'same agent' },
+      { step: 'back', agent: 'codex', model: null, effort: null, reason: 'different agent' },
+    ])
+    expect(picked.accepted).toBe(true)
+    await h.settle()
+
+    expect(h.created.find((c) => c.task.stepId === 'front')).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'opus', effort: 'high' },
+    })
+    expect(h.created.find((c) => c.task.stepId === 'back')).toMatchObject({
+      agentId: 'codex',
+      options: {},
+    })
+
+    // Join reviews front (which ran on claude-code + opus): omitting model on claude-code resolves
+    // to opus and is caught by the review conflict check; explicit override to sonnet succeeds.
+    await h.engine.report(h.sessionOf(task.id, 'front'), done)
+    const back = h.sessionOf(task.id, 'back')
+    const joinReport = await h.engine.report(back, done)
+    expect(joinReport.next).toEqual({ kind: 'pick', steps: ['join'] })
+
+    const conflicted = await h.engine.pick(back, [
+      { step: 'join', agent: 'claude-code', model: null, effort: null, reason: 'inherit' },
+    ])
+    expect(conflicted.accepted).toBe(false)
+    expect(conflicted.checks[0]!.lines.find((l) => !l.ok)?.check).toBe('review')
+
+    const overridden = await h.engine.pick(back, [
+      { step: 'join', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'other model' },
+    ])
+    expect(overridden.accepted).toBe(true)
+    await h.settle()
+    expect(h.created.find((c) => c.task.stepId === 'join')).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+    })
+  })
+
+  it('inherits main session model for workflow-level pins on same agent and falls back safely cross-agent', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const [wf] = await h.library.list()
+    await h.library.setPin(wf!.id, 'front', { agentId: 'claude-code', model: null, effort: null })
+    await h.library.setPin(wf!.id, 'back', { agentId: 'codex', model: null, effort: null })
+
+    const task = await h.start('parallel', { model: 'opus', effort: 'high' })
+    const split = h.sessionOf(task.id, 'split')
+    const reported = await h.engine.report(split, done)
+    expect(reported.accepted).toBe(true)
+    expect(reported.next).toEqual({ kind: 'start', steps: ['front', 'back'] })
+    await h.settle()
+
+    expect(h.created.find((c) => c.task.stepId === 'front')).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'opus', effort: 'high' },
+    })
+    expect(h.created.find((c) => c.task.stepId === 'back')).toMatchObject({
+      agentId: 'codex',
+      options: {},
+    })
+  })
+
+  it('reuses the step session on send-back even when agent default options become cached after round 1 starts', async () => {
+    let cachedDefault: { model: string; effort: string } | null = null
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      pickOf: (agentId, values) => ({
+        agentId,
+        model: typeof values.model === 'string' ? values.model : (cachedDefault?.model ?? null),
+        effort: typeof values.effort === 'string' ? values.effort : (cachedDefault?.effort ?? null),
+      }),
+    })
+
+    // Round 1 starts before agent options are cached, recording model: null / effort: null.
+    const task = await h.start('reviewed', {})
+    const designSession = h.sessionOf(task.id, 'design')
+    expect(h.engine.get(task.id).rounds[0]?.by).toEqual({
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+    })
+
+    // Starting the round populates the agent's cached default model and effort.
+    cachedDefault = { model: 'sonnet', effort: 'high' }
+
+    h.documents.add('art_reuse')
+    await h.engine.report(designSession, { outcome: null, note: null, artifactId: 'art_reuse' })
+    await h.engine.pick(designSession, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    const r1 = h.engine.get(task.id).rounds[0]!
+    await h.engine.review(task.id, r1.id, false, 'Cover the edge case')
+    await h.settle()
+
+    // Round 2 must reuse round 1's session and send the round-2 prompt rather than opening a new one.
+    expect(h.created).toHaveLength(1)
+    const r2 = h.engine.get(task.id).rounds[1]!
+    expect(r2).toMatchObject({
+      n: 2,
+      state: 'working',
+      sessionId: designSession,
+      pickedBy: { kind: 'previous', roundId: r1.id },
+      by: { agentId: 'claude-code', model: null, effort: null },
+    })
+    expect(h.sent).toHaveLength(1)
+    expect(h.sent[0]).toMatchObject({ sessionId: designSession })
+    expect(h.sent[0]!.text).toContain('starts again (round 2)')
+  })
+
+  it('reuses a pinned step session when default options populate mid-task, and starts fresh when the pin overrides the model', async () => {
+    let cachedDefault: { model: string; effort: string } | null = null
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      pickOf: (agentId, values) => ({
+        agentId,
+        model: typeof values.model === 'string' ? values.model : (cachedDefault?.model ?? null),
+        effort: typeof values.effort === 'string' ? values.effort : (cachedDefault?.effort ?? null),
+      }),
+    })
+    const [wf] = await h.library.list()
+    await h.library.setPin(wf!.id, 'design', {
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+    })
+
+    const task = await h.start('reviewed', {})
+    const designSession = h.sessionOf(task.id, 'design')
+    expect(h.created).toHaveLength(1)
+
+    cachedDefault = { model: 'sonnet', effort: 'high' }
+    h.documents.add('art_pin_reuse')
+    await h.engine.report(designSession, {
+      outcome: null,
+      note: null,
+      artifactId: 'art_pin_reuse',
+    })
+    await h.engine.pick(designSession, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    const r1 = h.engine.get(task.id).rounds[0]!
+    await h.engine.review(task.id, r1.id, false, 'Round 2 note')
+    await h.settle()
+
+    expect(h.created).toHaveLength(1)
+    const r2 = h.engine.get(task.id).rounds[1]!
+    expect(r2).toMatchObject({ n: 2, state: 'working', sessionId: designSession })
+    expect(h.sent.at(-1)?.text).toContain('starts again (round 2)')
+
+    // Explicitly updating the workflow pin to an override model before the next send-back starts a fresh session.
+    await h.engine.report(designSession, {
+      outcome: null,
+      note: null,
+      artifactId: 'art_pin_reuse',
+    })
+    await h.engine.pick(designSession, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    await h.library.setPin(wf!.id, 'design', {
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+    })
+    await h.engine.review(task.id, r2.id, false, 'Round 3 with opus')
+    await h.settle()
+
+    expect(h.created).toHaveLength(2)
+    expect(h.created[1]).toMatchObject({ agentId: 'claude-code', options: { model: 'opus' } })
+    const r3 = h.engine.get(task.id).rounds[2]!
+    expect(r3.sessionId).not.toBe(designSession)
+    expect(r3.by).toEqual({ agentId: 'claude-code', model: 'opus', effort: null })
   })
 })

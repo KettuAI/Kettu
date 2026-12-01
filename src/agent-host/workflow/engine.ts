@@ -36,6 +36,7 @@ import { t } from '../i18n'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { TaskGit } from './git'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
+import { mergeWorkflowOptions } from './host-agents'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   TASK_ID,
@@ -50,6 +51,7 @@ import {
   checkPick,
   factsFor,
   historyOf,
+  resolveStepPick,
   type PickFacts,
   type PickInput,
   type RoleHint,
@@ -190,6 +192,14 @@ export interface TaskEngineDeps {
   optionsOf(pick: StepPick): Record<string, string | boolean>
   /** The pick the tray's option values stand for. */
   pickOf(agentId: AgentId, options: Record<string, string | boolean>): StepPick
+  /**
+   * The model and reasoning-effort options inherited from the source session when a task starts
+   * from one, already checked for compatibility with `agentId`.
+   */
+  sourceOptions?(
+    sessionId: string,
+    agentId: AgentId,
+  ): Promise<Record<string, string | boolean>> | Record<string, string | boolean>
   /** What a role, by its reference, suggests; null when no role has it. */
   roleHint?(ref: string): Promise<RoleHint | null>
   events: TaskEvents
@@ -448,9 +458,18 @@ export class TaskEngine implements TaskSessionHooks {
   ): Promise<TaskView> {
     const resolved = given ?? (await this.deps.library.resolve(params.workflowId))
     const projectPath = await this.deps.resolveProject(params.projectPath)
+    const inheritedOptions = from
+      ? ((await this.deps.sourceOptions?.(from.sessionId, params.agentId)) ?? {})
+      : {}
+    const startOptions = mergeWorkflowOptions(
+      null,
+      params.agentId,
+      inheritedOptions,
+      params.options,
+    )
     const first = resolved.workflow.steps[0]!
     if (first.by === 'agent') {
-      const pick = this.deps.pickOf(params.agentId, params.options)
+      const pick = this.deps.pickOf(params.agentId, startOptions)
       const agent = this.deps.agents().find((a) => a.id === pick.agentId)
       const blocked = blockedFor(agent, pick, first, this.now())
       if (blocked && blocked.kind === 'unusable') {
@@ -476,7 +495,7 @@ export class TaskEngine implements TaskSessionHooks {
               ...(params.worktree?.branch ? { branch: params.worktree.branch } : {}),
               text: params.text,
             },
-            { agentId: params.agentId, options: params.options },
+            { agentId: params.agentId, options: startOptions },
           )
         : null,
     ])
@@ -493,7 +512,7 @@ export class TaskEngine implements TaskSessionHooks {
       workflow: resolved.workflow,
       pace: params.pace,
       paceReason: params.paceReason?.trim() || null,
-      first: { agentId: params.agentId, options: { ...params.options } },
+      first: { agentId: params.agentId, options: { ...startOptions } },
       pins: structuredClone(params.pins ?? {}),
       status: 'running',
       end: null,
@@ -566,18 +585,53 @@ export class TaskEngine implements TaskSessionHooks {
     return true
   }
 
+  /** The task's starting/main session pick that steps inherit when no model override is set. */
+  private inheritedPick(task: TaskRecord): StepPick {
+    return this.deps.pickOf(task.first.agentId, task.first.options)
+  }
+
   /** Who does a step, by the order the design gives; null with why when nobody can yet. */
   private whoFor(
     task: TaskRecord,
     step: WorkflowStep,
     waiting: WaitingRecord,
+    agents: readonly WorkflowAgent[],
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
-    const pinned = task.pins[step.id]
-    if (pinned) return { by: { ...pinned }, pickedBy: { kind: 'task_pin' }, reason: null }
-    const workflowPin = this.deps.library.pins(task.workflowId)[step.id]
-    if (workflowPin)
-      return { by: { ...workflowPin }, pickedBy: { kind: 'workflow_pin' }, reason: null }
+    const inherited = this.inheritedPick(task)
+    const resolve = (pick: StepPick): StepPick =>
+      resolveStepPick(
+        pick,
+        inherited,
+        agents.find((a) => a.id === pick.agentId),
+      )
     const previous = task.rounds.findLast((r) => r.stepId === step.id && r.by !== null)
+    const resolvePin = (pick: StepPick, kind: 'task_pin' | 'workflow_pin'): StepPick => {
+      // Keep the previous round's pick when the same unset pin already ran before agent options
+      // were cached, so populating default options later does not break session reuse on send-back.
+      if (
+        pick.model === null &&
+        pick.effort === null &&
+        pick.agentId === task.first.agentId &&
+        previous?.by &&
+        previous.pickedBy.kind === kind &&
+        previous.by.agentId === pick.agentId &&
+        previous.by.model === null
+      ) {
+        return { ...previous.by }
+      }
+      return resolve(pick)
+    }
+    const pinned = task.pins[step.id]
+    if (pinned)
+      return { by: resolvePin(pinned, 'task_pin'), pickedBy: { kind: 'task_pin' }, reason: null }
+    const workflowPin = this.deps.library.pins(task.workflowId)[step.id]
+    if (workflowPin) {
+      return {
+        by: resolvePin(workflowPin, 'workflow_pin'),
+        pickedBy: { kind: 'workflow_pin' },
+        reason: null,
+      }
+    }
     if (previous?.by) {
       return {
         by: { ...previous.by },
@@ -587,7 +641,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
     if (stepIndex(task.workflow, step.id) === 0 && task.rounds.length === 0) {
       return {
-        by: this.deps.pickOf(task.first.agentId, task.first.options),
+        by: inherited,
         pickedBy: { kind: 'first' },
         reason: null,
       }
@@ -643,7 +697,7 @@ export class TaskEngine implements TaskSessionHooks {
         task.waiting = task.waiting.filter((w) => w !== waiting)
         continue
       }
-      const who = this.whoFor(task, step, waiting)
+      const who = this.whoFor(task, step, waiting, agents)
       if ('blocked' in who) {
         waiting.blocked = who.blocked
         continue
@@ -809,7 +863,9 @@ export class TaskEngine implements TaskSessionHooks {
       } else {
         const step = stepOf(task.workflow, round.stepId)!
         const options =
-          round.pickedBy.kind === 'first' ? task.first.options : this.deps.optionsOf(round.by!)
+          round.pickedBy.kind === 'first'
+            ? { ...task.first.options }
+            : this.deps.optionsOf(round.by!)
         const summary = await this.deps.sessions.createStep({
           agentId: round.by!.agentId,
           projectPath: task.projectPath,
@@ -1428,6 +1484,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
       const owed = round.picks.needed.filter((id) => !round.picks!.made.includes(id))
       const agents = this.deps.agents()
+      const inherited = this.inheritedPick(task)
       const allowed = (agent: WorkflowAgent) =>
         this.deps.library.autoPick(agent.id, agent.apiKey).allowed
       const checks: PickResult['checks'] = []
@@ -1446,14 +1503,22 @@ export class TaskEngine implements TaskSessionHooks {
           })
           continue
         }
-        const { lines, reviewShared } = checkPick(input, step, task, agents, allowed, this.now())
+        const { lines, reviewShared, resolved } = checkPick(
+          input,
+          step,
+          task,
+          agents,
+          allowed,
+          this.now(),
+          inherited,
+        )
         checks.push({
           step: input.step,
           lines: [{ check: 'step', ok: true, detail: null }, ...lines],
         })
         if (lines.some((l) => !l.ok)) continue
         task.ahead[step.id] = {
-          by: { agentId: input.agent as AgentId, model: input.model, effort: input.effort },
+          by: resolved,
           pickedBy: {
             kind: 'agent',
             stepId: round.stepId,
@@ -1946,7 +2011,14 @@ export class TaskEngine implements TaskSessionHooks {
       if (pick) task.pins[stepId] = { ...pick }
       else delete task.pins[stepId]
       const held = task.rounds.find((r) => r.stepId === stepId && heldWorking(r))
-      if (held && pick && !samePick(held.by, pick)) {
+      const resolvedPin = pick
+        ? resolveStepPick(
+            pick,
+            this.inheritedPick(task),
+            this.deps.agents().find((a) => a.id === pick.agentId),
+          )
+        : null
+      if (held && resolvedPin && !samePick(held.by, resolvedPin)) {
         // Someone else takes over the step a plan limit holds: its session stops, carry-on too.
         this.stopRound(held)
         held.limited = null
@@ -2019,6 +2091,7 @@ export class TaskEngine implements TaskSessionHooks {
       (agent) => this.deps.library.autoPick(agent.id, agent.apiKey).allowed,
       (stepId) => historyOf(this.tasks.values(), task.workflowId, stepId),
       roles,
+      this.inheritedPick(task),
     )
   }
 

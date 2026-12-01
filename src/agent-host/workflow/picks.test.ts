@@ -5,7 +5,14 @@ import { describe, expect, it } from 'vitest'
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { WorkflowStep } from '@shared/workflow'
 import type { TaskRecord } from './model'
-import { blockedFor, checkPick, factsFor, STEP_HARNESSES, type WorkflowAgent } from './picks'
+import {
+  blockedFor,
+  checkPick,
+  factsFor,
+  resolveStepPick,
+  STEP_HARNESSES,
+  type WorkflowAgent,
+} from './picks'
 
 const STEP: WorkflowStep = {
   id: 'build',
@@ -115,5 +122,114 @@ describe('STEP_HARNESSES and workflow pick checks', () => {
       () => [],
     )
     expect(facts.agents.map((a) => a.id)).toEqual(['claude-code', 'codex', 'pi', 'pi~old'])
+  })
+
+  it('resolves inherited model and effort on same agent, falls back safely cross-agent, and preserves explicit overrides', () => {
+    const claude = makeAgent('claude-code', 'claude-code', {
+      models: [
+        { value: 'sonnet', name: 'Sonnet', note: null, efforts: ['low', 'medium'] },
+        { value: 'opus', name: 'Opus', note: null, efforts: ['low', 'medium', 'high'] },
+        { value: 'haiku', name: 'Haiku', note: null, efforts: null },
+      ],
+    })
+    const claudeWork = makeAgent('claude-code~work', 'claude-code', {
+      models: [{ value: 'opus', name: 'Opus', note: null, efforts: ['low', 'medium'] }],
+    })
+    const codex = makeAgent('codex', 'codex', {
+      models: [{ value: 'gpt-5', name: 'GPT-5', note: null, efforts: ['low', 'high'] }],
+    })
+    const agents = [claude, claudeWork, codex]
+    const inherited = { agentId: 'claude-code' as const, model: 'opus', effort: 'high' }
+
+    // Same-agent omitted pick inherits model and effort.
+    expect(
+      resolveStepPick({ agentId: 'claude-code', model: null, effort: null }, inherited, claude),
+    ).toEqual({ agentId: 'claude-code', model: 'opus', effort: 'high' })
+
+    // Explicit step model override wins and does not carry the inherited model's effort.
+    expect(
+      resolveStepPick({ agentId: 'claude-code', model: 'sonnet', effort: null }, inherited, claude),
+    ).toEqual({ agentId: 'claude-code', model: 'sonnet', effort: null })
+
+    // Cross-agent without the inherited model safely falls back to null (agent configured/default).
+    expect(
+      resolveStepPick({ agentId: 'codex', model: null, effort: null }, inherited, codex),
+    ).toEqual({ agentId: 'codex', model: null, effort: null })
+
+    // Cross-account agent listing the same model inherits it and carries effort down when needed.
+    expect(
+      resolveStepPick(
+        { agentId: 'claude-code~work', model: null, effort: null },
+        inherited,
+        claudeWork,
+      ),
+    ).toEqual({ agentId: 'claude-code~work', model: 'opus', effort: 'medium' })
+
+    // checkPick accepts omitted model/effort and returns the resolved pick.
+    const sameChecked = checkPick(
+      { step: 'build', agent: 'claude-code', model: null, effort: null, reason: 'inherit' },
+      STEP,
+      TASK,
+      agents,
+      () => true,
+      0,
+      inherited,
+    )
+    expect(sameChecked.lines.every((l) => l.ok)).toBe(true)
+    expect(sameChecked.resolved).toEqual({ agentId: 'claude-code', model: 'opus', effort: 'high' })
+
+    const crossChecked = checkPick(
+      { step: 'build', agent: 'codex', model: null, effort: null, reason: 'use codex default' },
+      STEP,
+      TASK,
+      agents,
+      () => true,
+      0,
+      inherited,
+    )
+    expect(crossChecked.lines.every((l) => l.ok)).toBe(true)
+    expect(crossChecked.resolved).toEqual({ agentId: 'codex', model: null, effort: null })
+
+    // Invalid explicit model override is still rejected.
+    const badExplicit = checkPick(
+      { step: 'build', agent: 'codex', model: 'opus', effort: null, reason: 'invalid' },
+      STEP,
+      TASK,
+      agents,
+      () => true,
+      0,
+      inherited,
+    )
+    expect(badExplicit.lines.find((l) => l.check === 'model')?.ok).toBe(false)
+
+    // Review conflict check runs against the resolved inherited model.
+    const reviewStep: WorkflowStep = { ...STEP, id: 'review', reviewOf: ['build'] }
+    const reviewedTask = {
+      ...TASK,
+      workflow: { steps: [STEP, reviewStep] },
+      rounds: [{ stepId: 'build', by: { agentId: 'claude-code', model: 'opus', effort: 'high' } }],
+    } as unknown as TaskRecord
+    const reviewSame = checkPick(
+      { step: 'review', agent: 'claude-code', model: null, effort: null, reason: 'same' },
+      reviewStep,
+      reviewedTask,
+      agents,
+      () => true,
+      0,
+      inherited,
+    )
+    expect(reviewSame.lines.find((l) => l.check === 'review')?.ok).toBe(false)
+
+    // factsFor exposes the inherited pick for the picking agent.
+    const facts = factsFor(
+      TASK,
+      [STEP],
+      agents,
+      () => true,
+      () => [],
+      new Map(),
+      inherited,
+    )
+    expect(facts.task.inherited).toEqual(inherited)
   })
 })

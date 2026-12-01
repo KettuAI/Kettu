@@ -37,6 +37,7 @@ import { t } from '../i18n'
 import type { WorkflowCatalog } from '../marketplace/community'
 import { JsonFile, writeFileAtomic, type LogFn, type Migration } from '../storage'
 import { parseWorkflow, problemText, toolProblems, workflowHash } from './format'
+import { mergeWorkflowOptions } from './host-agents'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 
 export const SUGGESTIONS_VERSION = 1
@@ -358,6 +359,14 @@ export interface SuggestionsDeps {
   sessions: {
     agentOf(sessionId: string): AgentId | null
     projectOf(sessionId: string): string | null
+    /**
+     * The model and reasoning-effort options inherited from `sessionId` for `agentId`, checked
+     * for compatibility with `agentId`.
+     */
+    optionsOf?(
+      sessionId: string,
+      agentId: AgentId,
+    ): Promise<Record<string, string | boolean>> | Record<string, string | boolean>
     /** Tells the session's agent what the user answered on a card, which is no message of theirs. */
     tell(sessionId: string, text: string): Promise<void>
   }
@@ -1042,6 +1051,8 @@ export class WorkflowSuggestions {
     const projectPath = this.deps.sessions.projectOf(record.sessionId)
     if (!projectPath) throw notFound(t('workflow.noProject'))
     const agentId = first.agentId ?? this.deps.sessions.agentOf(record.sessionId) ?? record.agentId
+    const inherited = (await this.deps.sessions.optionsOf?.(record.sessionId, agentId)) ?? {}
+    const options = mergeWorkflowOptions(null, agentId, inherited, first.options ?? {})
     const params = {
       projectPath,
       text: record.task,
@@ -1049,7 +1060,7 @@ export class WorkflowSuggestions {
       pace: record.pace,
       ...(record.paceReason ? { paceReason: record.paceReason } : {}),
       agentId,
-      options: { ...(first.options ?? {}) },
+      options,
     }
     const from = { sessionId: record.sessionId }
     const source = record.source

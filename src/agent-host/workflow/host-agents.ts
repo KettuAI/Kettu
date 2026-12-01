@@ -3,20 +3,63 @@
 // Marketplace; and the option values a pick starts a session with.
 
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
+import { carriedLevel } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { StepPick } from '@shared/workflow'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
 import type { WorkflowAgent, WorkflowModel } from './picks'
+
+/** Standard model and reasoning-effort option ids used when AgentOptions are not cached yet. */
+export function fallbackOptionIds(agentId: AgentId): { model: string; level: string | null } {
+  switch (harnessOf(agentId)) {
+    case 'claude-code':
+      return { model: 'model', level: 'effort' }
+    case 'codex':
+      return { model: 'model', level: 'reasoning_effort' }
+    case 'pi':
+      return { model: 'model', level: 'thought_level' }
+    default:
+      return { model: 'model', level: null }
+  }
+}
 
 export function modelOption(options: AgentOptions | null): ConfigOption | undefined {
   return options?.config.find((o) => o.category === 'model' && o.type === 'select')
 }
 
-function levelOption(options: AgentOptions | null, model: string | null): ConfigOption | undefined {
-  const own = model === null ? undefined : options?.levels[model]
-  return own ?? options?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
+function genericLevelOption(options: AgentOptions | null): ConfigOption | undefined {
+  return options?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
+}
+
+/**
+ * The effort option known to belong to `model`: its own cached entry, or the generic cached one
+ * only when `model` is the agent's cached default (or when the agent exposes no model option).
+ */
+export function ownLevelOption(
+  options: AgentOptions | null,
+  model: string | null,
+): ConfigOption | undefined {
+  const modelOpt = modelOption(options)
+  if (!modelOpt) return genericLevelOption(options)
+  if (model === null) return undefined
+  return (
+    options?.levels[model] ?? (model === modelOpt.value ? genericLevelOption(options) : undefined)
+  )
+}
+
+function levelOptionId(
+  options: AgentOptions | null,
+  agentId: AgentId,
+  model: string | null,
+): string | null {
+  return (
+    ownLevelOption(options, model)?.id ??
+    genericLevelOption(options)?.id ??
+    fallbackOptionIds(agentId).level
+  )
 }
 
 function choicesOf(option: ConfigOption | undefined): string[] | null {
@@ -64,7 +107,7 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
         apiKey,
         kettu: status.kettuServer?.runs !== false,
         models,
-        efforts: choicesOf(levelOption(options, null)),
+        efforts: choicesOf(genericLevelOption(options)),
         limits: (value: string | null) => {
           const selected = modelOptionForValue(model, value)
           return selected ? limitsForModel(status.limits, selected) : [...status.limits]
@@ -78,16 +121,57 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
     })
 }
 
-/** The option values that start the agent with the pick's model and effort. */
+/** Valid remembered model and effort options for `agentId`, used as safe fallback when omitted. */
+function configuredFallbackOptions(options: AgentOptions | null): Record<string, string> {
+  if (!options) return {}
+  const out: Record<string, string> = {}
+  const model = modelOption(options)
+  const rememberedModel = model ? options.remembered[model.id] : undefined
+  const validRememberedModel =
+    model && typeof rememberedModel === 'string' && isConfigValue(model, rememberedModel)
+      ? rememberedModel
+      : null
+  if (model && validRememberedModel !== null) out[model.id] = validRememberedModel
+  const effectiveModel =
+    validRememberedModel ?? (typeof model?.value === 'string' ? model.value : null)
+  const level = ownLevelOption(options, effectiveModel)
+  const rememberedLevel = level ? options.remembered[level.id] : undefined
+  if (level && typeof rememberedLevel === 'string') {
+    const carried = carriedLevel(level, rememberedLevel)
+    if (carried !== null) out[level.id] = carried
+  }
+  return out
+}
+
+/**
+ * The option values that start the agent with the pick's model and effort.
+ * When `pick.model` is null, falls back to the agent's valid remembered model/effort if any,
+ * leaving them unset otherwise so the agent's own default applies.
+ */
 export function optionsOfPick(
   options: AgentOptions | null,
   pick: StepPick,
 ): Record<string, string> {
   const out: Record<string, string> = {}
   const model = modelOption(options)
-  if (model && pick.model !== null) out[model.id] = pick.model
-  const level = levelOption(options, pick.model)
-  if (level && pick.effort !== null) out[level.id] = pick.effort
+  const fallback = fallbackOptionIds(pick.agentId)
+  if (pick.model !== null) {
+    out[model?.id ?? fallback.model] = pick.model
+  } else {
+    Object.assign(out, configuredFallbackOptions(options))
+  }
+  if (pick.effort !== null) {
+    const targetModel =
+      pick.model ?? (model && typeof out[model.id] === 'string' ? out[model.id]! : null)
+    const ownLevel = ownLevelOption(options, targetModel)
+    if (ownLevel && ownLevel.choices && ownLevel.choices.length > 0) {
+      const carried = carriedLevel(ownLevel, pick.effort)
+      if (carried !== null) out[ownLevel.id] = carried
+    } else {
+      const levelId = levelOptionId(options, pick.agentId, targetModel)
+      if (levelId !== null) out[levelId] = pick.effort
+    }
+  }
   return out
 }
 
@@ -98,15 +182,130 @@ export function pickOfOptions(
   values: Record<string, string | boolean>,
 ): StepPick {
   const model = modelOption(options)
-  const chosen = model ? values[model.id] : undefined
+  const fallback = fallbackOptionIds(agentId)
+  const modelId = model?.id ?? fallback.model
+  const chosen = values[modelId]
   const modelValue =
     typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
-  const level = levelOption(options, modelValue)
-  const effort = level ? values[level.id] : undefined
+  const ownLevel = ownLevelOption(options, modelValue)
+  const levelId = levelOptionId(options, agentId, modelValue)
+  const effort = levelId ? values[levelId] : undefined
   return {
     agentId,
     model: modelValue,
     effort:
-      typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
+      typeof effort === 'string'
+        ? effort
+        : typeof ownLevel?.value === 'string'
+          ? ownLevel.value
+          : null,
   }
+}
+
+/**
+ * Merges inherited main-session options with explicit start options.
+ * Explicit values always win. When explicit options override the model to a different value
+ * without specifying an effort, inherited effort values are dropped so the overridden model uses
+ * its own default instead of an incompatible level.
+ */
+export function mergeWorkflowOptions(
+  options: AgentOptions | null,
+  agentId: AgentId,
+  inherited: Readonly<Record<string, string | boolean>>,
+  explicit: Readonly<Record<string, string | boolean>>,
+): Record<string, string | boolean> {
+  if (Object.keys(inherited).length === 0) return { ...explicit }
+  const fallback = fallbackOptionIds(agentId)
+  const modelId = modelOption(options)?.id ?? fallback.model
+  const levelIds = new Set<string>(
+    [...(options?.config ?? []), ...Object.values(options?.levels ?? {})]
+      .filter((o) => o.category === 'thought_level')
+      .map((o) => o.id),
+  )
+  if (fallback.level) levelIds.add(fallback.level)
+  const explicitModel = explicit[modelId]
+  const inheritedModel = inherited[modelId]
+  const modelOverridden =
+    typeof explicitModel === 'string' &&
+    typeof inheritedModel === 'string' &&
+    explicitModel !== inheritedModel
+  const out: Record<string, string | boolean> = {}
+  for (const [id, value] of Object.entries(inherited)) {
+    if (modelOverridden && levelIds.has(id)) continue
+    out[id] = value
+  }
+  return { ...out, ...explicit }
+}
+
+/**
+ * Computes the model and reasoning-effort options inherited from a source session for a workflow
+ * starting on `targetAgentId`.
+ * - Same agent: inherits the source session's selected model and effort (never permission mode).
+ * - Different agent: inherits the source model only when the target agent's model list explicitly
+ *   offers it (never cross-harness `default`), adapting effort via `carriedLevel`; otherwise falls
+ *   back safely to the target agent's valid remembered options (or empty for its default).
+ */
+export function workflowOptionsFromConfig(
+  sourceAgentId: AgentId,
+  sourceConfig: readonly ConfigOption[],
+  sourceModelFallback: string | null,
+  targetAgentId: AgentId,
+  targetOptions: AgentOptions | null,
+): Record<string, string | boolean> {
+  const sourceModelOpt = sourceConfig.find((o) => o.category === 'model' && o.type === 'select')
+  const sourceLevelOpt = sourceConfig.find(
+    (o) => o.category === 'thought_level' && o.type === 'select',
+  )
+  const sourceModel =
+    typeof sourceModelOpt?.value === 'string' ? sourceModelOpt.value : sourceModelFallback
+  const sourceEffort = typeof sourceLevelOpt?.value === 'string' ? sourceLevelOpt.value : null
+
+  const targetModelOpt = modelOption(targetOptions)
+
+  if (targetAgentId === sourceAgentId) {
+    if (
+      sourceModel !== null &&
+      targetModelOpt?.choices &&
+      targetModelOpt.choices.length > 0 &&
+      !targetModelOpt.choices.some((choice) => choice.value === sourceModel)
+    ) {
+      return configuredFallbackOptions(targetOptions)
+    }
+    const out: Record<string, string | boolean> = {}
+    const fallback = fallbackOptionIds(targetAgentId)
+    if (sourceModel !== null) {
+      const modelId = sourceModelOpt?.id ?? targetModelOpt?.id ?? fallback.model
+      out[modelId] = sourceModel
+    }
+    if (sourceEffort !== null) {
+      const targetLevel = ownLevelOption(targetOptions, sourceModel)
+      if (targetLevel?.choices && targetLevel.choices.length > 0) {
+        const carried = carriedLevel(targetLevel, sourceEffort)
+        if (carried !== null) out[targetLevel.id] = carried
+      } else {
+        const levelId =
+          sourceLevelOpt?.id ?? levelOptionId(targetOptions, targetAgentId, sourceModel)
+        if (levelId !== null) out[levelId] = sourceEffort
+      }
+    }
+    return out
+  }
+
+  const sameHarness = harnessOf(targetAgentId) === harnessOf(sourceAgentId)
+  const canInheritModel =
+    sourceModel !== null &&
+    (sourceModel !== 'default' || sameHarness) &&
+    (targetModelOpt?.choices?.some((choice) => choice.value === sourceModel) ?? false)
+
+  if (canInheritModel && targetModelOpt) {
+    const out: Record<string, string | boolean> = { [targetModelOpt.id]: sourceModel }
+    if (sourceEffort !== null) {
+      const targetLevel = ownLevelOption(targetOptions, sourceModel)
+      const carried = carriedLevel(targetLevel, sourceEffort)
+      if (targetLevel && carried !== null) out[targetLevel.id] = carried
+    }
+    return out
+  }
+
+  return configuredFallbackOptions(targetOptions)
 }
