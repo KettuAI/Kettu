@@ -8,7 +8,8 @@
 // token fields, offline JWT decode, or `agy`'s own local log files.
 
 import { execFile } from 'node:child_process'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AgyFolderProbe, AgyKeychainProbe } from '@shared/agent-host'
@@ -32,7 +33,10 @@ const AGY_KEYRING_SERVICE = 'gemini'
 const AGY_KEYRING_ACCOUNT = 'antigravity'
 const MAX_TOKEN_FILE_BYTES = 1024 * 1024
 const MAX_LOG_READ_BYTES = 64 * 1024
+const MAX_LOG_CANDIDATES_PER_KIND = 6
 const KEYCHAIN_READ_TIMEOUT_MS = 10_000
+const LOG_FILENAME_TS_RE = /(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})/
+const GLOG_LINE_TS_RE = /^[IWEF](\d{2})(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?\s/
 
 /**
  * Ambient auth and gateway variables that can hijack or corrupt an isolated Antigravity OAuth
@@ -83,6 +87,11 @@ export interface AgyTokenSummary {
 export interface AgyLogIdentity {
   email: string | null
   usesFileStorage: boolean | null
+}
+
+export interface AgyObservedIdentity extends AgyLogIdentity {
+  /** Opaque fingerprint of the local file/log state that produced this observation, or null. */
+  sourceKey: string | null
 }
 
 function pathMod(platform: Platform): path.PlatformPath {
@@ -408,13 +417,74 @@ export async function probeAntigravityFolder(
   }
 }
 
-/**
- * Parses `applyAuthResult: email=...` and file-token storage log markers from `agy acp` logs.
- * Used as a read-only identity fallback that never invokes OS keychain prompts.
- */
-export function parseAgyLogIdentity(logText: string): AgyLogIdentity {
+interface ParsedLogTimestamp {
+  year: number
+  month: number
+  timestampMs: number
+  raw: string
+}
+
+interface ParsedLogChunk extends AgyLogIdentity {
+  emailTimestampMs: number | null
+  storageTimestampMs: number | null
+}
+
+interface LogFileObservation extends AgyLogIdentity {
+  name: string
+  mtimeMs: number
+  size: number
+  filenameTs: ParsedLogTimestamp | null
+  emailSortMs: number | null
+  storageSortMs: number | null
+  emailSource: 'tail' | 'head' | null
+}
+
+function parseLogFilenameTimestamp(name: string): ParsedLogTimestamp | null {
+  const match = LOG_FILENAME_TS_RE.exec(name)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null
+  }
+  const timestampMs = new Date(year, month - 1, day, hour, minute, second).getTime()
+  if (!Number.isFinite(timestampMs)) return null
+  return {
+    year,
+    month,
+    timestampMs,
+    raw: `${match[1]}${match[2]}${match[3]}${match[4]}${match[5]}${match[6]}`,
+  }
+}
+
+function parseGlogLineTimestamp(line: string, refYear: number, refMonth: number): number | null {
+  const match = GLOG_LINE_TS_RE.exec(line)
+  if (!match) return null
+  const month = Number(match[1])
+  const day = Number(match[2])
+  const hour = Number(match[3])
+  const minute = Number(match[4])
+  const second = Number(match[5])
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null
+  }
+  const fracMs = match[6] ? Math.floor(Number(match[6].slice(0, 3).padEnd(3, '0'))) : 0
+  let year = refYear
+  if (refMonth === 12 && month === 1) year += 1
+  else if (refMonth === 1 && month === 12) year -= 1
+  const timestampMs = new Date(year, month - 1, day, hour, minute, second, fracMs).getTime()
+  return Number.isFinite(timestampMs) ? timestampMs : null
+}
+
+function parseAgyLogChunk(logText: string, refYear?: number, refMonth?: number): ParsedLogChunk {
   let email: string | null = null
+  let emailTimestampMs: number | null = null
   let usesFileStorage: boolean | null = null
+  let storageTimestampMs: number | null = null
   const lines = logText.split(/\r?\n/)
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!
@@ -425,49 +495,281 @@ export function parseAgyLogIdentity(logText: string): AgyLogIdentity {
           .slice(idx + 'applyAuthResult: email='.length)
           .split(/\s+/)[0]
           ?.replace(/^["',;]+|["',;]+$/g, '')
-        email = cleanEmail(raw)
+        const cleaned = cleanEmail(raw)
+        if (cleaned) {
+          email = cleaned
+          if (refYear !== undefined && refMonth !== undefined) {
+            emailTimestampMs = parseGlogLineTimestamp(line, refYear, refMonth)
+          }
+        }
       }
     }
-    if (usesFileStorage === null && line.includes('composite_token_storage.go:')) {
-      if (line.includes('Using file-based token storage')) usesFileStorage = true
+    if (usesFileStorage === null) {
+      if (
+        line.includes('composite_token_storage.go:') &&
+        line.includes('Using file-based token storage')
+      ) {
+        usesFileStorage = true
+        if (refYear !== undefined && refMonth !== undefined) {
+          storageTimestampMs = parseGlogLineTimestamp(line, refYear, refMonth)
+        }
+      } else if (line.includes('auth.go:') && line.includes('authenticated via keyring')) {
+        usesFileStorage = false
+        if (refYear !== undefined && refMonth !== undefined) {
+          storageTimestampMs = parseGlogLineTimestamp(line, refYear, refMonth)
+        }
+      }
     }
     if (email !== null && usesFileStorage !== null) break
   }
+  return { email, usesFileStorage, emailTimestampMs, storageTimestampMs }
+}
+
+/**
+ * Parses `applyAuthResult: email=...` and file-token storage log markers from `agy` logs.
+ * Used as a read-only identity fallback that never invokes OS keychain prompts.
+ */
+export function parseAgyLogIdentity(logText: string): AgyLogIdentity {
+  const { email, usesFileStorage } = parseAgyLogChunk(logText)
   return { email, usesFileStorage }
 }
 
-/** Reads the newest `agy` log file under `<home>/.gemini/antigravity-cli/log` for observed identity. */
-export async function readAgyLogIdentity(
+function compareCandidateNames(a: string, b: string): number {
+  const tsA = parseLogFilenameTimestamp(a)?.raw ?? ''
+  const tsB = parseLogFilenameTimestamp(b)?.raw ?? ''
+  if (tsA !== tsB) return tsB.localeCompare(tsA)
+  return b.localeCompare(a)
+}
+
+async function readLogRange(
+  handle: Awaited<ReturnType<typeof open>>,
+  offset: number,
+  length: number,
+): Promise<string> {
+  const buffer = Buffer.allocUnsafe(length)
+  const { bytesRead } = await handle.read(buffer, 0, length, offset)
+  return buffer.subarray(0, bytesRead).toString('utf8')
+}
+
+async function inspectAgyLogFile(file: string, name: string): Promise<LogFileObservation | null> {
+  let info
+  try {
+    info = await stat(file)
+  } catch {
+    return null
+  }
+  if (!info.isFile() || info.size === 0) return null
+  const filenameTs = parseLogFilenameTimestamp(name)
+  const mtimeDate = new Date(info.mtimeMs)
+  const refYear = filenameTs?.year ?? mtimeDate.getFullYear()
+  const refMonth = filenameTs?.month ?? mtimeDate.getMonth() + 1
+
+  let email: string | null
+  let emailTimestampMs: number | null
+  let emailSource: 'tail' | 'head' | null = null
+  let usesFileStorage: boolean | null
+  let storageTimestampMs: number | null
+
+  if (info.size <= MAX_LOG_READ_BYTES) {
+    try {
+      const text = await readFile(file, 'utf8')
+      const parsed = parseAgyLogChunk(text, refYear, refMonth)
+      email = parsed.email
+      emailTimestampMs = parsed.emailTimestampMs
+      if (email !== null) emailSource = 'tail'
+      usesFileStorage = parsed.usesFileStorage
+      storageTimestampMs = parsed.storageTimestampMs
+    } catch {
+      return null
+    }
+  } else {
+    let handle: Awaited<ReturnType<typeof open>> | null = null
+    try {
+      handle = await open(file, 'r')
+      const tailText = await readLogRange(
+        handle,
+        Math.max(0, info.size - MAX_LOG_READ_BYTES),
+        MAX_LOG_READ_BYTES,
+      )
+      const tail = parseAgyLogChunk(tailText, refYear, refMonth)
+      email = tail.email
+      emailTimestampMs = tail.emailTimestampMs
+      if (email !== null) emailSource = 'tail'
+      usesFileStorage = tail.usesFileStorage
+      storageTimestampMs = tail.storageTimestampMs
+
+      // Long-lived `acp-server` logs grow past 64 KB while `applyAuthResult` is logged at startup;
+      // check the log head when the tail has no newer re-authentication event.
+      if (email === null || usesFileStorage === null) {
+        const headText = await readLogRange(handle, 0, MAX_LOG_READ_BYTES)
+        const head = parseAgyLogChunk(headText, refYear, refMonth)
+        if (email === null && head.email !== null) {
+          email = head.email
+          emailTimestampMs = head.emailTimestampMs
+          emailSource = 'head'
+        }
+        if (usesFileStorage === null && head.usesFileStorage !== null) {
+          usesFileStorage = head.usesFileStorage
+          storageTimestampMs = head.storageTimestampMs
+        }
+      }
+    } catch {
+      return null
+    } finally {
+      await handle?.close().catch(() => {})
+    }
+  }
+
+  const emailSortMs =
+    email === null ? null : (emailTimestampMs ?? filenameTs?.timestampMs ?? info.mtimeMs)
+  const storageSortMs =
+    usesFileStorage === null
+      ? null
+      : (storageTimestampMs ?? filenameTs?.timestampMs ?? info.mtimeMs)
+
+  return {
+    name,
+    mtimeMs: info.mtimeMs,
+    size: info.size,
+    filenameTs,
+    email,
+    usesFileStorage,
+    emailSortMs,
+    storageSortMs,
+    emailSource,
+  }
+}
+
+function pickNewerObservation(
+  a: LogFileObservation,
+  b: LogFileObservation,
+  key: 'emailSortMs' | 'storageSortMs',
+): LogFileObservation {
+  const sortA = a[key] ?? -1
+  const sortB = b[key] ?? -1
+  if (sortA !== sortB) return sortB > sortA ? b : a
+  const fileTsA = a.filenameTs?.timestampMs ?? -1
+  const fileTsB = b.filenameTs?.timestampMs ?? -1
+  if (fileTsA !== fileTsB) return fileTsB > fileTsA ? b : a
+  if (a.mtimeMs !== b.mtimeMs) return b.mtimeMs > a.mtimeMs ? b : a
+  return b.name.localeCompare(a.name) > 0 ? b : a
+}
+
+function hashIdentityValue(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 12)
+}
+
+interface AgyLogObservation extends AgyObservedIdentity {
+  observedAtMs: number | null
+  mtimeMs: number | null
+}
+
+async function readAgyLogObservation(
   home: string,
   platform: Platform = process.platform as Platform,
-): Promise<AgyLogIdentity> {
-  const dir = pathMod(platform).join(home, '.gemini', 'antigravity-cli', 'log')
+): Promise<AgyLogObservation> {
+  const p = pathMod(platform)
+  const dir = p.join(home, '.gemini', 'antigravity-cli', 'log')
   let entries: string[]
   try {
     entries = await readdir(dir)
   } catch {
-    return { email: null, usesFileStorage: null }
-  }
-  const candidates = entries
-    .filter((name) => name.endsWith('.log') && (name.startsWith('acp-') || name.startsWith('cli-')))
-    .sort()
-    .reverse()
-    .slice(0, 4)
-  for (const name of candidates) {
-    const file = pathMod(platform).join(dir, name)
-    try {
-      const info = await stat(file)
-      if (!info.isFile() || info.size === 0) continue
-      const buf = await readFile(file)
-      const slice =
-        buf.length > MAX_LOG_READ_BYTES ? buf.subarray(buf.length - MAX_LOG_READ_BYTES) : buf
-      const parsed = parseAgyLogIdentity(slice.toString('utf8'))
-      if (parsed.email !== null || parsed.usesFileStorage !== null) return parsed
-    } catch {
-      continue
+    return {
+      email: null,
+      usesFileStorage: null,
+      sourceKey: null,
+      observedAtMs: null,
+      mtimeMs: null,
     }
   }
-  return { email: null, usesFileStorage: null }
+  // Inspect the newest files of both `acp-*` and `cli-*` logs separately so a long history of
+  // `cli-*` logs never hides a newer `acp-*` sign-in log (or vice versa) without statting the
+  // entire log directory.
+  const acpCandidates = entries
+    .filter((name) => name.endsWith('.log') && name.startsWith('acp-'))
+    .sort(compareCandidateNames)
+    .slice(0, MAX_LOG_CANDIDATES_PER_KIND)
+  const cliCandidates = entries
+    .filter((name) => name.endsWith('.log') && name.startsWith('cli-'))
+    .sort(compareCandidateNames)
+    .slice(0, MAX_LOG_CANDIDATES_PER_KIND)
+  const candidates = [...acpCandidates, ...cliCandidates]
+  const inspected = (
+    await Promise.all(candidates.map((name) => inspectAgyLogFile(p.join(dir, name), name)))
+  ).filter((entry): entry is LogFileObservation => entry !== null)
+
+  let bestEmail: LogFileObservation | null = null
+  let bestStorage: LogFileObservation | null = null
+  for (const item of inspected) {
+    if (item.email !== null) {
+      bestEmail = bestEmail ? pickNewerObservation(bestEmail, item, 'emailSortMs') : item
+    }
+    if (item.usesFileStorage !== null) {
+      bestStorage = bestStorage ? pickNewerObservation(bestStorage, item, 'storageSortMs') : item
+    }
+  }
+
+  return {
+    email: bestEmail?.email ?? null,
+    usesFileStorage: bestStorage?.usesFileStorage ?? null,
+    sourceKey: bestEmail?.email
+      ? `log:${bestEmail.name}:${bestEmail.mtimeMs}:${bestEmail.size}:${bestEmail.emailSource ?? 'tail'}:${hashIdentityValue(bestEmail.email)}`
+      : null,
+    observedAtMs: bestEmail?.emailSortMs ?? null,
+    mtimeMs: bestEmail?.mtimeMs ?? null,
+  }
+}
+
+/** Reads the newest `agy` log files under `<home>/.gemini/antigravity-cli/log` for observed identity. */
+export async function readAgyLogIdentity(
+  home: string,
+  platform: Platform = process.platform as Platform,
+): Promise<AgyLogIdentity> {
+  const observed = await readAgyLogObservation(home, platform)
+  return { email: observed.email, usesFileStorage: observed.usesFileStorage }
+}
+
+/**
+ * Read-only identity lookup for the default Google Antigravity account. Never invokes OS keychain
+ * tools or prompts; combines the newest `agy` log observation with the local file-backed token
+ * when `agy` uses file storage (such as headless Linux servers) or holds a newer local token.
+ */
+export async function readDefaultAgyObservedIdentity(
+  home: string,
+  platform: Platform = process.platform as Platform,
+): Promise<AgyObservedIdentity> {
+  const tokenPath = antigravityTokenFile(home, platform)
+  const [log, tokenInfo, tokenSummary] = await Promise.all([
+    readAgyLogObservation(home, platform),
+    stat(tokenPath).catch(() => null),
+    readAgyTokenSummary(tokenPath),
+  ])
+
+  const tokenUsable = Boolean(tokenInfo?.isFile() && tokenSummary.usable && tokenSummary.email)
+  if (tokenUsable && tokenInfo && tokenSummary.email) {
+    const tokenMtimeMs = tokenInfo.mtimeMs
+    const latestLogTimeMs = Math.max(log.observedAtMs ?? 0, log.mtimeMs ?? 0)
+    const preferTokenFile =
+      log.usesFileStorage === true ||
+      log.email === null ||
+      (log.usesFileStorage !== false &&
+        (platform === 'linux'
+          ? tokenMtimeMs >= (log.mtimeMs ?? 0)
+          : tokenMtimeMs > latestLogTimeMs))
+    if (preferTokenFile) {
+      return {
+        email: tokenSummary.email,
+        usesFileStorage: true,
+        sourceKey: `token:${tokenMtimeMs}:${tokenInfo.size}:${hashIdentityValue(tokenSummary.email)}`,
+      }
+    }
+  }
+
+  return {
+    email: log.email,
+    usesFileStorage: log.usesFileStorage,
+    sourceKey: log.sourceKey,
+  }
 }
 
 // Read-only system keyring lookup (explicitly triggered only when the user opts to snapshot their
