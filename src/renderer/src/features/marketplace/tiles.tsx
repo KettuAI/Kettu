@@ -39,27 +39,39 @@ export function ItemTile({
   subject,
   size = 'row',
   quiet = false,
+  surface = 'default',
 }: {
   subject: TileSubject
   size?: TileSize
   quiet?: boolean
+  /** Neutral unified tile surface for compact popovers where saturated tiles would clash. */
+  surface?: 'default' | 'neutral'
 }) {
   const art = tileArt(subject)
   const site =
     !quiet && art.type === 'glyph' && subject.kind === 'mcp' ? (subject.site ?? null) : null
   const logo = useServerIcon(site)
   const sized = size === 'row' ? undefined : size
+  const neutral = surface === 'neutral'
+  const surfaceAttr = neutral ? 'neutral' : undefined
   if (art.type === 'image') {
     return (
-      <span aria-hidden className="ui-as-int-logo k-mkt-tile" data-size={sized} data-image="">
+      <span
+        aria-hidden
+        className="ui-as-int-logo k-mkt-tile"
+        data-size={sized}
+        data-surface={surfaceAttr}
+        data-image=""
+      >
         <SiteIconImage className="k-mkt-tile__logo" src={art.src} />
       </span>
     )
   }
   if (art.type === 'mark') {
     const { mark } = art
+    const filled = !neutral && Boolean(mark.tile)
     const style = {
-      ...(mark.tile ? { background: mark.tile } : {}),
+      ...(filled && mark.tile ? { background: mark.tile } : {}),
       '--mark-scale': mark.scale ?? 1,
     } as CSSProperties
     return (
@@ -67,10 +79,15 @@ export function ItemTile({
         aria-hidden
         className="ui-as-int-logo k-mkt-tile"
         data-size={sized}
-        data-filled={mark.tile ? '' : undefined}
+        data-surface={surfaceAttr}
+        data-filled={filled ? '' : undefined}
         style={style}
       >
-        <svg viewBox={mark.viewBox ?? '0 0 24 24'} fill={mark.ink} className="k-mkt-tile__mark">
+        <svg
+          viewBox={mark.viewBox ?? '0 0 24 24'}
+          fill={neutral ? (mark.neutralInk ?? mark.ink) : mark.ink}
+          className="k-mkt-tile__mark"
+        >
           {mark.paths.map((path) => (
             <path key={path.d} d={path.d} fill={path.fill} />
           ))}
@@ -80,14 +97,25 @@ export function ItemTile({
   }
   if (logo !== null) {
     return (
-      <span aria-hidden className="ui-as-int-logo k-mkt-tile" data-size={sized}>
+      <span
+        aria-hidden
+        className="ui-as-int-logo k-mkt-tile"
+        data-size={sized}
+        data-surface={surfaceAttr}
+      >
         {logo && <SiteIconImage className="k-mkt-tile__logo" src={logo} />}
       </span>
     )
   }
-  if (quiet) {
+  if (quiet || neutral) {
     return (
-      <span aria-hidden className="ui-as-int-logo k-mkt-tile" data-size={sized} data-quiet="">
+      <span
+        aria-hidden
+        className="ui-as-int-logo k-mkt-tile"
+        data-size={sized}
+        data-surface={surfaceAttr}
+        data-quiet={quiet ? '' : undefined}
+      >
         <Icon icon={art.icon} />
       </span>
     )

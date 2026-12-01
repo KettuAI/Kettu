@@ -203,8 +203,22 @@ vi.mock('@renderer/features/marketplace/model', () => ({
 }))
 
 vi.mock('@renderer/features/marketplace/tiles', () => ({
-  ItemTile: ({ subject }: { subject: { id: string } }) =>
-    createElement('span', { 'data-mock': 'item-tile', 'data-id': subject.id }),
+  ItemTile: ({
+    subject,
+    size,
+    surface,
+  }: {
+    subject: { id: string; name?: string | null }
+    size?: string
+    surface?: string
+  }) =>
+    createElement('span', {
+      'data-mock': 'item-tile',
+      'data-id': subject.id,
+      'data-name': subject.name ?? '',
+      'data-size': size ?? '',
+      'data-surface': surface ?? '',
+    }),
 }))
 
 vi.mock('@renderer/features/shell/glyph', () => ({
@@ -767,10 +781,19 @@ describe('ContextButton popover', () => {
     const rows = list!.findAll((el) => el.hasClass('kettu-ctx__mcp-row'))
     expect(rows).toHaveLength(5)
 
-    // Connected server shows status, tool count, tokens/turn, and dropdown actions.
+    // Connected server shows compact neutral tile, status dot, tool count, compact tokens/turn, and dropdown actions.
+    const tile = rows[0]!.find((el) => el.getAttribute('data-mock') === 'item-tile')
+    expect(tile?.getAttribute('data-size')).toBe('compact')
+    expect(tile?.getAttribute('data-surface')).toBe('neutral')
+    expect(tile?.getAttribute('data-name')).toBe('github')
+    expect(
+      rows[0]!.find((el) => el.hasClass('kettu-ctx__mcp-state-dot'))?.getAttribute('data-tone'),
+    ).toBe('on')
     expect(rows[0]!.textContent).toContain('github')
     expect(rows[0]!.textContent).toContain('Connected · 12 tools')
-    expect(rows[0]!.textContent).toContain('~1.5K tokens / turn')
+    expect(rows[0]!.textContent).toContain('~1.5K/turn')
+    const tokenEl = rows[0]!.find((el) => el.hasClass('kettu-ctx__mcp-tokens'))
+    expect(tokenEl?.getAttribute('title')).toBe('~1,500 tokens / turn')
     const reconnectBtn = rows[0]!.find((el) => el.textContent === 'Reconnect')
     const turnOffBtn = rows[0]!.find((el) => el.textContent === 'Turn off for this session')
     const openPageBtn = rows[0]!.find((el) => el.textContent === 'Open server page')
@@ -847,6 +870,40 @@ describe('ContextButton popover', () => {
     })
     expect(toggle!.getAttribute('aria-expanded')).toBe('false')
     expect(root.find((el) => el.hasClass('kettu-ctx__mcp-list'))).toBeNull()
+  })
+
+  it('uses native 3x3 TurnDots for starting servers and highlights heavy token counts neutrally', async () => {
+    mockMcpServers = [
+      makeServer({
+        serverId: 'srv-start',
+        name: 'supabase',
+        title: 'Supabase',
+        state: { state: 'starting' },
+        tools: null,
+        tokens: null,
+      }),
+      makeServer({
+        serverId: 'srv-heavy',
+        name: 'github',
+        title: 'GitHub',
+        tools: 46,
+        tokens: 32_140,
+      }),
+    ]
+    const root = await mountContextButton()
+    const toggle = root.find((el) => el.hasClass('kettu-ctx__mcp-toggle'))
+    await act(async () => {
+      toggle!.click()
+    })
+    const rows = root.findAll((el) => el.hasClass('kettu-ctx__mcp-row'))
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.find((el) => el.getAttribute('data-turn-dots') !== null)).not.toBeNull()
+    expect(rows[0]!.find((el) => el.getAttribute('data-mock') === 'spinner')).toBeNull()
+    expect(rows[0]!.textContent).toContain('Starting…')
+
+    const heavy = rows[1]!.find((el) => el.hasClass('kettu-ctx__mcp-tokens'))
+    expect(heavy?.getAttribute('data-heavy')).toBe('')
+    expect(heavy?.textContent).toBe('~32.1K/turn')
   })
 
   it('shows an attention dot on the collapsed header for active error, needs-sign-in, or held changes', async () => {
@@ -1030,8 +1087,12 @@ describe('ContextButton popover', () => {
     const partItemRowBlock = /\.kettu-ctx__part-items\s*>\s*li\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
     expect(partItemRowBlock).toContain('flex: none;')
 
+    const tileBlock = /\.k-mkt-tile\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(tileBlock).toContain('display: grid;')
+    expect(tileBlock).toContain('place-items: center;')
+
     const mcpListBlock = /\.kettu-ctx__mcp-list\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
-    expect(mcpListBlock).toContain('max-height: calc(5 * 36px + 8px);')
+    expect(mcpListBlock).toContain('max-height: calc(5 * 44px + 8px);')
     expect(mcpListBlock).toContain('overflow-y: auto;')
     expect(mcpListBlock).toContain('overscroll-behavior: contain;')
 

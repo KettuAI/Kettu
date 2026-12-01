@@ -443,6 +443,11 @@
   --brand-figma-blue: #1abcfe;
   --brand-figma-green: #0acf83;
   --brand-chrome: #4285f4;
+  --brand-chrome-red: #ea4335;
+  --brand-chrome-yellow: #fbbc05;
+  --brand-chrome-green: #34a853;
+  --brand-chrome-blue: #1a73e8;
+  --brand-chrome-ring: #ffffff;
   --brand-gitlab: #fc6d26;
   --brand-clickhouse: #ffcc01;
   --brand-clickhouse-tile: #151515;
@@ -703,6 +708,9 @@
   --composer-chip: var(--bg-hover);
   --composer-chip-hover: rgb(0 0 0 / 6%);
   --composer-hover-fill: rgb(0 0 0 / 3%);
+  --ctx-mcp-tile: #f4f4f6;
+  --ctx-mcp-tile-ink: #45454b;
+  --ctx-mcp-tile-ring: rgb(0 0 0 / 8%);
   --composer-card: color-mix(in srgb, var(--bg-surface) 57.5%, var(--bg-app));
   --composer-panel: var(--bg-app);
   --composer-pop-shadow:
@@ -1198,6 +1206,9 @@
     --composer-chip: var(--bg-hover);
     --composer-chip-hover: rgb(255 255 255 / 9%);
     --composer-hover-fill: rgb(255 255 255 / 5%);
+    --ctx-mcp-tile: #252529;
+    --ctx-mcp-tile-ink: rgb(255 255 255 / 76%);
+    --ctx-mcp-tile-ring: rgb(255 255 255 / 10%);
     --composer-card: color-mix(in srgb, var(--bg-surface) 57.5%, var(--bg-app));
     --composer-panel: var(--bg-app);
     --composer-queue: #161618;
@@ -1667,6 +1678,9 @@
   --composer-chip: var(--bg-hover);
   --composer-chip-hover: rgb(255 255 255 / 9%);
   --composer-hover-fill: rgb(255 255 255 / 5%);
+  --ctx-mcp-tile: #252529;
+  --ctx-mcp-tile-ink: rgb(255 255 255 / 76%);
+  --ctx-mcp-tile-ring: rgb(255 255 255 / 10%);
   --composer-card: color-mix(in srgb, var(--bg-surface) 57.5%, var(--bg-app));
   --composer-panel: var(--bg-app);
   --composer-queue: #161618;
@@ -1830,6 +1844,9 @@
   --composer-queue: light-dark(var(--bg-subtle), var(--shell-subtle));
   --composer-chip-hover: var(--bg-selected);
   --composer-hover-fill: color-mix(in srgb, var(--bg-hover) 75%, transparent);
+  --ctx-mcp-tile: var(--bg-subtle);
+  --ctx-mcp-tile-ink: var(--text-secondary);
+  --ctx-mcp-tile-ring: var(--border-subtle);
   --composer-pop-shadow: 0 0 0 0.5px var(--border-default), var(--elevation-popover);
   --composer-thumb: var(--bg-raised);
   --composer-thumb-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-thumb);

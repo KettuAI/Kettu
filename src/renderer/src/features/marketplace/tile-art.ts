@@ -51,6 +51,8 @@ export type TileSubject =
   | {
       kind: 'mcp'
       id: string
+      /** Optional local server name, used to infer bundled brand marks when `brand` is absent. */
+      name?: string | null
       brand: string | null
       /** The address a remote server connects to, whose site's icon stands for it. */
       site?: string | null
@@ -75,15 +77,17 @@ export type TileSubject =
       icon: string | null
     }
 
-export type TileSize = 'small' | 'row' | 'big'
+export type TileSize = 'small' | 'compact' | 'row' | 'big'
 
 export const serverSubject = (server: {
   id: string
+  name?: string | null
   brand: string | null
   spec?: McpSpec
 }): TileSubject => ({
   kind: 'mcp',
   id: server.id,
+  name: server.name ?? null,
   brand: server.brand,
   site: server.spec?.type === 'http' ? server.spec.url : null,
 })
@@ -259,6 +263,49 @@ function nameColor(name: string): string {
   return KETTU_PLUGIN_COLORS[hash % KETTU_PLUGIN_COLORS.length]!
 }
 
+// Known aliases and hostnames that map imported or local MCP servers to a bundled brand mark.
+const BRAND_ALIASES: Record<string, string> = {
+  'chrome-devtools': 'chrome',
+  'chrome-devtools-mcp': 'chrome',
+  githubcopilot: 'github',
+  postgres: 'postgresql',
+  mongo: 'mongodb',
+}
+
+function inferBrandToken(text: string | null | undefined): Mark | null {
+  if (!text) return null
+  const normalized = text.trim().toLowerCase()
+  if (!normalized) return null
+  const direct = brandMark(normalized) ?? brandMark(BRAND_ALIASES[normalized] ?? null)
+  if (direct) return direct
+  const segments = normalized.split(/[/:._-]+/).filter(Boolean)
+  for (const segment of segments) {
+    // Avoid mistaking `io.github.<owner>/...` registry prefixes for GitHub itself.
+    if (
+      segment === 'github' &&
+      normalized.startsWith('io.github.') &&
+      !normalized.startsWith('io.github.github/')
+    ) {
+      continue
+    }
+    const found = brandMark(segment) ?? brandMark(BRAND_ALIASES[segment] ?? null)
+    if (found) return found
+  }
+  return null
+}
+
+function inferBrandFromSite(site: string | null | undefined): Mark | null {
+  if (!site) return null
+  const host = URL.parse(site)?.hostname.toLowerCase()
+  if (!host) return null
+  const labels = host.split('.')
+  for (const label of labels) {
+    const found = brandMark(label) ?? brandMark(BRAND_ALIASES[label] ?? null)
+    if (found) return found
+  }
+  return null
+}
+
 export function tileArt(subject: TileSubject): Art {
   if (subject.kind === 'kettu-plugin') {
     if (subject.icon) return { type: 'image', src: subject.icon }
@@ -267,7 +314,11 @@ export function tileArt(subject: TileSubject): Art {
     return { type: 'glyph', icon: PuzzleIcon, color: nameColor(subject.name) }
   }
   if (subject.kind === 'mcp') {
-    const mark = brandMark(subject.brand)
+    const mark =
+      brandMark(subject.brand) ??
+      inferBrandToken(subject.name) ??
+      inferBrandToken(subject.id) ??
+      inferBrandFromSite(subject.site)
     if (mark) return { type: 'mark', mark }
     const glyph = SERVERS[subject.id]
     return glyph

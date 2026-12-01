@@ -54,7 +54,6 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -96,6 +95,7 @@ import { itemKey } from '@renderer/features/marketplace/model'
 import { ItemTile } from '@renderer/features/marketplace/tiles'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
+import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
@@ -718,7 +718,8 @@ function McpServersPart({
           <span className="kettu-ctx__title">{t('usage.mcp.title')}</span>
         )}
         <button type="button" className="kettu-ctx__mcp-manage" onClick={() => page(null)}>
-          {t('usage.mcp.manage')}
+          <span>{t('usage.mcp.manage')}</span>
+          <Glyph icon={ArrowRight01Icon} size={11} />
         </button>
       </div>
       {hasServers && expanded && (
@@ -746,7 +747,7 @@ function McpServersPart({
             title={idle ? undefined : t('usage.mcp.afterTurn')}
             onClick={use}
           >
-            {applying && <Spinner className="size-3" />}
+            {applying && <BackgroundDots className="size-3 text-current" />}
             {t('usage.mcp.useNow')}
           </button>
         </div>
@@ -808,15 +809,24 @@ function McpServerRow({
         : state.state === 'running'
           ? 'on'
           : 'idle'
+  const starting = !server.off && state.state === 'starting'
+  const heavyTokens = server.tokens !== null && server.tokens >= 20_000
   return (
     <li className="kettu-ctx__mcp-row" data-off={server.off ? '' : undefined}>
       <ItemTile
-        size="small"
-        subject={{ kind: 'mcp', id: server.serverId, brand: null, site: server.site }}
+        size="compact"
+        surface="neutral"
+        subject={{
+          kind: 'mcp',
+          id: server.serverId,
+          name: server.name,
+          brand: null,
+          site: server.site,
+        }}
       />
       <span className="kettu-ctx__mcp-name">
         <span className="kettu-ctx__mcp-title" title={server.title}>
-          {server.name}
+          <span className="kettu-ctx__mcp-title-text">{server.name}</span>
           {server.project && (
             <span className="kettu-ctx__mcp-project">{t('usage.mcp.project')}</span>
           )}
@@ -827,13 +837,22 @@ function McpServerRow({
           </span>
         ) : (
           <span className="kettu-ctx__mcp-facts" data-tone={tone} title={facts}>
-            {facts}
+            {starting ? (
+              <TurnDots phase="working" className="size-2.5" />
+            ) : (
+              <span className="kettu-ctx__mcp-state-dot" data-tone={tone} aria-hidden />
+            )}
+            <span className="kettu-ctx__mcp-facts-text">{facts}</span>
           </span>
         )}
       </span>
       {!server.off && server.tokens !== null && (
-        <span className="kettu-ctx__mcp-tokens">
-          {t('usage.mcp.perTurn', { tokens: tokens(server.tokens) })}
+        <span
+          className="kettu-ctx__mcp-tokens"
+          data-heavy={heavyTokens ? '' : undefined}
+          title={t('usage.mcp.perTurn', { tokens: exactCount(server.tokens) })}
+        >
+          {t('usage.mcp.perTurnShort', { tokens: tokens(server.tokens) })}
         </span>
       )}
       {server.off ? (
@@ -841,7 +860,7 @@ function McpServerRow({
           {t('usage.mcp.turnOn')}
         </button>
       ) : held ? (
-        <button type="button" className="kettu-ctx__mcp-act" onClick={review}>
+        <button type="button" className="kettu-ctx__mcp-act" data-tone="warn" onClick={review}>
           {t('usage.mcp.review')}
         </button>
       ) : state.state === 'needs-sign-in' && !server.project ? (

@@ -4,6 +4,8 @@
 export interface Mark {
   /** The mark's color, unless a path has its own. */
   ink: string
+  /** Color to draw the mark with on a neutral tile when `tile` is omitted (e.g. compact popovers). */
+  neutralInk?: string
   /** The tile's color behind a light mark; none for the plain tile with its edge. */
   tile?: string
   viewBox?: string
@@ -25,6 +27,7 @@ const MARKS = {
   },
   github: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--composer-strong)',
     tile: 'var(--brand-github)',
     paths: [
       {
@@ -42,6 +45,7 @@ const MARKS = {
   },
   linear: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--brand-linear)',
     scale: 0.9,
     tile: 'var(--brand-linear)',
     paths: [
@@ -78,6 +82,7 @@ const MARKS = {
   },
   sentry: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--composer-strong)',
     tile: 'var(--brand-sentry)',
     paths: [
       {
@@ -87,6 +92,7 @@ const MARKS = {
   },
   stripe: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--brand-stripe)',
     scale: 0.95,
     tile: 'var(--brand-stripe)',
     paths: [
@@ -106,16 +112,35 @@ const MARKS = {
   },
   vercel: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--composer-strong)',
     scale: 0.8,
     tile: 'var(--brand-vercel)',
     paths: [{ d: 'm12 1.608 12 20.784H0Z' }],
   },
   chrome: {
-    ink: 'var(--brand-chrome)',
-    scale: 0.95,
+    ink: 'currentColor',
+    viewBox: '0 0 48 48',
+    scale: 1.05,
     paths: [
       {
-        d: 'M12 0C8.21 0 4.831 1.757 2.632 4.501l3.953 6.848A5.454 5.454 0 0 1 12 6.545h10.691A12 12 0 0 0 12 0zM1.931 5.47A11.943 11.943 0 0 0 0 12c0 6.012 4.42 10.991 10.189 11.864l3.953-6.847a5.45 5.45 0 0 1-6.865-2.29zm13.342 2.166a5.446 5.446 0 0 1 1.45 7.09l.002.001h-.002l-5.344 9.257c.206.01.413.016.621.016 6.627 0 12-5.373 12-12 0-1.54-.29-3.011-.818-4.364zM12 16.364a4.364 4.364 0 1 1 0-8.728 4.364 4.364 0 0 1 0 8.728Z',
+        d: 'M23.31 47.99A24 24 0 0 1 3.57 11.41L14.13 29.70L24 24L33.87 29.70Z',
+        fill: 'var(--brand-chrome-green)',
+      },
+      {
+        d: 'M45.12 12.60A24 24 0 0 1 23.31 47.99L33.87 29.70L24 24L24 12.60Z',
+        fill: 'var(--brand-chrome-yellow)',
+      },
+      {
+        d: 'M3.57 11.41A24 24 0 0 1 45.12 12.60L24 12.60L24 24L14.13 29.70Z',
+        fill: 'var(--brand-chrome-red)',
+      },
+      {
+        d: 'M24 12.6A11.4 11.4 0 1 0 24 35.4A11.4 11.4 0 1 0 24 12.6Z',
+        fill: 'var(--brand-chrome-ring)',
+      },
+      {
+        d: 'M24 15A9 9 0 1 0 24 33A9 9 0 1 0 24 15Z',
+        fill: 'var(--brand-chrome-blue)',
       },
     ],
   },
@@ -171,6 +196,7 @@ const MARKS = {
   },
   miro: {
     ink: 'var(--brand-miro)',
+    neutralInk: 'var(--brand-miro-tile)',
     tile: 'var(--brand-miro-tile)',
     paths: [
       {
@@ -180,6 +206,7 @@ const MARKS = {
   },
   webflow: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--brand-webflow)',
     tile: 'var(--brand-webflow)',
     paths: [
       {
@@ -189,6 +216,7 @@ const MARKS = {
   },
   slack: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--composer-strong)',
     tile: 'var(--brand-slack)',
     paths: [
       {
@@ -230,6 +258,7 @@ const MARKS = {
   },
   discord: {
     ink: 'var(--brand-tile-ink)',
+    neutralInk: 'var(--brand-discord)',
     tile: 'var(--brand-discord)',
     paths: [
       {
