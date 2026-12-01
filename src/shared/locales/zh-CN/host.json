@@ -117,6 +117,10 @@
         "noChange": "找不到这次设置更改",
         "noUndo": "这次更改不能撤销"
       },
+      "ssh": {
+        "gone": "这个 SSH 请求已不再等待回答",
+        "answered": "这个 SSH 请求已经回答过了"
+      },
       "genui": {
         "gone": "这张交互卡片已不在这个会话里",
         "answered": "这张交互卡片已经提交或关闭了"
@@ -305,6 +309,10 @@
     "marketPublish": "想把 {{name}} 发布到 Kettu 市场",
     "marketUnlist": "想把 {{name}} 从 Kettu 市场下架",
     "settingsChange_other": "想修改 {{count}} 项设置",
+    "sshAccess_other": "请求 SSH 访问 {{count}} 台服务器",
+    "sshExec_other": "请求在 {{count}} 台服务器执行 SSH 命令",
+    "sshExecProd_other": "生产环境 SSH 命令待审核（{{count}} 台）",
+    "sshCanary": "SSH 试跑已完成，等待确认全量执行",
     "genui": "等待确认「{{title}}」",
     "routineCreate": "想新建定时任务「{{name}}」",
     "routineUpdate": "想修改定时任务「{{name}}」",
@@ -718,7 +726,10 @@
       "keepPlanning": "继续规划"
     },
     "allowEdit": "允许这次修改",
-    "acceptEdits": "允许本会话中的所有修改"
+    "acceptEdits": "允许本会话中的所有修改",
+    "allowSession": "本会话始终允许",
+    "allowSessionMode": "将本会话切换为{{mode}}模式",
+    "allowSessionDescription": "本会话中后续工具请求不再询问"
   },
   "content": {
     "audioTooLarge": "音频，{{size}}，太大，无法显示",
@@ -1823,6 +1834,8 @@
     "personNoReview": "由人完成的步骤不审核别的步骤",
     "personNoTools": "由人完成的步骤没有会话可以交付工具",
     "personNoRole": "由人完成的步骤没有智能体可以指定角色",
+    "personNoHost": "由人完成的步骤不能指定在另一台主机上执行",
+    "projectNeedsHost": "project 必须与同一步骤上的 host 搭配使用",
     "twoOutcomes": "交出结果的步骤至少要有两个结果",
     "outcomesMapping": "必须把步骤 id 映射到各自的结果",
     "outcomeNames": "必须把结果名映射到名称",

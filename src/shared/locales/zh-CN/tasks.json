@@ -142,6 +142,8 @@
     "noAgent": "没有允许 Auto 选的智能体。到「设置 › 智能体」里打开一个，或者固定一个。",
     "noPicker": "没有步骤交棒给它，需要你固定一个智能体。",
     "picking": "它在等前一步选人。",
+    "hostOffline": "主机“{{host}}”当前离线，重新连上后自动开始。",
+    "hostUnknown": "主机“{{host}}”未与这台电脑配对，请先配对或固定到其他主机。",
     "pin": "固定别的智能体…"
   },
   "stuckTitle": "{{step}} 卡住了",
@@ -169,10 +171,13 @@
     "confirm": "为这条需求固定",
     "auto": "改回 Auto",
     "onlySteps": "只有 Claude Code、Codex 和 Pi 的智能体能做步骤。",
-    "notYet": "已固定，但 {{agent}} 现在还接不了这一步。"
+    "notYet": "已固定，但 {{agent}} 现在还接不了这一步。",
+    "host": "主机",
+    "thisComputer": "这台电脑"
   },
   "flow": {
     "auto": "Auto",
+    "onHost": "在 {{host}}",
     "you": "你",
     "yourCall": "由你选结果",
     "youSendBack": "你退回",

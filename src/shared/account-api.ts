@@ -54,6 +54,22 @@ export interface ClientInfo {
   user?: string
 }
 
+/**
+ * Trims and strips control characters from a client display name, capping it to what the account
+ * service accepts without splitting UTF-16 surrogate pairs; returns null when nothing remains.
+ */
+export function normalizeClientName(name: string): string | null {
+  let kept = ''
+  for (const char of name.trim()) {
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue
+    if (kept.length + char.length > MAX_NAME) break
+    kept += char
+  }
+  kept = kept.trim()
+  return kept || null
+}
+
 /** Cuts each field to what the service takes. */
 export function clientInfo(info: ClientInfo): ClientInfo {
   const cut = (text: string, max: number): string => text.trim().slice(0, max) || 'unknown'
@@ -88,7 +104,7 @@ export interface Me {
 export interface AccountClient {
   /** The sign-in's id at the service. */
   id: string
-  kind: 'desktop' | 'daemon' | 'web' | 'ios'
+  kind: 'desktop' | 'daemon' | 'web' | 'ios' | 'android' | 'harmonyos'
   name: string
   /** The system it said it runs, as "macOS 26.1". */
   os: string
@@ -98,10 +114,24 @@ export interface AccountClient {
   current: boolean
 }
 
+/** 代签发 daemon 凭证的请求模式：`new` 严格校验设备额度，`existing` 用于存量已配对设备平滑补登。 */
+export type DaemonDelegationMode = 'new' | 'existing'
+
+/** 云端为 daemon 代签发的独立凭证与账号快照。 */
+export interface DelegatedDaemon {
+  familyId: string
+  accessToken: string
+  refreshToken: string
+  /** accessToken 过期时间（Unix 毫秒，已扣除时钟偏移余量）。 */
+  accessExpiresAt: number
+  account: Me['account']
+  subscription: string
+}
+
 /** The most signed-in clients read from one answer. */
 const MAX_CLIENTS = 200
 
-const CLIENT_KINDS: readonly string[] = ['desktop', 'daemon', 'web', 'ios']
+const CLIENT_KINDS: readonly string[] = ['desktop', 'daemon', 'web', 'ios', 'android', 'harmonyos']
 
 function clientOf(value: unknown): AccountClient | null {
   const client = record(value)
@@ -150,6 +180,8 @@ export class AccountServiceError extends Error {
     readonly reason: string | null = null,
     /** The interval `slow_down` asks for, in seconds. */
     readonly interval: number | null = null,
+    /** 当返回 `device_limit` 时附带的当前设备占用数与套餐上限。 */
+    readonly deviceLimit: { devices: number; maxDevices: number } | null = null,
   ) {
     super(message)
     this.name = 'AccountServiceError'
@@ -341,6 +373,74 @@ export class AccountApi {
       .filter((client): client is AccountClient => client !== null)
   }
 
+  /** Updates this signed-in client's display name at the account service. */
+  async updateCurrentClientName(accessToken: string, name: string): Promise<void> {
+    const normalized = normalizeClientName(name)
+    if (!normalized) return
+    await this.request('/api/v1/me/clients/current', {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ name: normalized }),
+    })
+  }
+
+  /** 以当前已登录客户端的身份为一台 daemon 代签发独立的 `kettu-daemon` 凭证。 */
+  async delegateDaemon(
+    accessToken: string,
+    info: ClientInfo,
+    mode: DaemonDelegationMode = 'new',
+  ): Promise<DelegatedDaemon> {
+    const body = await this.request('/api/v1/me/clients/daemon', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        client_info: clientInfo({ ...info, kind: 'daemon' }),
+        mode,
+      }),
+    })
+    const familyId = body?.familyId
+    const access_token = body?.access_token
+    const refresh_token = body?.refresh_token
+    const expires_in = body?.expires_in
+    const account = record(body?.account)
+    const subscription = record(body?.subscription)
+    const name = account?.name
+    const avatarUrl = account?.avatarUrl
+    if (
+      !isText(familyId) ||
+      !isText(access_token) ||
+      !isText(refresh_token) ||
+      typeof expires_in !== 'number' ||
+      !account ||
+      !isText(account.id) ||
+      !isText(account.email) ||
+      (name !== null && name !== undefined && typeof name !== 'string') ||
+      (avatarUrl !== null && avatarUrl !== undefined && typeof avatarUrl !== 'string') ||
+      !isText(subscription?.status)
+    ) {
+      throw this.unexpected('/api/v1/me/clients/daemon')
+    }
+    return {
+      familyId,
+      accessToken: access_token,
+      refreshToken: refresh_token,
+      accessExpiresAt: this.now() + Math.max(0, expires_in * 1000 - EXPIRY_MARGIN_MS),
+      account: {
+        id: account.id,
+        email: account.email,
+        name: typeof name === 'string' && name ? name : null,
+        avatarUrl: typeof avatarUrl === 'string' && avatarUrl ? avatarUrl : null,
+      },
+      subscription: subscription.status,
+    }
+  }
+
   /** Submits a problem report; the id it was given, such as KR-7F3K2Q. */
   async submitReport(accessToken: string, upload: ReportUpload): Promise<string> {
     const form = new FormData()
@@ -435,12 +535,17 @@ export class AccountApi {
       )
     }
     const message = body?.error_description ?? body?.message
+    const deviceLimit =
+      isCount(body?.devices) && isCount(body?.maxDevices)
+        ? { devices: body.devices, maxDevices: body.maxDevices }
+        : null
     throw new AccountServiceError(
       code,
       typeof message === 'string' ? message : code,
       response.status,
       isText(body?.reason) ? body.reason : null,
       typeof body?.interval === 'number' ? body.interval : null,
+      deviceLimit,
     )
   }
 

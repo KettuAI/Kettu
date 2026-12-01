@@ -4,13 +4,18 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // notifications, tray or browser, so what serves those is not answered; remote access is always on,
 // and so are its direct connections.
 
+import type { HostEvent } from '@shared/agent-host'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
+import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TerminalCall } from '@shared/terminal-agent'
+import type { SessionSnapshot } from '@shared/thread'
 import path from 'node:path'
 import type {
   AdminAnswer,
   BusySession,
   BusyTerminal,
+  DaemonClientMeta,
   DirectStatus,
   HostToMain,
   MainToHost,
@@ -32,13 +37,28 @@ import { resolveLocale, type Locale } from '@shared/locale'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { isDirectStatus, isPort } from '@shared/remote/address'
 import { deviceId, otherAccount, type NewDevice } from '@shared/remote/device'
-import { parseDiscoveryEvent, type DiscoveryRequestEvent } from '@shared/remote/discovery'
+import {
+  parseDiscoveredHosts,
+  parseDiscoveryEvent,
+  type DiscoveredHosts,
+  type DiscoveryRequestEvent,
+  type ReverseGrant,
+  type ReverseHost,
+} from '@shared/remote/discovery'
 import {
   parseJoined,
   type HostAdminEvent,
   type JoinedDevice,
   type JoinedVia,
 } from '@shared/remote/host-admin'
+import {
+  hostDisplayName,
+  parseHostPairingState,
+  parseHostStatus,
+  type HostPairingState,
+  type HostStatus as KnownHostStatus,
+  type SshAddress,
+} from '@shared/remote/hosts'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import { relayReport, type RelayReport, type RemoteStatus } from '@shared/remote/status'
@@ -46,8 +66,11 @@ import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { DirectSettings, SettingsFile } from '@shared/settings'
+import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
+import { dispatchRemoteBotSession, listRemoteBotTargets } from '../main/bot-remote-dispatch'
+import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { marketCallOf } from '../main/market-api'
@@ -59,6 +82,7 @@ import {
   type SettingsSection,
 } from '../main/settings-schema'
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
+import { DaemonHostPool } from './host-pool'
 import { PluginHost } from './plugin-host'
 import { ForkedHost, type HostTimings } from './forked-host'
 import { daemonUserAgent } from './update'
@@ -82,6 +106,8 @@ const REMOVE_TIMEOUT_MS = 10_000
 const DIRECT_WAIT_MS = 2_000
 /** How long a request to the remote host may take before it is answered with nothing, as in main. */
 const REQUEST_TIMEOUT_MS = 10_000
+/** 发现同账号在线主机的等待超时毫秒数。 */
+const DISCOVER_TIMEOUT_MS = 15_000
 /** How long probing latency to every official relay region may take. */
 const MEASURE_TIMEOUT_MS = 20_000
 const MAX_ACTIVITY = 500
@@ -143,6 +169,12 @@ export interface HostsOptions {
   settings(): SettingsFile
   /** The Marketplace's key store, values and OAuth sign-ins, which follows the agent host's init. */
   marketKeys(): MarketKeysPush
+  /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
+  sshVault?(): SshVaultSnapshot
+  /** Managed SSH secrets pushed strictly into agent-host memory at start and on change. */
+  sshSecrets?(): SshSecretsPush
+  /** Appends an SSH audit record emitted by agent-host to the host-local audit log. */
+  onSshAudit?(record: SshAuditRecord): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows the agent host's init. */
@@ -162,6 +194,12 @@ export interface HostsOptions {
   pluginThemes?(): void
   /** The host's X25519 private key, in base64, for the remote host alone. */
   privateKey: string
+  /** daemon 出向连接其他主机使用的独立设备 X25519 私钥（base64）；缺失时不启用出向客户端。 */
+  deviceKey?: string | null
+  /** daemon 出向连接在握手里声明的系统平台文本，缺省为 process.platform。 */
+  devicePlatform?: string
+  /** 获取当前账号访问令牌，供 Bot 远端桥 account_context 使用。 */
+  accessToken?(): Promise<string | null>
   /** Replaces the host's identity with a new key, as resetting remote access does; its private key. */
   newIdentity(): Promise<string>
   /** The Ed25519 seed the host signs in to the relay with, in base64; null without one. */
@@ -180,6 +218,8 @@ export interface HostsOptions {
   accountId?(): string | null
   /** The system's name for this computer, which devices show unless the owner names it. */
   hostName: string
+  /** daemon 主机的静态系统与用户元数据，供 remote-host 随 Welcome 下发。 */
+  daemonInfo?: DaemonClientMeta
   env: NodeJS.ProcessEnv
   timings?: HostTimings
   /** Answers an owner's call beyond its sessions, which a device made through the remote host. */
@@ -204,6 +244,13 @@ export class Hosts {
   private readonly deviceHost: ForkedHost<MainToDeviceHost, DeviceHostToMain>
   private readonly remote: ForkedHost<MainToRemoteHost, RemoteHostToMain>
   private readonly pluginHost: PluginHost
+  private readonly hostPool: DaemonHostPool
+  private remoteHosts: KnownHostStatus[] = []
+  private readonly hostsListeners = new Set<() => void>()
+  private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
+  private nextHostPair = 1
+  private wantsHostBridgeEvents = false
+  private wantsBotRemoteEvents = false
   private projects: string[] = []
   private authCommands: string[] = []
   private agentProcesses: ProcessId[] = []
@@ -292,6 +339,12 @@ export class Hosts {
       }),
       startMessages: () => [
         { type: 'host:market-keys', ...options.marketKeys() },
+        ...(options.sshVault
+          ? [{ type: 'host:ssh-vault' as const, vault: options.sshVault() }]
+          : []),
+        ...(options.sshSecrets
+          ? [{ type: 'host:ssh-secrets' as const, secrets: options.sshSecrets() }]
+          : []),
         { type: 'host:market-account', account: options.marketAccount() },
         { type: 'host:account', accountId: options.accountId?.() ?? null },
       ],
@@ -397,6 +450,64 @@ export class Hosts {
       timings: options.timings,
       ready: (socketPath) => this.agent.post({ type: 'host:plugin-port', socketPath }),
     })
+    this.hostPool = new DaemonHostPool({
+      warn: (message) => log.warn(message),
+      opened: (hostId) => {
+        const known = this.remoteHosts.find((host) => host.id === hostId)
+        const hostName = known ? hostDisplayName(known) : hostId
+        this.agent.post({
+          type: 'host:bot-remote-event',
+          event: { kind: 'host_online', hostId, hostName },
+        })
+        this.agent.post({
+          type: 'host:bridge-event',
+          event: { kind: 'host_online', hostId, hostName },
+        })
+      },
+      ended: (hostId) => {
+        this.agent.post({
+          type: 'host:bot-remote-event',
+          event: { kind: 'host_offline', hostId },
+        })
+        this.agent.post({
+          type: 'host:bridge-event',
+          event: { kind: 'host_offline', hostId },
+        })
+      },
+      event: (hostId, event) => {
+        if (!this.wantsBotRemoteEvents && !this.wantsHostBridgeEvents) return
+        const typed = event as HostEvent
+        if (typed?.type === 'session.summary') {
+          const summary = typed.summary
+          if (this.wantsBotRemoteEvents) {
+            this.agent.post({
+              type: 'host:bot-remote-event',
+              event: {
+                kind: 'session_update',
+                hostId,
+                sessionId: summary.id,
+                status: summary.status,
+                permissionCount: summary.permissionCount,
+                title: summary.title,
+                branch: summary.branch,
+                archivedAt: summary.archivedAt,
+              },
+            })
+          }
+          if (this.wantsHostBridgeEvents) {
+            this.agent.post({
+              type: 'host:bridge-event',
+              event: { kind: 'session_update', hostId, summary },
+            })
+          }
+        } else if (typed?.type === 'session.removed' && this.wantsHostBridgeEvents) {
+          this.agent.post({
+            type: 'host:bridge-event',
+            event: { kind: 'session_removed', hostId, sessionId: typed.sessionId },
+          })
+        }
+      },
+    })
     // Devices reach it through its direct connections, as in the desktop app, not a socket.
     this.remote = new ForkedHost<MainToRemoteHost, RemoteHostToMain>({
       log: remoteLog,
@@ -421,6 +532,18 @@ export class Hosts {
         terminal: this.initTerminal(),
         // The agent host's socket outlives its restarts, so a device's session finds it again.
         agentHostSocket: this.agent.socketPath ?? undefined,
+        ...(this.options.deviceKey
+          ? {
+              device: {
+                privateKey: this.options.deviceKey,
+                platform: this.options.devicePlatform ?? process.platform,
+                kind: 'daemon' as const,
+                browser: false,
+              },
+              reverseHosts: true,
+              ...(this.hostPool.socketPath ? { hostPortSocket: this.hostPool.socketPath } : {}),
+            }
+          : {}),
         sshPort: this.sshPort,
         relay: this.initRelay(),
         push: options.pushUrl,
@@ -428,6 +551,7 @@ export class Hosts {
         ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
         account: this.sentAccount(),
         discoverable: this.initDiscoverable(),
+        ...(options.daemonInfo ? { daemonInfo: options.daemonInfo } : {}),
       }),
       shutdownMessage: { type: 'remote-host:shutdown', reason: 'stopping' },
       readyType: 'remote-host:ready',
@@ -435,7 +559,9 @@ export class Hosts {
       onMessage: (message) => this.receiveRemote(message),
       onExit: () => {
         this.setRemoteStatus(null)
+        this.setRemoteHosts([])
         this.voidCodes()
+        this.failHostPairings('unreachable')
         this.discoveryGone()
         for (const answer of [...this.requests.values()]) answer(null)
       },
@@ -447,9 +573,17 @@ export class Hosts {
     return resolveLocale(this.settings().general.language, this.options.systemLocale)
   }
 
-  /** Starts the agent host, then the remote host on its socket; the terminal host waits. */
+  /** Starts the agent host and outbound host pool, then the remote host; the terminal host waits. */
   start(): void {
-    this.agent.ready().then(
+    const poolReady = this.options.deviceKey
+      ? this.hostPool.start().catch((error: unknown) => {
+          log.error(
+            `Outbound host pool could not start: ${(error as Error)?.message ?? String(error)}`,
+          )
+          return null
+        })
+      : Promise.resolve(null)
+    Promise.all([this.agent.ready(), poolReady]).then(
       () => this.remote.start(),
       () => log.error('Remote access does not start, since the agent host does not'),
     )
@@ -804,6 +938,16 @@ export class Hosts {
     this.agent.post({ type: 'host:market-keys', ...contents })
   }
 
+  /** Pushes updated Managed SSH topology snapshot to agent-host. */
+  sshVaultChanged(vault: SshVaultSnapshot): void {
+    this.agent.post({ type: 'host:ssh-vault', vault })
+  }
+
+  /** Pushes updated Managed SSH secrets directly into agent-host memory. */
+  sshSecretsChanged(secrets: SshSecretsPush): void {
+    this.agent.post({ type: 'host:ssh-secrets', secrets })
+  }
+
   /** Passes a change of the settings to the hosts that read it, as main does. */
   settingsChanged(changed: ReadonlySet<SettingsSection>): void {
     const settings = this.settings()
@@ -944,6 +1088,160 @@ export class Hosts {
     this.remote.post({ type: 'remote-host:pair-answer', codeId, add, name })
   }
 
+  /** 返回本 daemon 当前已配对的出向远端主机列表。 */
+  knownHosts(): KnownHostStatus[] {
+    return [...this.remoteHosts]
+  }
+
+  /** 统计已配对且未移除的出向远端主机总数与当前在线数。 */
+  remoteHostsSummary(): { total: number; online: number } {
+    const active = this.remoteHosts.filter((host) => !host.removed)
+    const open = new Set(this.hostPool.openHosts())
+    const online = active.filter(
+      (host) => open.has(host.id) || host.connection.state === 'online',
+    ).length
+    return { total: active.length, online }
+  }
+
+  /** 将发起双向配对的远端电脑保存为本 daemon 的出向主机，并返回本机设备凭证。 */
+  async addReverseHost(host: ReverseHost): Promise<ReverseGrant | 'unsupported' | null> {
+    if (!this.options.deviceKey) return 'unsupported'
+    const answer = await this.request((requestId) => ({
+      type: 'remote-host:add-reverse-host',
+      requestId,
+      host,
+    }))
+    if (answer?.type !== 'remote-host:reverse-host') return null
+    return answer.grant
+  }
+
+  /** 通过中继查询同 Kettu 账号下可配对的在线主机列表。 */
+  async discoverHosts(): Promise<DiscoveredHosts> {
+    if (!this.options.deviceKey) return { state: 'unavailable' }
+    if (this.remote.state !== 'ready') {
+      throw new ControlError('unavailable', 'Remote access is not running')
+    }
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:discover', requestId }),
+      DISCOVER_TIMEOUT_MS,
+    )
+    if (answer?.type !== 'remote-host:discovered') return { state: 'unavailable' }
+    return parseDiscoveredHosts(answer.result) ?? { state: 'unavailable' }
+  }
+
+  /** 通过配对链接发起出向主机配对。 */
+  pairHost(link: string, listener: (pairing: HostPairingState) => void): number {
+    return this.startHostPairing(listener, (pairId) => ({
+      type: 'remote-host:pair-host',
+      pairId,
+      link,
+      model: '',
+    }))
+  }
+
+  /** 通过同账号发现的 relayId 发起出向主机配对。 */
+  pairDiscoveredHost(relayId: string, listener: (pairing: HostPairingState) => void): number {
+    return this.startHostPairing(listener, (pairId) => ({
+      type: 'remote-host:pair-discovered',
+      pairId,
+      relayId,
+      model: '',
+    }))
+  }
+
+  /** 通过 SSH 地址添加远端主机。 */
+  addSshHost(address: SshAddress, listener: (pairing: HostPairingState) => void): number {
+    return this.startHostPairing(listener, (pairId) => ({
+      type: 'remote-host:add-ssh-host',
+      pairId,
+      address,
+      model: '',
+    }))
+  }
+
+  /** 确认或否认出向发现配对的 6 位核对码；reverse 为 true 时同步双向互加。 */
+  matchHostPairing(pairId: number, match: boolean, reverse = false): void {
+    if (!this.hostPairings.has(pairId)) {
+      throw new ControlError('not_found', 'This pairing is not active')
+    }
+    this.remote.post({
+      type: 'remote-host:pair-match',
+      pairId,
+      match,
+      ...(reverse ? { reverse: true } : {}),
+    })
+  }
+
+  /** 取消或关闭进行中的出向主机配对。 */
+  closeHostPairing(pairId: number): void {
+    if (this.hostPairings.delete(pairId)) {
+      this.remote.post({ type: 'remote-host:pair-host-close', pairId })
+    }
+  }
+
+  /** 移除一台已配对出向主机并断开连接，等待 remote-host 上报移除完成。 */
+  async removeHost(id: string): Promise<void> {
+    if (!this.options.deviceKey) {
+      throw new ControlError('unavailable', 'Outbound host pairing is not available')
+    }
+    if (this.remote.state !== 'ready') {
+      throw new ControlError('unavailable', 'Remote access is not running')
+    }
+    if (!this.remoteHosts.some((host) => host.id === id)) {
+      throw new ControlError('not_found', `No host ${id} is paired from this computer`)
+    }
+    const gone = (): boolean => !this.remoteHosts.some((host) => host.id === id)
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => settle(new ControlError('unavailable', 'The remote host did not report it removed')),
+        REMOVE_TIMEOUT_MS,
+      )
+      const listener = (): void => {
+        if (gone()) settle(null)
+        else if (this.remote.state !== 'ready') {
+          settle(new ControlError('unavailable', 'Remote access stopped'))
+        }
+      }
+      const settle = (error: Error | null): void => {
+        clearTimeout(timer)
+        this.hostsListeners.delete(listener)
+        if (error) reject(error)
+        else resolve()
+      }
+      this.hostsListeners.add(listener)
+      if (!this.remote.post({ type: 'remote-host:remove-host', id })) {
+        settle(new ControlError('unavailable', 'Remote access is not running'))
+      }
+    })
+  }
+
+  private startHostPairing(
+    listener: (pairing: HostPairingState) => void,
+    message: (pairId: number) => MainToRemoteHost,
+  ): number {
+    if (!this.options.deviceKey) {
+      throw new ControlError('unavailable', 'Outbound host pairing is not available')
+    }
+    const pairId = this.nextHostPair++
+    if (this.remote.state !== 'ready' || !this.remote.post(message(pairId))) {
+      throw new ControlError('unavailable', 'Remote access is not running')
+    }
+    this.hostPairings.set(pairId, listener)
+    return pairId
+  }
+
+  private failHostPairings(reason: 'unreachable'): void {
+    const listeners = [...this.hostPairings.values()]
+    this.hostPairings.clear()
+    for (const listener of listeners) listener({ state: 'failed', reason })
+  }
+
+  private setRemoteHosts(hosts: KnownHostStatus[]): void {
+    this.remoteHosts = hosts
+    this.hostPool.connections(hosts.length > 0 ? hosts : null)
+    for (const listener of [...this.hostsListeners]) listener()
+  }
+
   /** Direct connections as the remote host last reported them, or null while it is not running. */
   directStatus(): DirectStatus | null {
     return this.remoteStatus?.direct ?? null
@@ -1078,6 +1376,100 @@ export class Hosts {
     this.agent.post({ type: 'market-result', callId, answer })
   }
 
+  /** 执行来自 agent-host 的通用跨机调度桥调用并经 DaemonHostPool 路由至目标主机。 */
+  private async hostBridgeCall(callId: number, call: HostBridgeCall): Promise<void> {
+    let answer: HostBridgeAnswer
+    try {
+      answer = await handleHostBridgeCall({
+        call,
+        hosts: this.remoteHosts,
+        openHostIds: new Set(this.hostPool.openHosts()),
+        callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+      })
+    } catch (error) {
+      answer = {
+        ok: false,
+        code: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+    this.agent.post({ type: 'host-bridge-result', callId, answer })
+  }
+
+  /** 执行来自 agent-host 的 Bot 跨机调度桥调用，与桌面端主进程语义保持完全一致。 */
+  private async botRemoteCall(callId: number, call: BotRemoteCall): Promise<void> {
+    const answer = await this.runBotRemoteCall(call)
+    this.agent.post({ type: 'bot-remote-result', callId, answer })
+  }
+
+  private async runBotRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
+    if (call.kind === 'account_context') {
+      const accessToken = this.options.accessToken
+        ? await this.options.accessToken().catch(() => null)
+        : null
+      return {
+        ok: true,
+        data: {
+          hostId: this.hostName() || this.options.hostName,
+          accessToken,
+        },
+      }
+    }
+    const open = new Set(this.hostPool.openHosts())
+    if (call.kind === 'list_targets') {
+      const targets = await listRemoteBotTargets({
+        hosts: this.remoteHosts,
+        openHostIds: open,
+        callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+      })
+      return { ok: true, data: targets }
+    }
+    if (!open.has(call.hostId)) {
+      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
+    }
+    try {
+      if (call.kind === 'dispatch_session') {
+        const targetHost = this.remoteHosts.find((host) => host.id === call.hostId)
+        return await dispatchRemoteBotSession({
+          call,
+          host: targetHost,
+          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'send_session') {
+        await this.hostPool.call(call.hostId, 'sessions.queue', {
+          sessionId: call.sessionId,
+          content: [{ type: 'text', text: call.text }],
+        })
+        return { ok: true, data: null }
+      }
+      if (call.kind === 'archive_session') {
+        await this.hostPool.call(call.hostId, 'sessions.archive', {
+          sessionId: call.sessionId,
+          subSessions: true,
+        })
+        return { ok: true, data: null }
+      }
+      if (call.kind === 'read_session_reply') {
+        const snap = (await this.hostPool.call(call.hostId, 'sessions.snapshot', {
+          sessionId: call.sessionId,
+        })) as SessionSnapshot
+        const lastAgent = [...(snap.entries ?? [])]
+          .reverse()
+          .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
+        return {
+          ok: true,
+          data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
+        }
+      }
+      return { ok: false, code: 'failed', message: 'Unknown remote Bot call' }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
+      return { ok: false, code: offline ? 'offline' : 'failed', message }
+    }
+  }
+
   /** Runs an agent's terminal call on the terminal host, starting it on the first one. */
   private async terminalCall(callId: number, call: TerminalCall): Promise<void> {
     try {
@@ -1112,9 +1504,7 @@ export class Hosts {
       await this.terminal.ready()
       socketPath = this.terminal.socketPath
     } catch (error) {
-      log.warn(
-        `A device's terminal cannot open: the terminal host is ${(error as Error).message}`,
-      )
+      log.warn(`A device's terminal cannot open: the terminal host is ${(error as Error).message}`)
     }
     this.remote.post({ type: 'remote-host:terminal-socket', requestId, socketPath })
   }
@@ -1156,7 +1546,7 @@ export class Hosts {
   /** Stops the hosts as main does when the app quits: devices hear why before the agent host goes. */
   async stop(): Promise<void> {
     await Promise.all([
-      this.remote.stop().then(() => this.agent.stop()),
+      this.remote.stop().then(() => Promise.all([this.agent.stop(), this.hostPool.stop()])),
       this.terminal.stop(),
       this.deviceHost.stop(),
       this.pluginHost.stop(),
@@ -1199,6 +1589,29 @@ export class Hosts {
       case 'remote-host:open-device-port':
         if (Number.isSafeInteger(message.requestId)) void this.openDevices(message.requestId)
         break
+      case 'remote-host:open-host-port':
+        // Node.js 下 remote-host 直接连入 hostPortSocket，忽略 Electron transfer 协议请求。
+        break
+      case 'remote-host:hosts': {
+        const parsed = Array.isArray(message.hosts)
+          ? message.hosts.flatMap((entry) => {
+              const host = parseHostStatus(entry)
+              return host ? [host] : []
+            })
+          : []
+        this.setRemoteHosts(parsed)
+        break
+      }
+      case 'remote-host:host-pairing': {
+        const listener = this.hostPairings.get(message.pairId)
+        const parsed = parseHostPairingState(message.pairing)
+        if (!listener || !parsed) break
+        if (parsed.state === 'added' || parsed.state === 'failed') {
+          this.hostPairings.delete(message.pairId)
+        }
+        listener(parsed)
+        break
+      }
       case 'remote-host:discovery': {
         const event = parseDiscoveryEvent(message.event)
         if (!event) break
@@ -1219,6 +1632,8 @@ export class Hosts {
       case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:discovery-answer':
+      case 'remote-host:discovered':
+      case 'remote-host:reverse-host':
         this.requests.get(message.requestId)?.(message)
         break
       case 'remote-host:admin-call':
@@ -1248,6 +1663,11 @@ export class Hosts {
         break
       case 'host:market-oauth':
         this.options.marketOAuth?.(message.serverId, message.state)
+        break
+      case 'host:ssh-audit':
+        if (typeof message.record === 'object' && message.record !== null) {
+          this.options.onSshAudit?.(message.record)
+        }
         break
       case 'host:first-start':
         this.options.firstStart?.(message.harnesses)
@@ -1298,6 +1718,22 @@ export class Hosts {
         break
       case 'host:market-call':
         if (Number.isSafeInteger(message.callId)) void this.marketCall(message.callId, message.call)
+        break
+      case 'host:bridge-events':
+        this.wantsHostBridgeEvents = message.needed === true
+        break
+      case 'host:bridge-call':
+        if (Number.isSafeInteger(message.callId) && typeof message.call === 'object') {
+          void this.hostBridgeCall(message.callId, message.call)
+        }
+        break
+      case 'host:bot-remote-events':
+        this.wantsBotRemoteEvents = message.needed === true
+        break
+      case 'host:bot-remote-call':
+        if (Number.isSafeInteger(message.callId) && typeof message.call === 'object') {
+          void this.botRemoteCall(message.callId, message.call)
+        }
         break
       case 'host:settings-call':
         if (Number.isSafeInteger(message.callId)) {
@@ -1440,6 +1876,8 @@ export class Hosts {
   private agentExited(clean: boolean): void {
     // The plugins it woke are gone with it; its next process asks again.
     this.pluginHost.setWanted(false)
+    this.wantsHostBridgeEvents = false
+    this.wantsBotRemoteEvents = false
     // No turn of the agent host runs now, so none uses a device or a terminal.
     this.deviceHost.post({ type: 'device-host:turn-ended', sessionId: null })
     this.terminal.post({ type: 'terminal-host:turn-ended', sessionId: null })

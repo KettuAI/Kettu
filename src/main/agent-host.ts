@@ -59,6 +59,7 @@ import { electronNodeRuntime } from '@shared/node-runtime'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
+import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { isUpdateResumeSession, type UpdateResumeSession } from '@shared/update-resume'
 import agentHostPath from '../agent-host/index?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
@@ -116,6 +117,12 @@ export interface AgentHostDeps {
   settings(): HostSettings
   /** The Marketplace's key store, values and OAuth sign-ins, which follows init at each start. */
   marketKeys(): MarketKeysPush
+  /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
+  sshVault?(): SshVaultSnapshot
+  /** Managed SSH secrets pushed strictly into agent-host memory at start and on change. */
+  sshSecrets?(): SshSecretsPush
+  /** Appends an SSH audit record emitted by agent-host to the host-local audit log. */
+  onSshAudit?(record: SshAuditRecord): void
   /** The host asks to keep or clear a server's OAuth sign-in; main checks it against the settings. */
   onMarketOAuth?(serverId: unknown, state: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows init at each start. */
@@ -474,6 +481,10 @@ export class AgentHost {
         const onBattery = deps.onBattery?.() ?? null
         return [
           { type: 'host:market-keys', ...deps.marketKeys() },
+          ...(deps.sshVault ? [{ type: 'host:ssh-vault' as const, vault: deps.sshVault() }] : []),
+          ...(deps.sshSecrets
+            ? [{ type: 'host:ssh-secrets' as const, secrets: deps.sshSecrets() }]
+            : []),
           { type: 'host:market-account', account: deps.marketAccount() },
           { type: 'host:account', accountId: deps.accountId?.() ?? null },
           { type: 'host:color-mode', mode: deps.colorMode() },
@@ -550,6 +561,16 @@ export class AgentHost {
   /** The Marketplace's key store, whole; a host started later gets it too. */
   pushMarketKeys(contents: MarketKeysPush): void {
     this.host.post({ type: 'host:market-keys', ...contents })
+  }
+
+  /** Pushes the updated Managed SSH topology snapshot to agent-host. */
+  pushSshVault(vault: SshVaultSnapshot): void {
+    this.host.post({ type: 'host:ssh-vault', vault })
+  }
+
+  /** Pushes updated Managed SSH secrets directly into agent-host memory. */
+  pushSshSecrets(secrets: SshSecretsPush): void {
+    this.host.post({ type: 'host:ssh-secrets', secrets })
   }
 
   /** The window's color mode, after the system's or the user's choice changed it. */
@@ -1105,6 +1126,11 @@ export class AgentHost {
         break
       case 'host:market-oauth':
         this.deps.onMarketOAuth?.(message.serverId, message.state)
+        break
+      case 'host:ssh-audit':
+        if (typeof message.record === 'object' && message.record !== null) {
+          this.deps.onSshAudit?.(message.record)
+        }
         break
       case 'host:first-start':
         this.deps.onFirstStart?.(message.harnesses)

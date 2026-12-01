@@ -25,6 +25,7 @@ export const GUIDE_TOPICS = [
   'mcp',
   'bots',
   'genui',
+  'ssh',
 ] as const
 export type GuideTopic = (typeof GUIDE_TOPICS)[number]
 
@@ -43,6 +44,8 @@ export interface GuideFlags {
   memory: boolean
   /** The user lets agents type passwords and codes. */
   passwords: boolean
+  /** Managed SSH servers are enabled and configured on this host. */
+  ssh?: boolean
 }
 
 /** How a text points at another topic: a file or skill beside it, or the guide tool's topic. */
@@ -781,5 +784,30 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '(persists state locally), `submit(action, { label?, summary?, state?, payload? })`, `dismiss()`, ' +
       '`resize(heightPx)`, `onStateChange(fn)`, `onThemeChange(fn)`.\n' +
       '- Pass `height` (160..680 px, default 360) for initial height; auto-resizes via `ResizeObserver`.',
+  },
+  {
+    name: 'kettu-ssh',
+    topic: 'ssh',
+    on: (flags) => Boolean(flags.ssh),
+    description: () =>
+      'Use when inspecting logs or running commands on remote SSH servers managed by Kettu. ' +
+      'Prefer ssh_* tools over invoking host ssh in a local shell.',
+    body: () =>
+      '# Managed SSH Servers\n\n' +
+      'Kettu manages remote SSH targets locally on this host with encrypted Keychain credentials ' +
+      'that agents never see. Always prefer Kettu’s `ssh_*` tools over running raw `ssh` in a ' +
+      'local terminal.\n\n' +
+      '## Workflow\n' +
+      '1. Call `ssh_list_servers` first to discover server aliases, groups (`group:<name>`), ' +
+      'environment tiers (`standard` vs `production`), and whether host fingerprints are verified.\n' +
+      '2. Every new session starts with zero SSH access. Call `ssh_request_access` with the exact ' +
+      'target aliases or `group:<name>`, level (`read` or `exec`), and a concise reason. If it ' +
+      'returns `status: "pending"`, call it again with the exact same arguments to continue ' +
+      'waiting without opening a second card.\n' +
+      '3. Prefer `ssh_read_file` (SFTP read-only with `tailLines`) for inspecting remote logs and ' +
+      'configs.\n' +
+      '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
+      'commands, and batches over 3 servers always ask for confirmation (even in Full access) and ' +
+      'default to canary-first execution with automatic circuit breaking on error.',
   },
 ]

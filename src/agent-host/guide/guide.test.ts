@@ -60,6 +60,8 @@ describe("Kettu's own skills", () => {
       'kettu-bots',
       'kettu-genui',
     ])
+    expect(names({ ...ALL, ssh: true })).toContain('kettu-ssh')
+    expect(names({ ...ALL, ssh: false })).not.toContain('kettu-ssh')
   })
 
   // Every harness reads a skill's name and description from its YAML frontmatter.

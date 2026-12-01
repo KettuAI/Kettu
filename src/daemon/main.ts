@@ -37,6 +37,13 @@ import {
 import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
 import { markDebugRun, unmarkDebugRun } from './debug'
 import { changePort, directReport } from './direct'
+import {
+  addHostSsh,
+  discoveredHostsReport,
+  hostsReport,
+  pairHostDiscovered,
+  pairHostLink,
+} from './host-cli'
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
@@ -706,6 +713,14 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
       }
     }
 
+    case 'hosts':
+    case 'hosts-discover':
+    case 'hosts-add':
+    case 'hosts-pair':
+    case 'hosts-ssh':
+    case 'hosts-remove':
+      return remoteHosts(socket, command)
+
     case 'requests':
     case 'requests-add':
     case 'requests-reject':
@@ -949,5 +964,69 @@ async function requests(
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
     if (error instanceof ControlError) throw new Failure(error.message)
     throw error
+  }
+}
+
+/** `kettu hosts` 及其子命令：管理本 daemon 已配对的出向远端主机。 */
+async function remoteHosts(
+  socket: string,
+  command: Extract<
+    Command,
+    { kind: 'hosts' | 'hosts-discover' | 'hosts-add' | 'hosts-pair' | 'hosts-ssh' | 'hosts-remove' }
+  >,
+): Promise<number> {
+  if (
+    command.kind === 'hosts' ||
+    command.kind === 'hosts-discover' ||
+    command.kind === 'hosts-remove'
+  ) {
+    try {
+      if (command.kind === 'hosts') {
+        out(hostsReport(await callControl(socket, 'hosts.list', undefined)))
+      } else if (command.kind === 'hosts-discover') {
+        out(discoveredHostsReport(await callControl(socket, 'hosts.discover', undefined, 20_000)))
+      } else {
+        await callControl(socket, 'hosts.remove', { id: command.id })
+        out(`Removed the host ${command.id}.\n`)
+      }
+      return 0
+    } catch (error) {
+      if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+      if (error instanceof ControlError) throw new Failure(error.message)
+      throw error
+    }
+  }
+  let client: ControlClient
+  try {
+    client = await connectControl(socket)
+  } catch (error) {
+    if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+    throw error
+  }
+  const stop = new AbortController()
+  const abort = (): void => stop.abort()
+  process.once('SIGINT', abort)
+  const questions = terminalQuestions(process.stdin, process.stdout)
+  try {
+    const terminal = { write: out, ask: questions.ask }
+    if (command.kind === 'hosts-add') {
+      return await pairHostLink(client, command.link, terminal, stop.signal)
+    }
+    if (command.kind === 'hosts-pair') {
+      return await pairHostDiscovered(
+        client,
+        command.relayId,
+        command.reverse,
+        terminal,
+        stop.signal,
+      )
+    }
+    return await addHostSsh(client, command.address, terminal, stop.signal)
+  } catch (error) {
+    if (error instanceof ControlError) throw new Failure(error.message)
+    throw error
+  } finally {
+    questions.close()
+    process.off('SIGINT', abort)
   }
 }

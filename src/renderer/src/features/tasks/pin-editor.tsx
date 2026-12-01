@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { StepPick, TaskView } from '@shared/workflow'
+import { isLocalHostAlias, type StepPick, type TaskView } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -14,6 +14,7 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import type { AgentOptions } from '@shared/agent-host'
+import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { agentName } from '@renderer/stores/agents'
 import { canDoSteps } from './model'
@@ -70,32 +71,71 @@ export function PinEditor({
   onDone: () => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
-  const hostId = hostOfPath(view.projectPath)
+  const taskHostId = hostOfPath(view.projectPath)
+  const otherHosts = useOtherHosts()
+  const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
+  const step = view.workflow.steps.find((s) => s.id === stepId)
   const pinned = view.pins[stepId] ?? null
+  const initialHostSpec = pinned?.host ?? step?.host ?? null
+  const matchedInitialHost =
+    initialHostSpec && !isLocalHostAlias(initialHostSpec)
+      ? (otherHosts.find(
+          (h) =>
+            h.id === initialHostSpec ||
+            h.name.toLowerCase() === initialHostSpec.trim().toLowerCase(),
+        )?.id ?? initialHostSpec)
+      : ''
+  const [targetHost, setTargetHost] = useState<string>(matchedInitialHost)
+  const effectiveHostId =
+    targetHost === ''
+      ? taskHostId
+      : otherHosts.some((h) => h.id === targetHost)
+        ? targetHost
+        : taskHostId
   const [agentId, setAgentId] = useState<AgentId | null>(pinned?.agentId ?? null)
   const [values, setValues] = useState<OptionValues>(() =>
     pinned
-      ? valuesOf(optionsOn(useAgentOptionsStore.getState(), hostId)[pinned.agentId], pinned)
+      ? valuesOf(
+          optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[pinned.agentId],
+          pinned,
+        )
       : {},
   )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notYet, setNotYet] = useState<string | null>(null)
 
+  const showHostPicker =
+    taskHostId === null &&
+    (otherHosts.length > 0 || Boolean(step?.host && !isLocalHostAlias(step.host)))
+
   const send = async (pick: StepPick | null) => {
     if (pick && !canDoSteps(pick.agentId)) {
       setError(t('pin.onlySteps'))
       return
     }
+    const withHost: StepPick | null = pick
+      ? {
+          ...pick,
+          ...(targetHost !== ''
+            ? { host: targetHost }
+            : step?.host && !isLocalHostAlias(step.host)
+              ? { host: 'local' }
+              : {}),
+        }
+      : null
     setBusy(true)
     setError(null)
     setNotYet(null)
     try {
-      const next = await host('tasks.pin', { taskId: view.id, stepId, pick })
+      const next = await host('tasks.pin', { taskId: view.id, stepId, pick: withHost })
       useTasksStore.getState().receive(next, useTasksStore.getState().hosts[view.id] ?? null)
       // A pin kept for someone who cannot take the step yet stays open here, under the card's why.
-      if (pick && next.needs.some((need) => need.kind === 'blocked' && need.stepId === stepId)) {
-        setNotYet(t('pin.notYet', { agent: agentName(pick.agentId, hostId) }))
+      if (
+        withHost &&
+        next.needs.some((need) => need.kind === 'blocked' && need.stepId === stepId)
+      ) {
+        setNotYet(t('pin.notYet', { agent: agentName(withHost.agentId, effectiveHostId) }))
         return
       }
       onDone()
@@ -106,22 +146,46 @@ export function PinEditor({
     }
   }
 
-  const entryOf = (id: AgentId) => optionsOn(useAgentOptionsStore.getState(), hostId)[id]
+  const entryOf = (id: AgentId) => optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[id]
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
+        {showHostPicker && (
+          <select
+            aria-label={t('pin.host')}
+            value={targetHost}
+            onChange={(event) => {
+              setTargetHost(event.target.value)
+              setError(null)
+              setNotYet(null)
+            }}
+            className="h-7 max-w-44 truncate rounded-lg bg-(--thread-chip) px-2 text-hint text-(--thread-ink) outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
+          >
+            <option value="">{localHostLabel}</option>
+            {otherHosts.map((other) => (
+              <option key={other.id} value={other.id}>
+                {other.name}
+              </option>
+            ))}
+            {targetHost !== '' && !otherHosts.some((h) => h.id === targetHost) && (
+              <option value={targetHost}>{targetHost}</option>
+            )}
+          </select>
+        )}
         <span className="flex min-w-0 items-center rounded-lg bg-(--thread-chip)">
           <AgentMenu
             only={runsSteps}
             agentId={agentId}
             values={values}
-            hostId={hostId}
+            hostId={effectiveHostId}
             onChoose={(id, model) => {
               setAgentId(id)
               setError(null)
               setNotYet(null)
               const entry = entryOf(id)
-              const next = { ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}) }
+              const next = {
+                ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}),
+              }
               const option = modelOption(entry)
               if (option) {
                 if (model === null) delete next[option.id]

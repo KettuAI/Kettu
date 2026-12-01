@@ -43,6 +43,9 @@ const AFTER_END = new Set([
   'plugin_denial',
   'remote_delegation',
   'session_started',
+  'ssh_access',
+  'ssh_exec',
+  'ssh_alert',
   'genui',
 ])
 

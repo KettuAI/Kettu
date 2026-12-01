@@ -7,6 +7,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   accountComputers,
+  attachClientKinds,
   parseReverseHost,
   type DiscoveryRequestEvent,
   type ReverseGrant,
@@ -15,6 +16,7 @@ import {
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { HostPairingState } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
+import { BROWSER_FEATURE } from '@shared/remote/protocol'
 import {
   encodeRelayBytes,
   hostProfile,
@@ -65,12 +67,14 @@ async function setup(
     hostName?: string
     systemName?: string
     hostClientId?: string | null
+    relayClientId?: string
   } = {},
 ) {
   const relays = new FakeRelays()
   relays.accounts.set('host-token', 'account')
   relays.accounts.set('laptop-token', 'account')
   relays.accounts.set('stranger-token', 'another account')
+  if (options.relayClientId) relays.clientIds.set('host-token', options.relayClientId)
 
   const hostDir = tempDir()
   const hostKey = await generateKeyPair()
@@ -410,5 +414,207 @@ describe('pairing with a host of the account through the relay', () => {
       now,
     })
     expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
+  })
+
+  it('deduplicates an unpaired renamed host end-to-end when relay lists its clientId', async () => {
+    const family = '770e8400-e29b-41d4-a716-446655440000'
+    const t = await setup('laptop-token', {
+      hostName: 'company-windows',
+      systemName: 'DESKTOP-0N667TT',
+      hostClientId: family,
+      relayClientId: family,
+    })
+
+    const discovered = await t.client.discover(null)
+    expect(discovered).toEqual({
+      state: 'ok',
+      hosts: [
+        {
+          relayId: t.relayId,
+          publicKey: base64(t.hostKey.publicKey),
+          name: 'company-windows',
+          platform: 'darwin',
+          clientId: family,
+        },
+      ],
+    })
+    if (discovered.state !== 'ok') throw new Error('Expected ok discovery result')
+
+    const now = Date.now()
+    const clients = [
+      {
+        id: family,
+        kind: 'desktop',
+        name: 'DESKTOP-0N667TT',
+        os: 'Windows 11',
+        lastUsedAt: now - 15_000,
+        current: false,
+      },
+    ]
+    expect(
+      accountComputers({
+        listed: discovered.hosts,
+        known: [],
+        clients,
+        account: 'account',
+        now,
+      }),
+    ).toEqual([])
+    expect(attachClientKinds(discovered.hosts, clients)).toEqual([
+      { ...discovered.hosts[0], kind: 'desktop' },
+    ])
+  })
+
+  it('无头 daemon 出向连接不上报 BROWSER_FEATURE，且支持与桌面端双向反向配对', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set('daemon-token', 'account')
+    relays.accounts.set('desktop-token', 'account')
+
+    // 1. 构建无头 daemon 主机（含入向 server + 出向 browser: false 的 HostClient）
+    const daemonDir = tempDir()
+    const daemonHostKey = await generateKeyPair()
+    const daemonRelayKey = await importRelayKey(await newRelaySeed())
+    const daemonRelayId = await relayHostId(daemonRelayKey.publicKey)
+    const daemonEvents: DiscoveryRequestEvent[] = []
+    const daemonDiscovery = new DiscoveryRequests({ send: (event) => daemonEvents.push(event) })
+    const daemonDeviceKey = await generateKeyPair()
+    const daemonHosts = await HostStore.load(tempDir(), log)
+    const daemonClient = new HostClient({
+      key: daemonDeviceKey,
+      hosts: daemonHosts,
+      client: { kind: 'daemon', version: '1.0.0', platform: 'Linux' },
+      browser: false,
+      name: () => 'BuildBox',
+      changed: () => {},
+      pairing: () => {},
+      log,
+      account: () => 'account',
+      relay: {
+        main: MAIN,
+        token: () => 'daemon-token',
+        openSocket: relays.openSocket,
+        fetchJson: relays.fetchJson,
+      },
+      timeoutMs: 5000,
+    })
+    cleanups.push(() => daemonClient.stop())
+
+    // 校验无头 daemon 客户端的 hello 能力位不包含 BROWSER_FEATURE，而默认桌面端仍包含
+    expect(daemonClient.hello().features).not.toContain(BROWSER_FEATURE)
+    expect(daemonClient.hello().client.kind).toBe('daemon')
+
+    const daemonServer = new RemoteServer({
+      staticKey: daemonHostKey,
+      devices: await DeviceStore.load(daemonDir, log),
+      activity: await ActivityLog.load(daemonDir, log),
+      pairing: new PairingCodes({
+        hostKey: daemonHostKey.publicKey,
+        addresses: () => [],
+        send: () => {},
+      }),
+      discovery: daemonDiscovery,
+      host: { name: 'BuildBox', platform: 'linux', version: '1.0.0' },
+      uploads: path.join(daemonDir, 'uploads'),
+      openAgentPort: async () => memoryPorts()[0],
+      account: () => 'account',
+      relay: () => ({ id: daemonRelayId, urls: [MAIN] }),
+      relayId: () => daemonRelayId,
+      reverseHosts: () => true,
+      admin: async (_, method, params) => {
+        const host = method === 'remote.addReverseHost' ? parseReverseHost(params) : null
+        if (!host) return { error: { code: 'invalid_params', message: 'Not this call' } }
+        const grant = await daemonClient.addReverseHost(host)
+        return grant ? { result: grant } : { error: { code: 'unavailable', message: 'Not kept' } }
+      },
+      changed: () => {},
+      log,
+    })
+    const daemonRelay = new RelayHost({
+      main: MAIN,
+      id: daemonRelayId,
+      key: daemonRelayKey,
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: (socket) =>
+        void webSocketTransport(socket, true).then((transport) =>
+          daemonServer.accept(transport, 'relay'),
+        ),
+      profile: () =>
+        daemonDiscovery.on
+          ? hostProfile(daemonHostKey.publicKey, daemonServer.options.host.name, 'linux')
+          : null,
+      changed: () => {},
+      log,
+    })
+    daemonRelay.start()
+    daemonRelay.setToken('daemon-token')
+    daemonDiscovery.setEnabled(true)
+    daemonRelay.profileChanged()
+    cleanups.push(async () => {
+      daemonRelay.stop()
+      await daemonServer.stop('stopping')
+    })
+    await expect.poll(() => relays.relay(MAIN).hosts.get(daemonRelayId)?.profile, POLL).toBeTruthy()
+
+    // 2. 桌面端连接该 daemon 并勾选 reverse: true 发起双向配对
+    const desktopStates: HostPairingState[] = []
+    const desktopGrants: ReverseGrant[] = []
+    const desktopReverseHost: ReverseHost = {
+      relayId: await relayHostId((await importRelayKey(await newRelaySeed())).publicKey),
+      publicKey: base64((await generateKeyPair()).publicKey),
+      name: 'MacBook',
+      platform: 'darwin',
+      relays: [MAIN],
+      version: '1.0.0',
+    }
+    const desktopClient = new HostClient({
+      key: await generateKeyPair(),
+      hosts: await HostStore.load(tempDir(), log),
+      client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
+      name: () => 'MacBook',
+      changed: () => {},
+      pairing: (_, state) => desktopStates.push(state),
+      log,
+      reverse: {
+        own: () => desktopReverseHost,
+        grant: async (grant) => {
+          desktopGrants.push(grant)
+          return true
+        },
+      },
+      relay: {
+        main: MAIN,
+        token: () => 'desktop-token',
+        openSocket: relays.openSocket,
+        fetchJson: relays.fetchJson,
+      },
+      timeoutMs: 5000,
+    })
+    cleanups.push(() => desktopClient.stop())
+    expect(desktopClient.hello().features).toContain(BROWSER_FEATURE)
+
+    desktopClient.pairDiscovered(1, daemonRelayId, null, 'MacBook Pro')
+    await expect.poll(() => desktopStates.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => daemonEvents.length, POLL).toBe(1)
+
+    // 桌面端确认一致并请求双向互加，daemon 侧同意添加
+    desktopClient.matchPairing(1, true, true)
+    daemonDiscovery.answer(1, true, 'MacBook')
+    await expect.poll(() => desktopStates.at(-1)?.state, POLL).toBe('added')
+
+    // 双方互加成功：桌面端收到 daemon 的设备公钥，daemon 的 HostStore 保存了桌面端主机
+    expect(desktopStates.at(-1)).toMatchObject({ state: 'added', reverse: 'added' })
+    expect(desktopGrants).toEqual([
+      {
+        deviceKey: base64(daemonDeviceKey.publicKey),
+        name: 'BuildBox',
+        platform: 'Linux',
+      },
+    ])
+    expect(daemonHosts.list()).toHaveLength(1)
+    expect(daemonHosts.list()[0]).toMatchObject({
+      name: 'MacBook',
+      publicKey: desktopReverseHost.publicKey,
+    })
   })
 })

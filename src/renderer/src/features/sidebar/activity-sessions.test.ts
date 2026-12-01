@@ -7,6 +7,7 @@ import {
   activityContextText,
   activitySessions,
   activitySummaryText,
+  collectInterruptedSessionIds,
   collectUnreadSessionIds,
   countActivitySessions,
   searchButtonLabel,
@@ -160,8 +161,81 @@ describe('activitySessions filtering and sorting (#2563)', () => {
     ])
 
     const counts = countActivitySessions(items)
-    expect(counts).toEqual({ waiting: 2, running: 2, background: 3, completed: 1, total: 8 })
+    expect(counts).toEqual({
+      waiting: 2,
+      interrupted: 0,
+      running: 2,
+      background: 3,
+      completed: 1,
+      total: 8,
+    })
     expect(activityButtonTone(counts)).toBe('waiting')
+  })
+
+  it('ranks interrupted sessions above running, rolls up interrupted sub-sessions, and collects their IDs (#3452)', () => {
+    const byId: Record<string, SessionSummary> = {
+      waitingNow: makeSession('waitingNow', {
+        status: 'awaiting_permission',
+        permissionCount: 1,
+        updatedAt: 100,
+      }),
+      interruptedRestart: makeSession('interruptedRestart', {
+        status: 'closed',
+        updatedAt: 120,
+        interrupted: { at: 500, reason: 'restart' },
+      }),
+      interruptedParent: makeSession('interruptedParent', {
+        status: 'closed',
+        updatedAt: 150,
+      }),
+      interruptedChild: makeSession('interruptedChild', {
+        parentId: 'interruptedParent',
+        status: 'closed',
+        updatedAt: 160,
+        interrupted: { at: 600, reason: 'crash' },
+      }),
+      interruptedArchivedChild: makeSession('interruptedArchivedChild', {
+        parentId: 'interruptedParent',
+        status: 'closed',
+        archivedAt: 700,
+        interrupted: { at: 650, reason: 'update' },
+      }),
+      runningNow: makeSession('runningNow', {
+        status: 'running',
+        phase: 'writing',
+        updatedAt: 900,
+      }),
+      completedUnread: makeSession('completedUnread', {
+        status: 'ready',
+        attention: 'unread',
+        updatedAt: 950,
+      }),
+    }
+
+    const items = activitySessions(byId, projects)
+    expect(items.map((item) => [item.node.summary.id, item.bucket, item.updatedAt])).toEqual([
+      ['waitingNow', 'waiting', 100],
+      ['interruptedParent', 'interrupted', 600],
+      ['interruptedRestart', 'interrupted', 500],
+      ['runningNow', 'running', 900],
+      ['completedUnread', 'completed', 950],
+    ])
+
+    const interrupted = items.filter((item) => item.bucket === 'interrupted')
+    expect(collectInterruptedSessionIds(interrupted)).toEqual([
+      'interruptedChild',
+      'interruptedRestart',
+    ])
+
+    const counts = countActivitySessions(items)
+    expect(counts).toEqual({
+      waiting: 1,
+      interrupted: 2,
+      running: 1,
+      background: 0,
+      completed: 1,
+      total: 5,
+    })
   })
 
   it('partitions recently completed unread sessions separately and excludes read or currently viewed ones (#3448)', () => {
@@ -377,16 +451,54 @@ describe('activitySessions filtering and sorting (#2563)', () => {
 
   it('computes button tone, localized summary text, and search shortcut labels', () => {
     expect(
-      activityButtonTone({ waiting: 0, running: 0, background: 0, completed: 0, total: 0 }),
+      activityButtonTone({
+        waiting: 0,
+        interrupted: 0,
+        running: 0,
+        background: 0,
+        completed: 0,
+        total: 0,
+      }),
     ).toBeNull()
     expect(
-      activityButtonTone({ waiting: 0, running: 1, background: 2, completed: 3, total: 6 }),
+      activityButtonTone({
+        waiting: 0,
+        interrupted: 1,
+        running: 2,
+        background: 2,
+        completed: 3,
+        total: 8,
+      }),
+    ).toBe('interrupted')
+    expect(
+      activityButtonTone({
+        waiting: 0,
+        interrupted: 0,
+        running: 1,
+        background: 2,
+        completed: 3,
+        total: 6,
+      }),
     ).toBe('running')
     expect(
-      activityButtonTone({ waiting: 0, running: 0, background: 2, completed: 1, total: 3 }),
+      activityButtonTone({
+        waiting: 0,
+        interrupted: 0,
+        running: 0,
+        background: 2,
+        completed: 1,
+        total: 3,
+      }),
     ).toBe('completed')
     expect(
-      activityButtonTone({ waiting: 0, running: 0, background: 1, completed: 0, total: 1 }),
+      activityButtonTone({
+        waiting: 0,
+        interrupted: 0,
+        running: 0,
+        background: 1,
+        completed: 0,
+        total: 1,
+      }),
     ).toBe('background')
 
     const fakeT = ((key: string, params?: Record<string, unknown>) => {
@@ -396,6 +508,7 @@ describe('activitySessions filtering and sorting (#2563)', () => {
     expect(
       activitySummaryText(fakeT, {
         waiting: 0,
+        interrupted: 0,
         running: 0,
         background: 0,
         completed: 0,
@@ -405,13 +518,14 @@ describe('activitySessions filtering and sorting (#2563)', () => {
     expect(
       activitySummaryText(fakeT, {
         waiting: 1,
+        interrupted: 2,
         running: 2,
         background: 1,
         completed: 3,
-        total: 7,
+        total: 9,
       }),
     ).toBe(
-      'activity.waitingCount:1 · activity.runningCount:2 · activity.backgroundCount:1 · activity.completedCount:3',
+      'activity.waitingCount:1 · activity.interruptedCount:2 · activity.runningCount:2 · activity.backgroundCount:1 · activity.completedCount:3',
     )
 
     expect(searchButtonLabel('Search', '⌘K')).toBe('Search ⌘K')

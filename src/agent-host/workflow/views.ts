@@ -92,6 +92,9 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
         stepId: round.stepId,
         roundId: round.id,
         sessionId: round.sessionId,
+        ...(round.hostId ? { hostId: round.hostId } : {}),
+        ...(round.hostName ? { hostName: round.hostName } : {}),
+        ...(round.projectPath !== undefined ? { projectPath: round.projectPath } : {}),
       })
     }
   }
@@ -123,6 +126,9 @@ export function summaryOf(task: TaskRecord): TaskSummary {
       rounds: rounds.length,
       agentId: last?.by?.agentId ?? null,
       sessionId: last?.sessionId ?? null,
+      ...(last?.hostId ? { hostId: last.hostId } : {}),
+      ...(last?.hostName ? { hostName: last.hostName } : {}),
+      ...(last?.projectPath !== undefined ? { projectPath: last.projectPath } : {}),
       startedAt: rounds[0]?.startedAt ?? null,
       endedAt: last?.endedAt ?? null,
     }
@@ -174,6 +180,9 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     pickedBy: { ...round.pickedBy },
     reason: round.reason,
     sessionId: round.sessionId,
+    ...(round.hostId ? { hostId: round.hostId } : {}),
+    ...(round.hostName ? { hostName: round.hostName } : {}),
+    ...(round.projectPath !== undefined ? { projectPath: round.projectPath } : {}),
     branch: lane?.worktree?.branch ?? null,
     queuedAt: round.queuedAt,
     startedAt: round.startedAt,
@@ -294,6 +303,9 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     arrows: arrowsOf(task),
     needs: needsOf(task),
     from: task.from ? { ...task.from } : null,
+    ...(task.permission !== undefined
+      ? { permission: task.permission ? { ...task.permission } : null }
+      : {}),
     deliverables: deliverablesOf(task, pullRequests),
   }
 }

@@ -33,6 +33,9 @@ import { ProjectMcpEntry } from './project-mcp-entry'
 import { ComputerSetupEntry } from './computer-setup-entry'
 import { SessionStartedEntry } from './session-started-entry'
 import { RemoteDelegationEntry } from './remote-delegation-entry'
+import { SshAccessEntry } from './ssh-access-entry'
+import { SshAlertEntry } from './ssh-alert-entry'
+import { SshExecEntry } from './ssh-exec-entry'
 import { SubagentCard } from './subagent-card'
 import { TakeoverEntry } from './takeover-entry'
 import { TaskDeliveryEntry } from './task-delivery-entry'
@@ -129,6 +132,12 @@ export const Entry = memo(function Entry({
       return <PluginDenialEntry {...props} />
     case 'remote_delegation':
       return <RemoteDelegationEntry {...props} />
+    case 'ssh_access':
+      return <SshAccessEntry {...props} agentName={agentName} />
+    case 'ssh_exec':
+      return <SshExecEntry {...props} agentName={agentName} />
+    case 'ssh_alert':
+      return <SshAlertEntry {...props} />
     case 'genui':
       return <GenUiEntry {...props} />
     default:

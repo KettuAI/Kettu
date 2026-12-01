@@ -2593,6 +2593,48 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates optional permissionMode on tasks.start and workflows.answerSuggestion (#3312)', () => {
+    for (const permissionMode of ['inherit', 'ask', 'accept-edits', 'auto', 'full-access']) {
+      expect(
+        posix['tasks.start']({
+          projectPath: '/repo',
+          workflowId: 'reviewed',
+          text: 'Ship feature',
+          pace: 'balanced',
+          agentId: 'codex',
+          permissionMode,
+        }),
+      ).toMatchObject({ permissionMode })
+      expect(
+        posix['workflows.answerSuggestion']({
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          permissionMode,
+        }),
+      ).toMatchObject({ permissionMode })
+    }
+
+    for (const bad of ['', 'plan', 'bypassPermissions', 'yolo', 42, null]) {
+      rejects(() =>
+        posix['tasks.start']({
+          projectPath: '/repo',
+          workflowId: 'reviewed',
+          text: 'Ship feature',
+          pace: 'balanced',
+          agentId: 'codex',
+          permissionMode: bad,
+        }),
+      )
+      rejects(() =>
+        posix['workflows.answerSuggestion']({
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          permissionMode: bad,
+        }),
+      )
+    }
+  })
+
   it('validates sessions.recordRemoteDelegation payloads strictly', () => {
     const valid = posix['sessions.recordRemoteDelegation']
     expect(

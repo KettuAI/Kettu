@@ -2,8 +2,46 @@
 // unranked harnesses. Used by both agent-host (authoritative enforcement and session startup)
 // and renderer (optimistic initial mode display before a prepared sub-session answers).
 
-import { ANTIGRAVITY_FULL_ACCESS, harnessOf, isFullAccessMode, type HarnessId } from './agents'
-import { isConfigValue, type AgentId, type ConfigOption } from './thread'
+import {
+  ANTIGRAVITY_FULL_ACCESS,
+  harnessOf,
+  isAgentId,
+  isFullAccessMode,
+  type HarnessId,
+} from './agents'
+import {
+  isConfigValue,
+  type AgentId,
+  type ConfigOption,
+  type PermissionKind,
+  type ToolKind,
+} from './thread'
+
+/** Kettu-synthesized option id for session-scoped "Always allow in this session". */
+export const KETTU_ALLOW_SESSION_OPTION_ID = '__kettu_allow_session__'
+
+/** Cross-harness workflow permission tiers ordered narrow to wide (matching ModeRank 1..4). */
+export const WORKFLOW_PERMISSION_MODES = ['ask', 'accept-edits', 'auto', 'full-access'] as const
+export type WorkflowPermissionMode = (typeof WORKFLOW_PERMISSION_MODES)[number]
+
+/**
+ * Authoritative task-level permission policy captured when a workflow task starts, persisted on
+ * the task record and resolved safely for each step session across harnesses.
+ */
+export interface TaskPermissionPolicy {
+  /** Whether the policy was explicitly chosen by the user or inherited from the source session. */
+  source: 'explicit' | 'inherited'
+  /** Cross-harness permission level when known; null only for unranked non-full-access modes. */
+  level: WorkflowPermissionMode | null
+  /** Source agent id when captured from a specific harness (preserves exact same-harness mode). */
+  agentId?: AgentId
+  /** Exact mode id captured on `agentId` (never `'plan'`). */
+  mode?: string
+}
+
+/** Strategy used when the user chooses "Always allow in this session" on a permission card. */
+export type SessionAlwaysAllowAction =
+  { kind: 'gate' } | { kind: 'mode'; optionId: string; value: string }
 
 /** What a mode lets an agent do without asking: 1 asks before any change, 4 never asks. */
 export type ModeRank = 1 | 2 | 3 | 4
@@ -207,4 +245,283 @@ export function resolveInheritedParentMode(input: {
     return { optionId: targetOption.id, value: parentMode.value }
   }
   return null
+}
+
+const WORKFLOW_MODE_RANKS: Readonly<Record<WorkflowPermissionMode, ModeRank>> = {
+  ask: 1,
+  'accept-edits': 2,
+  auto: 3,
+  'full-access': 4,
+}
+
+const RANK_TO_WORKFLOW_MODE: Readonly<Record<ModeRank, WorkflowPermissionMode>> = {
+  1: 'ask',
+  2: 'accept-edits',
+  3: 'auto',
+  4: 'full-access',
+}
+
+export function isWorkflowPermissionMode(value: unknown): value is WorkflowPermissionMode {
+  return (
+    typeof value === 'string' && (WORKFLOW_PERMISSION_MODES as readonly string[]).includes(value)
+  )
+}
+
+export function workflowPermissionRank(mode: WorkflowPermissionMode): ModeRank {
+  return WORKFLOW_MODE_RANKS[mode]
+}
+
+export function workflowPermissionForRank(rank: ModeRank): WorkflowPermissionMode {
+  return RANK_TO_WORKFLOW_MODE[rank]
+}
+
+/** Validates a persisted `TaskPermissionPolicy` record. */
+export function isTaskPermissionPolicy(value: unknown): value is TaskPermissionPolicy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.source !== 'explicit' && o.source !== 'inherited') return false
+  if (o.level !== null && !isWorkflowPermissionMode(o.level)) return false
+  if (o.agentId !== undefined && !isAgentId(o.agentId)) return false
+  if (
+    o.mode !== undefined &&
+    (typeof o.mode !== 'string' || o.mode.length === 0 || o.mode.length > 128)
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Captures a task-level permission policy snapshot from an originating session's live or stored
+ * config options. Planning modes are safely clamped to rank 1 (`'ask'`) without carrying `'plan'`
+ * into workflow steps.
+ */
+export function captureTaskPermissionFromConfig(
+  agentId: AgentId,
+  config: readonly ConfigOption[],
+  source: TaskPermissionPolicy['source'] = 'inherited',
+): TaskPermissionPolicy | null {
+  const effective = effectiveModeOf(agentId, config)
+  if (!effective) return null
+  const harness = harnessOf(agentId)
+  if (isRankedHarness(harness)) {
+    if (effective.planning) {
+      return { source, level: 'ask', agentId }
+    }
+    const rank = permissionModeRank(harness, effective.value)
+    if (rank === null) {
+      return { source, level: 'ask', agentId }
+    }
+    return {
+      source,
+      level: workflowPermissionForRank(rank),
+      agentId,
+      mode: effective.value,
+    }
+  }
+  return {
+    source,
+    level: null,
+    agentId,
+    mode: effective.value,
+  }
+}
+
+/**
+ * Builds an explicit task-level permission policy from either a cross-harness preset
+ * (`permissionMode`) or a specific agent's mode id (e.g. chosen on New session's composer).
+ */
+export function explicitTaskPermission(input: {
+  permissionMode?: WorkflowPermissionMode
+  agentId?: AgentId
+  mode?: string
+}): TaskPermissionPolicy | null {
+  if (input.permissionMode !== undefined) {
+    return { source: 'explicit', level: input.permissionMode }
+  }
+  if (!input.agentId || !input.mode) return null
+  const harness = harnessOf(input.agentId)
+  if (isRankedHarness(harness)) {
+    if (input.mode === PLAN_MODE) {
+      return { source: 'explicit', level: 'ask', agentId: input.agentId }
+    }
+    const rank = permissionModeRank(harness, input.mode)
+    if (rank === null) {
+      return { source: 'explicit', level: 'ask', agentId: input.agentId }
+    }
+    return {
+      source: 'explicit',
+      level: workflowPermissionForRank(rank),
+      agentId: input.agentId,
+      mode: input.mode,
+    }
+  }
+  return {
+    source: 'explicit',
+    level: null,
+    agentId: input.agentId,
+    mode: input.mode,
+  }
+}
+
+/**
+ * Resolves a task-level permission policy into the concrete mode option (or Pi full-access gate
+ * flag) for a workflow step running on `targetAgentId`. Never returns `'plan'` and never widens
+ * beyond `policy` or the target harness's supported capabilities.
+ */
+export function resolveWorkflowStepPermission(input: {
+  policy: TaskPermissionPolicy | null
+  targetAgentId: AgentId
+  targetConfig?: readonly ConfigOption[]
+  allowFullAccess?: boolean
+}): { mode: { optionId: string; value: string } | null; fullAccess: boolean } {
+  const { policy, targetAgentId, targetConfig, allowFullAccess = true } = input
+  if (!policy) return { mode: null, fullAccess: false }
+
+  const targetHarness = harnessOf(targetAgentId)
+  const sourceHarness = policy.agentId ? harnessOf(policy.agentId) : null
+  const targetOption = targetModeOptionOf(targetAgentId, targetConfig)
+
+  if (isRankedHarness(targetHarness)) {
+    const optionId = targetOption?.id ?? modeOptionIdFor(targetAgentId)!
+    if (sourceHarness === targetHarness && policy.mode !== undefined && policy.mode !== PLAN_MODE) {
+      const rank = permissionModeRank(targetHarness, policy.mode)
+      if (rank !== null) {
+        const allowedFull = !isFullAccessMode(policy.mode) || allowFullAccess
+        if (allowedFull && (!targetOption || isConfigValue(targetOption, policy.mode))) {
+          return {
+            mode: { optionId, value: policy.mode },
+            fullAccess: isFullAccessMode(policy.mode),
+          }
+        }
+        const clamped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
+        return {
+          mode: clamped ? { optionId, value: clamped } : null,
+          fullAccess: clamped !== null && isFullAccessMode(clamped),
+        }
+      }
+      const fallback = widestAllowedRankedMode(targetHarness, 1, allowFullAccess, targetOption)
+      return { mode: fallback ? { optionId, value: fallback } : null, fullAccess: false }
+    }
+
+    if (policy.level === null) return { mode: null, fullAccess: false }
+    const rank = workflowPermissionRank(policy.level)
+    const mapped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
+    return {
+      mode: mapped ? { optionId, value: mapped } : null,
+      fullAccess: mapped !== null && isFullAccessMode(mapped),
+    }
+  }
+
+  // Pi has no native permission mode option; Kettu enforces workflow step tool permissions via its
+  // extension gate and honors task-level Full access when permitted.
+  if (targetHarness === 'pi') {
+    return {
+      mode: null,
+      fullAccess: policy.level === 'full-access' && allowFullAccess,
+    }
+  }
+
+  // Other unranked target harnesses: only carry over an exact mode on the same harness.
+  if (sourceHarness !== targetHarness || policy.mode === undefined) {
+    return { mode: null, fullAccess: false }
+  }
+  if (!targetConfig) {
+    return { mode: { optionId: 'mode', value: policy.mode }, fullAccess: false }
+  }
+  if (targetOption && isConfigValue(targetOption, policy.mode)) {
+    return { mode: { optionId: targetOption.id, value: policy.mode }, fullAccess: false }
+  }
+  return { mode: null, fullAccess: false }
+}
+
+/**
+ * Determines whether Kettu can safely offer "Always allow in this session" on a pending tool
+ * permission request that lacks a protocol-provided `allow_always` option, strictly respecting
+ * session scope boundaries and real harness capabilities.
+ */
+export function resolveSessionAlwaysAllowAction(input: {
+  agentId: AgentId
+  origin: string
+  config: readonly ConfigOption[]
+  hasRoutineScope: boolean
+  routineTurnEnded?: boolean
+  isAutoFix?: boolean
+  isPlainToolRequest: boolean
+  toolKind?: ToolKind
+  risk: 'safe' | 'risky' | 'destructive'
+  heuristicRisky: boolean
+  options: readonly { id: string; kind: PermissionKind }[]
+  allowFullAccess?: boolean
+}): SessionAlwaysAllowAction | null {
+  const {
+    agentId,
+    origin,
+    config,
+    hasRoutineScope,
+    routineTurnEnded = false,
+    isAutoFix = false,
+    isPlainToolRequest,
+    toolKind,
+    risk,
+    heuristicRisky,
+    options,
+    allowFullAccess = true,
+  } = input
+
+  if (!isPlainToolRequest) return null
+  if (risk === 'destructive' || heuristicRisky) return null
+  if (!options.some((o) => o.kind === 'allow_once')) return null
+  if (options.some((o) => o.kind === 'allow_always')) return null
+  if (
+    (origin === 'routine' && !routineTurnEnded) ||
+    origin === 'bot_work' ||
+    origin === 'subagent' ||
+    hasRoutineScope ||
+    isAutoFix
+  ) {
+    return null
+  }
+
+  const harness = harnessOf(agentId)
+
+  // Kettu's Pi extension gate enforces tool permissions for workflow steps in-process, so a
+  // session-scoped in-memory allow is genuinely enforced and never leaks past this session.
+  if (harness === 'pi' && origin === 'task') {
+    return { kind: 'gate' }
+  }
+
+  if (!isRankedHarness(harness)) return null
+
+  const modeId = modeOptionIdFor(agentId)
+  const option = config.find((o) => o.id === modeId && o.type === 'select')
+  if (!option || option.idleOnly || typeof option.value !== 'string') return null
+
+  const effective = effectiveModeOf(agentId, config)
+
+  // Antigravity switching into Full access requires a process restart with strict deadlock guards;
+  // only offer switching from default/accept-edits into managed Auto mode (no restart required).
+  if (harness === 'antigravity') {
+    if (
+      !effective?.planning &&
+      (option.value === 'default' || option.value === 'accept-edits') &&
+      isConfigValue(option, 'auto')
+    ) {
+      return { kind: 'mode', optionId: option.id, value: 'auto' }
+    }
+    return null
+  }
+
+  const currentRank: ModeRank = effective?.planning
+    ? 1
+    : (permissionModeRank(harness, option.value) ?? 1)
+  const target = widestAllowedRankedMode(harness, FULL_ACCESS_RANK, allowFullAccess, option)
+  if (!target) return null
+  const targetRank = permissionModeRank(harness, target) ?? 1
+  if (targetRank <= currentRank) return null
+  // Rank 2 (accept-edits / workspace-write) only auto-approves edits; do not promise session-wide
+  // auto-approval on commands or external tools when no broader mode (rank >= 3) is offered.
+  if (targetRank <= 2 && toolKind !== 'edit') return null
+
+  return { kind: 'mode', optionId: option.id, value: target }
 }

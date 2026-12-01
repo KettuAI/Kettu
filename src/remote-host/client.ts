@@ -6,7 +6,9 @@
 // again the requests the host did not read.
 
 import { networkInterfaces } from 'node:os'
+import type { DaemonDelegationMode } from '@shared/account-api'
 import type { BrowserForward } from '@shared/browser'
+import type { DelegateDaemonAnswer } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { Acknowledger } from '@shared/remote/acks'
 import type { ChannelMessage } from '@shared/remote/channel'
@@ -26,6 +28,7 @@ import {
   type ReverseGrant,
   type ReverseHost,
 } from '@shared/remote/discovery'
+import type { AccountAttachResult } from '@shared/remote/host-admin'
 import {
   DEVICE_KEEPALIVE,
   Keepalive,
@@ -94,6 +97,7 @@ import {
 } from '@shared/remote/relay-regions'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
+  ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
   IMAGE_REFS_FEATURE,
   MAX_PACE_MS,
@@ -105,6 +109,8 @@ import {
   STANDBY_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
+  isAccountId,
+  isClientId,
   parseAddresses,
   parseClosing,
   parseHostRenamed,
@@ -115,6 +121,7 @@ import {
   type Hello,
   type Pace,
   type Welcome,
+  type WelcomeDaemonClientInfo,
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
@@ -183,6 +190,15 @@ const TURNED_AWAY_MS = 10 * 60_000
 
 /** How long a host that just added this computer has to take its own host in turn. */
 const REVERSE_TIMEOUT_MS = 20_000
+
+/** 为未登录的 daemon 挂载账号凭证时的加密 RPC 超时时间。 */
+const ACCOUNT_ATTACH_TIMEOUT_MS = 20_000
+
+/** 新增设备满额/拒绝后尽力在 daemon 侧清理本机临时配对记录的超时时间。 */
+const CLEANUP_REMOVE_TIMEOUT_MS = 5_000
+
+/** 存量未登录 daemon 后台静默补登失败后的指数退避间隔（毫秒）。 */
+const DAEMON_BACKFILL_RETRY_MS: readonly number[] = [30_000, 120_000, 600_000, 3_600_000]
 
 /** Host protocol messages kept for main's port while it is on its way; more are dropped. */
 const MAX_QUEUED = 1000
@@ -278,8 +294,10 @@ export interface HostClientOptions {
   /** The desktop app's own key as a device, separate from its key as a host. */
   key: KeyPair
   hosts: HostStore
-  /** Who says hello: kind `desktop`, the app's version and the system. */
+  /** Who says hello: kind `desktop` or `daemon`, the app's version and the system. */
   client: Hello['client']
+  /** 是否在 hello 能力位里声明支持内置浏览器调用；缺省为 true，无头 daemon 设为 false。 */
+  browser?: boolean
   /** This computer's name, which pairing suggests. */
   name(): string
   /**
@@ -299,6 +317,15 @@ export interface HostClientOptions {
    * host's device here, false when it could not be.
    */
   reverse?: { own(): ReverseHost | null; grant(grant: ReverseGrant): Promise<boolean> }
+  /** 代签发、撤销与刷新 daemon 账号凭证的父进程桥接（仅桌面端客户端提供）。 */
+  daemonAccount?: {
+    delegate(
+      info: WelcomeDaemonClientInfo,
+      mode: DaemonDelegationMode,
+    ): Promise<DelegateDaemonAnswer>
+    revoke(refreshToken: string): void
+    check(): void
+  }
   log: LogFn
   connect?: Connect
   /** The relay; absent, hosts are reached directly alone. */
@@ -355,6 +382,10 @@ class HostSession {
   private keepalive: Keepalive | null = null
   private pingedAt: number | null = null
   private takenOver = false
+  /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
+  private pendingPreCall: ((answer: { result: unknown } | { error: string }) => void) | null = null
+  /** 交接给 HostLink 前已在本会话内消费掉的 outbox 消息数，供交接后精确对齐 ack 序号。 */
+  private preConsumed = 0
 
   constructor(
     readonly channel: DeviceChannel,
@@ -397,6 +428,36 @@ class HostSession {
     this.handlers = handlers
     if (!handlers.message) return
     for (const message of this.waiting.splice(0)) handlers.message(message)
+  }
+
+  /** 读取并清零交接前消费掉的 outbox 消息计数，由 HostLink.adopt 同步给 ack 追踪器。 */
+  consumePreCount(): number {
+    const count = this.preConsumed
+    this.preConsumed = 0
+    return count
+  }
+
+  /**
+   * 在会话尚未交接给 HostLink 时发起单次管理 RPC（使用 id=0，不影响后续 LinkRequests 的正整数 id）。
+   * 仅串行调用，用于新加设备时的 `account.attach` 与满额回滚时的 `remote.removeDevice`。
+   */
+  callBeforeAdopt(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+  ): Promise<{ result: unknown } | { error: string }> {
+    if (!this.open || this.pendingPreCall) return Promise.resolve({ error: 'unavailable' })
+    return new Promise((resolve) => {
+      const finish = (answer: { result: unknown } | { error: string }): void => {
+        if (this.pendingPreCall !== finish) return
+        this.pendingPreCall = null
+        clearTimeout(timer)
+        resolve(answer)
+      }
+      const timer = setTimeout(() => finish({ error: 'timeout' }), timeoutMs)
+      this.pendingPreCall = finish
+      this.send({ type: 'request', id: 0, method, params })
+    })
   }
 
   send(value: unknown): void {
@@ -498,6 +559,25 @@ class HostSession {
 
   private pass(message: ChannelMessage): void {
     if (this.over || !this.welcome) return
+    // 拦截交接前内部 RPC（id=0）的响应并计入已消费 outbox 计数，其他消息保留给 HostLink。
+    if (this.pendingPreCall && message.kind === 'json') {
+      const value = message.value as {
+        type?: unknown
+        id?: unknown
+        result?: unknown
+        error?: unknown
+      } | null
+      if (value && value.id === 0 && (value.type === 'response' || value.type === 'error')) {
+        this.preConsumed++
+        const resolve = this.pendingPreCall
+        if (value.type === 'response') resolve({ result: value.result })
+        else {
+          const code = (value.error as { code?: unknown } | undefined)?.code
+          resolve({ error: typeof code === 'string' ? code : 'internal' })
+        }
+        return
+      }
+    }
     if (this.handlers.message) this.handlers.message(message)
     else if (this.waiting.length < MAX_QUEUED) this.waiting.push(message)
   }
@@ -508,6 +588,7 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.waiting.length = 0
+    this.pendingPreCall?.({ error: 'closed' })
     this.handlers.ended({ welcomed: this.welcome !== null, reason: this.reason })
   }
 }
@@ -579,6 +660,11 @@ class HostLink {
   private joining = false
   private readonly compares = new CompareTimer(() => void this.compare())
   private joinTimer: ReturnType<typeof setTimeout> | null = null
+  /** 存量未登录 daemon 后台静默补登的单飞锁与退避状态。 */
+  private daemonAttaching = false
+  private daemonAttachFailures = 0
+  private daemonAttachNextAt = 0
+  private daemonAttachTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly client: HostClient,
@@ -645,6 +731,8 @@ class HostLink {
    */
   accountChanged(): void {
     if (this.closed || this.host?.removed) return
+    // 账号切换后重置存量 daemon 补登退避状态，以便新登录账号立即执行静默补登。
+    this.resetDaemonAttachBackoff()
     if (this.folded()) {
       if (this.stoppedFor('other_account')) return
       this.cancel()
@@ -654,7 +742,13 @@ class HostLink {
       if (!this.anotherAccount()) this.schedule(TURNED_AWAY_MS)
       return
     }
-    if (!this.stoppedFor('other_account')) return
+    if (!this.stoppedFor('other_account')) {
+      const session = this.session
+      if (session?.open && session.welcome && this.client.needsDaemonAttach(session.welcome)) {
+        this.scheduleDaemonAttach(session, session.welcome)
+      }
+      return
+    }
     this.failures = 0
     this.set({ state: 'connecting' })
     void this.connect()
@@ -700,8 +794,14 @@ class HostLink {
     this.drop()
     this.lastRelay = 'relay' in session.via ? session.via.relay : null
     this.session = session
+    const preConsumed = session.consumePreCount()
     // Welcomed first, so what came after the welcome counts on the new session.
-    if (session.open) this.welcomed(session, session.welcome!, false)
+    if (session.open) {
+      this.welcomed(session, session.welcome!, false)
+      if (session.welcome!.protocol >= RESUME_VERSION) {
+        for (let i = 0; i < preConsumed; i++) this.acks.counted(0)
+      }
+    }
     session.handOver(this.handlersFor(session, false))
     if (!session.open) this.ended(session, { welcomed: true, reason: null })
   }
@@ -783,6 +883,7 @@ class HostLink {
     this.compares.stop()
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
+    this.clearDaemonAttachTimer()
     this.drop()
     this.lose()
   }
@@ -1349,6 +1450,101 @@ class HostLink {
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
     if (!('relay' in session.via)) void this.joinStandby(session)
     else if (this.host?.addresses.length) this.compareSoon(COMPARE_AFTER_MS)
+    // 对存量未登录且非纯自建中继的 daemon 执行后台静默补登，不阻塞也不踢掉既有连接。
+    if (this.client.needsDaemonAttach(welcome)) {
+      if (!resumed) this.resetDaemonAttachBackoff()
+      this.scheduleDaemonAttach(session, welcome)
+    }
+  }
+
+  private clearDaemonAttachTimer(): void {
+    if (this.daemonAttachTimer) clearTimeout(this.daemonAttachTimer)
+    this.daemonAttachTimer = null
+  }
+
+  private resetDaemonAttachBackoff(): void {
+    this.clearDaemonAttachTimer()
+    this.daemonAttachFailures = 0
+    this.daemonAttachNextAt = 0
+  }
+
+  private scheduleDaemonAttach(session: HostSession, welcome: Welcome): void {
+    if (this.closed || this.daemonAttaching || this.session !== session || !session.open) return
+    if (this.daemonAttachNextAt === Infinity) return
+    const now = (this.client.options.now ?? Date.now)()
+    const wait = this.daemonAttachNextAt - now
+    if (wait <= 0) {
+      void this.backfillDaemon(session, welcome)
+      return
+    }
+    if (this.daemonAttachTimer) return
+    this.daemonAttachTimer = setTimeout(() => {
+      this.daemonAttachTimer = null
+      const current = this.session
+      if (current === session && current.open && current.welcome) {
+        if (this.client.needsDaemonAttach(current.welcome)) {
+          void this.backfillDaemon(current, current.welcome)
+        }
+      }
+    }, wait)
+  }
+
+  /** 对存量已配对的未登录 daemon 静默执行 existing 模式补登，失败按退避重试且不断连。 */
+  private async backfillDaemon(session: HostSession, welcome: Welcome): Promise<void> {
+    if (this.closed || this.daemonAttaching || this.session !== session || !session.open) return
+    this.daemonAttaching = true
+    try {
+      const outcome = await this.client.attachDaemonWith(
+        (method, params, timeoutMs) => this.call(method, params, timeoutMs),
+        welcome,
+        'existing',
+      )
+      if (this.closed || this.session !== session) return
+      if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
+        this.resetDaemonAttachBackoff()
+        const updatedWelcome: Welcome = {
+          ...welcome,
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+        }
+        session.welcome = updatedWelcome
+        this.client.options.hosts.update(this.id, {
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+          otherAccount: undefined,
+        })
+        this.client.options.changed()
+        return
+      }
+      if (outcome.kind === 'other_account') {
+        this.daemonAttachNextAt = Infinity
+        const currentAccount = this.client.account()
+        this.client.options.hosts.update(this.id, {
+          ...(outcome.accountId ? { account: outcome.accountId } : {}),
+          ...(currentAccount ? { otherAccount: currentAccount } : {}),
+        })
+        this.accountChanged()
+        return
+      }
+      if (
+        outcome.kind === 'device_limit' ||
+        outcome.kind === 'unsupported' ||
+        outcome.kind === 'signed_out'
+      ) {
+        // 存量达到硬顶或超出迁移窗口期时，本连接周期内停止重复请求，但保持既有连接不断开。
+        this.daemonAttachNextAt = Infinity
+        return
+      }
+      const delay =
+        DAEMON_BACKFILL_RETRY_MS[
+          Math.min(this.daemonAttachFailures, DAEMON_BACKFILL_RETRY_MS.length - 1)
+        ]!
+      this.daemonAttachFailures++
+      this.daemonAttachNextAt = (this.client.options.now ?? Date.now)() + delay
+      this.scheduleDaemonAttach(session, welcome)
+    } finally {
+      this.daemonAttaching = false
+    }
   }
 
   /** A welcome after a move: the connection it left becomes the standby once the host says so. */
@@ -1801,7 +1997,58 @@ class Pairing {
     payload: PairingPayload,
     welcome: Welcome,
   ): Promise<void> {
-    const kept = await keepHost(this.client, session, welcome, publicKey, {
+    // 收到 welcome 后先接管会话事件，避免清理临时配对调用 remote.removeDevice 触发服务端断连时被旧 ended 回调误报 void。
+    session.handOver(IGNORED)
+    let effectiveWelcome = welcome
+    const key = publicKeyBytes(publicKey)
+    const id = key ? await deviceId(key) : null
+    const existing = id ? this.client.options.hosts.get(id) : null
+    const updating =
+      existing !== null && !existing.removed && !existing.ssh && existing.publicKey === publicKey
+    if (this.client.needsDaemonAttach(welcome)) {
+      const mode: DaemonDelegationMode = updating ? 'existing' : 'new'
+      const outcome = await this.client.attachDaemonOnSession(session, welcome, mode)
+      if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
+        effectiveWelcome = {
+          ...welcome,
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+        }
+        session.welcome = effectiveWelcome
+      } else if (outcome.kind === 'device_limit') {
+        if (!updating) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('device_limit', outcome.detail)
+      } else if (outcome.kind === 'other_account') {
+        if (!updating) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('other_account')
+      } else if (outcome.kind === 'failed' && mode === 'new') {
+        await session
+          .callBeforeAdopt(
+            'remote.removeDevice',
+            { id: welcome.device.id },
+            CLEANUP_REMOVE_TIMEOUT_MS,
+          )
+          .catch(() => undefined)
+        return this.fail('unreachable')
+      }
+    }
+    const kept = await keepHost(this.client, session, effectiveWelcome, publicKey, {
       addresses: payload.addresses,
       relay: payload.relay,
     })
@@ -1816,12 +2063,12 @@ class Pairing {
     })
   }
 
-  private fail(reason: HostPairingFailure): void {
+  private fail(reason: HostPairingFailure, detail?: string): void {
     if (this.done) return
     this.done = true
     this.session?.close()
     this.client.ended(this)
-    this.say({ state: 'failed', reason })
+    this.say({ state: 'failed', reason, ...(detail ? { detail } : {}) })
   }
 
   private say(state: HostPairingState): void {
@@ -2241,23 +2488,73 @@ class SshAdding {
     welcome: Welcome,
   ): Promise<void> {
     session.handOver(IGNORED)
-    // The key the handshake was made to, as the daemon printed it over the login.
-    const identity = welcomeIdentity(welcome)
+    let effectiveWelcome = welcome
+    const key = publicKeyBytes(info.publicKey)
+    const hostId = key ? await deviceId(key) : null
+    const existingById = hostId ? this.client.options.hosts.get(hostId) : null
     const previousSameSsh = this.client.options.hosts
       .list()
       .find((kept) => kept.ssh && sameSshAddress(kept.ssh, address))
+    const isExisting = Boolean(
+      (existingById && !existingById.removed) || (previousSameSsh && !previousSameSsh.removed),
+    )
+    if (this.client.needsDaemonAttach(welcome)) {
+      const mode: DaemonDelegationMode = isExisting ? 'existing' : 'new'
+      const outcome = await this.client.attachDaemonOnSession(session, welcome, mode)
+      if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
+        effectiveWelcome = {
+          ...welcome,
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+        }
+        session.welcome = effectiveWelcome
+      } else if (outcome.kind === 'device_limit') {
+        if (!isExisting) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('device_limit', outcome.detail)
+      } else if (outcome.kind === 'other_account') {
+        if (!isExisting) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('other_account')
+      } else if (outcome.kind === 'failed' && mode === 'new') {
+        await session
+          .callBeforeAdopt(
+            'remote.removeDevice',
+            { id: welcome.device.id },
+            CLEANUP_REMOVE_TIMEOUT_MS,
+          )
+          .catch(() => undefined)
+        return this.fail('ssh_failed')
+      }
+    }
+    // The key the handshake was made to, as the daemon printed it over the login.
+    const identity = welcomeIdentity(effectiveWelcome)
     const inheritedDisplayName =
-      previousSameSsh?.displayName && previousSameSsh.displayName !== welcome.host.name
+      previousSameSsh?.displayName && previousSameSsh.displayName !== effectiveWelcome.host.name
         ? previousSameSsh.displayName
         : undefined
     const host = await this.client.options.hosts.add({
       publicKey: info.publicKey,
-      name: welcome.host.name,
+      name: effectiveWelcome.host.name,
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
-      platform: welcome.host.platform,
-      version: welcome.host.version,
+      platform: effectiveWelcome.host.platform,
+      version: effectiveWelcome.host.version,
       addresses: [],
-      deviceName: welcome.device.name,
+      deviceName: effectiveWelcome.device.name,
       ssh: { ...address, port: info.port },
       ...(identity.account !== null ? { account: identity.account } : {}),
       ...(identity.clientId ? { clientId: identity.clientId } : {}),
@@ -2986,6 +3283,108 @@ export class HostClient {
     for (const link of this.links.values()) link.accountChanged()
   }
 
+  /** 判断当前 welcome 是否属于一台需要代签发挂载账号的未登录 daemon（豁免纯自建中继）。 */
+  needsDaemonAttach(welcome: Welcome): boolean {
+    return (
+      this.options.daemonAccount !== undefined &&
+      this.account() !== null &&
+      welcome.account === undefined &&
+      welcome.daemon !== undefined &&
+      !welcome.daemon.ownRelayOnly &&
+      welcome.features.includes(ACCOUNT_ATTACH_FEATURE)
+    )
+  }
+
+  /** 在配对/SSH 新加阶段（尚未交接给 HostLink）向未登录 daemon 代签发并挂载账号凭证。 */
+  attachDaemonOnSession(
+    session: HostSession,
+    welcome: Welcome,
+    mode: DaemonDelegationMode,
+  ): Promise<DaemonAttachOutcome> {
+    return this.attachDaemonWith(
+      (method, params, timeoutMs) => session.callBeforeAdopt(method, params, timeoutMs),
+      welcome,
+      mode,
+    )
+  }
+
+  /**
+   * 核心代签发与挂载编排：
+   * 1) 向父进程申请独立 kettu-daemon 凭证；
+   * 2) 经加密通道发送 `account.attach`；
+   * 3) 若挂载失败、超额、并发撞车或遇他账号，立即调用 revoke 回收已签发凭证，杜绝僵尸占用。
+   */
+  async attachDaemonWith(
+    call: (
+      method: string,
+      params: unknown,
+      timeoutMs: number,
+    ) => Promise<{ result: unknown } | { error: string }>,
+    welcome: Welcome,
+    mode: DaemonDelegationMode,
+  ): Promise<DaemonAttachOutcome> {
+    const bridge = this.options.daemonAccount
+    if (!bridge || !welcome.daemon) return { kind: 'unsupported' }
+    let delegated: DelegateDaemonAnswer
+    try {
+      delegated = await bridge.delegate(welcome.daemon.clientInfo, mode)
+    } catch {
+      return { kind: 'failed' }
+    }
+    if (!delegated.ok) {
+      if (delegated.reason === 'device_limit') {
+        const detail =
+          delegated.devices !== undefined && delegated.maxDevices !== undefined
+            ? `${delegated.devices}/${delegated.maxDevices}`
+            : undefined
+        return detail ? { kind: 'device_limit', detail } : { kind: 'device_limit' }
+      }
+      if (delegated.reason === 'signed_out') return { kind: 'signed_out' }
+      return { kind: 'failed' }
+    }
+    const answer = await call(
+      'account.attach',
+      {
+        account: delegated.account,
+        subscription: delegated.subscription,
+        refreshToken: delegated.refreshToken,
+      },
+      ACCOUNT_ATTACH_TIMEOUT_MS,
+    )
+    if ('error' in answer) {
+      bridge.revoke(delegated.refreshToken)
+      this.options.log('warn', `Could not attach account to daemon: ${answer.error}`)
+      return answer.error === 'unknown_method' ? { kind: 'unsupported' } : { kind: 'failed' }
+    }
+    const parsed = parseAccountAttachResult(answer.result)
+    if (!parsed) {
+      bridge.revoke(delegated.refreshToken)
+      this.options.log('warn', 'Daemon answered account.attach with an unreadable result')
+      return { kind: 'failed' }
+    }
+    if (parsed.status === 'attached') {
+      bridge.check()
+      return {
+        kind: 'attached',
+        account: delegated.account.id,
+        clientId: delegated.familyId,
+      }
+    }
+    // 只要不是本次新建写入，立即撤销本次多签发的 token，归还设备额度。
+    bridge.revoke(delegated.refreshToken)
+    if (parsed.status === 'already_signed_in') {
+      return {
+        kind: 'already_signed_in',
+        account: parsed.accountId ?? delegated.account.id,
+        ...(parsed.clientId ? { clientId: parsed.clientId } : {}),
+      }
+    }
+    if (parsed.status === 'other_account') {
+      return { kind: 'other_account', accountId: parsed.accountId }
+    }
+    return { kind: 'unsupported' }
+  }
+
   /** Current outbound patch pace (ms) requested from connected remote hosts. */
   pace(): number {
     return this.paceMs
@@ -3008,7 +3407,7 @@ export class HostClient {
       client: this.options.client,
       // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
-        BROWSER_FEATURE,
+        ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
@@ -3099,6 +3498,7 @@ export class HostClient {
         const kept = byId.get(listed.id)
         if (kept) {
           if (!kept.relays.includes(relays[i]!)) kept.relays.push(relays[i]!)
+          if (!kept.clientId && listed.clientId) kept.clientId = listed.clientId
           continue
         }
         const publicKey = Buffer.from(decodeRelayBytes(listed.key)!).toString('base64')
@@ -3108,6 +3508,7 @@ export class HostClient {
           publicKey,
           name: listed.name,
           platform: listed.platform as DiscoveredHost['platform'],
+          ...(listed.clientId ? { clientId: listed.clientId } : {}),
           relays: [relays[i]!],
         })
       }
@@ -3121,11 +3522,12 @@ export class HostClient {
     if (listed.state !== 'ok') return listed
     return {
       state: 'ok',
-      hosts: listed.hosts.map(({ relayId, publicKey, name, platform }) => ({
+      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId }) => ({
         relayId,
         publicKey,
         name,
         platform,
+        ...(clientId ? { clientId } : {}),
       })),
     }
   }
@@ -3359,4 +3761,31 @@ export class HostClient {
       : { state: 'offline' }
     return { ...host, connection: this.links.get(host.id)?.connection ?? fallback }
   }
+}
+
+/** 单次为未登录 daemon 代签发并挂载账号凭证的最终结果。 */
+type DaemonAttachOutcome =
+  | { kind: 'attached'; account: string; clientId: string }
+  | { kind: 'already_signed_in'; account: string; clientId?: string }
+  | { kind: 'other_account'; accountId: string | null }
+  | { kind: 'device_limit'; detail?: string }
+  | { kind: 'signed_out' }
+  | { kind: 'unsupported' }
+  | { kind: 'failed' }
+
+/** 校验并解析 daemon 对 `account.attach` 的返回值。 */
+function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { status, accountId, clientId } = value as Record<string, unknown>
+  if (
+    status !== 'attached' &&
+    status !== 'already_signed_in' &&
+    status !== 'other_account' &&
+    status !== 'unsupported'
+  ) {
+    return null
+  }
+  if (accountId !== null && !isAccountId(accountId)) return null
+  if (clientId !== null && !isClientId(clientId)) return null
+  return { status, accountId, clientId }
 }

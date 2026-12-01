@@ -1442,6 +1442,50 @@ describe('the relay a host uses', () => {
       'own:https://relay.example.com',
     )
   })
+
+  it('defaults remote.autoUpdateSshDaemons to false, validates booleans, persists, and stays client-only', async () => {
+    // Missing field in older settings.json defaults cleanly to false.
+    await save({ version: 1, remote: { relay: true } })
+    expect((await SettingsStore.load(dir)).get().remote.autoUpdateSshDaemons).toBe(false)
+
+    // Persists true and reloads cleanly.
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { autoUpdateSshDaemons: true } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().remote.autoUpdateSshDaemons).toBe(true)
+
+    // Invalid stored values fall back safely to false.
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, remote: { autoUpdateSshDaemons: bad } })
+      expect((await SettingsStore.load(dir)).get().remote.autoUpdateSshDaemons).toBe(false)
+    }
+
+    // Patch validation accepts booleans and rejects non-booleans.
+    const before = structuredClone(DEFAULT_SETTINGS)
+    const enabled = mergeSettings(
+      before,
+      validateSettingsPatch({ remote: { autoUpdateSshDaemons: true } }),
+    )
+    expect(enabled.remote.autoUpdateSshDaemons).toBe(true)
+    const disabled = mergeSettings(
+      enabled,
+      validateSettingsPatch({ remote: { autoUpdateSshDaemons: false } }),
+    )
+    expect(disabled.remote.autoUpdateSshDaemons).toBe(false)
+    for (const bad of ['true', 1, null, {}]) {
+      expect(() => validateSettingsPatch({ remote: { autoUpdateSshDaemons: bad } })).toThrow()
+    }
+
+    // Client-only boundary: omitted from hostSettingsPart, routed to client patch, preserved across host sync.
+    const patch = validateSettingsPatch({ remote: { autoUpdateSshDaemons: true } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(readOnlyHostKeys(patch as Record<string, unknown>)).toEqual([])
+    const hostPart = hostSettingsPart(enabled)
+    expect('autoUpdateSshDaemons' in hostPart.remote).toBe(false)
+    expect(withHostSettings(enabled, hostSettingsPart(before)).remote.autoUpdateSshDaemons).toBe(
+      true,
+    )
+  })
 })
 
 describe('sending while a turn is running', () => {
@@ -1888,6 +1932,7 @@ describe('host remote read-only vs writable setting split', () => {
       relay: true,
       relayRegions: ['gz-1', 'sh-1'],
       relayPreference: 'official:gz-1',
+      autoUpdateSshDaemons: true,
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
@@ -1911,6 +1956,7 @@ describe('host remote read-only vs writable setting split', () => {
       discoverable: false,
     })
     expect('relayPreference' in part.remote).toBe(false)
+    expect('autoUpdateSshDaemons' in part.remote).toBe(false)
 
     // Mutating the projected copy never mutates the host's settings file.
     part.remote.direct.addresses.push({ host: '10.0.0.9', port: 44444 })
@@ -1920,6 +1966,7 @@ describe('host remote read-only vs writable setting split', () => {
     expect(merged.remote).toEqual({
       ...file.remote,
       relayPreference: DEFAULT_SETTINGS.remote.relayPreference,
+      autoUpdateSshDaemons: DEFAULT_SETTINGS.remote.autoUpdateSshDaemons,
     })
   })
 
@@ -2075,48 +2122,33 @@ describe('guided questions setting', () => {
   })
 })
 
-describe('Antigravity plan limits off-list setting', () => {
-  it('defaults to empty, loads leniently, validates patches, prunes removed agents, and syncs as host setting', async () => {
-    expect((await SettingsStore.load(dir)).get().usage.antigravityLimitsOff).toEqual([])
-
+describe('legacy Antigravity plan limits off-list setting', () => {
+  it('ignores retired usage.antigravityLimitsOff keys on load without errors and omits them from host sync', async () => {
     await save({
       version: 1,
       usage: {
-        antigravityLimitsOff: ['antigravity', 'antigravity~work', 'antigravity', 'bad id', 42],
+        fromComputer: true,
+        antigravityLimitsOff: ['antigravity', 'antigravity~work'],
       },
     })
-    expect((await SettingsStore.load(dir)).get().usage.antigravityLimitsOff).toEqual([
-      'antigravity',
-      'antigravity~work',
-    ])
-
-    const patch = validateSettingsPatch({
-      usage: { antigravityLimitsOff: ['antigravity~work'] },
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().usage).toEqual({
+      fromComputer: true,
+      sidebar: 'today',
+      limits: 'used',
     })
-    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
-    const merged = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(merged.usage.antigravityLimitsOff).toEqual(['antigravity~work'])
-    expect(hostSettings(merged, 'en').usage.antigravityLimitsOff).toEqual(['antigravity~work'])
-    expect(
-      withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(merged)).usage.antigravityLimitsOff,
-    ).toEqual(['antigravity~work'])
+    expect('antigravityLimitsOff' in loaded.get().usage).toBe(false)
+    expect('antigravityLimitsOff' in hostSettings(loaded.get(), 'en').usage).toBe(false)
+    expect('antigravityLimitsOff' in hostSettingsPart(loaded.get()).usage).toBe(false)
 
-    // Older hosts without the field fall back to an empty list rather than undefined.
-    const legacyPart = hostSettingsPart(DEFAULT_SETTINGS)
-    delete legacyPart.usage.antigravityLimitsOff
-    expect(withHostSettings(merged, legacyPart).usage.antigravityLimitsOff).toEqual([])
-
-    const withAdded = withAddedAgent(merged, {
-      id: 'antigravity~work',
-      name: 'Work',
-      configDir: '/tmp/work',
-      created: true,
-    })
-    expect(withoutAgent(withAdded, 'antigravity~work').usage.antigravityLimitsOff).toEqual([])
-
-    for (const bad of ['antigravity', ['bad id'], ['antigravity', 'antigravity'], null]) {
-      expect(() => validateSettingsPatch({ usage: { antigravityLimitsOff: bad } })).toThrow()
-    }
+    // Older hosts that still send `antigravityLimitsOff` do not pollute the client's usage settings.
+    const legacyPart = {
+      ...hostSettingsPart(loaded.get()),
+      usage: { fromComputer: true, antigravityLimitsOff: ['antigravity'] },
+    } as Parameters<typeof withHostSettings>[1]
+    const merged = withHostSettings(DEFAULT_SETTINGS, legacyPart)
+    expect(merged.usage).toEqual({ fromComputer: true, sidebar: 'today', limits: 'used' })
+    expect('antigravityLimitsOff' in merged.usage).toBe(false)
   })
 })
 

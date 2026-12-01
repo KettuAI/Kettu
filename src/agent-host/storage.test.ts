@@ -13,9 +13,11 @@ import {
   parseAgentUpdatesFile,
   parseProjectsFile,
   parseRoutinesFile,
+  parseRunningSessionsFile,
   parseSessionsFile,
   projectsFile,
   routinesFile,
+  runningSessionsFile,
   sessionsFile,
   writeFileAtomic,
   type Migration,
@@ -1453,5 +1455,128 @@ describe('the host files', () => {
     expect(typeof parsed === 'string' ? null : parsed.agents.kimi?.moved).not.toHaveProperty(
       'reason',
     )
+  })
+
+  it('keeps valid interrupted markers on session records and drops malformed ones', () => {
+    const updateMarked: SessionRecord = {
+      ...session,
+      interrupted: {
+        at: 1_764_200_000_000,
+        reason: 'update',
+        waitingForUser: true,
+        fromVersion: '0.1.38',
+      },
+    }
+    const restartMarked: SessionRecord = {
+      ...session,
+      id: 's2',
+      interrupted: { at: 1_764_200_000_100, reason: 'restart' },
+    }
+    const crashMarked: SessionRecord = {
+      ...session,
+      id: 's3',
+      interrupted: { at: 1_764_200_000_200, reason: 'crash' },
+    }
+    expect(parseSessionsFile({ sessions: [updateMarked, restartMarked, crashMarked] })).toEqual({
+      version: 1,
+      sessions: [updateMarked, restartMarked, crashMarked],
+    })
+
+    // Sanitize optional fields while keeping valid core metadata.
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            interrupted: {
+              at: 100,
+              reason: 'restart',
+              waitingForUser: false,
+              fromVersion: '',
+            },
+          },
+          {
+            ...session,
+            id: 's-long',
+            interrupted: {
+              at: 100,
+              reason: 'update',
+              fromVersion: 'x'.repeat(257),
+            },
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [
+        { ...session, interrupted: { at: 100, reason: 'restart' } },
+        { ...session, id: 's-long', interrupted: { at: 100, reason: 'update' } },
+      ],
+    })
+
+    // Drop malformed markers without rejecting the session record itself.
+    for (const bad of [
+      null,
+      'restart',
+      { at: -1, reason: 'restart' },
+      { at: 100, reason: 'unknown' },
+      { reason: 'crash' },
+    ]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, interrupted: bad }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
+  it('round-trips running-sessions.json and sanitizes malformed or duplicate entries', async () => {
+    const store = runningSessionsFile(dir, log)
+    expect(store.file).toBe(path.join(dir, 'state', 'running-sessions.json'))
+    expect(await store.load()).toEqual({
+      version: 1,
+      updatedAt: 0,
+      gracefulShutdown: false,
+      sessions: [],
+    })
+
+    const doc = {
+      version: 1 as const,
+      updatedAt: 1_764_200_000_000,
+      gracefulShutdown: true,
+      sessions: [
+        { sessionId: 's1', startedAt: 1_764_199_900_000, waitingForUser: false },
+        { sessionId: 's2', startedAt: 1_764_199_950_000, waitingForUser: true },
+      ],
+    }
+    store.save(doc)
+    await store.flush()
+    expect(await runningSessionsFile(dir, log).load()).toEqual(doc)
+
+    // Deduplicates repeated IDs (preferring waitingForUser=true and newer startedAt) and skips bad entries.
+    expect(
+      parseRunningSessionsFile({
+        updatedAt: 5_000,
+        gracefulShutdown: 'yes',
+        sessions: [
+          { sessionId: 's1', startedAt: 1_000, waitingForUser: false },
+          { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
+          { sessionId: 's2', startedAt: -5, waitingForUser: false },
+          { sessionId: '', startedAt: 1_000, waitingForUser: false },
+          { sessionId: 'x'.repeat(257), startedAt: 1_000, waitingForUser: false },
+          { sessionId: 'bad-flag', startedAt: 1_000, waitingForUser: 'true' },
+          null,
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      updatedAt: 5_000,
+      gracefulShutdown: false,
+      sessions: [
+        { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
+        { sessionId: 's2', startedAt: 5_000, waitingForUser: false },
+      ],
+    })
+
+    expect(parseRunningSessionsFile({ sessions: null })).toBe('sessions is not a list')
   })
 })

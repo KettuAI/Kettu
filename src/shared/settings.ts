@@ -180,8 +180,6 @@ export interface SettingsFile {
     fromComputer: boolean // read the agents' own logs
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
-    // Antigravity agents opted out of low-frequency `agy -p /usage` plan-limit polling.
-    antigravityLimitsOff: AgentId[]
   }
   remote: {
     enabled: boolean // paired devices may connect to this computer; keeps Kettu in the background
@@ -197,6 +195,8 @@ export interface SettingsFile {
     relayRegions: string[] | null
     // Client-side preferred relay node for connecting to remote hosts ('auto', 'official:<id>', or 'own:<origin>').
     relayPreference: string
+    // Client-side toggle: automatically update connected SSH host daemons when Kettu Desktop updates.
+    autoUpdateSshDaemons: boolean
     // Whether the owner's own relay is enabled alongside or instead of the Kettu relay.
     ownRelayEnabled: boolean
     // The owner's own relay, kept while turned off; its access key is kept apart, like the host's
@@ -475,7 +475,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   updates: { automatic: 'download', source: 'auto' },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
-  usage: { fromComputer: false, sidebar: 'today', limits: 'used', antigravityLimitsOff: [] },
+  usage: { fromComputer: false, sidebar: 'today', limits: 'used' },
   remote: {
     enabled: false,
     name: null,
@@ -484,6 +484,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     relay: true,
     relayRegions: null,
     relayPreference: 'auto',
+    autoUpdateSshDaemons: false,
     ownRelayEnabled: false,
     ownRelay: null,
     discoverable: true,
@@ -589,6 +590,8 @@ export interface SettingsPatch {
     relayRegions?: string[] | null
     // Client-side preferred relay node ('auto', 'official:<id>', or 'own:<origin>').
     relayPreference?: string
+    // Client-side toggle: automatically update connected SSH host daemons with Kettu Desktop.
+    autoUpdateSshDaemons?: boolean
     // Enables or disables the saved own relay without touching the official relay toggle.
     ownRelayEnabled?: boolean
     discoverable?: boolean
@@ -611,7 +614,7 @@ export interface HostSettings {
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
   bots?: BotGlobalSettings
-  usage: { fromComputer: boolean; antigravityLimitsOff?: AgentId[] }
+  usage: { fromComputer: boolean }
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets

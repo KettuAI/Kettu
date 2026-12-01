@@ -1,4 +1,4 @@
-import { Alert02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, AlertCircleIcon } from '@hugeicons/core-free-icons'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { KnownExpiry } from '@shared/prompt-cache'
@@ -9,9 +9,10 @@ import { CacheRing } from './cache-status'
 import { backgroundText, hasNamedBackground, type RowStatus } from './row-status'
 
 /**
- * One status per row, by priority: waiting for you, error, running (the turn's nine dots), running
- * on in the background, starting, prompt cache expiring, unread (App Shell's blue dot). Its 16 px
- * slot stays when there is none, so a status appearing never moves the title.
+ * One status per row, by priority: waiting for you, error, running (the turn's nine dots),
+ * interrupted by restart, running on in the background, starting, prompt cache expiring, unread
+ * (App Shell's blue dot). Its 16 px slot stays when there is none, so a status appearing never
+ * moves the title.
  */
 export function SessionIndicator({
   status,
@@ -51,6 +52,13 @@ export function SessionIndicator({
     mark = (
       <span role="img" aria-label={text} title={label} className="grid">
         <TurnDots phase="working" />
+      </span>
+    )
+  } else if (status.interrupted) {
+    const text = label ?? t('indicator.interrupted')
+    mark = (
+      <span role="img" aria-label={text} title={text} className="grid text-warning">
+        <Glyph icon={AlertCircleIcon} size={14} />
       </span>
     )
   } else if (status.background) {

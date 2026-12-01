@@ -63,7 +63,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const listLoaded = useTasksStore((s) => s.loaded)
   const away = isAway(useOtherHost(task ? hostOfPath(task.projectPath) : null)?.connection ?? null)
   const { view, error, retry } = useTaskView(taskId, !!task && !away)
-  const sessionIds = (task?.steps ?? []).flatMap((step) => step.sessionId ?? [])
+  const sessionIds = (task?.steps ?? []).flatMap((step) =>
+    !step.hostId && step.sessionId ? [step.sessionId] : [],
+  )
   const missing = useSessionsStore(useShallow((s) => sessionIds.filter((id) => !s.byId[id]))).join(
     ',',
   )

@@ -263,9 +263,8 @@ describe('Google Antigravity plan limits', () => {
   async function makeAntigravityManager(options?: {
     envKeySet?: boolean
     version?: string
-    antigravityLimitsOff?: HostSettings['usage']['antigravityLimitsOff']
     baseEnv?: Record<string, string>
-    timings?: { antigravityLimitsMs?: number; antigravityLimitsBackgroundMs?: number }
+    timings?: { limitsMs?: number; limitsBackgroundMs?: number }
     writeDefaultAuthState?: boolean
     writeWorkToken?: boolean
     platform?: Platform
@@ -325,7 +324,6 @@ describe('Google Antigravity plan limits', () => {
       startedSessions: DEFAULT_SETTINGS.startedSessions,
       usage: {
         fromComputer: false,
-        antigravityLimitsOff: options?.antigravityLimitsOff ?? [],
       },
       sessionTitles: true,
       promptSuggestions: true,
@@ -496,63 +494,34 @@ describe('Google Antigravity plan limits', () => {
     expect(tooOld.runProgram).not.toHaveBeenCalled()
   })
 
-  it('respects the per-agent off switch, prunes cached limits on toggle off, and stays low-frequency', async () => {
-    const { agents, runProgram, remembered, setSettings, getSettings } =
-      await makeAntigravityManager({
-        writeDefaultAuthState: true,
-        writeWorkToken: true,
-        timings: { antigravityLimitsMs: 15 * 60_000 },
-      })
+  it('uses the standard limitsMs cooldown and preserves recent persisted readings across restarts', async () => {
+    const { agents, runProgram } = await makeAntigravityManager({
+      writeDefaultAuthState: true,
+      writeWorkToken: true,
+      timings: { limitsMs: 60_000 },
+    })
 
     await agents.refreshLimits('antigravity', { force: true })
     await agents.refreshLimits('antigravity~work', { force: true })
     expect(runProgram).toHaveBeenCalledTimes(2)
 
-    // Non-forced reads within the 15-minute cooldown reuse the cached reading without spawning agy.
+    // Non-forced reads within the standard cooldown reuse the cached reading without spawning agy.
     await agents.refreshLimits('antigravity')
     await agents.refreshLimits('antigravity~work')
     expect(runProgram).toHaveBeenCalledTimes(2)
 
-    // Turning off only `antigravity~work` clears its limits and leaves the default agent untouched.
-    await setSettings({
-      ...getSettings(),
-      usage: { ...getSettings().usage, antigravityLimitsOff: ['antigravity~work'] },
-    })
-
     expect(agents.hasLimits('antigravity')).toBe(true)
-    expect(agents.hasLimits('antigravity~work')).toBe(false)
+    expect(agents.hasLimits('antigravity~work')).toBe(true)
     expect(agents.status('antigravity').limits).toHaveLength(2)
     expect(agents.status('antigravity').limitsOff).toBeUndefined()
-    expect(agents.status('antigravity~work')).toMatchObject({
-      limits: [],
-      limitsOff: true,
-      capabilities: { reports: false },
-    })
-    expect(agents.status('antigravity~work').limitsReason).toBeUndefined()
-    const persisted = remembered.at(-1)
-    expect(persisted?.agents['antigravity~work']?.limits).toEqual([])
-
-    await agents.refreshLimits('antigravity~work', { force: true })
-    expect(runProgram).toHaveBeenCalledTimes(2)
-
-    // Turning `antigravity~work` back on triggers a fresh read automatically.
-    await setSettings({
-      ...getSettings(),
-      usage: { ...getSettings().usage, antigravityLimitsOff: [] },
-    })
-    await vi.waitFor(() => {
-      expect(runProgram).toHaveBeenCalledTimes(3)
-    })
-    expect(agents.status('antigravity~work').limits).toHaveLength(2)
     expect(agents.status('antigravity~work').limitsOff).toBeUndefined()
   })
 
-  it('prunes persisted limits on restore only for opted-out Antigravity agents and preserves cooldown for enabled ones', async () => {
-    const { agents, runProgram, remembered } = await makeAntigravityManager({
+  it('restores persisted limits for all Antigravity agents and honors standard limitsMs cooldown', async () => {
+    const { agents, runProgram } = await makeAntigravityManager({
       writeDefaultAuthState: true,
       writeWorkToken: true,
-      antigravityLimitsOff: ['antigravity~work'],
-      timings: { antigravityLimitsMs: 15 * 60_000 },
+      timings: { limitsMs: 60_000 },
     })
     const recentLimit = {
       window: 'five_hour_gemini_models',
@@ -560,7 +529,11 @@ describe('Google Antigravity plan limits', () => {
       usedPercent: 42,
       resetsAt: Date.now() + 60 * 60_000,
       state: 'ok' as const,
-      observedAt: Date.now() - 60_000,
+      observedAt: Date.now() - 10_000,
+    }
+    const staleLimit = {
+      ...recentLimit,
+      observedAt: Date.now() - 2 * 60_000,
     }
 
     agents.restore({
@@ -573,25 +546,27 @@ describe('Google Antigravity plan limits', () => {
         },
         'antigravity~work': {
           account: { kind: 'account', label: 'Google AI Pro', email: null },
-          limits: [recentLimit],
+          limits: [staleLimit],
           signIn: 'oauth-personal',
         },
       },
     })
 
     expect(agents.status('antigravity').limits).toHaveLength(1)
-    expect(agents.status('antigravity~work').limits).toEqual([])
-    expect(remembered.at(-1)?.agents['antigravity~work']?.limits).toEqual([])
+    expect(agents.status('antigravity~work').limits).toHaveLength(1)
 
-    // Restored recent reading honors the 15-minute cooldown across restarts.
+    // Restored reading within the 1-minute cooldown skips spawning agy.
     await agents.refreshLimits('antigravity')
     expect(runProgram).not.toHaveBeenCalled()
+
+    // Restored reading older than the 1-minute cooldown refreshes immediately (no 15-minute throttle).
+    await agents.refreshLimits('antigravity~work')
+    expect(runProgram).toHaveBeenCalledTimes(1)
   })
 
   it('reports console-managed limitsReason and skips agy -p when signed in with an API key', async () => {
     const { agents, runProgram } = await makeAntigravityManager({
       envKeySet: true,
-      antigravityLimitsOff: ['antigravity'],
     })
     agents.restore({
       version: 1,

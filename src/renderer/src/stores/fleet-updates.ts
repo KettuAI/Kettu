@@ -11,11 +11,17 @@ import {
   deriveFleetSummary,
   shouldAutoConfirmRemote,
   targetVersionOf,
+  type FleetLegacySshWaiting,
   type FleetNodeSnapshot,
   type FleetRestartSession,
   type FleetSummary,
   type FleetUpdateStrategy,
 } from '@shared/fleet-updates'
+import {
+  countBusyHostWork,
+  evaluateSshAutoUpdate,
+  type SshAutoUpdateAttempt,
+} from '@shared/ssh-auto-update'
 import {
   isHostAdminEvent,
   type HostAdminEvent,
@@ -26,18 +32,27 @@ import {
 } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import type { UpdateConfirmationAction, UpdateStatus } from '@shared/updates'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, hostAt, terminalsAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { updateSshHost, useHostsStore } from './hosts'
 import { useSessionsStore } from './sessions'
+import { useSettingsStore } from './settings'
 import { checkForUpdates, openUpdateDialog, useUpdatesStore } from './updates'
 
 const RESTART_SESSIONS_KEY = 'fleetUpdates.restarts'
+const SSH_AUTO_ATTEMPTS_KEY = 'fleetUpdates.sshAutoAttempts'
 const RESTART_SESSION_TTL_MS = 15 * 60 * 1000
+const LEGACY_IDLE_POLL_MS = 3_000
+const LEGACY_IDLE_CONFIRM_STREAK = 2
 const SELF_KEY = '__self__'
+
+export type LegacySshBusyProbeResult =
+  { ok: true; sessions: number; terminals: number } | { ok: false }
+
+export type LegacySshBusyProbe = (host: HostStatus) => Promise<LegacySshBusyProbeResult>
 
 export interface CompletedFleetNode {
   fromVersion: string
@@ -53,6 +68,10 @@ interface FleetUpdatesStore {
   batchMembers: Record<string, true>
   /** Host keys explicitly skipped by the user during the current batch. */
   batchSkipped: Record<string, true>
+  /** Remote SSH host ids currently managed by desktop auto-sync (uses `whenIdle` strategy). */
+  autoSyncMembers: Record<string, true>
+  /** Legacy SSH hosts deferring installation until active sessions and terminals finish. */
+  legacySshWaiting: Record<string, FleetLegacySshWaiting>
   hostInfos: Record<string, HostInfo>
   remoteStatuses: Record<string, UpdateStatus>
   restartSessions: Record<string, FleetRestartSession>
@@ -94,12 +113,34 @@ function persistRestartSessions(sessions: Record<string, FleetRestartSession>): 
   writeJson(RESTART_SESSIONS_KEY, sessions)
 }
 
+function readSshAutoAttempts(): Record<string, SshAutoUpdateAttempt> {
+  if (isWeb) return {}
+  const raw = readJson<unknown>(SSH_AUTO_ATTEMPTS_KEY, null)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const kept: Record<string, SshAutoUpdateAttempt> = {}
+  for (const [hostId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue
+    const rec = value as Partial<SshAutoUpdateAttempt>
+    if (typeof rec.targetVersion === 'string' && typeof rec.at === 'number') {
+      kept[hostId] = { targetVersion: rec.targetVersion, at: rec.at }
+    }
+  }
+  return kept
+}
+
+function persistSshAutoAttempts(attempts: Record<string, SshAutoUpdateAttempt>): void {
+  if (isWeb) return
+  writeJson(SSH_AUTO_ATTEMPTS_KEY, attempts)
+}
+
 export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   strategy: 'whenIdle',
   checkingAll: false,
   batchActive: false,
   batchMembers: {},
   batchSkipped: {},
+  autoSyncMembers: {},
+  legacySshWaiting: {},
   hostInfos: {},
   remoteStatuses: {},
   restartSessions: readRestartSessions(),
@@ -109,9 +150,125 @@ export const useFleetUpdatesStore = create<FleetUpdatesStore>()(() => ({
   dismissedVersion: null,
 }))
 
-// Track auto-confirmed request ids and auto-triggered ready->restart transitions per host.
+// Track auto-confirmed request ids, auto-triggered ready->restart transitions, and SSH auto-sync
+// deduplication / single-flight guards.
 const autoConfirmedRequests = new Set<string>()
 const autoRestartedVersions = new Map<string, string>()
+let sshAutoAttempts: Record<string, SshAutoUpdateAttempt> = readSshAutoAttempts()
+const sshAutoLaunching = new Set<string>()
+const syncingHostInfo = new Map<string, Promise<void>>()
+
+interface LegacyIdleWatcher {
+  timer: ReturnType<typeof setInterval>
+  streak: number
+  checking: boolean
+  targetVersion: string
+}
+
+const legacyIdleWatchers = new Map<string, LegacyIdleWatcher>()
+let legacyIdlePollMs = LEGACY_IDLE_POLL_MS
+let legacyBusyProbe: LegacySshBusyProbe | null = null
+let fleetCleanup: (() => void) | null = null
+
+function recordSshAutoAttempt(hostId: string, targetVersion: string): void {
+  sshAutoAttempts = {
+    ...sshAutoAttempts,
+    [hostId]: { targetVersion, at: Date.now() },
+  }
+  persistSshAutoAttempts(sshAutoAttempts)
+}
+
+function clearSshAutoAttempt(hostId: string): void {
+  if (!(hostId in sshAutoAttempts)) return
+  const next = { ...sshAutoAttempts }
+  delete next[hostId]
+  sshAutoAttempts = next
+  persistSshAutoAttempts(next)
+}
+
+function clearAllSshAutoAttempts(): void {
+  if (Object.keys(sshAutoAttempts).length === 0) return
+  sshAutoAttempts = {}
+  persistSshAutoAttempts(sshAutoAttempts)
+}
+
+function setAutoSyncMember(hostId: string, active: boolean): void {
+  useFleetUpdatesStore.setState((s) => {
+    const has = Boolean(s.autoSyncMembers[hostId])
+    if (has === active) return s
+    const next = { ...s.autoSyncMembers }
+    if (active) next[hostId] = true
+    else delete next[hostId]
+    return { autoSyncMembers: next }
+  })
+}
+
+function setLegacySshWaiting(hostId: string, waiting: FleetLegacySshWaiting | null): void {
+  useFleetUpdatesStore.setState((s) => {
+    const prev = s.legacySshWaiting[hostId]
+    if (waiting === null && prev === undefined) {
+      return s
+    }
+    if (
+      waiting !== null &&
+      prev &&
+      prev.targetVersion === waiting.targetVersion &&
+      prev.sessions === waiting.sessions &&
+      prev.terminals === waiting.terminals
+    ) {
+      return s
+    }
+    const next = { ...s.legacySshWaiting }
+    if (waiting === null) delete next[hostId]
+    else next[hostId] = waiting
+    return { legacySshWaiting: next }
+  })
+}
+
+function clearLegacyIdleWatcher(hostId: string): void {
+  const existing = legacyIdleWatchers.get(hostId)
+  if (existing) {
+    clearInterval(existing.timer)
+    legacyIdleWatchers.delete(hostId)
+  }
+  setLegacySshWaiting(hostId, null)
+}
+
+function clearAllLegacyIdleWatchers(): void {
+  for (const watcher of legacyIdleWatchers.values()) {
+    clearInterval(watcher.timer)
+  }
+  legacyIdleWatchers.clear()
+  if (Object.keys(useFleetUpdatesStore.getState().legacySshWaiting).length > 0) {
+    useFleetUpdatesStore.setState({ legacySshWaiting: {} })
+  }
+}
+
+function stopAllSshAutoSync(): void {
+  clearAllLegacyIdleWatchers()
+  if (Object.keys(useFleetUpdatesStore.getState().autoSyncMembers).length > 0) {
+    useFleetUpdatesStore.setState({ autoSyncMembers: {} })
+  }
+}
+
+/** Test hook to customize legacy SSH busy probing and polling interval without mocking internals. */
+export function configureSshAutoUpdateForTesting(options: {
+  idlePollMs?: number
+  busyProbe?: LegacySshBusyProbe | null
+}): void {
+  if (options.idlePollMs !== undefined) legacyIdlePollMs = options.idlePollMs
+  if (options.busyProbe !== undefined) legacyBusyProbe = options.busyProbe
+}
+
+/** Resets in-memory and persisted SSH auto-update deduplication and active watchers (for tests). */
+export function resetSshAutoUpdateState(): void {
+  stopAllSshAutoSync()
+  sshAutoLaunching.clear()
+  syncingHostInfo.clear()
+  clearAllSshAutoAttempts()
+  legacyIdlePollMs = LEGACY_IDLE_POLL_MS
+  legacyBusyProbe = null
+}
 
 function hostKey(hostId: string | null): string {
   return hostId ?? SELF_KEY
@@ -154,15 +311,23 @@ function recordRestartSession(hostId: string, session: FleetRestartSession | nul
 }
 
 function recordCompleted(hostId: string, fromVersion: string, toVersion: string): void {
+  clearLegacyIdleWatcher(hostId)
+  const attempt = sshAutoAttempts[hostId]
+  if (attempt && compareFleetVersions(toVersion, attempt.targetVersion) >= 0) {
+    clearSshAutoAttempt(hostId)
+  }
   useFleetUpdatesStore.setState((s) => {
     const nextRestarts = { ...s.restartSessions }
     delete nextRestarts[hostId]
     persistRestartSessions(nextRestarts)
     const nextErrors = { ...s.localErrors }
     delete nextErrors[hostId]
+    const nextAuto = { ...s.autoSyncMembers }
+    delete nextAuto[hostId]
     return {
       restartSessions: nextRestarts,
       localErrors: nextErrors,
+      autoSyncMembers: nextAuto,
       completed: {
         ...s.completed,
         [hostId]: { fromVersion, toVersion, at: Date.now() },
@@ -187,10 +352,12 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
       sawDisconnect: false,
     })
   } else if (
-    restart &&
-    (status.phase === 'failed' || status.phase === 'cancelled' || status.state.kind === 'error')
+    status.phase === 'failed' ||
+    status.phase === 'cancelled' ||
+    status.state.kind === 'error'
   ) {
-    recordRestartSession(hostId, null)
+    if (restart) recordRestartSession(hostId, null)
+    setAutoSyncMember(hostId, false)
   }
 
   useFleetUpdatesStore.setState((s) => {
@@ -202,23 +369,31 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
     }
   })
 
-  // Auto-answer timing confirmation for hosts actively participating in this batch when safe.
+  // Auto-answer timing confirmation for hosts participating in a manual batch or SSH auto-sync.
+  // SSH auto-sync strictly uses `whenIdle` so active sessions and terminals are never interrupted.
   const store = useFleetUpdatesStore.getState()
   const inBatch = Boolean(store.batchActive && store.batchMembers[hostId])
+  const inAutoSync = Boolean(
+    useSettingsStore.getState().settings.remote.autoUpdateSshDaemons &&
+    store.autoSyncMembers[hostId],
+  )
   if (status.phase === 'awaiting_confirmation' && status.confirmation) {
     const reqId = status.confirmation.requestId
-    const autoAction = shouldAutoConfirmRemote(status.confirmation, store.strategy, inBatch)
+    const autoAction = inBatch
+      ? shouldAutoConfirmRemote(status.confirmation, store.strategy, true)
+      : inAutoSync
+        ? shouldAutoConfirmRemote(status.confirmation, 'whenIdle', true)
+        : null
     if (autoAction && !autoConfirmedRequests.has(reqId)) {
       autoConfirmedRequests.add(reqId)
       void confirmFleetNode(hostId, reqId, autoAction)
     }
   }
 
-  // If a remote desktop host finished downloading into plain `ready` during a batch, trigger its
-  // restart step automatically unless the user selected `downloadOnly`.
+  // If a remote host finished downloading into plain `ready` during a batch or SSH auto-sync,
+  // trigger its restart step automatically unless the batch selected `downloadOnly`.
   if (
-    inBatch &&
-    store.strategy !== 'downloadOnly' &&
+    ((inBatch && store.strategy !== 'downloadOnly') || inAutoSync) &&
     status.state.kind === 'ready' &&
     (!status.phase || status.phase === 'ready') &&
     status.restartWhenIdle === null &&
@@ -236,23 +411,32 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
 /** Reads `host.info` and `updates.status` for one online remote host and reconciles restarts. */
 export async function syncRemoteHostUpdates(hostId: string): Promise<void> {
   if (isWeb) return
-  try {
-    const info = await adminCall(hostId, 'host.info')
-    useFleetUpdatesStore.setState((s) => ({
-      hostInfos: { ...s.hostInfos, [hostId]: info },
-    }))
-    const restart = useFleetUpdatesStore.getState().restartSessions[hostId]
-    if (restart && compareFleetVersions(info.version, restart.fromVersion) > 0) {
-      recordCompleted(hostId, restart.fromVersion, info.version)
-      autoRestartedVersions.delete(hostId)
+  const existing = syncingHostInfo.get(hostId)
+  if (existing) return existing
+  const run = (async (): Promise<void> => {
+    try {
+      const info = await adminCall(hostId, 'host.info')
+      useFleetUpdatesStore.setState((s) => ({
+        hostInfos: { ...s.hostInfos, [hostId]: info },
+      }))
+      const restart = useFleetUpdatesStore.getState().restartSessions[hostId]
+      if (restart && compareFleetVersions(info.version, restart.fromVersion) > 0) {
+        recordCompleted(hostId, restart.fromVersion, info.version)
+        autoRestartedVersions.delete(hostId)
+      }
+      if (info.updates) {
+        const status = await adminCall(hostId, 'updates.status')
+        applyRemoteUpdateStatus(hostId, status)
+      }
+      void evaluateAutoUpdateSshHosts(hostId)
+    } catch {
+      // Host may have disconnected mid-read; connection events will retry when it returns.
     }
-    if (info.updates) {
-      const status = await adminCall(hostId, 'updates.status')
-      applyRemoteUpdateStatus(hostId, status)
-    }
-  } catch {
-    // Host may have disconnected mid-read; connection events will retry when it returns.
-  }
+  })().finally(() => {
+    if (syncingHostInfo.get(hostId) === run) syncingHostInfo.delete(hostId)
+  })
+  syncingHostInfo.set(hostId, run)
+  return run
 }
 
 /** Called from bootstrap when a remote host opens or reconnects. */
@@ -262,9 +446,21 @@ export function fleetHostOpened(hostId: string): void {
 
 /** Called from bootstrap when a remote host disconnects. */
 export function fleetHostClosed(hostId: string): void {
+  // If a legacy SSH host disconnected while waiting for sessions to finish (before installation
+  // ever started), stop polling and allow re-evaluation when it reconnects.
+  if (legacyIdleWatchers.has(hostId)) {
+    clearLegacyIdleWatcher(hostId)
+    if (!useFleetUpdatesStore.getState().restartSessions[hostId]) {
+      clearSshAutoAttempt(hostId)
+    }
+  }
   const restart = useFleetUpdatesStore.getState().restartSessions[hostId]
-  if (restart && !restart.sawDisconnect) {
-    recordRestartSession(hostId, { ...restart, sawDisconnect: true })
+  if (restart) {
+    if (!restart.sawDisconnect) {
+      recordRestartSession(hostId, { ...restart, sawDisconnect: true })
+    }
+  } else {
+    setAutoSyncMember(hostId, false)
   }
 }
 
@@ -277,9 +473,255 @@ export function fleetHostEvent(hostId: string, event: unknown): void {
   }
 }
 
-/** Initializes subscriptions for fleet-wide update awareness (desktop only). */
-export function initFleetUpdates(): void {
+async function defaultLegacySshBusyProbe(host: HostStatus): Promise<LegacySshBusyProbeResult> {
+  if (host.connection.state !== 'online') return { ok: false }
+  try {
+    const sessions = await hostAt(host.id, 'sessions.list', {})
+    const terminals =
+      host.connection.terminal === true ? await terminalsAt(host.id, 'terminals.list', {}) : []
+    const counted = countBusyHostWork(sessions, terminals)
+    const knownBusy = runningSessionsByHost(useSessionsStore.getState().byId).get(host.id) ?? 0
+    return {
+      ok: true,
+      sessions: Math.max(counted.sessions, knownBusy),
+      terminals: counted.terminals,
+    }
+  } catch {
+    // Unknown busy state must never be treated as idle for an unattended SSH restart.
+    return { ok: false }
+  }
+}
+
+function probeLegacySshBusyWork(host: HostStatus): Promise<LegacySshBusyProbeResult> {
+  return (legacyBusyProbe ?? defaultLegacySshBusyProbe)(host)
+}
+
+async function runSshHostUpdate(
+  hostId: string,
+  fromVersion: string,
+  targetVersion: string,
+): Promise<void> {
+  clearLegacyIdleWatcher(hostId)
+  if (useHostsStore.getState().sshUpdates[hostId]?.state === 'updating') return
+  const key = hostKey(hostId)
+  recordRestartSession(hostId, {
+    fromVersion,
+    targetVersion,
+    startedAt: Date.now(),
+    sawDisconnect: false,
+  })
+  setPending(key, 'updating')
+  setLocalError(key, null)
+  try {
+    await updateSshHost(hostId, targetVersion)
+    const sshAfter = useHostsStore.getState().sshUpdates[hostId]
+    if (sshAfter?.state === 'failed') {
+      recordRestartSession(hostId, null)
+      if (sshAfter.result.reason !== 'busy') {
+        setLocalError(key, sshAfter.result.detail ?? sshAfter.result.reason)
+      }
+    }
+  } finally {
+    setPending(key, null)
+  }
+}
+
+function startLegacySshIdleWatch(
+  hostId: string,
+  targetVersion: string,
+  sessions: number,
+  terminals: number,
+): void {
+  clearLegacyIdleWatcher(hostId)
+  setLegacySshWaiting(hostId, { targetVersion, sessions, terminals })
+
+  const watcher: LegacyIdleWatcher = {
+    timer: setInterval(() => void poll(), legacyIdlePollMs),
+    streak: 0,
+    checking: false,
+    targetVersion,
+  }
+  legacyIdleWatchers.set(hostId, watcher)
+
+  async function poll(): Promise<void> {
+    if (legacyIdleWatchers.get(hostId) !== watcher || watcher.checking) return
+    watcher.checking = true
+    try {
+      if (!useSettingsStore.getState().settings.remote.autoUpdateSshDaemons) {
+        clearLegacyIdleWatcher(hostId)
+        return
+      }
+      const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
+      const fleet = useFleetUpdatesStore.getState()
+      const sshState = useHostsStore.getState().sshUpdates[hostId]
+      if (
+        !host ||
+        !host.ssh ||
+        host.connection.state !== 'online' ||
+        sshState?.state === 'updating' ||
+        Boolean(fleet.restartSessions[hostId])
+      ) {
+        clearLegacyIdleWatcher(hostId)
+        return
+      }
+
+      const probe = await probeLegacySshBusyWork(host)
+      if (legacyIdleWatchers.get(hostId) !== watcher) return
+      if (!useSettingsStore.getState().settings.remote.autoUpdateSshDaemons) {
+        clearLegacyIdleWatcher(hostId)
+        return
+      }
+      if (!probe.ok) {
+        watcher.streak = 0
+        return
+      }
+      if (probe.sessions === 0 && probe.terminals === 0) {
+        watcher.streak++
+        setLegacySshWaiting(hostId, { targetVersion, sessions: 0, terminals: 0 })
+        if (watcher.streak >= LEGACY_IDLE_CONFIRM_STREAK) {
+          clearLegacyIdleWatcher(hostId)
+          const latestHost =
+            useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
+          if (
+            latestHost?.ssh &&
+            latestHost.connection.state === 'online' &&
+            useSettingsStore.getState().settings.remote.autoUpdateSshDaemons
+          ) {
+            await runSshHostUpdate(hostId, latestHost.version, targetVersion)
+          }
+        }
+        return
+      }
+      watcher.streak = 0
+      setLegacySshWaiting(hostId, {
+        targetVersion,
+        sessions: probe.sessions,
+        terminals: probe.terminals,
+      })
+    } finally {
+      watcher.checking = false
+    }
+  }
+}
+
+async function launchRemoteAdminSshAutoUpdate(hostId: string): Promise<void> {
+  setAutoSyncMember(hostId, true)
+  const key = hostKey(hostId)
+  setLocalError(key, null)
+  const remoteStatus = useFleetUpdatesStore.getState().remoteStatuses[hostId] ?? null
+  if (remoteStatus?.state.kind === 'ready') {
+    await triggerRemoteRestart(hostId, remoteStatus)
+    return
+  }
+  setPending(key, 'downloading')
+  try {
+    const next = await adminCall(hostId, 'updates.download')
+    if (next) applyRemoteUpdateStatus(hostId, next)
+  } catch (error) {
+    setAutoSyncMember(hostId, false)
+    setLocalError(key, errorMessage(error))
+  } finally {
+    setPending(key, null)
+  }
+}
+
+async function launchLegacySshAutoUpdate(
+  host: HostStatus,
+  fromVersion: string,
+  targetVersion: string,
+): Promise<void> {
+  const probe = await probeLegacySshBusyWork(host)
+  if (!useSettingsStore.getState().settings.remote.autoUpdateSshDaemons) return
+  const currentHost = useHostsStore.getState().status?.hosts?.find((h) => h.id === host.id) ?? null
+  if (!currentHost?.ssh || currentHost.connection.state !== 'online') {
+    clearSshAutoAttempt(host.id)
+    return
+  }
+  if (!probe.ok) {
+    // Busy state could not be determined safely; do not interrupt active sessions blindly.
+    return
+  }
+  if (probe.sessions > 0 || probe.terminals > 0) {
+    startLegacySshIdleWatch(host.id, targetVersion, probe.sessions, probe.terminals)
+    return
+  }
+  await runSshHostUpdate(host.id, fromVersion, targetVersion)
+}
+
+/**
+ * Evaluates connected SSH hosts (or one specific host) and triggers safe automatic daemon updates
+ * whenever `remote.autoUpdateSshDaemons` is enabled and the remote daemon trails Kettu Desktop.
+ */
+export async function evaluateAutoUpdateSshHosts(onlyHostId?: string): Promise<void> {
   if (isWeb) return
+  const enabled = useSettingsStore.getState()?.settings?.remote?.autoUpdateSshDaemons === true
+  if (!enabled) return
+
+  const hostsStatus = useHostsStore.getState().status
+  if (!hostsStatus?.hosts) return
+  const localStatus = useUpdatesStore.getState().status
+  const desktopVersion = localStatus?.current ?? hostsStatus.self.version ?? null
+  const desktopIsDev =
+    localStatus?.state.kind === 'off' && localStatus.state.reason === 'development'
+
+  const candidates = onlyHostId
+    ? hostsStatus.hosts.filter((h) => h.id === onlyHostId)
+    : hostsStatus.hosts
+
+  const tasks: Promise<void>[] = []
+  for (const host of candidates) {
+    if (sshAutoLaunching.has(host.id)) continue
+    const fleet = useFleetUpdatesStore.getState()
+    const sshUpdate = useHostsStore.getState().sshUpdates[host.id] ?? null
+    const decision = evaluateSshAutoUpdate({
+      enabled,
+      desktopVersion,
+      desktopIsDev,
+      host: {
+        id: host.id,
+        hasSsh: Boolean(host.ssh),
+        connectionState: host.connection.state,
+        version: host.version,
+      },
+      hostInfo: fleet.hostInfos[host.id] ?? null,
+      remoteStatus: fleet.remoteStatuses[host.id] ?? null,
+      sshUpdateState: sshUpdate?.state ?? null,
+      hasRestartSession: Boolean(fleet.restartSessions[host.id]),
+      hasPendingAction: Boolean(fleet.pendingActions[host.id]),
+      hasLegacyIdleWait:
+        legacyIdleWatchers.has(host.id) || Boolean(fleet.legacySshWaiting[host.id]),
+      attemptedVersion: sshAutoAttempts[host.id]?.targetVersion ?? null,
+    })
+
+    if (decision.action === 'wait_for_info') {
+      if (!syncingHostInfo.has(host.id)) {
+        void syncRemoteHostUpdates(host.id)
+      }
+      continue
+    }
+    if (decision.action !== 'trigger') continue
+
+    // Record attempt immediately before launching so concurrent evaluations or failures never loop.
+    recordSshAutoAttempt(host.id, decision.targetVersion)
+    sshAutoLaunching.add(host.id)
+    const run = (
+      decision.channel === 'remote-admin'
+        ? launchRemoteAdminSshAutoUpdate(host.id)
+        : launchLegacySshAutoUpdate(host, decision.fromVersion, decision.targetVersion)
+    ).finally(() => {
+      sshAutoLaunching.delete(host.id)
+    })
+    tasks.push(run)
+  }
+
+  if (tasks.length > 0) await Promise.allSettled(tasks)
+}
+
+/** Initializes subscriptions for fleet-wide update awareness (desktop only). */
+export function initFleetUpdates(): () => void {
+  if (isWeb) return () => {}
+  if (fleetCleanup) return fleetCleanup
+
   const syncAllOnline = (): void => {
     const hosts = useHostsStore.getState().status?.hosts ?? []
     for (const host of hosts) {
@@ -289,11 +731,46 @@ export function initFleetUpdates(): void {
         void syncRemoteHostUpdates(host.id)
       }
     }
+    void evaluateAutoUpdateSshHosts()
   }
+
   syncAllOnline()
-  useHostsStore.subscribe((state, previous) => {
+
+  const unsubHosts = useHostsStore.subscribe((state, previous) => {
     if (state.status !== previous.status) syncAllOnline()
   })
+
+  const unsubSettings = useSettingsStore.subscribe((state, previous) => {
+    const prevOn = previous?.settings?.remote?.autoUpdateSshDaemons === true
+    const nextOn = state?.settings?.remote?.autoUpdateSshDaemons === true
+    if (!nextOn && prevOn) {
+      stopAllSshAutoSync()
+      return
+    }
+    if (nextOn && !prevOn) {
+      // Explicit user re-enable clears prior deduplication; initial settings load preserves it.
+      if (previous.loaded) clearAllSshAutoAttempts()
+      syncAllOnline()
+      return
+    }
+    if (!previous.loaded && state.loaded && nextOn) {
+      syncAllOnline()
+    }
+  })
+
+  const unsubUpdates = useUpdatesStore.subscribe((state, previous) => {
+    if (state.status?.current !== previous.status?.current) {
+      void evaluateAutoUpdateSshHosts()
+    }
+  })
+
+  fleetCleanup = () => {
+    unsubHosts()
+    unsubSettings()
+    unsubUpdates()
+    fleetCleanup = null
+  }
+  return fleetCleanup
 }
 
 export function setFleetStrategy(strategy: FleetUpdateStrategy): void {
@@ -311,6 +788,7 @@ export function resetFleetCompleted(): void {
     batchActive: false,
     batchMembers: {},
     batchSkipped: {},
+    autoSyncMembers: {},
     completed: {},
     localErrors: {},
   })
@@ -430,23 +908,7 @@ export async function updateFleetNode(
   if (host?.ssh && info?.updates === false) {
     const target = useHostsStore.getState().status?.self.version ?? host.version
     const fromVersion = info.version || host.version
-    recordRestartSession(hostId, {
-      fromVersion,
-      targetVersion: target,
-      startedAt: Date.now(),
-      sawDisconnect: false,
-    })
-    setPending(key, 'updating')
-    try {
-      await updateSshHost(hostId, target)
-      const sshAfter = useHostsStore.getState().sshUpdates[hostId]
-      if (sshAfter?.state === 'failed') {
-        recordRestartSession(hostId, null)
-        setLocalError(key, sshAfter.result.detail ?? sshAfter.result.reason)
-      }
-    } finally {
-      setPending(key, null)
-    }
+    await runSshHostUpdate(hostId, fromVersion, target)
     return
   }
 
@@ -519,11 +981,29 @@ export async function confirmFleetNode(
 
 /** Forces an immediate restart on a remote host currently waiting for idle or ready. */
 export async function restartFleetNodeNow(hostId: string): Promise<void> {
+  const waiting = useFleetUpdatesStore.getState().legacySshWaiting[hostId]
+  if (waiting) {
+    const host = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId) ?? null
+    const info = useFleetUpdatesStore.getState().hostInfos[hostId] ?? null
+    const fromVersion = info?.version || host?.version || ''
+    await runSshHostUpdate(hostId, fromVersion, waiting.targetVersion)
+    return
+  }
   await triggerRemoteRestart(hostId)
 }
 
 /** Cancels an active download or idle wait on one host. */
 export async function cancelFleetNode(hostId: string | null): Promise<void> {
+  if (hostId !== null) {
+    setAutoSyncMember(hostId, false)
+    if (
+      legacyIdleWatchers.has(hostId) ||
+      useFleetUpdatesStore.getState().legacySshWaiting[hostId]
+    ) {
+      clearLegacyIdleWatcher(hostId)
+      return
+    }
+  }
   const key = hostKey(hostId)
   setPending(key, 'cancelling')
   try {
@@ -673,6 +1153,7 @@ export function computeFleetSummary(now: number): FleetSummary {
             ? { state: 'updating', version: ssh.version }
             : { state: 'failed', version: ssh.version, result: ssh.result }
           : null,
+        legacySshWaiting: fleet.legacySshWaiting[host.id] ?? null,
         restartSession: fleet.restartSessions[host.id] ?? null,
         completedFromVersion: done?.fromVersion ?? null,
         completedToVersion: done?.toVersion ?? null,

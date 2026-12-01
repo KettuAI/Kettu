@@ -22,6 +22,8 @@ import {
   isHostAdminMethod,
   readOnlyHostKeys,
   splitSettingsPatch,
+  type AccountAttachParams,
+  type AccountAttachResult,
   type DeviceReport,
   type DiagnosticsStatus,
   type DiagnosticsStopRecordingResult,
@@ -34,6 +36,7 @@ import {
   type JoinedDevice,
   type JoinedVia,
 } from '@shared/remote/host-admin'
+import { isAccountId } from '@shared/remote/protocol'
 import type { PairingState } from '@shared/remote/pairing'
 import { parseReportRequest, type ReportRequest, type ReportSubmitResult } from '@shared/report'
 import type { RemoteStatus } from '@shared/remote/status'
@@ -46,6 +49,15 @@ import type {
 } from '@shared/sharing'
 import type { CatalogInstallResult, CatalogState, ThemeInstallResult } from '@shared/themes'
 import { isHarnessId } from '@shared/thread'
+import type {
+  SshAuditQuery,
+  SshBatchImportOptions,
+  SshBulkUpdatePatch,
+  SshCredentialUpsertInput,
+  SshImportCandidate,
+  SshServerUpsertInput,
+  SshVaultSnapshot,
+} from '@shared/ssh-vault'
 import {
   isUpdateConfirmationAction,
   normalizeReleaseVersion,
@@ -64,6 +76,8 @@ import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
 import { SettingsError } from './settings-schema'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
+import type { SshAuditLog } from './ssh-audit'
+import type { SshVault } from './ssh-vault'
 import { checkThemeText, type ThemeReadResult, type ThemeSelect } from './themes'
 
 const log = createLogger('host-admin')
@@ -248,6 +262,10 @@ export interface HostAdminDeps {
     set(patch: unknown): Promise<MarketKeyState>
     setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void>
   }
+  /** Host-local Managed SSH Servers vault; optional for hosts or tests without it. */
+  sshVault?: SshVault | null
+  /** Host-local Managed SSH audit log; optional for hosts or tests without it. */
+  sshAudit?: SshAuditLog | null
   /** An artifact version's preview as a data URL; null where the host cannot capture, as the daemon. */
   thumbnail: ((id: unknown, version: unknown, layout: unknown) => Promise<string | null>) | null
   partThumbnail?: ((id: unknown, version: unknown, part: unknown) => Promise<string | null>) | null
@@ -260,6 +278,8 @@ export interface HostAdminDeps {
   report?: (request: ReportRequest) => Promise<DeviceReport>
   /** Submits a bundle `report` gave, with the host's own sign-in. */
   submitReport?: (ref: string) => Promise<ReportSubmitResult>
+  /** 为未登录的 daemon 挂载代签发账号凭证；桌面端不提供此回调，直接返回 unsupported。 */
+  attachAccount?: (params: AccountAttachParams) => Promise<AccountAttachResult>
   /** Remote access is always on, as under the daemon, so a device may not turn it off. */
   remoteAlwaysOn?: boolean
   /** Kettu's cloud services have no switch on this host, as under the daemon, so they stay on. */
@@ -364,6 +384,11 @@ export class HostAdmin {
 
   themesChanged(themes: HostThemes): void {
     this.deps.send({ type: 'themes.changed', themes }, null)
+  }
+
+  /** Managed SSH vault changed: pushes updated safe snapshot (zero secrets) to paired devices. */
+  sshVaultChanged(snapshot: SshVaultSnapshot): void {
+    this.deps.send({ type: 'sshVault.changed', snapshot }, null)
   }
 
   /** Reads the themes again, as when plugins bring or take away their own. */
@@ -845,6 +870,150 @@ export class HostAdmin {
         const { ref } = fields(params)
         if (typeof ref !== 'string' || ref.length > 100) throw invalid("ref must be a bundle's id")
         return this.deps.submitReport(ref)
+      }
+      case 'account.attach': {
+        const record = fields(params)
+        const account = fields(record.account)
+        const id = account.id
+        const email = account.email
+        const name = account.name
+        const avatarUrl = account.avatarUrl
+        const subscription = record.subscription
+        const refreshToken = record.refreshToken
+        if (
+          !isAccountId(id) ||
+          typeof email !== 'string' ||
+          email.length === 0 ||
+          email.length > 320 ||
+          (name !== null && (typeof name !== 'string' || name.length > 100)) ||
+          (avatarUrl !== null && (typeof avatarUrl !== 'string' || avatarUrl.length > 2048)) ||
+          typeof subscription !== 'string' ||
+          subscription.length === 0 ||
+          subscription.length > 64 ||
+          typeof refreshToken !== 'string' ||
+          refreshToken.length === 0 ||
+          refreshToken.length > 4096
+        ) {
+          throw invalid('account.attach params are invalid')
+        }
+        if (!this.deps.attachAccount) {
+          return { status: 'unsupported', accountId: null, clientId: null }
+        }
+        return this.deps.attachAccount({
+          account: { id, email, name, avatarUrl },
+          subscription,
+          refreshToken,
+        })
+      }
+      case 'sshVault.get': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        return this.deps.sshVault.snapshot()
+      }
+      case 'sshVault.setEnabled': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { enabled } = fields(params)
+        if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sshVault.setEnabled(enabled)
+      }
+      case 'sshVault.upsertServer': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { input } = fields(params)
+        if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+          throw invalid('input must be an object')
+        }
+        try {
+          return await this.deps.sshVault.upsertServer(input as SshServerUpsertInput)
+        } catch (error) {
+          throw invalid(error instanceof Error ? error.message : String(error))
+        }
+      }
+      case 'sshVault.bulkUpdateServers': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { ids, patch } = fields(params)
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+          throw invalid('ids must be a list of strings')
+        }
+        if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+          throw invalid('patch must be an object')
+        }
+        try {
+          return await this.deps.sshVault.bulkUpdateServers(ids, patch as SshBulkUpdatePatch)
+        } catch (error) {
+          throw invalid(error instanceof Error ? error.message : String(error))
+        }
+      }
+      case 'sshVault.deleteServers': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { ids } = fields(params)
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+          throw invalid('ids must be a list of strings')
+        }
+        return this.deps.sshVault.deleteServers(ids)
+      }
+      case 'sshVault.trustHostKeys': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { entries } = fields(params)
+        if (
+          !Array.isArray(entries) ||
+          !entries.every(
+            (e) =>
+              typeof e === 'object' &&
+              e !== null &&
+              typeof (e as Record<string, unknown>).serverId === 'string' &&
+              typeof (e as Record<string, unknown>).algorithm === 'string' &&
+              typeof (e as Record<string, unknown>).fingerprint === 'string',
+          )
+        ) {
+          throw invalid('entries must be a list of host key records')
+        }
+        return this.deps.sshVault.trustHostKeys(
+          entries as { serverId: string; algorithm: string; fingerprint: string }[],
+        )
+      }
+      case 'sshVault.upsertCredential': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { input } = fields(params)
+        if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+          throw invalid('input must be an object')
+        }
+        try {
+          return await this.deps.sshVault.upsertCredential(input as SshCredentialUpsertInput)
+        } catch (error) {
+          throw invalid(error instanceof Error ? error.message : String(error))
+        }
+      }
+      case 'sshVault.deleteCredential': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !id) throw invalid('id must be a string')
+        return this.deps.sshVault.deleteCredential(id)
+      }
+      case 'sshVault.discoverConfig': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        return this.deps.sshVault.discoverFromSshConfig()
+      }
+      case 'sshVault.importServers': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { candidates, options } = fields(params)
+        if (!Array.isArray(candidates)) throw invalid('candidates must be an array')
+        try {
+          return await this.deps.sshVault.importServers(
+            candidates as SshImportCandidate[],
+            options as SshBatchImportOptions | undefined,
+          )
+        } catch (error) {
+          throw invalid(error instanceof Error ? error.message : String(error))
+        }
+      }
+      case 'sshVault.queryAudit': {
+        if (!this.deps.sshAudit) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const raw = params === undefined ? {} : fields(params)
+        const query = raw.query as SshAuditQuery | undefined
+        return this.deps.sshAudit.query(query)
+      }
+      case 'sshVault.exportAudit': {
+        if (!this.deps.sshAudit) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        return this.deps.sshAudit.exportJsonl()
       }
     }
   }

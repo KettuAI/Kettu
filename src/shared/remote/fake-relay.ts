@@ -18,6 +18,7 @@ import {
   parseHostToRelay,
   relayHostId,
   relayOrigin,
+  relayTokenFamily,
   signInText,
   verifyRelaySignature,
   type RelayHostProfile,
@@ -137,6 +138,7 @@ export class FakeSocket {
 interface Host {
   socket: FakeSocket
   account: string
+  clientId?: string
   profile: RelayHostProfile | null
 }
 
@@ -174,6 +176,7 @@ export class FakeRelayServer {
   constructor(
     readonly origin: string,
     private readonly accounts: Map<string, string>,
+    private readonly clientIds: Map<string, string> = new Map(),
   ) {}
 
   /** Makes this the owner's own relay, taking `key` from hosts and no token from devices. */
@@ -205,7 +208,13 @@ export class FakeRelayServer {
     if (!account) return { status: 401, body: { error: 'unauthorized' } }
     const hosts: RelayListedHost[] = []
     for (const [id, host] of this.hosts) {
-      if (host.account === account && host.profile) hosts.push({ id, ...host.profile })
+      if (host.account === account && host.profile) {
+        hosts.push({
+          id,
+          ...host.profile,
+          ...(host.clientId ? { clientId: host.clientId } : {}),
+        })
+      }
     }
     return { status: 200, body: { hosts: hosts.slice(0, MAX_LISTED_HOSTS) } }
   }
@@ -272,9 +281,12 @@ export class FakeRelayServer {
       if (message.type === 'token') {
         if (!signedIn || this.accessKey !== null) return this.refuse(socket, RELAY_CLOSE.malformed)
         const account = this.accounts.get(message.token)
-        if (!account || account !== this.hosts.get(id)?.account) {
+        const host = this.hosts.get(id)
+        if (!account || account !== host?.account) {
           return this.refuse(socket, RELAY_CLOSE.unauthorized)
         }
+        const renewedClientId = relayTokenFamily(message.token) ?? this.clientIds.get(message.token)
+        if (renewedClientId) host.clientId = renewedClientId
         this.renewed.push(message.token)
         return
       }
@@ -298,7 +310,16 @@ export class FakeRelayServer {
       }
       signedIn = true
       const before = this.hosts.get(id)
-      this.hosts.set(id, { socket, account, profile: null })
+      const clientId =
+        this.accessKey === null
+          ? (relayTokenFamily(message.token) ?? this.clientIds.get(message.token))
+          : undefined
+      this.hosts.set(id, {
+        socket,
+        account,
+        ...(clientId ? { clientId } : {}),
+        profile: null,
+      })
       if (before) {
         before.socket.receive(JSON.stringify({ type: 'replaced' }))
         this.refuse(before.socket, RELAY_CLOSE.replaced)
@@ -386,6 +407,8 @@ export class FakeRelayServer {
 export class FakeRelays {
   /** The account each access token belongs to. */
   readonly accounts = new Map<string, string>()
+  /** Optional account client id (`token_family.id`) per host token when not encoded in `kr1.`. */
+  readonly clientIds = new Map<string, string>()
   /** The pin each socket was opened with, by its URL, for a region at an IP address. */
   readonly pins = new Map<string, string>()
   private readonly servers = new Map<string, FakeRelayServer>()
@@ -394,7 +417,12 @@ export class FakeRelays {
     const origin = relayOrigin(url)
     if (!origin) throw new Error(`${url} is not a relay`)
     let server = this.servers.get(origin)
-    if (!server) this.servers.set(origin, (server = new FakeRelayServer(origin, this.accounts)))
+    if (!server) {
+      this.servers.set(
+        origin,
+        (server = new FakeRelayServer(origin, this.accounts, this.clientIds)),
+      )
+    }
     return server
   }
 

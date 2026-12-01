@@ -99,6 +99,16 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import type { SshAuditLog } from './ssh-audit'
+import type { SshVault } from './ssh-vault'
+import type {
+  SshAuditQuery,
+  SshBatchImportOptions,
+  SshBulkUpdatePatch,
+  SshCredentialUpsertInput,
+  SshImportCandidate,
+  SshServerUpsertInput,
+} from '@shared/ssh-vault'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { framesSettled, isRevoked } from './subframes'
@@ -131,6 +141,8 @@ export interface IpcDeps {
   mediaGrants: MediaGrants
   sharing: Sharing
   marketKeys: MarketKeys
+  sshVault: SshVault
+  sshAudit: SshAuditLog
   remoteHost: RemoteHost
   remoteOffers: RemoteOffers
   hostSessions: HostSessions
@@ -522,6 +534,8 @@ export function registerIpcHandlers({
   mediaGrants,
   sharing,
   marketKeys,
+  sshVault,
+  sshAudit,
   remoteHost,
   remoteOffers,
   hostSessions,
@@ -864,6 +878,60 @@ export function registerIpcHandlers({
     }
     return marketKeys.setAgentEnv(agentId, variable, value)
   })
+  handle('ssh-vault:get', 0, () => sshVault.snapshot())
+  handle('ssh-vault:set-enabled', 1, (_, enabled) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean')
+    return sshVault.setEnabled(enabled)
+  })
+  handle('ssh-vault:upsert-server', 1, (_, input) => {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new TypeError('input must be an object')
+    }
+    return sshVault.upsertServer(input as SshServerUpsertInput)
+  })
+  handle('ssh-vault:bulk-update-servers', 2, (_, ids, patch) => {
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+      throw new TypeError('ids must be a list of strings')
+    }
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new TypeError('patch must be an object')
+    }
+    return sshVault.bulkUpdateServers(ids, patch as SshBulkUpdatePatch)
+  })
+  handle('ssh-vault:delete-servers', 1, (_, ids) => {
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+      throw new TypeError('ids must be a list of strings')
+    }
+    return sshVault.deleteServers(ids)
+  })
+  handle('ssh-vault:trust-host-keys', 1, (_, entries) => {
+    if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
+    return sshVault.trustHostKeys(
+      entries as { serverId: string; algorithm: string; fingerprint: string }[],
+    )
+  })
+  handle('ssh-vault:upsert-credential', 1, (_, input) => {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new TypeError('input must be an object')
+    }
+    return sshVault.upsertCredential(input as SshCredentialUpsertInput)
+  })
+  handle('ssh-vault:delete-credential', 1, (_, id) => {
+    if (typeof id !== 'string' || !id) throw new TypeError('id must be a string')
+    return sshVault.deleteCredential(id)
+  })
+  handle('ssh-vault:discover-config', 0, () => sshVault.discoverFromSshConfig())
+  handle('ssh-vault:import-servers', 2, (_, candidates, options) => {
+    if (!Array.isArray(candidates)) throw new TypeError('candidates must be an array')
+    return sshVault.importServers(
+      candidates as SshImportCandidate[],
+      options as SshBatchImportOptions | undefined,
+    )
+  })
+  handle('ssh-vault:query-audit', 1, (_, query) =>
+    sshAudit.query(query as SshAuditQuery | undefined),
+  )
+  handle('ssh-vault:export-audit', 0, () => sshAudit.exportJsonl())
 
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
@@ -996,6 +1064,7 @@ export function registerIpcHandlers({
       account.clients().catch(() => null),
     ])
     const status = account.status()
+    if (clients && status.state === 'signed-in') void account.syncClientName()
     if (discovered.state !== 'ok' || !clients || status.state !== 'signed-in') return discovered
     const computers = accountComputers({
       listed: discovered.hosts,

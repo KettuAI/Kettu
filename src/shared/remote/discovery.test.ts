@@ -164,6 +164,18 @@ describe('the discovery messages', () => {
       state: 'ok',
       hosts: [host],
     })
+    expect(
+      parseDiscoveredHosts({ state: 'ok', hosts: [{ ...host, clientId: 'fam-studio_1' }] }),
+    ).toEqual({
+      state: 'ok',
+      hosts: [{ ...host, clientId: 'fam-studio_1' }],
+    })
+    for (const bad of ['', 'has space', 'x'.repeat(65), 'bad/id', 123, null]) {
+      expect(parseDiscoveredHosts({ state: 'ok', hosts: [{ ...host, clientId: bad }] })).toEqual({
+        state: 'ok',
+        hosts: [host],
+      })
+    }
     expect(parseDiscoveredHosts({ state: 'signed_out' })).toEqual({ state: 'signed_out' })
     expect(parseDiscoveredHosts({ state: 'ok', hosts: [{ ...host, relayId: 'x' }] })).toBeNull()
   })
@@ -461,6 +473,193 @@ describe('accountComputers', () => {
       { name: 'Workstation', platform: 'linux', state: 'added' },
     ])
   })
+
+  it('deduplicates an unpaired renamed host by clientId when the account client still has the old default hostname', () => {
+    const computers = accountComputers({
+      listed: [
+        {
+          relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'company-windows',
+          platform: 'win32',
+          clientId: 'fam-1',
+        },
+      ],
+      known: [],
+      clients: [
+        {
+          id: 'fam-1',
+          kind: 'desktop',
+          name: 'DESKTOP-0N667TT',
+          os: 'Windows 11',
+          lastUsedAt: now - 15_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([])
+  })
+
+  it('keeps a distinct computer using the old hostname when a renamed listed host is bound by clientId', () => {
+    const computers = accountComputers({
+      listed: [
+        {
+          relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'company-windows',
+          platform: 'win32',
+          clientId: 'fam-1',
+        },
+      ],
+      known: [],
+      clients: [
+        {
+          id: 'fam-1',
+          kind: 'desktop',
+          name: 'DESKTOP-0N667TT',
+          os: 'Windows 11',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+        {
+          id: 'fam-2',
+          kind: 'desktop',
+          name: 'DESKTOP-0N667TT',
+          os: 'Windows 11',
+          lastUsedAt: now - 20_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'DESKTOP-0N667TT', platform: 'win32', state: 'remote_off' }])
+  })
+
+  it('binds listed hosts by clientId before name matching so an older relay host without clientId cannot steal another host client', () => {
+    const computers = accountComputers({
+      listed: [
+        {
+          relayId: 'fh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'BQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'DESKTOP-0N667TT',
+          platform: 'win32',
+        },
+        {
+          relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'company-windows',
+          platform: 'win32',
+          clientId: 'fam-1',
+        },
+      ],
+      known: [],
+      clients: [
+        {
+          id: 'fam-1',
+          kind: 'desktop',
+          name: 'DESKTOP-0N667TT',
+          os: 'Windows 11',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+        {
+          id: 'fam-2',
+          kind: 'desktop',
+          name: 'DESKTOP-0N667TT',
+          os: 'Windows 11',
+          lastUsedAt: now - 20_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([])
+  })
+
+  it('supersedes a known host sharing the same clientId as a listed host without dropping a distinct computer sharing the old name', () => {
+    const computers = accountComputers({
+      listed: [
+        {
+          relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'company-windows',
+          platform: 'win32',
+          clientId: 'fam-1',
+        },
+      ],
+      known: [
+        {
+          id: '0123456789abcdef0123456789abcdef',
+          name: 'DESKTOP-0N667TT',
+          platform: 'win32',
+          account: 'acc-1',
+          clientId: 'fam-1',
+        },
+      ],
+      clients: [
+        {
+          id: 'fam-1',
+          kind: 'desktop',
+          name: 'DESKTOP-0N667TT',
+          os: 'Windows 11',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+        {
+          id: 'fam-2',
+          kind: 'desktop',
+          name: 'DESKTOP-0N667TT',
+          os: 'Windows 11',
+          lastUsedAt: now - 20_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([{ name: 'DESKTOP-0N667TT', platform: 'win32', state: 'remote_off' }])
+  })
+
+  it('remains backward-compatible when listed hosts carry no clientId', () => {
+    const computers = accountComputers({
+      listed: [
+        {
+          relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+          publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+          name: 'Studio',
+          platform: 'darwin',
+        },
+      ],
+      known: [],
+      clients: [
+        {
+          id: 'fam-studio',
+          kind: 'desktop',
+          name: 'studio',
+          os: 'macOS 26.1',
+          lastUsedAt: now - 10_000,
+          current: false,
+        },
+        {
+          id: 'fam-box',
+          kind: 'daemon',
+          name: 'Linux-Box',
+          os: 'Ubuntu 24.04',
+          lastUsedAt: now - 10 * 60_000,
+          current: false,
+        },
+      ],
+      account: 'acc-1',
+      now,
+    })
+    expect(computers).toEqual([
+      { name: 'Linux-Box', platform: 'linux', state: 'offline', lastSeenAt: now - 10 * 60_000 },
+    ])
+  })
 })
 
 describe('attachClientKinds', () => {
@@ -485,5 +684,27 @@ describe('attachClientKinds', () => {
       { kind: 'desktop', name: 'Renamed', current: true },
     ])
     expect(result).toEqual([{ ...hosts[0], kind: 'desktop' }, hosts[1]])
+  })
+
+  it('matches renamed listed hosts by clientId first and avoids attaching another clientId kind by name', () => {
+    const renamed = {
+      relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+      publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+      name: 'company-windows',
+      platform: 'win32' as const,
+      clientId: 'fam-1',
+    }
+    const distinct = {
+      relayId: 'fh7ddx5bksrgcytl7bkai36se4',
+      publicKey: 'BQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+      name: 'DESKTOP-0N667TT',
+      platform: 'win32' as const,
+      clientId: 'fam-other',
+    }
+    const result = attachClientKinds(
+      [renamed, distinct],
+      [{ id: 'fam-1', kind: 'desktop', name: 'DESKTOP-0N667TT', current: false }],
+    )
+    expect(result).toEqual([{ ...renamed, kind: 'desktop' }, distinct])
   })
 })

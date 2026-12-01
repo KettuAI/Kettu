@@ -2,9 +2,10 @@ import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { ToolEntry } from '@shared/thread'
+import type { ConfigOption, ToolEntry } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
+import { hostAt } from '@renderer/lib/host'
 import { resetSuggestionsStore, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { matchesFocusComposer } from '../composer/use-prompt-box'
 import { WorkflowEditStrip } from '../composer/workflow-edit-strip'
@@ -12,6 +13,7 @@ import { SuggestionCard } from './suggestion-card'
 import { canEditSuggestion } from './workflow-tools'
 
 let mockSessionsById: Record<string, SessionSummary> = {}
+let mockSessionConfig: ConfigOption[] | undefined
 let mockPane: {
   paneId: string
   view: { kind: 'session'; sessionId: string }
@@ -24,6 +26,7 @@ type CapturedApprovalProps = {
   className?: string
   editLabel?: string
   onEdit?: () => void
+  onApprove?: () => Promise<void> | void
   preview?: ReactNode
 }
 
@@ -56,6 +59,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isWindows: false,
   isWeb: false,
   isMod: () => false,
+  menuCollisionPadding: 8,
 }))
 
 vi.mock('./helpers', () => ({
@@ -114,7 +118,7 @@ vi.mock('@renderer/features/split/pane-context', () => ({
 }))
 
 vi.mock('@renderer/features/session/use-thread', () => ({
-  useSessionView: () => undefined,
+  useSessionView: () => (mockSessionConfig ? { config: mockSessionConfig } : undefined),
 }))
 
 vi.mock('@renderer/components/affect/approval-card', () => ({
@@ -253,6 +257,8 @@ function makeEntry(cardId: string): ToolEntry {
 describe('SuggestionCard Edit action', () => {
   beforeEach(() => {
     mockSessionsById = { s1: makeSummary() }
+    mockSessionConfig = undefined
+    vi.mocked(hostAt).mockReset()
     mockPane = {
       paneId: 'pane-2',
       view: { kind: 'session', sessionId: 's1' },
@@ -477,5 +483,111 @@ describe('SuggestionCard Edit action', () => {
     expect(matchesFocusComposer({}, { sessionId: 's1', paneId: 'pane-2', focused: false })).toBe(
       false,
     )
+  })
+
+  it('shows inherited session permission mode and sends permissionMode on Start (#3312)', async () => {
+    mockSessionsById = { s1: makeSummary({ agentId: 'claude-code' }) }
+    mockSessionConfig = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'auto',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'opus',
+        choices: [{ value: 'opus', name: 'Opus' }],
+      },
+    ]
+    const card = makeCard({ agentId: 'claude-code' })
+    useSuggestionsStore.getState().receive(card)
+    vi.mocked(hostAt).mockResolvedValue(card)
+
+    const html = renderToStaticMarkup(
+      createElement(SuggestionCard, {
+        sessionId: 's1',
+        entry: makeEntry(card.id),
+        agent: 'Claude Code',
+      }),
+    )
+    expect(html).toContain('aria-label="workflow.permission.label"')
+    expect(html).toContain('workflow.permission.inheritBadge:{&quot;mode&quot;:&quot;Auto&quot;}')
+
+    expect(approvalCapture.last?.onApprove).toBeTypeOf('function')
+    await approvalCapture.last!.onApprove!()
+    expect(hostAt).toHaveBeenCalledWith(null, 'workflows.answerSuggestion', {
+      id: card.id,
+      answer: 'start',
+      options: { model: 'opus' },
+      permissionMode: 'inherit',
+      language: 'en',
+    })
+  })
+
+  it('clamps Codex collaboration plan mode to Ask and highlights inherited Full access with danger styling (#3312)', () => {
+    mockSessionsById = { s1: makeSummary({ agentId: 'codex' }) }
+    mockSessionConfig = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'agent-full-access',
+        choices: [
+          { value: 'read-only', name: 'Read-only' },
+          { value: 'agent-full-access', name: 'Full access' },
+        ],
+      },
+      {
+        id: 'collaboration_mode',
+        name: 'Collaboration',
+        category: 'other',
+        type: 'select',
+        value: 'plan',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ]
+    const card = makeCard({ agentId: 'codex' })
+    useSuggestionsStore.getState().receive(card)
+
+    const planHtml = renderToStaticMarkup(
+      createElement(SuggestionCard, {
+        sessionId: 's1',
+        entry: makeEntry(card.id),
+        agent: 'Codex',
+      }),
+    )
+    expect(planHtml).toContain(
+      'workflow.permission.inheritBadge:{&quot;mode&quot;:&quot;workflow.permission.modes.ask.name&quot;}',
+    )
+    expect(planHtml).not.toContain('text-danger')
+
+    // Leaving plan mode exposes the real Full access inherited badge with danger styling.
+    mockSessionConfig = [mockSessionConfig[0]!]
+    const fullHtml = renderToStaticMarkup(
+      createElement(SuggestionCard, {
+        sessionId: 's1',
+        entry: makeEntry(card.id),
+        agent: 'Codex',
+      }),
+    )
+    expect(fullHtml).toContain(
+      'workflow.permission.inheritBadge:{&quot;mode&quot;:&quot;Full access&quot;}',
+    )
+    expect(fullHtml).toContain('text-danger')
   })
 })

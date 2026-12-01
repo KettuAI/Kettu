@@ -182,6 +182,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.sideAgents': HOST_MS,
   'sessions.retry': AGENT_MS,
   'sessions.cancelContinue': HOST_MS,
+  'sessions.resumeInterrupted': AGENT_MS,
+  'sessions.dismissInterrupted': HOST_MS,
   'sessions.rewind': AGENT_MS,
   'sessions.putBack': HOST_MS,
   'sessions.previewUndoTurn': HOST_MS,
@@ -455,6 +457,12 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'genui.submit': AGENT_MS,
   'genui.dismiss': HOST_MS,
   'genui.promote': HOST_MS,
+  'sessions.answerSshAccess': AGENT_MS,
+  'sessions.answerSshExec': AGENT_MS,
+  'sessions.answerSshRollout': AGENT_MS,
+  'ssh.listLeases': HOST_MS,
+  'ssh.revokeLease': HOST_MS,
+  'ssh.probeServers': null,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

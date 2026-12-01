@@ -20,6 +20,7 @@
     "memory": "Memory",
     "hosts": "Hosts",
     "devices": "Mobile devices",
+    "ssh-servers": "SSH servers",
     "computer-use": "Computer use"
   },
   "page": {
@@ -1212,12 +1213,6 @@
       "terminalRow": "Isolated terminal command",
       "terminalRowHint": "Run agy in an external terminal scoped strictly to this account's folder and file token.",
       "openTerminalButton": "Open terminal",
-      "planLimitsRow": "Read plan limits",
-      "planLimitsRiskBadge": "Risky",
-      "planLimitsRiskTooltip": "Google’s policy restricts third-party apps from reading Antigravity usage. Low-frequency polling through your local CLI carries policy or account risk and can be turned off at any time.",
-      "planLimitsHintOn": "Checks this account’s quota via local `agy -p /usage` (15 min cooldown, every 30 min during active sessions).",
-      "planLimitsHintOff": "Turned off. Turn on to check this account’s plan limits via local `agy -p /usage`.",
-      "planLimitsOffFoot": "While off, Kettu never runs background checks and hides this account’s plan limit cards.",
       "removeSafeHint": "Safety guard: any shared ~/.gemini/config symlink is unlinked before trashing, leaving your local config and system keyring untouched.",
       "loginDialog": {
         "title": "Connect Google account · {{name}}",
@@ -1731,6 +1726,7 @@
     "hosts": "Other computers running Kettu that this one connects to. Their sessions show up in your sidebar.",
     "hostsWeb": "The computer this page connects to. Its sessions, projects and agents stay on it; here is only how this browser reaches it.",
     "devices": "Simulators and phones agents may use without asking.",
+    "ssh-servers": "Host-local SSH inventory with isolated credentials, host-key pinning, and per-session approval cards.",
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
     "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time."
   },
@@ -1958,6 +1954,14 @@
         "standby": "Standing by"
       }
     },
+    "sshUpdates": {
+      "group": "SSH daemons",
+      "autoUpdate": {
+        "name": "Automatically update remote SSH daemon with Kettu Desktop",
+        "description": "Keep connected SSH hosts in sync when Kettu Desktop updates. Restarts wait until running sessions and terminals finish.",
+        "keywords": "ssh daemon auto update sync remote host automatic version"
+      }
+    },
     "failed": {
       "not_connected": "{{name}} is not connected. Try again once it is online.",
       "unknown_host": "{{name}} is no longer in this computer’s list."
@@ -2007,6 +2011,7 @@
       "signed_out": "This code reaches its host through the Kettu relay, which needs a Kettu account. Sign in here in Settings › Account, then try again.",
       "self": "This is this computer’s own pairing code. To connect another device to this computer, scan or paste it on that device.",
       "other_host": "This pairing link is for a different computer, not {{name}}. Open Add device on {{name}} and paste that link instead.",
+      "device_limit": "Your account has reached its device limit. Sign out an existing device or upgrade your plan, then try again.",
       "update_client": "Kettu on this computer is too old for this host. Update it and try again.",
       "update_host": "Kettu on the host is too old for this computer. Update it there and try again.",
       "retry": "Retry",
@@ -2153,6 +2158,7 @@
         "older": "{{version}}, older than this computer",
         "update": "Update to {{version}}",
         "updating": "Updating to {{version}} over SSH…",
+        "waitingIdle": "Will update to {{version}} once running sessions and terminals finish",
         "failedTitle": "Could not update Kettu on {{name}} to {{version}}",
         "confirmTitle": "Update Kettu on {{name}} to {{version}}?",
         "confirmBody": "Updating restarts Kettu on {{name}}, which stops what runs there now:",
@@ -3134,5 +3140,219 @@
     "noMonospaceMatch": "No monospace font matches.",
     "loading": "Reading the installed fonts…",
     "unavailable": "This browser cannot list fonts. Type a name to use it."
+  },
+  "sshServers": {
+    "groups": {
+      "general": "Managed SSH",
+      "servers": "Servers"
+    },
+    "enabled": {
+      "name": "Enable managed SSH tools for agents",
+      "description": "Exposes SSH tools only when enabled and at least one server is configured. Turning this off disconnects all active sessions immediately.",
+      "keywords": "ssh server remote bastion sftp key"
+    },
+    "servers": {
+      "name": "Managed SSH servers",
+      "description": "Servers managed on this host with pinned fingerprints and isolated credentials.",
+      "keywords": "ssh host inventory server production bastion"
+    },
+    "credentials": {
+      "name": "Shared SSH credentials",
+      "description": "Private keys and passwords stored in the OS keychain and isolated from agents.",
+      "keywords": "ssh key pem password keychain credential",
+      "title": "Shared SSH credentials",
+      "subtitle": "Credentials are encrypted in the OS keychain (or 0600 local file on headless daemons) and never exposed to agents or clients.",
+      "add": "Add credential",
+      "addTitle": "Add SSH credential",
+      "editTitle": "Rotate or edit credential",
+      "dialogDesc": "Secret values are write-only and stored outside ~/.ssh so agents cannot read them directly.",
+      "nameLabel": "Name",
+      "types": {
+        "managed_key": "Private key",
+        "managed_password": "Password",
+        "key_file": "Local key file"
+      },
+      "pemLabel": "Private key (OpenSSH / PEM)",
+      "importFile": "Load from file",
+      "passphraseLabel": "Passphrase",
+      "passwordLabel": "Password",
+      "keyFilePathLabel": "Local key file path",
+      "optional": "Optional",
+      "keepExistingPlaceholder": "Leave blank to keep existing secret",
+      "localFileWarning": "Local key files remain readable on disk by processes running as your user. Import the key into Kettu for full isolation.",
+      "plainTextNote": "OS keychain encryption is unavailable on this host; secrets are stored in a 0600 file in Kettu’s data folder.",
+      "emptyTitle": "No shared credentials yet",
+      "emptyHint": "Import an SSH private key or password once, then bind it to as many servers as you need.",
+      "badgeKeychain": "Keychain isolated",
+      "badgeFile0600": "0600 isolated file",
+      "badgeLocalFile": "Local file",
+      "usedBy_one": "Used by {{count}} server",
+      "usedBy_other": "Used by {{count}} servers",
+      "passwordMasked": "Password · ••••••••",
+      "rotate": "Rotate",
+      "keyTooLarge": "Private key file exceeds 64 KB limit.",
+      "toastCreated": "Credential saved.",
+      "toastUpdated": "Credential updated.",
+      "toastDeleted": "Deleted credential “{{name}}”."
+    },
+    "audit": {
+      "name": "SSH audit log",
+      "description": "Host-local record of SSH access grants, commands, file reads, and security alerts.",
+      "keywords": "ssh audit log history security",
+      "title": "SSH audit log",
+      "subtitle": "Stored locally on this host for 30 days. Never included in problem reports or diagnostics bundles.",
+      "refresh": "Refresh",
+      "export": "Export JSONL",
+      "exported": "Exported SSH audit log.",
+      "searchPlaceholder": "Filter by server, command, path, or agent…",
+      "loading": "Loading audit records…",
+      "empty": "No SSH audit records match this filter.",
+      "approvedBy": "Approved on {{device}}",
+      "actions": {
+        "all": "All events",
+        "grant": "Access granted",
+        "revoke": "Lease revoked",
+        "read_file": "Read file",
+        "exec": "Command",
+        "blocked": "Blocked / alert"
+      }
+    },
+    "actions": {
+      "addServers": "Add servers",
+      "credentials": "Credentials",
+      "manageCredentials": "Manage credentials",
+      "auditLog": "Audit log",
+      "verifyUnverified_one": "Verify {{count}} unverified",
+      "verifyUnverified_other": "Verify {{count}} unverified",
+      "test": "Test & verify fingerprint",
+      "edit": "Edit",
+      "delete": "Delete",
+      "cancel": "Cancel",
+      "close": "Close",
+      "save": "Save",
+      "import": "Import",
+      "apply": "Apply",
+      "back": "Back"
+    },
+    "loading": "Loading managed SSH servers…",
+    "empty": {
+      "title": "No managed SSH servers on this host",
+      "description": "Import servers from ~/.ssh/config, paste a CSV batch, or add one manually. Agents cannot connect until you verify host fingerprints and grant a session lease."
+    },
+    "filter": {
+      "searchPlaceholder": "Search alias, host, user, group, or note…",
+      "allGroups": "All groups",
+      "noMatches": "No servers match the current filters.",
+      "tier": {
+        "all": "All",
+        "standard": "Standard",
+        "production": "Production"
+      }
+    },
+    "bulk": {
+      "selectAll": "Select all visible servers",
+      "selected_one": "{{count}} server selected",
+      "selected_other": "{{count}} servers selected",
+      "addGroup": "Add group",
+      "addGroupTitle": "Add group to selected servers",
+      "markProd": "Mark Production",
+      "markStandard": "Mark Standard",
+      "bindCredential": "Bind credential",
+      "bindCredentialTitle": "Bind credential to selected servers",
+      "testSelected": "Test & verify"
+    },
+    "table": {
+      "server": "Server",
+      "statusAndActions": "Credential, fingerprint & actions",
+      "activeLease": "Leased",
+      "noCredential": "No credential",
+      "verified": "Verified",
+      "unverified": "Verify key"
+    },
+    "tier": {
+      "standard": "Standard",
+      "standardDesc": "Dev, test, or staging. Small batches (≤3) can run under an exec lease in Auto / Full Access.",
+      "production": "Production",
+      "productionDesc": "Always requires explicit command approval — even in Full Access mode — with canary rollout support."
+    },
+    "fields": {
+      "alias": "Alias",
+      "host": "Host / IP",
+      "port": "Port",
+      "username": "Username",
+      "group": "Group",
+      "groups": "Groups (comma-separated)",
+      "tier": "Environment tier",
+      "jumpHost": "Jump host (optional)",
+      "noJumpHost": "Direct connection",
+      "credential": "Credential",
+      "unboundCredential": "None (bind later)",
+      "note": "Purpose note",
+      "notePlaceholder": "e.g. Nginx reverse proxy"
+    },
+    "dialog": {
+      "addTitle": "Add SSH servers",
+      "editTitle": "Edit SSH server",
+      "description": "Servers are saved locally on this host. Verify host fingerprints before agents can connect.",
+      "tabs": {
+        "ssh-config": "From ~/.ssh/config",
+        "manual": "Manual",
+        "csv": "Batch CSV"
+      },
+      "discovering": "Reading ~/.ssh/config…",
+      "discoverFailed": "Could not read ~/.ssh/config",
+      "discoverEmpty": "No hosts found in ~/.ssh/config. Switch to Manual or Batch CSV to add servers.",
+      "alreadyAdded": "Already added",
+      "csvHelp": "One server per line: alias, user@host:port, group, tier (standard|production) — or just user@host:port",
+      "csvBindCredential": "Bind shared credential to imported rows",
+      "csvReady_one": "{{count}} server ready to import",
+      "csvReady_other": "{{count}} servers ready to import",
+      "autoProbe": "Test connection & verify host keys right after import"
+    },
+    "fingerprint": {
+      "title": "Verify SSH host fingerprints",
+      "description": "Kettu pins each server’s host public key locally so agents cannot connect to unknown or spoofed hosts.",
+      "probing": "Connecting and fetching host keys…",
+      "probingHint": "This probes SSH handshakes directly without running any command.",
+      "mismatchTitle_one": "{{count}} host key changed — possible MITM or reprovision",
+      "mismatchTitle_other": "{{count}} host keys changed — possible MITM or reprovision",
+      "mismatchHint": "Changed keys are never selected automatically. Only replace if you intentionally reinstalled or rotated the host.",
+      "replaceKey": "Replace key…",
+      "replaceArmed": "Will replace",
+      "expected": "Expected",
+      "received": "Received",
+      "newKeysTitle_one": "New host key discovered ({{count}})",
+      "newKeysTitle_other": "New host keys discovered ({{count}})",
+      "verifiedSummary_one": "{{count}} server verified and unchanged",
+      "verifiedSummary_other": "{{count}} servers verified and unchanged",
+      "failedSummary_one": "{{count}} server unreachable",
+      "failedSummary_other": "{{count}} servers unreachable",
+      "trustSelected_one": "Trust {{count}} fingerprint",
+      "trustSelected_other": "Trust {{count}} fingerprints"
+    },
+    "leases": {
+      "title": "Active session leases",
+      "empty": "No active SSH session leases on this host.",
+      "levelRead": "Read-only",
+      "levelExec": "Read + Exec",
+      "expiresIn": "Expires in {{remaining}}",
+      "untilSessionEnds": "this session",
+      "revoke": "Revoke",
+      "revokeAll": "Revoke all"
+    },
+    "toast": {
+      "disabledDisconnected": "Managed SSH disabled; all active connections closed.",
+      "serverAdded": "SSH server added.",
+      "serverUpdated": "SSH server updated.",
+      "imported": "Imported {{count}} server(s) ({{skipped}} skipped).",
+      "trusted_one": "Trusted {{count}} host fingerprint.",
+      "trusted_other": "Trusted {{count}} host fingerprints.",
+      "bulkUpdated_one": "Updated {{count}} server.",
+      "bulkUpdated_other": "Updated {{count}} servers.",
+      "removed_one": "Removed {{count}} server.",
+      "removed_other": "Removed {{count}} servers.",
+      "leaseRevoked": "SSH lease revoked and connections closed.",
+      "allLeasesRevoked": "All SSH leases revoked and connections closed."
+    }
   }
 }

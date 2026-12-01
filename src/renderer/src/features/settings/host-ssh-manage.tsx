@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { Trans, useTranslation } from 'react-i18next'
+import { targetVersionOf } from '@shared/fleet-updates'
 import { compareVersions } from '@shared/market-publish'
 import {
   hostDisplayName,
@@ -32,6 +33,8 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { errorMessage, hostAt, terminalsAt } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { dismissSshUpdate, updateSshHost, useHostsStore } from '@renderer/stores/hosts'
 import { Log } from './agent-parts'
 import { CONFIRM, DangerButton, FindField, SetButton } from './controls'
@@ -207,10 +210,31 @@ export function KettuRow({
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const update = useHostsStore((s) => s.sshUpdates[host.id] ?? null)
+  const legacyWaiting = useFleetUpdatesStore((s) => s.legacySshWaiting[host.id] ?? null)
+  const remoteStatus = useFleetUpdatesStore((s) => s.remoteStatuses[host.id] ?? null)
+  const restartSession = useFleetUpdatesStore((s) => s.restartSessions[host.id] ?? null)
   const [asking, setAsking] = useState(false)
   const [confirming, setConfirming] = useState<HostWork | null>(null)
   const older = compareVersions(host.version, version) < 0
-  const updating = update?.state === 'updating'
+  const updatingSsh = update?.state === 'updating'
+  const waitingIdle =
+    legacyWaiting !== null ||
+    remoteStatus?.phase === 'waiting_for_idle' ||
+    (remoteStatus?.restartWhenIdle ?? null) !== null
+  const updatingRemote =
+    !waitingIdle &&
+    (restartSession !== null ||
+      remoteStatus?.phase === 'accepted' ||
+      remoteStatus?.phase === 'downloading' ||
+      remoteStatus?.phase === 'restarting' ||
+      remoteStatus?.state.kind === 'downloading')
+  const updating = updatingSsh || updatingRemote
+  const activeVersion =
+    (updatingSsh ? update.version : null) ??
+    legacyWaiting?.targetVersion ??
+    restartSession?.targetVersion ??
+    targetVersionOf(remoteStatus) ??
+    version
   const start = async (): Promise<void> => {
     dismissSshUpdate(host.id)
     if (host.connection.state === 'online') {
@@ -222,10 +246,12 @@ export function KettuRow({
     void updateSshHost(host.id, version)
   }
   const description = updating
-    ? t('hosts.page.kettu.updating', { version: update.version })
-    : older
-      ? t('hosts.page.kettu.older', { version: host.version })
-      : host.version
+    ? t('hosts.page.kettu.updating', { version: activeVersion })
+    : waitingIdle
+      ? t('hosts.page.kettu.waitingIdle', { version: activeVersion })
+      : older
+        ? t('hosts.page.kettu.older', { version: host.version })
+        : host.version
   return (
     <>
       <RowFrame
@@ -236,14 +262,21 @@ export function KettuRow({
           />
         }
       >
-        {(older || updating) && (
-          <SetButton
-            loading={asking || updating}
-            disabled={asking || updating}
-            onClick={() => void start()}
-          >
-            {t('hosts.page.kettu.update', { version: updating ? update.version : version })}
-          </SetButton>
+        {updatingRemote && !updatingSsh ? (
+          <TurnDots phase="working" />
+        ) : (
+          (older || updating || waitingIdle) && (
+            <span className="inline-flex items-center gap-2">
+              {waitingIdle && <BackgroundDots />}
+              <SetButton
+                loading={asking || updatingSsh}
+                disabled={asking || updating}
+                onClick={() => void start()}
+              >
+                {t('hosts.page.kettu.update', { version: activeVersion })}
+              </SetButton>
+            </span>
+          )
         )}
       </RowFrame>
       <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>

@@ -188,7 +188,13 @@ export function resolveStepPick(
     }
   }
 
-  return { agentId: pick.agentId, model, effort }
+  return {
+    agentId: pick.agentId,
+    model,
+    effort,
+    ...(pick.host !== undefined ? { host: pick.host } : {}),
+    ...(pick.project !== undefined ? { project: pick.project } : {}),
+  }
 }
 
 /** Why a person cannot do a step now, or null when they can. */

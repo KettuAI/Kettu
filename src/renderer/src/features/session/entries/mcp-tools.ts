@@ -136,6 +136,10 @@ const TARGETS = {
   check_mcp_server: ['server'],
   add_mcp_server: ['name', 'catalog'],
   switch_mcp_servers: [],
+  ssh_list_servers: ['group', 'query'],
+  ssh_request_access: [{ list: 'servers', separator: ', ' }],
+  ssh_read_file: ['path', 'server'],
+  ssh_exec: ['command'],
 } satisfies Record<KettuTool, readonly Target[]>
 
 const known = (tool: string): tool is KettuTool => Object.hasOwn(TARGETS, tool)

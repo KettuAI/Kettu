@@ -28,6 +28,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   latestRound,
+  openStepSession,
   stepRowStatus,
   stepTitle,
   taskRowStatus,
@@ -115,7 +116,9 @@ export const TaskRow = memo(function TaskRow({
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
-  const sessionIds = steps.flatMap((row) => row.step.sessionId ?? [])
+  const sessionIds = steps.flatMap((row) =>
+    !row.step.hostId && row.step.sessionId ? [row.step.sessionId] : [],
+  )
   const sessions = useSessionsStore(useShallow((s) => sessionIds.map((id) => s.byId[id])))
   const missing = sessionIds.filter((_, i) => !sessions[i]).join(',')
   useTaskSessions(task.id, missing, !away)
@@ -418,6 +421,7 @@ function withOrigin(own: RowStatus, origin: RowStatus | null): RowStatus {
     waiting: own.waiting + origin.waiting,
     failed: own.failed || origin.failed,
     running: own.running || origin.running,
+    interrupted: own.interrupted || origin.interrupted,
     background: joinBackground([own.background, origin.background]),
     starting: own.starting || origin.starting,
     unread: own.unread || origin.unread,
@@ -531,21 +535,29 @@ function StepRowItem({
 }) {
   const { t } = useTranslation('tasks')
   const { step } = row
-  const hostId = hostOfPath(task.projectPath)
+  const hostId = step.hostId ?? hostOfPath(task.projectPath)
   const current = useViewStore(
     (s) =>
-      !s.settings.open && s.main.kind === 'session' && !!summary && s.main.sessionId === summary.id,
+      !s.settings.open &&
+      s.main.kind === 'session' &&
+      Boolean(step.sessionId) &&
+      s.main.sessionId === step.sessionId,
   )
   const variants = useMemo(() => rowVariants(row.id), [row.id])
   const status = stepRowStatus(step, summary, latestRound(view, step.id))
   const name = stepTitle(view?.workflow, step.id, step.name)
-  const open = () => (summary ? openSession(summary.id, summary.projectPath) : openTask(task.id))
+  const open = () =>
+    summary
+      ? openSession(summary.id, summary.projectPath)
+      : step.sessionId && step.hostId
+        ? openStepSession(step.sessionId, task.projectPath, step.hostId, step.projectPath)
+        : openTask(task.id)
   const button = (
     <button
       type="button"
       className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
       data-sidebar-row=""
-      data-session-id={summary?.id}
+      data-session-id={step.sessionId ?? summary?.id}
       tabIndex={tabStopId === row.id ? 0 : -1}
       aria-current={current ? 'page' : undefined}
       aria-label={t('row.step', { step: name, task: task.title })}
@@ -562,6 +574,11 @@ function StepRowItem({
       <span className="ui-as-side__text" dir="auto">
         {name}
       </span>
+      {step.hostName && (
+        <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
+          {step.hostName}
+        </span>
+      )}
       {!away && <SessionIndicator status={status} expiring={null} className="kettu-row-end" />}
     </button>
   )
