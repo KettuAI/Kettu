@@ -653,7 +653,12 @@
     "fileInTheWay": "{{path}} is not a folder, so a folder cannot go into it",
     "tooManyCopies": "Too many copies of {{name}}",
     "notExist": "{{path}} does not exist",
-    "previewRefused": "{{path}} is outside the folder or hidden, so it cannot be previewed",
+    "previewFileUri": "{{path}} uses file://, which cannot be previewed directly; use a file inside the project folder",
+    "previewOutsideProject": "{{path}} is outside the project folder, so it cannot be previewed",
+    "previewInsideGit": "{{path}} is inside .git, which is blocked from preview",
+    "previewSensitive": "{{path}} is in a protected directory or sensitive file, so it cannot be previewed",
+    "previewHiddenFile": "{{path}} is a hidden file (name starts with \".\"), so it cannot be previewed",
+    "previewInvalidPath": "{{path}} is not a valid path inside the project folder",
     "previewNotHtml": "{{path}} is not an HTML file"
   },
   "worktree": {

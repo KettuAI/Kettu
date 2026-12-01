@@ -1,19 +1,20 @@
 // Previewing a session's HTML file as a page, which this computer's agent host serves on the
 // loopback address: in a tab of the session's browser, or in the default browser.
 
+import { isPreviewableHtmlPath } from '@shared/html-preview'
 import { toast } from '@renderer/components/ui/toast'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { isWeb, platform } from '@renderer/lib/platform'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { toggleSidePane } from '@renderer/stores/view'
 
 /** Whether `path`, relative to the session's folder, names an HTML file a page can show. */
 export function isHtmlFile(path: string): boolean {
-  return /\.html?$/i.test(path) && !/^(?:[\\/]|[a-z]:[\\/]|~)/i.test(path)
+  return isPreviewableHtmlPath(path, platform)
 }
 
 /**
