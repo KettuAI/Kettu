@@ -60,6 +60,7 @@ export function BoardGitSectionContent({
   const hostId = hostOfPath(repoKey)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const running = useGitStore((s) => s.running[repoKey] ?? null)
+  const checkingPush = useGitStore((s) => !!s.checkingPush?.[repoKey])
   const failed = useGitStore((s) => s.failed[repoKey] ?? null)
 
   const sync = planSync(status, gh)
@@ -69,11 +70,14 @@ export function BoardGitSectionContent({
   const dirtyCount = staged + unstaged + untracked + conflicted
   const ahead = status.upstream?.ahead ?? status.base?.ahead ?? 0
   const behind = status.upstream?.behind ?? status.base?.behind ?? 0
-  const busy = running !== null
+  const busy = running !== null || checkingPush
 
   const pulling = running?.kind === 'pull'
   const pushing =
-    running?.kind === 'push' || running?.kind === 'publishBranch' || running?.kind === 'publishRepo'
+    running?.kind === 'push' ||
+    running?.kind === 'publishBranch' ||
+    running?.kind === 'publishRepo' ||
+    checkingPush
 
   const markTone =
     conflicted > 0 || status.operation || failed
@@ -285,7 +289,7 @@ export function BoardGitSectionContent({
           data-highlight={sync.push.next ? 'true' : undefined}
           disabled={!sync.push.enabled || busy}
           title={reasonText(sync.push.reason) ?? pushLabel}
-          onClick={() => pushNow(repoKey)}
+          onClick={() => void pushNow(repoKey)}
         >
           <PaneIcon
             icon={

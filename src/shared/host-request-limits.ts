@@ -318,6 +318,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.fetch': NONE,
   'git.pull': NONE,
   'git.push': NONE,
+  'git.pushTags': AGENT_MS,
   'git.publish': NONE,
   'git.createPullRequest': NONE,
   'git.commit': NONE,

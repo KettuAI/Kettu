@@ -5,6 +5,7 @@
 import {
   GITHUB_PULL_REQUEST_URL,
   isRepositoryName,
+  isValidTagName,
   type ChangedFile,
   type PullRequest,
   type RepositoryVisibility,
@@ -61,6 +62,11 @@ function checkBranchName(branch: string): string {
   return branch
 }
 
+function checkTagName(tag: string): string {
+  if (!isValidTagName(tag)) throw new Error(t('git.unusableTag', { tag }))
+  return tag
+}
+
 /** Switches to a local branch, never one made from a remote's, or creates one from HEAD. */
 export function switchBranch(
   exec: Exec,
@@ -81,13 +87,20 @@ export interface PushTo {
   remote: string
   branch: string
   setUpstream: boolean
+  /** Optional local tag names pushed atomically alongside the branch via explicit refs/tags/<name>. */
+  tags?: readonly string[]
 }
 
 /**
  * Pushes the local branch, not HEAD, to the branch the status named, so neither a checkout since
- * then nor `push.default` can send it somewhere else.
+ * then nor `push.default` can send it somewhere else. When `to.tags` is non-empty, pushes the
+ * branch and explicit `refs/tags/<name>` refspecs atomically (including lightweight tags).
  */
-export function push(exec: Exec, cwd: string, branch: string, to: PushTo): Promise<string> {
+export async function push(exec: Exec, cwd: string, branch: string, to: PushTo): Promise<string> {
+  const remote = checkRemoteName(to.remote)
+  const localBranch = checkBranchName(branch)
+  const targetBranch = checkBranchName(to.branch)
+  const tags = [...new Set((to.tags ?? []).map(checkTagName))]
   return run(
     exec,
     cwd,
@@ -95,9 +108,12 @@ export function push(exec: Exec, cwd: string, branch: string, to: PushTo): Promi
     [
       'push',
       '--porcelain',
+      ...(tags.length > 0 ? ['--atomic'] : []),
       ...(to.setUpstream ? ['--set-upstream'] : []),
-      checkRemoteName(to.remote),
-      `refs/heads/${branch}:refs/heads/${to.branch}`,
+      '--',
+      remote,
+      `refs/heads/${localBranch}:refs/heads/${targetBranch}`,
+      ...tags.map((tag) => `refs/tags/${tag}`),
     ],
     SYNC_TIMEOUT_MS,
   )

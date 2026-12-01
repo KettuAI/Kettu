@@ -109,6 +109,7 @@ export function BranchTree({ status, onClose }: { status: GitStatus; onClose: ()
   const { t } = useTranslation('git')
   const gh = useGitStore((s) => ghStateOf(s, hostOfPath(status.projectPath)))
   const running = useGitStore((s) => s.running[status.projectPath] ?? null)
+  const checkingPush = useGitStore((s) => !!s.checkingPush?.[status.projectPath])
   const cards = useCommitCards()
   const [all, setAll] = useState(false)
   const behind = status.upstream?.behind ?? 0
@@ -178,7 +179,7 @@ export function BranchTree({ status, onClose }: { status: GitStatus; onClose: ()
             published={published}
             attention={attention}
             action={action}
-            busy={running !== null && PUSHING.has(running.kind)}
+            busy={(running !== null && PUSHING.has(running.kind)) || checkingPush}
             label={action ? t(PUSH_LABEL[action]) : ''}
             onPush={() => action && pushFromPopover(status, action, onClose)}
           />

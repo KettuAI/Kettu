@@ -1820,6 +1820,82 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
   })
 
+  it('validates git.pushTags and optional tag names on git.push / git.publishBranch', () => {
+    expect(posix['git.pushTags']({ projectPath: '/p', remote: 'origin' })).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+    })
+    expect(
+      posix['git.pushTags']({ projectPath: '/p', remote: 'origin', branch: 'main', extra: 1 }),
+    ).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      branch: 'main',
+    })
+    rejects(() => posix['git.pushTags']({ projectPath: '/p', remote: '-origin' }))
+    rejects(() => posix['git.pushTags']({ projectPath: '/p', remote: 'origin', branch: '-main' }))
+
+    expect(
+      posix['git.push']({
+        projectPath: '/p',
+        remote: 'origin',
+        branch: 'main',
+        tags: ['v1.0.0', 'v1.0.0', 'release/v1.0.1+build.2'],
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      branch: 'main',
+      tags: ['v1.0.0', 'release/v1.0.1+build.2'],
+    })
+    expect(
+      posix['git.publishBranch']({
+        projectPath: '/p',
+        remote: 'origin',
+        tags: ['v2.0.0'],
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      tags: ['v2.0.0'],
+    })
+    expect(posix['git.push']({ projectPath: '/p', remote: 'origin', branch: 'main' })).toEqual({
+      projectPath: '/p',
+      remote: 'origin',
+      branch: 'main',
+    })
+    rejects(() =>
+      posix['git.push']({
+        projectPath: '/p',
+        remote: 'origin',
+        branch: 'main',
+        tags: ['--force'],
+      }),
+    )
+    rejects(() =>
+      posix['git.push']({
+        projectPath: '/p',
+        remote: 'origin',
+        branch: 'main',
+        tags: ['v1:refs/heads/main'],
+      }),
+    )
+    rejects(() =>
+      posix['git.publishBranch']({
+        projectPath: '/p',
+        remote: 'origin',
+        tags: 'v1.0.0',
+      }),
+    )
+    rejects(() =>
+      posix['git.publishBranch']({
+        projectPath: '/p',
+        remote: 'origin',
+        tags: Array.from({ length: 201 }, (_, i) => `v1.0.${i}`),
+      }),
+    )
+  })
+
   it('takes what became of a drafted problem report', () => {
     const sent = { kind: 'sent', reportId: 'R-7K2F' }
     expect(

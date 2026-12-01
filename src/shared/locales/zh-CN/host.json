@@ -612,6 +612,7 @@
     },
     "unusableRemote": "远程名 {{remote}} 不能使用",
     "unusableBranch": "分支名 {{branch}} 不能使用",
+    "unusableTag": "标签名 {{tag}} 不能使用",
     "discardConflicted": "不会丢弃有冲突的文件：{{path}}",
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",

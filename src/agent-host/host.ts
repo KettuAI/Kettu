@@ -6344,8 +6344,10 @@ export class AgentHost {
       },
       'git.fetch': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.fetch(p)),
       'git.pull': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.pull(p)),
-      'git.push': ({ projectPath, remote, branch }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.push(p, { remote, branch })),
+      'git.push': ({ projectPath, remote, branch, tags }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.push(p, { remote, branch, tags })),
+      'git.pushTags': ({ projectPath, remote, branch }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.pushTags(p, remote, branch)),
       'git.publish': ({ projectPath, name, visibility }) =>
         this.gitProjectCall(projectPath, (g, p) => g.publish(p, name, visibility)),
       'git.createPullRequest': ({ projectPath, title, body, base, draft }) =>
@@ -6367,8 +6369,8 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip })),
       'git.switchBranch': ({ projectPath, branch, create }) =>
         this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create)),
-      'git.publishBranch': ({ projectPath, remote }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote)),
+      'git.publishBranch': ({ projectPath, remote, tags }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
       'git.discardChanges': ({ projectPath, paths }) =>

@@ -287,6 +287,7 @@
       "commit": "提交",
       "discard": "丢弃"
     },
+    "atomicUnsupported": "{{operation}}失败：远程仓库不支持原子推送，请改用仅推送分支。",
     "rejected": "{{operation}}被拒绝：远程仓库有新提交。",
     "notFastForward": "{{operation}}已停止：两边的分支已分叉。",
     "localChanges": "{{operation}}已停止：本地更改会被覆盖。",
@@ -304,7 +305,18 @@
       "title": "推送到 {{branch}}？",
       "description_other": "{{count}} 个提交会直接进入默认分支 {{branch}}，不经过 PR。",
       "descriptionUncounted": "此分支会直接进入默认分支 {{branch}}，不经过 PR。",
+      "tagsTitle": "推送 {{branch}} 并携带标签？",
+      "tagsDescription_other": "{{branch}} 的待推送提交上包含 {{count}} 个尚未推送到 {{remote}} 的本地标签。",
       "action": "推送到 {{branch}}"
+    },
+    "pushTags": {
+      "detected_other": "检测到 {{count}} 个待推送本地标签",
+      "atomicNote": "原子推送会将分支与这些标签一并推送，确保要么全部成功，要么全部不更新。",
+      "checking": "正在检查本地标签…",
+      "pushWithTags": "推送分支与标签",
+      "pushBranchOnly": "仅推送分支",
+      "publishWithTags": "发布分支与标签",
+      "publishBranchOnly": "仅发布分支"
     },
     "publish": {
       "title": "发布到 GitHub",
@@ -389,7 +401,9 @@
     "pushed_one": "已推送 {{count}} 个提交到 {{remote}}",
     "pushed_other": "已推送 {{count}} 个提交到 {{remote}}",
     "pushedBranch": "已推送 {{branch}} 到 {{remote}}",
+    "pushedWithTags_other": "已推送 {{branch}} 和 {{count}} 个标签到 {{remote}}",
     "published": "已发布 {{branch}} 到 {{remote}}",
+    "publishedWithTags_other": "已发布 {{branch}} 和 {{count}} 个标签到 {{remote}}",
     "publishedRepo": "已将 {{name}} 发布到 GitHub",
     "created": "已新建 {{branch}}",
     "switched": "已切换到 {{branch}}",
@@ -404,7 +418,8 @@
     "prCreated": "已创建拉取请求 #{{number}}",
     "createPr": "创建 PR",
     "openPr": "打开",
-    "pullAndRetry": "拉取后重试"
+    "pullAndRetry": "拉取后重试",
+    "pushBranchOnly": "仅推送分支"
   },
   "journey": {
     "title": "从更改到合并的进度",

@@ -179,6 +179,7 @@ export function pullRequestHead(status: GitStatus): string | null {
 }
 
 export type FailureKind =
+  | 'atomicUnsupported'
   | 'rejected'
   | 'notFastForward'
   | 'auth'
@@ -192,6 +193,10 @@ export type FailureKind =
 
 const FAILURES: [FailureKind, RegExp][] = [
   ['timeout', /timed out after/i],
+  [
+    'atomicUnsupported',
+    /(?:receiving end|remote|server)?\s*does not support (?:--)?atomic(?:\s+push)?|atomic(?:\s+push)?\s+(?:is\s+)?not supported/i,
+  ],
   [
     'rejected',
     /\[rejected\]|\[remote rejected\]|non-fast-forward|fetch first|updates were rejected/i,

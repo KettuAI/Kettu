@@ -8,6 +8,7 @@ import {
   type Issue,
   type PullRequest,
   type PullRequestStack,
+  type PushTag,
   type ReferenceLookup,
   type RepositoryReferenceItem,
   type RepositorySummary,
@@ -39,8 +40,8 @@ export interface FailedOperation {
 export type GitOperationRequest =
   | { kind: 'fetch' }
   | { kind: 'pull' }
-  | { kind: 'push'; remote: string; branch: string }
-  | { kind: 'publishBranch'; remote: string }
+  | { kind: 'push'; remote: string; branch: string; tags?: string[] }
+  | { kind: 'publishBranch'; remote: string; tags?: string[] }
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
   | { kind: 'switch'; branch: string; create: boolean }
   | { kind: 'commit'; message: string; paths: string[] }
@@ -54,6 +55,10 @@ export type GitDialog =
       kind: 'confirmPush'
       operation: Extract<GitOperationRequest, { kind: 'push' }>
       count: number
+      /** True when pushing straight to the repository default branch. */
+      toDefaultBranch: boolean
+      /** Local tags on unpushed commits not yet present on the target remote. */
+      tags: PushTag[]
     }
   | { kind: 'discard'; paths: string[] }
   | { kind: 'newBranch' }
@@ -171,6 +176,8 @@ export interface GitStore {
   byHost: Record<string, HostGitState>
   /** By project, the fetch, pull, push or publish that is running. */
   running: Record<string, RunningOperation>
+  /** By project, whether push is checking for unpushed local tags before confirming or running. */
+  checkingPush: Record<string, boolean>
   /** By project, the last operation that failed, until the next one starts. */
   failed: Record<string, FailedOperation>
   dialogs: Record<string, GitDialog>
@@ -201,6 +208,7 @@ export const useGitStore = create<GitStore>()(() => ({
   currentPr: {},
   byHost: {},
   running: {},
+  checkingPush: {},
   failed: {},
   dialogs: {},
   paneTab: {},
@@ -1055,9 +1063,18 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
     case 'pull':
       return host('git.pull', { projectPath })
     case 'push':
-      return host('git.push', { projectPath, remote: request.remote, branch: request.branch })
+      return host('git.push', {
+        projectPath,
+        remote: request.remote,
+        branch: request.branch,
+        ...(request.tags && request.tags.length > 0 ? { tags: request.tags } : {}),
+      })
     case 'publishBranch':
-      return host('git.publishBranch', { projectPath, remote: request.remote })
+      return host('git.publishBranch', {
+        projectPath,
+        remote: request.remote,
+        ...(request.tags && request.tags.length > 0 ? { tags: request.tags } : {}),
+      })
     case 'publishRepo':
       return host('git.publish', {
         projectPath,
@@ -1135,6 +1152,14 @@ export function takeCommitAsk(projectPath: string): CommitAsk | null {
   const ask = useGitStore.getState().commitAsk[projectPath] ?? null
   if (ask) useGitStore.setState((s) => ({ commitAsk: without(s.commitAsk, projectPath) }))
   return ask
+}
+
+export function setCheckingPush(projectPath: string, checking: boolean): void {
+  useGitStore.setState((s) => ({
+    checkingPush: checking
+      ? { ...s.checkingPush, [projectPath]: true }
+      : without(s.checkingPush, projectPath),
+  }))
 }
 
 export function dismissGitFailure(projectPath: string): void {

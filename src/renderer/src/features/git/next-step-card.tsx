@@ -431,6 +431,7 @@ export function NextStepCard({
   const { projectPath } = status
   const step = nextStepOf(status, pr, gh)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
+  const checkingPush = useGitStore((s) => !!s.checkingPush?.[projectPath])
   const failed = useGitStore((s) => s.failed[projectPath] ?? null)
   // A failure left from before the popover opened was reported then; only a new one shows here.
   const [seen] = useState(failed)
@@ -561,6 +562,7 @@ export function NextStepCard({
               }
               href={hrefOf(button.action)}
               running={running}
+              checkingPush={checkingPush}
               reason={
                 button.reason === 'pushFirst'
                   ? t('next.reason.pushFirst')
@@ -591,6 +593,7 @@ function ActionButton({
   icon,
   href,
   running,
+  checkingPush,
   reason,
   command,
   onClose,
@@ -602,6 +605,7 @@ function ActionButton({
   icon: IconSvgElement
   href: string | null
   running: RunningOperation | null
+  checkingPush: boolean
   reason: string | null
   command: string | null
   onClose: () => void
@@ -609,7 +613,10 @@ function ActionButton({
 }): ReactNode {
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
-  const mine = running !== null && (RUNS[button.action]?.includes(running.kind) ?? false)
+  const isPushAction = button.action === 'push' || button.action === 'publishBranch'
+  const mine =
+    (running !== null && (RUNS[button.action]?.includes(running.kind) ?? false)) ||
+    (checkingPush && isPushAction)
   const className = 'min-w-0 flex-auto'
   const variant = primary ? 'default' : 'outline'
   if (href) {
@@ -625,7 +632,7 @@ function ActionButton({
       </a>
     )
   }
-  const disabled = !button.enabled || running !== null
+  const disabled = !button.enabled || running !== null || checkingPush
   const view = (
     <Button
       variant={variant}

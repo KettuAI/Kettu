@@ -7,7 +7,8 @@ import type { GitOperationRequest } from '@renderer/stores/git'
 import { failureOf, lastLine, type FailureKind } from './sync'
 
 /** The action a result's toast carries. */
-export type NextStep = 'pull' | 'push' | 'createPr' | 'openPr' | 'pullAndRetry' | 'showLog'
+export type NextStep =
+  'pull' | 'push' | 'pushBranchOnly' | 'createPr' | 'openPr' | 'pullAndRetry' | 'showLog'
 
 /** A git write as the failure sentences name it, a key under `failure.operation`. */
 export type OperationName = 'fetch' | 'pull' | 'push' | 'publish' | 'switch' | 'commit' | 'discard'
@@ -20,7 +21,9 @@ export type ResultKey =
   | 'result.pulledNothing'
   | 'result.pushed'
   | 'result.pushedBranch'
+  | 'result.pushedWithTags'
   | 'result.published'
+  | 'result.publishedWithTags'
   | 'result.publishedRepo'
   | 'result.created'
   | 'result.switched'
@@ -96,13 +99,32 @@ export function successNote(
       }
       return note('result.pulled', { count: Math.max(1, before.upstream?.behind ?? 1) }, 'success')
     case 'push': {
+      const tagCount = request.tags?.length ?? 0
+      if (tagCount > 0) {
+        return note(
+          'result.pushedWithTags',
+          { branch, count: tagCount, remote: request.remote },
+          'success',
+          prNext,
+        )
+      }
       const count = before.upstream?.ahead ?? 0
       return count > 0
         ? note('result.pushed', { count, remote: request.remote }, 'success', prNext)
         : note('result.pushedBranch', { branch, remote: request.remote }, 'success', prNext)
     }
-    case 'publishBranch':
+    case 'publishBranch': {
+      const tagCount = request.tags?.length ?? 0
+      if (tagCount > 0) {
+        return note(
+          'result.publishedWithTags',
+          { branch, count: tagCount, remote: request.remote },
+          'success',
+          prNext,
+        )
+      }
       return note('result.published', { branch, remote: request.remote }, 'success', prNext)
+    }
     case 'publishRepo':
       return note('result.publishedRepo', { name: request.name }, 'success')
     case 'switch':
@@ -140,6 +162,16 @@ export const OPERATION: Record<GitOperationRequest['kind'], OperationName> = {
 export function failureNote(request: GitOperationRequest, log: string, busy: boolean): ResultNote {
   if (busy) return note('failure.busy', {}, 'warning')
   const kind = failureOf(log)
+  if (
+    kind === 'atomicUnsupported' &&
+    (request.kind === 'push' || request.kind === 'publishBranch') &&
+    (request.tags?.length ?? 0) > 0
+  ) {
+    return {
+      ...note('failure.atomicUnsupported', { detail: lastLine(log) }, 'warning', 'pushBranchOnly'),
+      operation: OPERATION[request.kind],
+    }
+  }
   if (request.kind === 'push' && kind === 'rejected') {
     return note('result.pushRejected', { remote: request.remote }, 'warning', 'pullAndRetry')
   }
