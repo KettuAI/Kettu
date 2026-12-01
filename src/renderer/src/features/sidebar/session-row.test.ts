@@ -141,6 +141,7 @@ vi.mock('@renderer/stores/hosts', () => ({
   awayHosts: () => new Set(),
   isAway: () => false,
   sidebarHosts: () => [],
+  useLocalHostLabel: () => 'This computer',
   useOtherHost: () => undefined,
 }))
 
