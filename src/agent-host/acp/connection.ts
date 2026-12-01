@@ -195,15 +195,28 @@ export function processTransport(
   return { stream, close: () => {} }
 }
 
-/** Connects an SDK `AgentApp` through an in-memory stream pair, for tests and development. */
-export function inProcessTransport(app: AgentApp): AcpTransport & MessageTransport {
+/** Minimal connector accepted by `inProcessTransport`: v1/v2 `AgentApp` or `AgentProtocolRouter`. */
+export interface InProcessAgentConnector {
+  connect(stream: Stream): { close?(): void; readonly closed: Promise<void> }
+}
+
+/** Connects an SDK `AgentApp` or `AgentProtocolRouter` through an in-memory stream pair, for tests and development. */
+export function inProcessTransport(
+  app: AgentApp | InProcessAgentConnector,
+): AcpTransport & MessageTransport {
   const toAgent = new TransformStream<AnyMessage, AnyMessage>()
   const toClient = new TransformStream<AnyMessage, AnyMessage>()
   const agentConnection = app.connect({ readable: toAgent.readable, writable: toClient.writable })
   return {
     kind: 'messages',
     stream: { readable: toClient.readable, writable: toAgent.writable },
-    close: () => agentConnection.close(),
+    close: () => {
+      if (typeof agentConnection.close === 'function') {
+        agentConnection.close()
+      } else {
+        void toAgent.writable.close().catch(() => {})
+      }
+    },
   }
 }
 
@@ -268,6 +281,8 @@ export interface AcpOptions {
   agyWaitRetryDelaysMs?: readonly number[]
   /** Optional resolver for which agy `app_data_dir` owns a session, injectable for tests. */
   agyAppDataDir?: (sessionId: string) => Promise<string | null>
+  /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
+  protocol?: 'auto' | 1 | 2
 }
 
 export type AcpHooks = ConnectionHooks & AcpOptions
@@ -291,6 +306,13 @@ const CLIENT_CAPABILITIES = {
 const GOOSE_CLIENT_CAPABILITIES = {
   ...CLIENT_CAPABILITIES,
   _meta: { ...CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
+}
+
+/** Client capabilities advertised during an ACP v1 `initialize` handshake for `agentId`. */
+export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
+  if (agentId === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
+  if (agentId === 'goose') return GOOSE_CLIENT_CAPABILITIES
+  return CLIENT_CAPABILITIES
 }
 
 type AuthMethodMeta = {
