@@ -6069,6 +6069,22 @@ li[data-row-exit='dust'] > * {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+:is(.kettu-settings, .kettu-sd) .k-relay-node__sep {
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='low'] {
+  color: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='medium'] {
+  color: var(--warning);
+}
+:is(.kettu-settings, .kettu-sd) .k-relay-node__latency[data-latency-tier='high'] {
+  color: var(--danger);
+}
 :is(.kettu-settings, .kettu-sd) .k-row-note {
   margin: -6px 12px 0 16px;
   padding-bottom: 12px;
