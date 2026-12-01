@@ -12,6 +12,7 @@ import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { DESCRIBED_ROW, ItemText } from './menu-parts'
+import { isStopGuarded } from './stop-guard'
 
 // Held this long, the Send button offers Send now beside Queue it.
 const HOLD_MS = 450
@@ -77,7 +78,10 @@ export function StopButton({ onStop }: { onStop: () => void }) {
             type="button"
             aria-label={t('prompt.stop')}
             data-stop=""
-            onClick={onStop}
+            onClick={() => {
+              if (isStopGuarded()) return
+              onStop()
+            }}
             className="ui-ccc__send kettu-send"
           />
         }

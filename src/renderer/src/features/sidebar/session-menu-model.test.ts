@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { sessionMenuGroups, type SessionMenuContext } from './session-menu-model'
+import {
+  isAccidentalMenuStop,
+  MENU_STOP_GUARD_MS,
+  multiSessionMenuGroups,
+  sessionMenuGroups,
+  type SessionMenuContext,
+} from './session-menu-model'
 
 const BASE_SUMMARY = {
   status: 'ready' as const,
@@ -122,5 +128,66 @@ describe('sessionMenuGroups copySessionId item', () => {
     expect(sessionMenuGroups(subagent, { ...BASE_CONTEXT, place: 'more' }).flat()).not.toContain(
       'copySessionId',
     )
+  })
+})
+
+describe('sessionMenuGroups destructive stop placement (#3398)', () => {
+  it('does not place destructive stop at index 0 for running sessions in row or more menus', () => {
+    const running = { ...BASE_SUMMARY, status: 'running' as const }
+    const rowGroups = sessionMenuGroups(running, { ...BASE_CONTEXT, place: 'row' })
+    const moreGroups = sessionMenuGroups(running, { ...BASE_CONTEXT, place: 'more' })
+
+    expect(rowGroups[0]?.[0]).not.toBe('stop')
+    expect(rowGroups[0]).toEqual(['pin', 'unread', 'rename'])
+    expect(rowGroups.at(-1)).toContain('stop')
+
+    expect(moreGroups[0]?.[0]).not.toBe('stop')
+    expect(moreGroups[0]).toEqual(['rename', 'pin', 'fork'])
+    expect(moreGroups.at(-1)).toContain('stop')
+  })
+
+  it('places stop after non-destructive items for running subagents and multi-selection', () => {
+    const subagent = {
+      ...BASE_SUMMARY,
+      status: 'running' as const,
+      parentId: 'parent-1',
+      origin: 'subagent' as const,
+    }
+    const subagentGroups = sessionMenuGroups(subagent, { ...BASE_CONTEXT, place: 'row' })
+    expect(subagentGroups[0]).toEqual(['open'])
+    expect(subagentGroups.at(-1)).toEqual(['stop'])
+
+    const multiGroups = multiSessionMenuGroups([
+      {
+        status: 'running',
+        parentId: null,
+        origin: 'user',
+        attention: 'none',
+        pinnedAt: null,
+      },
+      {
+        status: 'awaiting_permission',
+        parentId: null,
+        origin: 'user',
+        attention: 'none',
+        pinnedAt: null,
+      },
+    ])
+    expect(multiGroups[0]?.[0]).not.toBe('stop')
+    expect(multiGroups.at(-1)).toEqual(['stop', 'archive'])
+  })
+
+  it('keeps non-destructive retry in the leading group for failed sessions', () => {
+    const failed = { ...BASE_SUMMARY, status: 'failed' as const }
+    const rowGroups = sessionMenuGroups(failed, { ...BASE_CONTEXT, place: 'row' })
+    expect(rowGroups[0]).toEqual(['retry'])
+  })
+
+  it('guards rapid pointer Stop clicks right after menu open while allowing keyboard and intentional clicks', () => {
+    expect(isAccidentalMenuStop(null, 100, 1)).toBe(true)
+    expect(isAccidentalMenuStop(100, 100 + MENU_STOP_GUARD_MS - 1, 1)).toBe(true)
+    expect(isAccidentalMenuStop(100, 100 + MENU_STOP_GUARD_MS, 1)).toBe(false)
+    expect(isAccidentalMenuStop(100, 100, 0)).toBe(false)
+    expect(isAccidentalMenuStop(null, 100, undefined)).toBe(false)
   })
 })

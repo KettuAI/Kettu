@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -76,6 +77,7 @@ import { LinkSessionContext } from './open-link'
 import { QueueStack } from './queue-stack'
 import { SessionHeader } from './session-header'
 import { SessionLiveDock } from './session-live-dock'
+import { isSessionOverlayOpen } from './session-overlay'
 import {
   ArchivedComposer,
   ArchivedProjectComposer,
@@ -205,8 +207,9 @@ function SessionBody({
 
   const pane = usePane()
   const focused = pane?.focused ?? true
-  usePermissionKeys(sessionId, focused)
-  useEscapeToCancel(sessionId, !!session && running, focused, fail)
+  const sessionRootRef = useRef<HTMLDivElement>(null)
+  usePermissionKeys(sessionId, focused, sessionRootRef)
+  useEscapeToCancel(sessionId, !!session && running, focused, fail, sessionRootRef)
   const drop = useFileDrop(
     session && !archived && !isSubagent ? sessionId : null,
     status === 'starting',
@@ -586,7 +589,11 @@ function SessionBody({
 
   return (
     <LinkSessionContext value={sessionId}>
-      <div className="ks-session relative flex h-full min-h-0 flex-col" {...drop.handlers}>
+      <div
+        ref={sessionRootRef}
+        className="ks-session relative flex h-full min-h-0 flex-col"
+        {...drop.handlers}
+      >
         {!hideHeader && <SessionHeader summary={summary} session={session} />}
         <div
           ref={stageRef}
@@ -857,15 +864,6 @@ const isEditable = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], .xterm'))
 
-// A waiting permission card is a dialog of the thread's own, not one over it.
-// The composer keeps its menus mounted, hidden and inert, while they are closed.
-const overlayOpen = () =>
-  [
-    ...document.querySelectorAll<HTMLElement>(
-      '[role="menu"], [role="dialog"]:not(.ui-prc__card), [role="alertdialog"], [role="listbox"]',
-    ),
-  ].some((el) => !el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true }))
-
 // What answers Enter itself, so it never also answers a request.
 const handlesEnter = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
@@ -878,7 +876,11 @@ const handlesEnter = (target: EventTarget | null) =>
  * while the composer is empty, Enter allows a request or takes a card's highlighted option, and
  * Mod+Enter confirms any card, unless the focus is on a control of its own.
  */
-function usePermissionKeys(sessionId: string, focused: boolean): void {
+function usePermissionKeys(
+  sessionId: string,
+  focused: boolean,
+  containerRef: RefObject<HTMLElement | null>,
+): void {
   useEffect(() => {
     if (!focused) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -890,14 +892,20 @@ function usePermissionKeys(sessionId: string, focused: boolean): void {
       if (!enter && !confirm && (!Number.isInteger(n) || n < 1 || n > NUMBERED)) return
       if (event.defaultPrevented || event.isComposing) return
       if (enter && handlesEnter(event.target)) return
-      if (isEditable(event.target) || overlayOpen() || readDraft(sessionId).trim()) return
+      if (
+        isEditable(event.target) ||
+        isSessionOverlayOpen(containerRef.current) ||
+        readDraft(sessionId).trim()
+      ) {
+        return
+      }
       if (pressWaitingCard(sessionId, confirm ? 'confirm' : enter ? 'enter' : n)) {
         event.preventDefault()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sessionId, focused])
+  }, [sessionId, focused, containerRef])
 }
 
 /**
@@ -909,12 +917,13 @@ function useEscapeToCancel(
   running: boolean,
   focused: boolean,
   onError: (error: unknown) => void,
+  containerRef: RefObject<HTMLElement | null>,
 ): void {
   useEffect(() => {
     if (!running || !focused) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
-      if (overlayOpen()) return
+      if (isSessionOverlayOpen(containerRef.current)) return
       const target = event.target
       // The composer handles its own Esc; other fields keep theirs.
       if (isEditable(target)) return
@@ -927,5 +936,5 @@ function useEscapeToCancel(
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sessionId, running, focused, onError])
+  }, [sessionId, running, focused, onError, containerRef])
 }

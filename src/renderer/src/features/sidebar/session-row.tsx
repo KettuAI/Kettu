@@ -73,6 +73,10 @@ export const ROW_PAD = 6
 export const INDENT_PAD = 30
 export const NESTED_STEP = 22
 
+// Window to swallow the synthesized click WebKit/mobile browsers emit after touch long-press opens
+// the row context menu.
+const TOUCH_LONG_PRESS_CLICK_SUPPRESS_MS = 800
+
 export const SessionRow = memo(function SessionRow({
   node,
   tabStopId,
@@ -151,6 +155,28 @@ export const SessionRow = memo(function SessionRow({
   const [cardOpen, setCardOpen] = useState(false)
   const [cardMounted, setCardMounted] = useState(false)
   if (cardOpen && !cardMounted) setCardMounted(true)
+  const touchingRef = useRef(false)
+  const suppressClickUntilRef = useRef(0)
+
+  // Dismiss any open row menu portal when the narrow sidebar drawer closes or main navigation
+  // changes so stale menus never linger over the active session.
+  useEffect(() => {
+    if (!menuOpen && !moreOpen) return
+    return useViewStore.subscribe((state, previous) => {
+      if ((!state.sidebarDrawer && previous.sidebarDrawer) || state.main !== previous.main) {
+        setMenuOpen(false)
+        setMoreOpen(false)
+        setCardOpen(false)
+      }
+    })
+  }, [menuOpen, moreOpen])
+
+  const handleContextOpenChange = (open: boolean, details?: { event?: Event }) => {
+    if (open && (details?.event?.type?.startsWith('touch') || touchingRef.current)) {
+      suppressClickUntilRef.current = performance.now() + TOUCH_LONG_PRESS_CLICK_SUPPRESS_MS
+    }
+    setMenuOpen(open)
+  }
   const row = useRef<HTMLDivElement>(null)
   const rename = useRenaming(() => row.current?.querySelector<HTMLElement>('[data-sidebar-row]'))
   const drag = useSessionDragSource(summary.id, rename.renaming)
@@ -291,7 +317,36 @@ export const SessionRow = memo(function SessionRow({
       aria-current={current ? 'page' : undefined}
       aria-expanded={hasChildren ? expanded : undefined}
       data-multi-selected={marked ? '' : undefined}
-      onClick={(event) => pick(event) || openSession(summary.id, summary.projectPath)}
+      onTouchStart={() => {
+        touchingRef.current = true
+        suppressClickUntilRef.current = 0
+      }}
+      onTouchEnd={() => {
+        touchingRef.current = false
+      }}
+      onTouchCancel={() => {
+        touchingRef.current = false
+      }}
+      onPointerDown={(event) => {
+        if (event.pointerType === 'mouse') suppressClickUntilRef.current = 0
+      }}
+      onClick={(event) => {
+        if (
+          suppressClickUntilRef.current > 0 &&
+          performance.now() <= suppressClickUntilRef.current
+        ) {
+          suppressClickUntilRef.current = 0
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        suppressClickUntilRef.current = 0
+        if (pick(event)) return
+        setMenuOpen(false)
+        setMoreOpen(false)
+        setCardOpen(false)
+        openSession(summary.id, summary.projectPath)
+      }}
       onDoubleClick={rename.start}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
@@ -394,7 +449,8 @@ export const SessionRow = memo(function SessionRow({
         ) : (
           <>
             <ContextMenu
-              onOpenChange={setMenuOpen}
+              open={menuOpen}
+              onOpenChange={handleContextOpenChange}
               onOpenChangeComplete={rename.menu.onOpenChangeComplete}
             >
               {/* A trigger's render must take its props, so the card's Root wraps the menu trigger. */}

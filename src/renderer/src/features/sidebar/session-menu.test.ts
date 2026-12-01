@@ -5,11 +5,12 @@ import type { SessionSummary } from '@shared/agent-host'
 
 interface RecordedMenuItem {
   text: string
-  onClick?: () => void
+  onClick?: (event?: { detail?: number; preventBaseUIHandler?: () => void }) => void
 }
 
 const recordedItems: RecordedMenuItem[] = []
 const recordedDialogActions: RecordedMenuItem[] = []
+const hostMock = vi.fn().mockResolvedValue(undefined)
 const toastMock = vi.fn()
 const writeTextMock = vi.fn<(text: string) => Promise<void>>()
 const deleteSessionMock = vi.fn()
@@ -196,7 +197,7 @@ vi.mock('@renderer/app/actions', () => ({
 
 vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
-  host: vi.fn(),
+  host: (...args: unknown[]) => hostMock(...args),
 }))
 
 vi.mock('@renderer/lib/i18n', () => ({
@@ -330,6 +331,7 @@ beforeEach(() => {
   recordedItems.length = 0
   recordedDialogActions.length = 0
   sessionsById = {}
+  hostMock.mockReset().mockResolvedValue(undefined)
   toastMock.mockReset()
   writeTextMock.mockReset().mockResolvedValue(undefined)
   deleteSessionMock.mockReset().mockResolvedValue(undefined)
@@ -479,5 +481,33 @@ describe('DeleteSessionDialog delete flow', () => {
     expect(markReturningMock).toHaveBeenCalledWith(['parent-1', 'child-1'])
     expect(restoreMock).toHaveBeenCalledWith(['parent-1', 'child-1'])
     expect(toastMock).toHaveBeenCalledWith('Delete failed')
+  })
+})
+
+describe('SessionMenuItems destructive stop activation guard (#3398)', () => {
+  it('ignores rapid pointer activation immediately after opening while allowing keyboard accelerators', async () => {
+    const { SessionMenuItems } = await import('./session-menu')
+    const summary = fakeSession({ id: 'running-1', status: 'running' })
+
+    renderToStaticMarkup(
+      createElement(SessionMenuItems, {
+        summary,
+        place: 'row',
+        onRename: () => undefined,
+        onNewSubSession: () => undefined,
+        onDelete: () => undefined,
+      }),
+    )
+
+    const stopItem = recordedItems.find((item) => item.text.startsWith('row.stop'))
+    expect(stopItem).toBeDefined()
+
+    const preventBaseUIHandler = vi.fn()
+    stopItem!.onClick?.({ detail: 1, preventBaseUIHandler })
+    expect(hostMock).not.toHaveBeenCalled()
+    expect(preventBaseUIHandler).toHaveBeenCalledTimes(1)
+
+    stopItem!.onClick?.({ detail: 0 })
+    expect(hostMock).toHaveBeenCalledWith('sessions.cancel', { sessionId: 'running-1' })
   })
 })

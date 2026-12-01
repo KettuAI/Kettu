@@ -31,6 +31,7 @@ import { isFolderMissing } from '@renderer/stores/projects'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { BotExampleId } from '@shared/bots'
 import { NARROW_WINDOW, PHONE_WINDOW } from '@renderer/features/shell/narrow'
+import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -655,6 +656,10 @@ useViewStore.subscribe((state) => {
   }, 300)
 })
 
+useViewStore.subscribe((state, previous) => {
+  if (!state.sidebarDrawer && previous.sidebarDrawer) armStopGuard()
+})
+
 /** Whether the main area shows sessions, New session or a session being created. */
 export function sessionsShown(main: MainView): boolean {
   return main.kind === 'session' || main.kind === 'new'
@@ -838,6 +843,14 @@ export function shownLayoutSessions(state: ViewStore): string[] {
 }
 
 export function openSession(sessionId: string, projectPath: string): void {
+  const before = useViewStore.getState()
+  if (
+    before.sidebarDrawer ||
+    before.main.kind !== 'session' ||
+    before.main.sessionId !== sessionId
+  ) {
+    armStopGuard()
+  }
   useViewStore.setState((s) => ({
     ...withLayout(s, showViewInLayout(s.layout, { kind: 'session', sessionId, projectPath }), true),
     settings: { ...s.settings, open: false },
