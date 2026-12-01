@@ -5194,6 +5194,7 @@ export class AgentManager {
     }
 
     const command = this.display(slot)
+    const program = this.binaryProgram(slot)
     const args: string[] = []
     for (let i = 0; i < command.args.length; i++) {
       const arg = command.args[i]!
@@ -5213,7 +5214,7 @@ export class AgentManager {
       usage = await readAntigravityUsage(
         {
           name: slot.name,
-          program: command.command,
+          program,
           args,
           env,
           cwd: this.deps.reportsDir,
@@ -6136,16 +6137,17 @@ export class AgentManager {
   /** The user's `agy acp` as the agent runs it, with its folder in `folder` instead. */
   private launchSignInCheck(slot: Slot, folder: string): LaunchedAgent {
     const words = this.display(slot)
+    const program = this.binaryProgram(slot)
     const flag = slot.def.configFlag!
     const paths = this.deps.platform === 'win32' ? path.win32 : path.posix
     const args = [...words.args, flag.flag, paths.join(folder, flag.under)]
     const base = this.deps.env.agentEnv(slot.id)
     const env = this.deps.launchEnv?.(slot.id, base) ?? base
     const spec: LaunchSpec = {
-      command: words.command,
+      command: program,
       args,
       env: words.env,
-      shell: needsShell(words.command, this.deps.platform),
+      shell: needsShell(program, this.deps.platform),
       display: { ...words, args },
     }
     return this.deps.launcher.launch(slot.def, spec, env, { stderr: () => {}, event: () => {} })
@@ -6292,7 +6294,7 @@ export class AgentManager {
       await ensureSharedAgyConfig(ownHome, { platform: this.deps.platform })
     }
     const p = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const program = slot.h.binaryProgram ?? this.display(slot).command
+    const program = this.binaryProgram(slot)
     const geminiDir = ownHome ? p.join(ownHome, '.gemini') : null
     return await this.agyLogin.start({
       agentId,
@@ -6418,6 +6420,23 @@ export class AgentManager {
   }
 
   // Status.
+
+  /**
+   * The resolved executable for a binary harness: the active launch's program when running, else
+   * detection's resolved CLI or spec executable, falling back to the display command.
+   */
+  private binaryProgram(slot: Slot): string {
+    const running = slot.state === 'ready' || slot.state === 'starting' ? slot.launchSpec : null
+    if (running && slot.def.launch.kind === 'binary') {
+      return running.program ?? running.command
+    }
+    const detection = slot.h.detection
+    if (detection?.state === 'available') {
+      const resolved = binaryProgramOf(slot.def, detection)
+      if (resolved) return resolved
+    }
+    return slot.h.binaryProgram ?? this.display(slot).command
+  }
 
   private display(slot: Slot): CommandWords {
     const detection = slot.h.detection

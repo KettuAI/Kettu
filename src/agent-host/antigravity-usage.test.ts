@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ProgramOptions, ProgramRun } from './adapter-install'
+import { spawnArguments } from './agent-process'
 import { readAntigravityUsage, type AntigravityUsageDeps } from './antigravity-usage'
 import { AgentRequestError } from './connection'
+import { needsShell } from './find-command'
 import { TextRing } from './ring'
 
 const NOW = Date.UTC(2026, 10, 30, 18, 0, 0)
@@ -165,5 +167,107 @@ describe('reading Google Antigravity plan limits with agy -p /usage', () => {
     expect(keys).toEqual(['AGY_CLI_DISABLE_AUTO_UPDATE'])
     expect(asked[0]!.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
     expect(originalEnv.agy_cli_disable_auto_update).toBe('false')
+  })
+
+  it('resolves bare agy to a Windows .cmd npm shim on PATH so runProgram uses cmd.exe quoting', async () => {
+    const asked: ProgramOptions[] = []
+    const shim = 'C:\\Program Files\\npm\\agy.cmd'
+    await readAntigravityUsage(
+      {
+        ...deps(async (options) => {
+          asked.push(options)
+          return finished(JSON.stringify(usageReply))
+        }),
+        program: 'agy',
+        platform: 'win32',
+        env: {
+          Path: 'C:\\Windows\\System32;C:\\Program Files\\npm',
+          PATHEXT: '.COM;.EXE;.BAT;.CMD',
+          USERPROFILE: 'C:\\Users\\me',
+        },
+        isExecutable: async (file) => file.toLowerCase() === shim.toLowerCase(),
+      },
+      NOW,
+    )
+
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.program).toBe(shim)
+    expect(needsShell(asked[0]!.program, 'win32')).toBe(true)
+    const spawned = spawnArguments({
+      command: asked[0]!.program,
+      args: [...asked[0]!.args],
+      env: {},
+      shell: needsShell(asked[0]!.program, 'win32'),
+      display: { command: asked[0]!.program, args: [...asked[0]!.args], env: {} },
+    })
+    expect(spawned).toEqual({
+      file: '"C:\\Program Files\\npm\\agy.cmd" -p /usage --output-format json',
+      args: [],
+      shell: true,
+    })
+  })
+
+  it('resolves bare agy from Windows installer directories when absent from PATH', async () => {
+    const asked: ProgramOptions[] = []
+    const geminiBin = 'C:\\Users\\me\\.gemini\\bin\\agy.exe'
+    await readAntigravityUsage(
+      {
+        ...deps(async (options) => {
+          asked.push(options)
+          return finished(JSON.stringify(usageReply))
+        }),
+        program: 'agy',
+        platform: 'win32',
+        env: {
+          Path: 'C:\\Windows\\System32',
+          LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
+          USERPROFILE: 'C:\\Users\\me',
+        },
+        isExecutable: async (file) => file.toLowerCase() === geminiBin.toLowerCase(),
+      },
+      NOW,
+    )
+
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.program).toBe(geminiBin)
+    expect(needsShell(asked[0]!.program, 'win32')).toBe(false)
+  })
+
+  it('completes extensionless Windows paths via PATHEXT and skips probing already resolved paths', async () => {
+    const asked: ProgramOptions[] = []
+    const customCmd = 'D:\\Custom Tools\\agy.cmd'
+    await readAntigravityUsage(
+      {
+        ...deps(async (options) => {
+          asked.push(options)
+          return finished(JSON.stringify(usageReply))
+        }),
+        program: 'D:\\Custom Tools\\agy',
+        platform: 'win32',
+        env: { PATHEXT: '.EXE;.CMD' },
+        isExecutable: async (file) => file.toLowerCase() === customCmd.toLowerCase(),
+      },
+      NOW,
+    )
+    expect(asked[0]!.program).toBe(customCmd)
+    expect(needsShell(asked[0]!.program, 'win32')).toBe(true)
+
+    const probe = vi.fn(async () => false)
+    const resolvedExe = 'C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe'
+    await readAntigravityUsage(
+      {
+        ...deps(async (options) => {
+          asked.push(options)
+          return finished(JSON.stringify(usageReply))
+        }),
+        program: resolvedExe,
+        platform: 'win32',
+        env: {},
+        isExecutable: probe,
+      },
+      NOW,
+    )
+    expect(asked[1]!.program).toBe(resolvedExe)
+    expect(probe).not.toHaveBeenCalled()
   })
 })
