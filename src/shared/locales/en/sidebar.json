@@ -27,6 +27,8 @@
     "scope": {
       "all": "All",
       "sessions": "Sessions",
+      "tasks": "Tasks",
+      "workflows": "Workflows",
       "conversations": "Conversations",
       "artifacts": "Artifacts",
       "routines": "Routines",
@@ -36,6 +38,8 @@
     "group": {
       "recent": "Recent",
       "session": "Sessions",
+      "task": "Tasks",
+      "workflow": "Workflows",
       "conversation": "In conversations",
       "artifact": "Artifacts",
       "routine": "Routines",
@@ -46,6 +50,7 @@
     "action": {
       "newSession": "New session",
       "newBot": "New Bot",
+      "newWorkflow": "New workflow",
       "openProject": "Open project…",
       "openOverview": "Open Overview",
       "openUsage": "Open Usage",
@@ -69,6 +74,8 @@
     "none": {
       "all": "Nothing here yet.",
       "sessions": "No sessions yet.",
+      "tasks": "No tasks yet.",
+      "workflows": "No workflows yet.",
       "conversations": "Search what was said in your sessions.",
       "artifacts": "No artifacts yet.",
       "routines": "No routines yet.",
@@ -89,12 +96,17 @@
     },
     "latest": {
       "sessions": "Latest sessions",
+      "tasks": "Latest tasks",
+      "workflows": "Workflows",
       "conversations": "Conversations",
       "artifacts": "Latest artifacts",
       "routines": "Latest routines",
       "projects": "Latest projects",
       "settings": "All settings"
     },
+    "workflowSteps_one": "{{count}} step",
+    "workflowSteps_other": "{{count}} steps",
+    "workflowPending": "Needs approval",
     "matches_one": "{{count}} message",
     "matches_other": "{{count}} messages",
     "indexing": "Indexing conversations ({{percent}}%). What is built can be searched.",

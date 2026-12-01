@@ -72,6 +72,8 @@ function PageIcon({ place }: { place: HistoryPlace }) {
       return <Glyph icon={DashboardSquare02Icon} size={15} />
     case 'marketplace':
       return <Glyph icon={Store01Icon} size={15} />
+    case 'workflow-editor':
+      return <Glyph icon={FlowIcon} size={15} />
     default:
       return <Glyph icon={PencilEdit02Icon} size={15} />
   }

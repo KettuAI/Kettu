@@ -10,7 +10,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react'
-import { File02Icon, GithubIcon } from '@hugeicons/core-free-icons'
+import { Add01Icon, File02Icon, GithubIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { stepName, type WireWorkflowEntry } from '@shared/workflow'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
@@ -29,7 +29,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
-import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { openMarketplace, openWorkflowEditor, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
 import { itemKey } from './model'
 import {
@@ -297,14 +297,17 @@ export function WorkflowSections({
             style={{ '--i': index } as CSSProperties}
           >
             <h2 className="ui-as-int-section__title">{title(group)}</h2>
-            {rows.length === 0 && group === 'yours' && (
+            {rows.length === 0 && group === 'yours' && searching && (
               <p className="k-mkt-section-note">{t('workflow.yoursEmpty')}</p>
             )}
-            {(rows.length > 0 || group === 'added') && (
+            {(rows.length > 0 || group === 'added' || (group === 'yours' && !searching)) && (
               <div className="ui-as-int-grid">
                 {rows.map((entry) => (
                   <WorkflowRow key={entry.id} entry={entry} tab="workflow" />
                 ))}
+                {group === 'yours' && !searching && (
+                  <CreateWorkflowRow onCreate={() => openWorkflowEditor(null, scope.hostId)} />
+                )}
                 {group === 'added' && !searching && (
                   <AddWorkflowRow onAdd={() => setAdding(true)} />
                 )}
@@ -315,6 +318,27 @@ export function WorkflowSections({
       })}
       <AddWorkflowDialog open={adding} onOpenChange={setAdding} />
     </>
+  )
+}
+
+/** The last row of Yours: opens the dual-mode workflow composer to author a new workflow. */
+function CreateWorkflowRow({ onCreate }: { onCreate: () => void }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <ItemRow
+      title={t('workflow.create.rowTitle')}
+      icon={
+        <PlainTile>
+          <Icon icon={Add01Icon} />
+        </PlainTile>
+      }
+      line={t('workflow.create.rowLine')}
+      end={
+        <Button size="md" variant="secondary" onClick={onCreate}>
+          {t('workflow.create.rowButton')}
+        </Button>
+      }
+    />
   )
 }
 

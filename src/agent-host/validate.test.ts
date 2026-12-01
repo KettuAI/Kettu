@@ -2635,6 +2635,48 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates workflows.save and optional pace / autoAgent on tasks.start', () => {
+    expect(
+      posix['workflows.save']({
+        text: 'format: 1\nname: Demo\nsteps: []\n',
+        approve: true,
+      }),
+    ).toEqual({
+      text: 'format: 1\nname: Demo\nsteps: []\n',
+      approve: true,
+    })
+    expect(
+      posix['workflows.save']({
+        workflowId: 'demo-flow',
+        text: 'format: 1\nname: Demo\nsteps: []\n',
+      }),
+    ).toEqual({
+      workflowId: 'demo-flow',
+      text: 'format: 1\nname: Demo\nsteps: []\n',
+    })
+    rejects(() => posix['workflows.save']({ workflowId: '../bad', text: 'format: 1' }))
+    rejects(() => posix['workflows.save']({ text: 123 }))
+
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'codex',
+        autoAgent: true,
+      }),
+    ).toMatchObject({ pace: 'balanced', autoAgent: true })
+    rejects(() =>
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'codex',
+        autoAgent: 'yes',
+      }),
+    )
+  })
+
   it('validates sessions.recordRemoteDelegation payloads strictly', () => {
     const valid = posix['sessions.recordRemoteDelegation']
     expect(

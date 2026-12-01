@@ -200,6 +200,8 @@ import type {
   ApprovedWorkflow,
   SessionTaskRef,
   WorkflowAddSource,
+  WorkflowSaveParams,
+  WorkflowSaveResult,
   WireWorkflowEntry,
   WorkflowSettings,
   WorkflowSettingsChange,
@@ -2071,6 +2073,8 @@ export interface HostContract {
   }
   // Unapproved until `workflows.approve` names the hash the user was shown.
   'workflows.add': { params: WorkflowAddSource; result: WireWorkflowEntry }
+  // Creates or updates a user-authored workflow YAML from the editor and optionally approves it.
+  'workflows.save': { params: WorkflowSaveParams; result: WorkflowSaveResult }
   // Reads a GitHub workflow again; a changed file waits for approval again.
   'workflows.update': {
     params: { workflowId: string }
@@ -3371,6 +3375,7 @@ export const HOST_METHODS = [
   'workflows.list',
   'workflows.read',
   'workflows.add',
+  'workflows.save',
   'workflows.update',
   'workflows.approve',
   'workflows.remove',

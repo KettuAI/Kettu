@@ -21,9 +21,7 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import { openMarketplace } from '@renderer/stores/view'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
-import { choosePace, useWorkflowChoice } from './workflow-choice'
 import { WorkflowPreview } from './workflow-preview'
-import { PaceControl } from './workflow-steps'
 import { WORKFLOW_ICON, workflowBlocked, workflowName, stepChain } from './workflow-picks'
 
 const CHAT = ''
@@ -32,7 +30,7 @@ const CHAT = ''
  * New session's way of working, on the tray before the worktree: Chat, one agent as a session
  * is, or a workflow of the host's library that runs the message as a task, one session per step.
  * A workflow waiting for approval, changed since, or unreadable is listed but cannot be chosen.
- * With a workflow chosen, the menu sets the task's pace and hovering shows the workflow's chart.
+ * With a workflow chosen, hovering shows the workflow's chart.
  * With none in the library, the menu holds Chat and the way to add one from the Marketplace.
  */
 export function WorkflowMenu({
@@ -50,7 +48,6 @@ export function WorkflowMenu({
 }) {
   const { t } = useTranslation('session')
   const { entries, loaded, error } = useHostWorkflows(hostId)
-  const pace = useWorkflowChoice((s) => s.pace)
   const [menuOpen, setMenuOpen] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const none = loaded && !error && entries.length === 0
@@ -149,15 +146,6 @@ export function WorkflowMenu({
               </>
             )}
           </DropdownMenuRadioGroup>
-          {usable && (
-            <>
-              <DropdownMenuSeparator />
-              <div className="flex items-center justify-between gap-3 py-1 pr-1 pl-2 text-ui text-secondary">
-                {t('workflow.pace')}
-                <PaceControl value={pace} onChange={choosePace} />
-              </div>
-            </>
-          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => openMarketplace({ tab: 'workflow' })}>
             <MenuGlyph icon={Store01Icon} />
@@ -172,7 +160,7 @@ export function WorkflowMenu({
           sideOffset={8}
           className="w-auto max-w-[min(40rem,90vw)] p-3"
         >
-          <WorkflowPreview entry={usable} hostId={hostId} firstAgentId={firstAgentId} pace={pace} />
+          <WorkflowPreview entry={usable} hostId={hostId} firstAgentId={firstAgentId} />
         </HoverCardContent>
       )}
     </HoverCard>

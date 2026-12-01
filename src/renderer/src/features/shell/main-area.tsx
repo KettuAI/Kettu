@@ -37,6 +37,7 @@ const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const MarketplacePage = lazy(() => import('@renderer/features/marketplace/marketplace-page'))
 const TaskPage = lazy(() => import('@renderer/features/tasks/task-page'))
+const WorkflowEditorPage = lazy(() => import('@renderer/features/workflows/workflow-editor'))
 
 /**
  * What the main area shows: the split of sessions and New session, the Overview, the usage page, the routines
@@ -220,13 +221,22 @@ export function MainArea() {
       </PageSheet>
     )
   }
+  if (main.kind === 'workflow-editor') {
+    return (
+      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+        <WorkflowEditorPage
+          key={`${main.hostId ?? ''}:${main.workflowId ?? 'new'}`}
+          workflowId={main.workflowId}
+          hostId={main.hostId ?? null}
+        />
+      </Suspense>
+    )
+  }
   if (main.kind === 'task') {
     const page = (
-      <PageSheet>
-        <Suspense fallback={null}>
-          <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
-        </Suspense>
-      </PageSheet>
+      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+        <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow ?? true} />
+      </Suspense>
     )
     // The documents its steps hand in open beside it, in a side panel of its own.
     return taskFolder ? (

@@ -782,13 +782,14 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
 
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
-  const pace = o.pace
+  const pace = o.pace === undefined ? 'balanced' : o.pace
   if (!isPace(pace)) throw invalidParams('pace must be quick, balanced or thorough')
   const title = optionalString(o, 'title', TASK_TITLE_CHARS)
   const paceReason = optionalNote(o, 'paceReason', PICK_REASON_CHARS)
   const from = o.from === undefined ? undefined : { sessionId: sessionId(fields(o.from)) }
   const permissionMode = optionalWorkflowPermissionMode(o)
   const language = optionalLanguageTag(o)
+  const autoAgent = optionalFlag(o, 'autoAgent')
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -797,6 +798,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     pace,
     ...(paceReason === undefined ? {} : { paceReason }),
     agentId: agentId(o),
+    ...(autoAgent === undefined ? {} : { autoAgent }),
     options: configValues(o.options ?? {}),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
@@ -850,6 +852,16 @@ function workflowAddSource(value: unknown): HostParams<'workflows.add'> {
     }
   }
   throw invalidParams('kind must be url or file')
+}
+
+function workflowSave(value: unknown): HostParams<'workflows.save'> {
+  const o = fields(value)
+  const approve = optionalFlag(o, 'approve')
+  return {
+    ...(o.workflowId === undefined ? {} : { workflowId: workflowId(o) }),
+    text: string(o, 'text', WORKFLOW_FILE_BYTES),
+    ...(approve === undefined ? {} : { approve }),
+  }
 }
 
 function workflowSettingsChange(value: unknown): HostParams<'workflows.setSettings'> {
@@ -3764,6 +3776,7 @@ export function createValidators(platform: Platform): Validators {
     'workflows.list': none,
     'workflows.read': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.add': workflowAddSource,
+    'workflows.save': workflowSave,
     'workflows.update': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.approve': (params) => {
       const o = fields(params)

@@ -111,16 +111,15 @@ export const WORKFLOW_TOOLS: Tool[] = [
         pace: {
           type: 'string',
           enum: [...PACES],
-          description:
-            'quick to try an idea fast, thorough for work that must hold, balanced otherwise.',
+          description: 'Optional legacy pace hint; omitted by default.',
         },
         pace_reason: {
           type: 'string',
           maxLength: PICK_REASON_CHARS,
-          description: 'One line on why that pace.',
+          description: 'Optional one-line note on model selection complexity.',
         },
       },
-      required: ['workflow_id', 'task', 'pace'],
+      required: ['workflow_id', 'task'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -225,13 +224,15 @@ export const WORKFLOW_TOOLS: Tool[] = [
     title: 'Pick who does the next steps',
     description:
       'Picks the agent, model and effort for each step your report listed, from the facts it ' +
-      "gave: what each step needs (a role's suggestions are only hints), the pace, the task's " +
-      'inherited main-session model and effort, the agents you may pick with their models, ' +
-      "efforts and plan limits, Kettu's notes on the models and who did the step before. Omit " +
-      'model and effort (or pass null) to inherit the main session model and effort when offered ' +
-      'by the chosen agent, or fall back to its configured/default model; only pass model or ' +
-      'effort to override them for that step. Give a one-line reason for each. Kettu checks that ' +
-      'each pick can run, never whether it is a good one; a refused pick says why.',
+      "gave: the user's task prompt complexity, what each step and its hint need (a role's " +
+      "suggestions are only hints), the task's inherited main-session model and effort, the " +
+      "agents you may pick with their models, efforts and plan limits, Kettu's notes on the " +
+      'models and who did the step before. Infer whether a step needs a faster or stronger model ' +
+      'directly from the user prompt and step hint. Omit model and effort (or pass null) to ' +
+      'inherit the main session model and effort when offered by the chosen agent, or fall back to ' +
+      'its configured/default model; only pass model or effort to override them for that step. ' +
+      'Give a one-line reason for each. Kettu checks that each pick can run, never whether it is ' +
+      'a good one; a refused pick says why.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -554,7 +555,8 @@ export class WorkflowTools {
     const task = text(o, 'task', TASK_TEXT_CHARS, true)!
     const title = text(o, 'title', TASK_TITLE_CHARS, false)
     const paceReason = text(o, 'pace_reason', PICK_REASON_CHARS, false)
-    if (!isPace(o.pace))
+    const pace = o.pace === undefined ? 'balanced' : o.pace
+    if (!isPace(pace))
       throw new WorkflowToolError('invalid', 'pace must be quick, balanced or thorough.')
     if (!this.deps.library.suggest) {
       throw new WorkflowToolError('not_allowed', 'The user turned off workflow suggestions.')
@@ -563,7 +565,7 @@ export class WorkflowTools {
       workflowId,
       task,
       title,
-      pace: o.pace,
+      pace,
       paceReason,
     })
     const suggestion = {
@@ -572,7 +574,7 @@ export class WorkflowTools {
       workflow_name: card.workflow.name,
       task,
       title,
-      pace: o.pace,
+      pace,
       pace_reason: paceReason,
     }
     return result(

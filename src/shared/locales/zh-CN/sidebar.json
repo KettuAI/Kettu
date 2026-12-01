@@ -27,6 +27,8 @@
     "scope": {
       "all": "全部",
       "sessions": "会话",
+      "tasks": "需求",
+      "workflows": "工作流",
       "conversations": "对话",
       "artifacts": "产物",
       "routines": "定时任务",
@@ -36,6 +38,8 @@
     "group": {
       "recent": "最近",
       "session": "会话",
+      "task": "需求",
+      "workflow": "工作流",
       "conversation": "在对话中",
       "artifact": "产物",
       "routine": "定时任务",
@@ -46,6 +50,7 @@
     "action": {
       "newSession": "新建会话",
       "newBot": "新建 Bot",
+      "newWorkflow": "新建工作流",
       "openProject": "打开项目…",
       "openOverview": "打开总览",
       "openUsage": "打开用量",
@@ -67,6 +72,8 @@
     "none": {
       "all": "这里还没有内容。",
       "sessions": "还没有会话。",
+      "tasks": "还没有需求。",
+      "workflows": "还没有工作流。",
       "conversations": "搜索会话里说过的话。",
       "artifacts": "还没有产物。",
       "routines": "还没有定时任务。",
@@ -86,12 +93,16 @@
     },
     "latest": {
       "sessions": "最近的会话",
+      "tasks": "最近的需求",
+      "workflows": "工作流",
       "conversations": "对话",
       "artifacts": "最近的产物",
       "routines": "最近的定时任务",
       "projects": "最近的项目",
       "settings": "全部设置"
     },
+    "workflowSteps_other": "{{count}} 步",
+    "workflowPending": "待批准",
     "matches_other": "{{count}} 条消息",
     "indexing": "正在为对话建立索引（{{percent}}%），已建好的部分可以搜。",
     "hostsSlow": "还在等：{{hosts}}",

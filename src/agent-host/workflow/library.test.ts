@@ -535,4 +535,43 @@ describe('the workflow library', () => {
     expect(githubRawUrl('https://example.com/o/r/blob/main/dev.yaml')).toBeNull()
     expect(githubRawUrl('https://user:pw@github.com/o/r/blob/main/dev.yaml')).toBeNull()
   })
+
+  it('creates, updates and approves user-authored workflows while blocking plugin overwrites', async () => {
+    const { lib } = library()
+    await lib.load()
+    const created = await lib.saveUserWorkflow({ text: TEXT, approve: true })
+    expect(created.entry).toMatchObject({
+      id: 'quick-fix',
+      source: 'user',
+      approval: 'approved',
+    })
+    expect(created.problems).toEqual([])
+    expect(usableWorkflow(created.entry)).toBe(true)
+
+    const updatedText = TEXT.replace('Fix it.', 'Fix it cleanly.')
+    const updated = await lib.saveUserWorkflow({
+      workflowId: created.entry.id,
+      text: updatedText,
+      approve: false,
+    })
+    expect(updated.entry.approval).toBe('changed')
+
+    const approved = await lib.saveUserWorkflow({
+      workflowId: created.entry.id,
+      text: updatedText,
+      approve: true,
+    })
+    expect(approved.entry.approval).toBe('approved')
+    expect(approved.entry.hash).toBe(workflowHash(updatedText))
+
+    const pluginId = await lib.installPlugin(TEXT, {
+      kind: 'plugin',
+      pluginId: 'p0123456789ab',
+      name: 'quick',
+      plugin: 'Kit',
+    })
+    await expect(
+      lib.saveUserWorkflow({ workflowId: pluginId, text: updatedText, approve: true }),
+    ).rejects.toThrow(HostError)
+  })
 })
