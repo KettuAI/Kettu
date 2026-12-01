@@ -873,3 +873,20 @@
     position: static;
   }
 }
+@container k-page (max-width: 700px) {
+  .k-ov__head {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+  .k-ov-counts {
+    flex-wrap: wrap;
+  }
+  .k-ov-tr {
+    grid-template-columns:
+      14px 20px minmax(0, 1.6fr) minmax(0, 1.2fr) minmax(72px, 0.8fr)
+      52px;
+  }
+  .k-ov-tlr {
+    grid-template-columns: 20px clamp(140px, 34%, 220px) minmax(0, 1fr) 56px;
+  }
+}

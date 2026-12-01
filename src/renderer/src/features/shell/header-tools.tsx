@@ -129,10 +129,12 @@ function useToolSlots(ref: RefObject<HTMLElement | null>, fixedSlots: number): n
     if (!bar) return
     const measure = () => {
       const style = getComputedStyle(bar)
+      const cornerSpace = bar.querySelector<HTMLElement>('[data-corner-space]')?.offsetWidth ?? 0
       const room =
         bar.clientWidth -
         parseFloat(style.paddingLeft) -
         parseFloat(style.paddingRight) -
+        cornerSpace -
         BAR_RESERVE
       setSlots(Math.max(0, Math.floor(room / TOOL_SLOT) - fixedSlots))
     }

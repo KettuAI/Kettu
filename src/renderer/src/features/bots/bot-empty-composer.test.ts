@@ -193,6 +193,7 @@ vi.mock('@renderer/features/session/session-view', () => ({
 }))
 
 vi.mock('@renderer/features/shell/narrow', () => ({
+  useNarrowWindow: () => false,
   usePhoneWindow: () => false,
   isPhoneWindow: () => false,
 }))

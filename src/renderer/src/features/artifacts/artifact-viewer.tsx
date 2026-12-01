@@ -24,7 +24,7 @@ import { AgentCursorStyles } from '@renderer/components/affect/agent-cursors'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { useChanges } from '@renderer/features/session/entries/artifact-changes'
-import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneBody } from '@renderer/features/shell/panel-button'
 import {
   artifactHost,
@@ -136,6 +136,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const { id } = place
   const { t } = useTranslation(['artifacts', 'common'])
   const panel = place.where === 'panel' ? place : null
+  const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   // A session's panel shows the artifacts of the host it runs on.
   const onHost = panel ? hostOfPath(panel.projectPath) : null
@@ -641,7 +642,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       } else if (now.opened !== null) setViewerState(id, { opened: null })
       else if (now.selection.length > 0) setViewerState(id, { selection: [] })
       else if (rightKey) closeRight()
-      else if (panel && maximized && !phone) setMaximized(false)
+      else if (panel && maximized && !phone && !narrow) setMaximized(false)
       else return
       event.preventDefault()
     }
@@ -657,6 +658,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     closeRight,
     panel,
     maximized,
+    narrow,
     phone,
     place.where,
     tools,

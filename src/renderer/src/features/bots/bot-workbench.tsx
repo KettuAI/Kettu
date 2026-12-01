@@ -67,7 +67,7 @@ import { useBoxText, usePromptBox } from '@renderer/features/session/composer/us
 import { useSlashCommands } from '@renderer/features/session/composer/use-slash-commands'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { isPhoneWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
+import { isPhoneWindow, useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
@@ -137,9 +137,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   )
   const now = useNow()
 
+  const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const compactPane = phone || narrow
   const [panelOpen, setPanelOpenState] = useState<boolean>(() =>
-    phone ? false : readPanelOpenPreference(),
+    compactPane ? false : readPanelOpenPreference(),
   )
   const [panelTab, setPanelTab] = useState<BotPanelTab>('work')
   const [quickOpen, setQuickOpen] = useState(false)
@@ -160,7 +162,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const setPanelOpen = (next: boolean | ((prev: boolean) => boolean)) => {
     setPanelOpenState((prev) => {
       const value = typeof next === 'function' ? next(prev) : next
-      if (!phone) writePanelOpenPreference(value)
+      if (!compactPane) writePanelOpenPreference(value)
       return value
     })
   }
@@ -182,7 +184,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   const layout = useDefaultLayout({
     id: 'bot-work-panel',
-    panelIds: !phone && panelOpen ? ['bot-main', 'bot-panel'] : ['bot-main'],
+    panelIds: !compactPane && panelOpen ? ['bot-main', 'bot-panel'] : ['bot-main'],
     storage: layoutStorage,
     onlySaveAfterUserInteractions: true,
   })
@@ -536,16 +538,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       onTabChange={setPanelTab}
       onClose={() => setPanelOpen(false)}
       onQuickDispatch={() => {
-        if (phone) setPanelOpen(false)
+        if (compactPane) setPanelOpen(false)
         setQuickOpen(true)
       }}
-      maximized={phone && panelOpen}
+      maximized={compactPane && panelOpen}
     />
   )
 
   return (
     <>
-      {phone ? (
+      {compactPane ? (
         <div className="kettu-pane-area relative h-full min-h-0">
           {mainSheet}
           {panelOpen && panelSheet}

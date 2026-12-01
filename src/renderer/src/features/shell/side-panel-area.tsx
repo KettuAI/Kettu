@@ -47,7 +47,7 @@ import {
   type SidePane,
   type TerminalPlacement,
 } from '@renderer/stores/view'
-import { usePhoneWindow } from './narrow'
+import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
 import {
@@ -135,8 +135,11 @@ export function SidePanelArea({
 }) {
   const remote = hostOfPath(projectPath) !== null
   const terminal = useTerminalAllowed(projectPath)
-  // A phone has no room beside or below the thread: a pane always covers the whole area there.
+  // Narrow windows (< 760 px) and phones have no room for two 360 px panes side by side, so an
+  // open side panel overlays the main area instead of squeezing or clipping either column.
+  const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const compactPane = phone || narrow
   const rawPlacement = useViewStore((s) => s.terminalPlacement)
   const placement: TerminalPlacement = phone ? 'side' : rawPlacement
   // Another host's project has its files, its artifacts and this computer's browser through its
@@ -154,7 +157,7 @@ export function SidePanelArea({
   )
   const doc = useViewStore((s) => shownDoc(s, panel))
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
-  const maximized = (useViewStore((s) => s.sidePaneMaximized) || phone) && !!pane
+  const maximized = (useViewStore((s) => s.sidePaneMaximized) || compactPane) && !!pane
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
   const { held, glide, wasMaximized, cancelGlide } = usePaneGlide(panel, pane, placement, maximized)
   const layout = useDefaultLayout({
@@ -178,7 +181,7 @@ export function SidePanelArea({
   // The layout before the drag that folds the content, which Restore brings back.
   const settled = useRef<Layout | null>(null)
   const [folded, setFolded] = useState(false)
-  const overlayGlide = maximized || phone || folded || (glide === 'close' && wasMaximized)
+  const overlayGlide = maximized || compactPane || folded || (glide === 'close' && wasMaximized)
   const interruptedTx = useRef<number | null>(null)
   useLayoutEffect(() => {
     const area = areaRef.current

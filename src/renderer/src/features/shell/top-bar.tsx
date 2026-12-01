@@ -117,10 +117,27 @@ export function PeekDragHole() {
   return <div ref={hole} aria-hidden className="app-region-no-drag pointer-events-none fixed" />
 }
 
+/**
+ * Keeps the open narrow sidebar drawer and its backdrop scrim clickable over page heads' drag
+ * regions on desktop, and marks an overlay layer so native browser views freeze beneath the drawer.
+ */
+export function DrawerDragHole() {
+  return (
+    <div
+      aria-hidden
+      data-overlay-layer=""
+      className={cn(
+        'app-region-no-drag pointer-events-none fixed inset-0',
+        hasBand && 'top-(--title-bar)',
+      )}
+    />
+  )
+}
+
 /** Reserves the corner controls' width in a head without moving the controls into that sheet. */
 export function CornerControlsSpace({ className }: { className?: string; divided?: boolean }) {
   return (
-    <div aria-hidden className={cn('flex shrink-0 items-center', className)}>
+    <div aria-hidden data-corner-space="" className={cn('flex shrink-0 items-center', className)}>
       <span className="h-7 w-(--corner-controls) shrink-0" />
     </div>
   )

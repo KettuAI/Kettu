@@ -225,14 +225,30 @@
   background: var(--select);
   color: var(--ink);
 }
-/* A narrow window's sidebar is a drawer: the sheets keep the gap on their left too, the drawer
-   takes the sidebar's color, and the corner controls stay over it. */
-@container ui-as (max-width: 900px) {
+/* Keep the persistent sidebar capped on medium-width windows (>= 760 px) so a previously wide
+   dragged sidebar never squeezes the main thread column below a comfortable reading width. */
+@container ui-as (min-width: 760px) {
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) {
+    --side-col: min(var(--side-w, 272px), max(200px, calc(100cqi - 440px)));
+  }
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
+    width: var(--side-col);
+  }
+  .kettu-frame.ui-as-app > .ui-as-resizer[data-edge='left'] {
+    left: calc(var(--side-col) - 6px);
+  }
+}
+/* A narrow window's sidebar (< 760 px) is a drawer: the sheets keep the gap on their left too, the
+   drawer takes the sidebar's color, and the corner controls stay over it. */
+@container ui-as (max-width: 759px) {
   .kettu-frame.ui-as-app > .ui-as-main {
     padding-left: var(--frame-gap);
   }
   .kettu-frame.ui-as-app > .ui-as-side {
     background: var(--bg-sidebar);
+  }
+  .kettu-frame.kettu-band.ui-as-app > :is(.ui-as-side, .ui-as-scrim) {
+    top: var(--title-bar);
   }
   .kettu-frame.ui-as-app > .ui-as-corner {
     z-index: 51;
@@ -4336,6 +4352,23 @@ li[data-row-exit='dust'] > * {
     padding: 36px 16px 40px;
   }
 }
+/* Narrow desktop windows (640-759 px): tighten outer margins and nav width so Settings stays
+   unclipped beside its section list without disturbing the web phone sheet. */
+@media (max-width: 759px) {
+  :root[data-client='desktop'] .kettu-settings.ui-as {
+    top: 24px;
+    width: min(1060px, calc(100% - 24px));
+    height: calc(100% - 48px);
+  }
+  :root[data-client='desktop']:not([data-platform='darwin']) .kettu-settings.ui-as {
+    top: calc(var(--title-bar) + 12px);
+    height: calc(100% - var(--title-bar) - 24px);
+  }
+  :root[data-client='desktop'] .kettu-settings .kettu-settings__nav {
+    width: 184px;
+    padding: 12px 8px 10px 10px;
+  }
+}
 
 /* Every page starts at the same left edge; the wider Harnesses page grows to the right only. */
 .kettu-settings .kettu-settings__body[data-section='harnesses'] {
@@ -5363,6 +5396,15 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-font-preview__line--code .k-font-preview__sample {
   font-size: calc(12.5px + var(--code-size-offset));
   line-height: calc(20px + var(--code-line-height-offset));
+}
+@container ui-as-main (max-width: 520px) {
+  :is(.kettu-settings, .kettu-sd) .k-font-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :is(.kettu-settings, .kettu-sd) .k-font-preview__line {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
 }
 @media (max-width: 719px) {
   :is(.kettu-settings, .kettu-sd) .k-font-pair {
@@ -6980,11 +7022,52 @@ body[data-composer-menu-open] .kettu-toasts {
   pointer-events: none;
 }
 .kettu-option {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
   gap: 4px;
   padding-right: 8px;
 }
+.kettu-option > .ui-ccc__approval-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .kettu-option__chevron {
+  flex: none;
   color: var(--ui-ccc-faint);
+}
+/* Keep composer controls on a single clean row in narrow windows and split panes: the model picker
+   and option menus truncate gracefully before pushing the Send button or overflowing. */
+.kettu-composer .ui-ccc__tools {
+  min-width: 0;
+}
+.kettu-composer .ui-ccc__swap {
+  flex: 0 1 auto;
+}
+.kettu-composer .kettu-model-picker {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.kettu-composer .kettu-model-picker .ui-mdpc__trigger {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+@container (max-width: 400px) {
+  /* Option menus have no standalone icon, so keep a truncated label instead of a bare chevron. */
+  .kettu-composer .kettu-option {
+    width: auto;
+    max-width: 112px;
+    padding: 0 8px;
+  }
+  .kettu-composer .kettu-option > .ui-ccc__approval-text {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
 }
 /* Send in the primary button's tint once there is something to send; Stop stays in ink. */
 .ui-ccc__send.kettu-send:not(:disabled, [data-stop]) {

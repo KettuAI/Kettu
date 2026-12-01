@@ -35,7 +35,11 @@ function restoreGlobals() {
   })
 }
 
-async function setupEnv(initialStorage: Record<string, string> = {}, phone = false) {
+async function setupEnv(
+  initialStorage: Record<string, string> = {},
+  phone = false,
+  client: 'desktop' | 'web' = phone ? 'web' : 'desktop',
+) {
   vi.resetModules()
   const storage = memoryStorage(initialStorage)
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
@@ -43,7 +47,7 @@ async function setupEnv(initialStorage: Record<string, string> = {}, phone = fal
     value: {
       kettu: {
         platform: 'darwin',
-        client: 'desktop',
+        client,
         systemLocale: 'en',
         browser: { selectTab: vi.fn() },
       },
@@ -296,13 +300,27 @@ describe('board placement defaults, persistence and switching (#3094, #3349)', (
     expect(view.useViewStore.getState().sidePane[PANEL]).toBe('git')
   })
 
-  it('falls back to sidePane on phone viewports', async () => {
-    const { view } = await setupEnv({}, true)
-    expect(view.isBoardFloatingNow(view.useViewStore.getState(), PANEL)).toBe(false)
-    expect(view.isFloatingBoardOpen(view.useViewStore.getState(), PANEL)).toBe(false)
+  it('falls back to sidePane on web phone viewports while keeping desktop narrow windows floating', async () => {
+    const webPhone = await setupEnv({}, true, 'web')
+    expect(webPhone.view.isBoardFloatingNow(webPhone.view.useViewStore.getState(), PANEL)).toBe(
+      false,
+    )
+    expect(webPhone.view.isFloatingBoardOpen(webPhone.view.useViewStore.getState(), PANEL)).toBe(
+      false,
+    )
 
-    view.toggleBoard(PANEL, true)
-    expect(view.useViewStore.getState().sidePane[PANEL]).toBe('board')
-    expect(view.useViewStore.getState().floatingBoardOpen).toEqual({})
+    webPhone.view.toggleBoard(PANEL, true)
+    expect(webPhone.view.useViewStore.getState().sidePane[PANEL]).toBe('board')
+    expect(webPhone.view.useViewStore.getState().floatingBoardOpen).toEqual({})
+
+    const desktopNarrow = await setupEnv({}, true, 'desktop')
+    expect(
+      desktopNarrow.view.isBoardFloatingNow(desktopNarrow.view.useViewStore.getState(), PANEL),
+    ).toBe(true)
+    desktopNarrow.view.toggleBoard(PANEL, true)
+    expect(
+      desktopNarrow.view.isFloatingBoardOpen(desktopNarrow.view.useViewStore.getState(), PANEL),
+    ).toBe(true)
+    expect(desktopNarrow.view.useViewStore.getState().sidePane[PANEL]).toBeUndefined()
   })
 })

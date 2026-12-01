@@ -21,9 +21,11 @@ import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import {
   CornerControls,
   CornerDragHole,
+  DrawerDragHole,
   PeekDragHole,
   TitleBand,
 } from '@renderer/features/shell/top-bar'
+import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
 import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
@@ -48,6 +50,7 @@ import { useReportNotices } from '@renderer/features/report/report-notices'
 import { formatShortcut, hasBand, isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useOverlayPresence } from '@renderer/stores/overlays'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
@@ -194,6 +197,8 @@ function Workbench() {
   const frame = useRef<HTMLDivElement>(null)
   useSidebarPeek(frame)
   useMobilePanelSwipe(frame)
+  // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
+  useOverlayPresence(!isWeb && drawer, { dismissible: true })
   const [initial] = useState(() => readJson(SIDEBAR_WIDTH, 0) || undefined)
   const save = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(save.current), [])
@@ -255,6 +260,7 @@ function Workbench() {
         {MAIN_FRAME}
       </AppShell>
       <CornerDragHole />
+      {!isWeb && drawer && <DrawerDragHole />}
       {peek && <PeekDragHole />}
     </div>
   )
@@ -285,7 +291,10 @@ function MainFrame() {
     if (!box || !inner || !wing.current || !app || !main || prefersReducedMotion()) return
     if (app.offsetWidth <= NARROW_FRAME) return
     // The first column's width it glides to: the sidebar's, or the desk's gap once collapsed.
-    const side = parseFloat(getComputedStyle(app).getPropertyValue('--side-col')) || 0
+    const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
+    const side = Number.isFinite(rawSide)
+      ? rawSide
+      : (app.querySelector<HTMLElement>(':scope > .ui-as-side')?.offsetWidth ?? 0)
     const width = app.clientWidth - side - parseFloat(getComputedStyle(main).paddingRight)
     inner.style.width = `${width}px`
     // Over the sheets' rounded left edge, so the two meet as one sheet.
@@ -317,7 +326,7 @@ function MainFrame() {
   )
 }
 
-// App Shell's own width for a narrow window, where the sidebar becomes a drawer.
-const NARROW_FRAME = 900
+// App Shell's own width for a narrow window (< 760px), where the sidebar becomes a drawer.
+const NARROW_FRAME = NARROW_WINDOW_MAX_WIDTH
 
 const MAIN_FRAME = <MainFrame />
