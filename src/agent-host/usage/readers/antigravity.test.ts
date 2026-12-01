@@ -41,6 +41,8 @@ function makeStepMeta(opts: {
   genIdx?: number
   originCid: string
   model?: number
+  generatorModel?: number
+  requestId?: string
   input: number
   output: number
   cacheRead: number
@@ -51,6 +53,7 @@ function makeStepMeta(opts: {
     fVarint(2, opts.input),
     fVarint(3, opts.output),
     fVarint(5, opts.cacheRead),
+    ...(opts.requestId ? [fStr(7, opts.requestId)] : []),
     ...(opts.thinking ? [fVarint(9, opts.thinking)] : []),
   ])
   const info = Buffer.concat([
@@ -58,11 +61,49 @@ function makeStepMeta(opts: {
     ...(opts.genIdx !== undefined ? [fVarint(3, opts.genIdx)] : []),
     fStr(4, opts.originCid),
   ])
-  return Buffer.concat([fBytes(1, fVarint(1, opts.sec)), fBytes(9, usage), fBytes(20, info)])
+  return Buffer.concat([
+    fBytes(1, fVarint(1, opts.sec)),
+    fBytes(9, usage),
+    ...(opts.generatorModel ? [fVarint(11, opts.generatorModel)] : []),
+    fBytes(20, info),
+  ])
 }
 
-function makeGenMeta(responseModel: string): Buffer {
-  return fBytes(1, fStr(19, responseModel))
+function makeGenMeta(
+  responseModel: string | null,
+  opts: {
+    model?: number
+    extraModelEnum?: string
+    displayName?: string
+    requestId?: string
+    input?: number
+    output?: number
+    cacheRead?: number
+  } = {},
+): Buffer {
+  const parts: Buffer[] = []
+  if (opts.model !== undefined) parts.push(fVarint(3, opts.model))
+  if (
+    opts.input !== undefined ||
+    opts.output !== undefined ||
+    opts.cacheRead !== undefined ||
+    opts.requestId !== undefined
+  ) {
+    const usage = Buffer.concat([
+      ...(opts.model !== undefined ? [fVarint(1, opts.model)] : []),
+      ...(opts.input !== undefined ? [fVarint(2, opts.input)] : []),
+      ...(opts.output !== undefined ? [fVarint(3, opts.output)] : []),
+      ...(opts.cacheRead !== undefined ? [fVarint(5, opts.cacheRead)] : []),
+      ...(opts.requestId ? [fStr(7, opts.requestId)] : []),
+    ])
+    parts.push(fBytes(4, usage))
+  }
+  if (responseModel) parts.push(fStr(19, responseModel))
+  if (opts.extraModelEnum) {
+    parts.push(fBytes(20, Buffer.concat([fStr(1, 'model_enum'), fStr(2, opts.extraModelEnum)])))
+  }
+  if (opts.displayName) parts.push(fStr(21, opts.displayName))
+  return fBytes(1, Buffer.concat(parts))
 }
 
 function createScanHarness(home: string) {
@@ -132,7 +173,7 @@ describe('antigravity usage log reader', () => {
       `)
       convDb
         .prepare('INSERT INTO gen_metadata VALUES (?, ?)')
-        .run(1, makeGenMeta('gemini-4-argon-high'))
+        .run(1, makeGenMeta('gemini-4-argon-high', { input: 1200, output: 400, cacheRead: 8000 }))
       const ins = convDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
       ins.run(
         1,
@@ -274,7 +315,7 @@ describe('antigravity usage log reader', () => {
       `)
       db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
         0,
-        makeGenMeta('gemini-4-argon-high'),
+        makeGenMeta('gemini-4-argon-high', { input: 900, output: 300, cacheRead: 1000 }),
       )
       db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(
         1,
@@ -306,5 +347,204 @@ describe('antigravity usage log reader', () => {
       output: 300,
       cacheRead: 1000,
     })
+  })
+
+  it('prevents CHECKPOINT cross-model attribution, matches omitted genIdx=0, resolves dynamic/static placeholders, and resolves transcript fallback', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-3338-'))
+    dirs.push(home)
+
+    const cliRoot = path.join(home, '.gemini', 'antigravity-cli')
+    const convDir = path.join(cliRoot, 'conversations')
+    await mkdir(convDir, { recursive: true })
+
+    const cidDb = '44444444-4444-4444-4444-444444444444'
+    const cidFallback = '55555555-5555-5555-5555-555555555555'
+
+    const convDb = new DatabaseSync(path.join(convDir, `${cidDb}.db`))
+    try {
+      convDb.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `)
+      const insGen = convDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)')
+      const insStep = convDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+
+      // gen_metadata[0]: belongs to step 1 (proto3 omits genIdx=0 on step 1).
+      // Uses an unknown placeholder enum 1999 (MODEL_PLACEHOLDER_M999) mapped dynamically to gemini-5-krypton.
+      insGen.run(
+        0,
+        makeGenMeta('gemini-5-krypton', {
+          model: 1999,
+          extraModelEnum: 'MODEL_PLACEHOLDER_M999',
+          displayName: 'Gemini 5 Krypton (High)',
+          requestId: 'req-step-1',
+          input: 1000,
+          output: 200,
+          cacheRead: 4000,
+        }),
+      )
+      // gen_metadata[1]: belongs to step 3 (post-compaction reply after model switch to claude-opus-5-5-high).
+      // CHECKPOINT step 2 also carries genMetadataIdx=1 even though it belongs to step 3.
+      insGen.run(
+        1,
+        makeGenMeta('claude-opus-5-5-high', {
+          model: 1402,
+          extraModelEnum: 'MODEL_PLACEHOLDER_M402',
+          displayName: 'Claude Opus 5.5 (High)',
+          requestId: 'req-step-3',
+          input: 1500,
+          output: 350,
+          cacheRead: 6000,
+        }),
+      )
+
+      // Step 1: omitted genIdx (proto3 default 0), unknown placeholder enum 1999.
+      insStep.run(
+        1,
+        15,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_000,
+          stepIndex: 1,
+          originCid: cidDb,
+          model: 1999,
+          requestId: 'req-step-1',
+          input: 1000,
+          output: 200,
+          cacheRead: 4000,
+        }),
+      )
+      // Step 2: CHECKPOINT with genIdx=1 pointing to step 3's gen_metadata, using M999 (resolved via per-DB dynamic map).
+      insStep.run(
+        2,
+        23,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_010,
+          stepIndex: 2,
+          genIdx: 1,
+          originCid: cidDb,
+          model: 1999,
+          requestId: 'req-checkpoint-2',
+          input: 800,
+          output: 1975,
+          cacheRead: 12_000,
+        }),
+      )
+      // Step 3: post-compaction PLANNER_RESPONSE after model switch.
+      insStep.run(
+        3,
+        15,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_020,
+          stepIndex: 3,
+          genIdx: 1,
+          originCid: cidDb,
+          model: 1402,
+          requestId: 'req-step-3',
+          input: 1500,
+          output: 350,
+          cacheRead: 6000,
+        }),
+      )
+      // Step 4: trailing CHECKPOINT with an unseen placeholder (M998, not in static map or gen_metadata).
+      // Must be treated as unresolved in toUsageRows and inherit from neighboring step 3.
+      insStep.run(
+        4,
+        23,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_030,
+          stepIndex: 4,
+          genIdx: 2,
+          originCid: cidDb,
+          model: 1998,
+          requestId: 'req-checkpoint-4',
+          input: 400,
+          output: 250,
+          cacheRead: 5000,
+        }),
+      )
+      // Step 5: trailing CHECKPOINT with M532 (static fallback -> gemini-4-neon) and no gen_metadata[3].
+      insStep.run(
+        5,
+        23,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_040,
+          stepIndex: 5,
+          genIdx: 3,
+          originCid: cidDb,
+          model: 1532,
+          requestId: 'req-checkpoint-5',
+          input: 300,
+          output: 180,
+          cacheRead: 2000,
+        }),
+      )
+    } finally {
+      convDb.close()
+    }
+
+    // Transcript fallback session with raw placeholder models (both static and unknown).
+    const fallbackLog = path.join(
+      cliRoot,
+      'brain',
+      cidFallback,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    await mkdir(path.dirname(fallbackLog), { recursive: true })
+    await writeFile(
+      fallbackLog,
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-11-25T10:00:00Z',
+          model: 'MODEL_PLACEHOLDER_M532',
+          input_tokens: 700,
+          cache_read_tokens: 2000,
+          output_tokens: 250,
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'CHECKPOINT',
+          created_at: '2026-11-25T10:00:10Z',
+          model: 'MODEL_PLACEHOLDER_M997',
+          input_tokens: 300,
+          cache_read_tokens: 1000,
+          output_tokens: 120,
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-11-25T10:00:20Z',
+          model: 'model_placeholder_m525',
+          input_tokens: 500,
+          cache_read_tokens: 1500,
+          output_tokens: 200,
+        }),
+      ].join('\n') + '\n',
+    )
+
+    const harness = createScanHarness(home)
+    expect(await antigravityReader.scan(harness.context)).toBe(true)
+
+    expect(harness.committed.get(`antigravity:${cidDb}:1`)?.model).toBe('gemini-5-krypton')
+    // Must stay gemini-5-krypton via per-DB dynamic map, never misattributed to step 3's claude-opus-5-5-high.
+    expect(harness.committed.get(`antigravity:${cidDb}:2`)?.model).toBe('gemini-5-krypton')
+    expect(harness.committed.get(`antigravity:${cidDb}:3`)?.model).toBe('claude-opus-5-5-high')
+    // Unresolved M998 must inherit from neighboring step 3 instead of leaking model_placeholder_m998.
+    expect(harness.committed.get(`antigravity:${cidDb}:4`)?.model).toBe('claude-opus-5-5-high')
+    // Static fallback M532 must resolve to gemini-4-neon.
+    expect(harness.committed.get(`antigravity:${cidDb}:5`)?.model).toBe('gemini-4-neon')
+
+    // Transcript fallback must resolve static placeholders and infer unknown ones from neighbors.
+    expect(harness.committed.get(`antigravity:${cidFallback}:1`)?.model).toBe('gemini-4-neon')
+    expect(harness.committed.get(`antigravity:${cidFallback}:2`)?.model).toBe('gemini-4-neon')
+    expect(harness.committed.get(`antigravity:${cidFallback}:3`)?.model).toBe('gemini-4-hydrogen')
   })
 })
