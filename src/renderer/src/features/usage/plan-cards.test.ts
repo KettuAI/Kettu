@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import type { AgentId } from '@shared/thread'
 import { newestReadings, ownKey, type HostAgentList } from '@renderer/lib/plan-readings'
 import { usageCards } from './plan-cards'
 
@@ -264,5 +265,248 @@ describe('usageCards multi-host unidentified account disambiguation', () => {
     expect(copilotCards.every((c) => c.showHostLabel)).toBe(true)
     expect(zaiCards).toHaveLength(1)
     expect(zaiCards[0]!.showHostLabel).toBe(false)
+  })
+})
+
+describe('usageCards unreported and limitsOff classification (#3444)', () => {
+  it('excludes agents already shown in cards from unreported across multi-host aggregation', () => {
+    const localDefault = makeAntigravity({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'first@example.com' },
+    })
+    const localSecond = makeAntigravity({
+      id: 'antigravity~2nd',
+      name: 'Antigravity 2nd',
+      account: { kind: 'account', label: 'Google AI Pro', email: 'second@example.com' },
+    })
+    // Older remote host has historical usage for both names without limits or email identity.
+    const remoteDefault = makeAntigravity(
+      {
+        id: 'antigravity',
+        name: 'Google Antigravity',
+        account: null,
+        limitsReason: 'vendor-disallows',
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+    const remoteSecond = makeAntigravity(
+      {
+        id: 'antigravity~win-2nd',
+        name: 'Antigravity 2nd',
+        account: null,
+        limitsReason: 'vendor-disallows',
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+
+    const used: Record<string, AgentId[]> = {
+      '': ['antigravity', 'antigravity~2nd'],
+      'host-win': ['antigravity', 'antigravity~win-2nd'],
+    }
+    const localFirst: HostAgentList[] = [
+      { hostId: null, agents: [localDefault, localSecond] },
+      { hostId: 'host-win', agents: [remoteDefault, remoteSecond] },
+    ]
+    const remoteFirst: HostAgentList[] = [...localFirst].reverse()
+
+    for (const hosts of [localFirst, remoteFirst]) {
+      const result = usageCards(hosts, newestReadings(hosts), used, {}, NOW)
+      expect(result.cards.map((c) => c.name)).toEqual(['Google Antigravity', 'Antigravity 2nd'])
+      expect(result.unreported).toEqual([])
+      expect(result.limitsOff).toEqual([])
+    }
+  })
+
+  it('excludes a host agent from unreported when the same accountKey already has a card', () => {
+    const hosts: HostAgentList[] = [
+      {
+        hostId: 'host-old',
+        agents: [
+          makeAgent({
+            id: 'codex~old',
+            name: 'Codex Old',
+            account: { kind: 'account', label: 'ChatGPT Plus', email: 'alex@example.com' },
+            limits: [],
+            capabilities: { ...makeAgent().capabilities, reports: false },
+          }),
+        ],
+      },
+      {
+        hostId: null,
+        agents: [
+          makeAgent({
+            id: 'codex',
+            name: 'Codex Local',
+            account: { kind: 'account', label: 'ChatGPT Plus', email: 'alex@example.com' },
+            limits: [],
+          }),
+        ],
+      },
+    ]
+    const result = usageCards(
+      hosts,
+      newestReadings(hosts),
+      { 'host-old': ['codex~old'], '': ['codex'] },
+      {},
+      NOW,
+    )
+    expect(result.cards).toHaveLength(1)
+    expect(result.unreported).toEqual([])
+    expect(result.limitsOff).toEqual([])
+  })
+
+  it('routes manually disabled Antigravity agents to limitsOff instead of unreported', () => {
+    const turnedOffByStatus = makeAntigravity(
+      {
+        id: 'antigravity',
+        name: 'Google Antigravity',
+        limitsOff: true,
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+    const statusHosts: HostAgentList[] = [{ hostId: null, agents: [turnedOffByStatus] }]
+    const fromStatus = usageCards(
+      statusHosts,
+      newestReadings(statusHosts),
+      { '': ['antigravity'] },
+      {},
+      NOW,
+    )
+    expect(fromStatus.cards).toEqual([])
+    expect(fromStatus.unreported).toEqual([])
+    expect(fromStatus.limitsOff.map((a) => a.name)).toEqual(['Google Antigravity'])
+
+    // Older host without `limitsOff` on AgentStatus falls back to settings `antigravityLimitsOff`.
+    const legacyOffAgent = makeAntigravity(
+      {
+        id: 'antigravity~work',
+        name: 'Antigravity Work',
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+    const legacyHosts: HostAgentList[] = [{ hostId: 'host-legacy', agents: [legacyOffAgent] }]
+    const fromSettings = usageCards(
+      legacyHosts,
+      newestReadings(legacyHosts),
+      { 'host-legacy': ['antigravity~work'] },
+      {},
+      NOW,
+      { 'host-legacy': ['antigravity~work'] },
+    )
+    expect(fromSettings.cards).toEqual([])
+    expect(fromSettings.unreported).toEqual([])
+    expect(fromSettings.limitsOff.map((a) => a.name)).toEqual(['Antigravity Work'])
+  })
+
+  it('never duplicates an agent in unreported when another host already marks it limitsOff or renders a card', () => {
+    const offLocal = makeAntigravity(
+      {
+        id: 'antigravity',
+        name: 'Google Antigravity',
+        limitsOff: true,
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+    const olderRemote = makeAntigravity(
+      {
+        id: 'antigravity',
+        name: 'Google Antigravity',
+        account: null,
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+    const noCardHosts: HostAgentList[] = [
+      { hostId: 'host-old', agents: [olderRemote] },
+      { hostId: null, agents: [offLocal] },
+    ]
+    const offOnly = usageCards(
+      noCardHosts,
+      newestReadings(noCardHosts),
+      { 'host-old': ['antigravity'], '': ['antigravity'] },
+      {},
+      NOW,
+    )
+    expect(offOnly.cards).toEqual([])
+    expect(offOnly.limitsOff.map((a) => a.name)).toEqual(['Google Antigravity'])
+    expect(offOnly.unreported).toEqual([])
+
+    const liveRemote = makeAntigravity({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      account: { kind: 'account', label: 'Google AI Ultra', email: null },
+    })
+    const cardWinsHosts: HostAgentList[] = [
+      { hostId: null, agents: [offLocal] },
+      { hostId: 'host-live', agents: [liveRemote] },
+    ]
+    const cardWins = usageCards(
+      cardWinsHosts,
+      newestReadings(cardWinsHosts),
+      { '': ['antigravity'], 'host-live': ['antigravity'] },
+      {},
+      NOW,
+    )
+    expect(cardWins.cards.map((c) => c.name)).toEqual(['Google Antigravity'])
+    expect(cardWins.limitsOff).toEqual([])
+    expect(cardWins.unreported).toEqual([])
+  })
+
+  it('keeps genuinely unsupported harnesses and distinct console-managed accounts in unreported', () => {
+    const liveAgy = makeAntigravity({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'me@example.com' },
+    })
+    const apiKeyAgy = makeAntigravity(
+      {
+        id: 'antigravity~api',
+        name: 'Antigravity API',
+        account: { kind: 'api_key', label: 'Gemini API key', email: null },
+        limitsReason: 'console-managed',
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+    const turnedOffAgy = makeAntigravity(
+      {
+        id: 'antigravity~2nd',
+        name: 'Antigravity 2nd',
+        limitsOff: true,
+        capabilities: { ...makeAgent().capabilities, reports: false },
+      },
+      [],
+    )
+    const gemini = makeAgent({
+      id: 'gemini',
+      harnessId: 'gemini',
+      harnessName: 'Gemini CLI',
+      name: 'Gemini CLI',
+      account: { kind: 'account', label: 'Google', email: 'me@example.com' },
+      limits: [],
+      limitsReason: 'vendor-disallows',
+      capabilities: { ...makeAgent().capabilities, reports: false },
+    })
+
+    const hosts: HostAgentList[] = [
+      { hostId: null, agents: [liveAgy, apiKeyAgy, turnedOffAgy, gemini] },
+    ]
+    const result = usageCards(
+      hosts,
+      newestReadings(hosts),
+      { '': ['antigravity', 'antigravity~api', 'antigravity~2nd', 'gemini'] },
+      {},
+      NOW,
+      { '': ['antigravity~api'] },
+    )
+    expect(result.cards.map((c) => c.name)).toEqual(['Google Antigravity'])
+    expect(result.limitsOff.map((a) => a.name)).toEqual(['Antigravity 2nd'])
+    expect(result.unreported.map((a) => a.name)).toEqual(['Antigravity API', 'Gemini CLI'])
   })
 })

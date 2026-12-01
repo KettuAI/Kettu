@@ -28,6 +28,8 @@ import enSidebar from '@shared/locales/en/sidebar.json'
 import zhSidebar from '@shared/locales/zh-CN/sidebar.json'
 import enUpdates from '@shared/locales/en/updates.json'
 import zhUpdates from '@shared/locales/zh-CN/updates.json'
+import enUsage from '@shared/locales/en/usage.json'
+import zhUsage from '@shared/locales/zh-CN/usage.json'
 import { AppShell } from '@renderer/components/affect/app-shell'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { TextField } from '@renderer/components/affect/text-field'
@@ -81,6 +83,7 @@ describe('locale catalogs parity and remote access Android copy (#2887)', () => 
       ['composer', enComposer, zhComposer],
       ['common', enCommon, zhCommon],
       ['updates', enUpdates, zhUpdates],
+      ['usage', enUsage, zhUsage],
     ]
     for (const [name, en, zh] of pairs) {
       expect([...flattenBaseKeys(zh)].sort(), `${name} base keys`).toEqual(
