@@ -85,3 +85,60 @@ describe('DataTools strict-schema null optional arguments', () => {
     )
   })
 })
+
+describe('DataTools content text fallback', () => {
+  const textOf = (result: Awaited<ReturnType<DataTools['call']>>) =>
+    result.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
+
+  it('includes document JSON in content text for single reads, lists and queries', async () => {
+    const doc = {
+      collection: 'items',
+      id: 'item-1',
+      value: { name: 'Alpha', done: true },
+      version: 3,
+      updatedAt: Date.UTC(2026, 11, 1, 12, 0, 0),
+    }
+    const data = {
+      collections: vi.fn(async () => ({ collections: [{ name: 'items', count: 1 }], bytes: 64 })),
+      get: vi.fn(async () => doc),
+      query: vi.fn(async () => [doc]),
+      list: vi.fn(async () => ({ docs: [doc], next: 'item-2' })),
+      put: vi.fn(async () => ({ version: 4 })),
+      delete: vi.fn(async () => ({ deleted: true })),
+    } as unknown as ArtifactData
+    const tools = new DataTools({ data })
+
+    const single = await tools.call(caller, 'read_artifact_data', {
+      id: ARTIFACT_ID,
+      collection: 'items',
+      doc_id: 'item-1',
+    })
+    expect(textOf(single)).toContain('items/item-1 is at version 3.')
+    expect(textOf(single)).toContain('{"name":"Alpha","done":true}')
+    expect(single.structuredContent).toMatchObject({
+      document: { id: 'item-1', version: 3, value: { name: 'Alpha', done: true } },
+    })
+
+    const listed = await tools.call(caller, 'read_artifact_data', {
+      id: ARTIFACT_ID,
+      collection: 'items',
+    })
+    expect(textOf(listed)).toContain('read on with after item-2')
+    expect(textOf(listed)).toContain('- item-1 (version 3): {"name":"Alpha","done":true}')
+    expect(listed.structuredContent).toMatchObject({
+      documents: [expect.objectContaining({ id: 'item-1' })],
+      next: 'item-2',
+    })
+
+    const queried = await tools.call(caller, 'read_artifact_data', {
+      id: ARTIFACT_ID,
+      collection: 'items',
+      where: [['done', '==', true]],
+    })
+    expect(textOf(queried)).toContain('1 documents of items match.')
+    expect(textOf(queried)).toContain('- item-1 (version 3): {"name":"Alpha","done":true}')
+    expect(queried.structuredContent).toMatchObject({
+      documents: [expect.objectContaining({ id: 'item-1' })],
+    })
+  })
+})

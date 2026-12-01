@@ -162,12 +162,30 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const MAX_SUBMITTED_TEXT_CHARS = 32 * 1024
+
+function boundedJson(value: unknown): string {
+  let json: string
+  try {
+    json = JSON.stringify(value) ?? 'null'
+  } catch {
+    json = String(value)
+  }
+  return json.length > MAX_SUBMITTED_TEXT_CHARS
+    ? `${json.slice(0, MAX_SUBMITTED_TEXT_CHARS)}... (truncated)`
+    : json
+}
+
 function formatAnswerResult(entryId: string, answer: GenUiAnswer): CallToolResult {
   if (answer.kind === 'submitted') {
     const { action, state, payload, summary, submittedAt } = answer.submission
-    const text = summary
+    const base = summary
       ? `The user submitted GenUI card ${entryId} (action: ${action}): ${summary}`
       : `The user submitted GenUI card ${entryId} (action: ${action}).`
+    const details: string[] = []
+    if (Object.keys(state).length > 0) details.push(`state: ${boundedJson(state)}`)
+    if (payload !== undefined) details.push(`payload: ${boundedJson(payload)}`)
+    const text = details.length > 0 ? `${base}\n${details.join('\n')}` : base
     return reply(text, {
       id: entryId,
       status: 'submitted',

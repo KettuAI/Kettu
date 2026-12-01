@@ -862,3 +862,80 @@ describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => 
     expect(offGuide).not.toContain(SUGGEST_MARKER_PROMPT)
   })
 })
+
+describe('structuredContent text fallback through call_kettu_tool', () => {
+  it('appends serialized structuredContent text when a gated server returns empty content', async () => {
+    const gatedTool: Tool = {
+      name: 'lookup_item',
+      description: 'Looks up an item.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    }
+    const serverRecord = {
+      id: 'srv-1',
+      name: 'ext',
+      title: 'External',
+      on: true,
+      agents: 'all' as const,
+      spec: {
+        type: 'http' as const,
+        url: 'http://127.0.0.1:9999',
+        transport: 'streamable-http' as const,
+        headers: [],
+      },
+    }
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {},
+      libraryServer: (id: string) => (id === 'srv-1' ? serverRecord : undefined),
+      router: {
+        handle: () => {},
+        upgrade: () => {},
+        upgradeEmpty: () => {},
+        forget: () => {},
+        tools: async () => [gatedTool],
+        call: async (_server: unknown, _caller: unknown, _name: string, args: { id?: string }) =>
+          args.id === 'empty'
+            ? { content: [], structuredContent: { id: 'item-99', status: 'ok' } }
+            : {
+                content: [{ type: 'text', text: 'already has text' }],
+                structuredContent: { id: 'item-100', status: 'ok' },
+              },
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const [server] = service.servers('s1', '/repo', true, false, true)
+    service.routerAccess('s1', '/repo', null)!.gate(['srv-1'])
+    if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+    const call = async (args: Record<string, unknown>) => {
+      const response = await fetch(server.url, {
+        method: 'POST',
+        headers: {
+          ...Object.fromEntries(server.headers.map((header) => [header.name, header.value])),
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: GATEWAY_TOOL, arguments: args },
+        }),
+      })
+      return ((await response.json()) as { result: CallToolResult }).result
+    }
+
+    const fallback = await call({ server: 'ext', tool: 'lookup_item', arguments: { id: 'empty' } })
+    expect(fallback.isError).toBeUndefined()
+    expect(texts(fallback)).toBe('{"id":"item-99","status":"ok"}')
+    expect(fallback.structuredContent).toEqual({ id: 'item-99', status: 'ok' })
+
+    const preserved = await call({ server: 'ext', tool: 'lookup_item', arguments: { id: 'text' } })
+    expect(preserved.isError).toBeUndefined()
+    expect(texts(preserved)).toBe('already has text')
+    expect(preserved.structuredContent).toEqual({ id: 'item-100', status: 'ok' })
+  })
+})

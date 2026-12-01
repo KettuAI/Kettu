@@ -73,6 +73,7 @@ describe('GenUiTools (render_ui)', () => {
       submission: {
         action: 'apply',
         state: { replicas: 5 },
+        payload: { confirm: true },
         summary: '5 replicas',
         submittedAt: 1234,
       },
@@ -80,12 +81,18 @@ describe('GenUiTools (render_ui)', () => {
 
     const res = await pending
     expect(res.isError).toBeFalsy()
+    const contentText = res.content
+      .map((block) => (block.type === 'text' ? block.text : ''))
+      .join('\n')
+    expect(contentText).toContain('state: {"replicas":5}')
+    expect(contentText).toContain('payload: {"confirm":true}')
     expect(res.structuredContent).toMatchObject({
       ok: true,
       id: 'g-2',
       status: 'submitted',
       action: 'apply',
       state: { replicas: 5 },
+      payload: { confirm: true },
       summary: '5 replicas',
     })
   })

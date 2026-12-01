@@ -897,6 +897,19 @@ function modelsText(models: readonly OfferedModel[]): string {
     .join(', ')
 }
 
+function sessionLine(session: ToolSession, callerId: string): string {
+  const details = [
+    `agent: ${session.agentId}`,
+    `status: ${toolStatus(session.status)}`,
+    ...(session.id === callerId ? ['you'] : []),
+    ...(session.startedBy === callerId ? ['started by you'] : []),
+    ...(session.parentId ? [`parent: ${session.parentId}`] : []),
+    ...(session.archived ? ['archived'] : []),
+    `updated: ${iso(session.updatedAt)}`,
+  ]
+  return `- ${session.id} "${titleOf(session)}" (${details.join(', ')})`
+}
+
 function infoOf(
   session: ToolSession,
   callerId: string,
@@ -1012,7 +1025,17 @@ export class SessionTools {
       description: role.description,
       ...role.suggests,
     }))
-    const roleLines = roles.map((role) => `${role.id}: ${role.name}`)
+    const roleLines = roles.map((role) => {
+      const details = [
+        role.description || null,
+        role.agent ? `agent: ${role.agent}` : null,
+        role.model ? `model: ${role.model}` : null,
+        role.effort ? `effort: ${role.effort}` : null,
+      ].filter((part): part is string => part !== null)
+      return details.length > 0
+        ? `${role.id}: ${role.name} (${details.join('; ')})`
+        : `${role.id}: ${role.name}`
+    })
     const text =
       agents.length === 0
         ? 'No agent can be started here.'
@@ -1224,8 +1247,9 @@ export class SessionTools {
       .sort((a, b) => b.updatedAt - a.updatedAt)
     const matching =
       match === '' ? all : all.filter((session) => folded(titleOf(session)).includes(match))
-    const sessions = matching.slice(0, limit).map((session) => infoOf(session, caller.sessionId))
-    const text =
+    const listed = matching.slice(0, limit)
+    const sessions = listed.map((session) => infoOf(session, caller.sessionId))
+    const header =
       matching.length === 0
         ? match === ''
           ? 'No sessions in this project yet.'
@@ -1233,6 +1257,10 @@ export class SessionTools {
         : sessions.length < matching.length
           ? `${count(matching.length, 'session', 'sessions')}; the newest ${sessions.length} are listed.`
           : `${count(matching.length, 'session', 'sessions')}, newest first.`
+    const text =
+      listed.length === 0
+        ? header
+        : `${header}\n${listed.map((session) => sessionLine(session, caller.sessionId)).join('\n')}`
     return result(text, { sessions })
   }
 
@@ -1252,7 +1280,8 @@ export class SessionTools {
     const current = await this.deps.mode(session.id)
     const choices = await this.deps.choices(session.id)
     const header =
-      `${titleOf(session)} (${session.agentId}), ${toolStatus(session.status)}` +
+      `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}), ` +
+      `${toolStatus(session.status)}${session.archived ? ', archived' : ''}` +
       `${modeText(current)}${choicesText(choices)}, updated ${iso(session.updatedAt)}.`
     let text = header
     if (slice !== null) {
@@ -1300,7 +1329,7 @@ export class SessionTools {
     if (!canTarget(session, caller.sessionId)) throw notAllowed()
     this.deps.rename(session.id, value)
     const updated = this.deps.info(session.id) ?? session
-    return result(`Renamed the session to "${value}".`, infoOf(updated, caller.sessionId))
+    return result(`Renamed session ${updated.id} to "${value}".`, infoOf(updated, caller.sessionId))
   }
 
   private async archive(caller: Caller, o: Args): Promise<CallToolResult> {
@@ -1311,7 +1340,7 @@ export class SessionTools {
       if (running.length > 0) throw stillRunningHere(running)
       this.deps.archiveAfterTurn(session.id, agentName)
       return result(
-        'This session will be archived when its turn ends, unless the turn leaves work running.',
+        `Session ${session.id} will be archived when its turn ends, unless the turn leaves work running.`,
         { id: session.id, archived: 'after_turn' },
       )
     }
@@ -1320,7 +1349,10 @@ export class SessionTools {
     if (running.length > 0) throw stillRunning(session, running)
     if (WORKING.has(session.status)) throw busy(session)
     await this.deps.archiveNow(session.id, agentName)
-    return result(`Archived "${titleOf(session)}".`, { id: session.id, archived: 'now' })
+    return result(`Archived "${titleOf(session)}" (id: ${session.id}).`, {
+      id: session.id,
+      archived: 'now',
+    })
   }
 
   private async start(caller: Caller, o: Args): Promise<CallToolResult> {
@@ -1415,7 +1447,7 @@ export class SessionTools {
     const loweredNote = lowered ? await this.loweredText(caller, target, wanted, scope) : ''
     const held = this.deps.held(started)
     return result(
-      `Started "${titleOf(session)}"${modeText(current)}${choicesText(choices)}.` +
+      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
         (role && left.length > 0
           ? ` The role ${role.title} suggested ${listed(left)}, which is not available here, ` +
@@ -1569,16 +1601,17 @@ export class SessionTools {
       urgent,
     )
     const title = titleOf(session)
+    const label = `"${title}" (id: ${session.id})`
     const message =
       delivered === 'sent'
-        ? `Sent to "${title}".`
+        ? `Sent to ${label}.`
         : delivered === 'steered'
-          ? `Sent into the running turn of "${title}".`
+          ? `Sent into the running turn of ${label}.`
           : delivered === 'interrupted'
-            ? `Stopped the running turn of "${title}"; your message goes first in its next one.`
+            ? `Stopped the running turn of ${label}; your message goes first in its next one.`
             : reason
-              ? `Could not send it now (${reason}); queued for "${title}", it goes when its turn ends.`
-              : `Queued for "${title}"; it goes when its turn ends.`
+              ? `Could not send it now (${reason}); queued for ${label}, it goes when its turn ends.`
+              : `Queued for ${label}; it goes when its turn ends.`
     return result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) })
   }
 }

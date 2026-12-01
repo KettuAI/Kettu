@@ -308,3 +308,117 @@ describe('an agent using a tab the user opened', () => {
     }
   })
 })
+
+describe('browser tool content text fallback', () => {
+  function withAnswer(answer: BrowserCallAnswer) {
+    return new BrowserTools({
+      call: async () => answer,
+      pageOf: (sessionId) => sessionId,
+      projectOf: () => '/project',
+    })
+  }
+
+  const textOf = (result: Awaited<ReturnType<BrowserTools['call']>>) =>
+    result.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
+
+  it('includes the snapshot outline with refs in content text while preserving structuredContent', async () => {
+    const outline = '- Page: Demo (http://localhost:3000/)\n  - button "Submit" [ref=e1]'
+    const service = withAnswer({
+      result: {
+        text: 'Snapshotted the page at http://localhost:3000/, "Demo".',
+        value: { url: 'http://localhost:3000/', title: 'Demo', snapshot: outline },
+      },
+    })
+    const res = await service.call(caller, 'browser_snapshot', {})
+    expect(res.isError).toBeUndefined()
+    expect(textOf(res)).toContain('Snapshotted the page at http://localhost:3000/, "Demo".')
+    expect(textOf(res)).toContain('[ref=e1]')
+    expect(res.structuredContent).toEqual({
+      url: 'http://localhost:3000/',
+      title: 'Demo',
+      snapshot: outline,
+    })
+  })
+
+  it('includes the evaluated JSON value in browser_evaluate content text', async () => {
+    const service = withAnswer({
+      result: {
+        text: 'Ran the function on http://localhost:3000/.',
+        value: { value: '{"count":42,"ok":true}' },
+      },
+    })
+    const res = await service.call(caller, 'browser_evaluate', {
+      function: '() => ({ count: 42, ok: true })',
+    })
+    expect(res.isError).toBeUndefined()
+    expect(textOf(res)).toContain('Ran the function on http://localhost:3000/.')
+    expect(textOf(res)).toContain('{"count":42,"ok":true}')
+    expect(res.structuredContent).toEqual({ value: '{"count":42,"ok":true}' })
+  })
+
+  it('lists console messages and network requests in content text with bounded output', async () => {
+    const consoleService = withAnswer({
+      result: {
+        text: '2 console messages, oldest first.',
+        value: {
+          messages: [
+            {
+              level: 'warn',
+              text: 'Deprecated API',
+              url: 'http://localhost:3000/app.js',
+              line: 12,
+            },
+            { level: 'error', text: 'Boom', url: '', line: 0 },
+          ],
+        },
+      },
+    })
+    const consoleRes = await consoleService.call(caller, 'browser_console_messages', {})
+    expect(textOf(consoleRes)).toContain('[warn] Deprecated API (http://localhost:3000/app.js:12)')
+    expect(textOf(consoleRes)).toContain('[error] Boom')
+    expect(consoleRes.structuredContent).toMatchObject({ messages: expect.any(Array) })
+
+    const networkService = withAnswer({
+      result: {
+        text: '2 network requests, oldest first.',
+        value: {
+          requests: [
+            {
+              method: 'GET',
+              url: 'http://localhost:3000/api/items',
+              status: 200,
+              type: 'Fetch',
+              size: 512,
+            },
+            {
+              method: 'POST',
+              url: 'http://localhost:3000/api/save',
+              status: null,
+              type: 'XHR',
+              size: null,
+            },
+          ],
+        },
+      },
+    })
+    const networkRes = await networkService.call(caller, 'browser_network_requests', {})
+    expect(textOf(networkRes)).toContain('- GET 200 http://localhost:3000/api/items (Fetch, 512 B)')
+    expect(textOf(networkRes)).toContain('- POST pending http://localhost:3000/api/save (XHR)')
+    expect(networkRes.structuredContent).toMatchObject({ requests: expect.any(Array) })
+  })
+
+  it('keeps screenshot image blocks intact without duplicating summary text', async () => {
+    const service = withAnswer({
+      result: {
+        text: 'Took a screenshot of the page at http://localhost:3000/.',
+        value: { url: 'http://localhost:3000/', title: 'Demo' },
+        image: 'iVBORw0KGgo=',
+      },
+    })
+    const res = await service.call(caller, 'browser_take_screenshot', {})
+    expect(res.content).toEqual([
+      { type: 'text', text: 'Took a screenshot of the page at http://localhost:3000/.' },
+      { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+    ])
+  })
+})

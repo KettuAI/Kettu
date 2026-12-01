@@ -9,6 +9,8 @@ export const GATEWAY_TOOL = 'call_kettu_tool'
 export const FIND_TOOL = 'find_tools'
 /** The most tools a search answers with. */
 const FOUND = 20
+/** Upper bound when serializing structuredContent as fallback text. */
+const FALLBACK_TEXT_CHARS = 64 * 1024
 
 /**
  * The tools such an agent still gets declared: the entries it must reach without a lookup. With no
@@ -175,6 +177,30 @@ export function described(tool: Tool, server?: string): CallToolResult {
 /** A failed call through the gateway, with the tool's arguments to correct it by. */
 export function withArguments(result: CallToolResult, tool: Tool): CallToolResult {
   return { ...result, content: [...result.content, { type: 'text', text: schemaText(tool) }] }
+}
+
+/**
+ * Ensures a result carrying `structuredContent` also has non-empty text in `content`, so MCP
+ * clients that only forward `content` blocks to the model still receive structured payloads.
+ */
+export function withTextFallback(result: CallToolResult): CallToolResult {
+  if (result.structuredContent === undefined) return result
+  const hasText = result.content.some(
+    (block) => block.type === 'text' && block.text.trim().length > 0,
+  )
+  if (hasText) return result
+  let serialized: string
+  try {
+    serialized = JSON.stringify(result.structuredContent) ?? ''
+  } catch {
+    return result
+  }
+  if (serialized === '') return result
+  const text =
+    serialized.length > FALLBACK_TEXT_CHARS
+      ? `${serialized.slice(0, FALLBACK_TEXT_CHARS)}... (truncated)`
+      : serialized
+  return { ...result, content: [...result.content, { type: 'text', text }] }
 }
 
 /** A gateway call that names no tool the session can use, with the names it can. */
