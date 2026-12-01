@@ -9,6 +9,7 @@ export interface ThoughtTranslationRecord {
   view: ThoughtViewMode
   translation: string | null
   agent: string | null
+  model: string | null
   error: string | null
 }
 
@@ -18,6 +19,7 @@ export const IDLE_THOUGHT_TRANSLATION: Readonly<ThoughtTranslationRecord> = Obje
   view: 'original',
   translation: null,
   agent: null,
+  model: null,
   error: null,
 })
 
@@ -29,7 +31,7 @@ export type ThoughtTranslateRequester = (params: {
   entryId: string
   text: string
   language: string
-}) => Promise<{ translation: string; agent: string }>
+}) => Promise<{ translation: string; agent: string; model?: string | null }>
 
 const defaultRequester: ThoughtTranslateRequester = (params) =>
   host('sessions.translateThought', params)
@@ -129,6 +131,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
           view: 'original',
           translation: null,
           agent: null,
+          model: null,
           error: null,
         },
       }),
@@ -146,6 +149,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
                 view: 'original',
                 translation: null,
                 agent: null,
+                model: null,
                 error: i18n.t('session:thoughtTranslation.empty'),
               },
             },
@@ -160,6 +164,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
               view: 'translation',
               translation: result.translation,
               agent: result.agent,
+              model: result.model ?? null,
               error: null,
             },
           }),
@@ -174,6 +179,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
               view: 'original',
               translation: null,
               agent: null,
+              model: null,
               error: errorMessage(error),
             },
           },

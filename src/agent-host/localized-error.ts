@@ -13,11 +13,13 @@ export const user: Say = (key, params) => translate({ key, params })
 
 /** An error with its message in the user's language and the same in English for logs. */
 export class LocalizedError extends Error {
+  readonly key: HostKey
   readonly log: string
 
   constructor(message: HostMessage, options?: ErrorOptions) {
     super(translate(message), options)
     this.name = 'LocalizedError'
+    this.key = message.key
     this.log = english(message.key, message.params)
   }
 }

@@ -2,12 +2,13 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
-import type { AgentStatus, LightAgent } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
 import enSession from '@shared/locales/en/session.json'
 import enSettings from '@shared/locales/en/settings.json'
 import zhSession from '@shared/locales/zh-CN/session.json'
 import zhSettings from '@shared/locales/zh-CN/settings.json'
-import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
+import { CATALOG } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
 
 vi.hoisted(() => {
@@ -21,6 +22,8 @@ vi.hoisted(() => {
     })
   }
 })
+
+const radioGroupHandlers: Array<(value: string) => void> = []
 
 vi.mock('@renderer/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children?: ReactNode }) =>
@@ -39,8 +42,26 @@ vi.mock('@renderer/components/ui/dropdown-menu', () => ({
       { 'data-dropdown-item': '', 'data-disabled': String(!!disabled) },
       children,
     ),
-  DropdownMenuRadioGroup: ({ children }: { children?: ReactNode }) =>
-    createElement('div', { 'data-dropdown-radio-group': '' }, children),
+  DropdownMenuRadioGroup: ({
+    children,
+    value,
+    onValueChange,
+  }: {
+    children?: ReactNode
+    value?: string
+    onValueChange?: (value: string) => void
+  }) => {
+    const index = radioGroupHandlers.length
+    if (onValueChange) radioGroupHandlers.push(onValueChange)
+    return createElement(
+      'div',
+      {
+        'data-dropdown-radio-group': value ?? '',
+        'data-radio-handler-index': onValueChange ? String(index) : '',
+      },
+      children,
+    )
+  },
   DropdownMenuRadioItem: ({ children, value }: { children?: ReactNode; value?: string }) =>
     createElement('div', { 'data-dropdown-radio-item': value ?? '' }, children),
   DropdownMenuSeparator: () => createElement('hr', { 'data-dropdown-separator': '' }),
@@ -57,11 +78,12 @@ vi.mock('@renderer/components/agents/agent-mark', () => ({
 }))
 
 import { i18n } from '@renderer/lib/i18n'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { createAgentsStore } from '@renderer/stores/agents'
 import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
 import type { SettingsStore } from '@renderer/stores/settings'
 import { matches, type RowDef } from './model'
-import { LightModelChoice } from './sections'
+import { LightModelChoice, ThinkingTranslationModelChoice } from './sections'
 
 interface FakeNode {
   nodeType: number
@@ -373,7 +395,10 @@ function makeAgent(id: AgentId, name: string, overrides: Partial<AgentStatus> = 
 function makeScope(
   statuses: AgentStatus[],
   lightAgents: () => Promise<{ agents: LightAgent[] }>,
-): HostScope {
+  settingsOverrides?: {
+    general?: Partial<SettingsFile['general']>
+  },
+): HostScope & { updateSpy: ReturnType<typeof vi.fn<(patch: SettingsPatch) => Promise<void>>> } {
   const request = vi.fn((method: string) => {
     if (method === 'agents.lightAgents') return lightAgents()
     return Promise.reject(new Error(`Unexpected host request: ${method}`))
@@ -381,16 +406,21 @@ function makeScope(
   const useScopedAgentsStore = createAgentsStore(request)
   useScopedAgentsStore.getState().setAll(statuses)
   const settings: SettingsFile = structuredClone(DEFAULT_SETTINGS)
+  if (settingsOverrides?.general) {
+    Object.assign(settings.general, settingsOverrides.general)
+  }
+  const updateSpy = vi.fn<(patch: SettingsPatch) => Promise<void>>(async () => {})
   const useScopedSettingsStore = create<SettingsStore>()(() => ({
     settings,
     loaded: true,
-    update: vi.fn(async () => {}),
+    update: updateSpy,
   }))
   return {
     ...LOCAL_SCOPE,
     request,
     useAgentsStore: useScopedAgentsStore,
     useSettingsStore: useScopedSettingsStore,
+    updateSpy,
   }
 }
 
@@ -597,5 +627,253 @@ describe('LightModelChoice hidden-agents note (#3468)', () => {
     })
     await flushEffects()
     expect(findByAttr(container, 'data-light-model-hidden-note')).toBeUndefined()
+  })
+})
+
+describe('general.thinkingTranslationModel catalog, search keywords, and selector (#3485)', () => {
+  const thinkingModelRow: RowDef = {
+    id: 'thinking-translation-model',
+    setting: 'general.thinking-translation-model',
+    render: () => null,
+  }
+  const savedWindow = globalThis.window
+  const savedDocument = globalThis.document
+  const savedGlobals = {
+    HTMLElement: globalThis.HTMLElement,
+    HTMLButtonElement: globalThis.HTMLButtonElement,
+    SVGElement: globalThis.SVGElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    Document: globalThis.Document,
+  }
+  let container: FakeNode
+  let root: Root | null = null
+
+  beforeEach(async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    await i18n.changeLanguage('en')
+    useAgentOptionsStore.setState({ byId: {}, hosts: {}, firstReads: {} })
+    const dom = createFakeDom()
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.document,
+      HTMLElement: FakeElementBase,
+      HTMLButtonElement: FakeElementBase,
+      SVGElement: FakeElementBase,
+      Element: FakeElementBase,
+      Node: FakeNodeBase,
+      Document: FakeDocumentBase,
+    })
+    container = dom.document.createElement('div')
+    dom.document.body.appendChild(container)
+    root = createRoot(container as unknown as Element)
+  })
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount()
+      })
+      root = null
+    }
+    useAgentOptionsStore.setState({ byId: {}, hosts: {}, firstReads: {} })
+    await i18n.changeLanguage('en')
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+    Object.assign(globalThis, {
+      window: savedWindow,
+      document: savedDocument,
+      ...savedGlobals,
+    })
+  })
+
+  it('registers in settings-catalog and matches English and Simplified Chinese search queries', async () => {
+    expect(CATALOG['general.thinking-translation-model']).toEqual({
+      section: 'general',
+      row: 'thinking-translation-model',
+      group: 'general.groups.sessions',
+      name: 'general.thinkingTranslationModel.name',
+      description: 'general.thinkingTranslationModel.description',
+      keywords: 'general.thinkingTranslationModel.keywords',
+      part: 'host',
+      kind: 'info',
+    })
+
+    await i18n.changeLanguage('en')
+    for (const query of ['thinking translation model', 'thought', 'reasoning', 'dedicated']) {
+      expect(matches(thinkingModelRow, query), `en query "${query}"`).toBe(true)
+    }
+
+    await i18n.changeLanguage('zh-CN')
+    for (const query of ['思考翻译模型', '思考 翻译', '推理', '专用模型', '译文']) {
+      expect(matches(thinkingModelRow, query), `zh-CN query "${query}"`).toBe(true)
+    }
+  })
+
+  it('defaults to Follow lightweight model, allows picking a dedicated model or reverting, and explains hidden agents', async () => {
+    const codexOptions: AgentOptions = {
+      agentId: 'codex',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'gpt-5.5',
+          choices: [
+            { value: 'gpt-5.5', name: 'GPT-5.5' },
+            { value: 'gpt-5.5-mini', name: 'GPT-5.5 mini' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    useAgentOptionsStore.setState({ byId: { codex: codexOptions } })
+
+    const scope = makeScope(
+      [makeAgent('codex', 'Codex'), makeAgent('antigravity', 'Google Antigravity')],
+      () => Promise.resolve({ agents: [{ agentId: 'codex', name: 'Codex' }] }),
+    )
+
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: scope },
+          createElement(ThinkingTranslationModelChoice, { label: 'Thinking translation model' }),
+        ),
+      )
+    })
+    await flushEffects()
+
+    const trigger = findAll(container, (node) => node.tagName === 'BUTTON')[0]!
+    expect(trigger.textContent).toContain(enSettings.general.thinkingTranslationModel.follow)
+    expect(trigger.hasAttribute('disabled')).toBe(false)
+    expect(findByAttr(container, 'data-light-model-hidden-note')?.textContent).toContain(
+      'Not shown: Google Antigravity',
+    )
+
+    // Pick a dedicated model through the submenu radio group.
+    const groups = findAll(container, (node) => node.hasAttribute('data-dropdown-radio-group'))
+    const submenuGroup = groups[1]!
+    const submenuHandler =
+      radioGroupHandlers[Number(submenuGroup.getAttribute('data-radio-handler-index'))]
+    await act(async () => {
+      submenuHandler?.('codex\0gpt-5.5-mini')
+    })
+    expect(scope.updateSpy).toHaveBeenCalledWith({
+      general: {
+        thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5-mini' },
+      },
+    })
+
+    // Render pinned value and verify switching back to follow.
+    const pinnedScope = makeScope(
+      [makeAgent('codex', 'Codex')],
+      () => Promise.resolve({ agents: [{ agentId: 'codex', name: 'Codex' }] }),
+      {
+        general: {
+          thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5-mini' },
+        },
+      },
+    )
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: pinnedScope },
+          createElement(ThinkingTranslationModelChoice, { label: 'Thinking translation model' }),
+        ),
+      )
+    })
+    await flushEffects()
+
+    const pinnedTrigger = findAll(container, (node) => node.tagName === 'BUTTON')[0]!
+    expect(pinnedTrigger.textContent).toContain('Codex · GPT-5.5 mini')
+
+    const followGroup = findAll(container, (node) =>
+      node.hasAttribute('data-dropdown-radio-group'),
+    )[0]!
+    const followHandler =
+      radioGroupHandlers[Number(followGroup.getAttribute('data-radio-handler-index'))]
+    await act(async () => {
+      followHandler?.('follow')
+    })
+    expect(pinnedScope.updateSpy).toHaveBeenCalledWith({
+      general: { thinkingTranslationModel: { mode: 'follow' } },
+    })
+  })
+
+  it('surfaces fallback warnings when an overridden agent or model is unavailable and honors disabled state', async () => {
+    const missingAgentScope = makeScope(
+      [makeAgent('claude-code', 'Claude Code')],
+      () => Promise.resolve({ agents: [{ agentId: 'claude-code', name: 'Claude Code' }] }),
+      {
+        general: {
+          thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5-mini' },
+        },
+      },
+    )
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: missingAgentScope },
+          createElement(ThinkingTranslationModelChoice, { label: 'Thinking translation model' }),
+        ),
+      )
+    })
+    await flushEffects()
+    expect(container.textContent).toContain('falls back to the lightweight task model')
+
+    // Agent is present, but the pinned model is gone from its cached choices.
+    await act(async () => {
+      useAgentOptionsStore.setState({
+        byId: {
+          codex: {
+            agentId: 'codex',
+            config: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                value: 'gpt-5.5',
+                choices: [{ value: 'gpt-5.5', name: 'GPT-5.5' }],
+              },
+            ],
+            levels: {},
+            remembered: {},
+            observedAt: 1,
+          },
+        },
+      })
+    })
+    const missingModelScope = makeScope(
+      [makeAgent('codex', 'Codex')],
+      () => Promise.resolve({ agents: [{ agentId: 'codex', name: 'Codex' }] }),
+      {
+        general: {
+          thinkingTranslationModel: { mode: 'pinned', agentId: 'codex', model: 'retired-mini' },
+        },
+      },
+    )
+    await act(async () => {
+      root!.render(
+        createElement(
+          HostScopeContext.Provider,
+          { value: missingModelScope },
+          createElement(ThinkingTranslationModelChoice, {
+            label: 'Thinking translation model',
+            disabled: true,
+          }),
+        ),
+      )
+    })
+    await flushEffects()
+    expect(container.textContent).toContain('retired-mini is unavailable on Codex')
+    const disabledTrigger = findAll(container, (node) => node.tagName === 'BUTTON')[0]!
+    expect(disabledTrigger.hasAttribute('disabled')).toBe(true)
   })
 })

@@ -92,7 +92,7 @@ import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { MemorySource } from '@shared/memory'
-import type { HostSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
   runOf,
   serverFor,
@@ -175,7 +175,7 @@ import { writeCommitMessage } from './commit-message'
 import { writePullRequestDraft } from './pull-request-draft'
 import { lightTarget } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
-import { resolveThoughtTranslationTarget, translateThoughtSummary } from './thought-translation'
+import { runThoughtTranslationWithFallback } from './thought-translation'
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
@@ -734,7 +734,7 @@ export class AgentHost {
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
   private readonly inFlightThoughtTranslations = new Map<
     string,
-    Promise<{ translation: string; agent: string }>
+    Promise<{ translation: string; agent: string; model: string | null }>
   >()
   /** When each server was last checked after a failed call. */
   private readonly failureChecks = new Map<string, number>()
@@ -4898,12 +4898,13 @@ export class AgentHost {
   }
 
   /**
-   * Translates a displayed thinking summary for a session using its lightweight task model
-   * without modifying the stored thread entry. Concurrent identical requests share one run.
+   * Translates a displayed thinking summary for a session using the dedicated thinking translation
+   * model (or falling back to the lightweight task model) without modifying the stored thread
+   * entry. Concurrent identical requests share one run.
    */
   private translateThought(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string }> {
+  ): Promise<{ translation: string; agent: string; model: string | null }> {
     if (!this.sessions.has(params.sessionId)) {
       return Promise.reject(notFound(t('session.notFound')))
     }
@@ -4923,32 +4924,43 @@ export class AgentHost {
 
   private async runThoughtTranslation(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string }> {
+  ): Promise<{ translation: string; agent: string; model: string | null }> {
     const session = this.sessions.summary(params.sessionId)
-    const target = resolveThoughtTranslationTarget({
-      lightModel: this.settings.lightModel,
-      sessionAgentId: session.agentId,
-      sessionAgentAvailable:
-        this.agents.has(session.agentId) && !this.agents.isDisabled(session.agentId),
-      sessionModel: session.model,
-      preferredAgentId: this.preferredAgent(session.scratch ? null : session.projectPath),
-      fallbackLightAgentId: this.sessions.lightAgents()[0]?.agentId ?? null,
-    })
-    if (target === null) throw new HostError('agent_error', t('thought.translateNoAgent'))
-    const agent = this.agents.name(target.agentId)
+    const lightAgents = this.sessions.lightAgents()
+    const override =
+      this.settings.thinkingTranslationModel ?? DEFAULT_SETTINGS.general.thinkingTranslationModel
+    const overrideAvailable =
+      override.mode === 'pinned' &&
+      lightAgents.some((candidate) => candidate.agentId === override.agentId)
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    let activeAgentId: AgentId | null = null
     try {
-      const runtime = await this.agents.ensureReady(target.agentId)
-      const dir = path.join(this.options.userDataPath, 'agent-reports')
-      await mkdir(dir, { recursive: true })
-      const translation = await translateThoughtSummary(runtime, {
+      const result = await runThoughtTranslationWithFallback({
+        lightModel: this.settings.lightModel,
+        thinkingTranslationModel: override,
+        thinkingTranslationAgentAvailable: overrideAvailable,
+        sessionAgentId: session.agentId,
+        sessionAgentAvailable:
+          this.agents.has(session.agentId) && !this.agents.isDisabled(session.agentId),
+        sessionModel: session.model,
+        preferredAgentId: this.preferredAgent(session.scratch ? null : session.projectPath),
+        fallbackLightAgentId: lightAgents[0]?.agentId ?? null,
         dir,
         text: params.text,
         language: params.language,
-        model: target.model,
+        ensureReady: async (agentId) => {
+          activeAgentId = agentId
+          await mkdir(dir, { recursive: true })
+          return this.agents.ensureReady(agentId)
+        },
+        agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
       })
-      return { translation, agent }
+      if (result === null) throw new HostError('agent_error', t('thought.translateNoAgent'))
+      return { translation: result.translation, agent: result.agent, model: result.model }
     } catch (error) {
+      if (error instanceof HostError) throw error
+      const agent = activeAgentId ? this.agents.name(activeAgentId) : ''
       const reason = error instanceof Error ? error.message : String(error)
       this.diagnostics.log(
         'warn',

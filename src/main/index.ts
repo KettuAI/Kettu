@@ -1508,8 +1508,8 @@ async function start(): Promise<void> {
       deviceHost.localeChanged()
     }
     island.settingsChanged()
-    // The agent host reads `general.sessionTitles` and `general.lightModel`, which `reachesHost`
-    // cannot single out.
+    // The agent host reads `general.sessionTitles`, `general.lightModel` and
+    // `general.thinkingTranslationModel`, which `reachesHost` cannot single out.
     if (reachesHost(changed) || localeChanged || changed.has('general')) {
       agentHost.pushSettings(hostSettings(next, systemLocale))
     }

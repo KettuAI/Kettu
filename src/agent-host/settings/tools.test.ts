@@ -244,6 +244,18 @@ describe('find_settings', () => {
     expect(file().appearance.codeBlockExpand).toBe(true)
   })
 
+  it('finds general.thinking-translation-model in English and Chinese (#3485)', async () => {
+    const { tools } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'thinking translation model' })
+    expect(text(en)).toContain('general.thinking-translation-model')
+    expect(text(en)).toContain(enSettings.general.thinkingTranslationModel.name)
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '思考翻译模型' })
+    expect(text(zh)).toContain('general.thinking-translation-model')
+    expect(text(zh)).toContain(zhSettings.general.thinkingTranslationModel.name)
+  })
+
   it('finds and toggles general.web-link-previews in English and Chinese', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })

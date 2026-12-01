@@ -156,6 +156,22 @@ const isLightModel: Check = (value, path) => {
     : problem
 }
 
+/** Follow the lightweight task model, or a pinned agent and model and nothing else. */
+const isThinkingTranslationModel: Check = (value, path) => {
+  const problem = `"${path}" must be {"mode":"follow"} or a pinned agent and model`
+  if (!isRecord(value)) return problem
+  const keys = Object.keys(value)
+  if (value.mode === 'follow') return keys.length === 1 ? null : problem
+  if (value.mode !== 'pinned' || keys.length !== 3 || !isAgentId(value.agentId)) return problem
+  const { model } = value
+  return typeof model === 'string' &&
+    model.trim() !== '' &&
+    model.length <= LIGHT_MODEL_CHARS &&
+    !model.includes('\0')
+    ? null
+    : problem
+}
+
 const isHostName: Check = (value, path) =>
   value === null || isDeviceName(value)
     ? null
@@ -280,6 +296,7 @@ const SECTION_FIELDS = {
     continueAfterLimit: isBoolean,
     agentPasswords: isBoolean,
     lightModel: isLightModel,
+    thinkingTranslationModel: isThinkingTranslationModel,
   },
   thread: {
     outlineSummaries: isBoolean,
@@ -1775,6 +1792,12 @@ export function withMovedAgent(
   next.usage.antigravityLimitsOff = next.usage.antigravityLimitsOff.filter((id) => id !== agentId)
   delete next.startModes[agentId]
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
+  if (
+    next.general.thinkingTranslationModel.mode === 'pinned' &&
+    next.general.thinkingTranslationModel.agentId === agentId
+  ) {
+    next.general.thinkingTranslationModel = { mode: 'follow' }
+  }
   return next
 }
 
@@ -2175,6 +2198,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     continueAfterLimit: settings.general.continueAfterLimit,
     agentPasswords: settings.general.agentPasswords,
     lightModel: structuredClone(settings.general.lightModel),
+    thinkingTranslationModel: structuredClone(settings.general.thinkingTranslationModel),
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',

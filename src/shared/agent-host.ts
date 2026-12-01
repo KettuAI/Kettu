@@ -2209,8 +2209,9 @@ export interface HostContract {
   'sessions.outputs': { params: { sessionId: string }; result: SessionOutputs }
   // Summarizes the messages without a title; empty while a summary of the session runs.
   'sessions.outlineTitles': { params: { sessionId: string }; result: { titles: OutlineTitle[] } }
-  // Translates a displayed thinking summary into `language` (a BCP 47 tag) using the lightweight
-  // task model without mutating the stored thread entry.
+  // Translates a displayed thinking summary into `language` (a BCP 47 tag) using the configured
+  // thinking translation model (or falling back to the lightweight task model) without mutating
+  // the stored thread entry.
   'sessions.translateThought': {
     params: {
       sessionId: string
@@ -2218,7 +2219,7 @@ export interface HostContract {
       text: string
       language: string
     }
-    result: { translation: string; agent: string }
+    result: { translation: string; agent: string; model?: string | null }
   }
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }

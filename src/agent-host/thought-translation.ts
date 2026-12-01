@@ -1,13 +1,14 @@
-// On-demand translation of an agent's displayed thinking summary, using the lightweight task
-// model in a hidden session that is removed afterwards.
+// On-demand translation of an agent's displayed thinking summary, using the dedicated thinking
+// translation model override (or falling back to the lightweight task model) in a hidden session
+// that is removed afterwards.
 
 import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
-import type { LightModel } from '@shared/settings'
+import type { LightModel, ThinkingTranslationModel } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { targetLanguageLabel } from './language-label'
 import { lightTarget, type LightTarget } from './light-model'
 import { LocalizedError } from './localized-error'
-import { askSmallModel, type ModelPick } from './outline-titles'
+import { askSmallModelWithModel, type ModelPick } from './outline-titles'
 import { REPORT_TIMEOUT_MS, type HiddenRuntime } from './reports'
 import { answersForOthers } from './side-chat'
 
@@ -79,6 +80,10 @@ export function cleanThoughtTranslation(reply: string): string | null {
 
 export interface ThoughtTranslationTargetInput {
   lightModel: LightModel
+  /** Optional dedicated model override for thinking summary translations. */
+  thinkingTranslationModel?: ThinkingTranslationModel
+  /** Whether the dedicated thinking translation override agent is installed, enabled and usable. */
+  thinkingTranslationAgentAvailable?: boolean
   sessionAgentId: AgentId
   sessionAgentAvailable: boolean
   sessionModel: string | null
@@ -88,12 +93,24 @@ export interface ThoughtTranslationTargetInput {
 
 /**
  * Resolves the agent and model for translating a session's thinking summary.
- * Respects a pinned lightweight model strictly; otherwise prefers the session's own agent when it
- * can run hidden sessions cleanly, falling back to an available hidden-capable agent.
+ * Uses the dedicated thinking translation model when pinned and available; otherwise falls back
+ * to the lightweight model configuration (honoring a pinned lightweight model strictly, or
+ * preferring the session's own hidden-capable agent and then an available fallback).
  */
 export function resolveThoughtTranslationTarget(
   input: ThoughtTranslationTargetInput,
 ): LightTarget | null {
+  const override = input.thinkingTranslationModel
+  if (
+    override?.mode === 'pinned' &&
+    input.thinkingTranslationAgentAvailable !== false &&
+    answersForOthers(override.agentId)
+  ) {
+    return {
+      agentId: override.agentId,
+      model: { small: false, model: override.model, pinned: true },
+    }
+  }
   const sessionAgent = input.sessionAgentAvailable ? input.sessionAgentId : null
   let candidate: AgentId | null = sessionAgent
   if (input.lightModel.mode !== 'pinned') {
@@ -120,16 +137,22 @@ export interface ThoughtTranslationRequest {
   timeoutMs?: number
 }
 
+export interface ThoughtTranslationResult {
+  translation: string
+  /** Display name (or id) of the model that produced the translation, when reported. */
+  model: string | null
+}
+
 /**
- * Translates a displayed thinking summary in a hidden session of the chosen lightweight model,
- * then removes the hidden session. Rejects when the agent cannot open a hidden session, fails,
- * times out, or returns no translation.
+ * Translates a displayed thinking summary in a hidden session of the chosen model, then removes
+ * the hidden session. Rejects when the agent cannot open a hidden session, fails, times out, or
+ * returns no translation.
  */
 export async function translateThoughtSummary(
   runtime: HiddenRuntime,
   request: ThoughtTranslationRequest,
-): Promise<string> {
-  const reply = await askSmallModel(runtime, {
+): Promise<ThoughtTranslationResult> {
+  const { messages: reply, model } = await askSmallModelWithModel(runtime, {
     dir: request.dir,
     model: request.model,
     prompt: thoughtTranslationPrompt(request.text, request.language),
@@ -143,5 +166,73 @@ export async function translateThoughtSummary(
     : (reply.findLast((message) => message.trim() !== '') ?? '')
   const translation = cleanThoughtTranslation(answer)
   if (translation === null) throw new LocalizedError({ key: 'light.noTranslation' })
-  return translation
+  return { translation, model }
+}
+
+export interface ThoughtTranslationRunInput extends ThoughtTranslationTargetInput {
+  dir: string
+  text: string
+  language: string
+  timeoutMs?: number
+  ensureReady(agentId: AgentId): Promise<HiddenRuntime>
+  agentName(agentId: AgentId): string
+  log(message: string): void
+}
+
+export interface ThoughtTranslationRunResult extends ThoughtTranslationResult {
+  agentId: AgentId
+  agent: string
+}
+
+/**
+ * Resolves and executes a thinking summary translation. Uses the dedicated thinking translation
+ * model when pinned and available; if that agent no longer offers the pinned model
+ * (`light.noModel`), logs a warning and falls back to the general lightweight task model.
+ */
+export async function runThoughtTranslationWithFallback(
+  input: ThoughtTranslationRunInput,
+): Promise<ThoughtTranslationRunResult | null> {
+  const target = resolveThoughtTranslationTarget(input)
+  if (target === null) return null
+  const override = input.thinkingTranslationModel
+  const usingOverride =
+    override?.mode === 'pinned' &&
+    input.thinkingTranslationAgentAvailable !== false &&
+    target.agentId === override.agentId &&
+    target.model.pinned === true
+  const runTarget = async (next: LightTarget): Promise<ThoughtTranslationRunResult> => {
+    const agent = input.agentName(next.agentId)
+    const runtime = await input.ensureReady(next.agentId)
+    const result = await translateThoughtSummary(runtime, {
+      dir: input.dir,
+      text: input.text,
+      language: input.language,
+      model: next.model,
+      log: input.log,
+      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    })
+    return { ...result, agentId: next.agentId, agent }
+  }
+  try {
+    return await runTarget(target)
+  } catch (error) {
+    if (usingOverride && error instanceof LocalizedError && error.key === 'light.noModel') {
+      const fallbackTarget = resolveThoughtTranslationTarget({
+        ...input,
+        thinkingTranslationModel: { mode: 'follow' },
+      })
+      const sameFailedTarget =
+        fallbackTarget !== null &&
+        fallbackTarget.agentId === target.agentId &&
+        fallbackTarget.model.pinned === true &&
+        fallbackTarget.model.model === target.model.model
+      if (fallbackTarget !== null && !sameFailedTarget) {
+        input.log(
+          `${input.agentName(target.agentId)}: thinking translation model "${override.model}" is unavailable; falling back to the lightweight task model`,
+        )
+        return await runTarget(fallbackTarget)
+      }
+    }
+    throw error
+  }
 }

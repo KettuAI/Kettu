@@ -2208,6 +2208,50 @@ describe('agent-given session titles', () => {
     await fallbackSessions.flush()
   })
 
+  it('keeps session titles on lightModel even when thinkingTranslationModel is pinned elsewhere (#3485)', async () => {
+    const claude = titleAgent({ ownTitles: null, writtenTitle: 'Light model session title' })
+    const codex = titleAgent({ ownTitles: null, writtenTitle: 'Should not be used for titles' })
+    const ensureReady = vi.fn(async (agentId: AgentId) =>
+      agentId === 'codex' ? await codex.agents.ensureReady() : await claude.agents.ensureReady(),
+    )
+    const agents = {
+      ...claude.agents,
+      has: (id: AgentId) => id === 'claude-code' || id === 'codex',
+      name: (id: AgentId) => (id === 'codex' ? 'Codex' : 'Claude Code'),
+      runtime: (id: AgentId) => (id === 'codex' ? codex.agents.runtime() : claude.agents.runtime()),
+      ensureReady,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: {
+          ...titleSettings,
+          lightModel: { mode: 'small' },
+          thinkingTranslationModel: {
+            mode: 'pinned',
+            agentId: 'codex',
+            model: 'gpt-5.5-mini',
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Audit session title routing' }],
+    })
+    await vi.waitFor(() =>
+      expect(sessions.summary(created.id).title).toBe('Light model session title'),
+    )
+    expect(claude.collect).toHaveBeenCalledTimes(1)
+    expect(codex.collect).not.toHaveBeenCalled()
+    expect(ensureReady).not.toHaveBeenCalledWith('codex')
+    await sessions.flush()
+  })
+
   it('keeps the first-line fallback title when lightweight title generation fails and preserves manual renames', async () => {
     const failing = titleAgent({
       ownTitles: null,

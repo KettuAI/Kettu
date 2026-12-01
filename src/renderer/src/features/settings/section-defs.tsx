@@ -160,6 +160,7 @@ import {
   GeneralSwitch,
   GuidedQuestions,
   LightModelChoice,
+  ThinkingTranslationModelChoice,
   GhTool,
   GitTool,
   Language,
@@ -312,6 +313,14 @@ export function useGeneralSection(): SectionDef {
         setting: 'general.light-model',
         group: sessions,
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
+      },
+      {
+        id: 'thinking-translation-model',
+        setting: 'general.thinking-translation-model',
+        group: sessions,
+        render: () => (
+          <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+        ),
       },
       {
         id: 'background',

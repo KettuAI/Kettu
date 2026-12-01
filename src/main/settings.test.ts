@@ -290,6 +290,120 @@ describe('the model of lightweight tasks', () => {
   })
 })
 
+describe('the dedicated model for thinking translations (#3485)', () => {
+  const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5-mini' } as const
+
+  it('defaults to following the lightweight model and keeps a valid choice on load', async () => {
+    expect(DEFAULT_SETTINGS.general.thinkingTranslationModel).toEqual({ mode: 'follow' })
+    expect((await SettingsStore.load(dir)).get().general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+    for (const choice of [{ mode: 'follow' }, pinned]) {
+      await save({ version: 1, general: { thinkingTranslationModel: choice } })
+      expect((await SettingsStore.load(dir)).get().general.thinkingTranslationModel).toEqual(choice)
+    }
+  })
+
+  const bad = [
+    'follow',
+    null,
+    { mode: 'small' },
+    { mode: 'session' },
+    { mode: 'other' },
+    { mode: 'follow', agentId: 'codex' },
+    { mode: 'pinned', agentId: 'codex' },
+    { mode: 'pinned', agentId: 'not an agent', model: 'm' },
+    { mode: 'pinned', agentId: 'codex', model: ' ' },
+    { mode: 'pinned', agentId: 'codex', model: 'm\0' },
+    { mode: 'pinned', agentId: 'codex', model: 'm'.repeat(201) },
+    { ...pinned, extra: true },
+  ]
+
+  it('drops invalid values on load and rejects them in patches', async () => {
+    for (const choice of bad) {
+      await save({ version: 1, general: { thinkingTranslationModel: choice } })
+      expect((await SettingsStore.load(dir)).get().general.thinkingTranslationModel).toEqual({
+        mode: 'follow',
+      })
+      expect(() =>
+        validateSettingsPatch({ general: { thinkingTranslationModel: choice } }),
+      ).toThrow()
+    }
+  })
+
+  it('replaces whole in patches, syncs through hostSettings and falls back for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { thinkingTranslationModel: pinned } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.thinkingTranslationModel).toEqual(pinned)
+    expect(splitSettingsPatch({ general: { thinkingTranslationModel: pinned } })).toEqual({
+      host: { general: { thinkingTranslationModel: pinned } },
+      client: null,
+    })
+    expect(hostSettings(next, 'en').thinkingTranslationModel).toEqual(pinned)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.thinkingTranslationModel).toEqual(pinned)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.thinkingTranslationModel).toEqual(
+      pinned,
+    )
+
+    // Older hosts that omit thinkingTranslationModel fall back cleanly to follow.
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.thinkingTranslationModel
+    expect(withHostSettings(next, olderPart).general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+
+    const back = mergeSettings(
+      next,
+      validateSettingsPatch({ general: { thinkingTranslationModel: { mode: 'follow' } } }),
+    )
+    expect(back.general.thinkingTranslationModel).toEqual({ mode: 'follow' })
+  })
+
+  it('resets back to follow when the overridden agent is removed', () => {
+    const withDefaultPinned = mergeSettings(
+      mergeSettings(DEFAULT_SETTINGS, { agents: { codex: { enabled: true } } }),
+      { general: { thinkingTranslationModel: pinned } },
+    )
+    expect(withoutAgent(withDefaultPinned, 'codex').general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+
+    const withAdded = withAddedAgent(DEFAULT_SETTINGS, {
+      id: 'codex~fast',
+      name: 'Fast Codex',
+      configDir: '/tmp/codex-fast',
+      created: true,
+    })
+    const withAddedPinned = mergeSettings(withAdded, {
+      general: {
+        thinkingTranslationModel: {
+          mode: 'pinned',
+          agentId: 'codex~fast',
+          model: 'gpt-5.5-mini',
+        },
+      },
+    })
+    expect(withoutAgent(withAddedPinned, 'codex~fast').general.thinkingTranslationModel).toEqual({
+      mode: 'follow',
+    })
+
+    // Removing an unrelated agent preserves the dedicated override.
+    const withOther = withAddedAgent(withAddedPinned, {
+      id: 'claude-code~alt',
+      name: 'Alt Claude',
+      configDir: '/tmp/claude-alt',
+      created: true,
+    })
+    expect(withoutAgent(withOther, 'claude-code~alt').general.thinkingTranslationModel).toEqual({
+      mode: 'pinned',
+      agentId: 'codex~fast',
+      model: 'gpt-5.5-mini',
+    })
+  })
+})
+
 describe('letting agents type passwords', () => {
   it('is off until the user turns it on', () => {
     expect(DEFAULT_SETTINGS.general.agentPasswords).toBe(false)
