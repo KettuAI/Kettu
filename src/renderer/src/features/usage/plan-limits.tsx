@@ -37,7 +37,6 @@ import { shownPercent } from '@renderer/lib/plan-limit'
 import type { LimitWay } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { agentsOn, isInstalled, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
-import { useHostScope } from '@renderer/stores/host-scope'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
 import {
   useHostName,
@@ -85,17 +84,11 @@ export function PlanLimits({ used }: { used: Readonly<Record<string, readonly Ag
   return <HostPlanLimits key={host.kind === 'all' ? '*' : (host.hostId ?? '')} used={used} />
 }
 
-const EMPTY_AGENT_IDS: readonly AgentId[] = []
-
 function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly AgentId[]>> }) {
   const { t } = useTranslation('usage')
   const now = useNow()
   const shownHosts = useShownHostAgents()
   const readings = usePlanReadings()
-  const scope = useHostScope()
-  const scopedLimitsOff = scope.useSettingsStore(
-    (s) => s.settings.usage.antigravityLimitsOff ?? EMPTY_AGENT_IDS,
-  )
   const away = useWindowHostAway() !== null
   // Read afresh when the page opens, unless the host is away: an account once, through one of its
   // computers; the host asks each agent at most once a minute.
@@ -126,16 +119,7 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
       )
     }
   }, [toRead])
-  const limitsOffByHost =
-    scopedLimitsOff.length > 0 ? { [scope.hostId ?? '']: scopedLimitsOff } : undefined
-  const { cards, unreported, limitsOff } = usageCards(
-    shownHosts,
-    readings,
-    used,
-    reads,
-    now,
-    limitsOffByHost,
-  )
+  const { cards, unreported, limitsOff } = usageCards(shownHosts, readings, used, reads, now)
   const view = useLimitView()
   const named = shownHosts.length > 1
   const read = Math.max(0, ...cards.map((card) => card.readAt ?? 0))

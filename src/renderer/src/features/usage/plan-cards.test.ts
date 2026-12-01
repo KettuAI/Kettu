@@ -358,7 +358,7 @@ describe('usageCards unreported and limitsOff classification (#3444)', () => {
     expect(result.limitsOff).toEqual([])
   })
 
-  it('routes manually disabled Antigravity agents to limitsOff instead of unreported', () => {
+  it('routes legacy disabled Antigravity agents to limitsOff instead of unreported', () => {
     const turnedOffByStatus = makeAntigravity(
       {
         id: 'antigravity',
@@ -379,28 +379,6 @@ describe('usageCards unreported and limitsOff classification (#3444)', () => {
     expect(fromStatus.cards).toEqual([])
     expect(fromStatus.unreported).toEqual([])
     expect(fromStatus.limitsOff.map((a) => a.name)).toEqual(['Google Antigravity'])
-
-    // Older host without `limitsOff` on AgentStatus falls back to settings `antigravityLimitsOff`.
-    const legacyOffAgent = makeAntigravity(
-      {
-        id: 'antigravity~work',
-        name: 'Antigravity Work',
-        capabilities: { ...makeAgent().capabilities, reports: false },
-      },
-      [],
-    )
-    const legacyHosts: HostAgentList[] = [{ hostId: 'host-legacy', agents: [legacyOffAgent] }]
-    const fromSettings = usageCards(
-      legacyHosts,
-      newestReadings(legacyHosts),
-      { 'host-legacy': ['antigravity~work'] },
-      {},
-      NOW,
-      { 'host-legacy': ['antigravity~work'] },
-    )
-    expect(fromSettings.cards).toEqual([])
-    expect(fromSettings.unreported).toEqual([])
-    expect(fromSettings.limitsOff.map((a) => a.name)).toEqual(['Antigravity Work'])
   })
 
   it('never duplicates an agent in unreported when another host already marks it limitsOff or renders a card', () => {
@@ -503,7 +481,6 @@ describe('usageCards unreported and limitsOff classification (#3444)', () => {
       { '': ['antigravity', 'antigravity~api', 'antigravity~2nd', 'gemini'] },
       {},
       NOW,
-      { '': ['antigravity~api'] },
     )
     expect(result.cards.map((c) => c.name)).toEqual(['Google Antigravity'])
     expect(result.limitsOff.map((a) => a.name)).toEqual(['Antigravity 2nd'])
