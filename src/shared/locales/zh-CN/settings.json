@@ -2774,7 +2774,7 @@
       "cliBody": "Kettu 只用你自己装的 {{command}}，不带一份。按厂商文档里的一种方式装上它。",
       "bodyCopy": "Kettu 替你装一份 {{name}}，用你的 Node.js 运行。你自己装了 {{command}} 时，Kettu 会先用你的。",
       "bodyCopyPlain": "Kettu 替你装一份 {{name}}，用你的 Node.js 运行。",
-      "bodyUvx": "{{name}} 通过 uv 运行，第一次开会话时由 uv 下载到它自己的缓存里，现在不用安装。",
+      "bodyUvx": "Kettu 会用 uv 把 {{name}} 下载到 uv 缓存里，装好后就能运行。",
       "copyRoute": "Kettu 替你装一份",
       "usesYours": "装的是你自己的 {{command}}，装好后 Kettu 先用它",
       "needsFirst": "先装好它需要的，再重新加载环境。",
@@ -2793,6 +2793,7 @@
       "sizePackage": "{{size}}，不含依赖",
       "needsNode": "Node.js {{version}} 或以上",
       "needsNodeAny": "Node.js",
+      "needsUv": "uv {{version}} 或以上",
       "foundVersion": "找到的是 {{version}}"
     },
     "cliOutdated": "你的 {{name}} {{current}} 比 Kettu 要的旧，更新后才能用。",

@@ -12,6 +12,7 @@ import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CODEWHALE } from './agents/codewhale'
 import { CODEX } from './agents/codex'
+import { FAST_AGENT } from './agents/fast-agent'
 import { MINION } from './agents/minion'
 import { archiveKey } from './binary-install'
 import type { AgentDefinition } from './catalog'
@@ -31,6 +32,7 @@ import {
 import { inProcessLauncher, loadFakeAgent } from './testing/harness'
 import { manifestDocument, manifestSigner } from './testing/manifest'
 import { tempFolder } from './testing/temp'
+import { readUvxVersion, writeUvxVersion } from './uvx-install'
 
 const PACKAGE = '@google/gemini-cli'
 
@@ -936,12 +938,13 @@ describe('persisting and restoring update status across restarts', () => {
       }),
     )
 
-    // Kettu-managed uvx Minion Code (uvx on PATH).
+    // Kettu-managed uvx Minion Code (uvx on PATH and recorded in harnesses dir).
     const uvBinDir = path.join(root, 'uv-bin')
     await mkdir(uvBinDir, { recursive: true })
     const uvxBin = path.join(uvBinDir, 'uvx')
     await writeFile(uvxBin, '#!/bin/sh\nexit 0\n')
     await chmod(uvxBin, 0o755)
+    await writeUvxVersion(adaptersDir, 'minion', '0.1.45')
 
     const platform = process.platform === 'win32' ? 'win32' : process.platform
     const pathValue = [npmBin, localBin, claudeBinDir, uvBinDir].join(path.delimiter)
@@ -1599,5 +1602,140 @@ describe("flagging the user's Claude Code CLI through the harness manifest", () 
     await local.agents.list()
     await local.agents.checkUpdates()
     expect(local.status().versionWarning).toBeNull()
+  })
+})
+
+describe('uvx harnesses stay not-installed until explicitly installed', () => {
+  it('keeps fast-agent and Minion Code not-installed by default even when uvx is on PATH, then installs and uninstalls on demand', async () => {
+    const root = await tempFolder('kettu-uvx-demand-')
+    const adaptersDir = path.join(root, 'harnesses')
+    const uvBinDir = path.join(root, 'uv-bin')
+    await mkdir(uvBinDir, { recursive: true })
+    const uvxBin = path.join(uvBinDir, 'uvx')
+    await writeFile(uvxBin, '#!/bin/sh\nexit 0\n')
+    await chmod(uvxBin, 0o755)
+
+    const ran: { program: string; args: readonly string[] }[] = []
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: uvBinDir, HOME: root },
+      resolve: async () => ({
+        env: { PATH: uvBinDir, HOME: root },
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    const settings: HostSettings = {
+      ...DEFAULT_SETTINGS,
+      locale: 'en',
+      initialSetupDone: true,
+      agents: {},
+      addedAgents: [],
+      disabledAgents: [],
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      downloadService: false,
+    }
+    let uvVersion = '0.12.0'
+    const agents = new AgentManager({
+      catalog: [FAST_AGENT, MINION],
+      platform,
+      nodeRuntime,
+      appVersion: '0.1.40',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('test starts nothing')
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir,
+      probeCli: async () => ({ version: uvVersion }),
+      runProgram: async (opts) => {
+        ran.push({ program: opts.program, args: opts.args })
+        return {
+          code: 0,
+          stdout: 'Python 3.12.0\n',
+          stderr: '',
+          output: new TextRing(4096),
+          timedOut: false,
+          aborted: false,
+          signal: null,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    await agents.list()
+    expect(agents.status('fast-agent')).toMatchObject({
+      state: 'not-installed',
+      release: null,
+      reason: { kind: 'not-installed' },
+    })
+    expect(agents.status('minion')).toMatchObject({
+      state: 'not-installed',
+      release: null,
+      reason: { kind: 'not-installed' },
+    })
+    expect(ran).toEqual([])
+
+    // Install offer reports uv version readiness and allows installing directly.
+    const minionOffer = await agents.installOffer('minion')
+    expect(minionOffer.routes[0]).toMatchObject({
+      id: 'copy',
+      available: true,
+      details: {
+        what: { kind: 'uvx', name: 'minion-code' },
+        source: { kind: 'pypi' },
+        needs: [{ kind: 'uv', ok: true }],
+      },
+    })
+    uvVersion = '0.8.3'
+    const outdatedOffer = await agents.installOffer('fast-agent')
+    expect(outdatedOffer.routes[0]?.details.needs).toEqual([
+      { kind: 'uv', minimum: '0.12.0', found: '0.8.3', ok: false },
+    ])
+    uvVersion = '0.12.0'
+
+    // Explicit install fetches into uv cache and writes uvx.json so detection turns available.
+    await agents.install('minion')
+    expect(ran).toEqual([
+      {
+        program: uvxBin,
+        args: ['--from', 'minion-code==0.1.45', 'python', '--version'],
+      },
+    ])
+    expect(await readUvxVersion(adaptersDir, 'minion')).toBe('0.1.45')
+    expect(agents.status('minion')).toMatchObject({
+      state: 'available',
+      version: '0.1.45',
+      release: { version: '0.1.45', registry: true },
+    })
+    expect(agents.status('fast-agent').state).toBe('not-installed')
+
+    // Uninstalling removes uvx.json and returns the harness to not-installed.
+    await agents.uninstall('minion')
+    await agents.check('minion')
+    expect(await readUvxVersion(adaptersDir, 'minion')).toBeNull()
+    expect(agents.status('minion')).toMatchObject({
+      state: 'not-installed',
+      release: null,
+      reason: { kind: 'not-installed' },
+    })
   })
 })

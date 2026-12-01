@@ -521,6 +521,7 @@
     "nodeToInstall": "Kettu installs {{agent}} with npm, which needs Node.js, and node was not found on PATH.",
     "nodeOutdated": "{{agent}} needs Node.js {{required}} or later; {{installed}} is installed.",
     "uvOutdated": "{{agent}} needs uv {{required}} or later; {{installed}} is installed. Update it with `uv self update`, or with the tool you installed it with.",
+    "uvxNotInstalled": "{{agent}} is not installed. Install it in Settings › Harnesses.",
     "npmMissing": "Kettu installs {{agent}} with npm, and npm was not found on PATH. {{hint}}",
     "programUnusable": "The program chosen for {{agent}} ({{path}}) cannot be run.",
     "commandMissing": "{{command}} was not found on PATH. {{hint}}",

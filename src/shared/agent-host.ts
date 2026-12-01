@@ -543,7 +543,7 @@ export type InstallNeed =
   // `minimum` is the harness's own, such as 22.19.0; `found` the version on PATH.
   | { kind: 'node'; minimum: string | null; found: string | null; ok: boolean }
   | { kind: 'npm'; ok: boolean }
-  | { kind: 'uv'; ok: boolean }
+  | { kind: 'uv'; minimum?: string | null; found?: string | null; ok: boolean }
 
 /** What one way of installing a harness brings, which the install window shows before it runs. */
 export interface InstallDetails {

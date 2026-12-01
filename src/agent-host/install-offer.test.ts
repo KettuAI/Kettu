@@ -8,6 +8,7 @@ import { CLAUDE_CODE } from './agents/claude-code'
 import { CODEX } from './agents/codex'
 import { DEEPSEEK } from './agents/deepseek'
 import { DROID } from './agents/droid'
+import { FAST_AGENT } from './agents/fast-agent'
 import { GEMINI } from './agents/gemini'
 import { GOOSE } from './agents/goose'
 import { KIMI } from './agents/kimi'
@@ -274,14 +275,13 @@ describe('a harness installed from a release archive or by its vendor', () => {
 })
 
 describe('a uvx harness', () => {
-  it('installs nothing now: uv fetches it from PyPI on the first start, and needs uv', () => {
+  it('offers Kettu copy install through uv from PyPI and checks whether uv is present', () => {
     const offer = installOffer(input({ def: MINION, copy: { version: '0.1.45', bytes: null } }))
     expect(offer.routes).toEqual([
       {
         id: 'copy',
         command: null,
-        available: false,
-        firstStart: true,
+        available: true,
         details: {
           what: { kind: 'uvx', name: 'minion-code' },
           version: '0.1.45',
@@ -291,6 +291,35 @@ describe('a uvx harness', () => {
           needs: [{ kind: 'uv', ok: false }],
         },
       },
+    ])
+
+    const ready = installOffer(
+      input({ def: MINION, copy: { version: '0.1.45', bytes: null }, uv: true }),
+    )
+    expect(ready.routes[0]?.details.needs).toEqual([{ kind: 'uv', ok: true }])
+  })
+
+  it('checks the minimum uv version when the harness requires one', () => {
+    const outdated = installOffer(
+      input({
+        def: FAST_AGENT,
+        copy: { version: '0.10.66', bytes: null },
+        uv: { found: true, version: '0.8.3' },
+      }),
+    )
+    expect(outdated.routes[0]?.details.needs).toEqual([
+      { kind: 'uv', minimum: '0.12.0', found: '0.8.3', ok: false },
+    ])
+
+    const ok = installOffer(
+      input({
+        def: FAST_AGENT,
+        copy: { version: '0.10.66', bytes: null },
+        uv: { found: true, version: '0.12.0' },
+      }),
+    )
+    expect(ok.routes[0]?.details.needs).toEqual([
+      { kind: 'uv', minimum: '0.12.0', found: '0.12.0', ok: true },
     ])
   })
 })

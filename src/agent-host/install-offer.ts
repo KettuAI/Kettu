@@ -16,9 +16,16 @@ import { routeFolder, type InstallPlan } from './binary-install'
 import type { AdapterPlan, AgentDefinition } from './catalog'
 import { followsRegistry } from './registry'
 import { satisfiesNode, type NodeProbe } from './shell-env'
+import { compareVersions } from './versions'
 
 /** npm's configuration as `npm config get` printed it, by key; keys not set are left out. */
 export type NpmConfig = ReadonlyMap<string, string>
+
+/** Whether `uvx` is on PATH and the version it reported, if known. */
+export interface UvProbe {
+  found: boolean
+  version: string | null
+}
 
 export interface OfferInput {
   def: AgentDefinition
@@ -34,8 +41,8 @@ export interface OfferInput {
    */
   copy: { version: string; bytes: number | null } | null
   node: NodeProbe
-  /** uv's `uvx` is on PATH. */
-  uv: boolean
+  /** uv's `uvx` on PATH and its version, when probed. */
+  uv: boolean | UvProbe
   /** Null when npm is missing or its configuration could not be read. */
   npm: NpmConfig | null
 }
@@ -88,6 +95,18 @@ function nodeNeed(def: AgentDefinition, node: NodeProbe): InstallNeed {
 
 const npmNeed = (node: NodeProbe): InstallNeed => ({ kind: 'npm', ok: !!node.npmPath })
 
+function uvNeed(def: AgentDefinition, uv: boolean | UvProbe): InstallNeed {
+  const probe: UvProbe = typeof uv === 'boolean' ? { found: uv, version: null } : uv
+  const minimum = def.requiresUv ?? null
+  const ok =
+    probe.found && (!minimum || !probe.version || compareVersions(probe.version, minimum) >= 0)
+  return {
+    kind: 'uv',
+    ...(minimum ? { minimum, found: probe.version } : {}),
+    ok,
+  }
+}
+
 /** Kettu's own copy of the npm or uvx package, which goes into `<root>/<harness>`. */
 function copyRoute(input: OfferInput): InstallRoute | null {
   const { def, copy } = input
@@ -97,15 +116,14 @@ function copyRoute(input: OfferInput): InstallRoute | null {
     return {
       id: 'copy',
       command: null,
-      available: false,
-      firstStart: true,
+      available: true,
       details: {
         what: { kind: 'uvx', name: launch.package },
         version: copy.version,
         source: { kind: 'pypi' },
         folder: null,
         size: null,
-        needs: [{ kind: 'uv', ok: input.uv }],
+        needs: [uvNeed(def, input.uv)],
       },
     }
   }
