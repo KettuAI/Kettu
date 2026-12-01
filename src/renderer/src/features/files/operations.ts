@@ -44,7 +44,7 @@ export async function createEntry(
     failed(error)
     return false
   }
-  await loadFiles(projectPath)
+  await loadFiles(projectPath, { queue: true })
   if (kind === 'file') openFile(projectPath, path, null, { fromPanel: true })
   return true
 }
@@ -59,7 +59,7 @@ export async function renameEntry(projectPath: string, from: string, to: string)
     return false
   }
   followMoves(projectPath, [{ from, to }])
-  await loadFiles(projectPath)
+  await loadFiles(projectPath, { queue: true })
   return true
 }
 
@@ -86,7 +86,7 @@ export async function moveEntries(
   }
   if (failure !== null) failed(failure)
   followMoves(projectPath, moves)
-  if (moves.length > 0 || failure !== null) await loadFiles(projectPath)
+  if (moves.length > 0 || failure !== null) await loadFiles(projectPath, { queue: true })
   return moves.map(({ to }) => to)
 }
 
@@ -98,11 +98,11 @@ export async function copyEntries(
 ): Promise<string[]> {
   try {
     const copies = await host('files.copy', { projectPath, paths: outermost(paths), folder })
-    await loadFiles(projectPath)
+    await loadFiles(projectPath, { queue: true })
     return copies
   } catch (error) {
     failed(error)
-    await loadFiles(projectPath)
+    await loadFiles(projectPath, { queue: true })
     return []
   }
 }
@@ -139,7 +139,7 @@ export async function deleteEntries(
   try {
     await host('files.delete', { projectPath, paths: outer, permanently })
   } catch (error) {
-    await loadFiles(projectPath)
+    await loadFiles(projectPath, { queue: true })
     if (!permanently && errorCode(error) === 'unavailable') return 'no-trash'
     failed(error)
     return 'failed'
@@ -149,7 +149,7 @@ export async function deleteEntries(
   if (clipboard?.projectPath === projectPath && clipboard.paths.some((p) => outer.includes(p))) {
     useFilesStore.setState({ clipboard: null })
   }
-  await loadFiles(projectPath)
+  await loadFiles(projectPath, { queue: true })
   return 'done'
 }
 

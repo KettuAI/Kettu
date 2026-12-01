@@ -526,4 +526,84 @@ describe('FilesService nested repositories', () => {
     expect(listed.paths).toEqual(['README.md', 'api/server.ts'])
     expect(listed.truncated).toBe(false)
   })
+
+  it('uses git listing for child repositories under a plain parent so gitignored build output does not truncate real files', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 15 },
+    })
+
+    const repoA = path.join(base.root, 'repo-a')
+    await initRepo(exec, repoA)
+    await writeFile(path.join(repoA, '.gitignore'), 'target/\n')
+    await mkdir(path.join(repoA, 'target'), { recursive: true })
+    for (let i = 0; i < 25; i++) {
+      await writeFile(path.join(repoA, 'target', `artifact-${i}.bin`), '')
+    }
+    await mkdir(path.join(repoA, 'src'), { recursive: true })
+    await writeFile(path.join(repoA, 'src', 'app.ts'), '')
+
+    const repoB = path.join(base.root, 'repo-b')
+    await initRepo(exec, repoB)
+    await mkdir(path.join(repoB, 'src', 'nested'), { recursive: true })
+    await writeFile(path.join(repoB, 'src', 'nested', 'agent-generated.ts'), '')
+
+    const emptyRepo = path.join(base.root, 'repo-empty')
+    await initRepo(exec, emptyRepo)
+
+    const listed = await files.list(base.root)
+    expect(listed.paths).toEqual([
+      'repo-a/.gitignore',
+      'repo-a/src/app.ts',
+      'repo-b/src/nested/agent-generated.ts',
+    ])
+    expect(listed.folders).toEqual(['repo-empty'])
+    expect(listed.ignoredFolders).toEqual(['repo-a/target'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('expands tracked git submodules (gitlinks) and includes newly created files inside them', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const parentGit = await initRepo(exec, root)
+    await parentGit('config', 'user.email', 'test@example.com')
+    await parentGit('config', 'user.name', 'Test')
+    await writeFile(path.join(root, 'root.ts'), 'root\n')
+    await parentGit('add', 'root.ts')
+    await parentGit('commit', '-q', '-m', 'init parent')
+
+    const sub = path.join(root, 'libs', 'core')
+    const subGit = await initRepo(exec, sub)
+    await subGit('config', 'user.email', 'test@example.com')
+    await subGit('config', 'user.name', 'Test')
+    await writeFile(path.join(sub, 'index.ts'), 'export {}\n')
+    await subGit('add', 'index.ts')
+    await subGit('commit', '-q', '-m', 'init sub')
+    // Add newly created untracked file inside the submodule after indexing the gitlink.
+    await parentGit('add', 'libs/core')
+    await writeFile(path.join(sub, 'agent-created.ts'), 'export const fresh = 1\n')
+
+    // Also add an uninitialized submodule gitlink backed by an empty directory on disk.
+    const uninit = path.join(root, 'libs', 'uninit')
+    const uninitGit = await initRepo(exec, uninit)
+    await uninitGit('config', 'user.email', 'test@example.com')
+    await uninitGit('config', 'user.name', 'Test')
+    await writeFile(path.join(uninit, 'stub.ts'), '')
+    await uninitGit('add', 'stub.ts')
+    await uninitGit('commit', '-q', '-m', 'init uninit')
+    await parentGit('add', 'libs/uninit')
+    await rm(uninit, { recursive: true, force: true })
+    await mkdir(uninit, { recursive: true })
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual(['libs/core/agent-created.ts', 'libs/core/index.ts', 'root.ts'])
+    expect(listed.folders).toEqual(['libs/uninit'])
+    expect(listed.truncated).toBe(false)
+  })
 })
