@@ -50,6 +50,10 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openHarnessSettings, openSettingsItem } from '@renderer/stores/view'
+import {
+  CheckAllUpdatesButton,
+  FleetUpdateCard,
+} from '@renderer/features/updates/fleet-update-card'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
@@ -91,7 +95,7 @@ import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
-import { GroupNote } from './rows'
+import { GroupNote, PageHeader } from './rows'
 import { BROUGHT_SHOWN, useBroughtSites } from './brought-sites'
 import { BringSignInsRow, BroughtMoreRow, BroughtSiteRow } from './sign-ins-rows'
 import { HostPage } from './host-page'
@@ -1351,8 +1355,14 @@ function useDesktopHostsSection(): SectionDef {
   useEffect(() => {
     void loadHosts()
   }, [])
+  const hasRemoteHosts = (status?.hosts?.length ?? 0) > 0
   const list = group('hosts', t('sections.hosts'), {
-    actions: <AddHostButton />,
+    actions: (
+      <>
+        {hasRemoteHosts && <CheckAllUpdatesButton />}
+        <AddHostButton />
+      </>
+    ),
     note: <HostsNote />,
   })
   const hosts = status?.hosts
@@ -1490,6 +1500,14 @@ function useDesktopHostsSection(): SectionDef {
     title: t('sections.hosts'),
     description: t('pages.hosts'),
     icon: ServerStack02Icon,
+    hero: (
+      <>
+        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
+          {t('pages.hosts')}
+        </PageHeader>
+        <FleetUpdateCard />
+      </>
+    ),
     rows,
     itemPage: (id: string) => <HostPage id={id} />,
   }

@@ -11,7 +11,13 @@ import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { AgentFolders } from '../main/agent-folders'
-import { AdminError, HostAdmin, type AdminRemote, type HostAdminDeps } from '../main/host-admin'
+import {
+  AdminError,
+  HostAdmin,
+  type AdminRemote,
+  type AdminUpdates,
+  type HostAdminDeps,
+} from '../main/host-admin'
 import { t } from '../main/i18n'
 import type { SettingsStore } from '../main/settings'
 import { nodeSystemNameForRun } from '../main/system-name'
@@ -59,6 +65,8 @@ export interface DaemonAdminOptions {
   submitReport?: HostAdminDeps['submitReport']
   /** Daemon diagnostics state and verbose record cleanup (no desktop recording or restart). */
   diagnostics?: HostAdminDeps['diagnostics']
+  /** Remote self-updater when this daemon runs as an install-script service. */
+  updates?: (AdminUpdates & { supported?: boolean }) | null
   marketKeys: HostAdminDeps['marketKeys']
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay: AdminRemote['useOwnRelay']
@@ -91,9 +99,11 @@ export async function startDaemonAdmin({
   report,
   submitReport,
   diagnostics,
+  updates = null,
   marketKeys,
   useOwnRelay,
 }: DaemonAdminOptions): Promise<HostAdmin> {
+  const canUpdate = Boolean(updates && updates.supported !== false)
   const themesDir = path.join(dataPath, 'themes')
   const sourcesFile = path.join(dataPath, 'theme-sources.json')
   const pluginFile = path.join(dataPath, PLUGIN_THEMES_FILE)
@@ -171,8 +181,8 @@ export async function startDaemonAdmin({
         ...(logs ? { logsPath: logs } : {}),
         isPackaged: true,
         sharing: false,
-        updates: false,
-        remoteUpdateFlow: false,
+        updates: canUpdate,
+        remoteUpdateFlow: canUpdate,
         remoteSwitch: false,
         remoteReset: true,
         ownRelay: true,
@@ -190,7 +200,7 @@ export async function startDaemonAdmin({
     },
     restart: (which) => void hosts.restart(which),
     sharing: null,
-    updates: null,
+    updates: canUpdate ? updates : null,
     computerStatus: null,
     diagnostics: diagnostics ?? null,
     themes,

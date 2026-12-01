@@ -111,8 +111,8 @@ export async function latestVersion(deps: Releases) {
  * is skipped as one that is down; only when every place that answered has nothing newer is there no
  * update.
  */
-async function latestRelease(
-  deps: UpdateDeps,
+export async function latestRelease(
+  deps: Pick<UpdateDeps, 'version' | 'releases' | 'userAgent' | 'fetch' | 'keys' | 'write'>,
 ): Promise<{ version: string; release: SignedRelease | null }> {
   let failure: unknown = new UpdateError('No place to download releases from')
   let stale: string | null = null
