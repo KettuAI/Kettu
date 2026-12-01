@@ -1,6 +1,7 @@
-import { createElement, type ReactNode } from 'react'
+import { act, createElement, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import { BOARD_SECTION_IDS, type BoardSectionId } from '@shared/board'
 import type { Issue, PullRequest } from '@shared/git'
@@ -15,6 +16,14 @@ let mockPullRequests: Record<string, PullRequest> = {}
 let mockIssues: Record<string, Issue> = {}
 let mockGitStatus: Record<string, unknown> = {}
 let mockSectionOrder: BoardSectionId[] = [...BOARD_SECTION_IDS]
+let mockSectionOpen: Record<BoardSectionId, boolean> = {
+  git: true,
+  agents: true,
+  terminals: true,
+  status: true,
+  artifacts: true,
+}
+let mockHistoryOpen: Record<string, Partial<Record<BoardSectionId, boolean>>> = {}
 
 vi.mock('@renderer/lib/platform', () => ({
   platform: 'darwin',
@@ -124,6 +133,7 @@ vi.mock('@renderer/stores/git', () => ({
     url: string,
   ) => s.byHost['']?.issues[url],
   stackOf: () => undefined,
+  BOARD_STALE_MS: 30_000,
   loadReference: vi.fn(),
   watchReference: vi.fn(() => () => {}),
 }))
@@ -176,8 +186,8 @@ vi.mock('@renderer/stores/board', () => {
   const state = () => ({
     seen: {},
     sectionOrder: mockSectionOrder,
-    sectionOpen: { git: true, agents: true, terminals: true, status: true, artifacts: true },
-    historyOpen: {},
+    sectionOpen: mockSectionOpen,
+    historyOpen: mockHistoryOpen,
     focusRequest: null,
     desktopDrag: null,
     mobileDrag: null,
@@ -395,6 +405,8 @@ beforeEach(() => {
   mockIssues = {}
   mockGitStatus = {}
   mockSectionOrder = [...BOARD_SECTION_IDS]
+  mockSectionOpen = { git: true, agents: true, terminals: true, status: true, artifacts: true }
+  mockHistoryOpen = {}
 })
 
 describe('BoardPane (#3059, #2917, #2918)', () => {
@@ -746,5 +758,491 @@ describe('FloatingBoardRail (#3094)', () => {
     const unpubHtml = renderBoard()
     expect(unpubHtml).toContain('kb-git-unpub')
     expect(unpubHtml).toContain('git.unpublished')
+  })
+})
+
+class FakeNodeBase {
+  static ELEMENT_NODE = 1
+  static TEXT_NODE = 3
+  static COMMENT_NODE = 8
+  static DOCUMENT_NODE = 9
+}
+
+class FakeElementBase extends FakeNodeBase {}
+class FakeDocumentBase extends FakeNodeBase {}
+
+class FakeDomNode extends FakeElementBase {
+  nodeType: number
+  nodeName: string
+  tagName?: string
+  namespaceURI?: string
+  nodeValue?: string
+  childNodes: FakeDomNode[] = []
+  parentNode: FakeDomNode | null = null
+  ownerDocument: FakeDocument | null
+  style: Record<string, string> = {}
+  dataset: Record<string, string> = {}
+  attributes = new Map<string, string>()
+  clientWidth = 0
+  offsetWidth = 0
+  scrollWidth = 0
+
+  constructor(name: string, nodeType: number, owner: FakeDocument | null) {
+    super()
+    this.nodeType = nodeType
+    this.nodeName = nodeType === 1 ? name.toUpperCase() : name
+    this.tagName = nodeType === 1 ? name.toUpperCase() : undefined
+    this.namespaceURI = nodeType === 1 ? 'http://www.w3.org/1999/xhtml' : undefined
+    this.nodeValue = nodeType === 3 || nodeType === 8 ? '' : undefined
+    this.ownerDocument = owner
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, String(value))
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name)
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null
+  }
+
+  appendChild(child: FakeDomNode): FakeDomNode {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    this.childNodes.push(child)
+    return child
+  }
+
+  insertBefore(child: FakeDomNode, ref: FakeDomNode | null): FakeDomNode {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    const index = ref ? this.childNodes.indexOf(ref) : -1
+    if (index >= 0) this.childNodes.splice(index, 0, child)
+    else this.childNodes.push(child)
+    return child
+  }
+
+  removeChild(child: FakeDomNode): FakeDomNode {
+    const index = this.childNodes.indexOf(child)
+    if (index >= 0) this.childNodes.splice(index, 1)
+    child.parentNode = null
+    return child
+  }
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+
+  getRootNode(): FakeDocument | FakeDomNode {
+    return this.ownerDocument ?? this
+  }
+
+  get firstChild(): FakeDomNode | null {
+    return this.childNodes[0] ?? null
+  }
+
+  get lastChild(): FakeDomNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null
+  }
+
+  get textContent(): string {
+    if (this.nodeType === 3) return this.nodeValue ?? ''
+    return this.childNodes.map((child) => child.textContent).join('')
+  }
+
+  set textContent(value: string) {
+    for (const child of this.childNodes) child.parentNode = null
+    this.childNodes = []
+    if (value !== '' && this.ownerDocument) {
+      const text = this.ownerDocument.createTextNode(String(value))
+      text.parentNode = this
+      this.childNodes.push(text)
+    }
+  }
+}
+
+interface FakeDocument {
+  nodeType: number
+  nodeName: string
+  defaultView: FakeWindow
+  activeElement: FakeDomNode | null
+  documentElement: FakeDomNode
+  head: FakeDomNode
+  body: FakeDomNode
+  createElement(tag: string): FakeDomNode
+  createElementNS(ns: string, tag: string): FakeDomNode
+  createTextNode(text: string): FakeDomNode
+  createComment(text: string): FakeDomNode
+  addEventListener(): void
+  removeEventListener(): void
+}
+
+interface FakeWindow {
+  document: FakeDocument
+  navigator: { userAgent: string }
+  HTMLElement: typeof FakeElementBase
+  SVGElement: typeof FakeElementBase
+  Element: typeof FakeElementBase
+  Node: typeof FakeNodeBase
+  Document: typeof FakeDocumentBase
+  HTMLIFrameElement: typeof FakeElementBase
+  setTimeout: typeof globalThis.setTimeout
+  clearTimeout: typeof globalThis.clearTimeout
+  addEventListener(): void
+  removeEventListener(): void
+}
+
+function createFakeDom(): { window: FakeWindow; document: FakeDocument } {
+  const doc: FakeDocument = {
+    nodeType: 9,
+    nodeName: '#document',
+    defaultView: null as unknown as FakeWindow,
+    activeElement: null,
+    documentElement: null as unknown as FakeDomNode,
+    head: null as unknown as FakeDomNode,
+    body: null as unknown as FakeDomNode,
+    createElement(tag: string) {
+      return new FakeDomNode(tag, 1, doc)
+    },
+    createElementNS(ns: string, tag: string) {
+      const node = new FakeDomNode(tag, 1, doc)
+      node.namespaceURI = ns
+      return node
+    },
+    createTextNode(text: string) {
+      const node = new FakeDomNode('#text', 3, doc)
+      node.nodeValue = String(text)
+      return node
+    },
+    createComment(text: string) {
+      const node = new FakeDomNode('#comment', 8, doc)
+      node.nodeValue = String(text)
+      return node
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const html = new FakeDomNode('html', 1, doc)
+  const head = new FakeDomNode('head', 1, doc)
+  const body = new FakeDomNode('body', 1, doc)
+  html.appendChild(head)
+  html.appendChild(body)
+  doc.documentElement = html
+  doc.head = head
+  doc.body = body
+  doc.activeElement = body
+
+  const win: FakeWindow = {
+    document: doc,
+    navigator: { userAgent: 'vitest' },
+    HTMLElement: FakeElementBase,
+    SVGElement: FakeElementBase,
+    Element: FakeElementBase,
+    Node: FakeNodeBase,
+    Document: FakeDocumentBase,
+    HTMLIFrameElement: FakeElementBase,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  doc.defaultView = win
+  return { window: win, document: doc }
+}
+
+function findFirst(root: FakeDomNode, match: (node: FakeDomNode) => boolean): FakeDomNode | null {
+  if (match(root)) return root
+  for (const child of root.childNodes) {
+    const found = findFirst(child, match)
+    if (found) return found
+  }
+  return null
+}
+
+function BoardHost({ sessionId }: { sessionId: string; rev: number }) {
+  return createElement(BoardPane, { sessionId })
+}
+
+describe('BoardPane useDrawerAutoPeek (#3500)', () => {
+  const prevGlobals = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLElement: globalThis.HTMLElement,
+    SVGElement: globalThis.SVGElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    Document: globalThis.Document,
+    HTMLIFrameElement: globalThis.HTMLIFrameElement,
+    IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+  }
+  let fakeDoc: FakeDocument
+  let container: FakeDomNode
+  let root: Root | null = null
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    const dom = createFakeDom()
+    fakeDoc = dom.document
+    Object.assign(globalThis, {
+      document: dom.document,
+      window: dom.window,
+      HTMLElement: dom.window.HTMLElement,
+      SVGElement: dom.window.SVGElement,
+      Element: dom.window.Element,
+      Node: dom.window.Node,
+      Document: dom.window.Document,
+      HTMLIFrameElement: dom.window.HTMLIFrameElement,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    })
+    container = fakeDoc.createElement('div')
+    fakeDoc.body.appendChild(container)
+    root = createRoot(container as unknown as Element)
+  })
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root!.unmount()
+      })
+      root = null
+    }
+    vi.useRealTimers()
+    Object.assign(globalThis, prevGlobals)
+  })
+
+  function readStatusDrawerState(): {
+    sectionOpen: string | null
+    buttonExpanded: string | null
+    foldOpen: string | null
+  } {
+    const section = findFirst(container, (node) => node.getAttribute('data-section') === 'status')
+    if (!section) return { sectionOpen: null, buttonExpanded: null, foldOpen: null }
+    const button = findFirst(section, (node) => node.getAttribute('class') === 'kb-sec-history-btn')
+    const fold = findFirst(section, (node) => node.getAttribute('data-testid') === 'fold')
+    return {
+      sectionOpen: section.getAttribute('data-open'),
+      buttonExpanded: button?.getAttribute('aria-expanded') ?? null,
+      foldOpen: fold?.getAttribute('data-open') ?? null,
+    }
+  }
+
+  it('never auto-peeks or flickers open when Status section is collapsed and a message updates the session', () => {
+    const pr1 = makePr(3501, { updatedAt: 2_000 })
+    const pr2 = makePr(3502, { state: 'merged', mergedAt: 1_500, updatedAt: 1_500 })
+    mockPullRequests = { [pr1.url]: pr1, [pr2.url]: pr2 }
+    mockOutputs = { artifacts: [], references: [pr1.url, pr2.url], reply: null, turnMs: null }
+    mockSectionOpen = { ...mockSectionOpen, status: false }
+
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 1 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'false',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    // Simulate sending a message (updatedAt changes) and a PR transitioning into the folded drawer.
+    mockSessionsById = { parent: summary('parent', { title: 'Parent session', updatedAt: 250 }) }
+    mockPullRequests = {
+      [pr1.url]: makePr(3501, { state: 'merged', mergedAt: 3_000, updatedAt: 3_000 }),
+      [pr2.url]: pr2,
+    }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 2 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'false',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    // Expanding the section later must not trigger a deferred auto-peek for changes during collapse.
+    mockSectionOpen = { ...mockSectionOpen, status: true }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 3 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    act(() => {
+      vi.advanceTimersByTime(6_000)
+    })
+    expect(readStatusDrawerState().foldOpen).toBe('false')
+  })
+
+  it('never auto-peeks when the user has manually collapsed the Status +N drawer', () => {
+    const pr1 = makePr(3511, { updatedAt: 2_000 })
+    const pr2 = makePr(3512, { state: 'merged', mergedAt: 1_500, updatedAt: 1_500 })
+    mockPullRequests = { [pr1.url]: pr1, [pr2.url]: pr2 }
+    mockOutputs = { artifacts: [], references: [pr1.url, pr2.url], reply: null, turnMs: null }
+    mockHistoryOpen = { parent: { status: false } }
+
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 1 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    // A PR settling into folded while the user explicitly closed `+N` must not pop it back open.
+    mockSessionsById = { parent: summary('parent', { title: 'Parent session', updatedAt: 300 }) }
+    mockPullRequests = {
+      [pr1.url]: makePr(3511, { state: 'merged', mergedAt: 3_000, updatedAt: 3_000 }),
+      [pr2.url]: pr2,
+    }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 2 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+  })
+
+  it('ignores outputs === null loading transitions so initial load or transient cache clear never triggers auto-peek', () => {
+    const overflowPr = makePr(3520, { updatedAt: 1_000 })
+    const topPrs = Array.from({ length: 8 }, (_, idx) =>
+      makePr(3521 + idx, { updatedAt: 2_000 + idx }),
+    )
+    mockPullRequests = Object.fromEntries([overflowPr, ...topPrs].map((pr) => [pr.url, pr]))
+    mockSessionsById = {
+      parent: summary('parent', {
+        title: 'Parent session',
+        pr: { url: overflowPr.url, number: overflowPr.number, state: 'open' },
+      }),
+    }
+    // Initial render while outputs is still loading: overflowPr temporarily sits in visible.
+    mockOutputs = null
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 1 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: null,
+      foldOpen: null,
+    })
+
+    // Outputs arrive with 8 higher-priority PRs pushing overflowPr into folded: must NOT auto-peek.
+    mockOutputs = {
+      artifacts: [],
+      references: topPrs.map((pr) => pr.url),
+      reply: null,
+      turnMs: null,
+    }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 2 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    // Even if outputs transiently drops to null (e.g. cache clear) and returns, must NOT auto-peek.
+    mockOutputs = null
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 3 }))
+    })
+    mockOutputs = {
+      artifacts: [],
+      references: topPrs.map((pr) => pr.url),
+      reply: null,
+      turnMs: null,
+    }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 4 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+  })
+
+  it('still auto-peeks for 5s when Status is expanded and a real item moves to folded, and cancels cleanly if collapsed', () => {
+    const pr1 = makePr(3531, { updatedAt: 2_000 })
+    const pr2 = makePr(3532, { updatedAt: 2_100 })
+    const prMerged = makePr(3533, { state: 'merged', mergedAt: 1_000, updatedAt: 1_000 })
+    mockPullRequests = { [pr1.url]: pr1, [pr2.url]: pr2, [prMerged.url]: prMerged }
+    mockOutputs = {
+      artifacts: [],
+      references: [pr1.url, pr2.url, prMerged.url],
+      reply: null,
+      turnMs: null,
+    }
+
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 1 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    // Genuine transition: pr1 merges and moves from visible -> folded while section is open.
+    mockPullRequests = {
+      [pr1.url]: makePr(3531, { state: 'merged', mergedAt: 3_000, updatedAt: 3_000 }),
+      [pr2.url]: pr2,
+      [prMerged.url]: prMerged,
+    }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 2 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'true',
+      foldOpen: 'true',
+    })
+
+    // Closes automatically after DRAWER_AUTO_PEEK_MS (5s).
+    act(() => {
+      vi.advanceTimersByTime(5_000)
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    // Trigger another real auto-peek, then collapse the parent section mid-peek: peek must cancel.
+    mockPullRequests = {
+      [pr1.url]: makePr(3531, { state: 'merged', mergedAt: 3_000, updatedAt: 3_000 }),
+      [pr2.url]: makePr(3532, { state: 'merged', mergedAt: 4_000, updatedAt: 4_000 }),
+      [prMerged.url]: prMerged,
+    }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 3 }))
+    })
+    expect(readStatusDrawerState().foldOpen).toBe('true')
+
+    mockSectionOpen = { ...mockSectionOpen, status: false }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 4 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'false',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
+
+    mockSectionOpen = { ...mockSectionOpen, status: true }
+    act(() => {
+      root!.render(createElement(BoardHost, { sessionId: 'parent', rev: 5 }))
+    })
+    expect(readStatusDrawerState()).toEqual({
+      sectionOpen: 'true',
+      buttonExpanded: 'false',
+      foldOpen: 'false',
+    })
   })
 })

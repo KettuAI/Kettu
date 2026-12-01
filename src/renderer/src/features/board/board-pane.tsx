@@ -54,6 +54,7 @@ import {
   threadReferences,
   type BoardArtifact,
   type DrawerPartitionKeys,
+  type DrawerPartitionSnapshot,
   type DrawerSectionId,
 } from './board-model'
 import { EndedAgent, EndedTask } from './earlier'
@@ -71,20 +72,36 @@ const NO_TASKS: BackgroundTaskView[] = []
 const ROOMY = 6
 
 /**
- * Keeps `+N` drawers closed by default and opens a section's drawer for 5s when an item moves
- * from its active area into the folded drawer, canceling cleanly if the user toggles it.
+ * Keeps `+N` drawers closed by default and opens an expanded section's drawer for 5s when an item
+ * moves from its active area into the folded drawer, skipping loading transitions, collapsed
+ * sections, and manually toggled drawers while canceling cleanly if the user toggles it.
  */
-function useDrawerAutoPeek(sessionId: string, keys: Record<DrawerSectionId, DrawerPartitionKeys>) {
+function useDrawerAutoPeek(
+  sessionId: string,
+  keys: Record<DrawerSectionId, DrawerPartitionKeys>,
+  options: {
+    ready: Record<DrawerSectionId, boolean>
+    sectionOpen: Record<DrawerSectionId, boolean>
+    historyOpen: Partial<Record<BoardSectionId, boolean>> | undefined
+  },
+) {
+  const { ready, sectionOpen, historyOpen } = options
   const [peekOpen, setPeekOpen] = useState<Partial<Record<DrawerSectionId, boolean>>>({})
   const prevRef = useRef<{
     sessionId: string
-    map: Record<DrawerSectionId, { shown: Set<string>; folded: Set<string> }>
+    map: Record<DrawerSectionId, DrawerPartitionSnapshot | null>
   } | null>(null)
   const timersRef = useRef<Partial<Record<DrawerSectionId, ReturnType<typeof setTimeout>>>>({})
 
   const partitionSig = DRAWER_SECTIONS.map(
     (id) => `${id}:${keys[id].shown.join('\0')}=>${keys[id].folded.join('\0')}`,
   ).join('\n')
+  const stateSig = DRAWER_SECTIONS.map(
+    (id) =>
+      `${ready[id] ? '1' : '0'}${sectionOpen[id] ? '1' : '0'}${
+        historyOpen?.[id] === true ? 't' : historyOpen?.[id] === false ? 'f' : 'u'
+      }`,
+  ).join('|')
 
   useEffect(() => {
     return () => {
@@ -102,16 +119,25 @@ function useDrawerAutoPeek(sessionId: string, keys: Record<DrawerSectionId, Draw
         if (timer) clearTimeout(timer)
         delete timersRef.current[id]
       }
-      prevRef.current = { sessionId, map: snapshotPartitions(keys) }
+      prevRef.current = { sessionId, map: snapshotPartitions(keys, ready) }
       setPeekOpen((cur) => (Object.keys(cur).length === 0 ? cur : {}))
       return
     }
 
-    const moved = detectDrawerAutoPeek(prevRef.current.map, keys)
-    prevRef.current = { sessionId, map: snapshotPartitions(keys) }
+    const moved = detectDrawerAutoPeek(prevRef.current.map, keys, {
+      ready,
+      sectionOpen,
+      historyOpen,
+    })
+    prevRef.current = { sessionId, map: snapshotPartitions(keys, ready) }
 
     for (const id of DRAWER_SECTIONS) {
-      if (keys[id].folded.length === 0 && timersRef.current[id]) {
+      const shouldClear =
+        !ready[id] ||
+        !sectionOpen[id] ||
+        historyOpen?.[id] !== undefined ||
+        keys[id].folded.length === 0
+      if (shouldClear && timersRef.current[id]) {
         clearTimeout(timersRef.current[id])
         delete timersRef.current[id]
         setPeekOpen((cur) => (cur[id] ? { ...cur, [id]: false } : cur))
@@ -127,8 +153,8 @@ function useDrawerAutoPeek(sessionId: string, keys: Record<DrawerSectionId, Draw
         setPeekOpen((cur) => (cur[id] ? { ...cur, [id]: false } : cur))
       }, DRAWER_AUTO_PEEK_MS)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- partitionSig tracks all shown/folded key transitions
-  }, [sessionId, partitionSig])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- partitionSig and stateSig track all transition inputs
+  }, [sessionId, partitionSig, stateSig])
 
   const clearPeek = useCallback((id: DrawerSectionId) => {
     const existing = timersRef.current[id]
@@ -242,27 +268,40 @@ export function BoardContent({
   const visibleArtifacts = artifacts.slice(0, BOARD_STATUS_DEFAULT_LIMIT)
   const foldedArtifacts = artifacts.slice(BOARD_STATUS_DEFAULT_LIMIT)
 
-  const { peekOpen, clearPeek } = useDrawerAutoPeek(sessionId, {
-    agents: {
-      shown: liveAgents.map((child) => child.id),
-      folded: endedAgents.map((child) => child.id),
+  const { peekOpen, clearPeek } = useDrawerAutoPeek(
+    sessionId,
+    {
+      agents: {
+        shown: liveAgents.map((child) => child.id),
+        folded: endedAgents.map((child) => child.id),
+      },
+      terminals: {
+        shown: liveTasks.map((task) => task.id),
+        folded: endedTasks.map((task) => task.id),
+      },
+      status: {
+        shown: statusPartition.visible.map((entry) => entry.key),
+        folded: statusPartition.folded.map((entry) => entry.key),
+      },
+      artifacts: {
+        shown: visibleArtifacts.map((artifact) => artifact.artifactId),
+        folded: foldedArtifacts.map((artifact) => artifact.artifactId),
+      },
     },
-    terminals: {
-      shown: liveTasks.map((task) => task.id),
-      folded: endedTasks.map((task) => task.id),
+    {
+      ready: {
+        agents: true,
+        terminals: true,
+        status: summary !== undefined && outputs !== null,
+        artifacts: true,
+      },
+      sectionOpen,
+      historyOpen: historyMap,
     },
-    status: {
-      shown: statusPartition.visible.map((entry) => entry.key),
-      folded: statusPartition.folded.map((entry) => entry.key),
-    },
-    artifacts: {
-      shown: visibleArtifacts.map((artifact) => artifact.artifactId),
-      folded: foldedArtifacts.map((artifact) => artifact.artifactId),
-    },
-  })
+  )
 
   const isDrawerOpen = (section: DrawerSectionId): boolean =>
-    historyMap?.[section] === true || peekOpen[section] === true
+    historyMap?.[section] === true || (sectionOpen[section] && peekOpen[section] === true)
 
   const toggleDrawer = (section: DrawerSectionId): void => {
     const currentlyOpen = isDrawerOpen(section)
