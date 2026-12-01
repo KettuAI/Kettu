@@ -616,6 +616,7 @@
     },
     "unusableRemote": "Unusable remote name: {{remote}}",
     "unusableBranch": "Unusable branch name: {{branch}}",
+    "unusableTag": "Unusable tag name: {{tag}}",
     "discardConflicted": "Not discarding a conflicted file: {{path}}",
     "notRepositoryName": "Not a repository name: {{name}}",
     "noPullRequestUrl": "gh did not print the new pull request's URL",

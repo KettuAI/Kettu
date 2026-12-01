@@ -64,6 +64,7 @@ import {
   push,
   switchBranch,
 } from './operations'
+import { readUnpushedTags } from './push-tags'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
 import { checkStarred, starRepository } from './star'
 import { createRepositorySummaries } from './repositories'
@@ -1429,7 +1430,34 @@ export function createGitService(
             t(upstream.ahead > 0 ? 'git.diverged' : 'git.pullFirst', { upstream: upstream.name }),
           )
         }
-        return push(exec, status.projectPath, branch, to)
+        return push(exec, status.projectPath, branch, { ...to, tags: expected.tags })
+      })
+    },
+
+    async pushTags(projectPath, remote, remoteBranch) {
+      const state = projectFor(projectPath)
+      const status = await knownStatus(state)
+      if (
+        !status.repo ||
+        status.head.detached ||
+        status.head.branch === null ||
+        status.head.oid === null
+      ) {
+        return []
+      }
+      const remotes = await readRemotes(exec, status.projectPath)
+      if (!remotes.some((known) => known.name === remote)) {
+        return []
+      }
+      return readUnpushedTags(exec, status.projectPath, {
+        branch: status.head.branch,
+        remote,
+        remoteBranch: remoteBranch ?? status.head.branch,
+        onRemoteError: (message) =>
+          log(
+            'warn',
+            `${status.projectPath}: ls-remote tags check failed for ${remote}: ${message}`,
+          ),
       })
     },
 
@@ -1449,7 +1477,7 @@ export function createGitService(
       })
     },
 
-    publishBranch(projectPath, remote) {
+    publishBranch(projectPath, remote, tags) {
       return exclusive(projectFor(projectPath), projectPath, async (status) => {
         const branch = checkBranch(status)
         if (status.upstream) {
@@ -1459,7 +1487,12 @@ export function createGitService(
         if (!remotes.some((known) => known.name === remote)) {
           throw new Error(t('git.remoteNotFound', { remote }))
         }
-        return push(exec, status.projectPath, branch, { remote, branch, setUpstream: true })
+        return push(exec, status.projectPath, branch, {
+          remote,
+          branch,
+          setUpstream: true,
+          tags,
+        })
       })
     },
 

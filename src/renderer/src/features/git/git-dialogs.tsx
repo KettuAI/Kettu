@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { GlobalIcon, SquareLock02Icon, Tick02Icon, Upload04Icon } from '@hugeicons/core-free-icons'
+import {
+  GlobalIcon,
+  SquareLock02Icon,
+  Tag01Icon,
+  Tick02Icon,
+  Upload04Icon,
+} from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
   isRepositoryName,
   type GitRemote,
   type GitStatus,
+  type PushTag,
   type RepositoryVisibility,
 } from '@shared/git'
 import { SegmentedControl } from '@renderer/components/segmented-control'
@@ -97,7 +104,7 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
         </DialogContent>
       </Dialog>
       <Dialog open={shown('publishBranch')} onOpenChange={onOpenChange}>
-        <DialogContent finalFocus={returnFocus} showCloseButton={false} className={SHEET_100}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false} className={SHEET_112}>
           {dialog?.kind === 'publishBranch' && (
             <PublishBranchForm status={status} onClose={close} />
           )}
@@ -121,6 +128,7 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
 // The column is capped to the dialog, or a long path in a row would widen it past the dialog.
 const SHEET = 'grid-cols-[minmax(0,1fr)] gap-0 p-0'
 const SHEET_100 = cn(SHEET, 'sm:max-w-100')
+const SHEET_112 = cn(SHEET, 'sm:max-w-112')
 
 function Head({ children }: { children: ReactNode }) {
   return (
@@ -175,7 +183,33 @@ function FailureText({ log }: { log: string }) {
   )
 }
 
-function ConfirmPushDialog({
+function PushTagsSection({ tags }: { tags: readonly PushTag[] }) {
+  const { t } = useTranslation('git')
+  return (
+    <div className="rounded-lg border border-subtle bg-subtle px-3 py-2.5">
+      <div className="text-caption font-medium text-secondary">
+        {t('dialog.pushTags.detected', { count: tags.length })}
+      </div>
+      <ul className="mt-2 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+        {tags.map((tag) => (
+          <li
+            key={tag.name}
+            title={`${tag.name} (${tag.oid.slice(0, 7)})`}
+            className="inline-flex max-w-full items-center gap-1 rounded-full bg-warning-tint px-2 py-0.5 font-mono text-code-sm text-warning ring-1 ring-inset ring-border-subtle"
+          >
+            <Glyph icon={Tag01Icon} size={11} className="shrink-0" />
+            <span className="min-w-0 truncate">{tag.name}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-caption leading-normal text-tertiary">
+        {t('dialog.pushTags.atomicNote')}
+      </p>
+    </div>
+  )
+}
+
+export function ConfirmPushDialog({
   status,
   dialog,
   returnFocus,
@@ -188,31 +222,60 @@ function ConfirmPushDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const confirm = dialog?.kind === 'confirmPush' ? dialog : null
-  // The branch it lands on, which is the default branch, not the one checked out.
   const branch = confirm?.operation.branch ?? ''
+  const remote = confirm?.operation.remote ?? ''
   const count = confirm?.count ?? 0
+  const toDefaultBranch = confirm?.toDefaultBranch ?? true
+  const tags = confirm?.tags ?? []
+  const hasTags = tags.length > 0
+
+  const runPush = (includeTags: boolean): void => {
+    if (!confirm) return
+    onClose()
+    const tagNames = includeTags && hasTags ? tags.map((tag) => tag.name) : undefined
+    void runStep(status.projectPath, {
+      ...confirm.operation,
+      ...(tagNames ? { tags: tagNames } : {}),
+    })
+  }
+
   return (
     <AlertDialog open={!!confirm} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent finalFocus={returnFocus} className="sm:max-w-sm">
+      <AlertDialogContent
+        finalFocus={returnFocus}
+        className={hasTags ? 'sm:max-w-md' : 'sm:max-w-sm'}
+      >
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('dialog.confirmPush.title', { branch })}</AlertDialogTitle>
+          <AlertDialogTitle>
+            {toDefaultBranch
+              ? t('dialog.confirmPush.title', { branch })
+              : t('dialog.confirmPush.tagsTitle', { branch })}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            {count > 0
-              ? t('dialog.confirmPush.description', { branch, count })
-              : t('dialog.confirmPush.descriptionUncounted', { branch })}
+            {toDefaultBranch
+              ? count > 0
+                ? t('dialog.confirmPush.description', { branch, count })
+                : t('dialog.confirmPush.descriptionUncounted', { branch })
+              : t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {hasTags && <PushTagsSection tags={tags} />}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={() => {
-              if (!confirm) return
-              onClose()
-              void runStep(status.projectPath, confirm.operation)
-            }}
-          >
-            {t('dialog.confirmPush.action', { branch })}
-          </AlertDialogAction>
+          {hasTags ? (
+            <>
+              <Button variant="outline" size="dialog" onClick={() => runPush(false)}>
+                {t('dialog.pushTags.pushBranchOnly')}
+              </Button>
+              <AlertDialogAction onClick={() => runPush(true)}>
+                {t('dialog.pushTags.pushWithTags')}
+              </AlertDialogAction>
+            </>
+          ) : (
+            <AlertDialogAction onClick={() => runPush(false)}>
+              {t('dialog.confirmPush.action', { branch })}
+            </AlertDialogAction>
+          )}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -289,33 +352,71 @@ function remoteWhere(remote: GitRemote): string {
   return remote.github ? `github.com/${remote.github.owner}/${remote.github.repo}` : remote.url
 }
 
-function PublishBranchForm({ status, onClose }: { status: GitStatus; onClose: () => void }) {
+/** Unpushed local tags for `branch` missing from `remote`, fetched on demand for publish. */
+function usePushTags(
+  projectPath: string,
+  remote: string | null,
+  branch: string,
+): { tags: PushTag[]; loading: boolean } {
+  const [state, setState] = useState<{
+    key: string | null
+    tags: PushTag[]
+  }>({ key: null, tags: [] })
+  const key = remote && branch ? `${remote}\0${branch}` : null
+
+  useEffect(() => {
+    if (!remote || !branch) return
+    let live = true
+    const currentKey = `${remote}\0${branch}`
+    host('git.pushTags', { projectPath, remote, branch }).then(
+      (tags) => live && setState({ key: currentKey, tags }),
+      () => live && setState({ key: currentKey, tags: [] }),
+    )
+    return () => {
+      live = false
+    }
+  }, [projectPath, remote, branch])
+
+  if (key === null) return { tags: [], loading: false }
+  return { tags: state.key === key ? state.tags : [], loading: state.key !== key }
+}
+
+export function PublishBranchForm({ status, onClose }: { status: GitStatus; onClose: () => void }) {
   const { t } = useTranslation(['git', 'common'])
   const { projectPath } = status
   const branch = status.head.branch ?? ''
   const { remotes, error: loadError } = useRemotes(projectPath)
   const [picked, setPicked] = useState<string | null>(null)
   const remote = picked ?? pushTargetOf(status)?.remote ?? remotes?.[0]?.name ?? null
-  const [busy, setBusy] = useState(false)
+  const { tags, loading: tagsLoading } = usePushTags(projectPath, remote, branch)
+  const [busy, setBusy] = useState<'branch' | 'tags' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const hasTags = !tagsLoading && tags.length > 0
 
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault()
-    if (!remote || busy) return
-    setBusy(true)
+  const submitMode = async (includeTags: boolean): Promise<void> => {
+    if (!remote || busy !== null || tagsLoading) return
+    const selectedTags = includeTags && tags.length > 0 ? tags.map((tag) => tag.name) : undefined
+    setBusy(selectedTags ? 'tags' : 'branch')
     setError(null)
     const done = await runStep(
       projectPath,
-      { kind: 'publishBranch', remote },
+      { kind: 'publishBranch', remote, ...(selectedTags ? { tags: selectedTags } : {}) },
       { quietFailure: true },
     )
-    setBusy(false)
+    setBusy(null)
     if (done) onClose()
     else setError(useGitStore.getState().failed[projectPath]?.log ?? '')
   }
 
+  const submit = (event: FormEvent): void => {
+    event.preventDefault()
+    void submitMode(hasTags)
+  }
+
+  const errorKind = error !== null ? failureOf(error) : null
+
   return (
-    <form className="contents" onSubmit={(event) => void submit(event)}>
+    <form className="contents" onSubmit={submit}>
       <Head>{t('dialog.publishBranch.title', { branch })}</Head>
       <Body>
         <p className="text-control leading-normal text-secondary">
@@ -333,7 +434,11 @@ function PublishBranchForm({ status, onClose }: { status: GitStatus; onClose: ()
           <Select
             value={remote}
             items={(remotes ?? []).map((r) => ({ value: r.name, label: r.name }))}
-            onValueChange={(next) => next && setPicked(next as string)}
+            onValueChange={(next) => {
+              if (!next) return
+              setPicked(next as string)
+              setError(null)
+            }}
           >
             <SelectTrigger
               id="publish-remote"
@@ -357,20 +462,65 @@ function PublishBranchForm({ status, onClose }: { status: GitStatus; onClose: ()
             </SelectContent>
           </Select>
         )}
-        {error !== null && <FailureText log={error} />}
+        {tagsLoading && (
+          <p className="mt-2.5 inline-flex items-center gap-1.5 text-caption text-tertiary">
+            <Spinner className="size-3" />
+            {t('dialog.pushTags.checking')}
+          </p>
+        )}
+        {hasTags && (
+          <div className="mt-3">
+            <PushTagsSection tags={tags} />
+          </div>
+        )}
+        {error !== null &&
+          (errorKind === 'atomicUnsupported' ? (
+            <p
+              role="alert"
+              className="mt-3 text-small leading-normal text-danger [overflow-wrap:anywhere]"
+              title={error}
+            >
+              {t('failure.atomicUnsupported', { operation: t('failure.operation.publish') })}
+            </p>
+          ) : (
+            <FailureText log={error} />
+          ))}
       </Body>
       <Foot>
         <DialogClose render={<Button variant="outline" size="compact" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" size="compact" disabled={!remote || busy}>
-          {busy ? (
-            <Spinner data-icon="inline-start" />
-          ) : (
-            <Glyph icon={Upload04Icon} data-icon="inline-start" />
-          )}
-          {t('dialog.publishBranch.action')}
-        </Button>
+        {hasTags ? (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="compact"
+              disabled={!remote || busy !== null}
+              onClick={() => void submitMode(false)}
+            >
+              {busy === 'branch' && <Spinner data-icon="inline-start" />}
+              {t('dialog.pushTags.publishBranchOnly')}
+            </Button>
+            <Button type="submit" size="compact" disabled={!remote || busy !== null}>
+              {busy === 'tags' ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <Glyph icon={Upload04Icon} data-icon="inline-start" />
+              )}
+              {t('dialog.pushTags.publishWithTags')}
+            </Button>
+          </>
+        ) : (
+          <Button type="submit" size="compact" disabled={!remote || busy !== null || tagsLoading}>
+            {busy !== null ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <Glyph icon={Upload04Icon} data-icon="inline-start" />
+            )}
+            {t('dialog.publishBranch.action')}
+          </Button>
+        )}
       </Foot>
     </form>
   )

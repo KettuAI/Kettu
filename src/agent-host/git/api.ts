@@ -15,6 +15,7 @@ import type {
   PullRequest,
   PullRequestStackLookup,
   PullRequestState,
+  PushTag,
   ReferenceLookup,
   RepositoryReferenceSearchResult,
   RepositorySummary,
@@ -69,9 +70,17 @@ export interface GitServiceApi {
   pull(projectPath: string): Promise<GitOperation>
   /**
    * Pushes the branch to the status's `push` target, which must still be `expected`, the target
-   * the interface showed and asked about.
+   * the interface showed and asked about. Optional `tags` are pushed atomically with the branch.
    */
-  push(projectPath: string, expected: { remote: string; branch: string }): Promise<GitOperation>
+  push(
+    projectPath: string,
+    expected: { remote: string; branch: string; tags?: string[] },
+  ): Promise<GitOperation>
+  /**
+   * On-demand lookup of local tags (lightweight and annotated) pointing to unpushed commits on
+   * the current branch that do not yet exist on `remote`.
+   */
+  pushTags(projectPath: string, remote: string, branch?: string): Promise<PushTag[]>
   /** Creates a GitHub repository for a folder that has no remote, and pushes to it. */
   publish(
     projectPath: string,
@@ -81,7 +90,7 @@ export interface GitServiceApi {
   /** `git switch` to a local branch, or a new one from HEAD; refused amid a merge or conflict. */
   switchBranch(projectPath: string, branch: string, create: boolean): Promise<GitOperation>
   /** Pushes a branch that has no upstream to `remote` under its own name, and tracks it. */
-  publishBranch(projectPath: string, remote: string): Promise<GitOperation>
+  publishBranch(projectPath: string, remote: string, tags?: string[]): Promise<GitOperation>
   /**
    * Commits the working tree state of the changed files at `paths`, relative to the repository
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.

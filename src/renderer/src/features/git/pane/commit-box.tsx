@@ -151,7 +151,7 @@ export function CommitBox({
     }
     updateCommitBox(projectPath, { ...EMPTY_BOX })
     setLeftOut(projectPath, afterCommit(files, leftOut, paths))
-    if (then !== 'commit') pushNow(projectPath)
+    if (then !== 'commit') void pushNow(projectPath)
     if (then === 'pullRequest') setGitPaneTab(panel, 'pr')
   }
   // Mod+Enter does what the box was opened for: a commit, or Commit and push.
