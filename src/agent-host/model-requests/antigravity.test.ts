@@ -270,12 +270,6 @@ describe('antigravityModelRequests', () => {
         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
         CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
       `)
-      const genChat = Buffer.concat([
-        fB(11, Buffer.concat([fV(1, 1), fV(2, 250_000_000)])), // TTFT = 1.25s
-        fB(12, Buffer.concat([fV(1, 3), fV(2, 500_000_000)])), // Stream = 3.50s
-        fS(19, 'gemini-4-neon'),
-      ])
-      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(10, fB(1, genChat))
       const stepUsage = Buffer.concat([
         fV(2, 1_000),
         fV(3, 600),
@@ -284,6 +278,13 @@ describe('antigravityModelRequests', () => {
         fV(9, 240),
         fV(10, 360),
       ])
+      const genChat = Buffer.concat([
+        fB(4, stepUsage),
+        fB(11, Buffer.concat([fV(1, 1), fV(2, 250_000_000)])), // TTFT = 1.25s
+        fB(12, Buffer.concat([fV(1, 3), fV(2, 500_000_000)])), // Stream = 3.50s
+        fS(19, 'gemini-4-neon'),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(10, fB(1, genChat))
       const retry = Buffer.concat([fS(3, 'overloaded'), fV(5, 429), fB(7, fV(1, 2))])
       const stepMeta = Buffer.concat([
         fB(7, fV(1, Math.floor(Date.parse('2026-11-25T10:00:06Z') / 1000))),
@@ -317,5 +318,325 @@ describe('antigravityModelRequests', () => {
     const summary = await reader.summary(target(sessionId))
     expect(summary?.requests).toBe(2)
     expect(summary?.tokens?.reasoning).toBe(240)
+  })
+
+  it('recovers step-1 metrics from omitted genIdx=0 and blocks CHECKPOINT from reading next step gen_metadata', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const home = await mkdtemp(path.join(os.tmpdir(), 'agy-req-3338-'))
+    tempDirs.push(home)
+    const sessionId = '44444444-4444-4444-4444-444444444444'
+    await makeTranscript(home, sessionId, [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-11-25T10:00:00Z',
+        content: 'Start task',
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-11-25T10:00:01Z',
+        model: 'MODEL_PLACEHOLDER_M999',
+        input_tokens: 1_000,
+        cache_read_tokens: 0,
+        output_tokens: 400,
+        content: 'First reply',
+      },
+      {
+        step_index: 2,
+        type: 'CHECKPOINT',
+        status: 'DONE',
+        created_at: '2026-11-25T10:01:00Z',
+        input_tokens: 900,
+        cache_read_tokens: 10_000,
+        output_tokens: 1_975,
+        content: '# Compaction summary',
+      },
+      {
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-11-25T10:01:30Z',
+        model: 'claude-opus-5-5-high',
+        input_tokens: 1_200,
+        cache_read_tokens: 3_000,
+        output_tokens: 707,
+        content: 'Post compaction reply',
+      },
+    ])
+
+    const varint = (v: number): Buffer => {
+      let n = BigInt(v)
+      const out: number[] = []
+      do {
+        let b = Number(n & 0x7fn)
+        n >>= 7n
+        if (n > 0n) b |= 0x80
+        out.push(b)
+      } while (n > 0n)
+      return Buffer.from(out)
+    }
+    const fV = (f: number, v: number) => Buffer.concat([varint((f << 3) | 0), varint(v)])
+    const fB = (f: number, p: Buffer) => Buffer.concat([varint((f << 3) | 2), varint(p.length), p])
+    const fS = (f: number, s: string) => fB(f, Buffer.from(s, 'utf8'))
+
+    const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(convDir, { recursive: true })
+    const db = new DatabaseSync(path.join(convDir, `${sessionId}.db`))
+    try {
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `)
+      // gen_metadata[0] belongs to step 1 (proto3 omits genMetadataIdx=0 on step 1).
+      const gen0Usage = Buffer.concat([
+        fV(1, 1999),
+        fV(2, 1_000),
+        fV(3, 400),
+        fV(5, 0),
+        fS(7, 'req-first'),
+        fV(9, 120),
+      ])
+      const gen0Chat = Buffer.concat([
+        fV(3, 1999),
+        fB(4, gen0Usage),
+        fB(11, Buffer.concat([fV(1, 1), fV(2, 100_000_000)])), // TTFT = 1.10s
+        fB(12, Buffer.concat([fV(1, 2), fV(2, 200_000_000)])), // Stream = 2.20s
+        fB(17, Buffer.concat([fS(3, 'retry'), fV(5, 503), fB(7, fV(1, 1))])),
+        fS(19, 'gemini-5-krypton'),
+        fB(20, Buffer.concat([fS(1, 'model_enum'), fS(2, 'MODEL_PLACEHOLDER_M999')])),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, fB(1, gen0Chat))
+
+      // gen_metadata[1] belongs to step 3; CHECKPOINT step 2 also records genMetadataIdx=1.
+      const gen1Usage = Buffer.concat([
+        fV(1, 1402),
+        fV(2, 1_200),
+        fV(3, 707),
+        fV(5, 3_000),
+        fS(7, 'req-third'),
+        fV(9, 310),
+      ])
+      const gen1Chat = Buffer.concat([
+        fV(3, 1402),
+        fB(4, gen1Usage),
+        fB(11, Buffer.concat([fV(1, 5), fV(2, 130_000_000)])), // TTFT = 5.13s
+        fB(12, Buffer.concat([fV(1, 3), fV(2, 810_000_000)])), // Stream = 3.81s
+        fB(17, Buffer.concat([fS(3, 'rate limit'), fV(5, 429), fB(7, fV(1, 3))])),
+        fS(19, 'claude-opus-5-5-high'),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, fB(1, gen1Chat))
+
+      // Step 1 omits genMetadataIdx (proto3 default 0).
+      const step1Meta = Buffer.concat([
+        fB(
+          9,
+          Buffer.concat([
+            fV(1, 1999),
+            fV(2, 1_000),
+            fV(3, 400),
+            fV(5, 0),
+            fS(7, 'req-first'),
+            fV(9, 120),
+          ]),
+        ),
+        fB(20, Buffer.concat([fV(2, 1), fS(4, sessionId)])),
+      ])
+      // Step 2 (CHECKPOINT) points genMetadataIdx=1 to step 3's gen_metadata, with its own requestId and M999 model.
+      const step2Meta = Buffer.concat([
+        fB(
+          9,
+          Buffer.concat([
+            fV(1, 1999),
+            fV(2, 900),
+            fV(3, 1_975),
+            fV(5, 10_000),
+            fS(7, 'req-checkpoint'),
+          ]),
+        ),
+        fB(20, Buffer.concat([fV(2, 2), fV(3, 1), fS(4, sessionId)])),
+      ])
+      // Step 3 matches gen_metadata[1].
+      const step3Meta = Buffer.concat([
+        fB(
+          9,
+          Buffer.concat([
+            fV(1, 1402),
+            fV(2, 1_200),
+            fV(3, 707),
+            fV(5, 3_000),
+            fS(7, 'req-third'),
+            fV(9, 310),
+          ]),
+        ),
+        fB(20, Buffer.concat([fV(2, 3), fV(3, 1), fS(4, sessionId)])),
+      ])
+      const ins = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+      ins.run(1, 15, 3, step1Meta)
+      ins.run(2, 23, 3, step2Meta)
+      ins.run(3, 15, 3, step3Meta)
+    } finally {
+      db.close()
+    }
+
+    const reader = antigravityModelRequests({ home })
+    const page = await reader.page(target(sessionId), null)
+    const [step1, checkpoint, step3] = page!.turns[0]!.requests
+
+    // Step 1 must recover TTFT, Stream, Retries, and resolved model from gen_metadata[0].
+    expect(step1?.model).toBe('gemini-5-krypton')
+    expect(step1?.requestId).toBe('req-first')
+    expect(step1?.params).toEqual([
+      { name: 'TTFT', value: '1.10s' },
+      { name: 'Stream', value: '2.20s' },
+      { name: 'Retries', value: '1 \u00b7 code 503 \u00b7 +1.00s' },
+    ])
+
+    // CHECKPOINT must NOT borrow step 3's TTFT/Stream/Retries/thinking/model.
+    expect(checkpoint?.model).toBe('gemini-5-krypton')
+    expect(checkpoint?.requestId).toBe('req-checkpoint')
+    expect(checkpoint?.tokens.reasoning).toBeNull()
+    expect(checkpoint?.params).toEqual([{ name: 'type', value: 'compaction' }])
+
+    // Step 3 must receive its own gen_metadata[1] metrics.
+    expect(step3?.model).toBe('claude-opus-5-5-high')
+    expect(step3?.requestId).toBe('req-third')
+    expect(step3?.params).toEqual([
+      { name: 'TTFT', value: '5.13s' },
+      { name: 'Stream', value: '3.81s' },
+      { name: 'Retries', value: '1 \u00b7 code 429 \u00b7 +3.00s' },
+    ])
+  })
+
+  it('resolves a page-leading CHECKPOINT via full-DB dynamic placeholder map before neighbor fallback', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const home = await mkdtemp(path.join(os.tmpdir(), 'agy-req-3338-page-'))
+    tempDirs.push(home)
+    const sessionId = '77777777-7777-7777-7777-777777777777'
+    await makeTranscript(home, sessionId, [
+      {
+        step_index: 10,
+        type: 'CHECKPOINT',
+        status: 'DONE',
+        created_at: '2026-11-25T10:01:00Z',
+        input_tokens: 900,
+        cache_read_tokens: 10_000,
+        output_tokens: 1_200,
+        content: '# Compaction summary',
+      },
+      {
+        step_index: 11,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-11-25T10:01:30Z',
+        model: 'claude-opus-5-5-high',
+        input_tokens: 1_200,
+        cache_read_tokens: 3_000,
+        output_tokens: 500,
+        content: 'Switched model reply',
+      },
+    ])
+
+    const varint = (v: number): Buffer => {
+      let n = BigInt(v)
+      const out: number[] = []
+      do {
+        let b = Number(n & 0x7fn)
+        n >>= 7n
+        if (n > 0n) b |= 0x80
+        out.push(b)
+      } while (n > 0n)
+      return Buffer.from(out)
+    }
+    const fV = (f: number, v: number) => Buffer.concat([varint((f << 3) | 0), varint(v)])
+    const fB = (f: number, p: Buffer) => Buffer.concat([varint((f << 3) | 2), varint(p.length), p])
+    const fS = (f: number, s: string) => fB(f, Buffer.from(s, 'utf8'))
+
+    const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(convDir, { recursive: true })
+    const db = new DatabaseSync(path.join(convDir, `${sessionId}.db`))
+    try {
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `)
+      // Earlier gen_metadata[0] from a previous page defines M999 -> gemini-5-krypton.
+      const gen0Chat = Buffer.concat([
+        fV(3, 1999),
+        fB(
+          4,
+          Buffer.concat([fV(1, 1999), fV(2, 500), fV(3, 100), fV(5, 0), fS(7, 'req-earlier-page')]),
+        ),
+        fS(19, 'gemini-5-krypton'),
+        fB(20, Buffer.concat([fS(1, 'model_enum'), fS(2, 'MODEL_PLACEHOLDER_M999')])),
+      ])
+      // gen_metadata[5] belongs to step 11 (new model after compaction).
+      const gen5Chat = Buffer.concat([
+        fV(3, 1402),
+        fB(
+          4,
+          Buffer.concat([
+            fV(1, 1402),
+            fV(2, 1_200),
+            fV(3, 500),
+            fV(5, 3_000),
+            fS(7, 'req-step-11'),
+          ]),
+        ),
+        fS(19, 'claude-opus-5-5-high'),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, fB(1, gen0Chat))
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(5, fB(1, gen5Chat))
+
+      const ins = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+      // Step 10 (CHECKPOINT at top of page): points genMetadataIdx=5 to step 11, uses M999.
+      ins.run(
+        10,
+        23,
+        3,
+        Buffer.concat([
+          fB(
+            9,
+            Buffer.concat([
+              fV(1, 1999),
+              fV(2, 900),
+              fV(3, 1_200),
+              fV(5, 10_000),
+              fS(7, 'req-cp-10'),
+            ]),
+          ),
+          fB(20, Buffer.concat([fV(2, 10), fV(3, 5), fS(4, sessionId)])),
+        ]),
+      )
+      ins.run(
+        11,
+        15,
+        3,
+        Buffer.concat([
+          fB(
+            9,
+            Buffer.concat([
+              fV(1, 1402),
+              fV(2, 1_200),
+              fV(3, 500),
+              fV(5, 3_000),
+              fS(7, 'req-step-11'),
+            ]),
+          ),
+          fB(20, Buffer.concat([fV(2, 11), fV(3, 5), fS(4, sessionId)])),
+        ]),
+      )
+    } finally {
+      db.close()
+    }
+
+    const reader = antigravityModelRequests({ home })
+    const page = await reader.page(target(sessionId), null)
+    const [checkpoint, reply] = page!.turns[0]!.requests
+    // Must resolve from gen_metadata[0] dynamic map instead of inheriting step 11's switched model.
+    expect(checkpoint?.model).toBe('gemini-5-krypton')
+    expect(checkpoint?.params).toEqual([{ name: 'type', value: 'compaction' }])
+    expect(reply?.model).toBe('claude-opus-5-5-high')
   })
 })
