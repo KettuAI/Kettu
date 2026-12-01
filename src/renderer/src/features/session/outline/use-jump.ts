@@ -116,6 +116,7 @@ export function useJumpToMessage(
       const timer = setTimeout(() => {
         if (current()) setWaiting(target.entryId)
       }, SPINNER_AFTER_MS)
+      let resolvedKey: string
       try {
         const hasEntry = (): boolean =>
           useThreadsStore.getState().replicas[sessionId]?.state?.byId[target.entryId] !== undefined
@@ -131,7 +132,7 @@ export function useJumpToMessage(
           }
         }
         if (!hasEntry()) return false
-        await jumps.reveal(target.entryId)
+        resolvedKey = (await jumps.reveal(target.entryId)) ?? target.entryId
       } finally {
         clearTimeout(timer)
         if (current()) setWaiting(null)
@@ -140,7 +141,7 @@ export function useJumpToMessage(
       options.onRevealed?.()
       jumps.hold(true)
       try {
-        return await settle(view, column, target.entryId, options.instant ?? false, current)
+        return await settle(view, column, resolvedKey, options.instant ?? false, current)
       } finally {
         if (current()) jumps.hold(false)
       }

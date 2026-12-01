@@ -84,7 +84,7 @@ export const ToolCard = memo(function ToolCard({
   if (entry.elicitation) {
     return (
       <div ref={ref} className={cn('min-w-0', animation)}>
-        <ElicitationSettled entry={entry} />
+        <ElicitationSettled sessionId={sessionId} entry={entry} />
       </div>
     )
   }

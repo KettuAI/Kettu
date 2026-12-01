@@ -56,6 +56,7 @@ import { TurnStatus } from './turn-status'
 import {
   buildItems,
   estimateOf,
+  findItemForEntry,
   lastSent,
   replyKeys,
   signatureOf,
@@ -383,8 +384,8 @@ function hasPendingReveal(sessionId: string): boolean {
 
 /** What a jump in the outline needs of the thread. */
 export interface ThreadJumps {
-  /** Resolves once the item `key` is rendered. */
-  reveal(key: string): Promise<void>
+  /** Resolves with the rendered top-level item key once `key` (or the run/group holding it) is rendered. */
+  reveal(key: string): Promise<string | void>
   /**
    * Holds the rendering of older items and the loading of older pages while a jump's scroll
    * settles: either would prepend items and cut the scroll short.
@@ -594,8 +595,8 @@ export const Thread = memo(function Thread({
     order,
     returnTo && returnAt >= 0 ? returnStart(items, returnTo, returnAt) : items.length,
   )
-  const revealing = useRef<{ key: string; resolve: () => void } | null>(null)
-  const [, setRevealTick] = useState(0)
+  const revealing = useRef<{ key: string; resolve: (itemKey?: string) => void } | null>(null)
+  const [revealTick, setRevealTick] = useState(0)
   // A jump far back (or returning mid-thread) renders a window's worth from its target; the items
   // past that window, from `start` up to `end`, hold their estimated height and render a window's
   // worth at a time in transitions, nearest the target first.
@@ -614,18 +615,31 @@ export const Thread = memo(function Thread({
     },
     [sessionId, items, shownFrom, showFrom],
   )
+  const [pinnedKey, setPinnedKey] = useState<string | null>(null)
   useEffect(() => {
+    void revealTick
     const waiting = revealing.current
     if (!waiting) return
-    const index = items.findIndex((item) => item.key === waiting.key)
-    if (index < 0) return
+    const index = findItemForEntry(items, waiting.key)
+    if (index < 0) {
+      if (allOrder?.includes(waiting.key)) {
+        revealing.current = null
+        waiting.resolve(undefined)
+      }
+      return
+    }
+    const itemKey = items[index]!.key
+    if (pinnedKey !== itemKey) {
+      setPinnedKey(itemKey)
+      return
+    }
     if (shownFrom > index) {
       revealFrom(index)
       return
     }
     revealing.current = null
-    waiting.resolve()
-  })
+    waiting.resolve(itemKey)
+  }, [items, pinnedKey, shownFrom, allOrder, revealFrom, revealTick])
   const gapStart = gap ? items.findIndex((item) => item.key === gap.start) : -1
   const gapEnd = gap ? items.findIndex((item) => item.key === gap.end) : -1
   const gapOpen = gapStart >= 0 && gapStart < gapEnd
@@ -643,7 +657,6 @@ export const Thread = memo(function Thread({
     const next = windowEnd(items, gapStart, gapEnd, byId)
     startTransition(() => setGap(next < gapEnd ? { start: items[next]!.key, end: gap.end } : null))
   }, [sessionId, gap, gapOpen, gapStart, gapEnd, items, returnPositioned])
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null)
   const jumps = useMemo<ThreadJumps>(
     () => ({
       reveal: (key) =>

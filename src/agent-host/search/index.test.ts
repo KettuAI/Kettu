@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -81,6 +81,45 @@ describe.each([{ fts: true }, { fts: false }])('the search index (fts: $fts)', (
     expect(index.findIn('s1', ['cafe', 'thanks'], 10).matches).toEqual([])
     expect(index.findIn('missing', ['cafe'], 10).matches).toEqual([])
     expect(index.findIn('s1', [], 10)).toEqual({ matches: [], capped: false })
+    index.close()
+  })
+
+  it('keeps in-session-only rows out of global search while transitioning global flags cleanly', () => {
+    const index = open()
+    fill(index, 's1', 10, [
+      message(0, 'Discuss migration strategy', 'user'),
+      { ...message(1, 'bash output ENOENT_MARKER'), global: false },
+      message(2, 'Plan card BLUEPRINT_MARKER'),
+    ])
+
+    // Both plan card and ordinary tool output are found inside the session.
+    expect(index.findIn('s1', ['enoent_marker'], 10).matches.map((m) => m.pos)).toEqual([1])
+    expect(index.findIn('s1', ['blueprint_marker'], 10).matches.map((m) => m.pos)).toEqual([2])
+    // Global search includes plan cards but omits ordinary tool rows.
+    expect(find(index, 'BLUEPRINT_MARKER')).toEqual([['s1', 2, 1]])
+    expect(find(index, 'ENOENT_MARKER')).toEqual([])
+
+    // Promoting an in-session row to global (e.g., a tool call turning into a plan card)
+    // adds it to FTS, and demoting removes it cleanly without corrupting FTS triggers.
+    index.apply(
+      's1',
+      { upserts: [{ ...message(1, 'Promoted plan PROMOTED_TOKEN'), global: true }], removed: [] },
+      { from: 10, to: 11 },
+    )
+    expect(find(index, 'PROMOTED_TOKEN')).toEqual([['s1', 1, 1]])
+    expect(index.findIn('s1', ['promoted_token'], 10).matches.map((m) => m.pos)).toEqual([1])
+
+    index.apply(
+      's1',
+      { upserts: [{ ...message(1, 'Demoted tool DEMOTED_TOKEN'), global: false }], removed: [] },
+      { from: 11, to: 12 },
+    )
+    expect(find(index, 'PROMOTED_TOKEN')).toEqual([])
+    expect(find(index, 'DEMOTED_TOKEN')).toEqual([])
+    expect(index.findIn('s1', ['demoted_token'], 10).matches.map((m) => m.pos)).toEqual([1])
+
+    index.apply('s1', { upserts: [], removed: [1] }, { from: 12, to: 13 })
+    expect(index.findIn('s1', ['demoted_token'], 10).matches).toEqual([])
     index.close()
   })
 
@@ -246,5 +285,22 @@ describe('reading the search index from another connection', () => {
     expect(find(reader, 'late')).toEqual([['s1', 0, 1]])
     reader.close()
     writer.close()
+  })
+
+  it('removes obsolete index format files without touching the current index file', () => {
+    const file = tempFile()
+    const dir = path.dirname(file)
+    const legacy = path.join(dir, 'search-1.db')
+    const legacyWal = `${legacy}-wal`
+    writeFileSync(legacy, 'old')
+    writeFileSync(legacyWal, 'old-wal')
+
+    const current = SearchIndex.open(file, log)
+    SearchIndex.removeObsolete(dir)
+
+    expect(existsSync(legacy)).toBe(false)
+    expect(existsSync(legacyWal)).toBe(false)
+    expect(existsSync(file)).toBe(true)
+    current.close()
   })
 })

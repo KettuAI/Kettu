@@ -23,6 +23,7 @@ export interface ThoughtSummaryViewProps {
   maxHeight: number
   defaultOpen?: boolean
   resetKey?: string
+  forceOpenNonce?: number
   className?: string
   /** Test hook for overriding the RPC requester. */
   requester?: ThoughtTranslateRequester
@@ -40,6 +41,7 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
   maxHeight,
   defaultOpen = false,
   resetKey,
+  forceOpenNonce = 0,
   className,
   requester,
 }: ThoughtSummaryViewProps) {
@@ -184,9 +186,10 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
             maxHeight={maxHeight}
             defaultOpen={defaultOpen}
             resetKey={resetKey}
+            forceOpenNonce={forceOpenNonce}
             buttonClassName="-mx-1.5"
           >
-            <div className="min-w-0">
+            <div data-search-body="" className="min-w-0">
               <Markdown
                 markdown={displayedMarkdown}
                 streaming={showingTranslation ? false : streaming}

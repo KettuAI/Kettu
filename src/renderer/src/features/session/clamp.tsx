@@ -63,6 +63,7 @@ export function Clamp({
   less,
   defaultOpen = false,
   resetKey,
+  forceOpenNonce = 0,
   children,
   className,
   buttonClassName,
@@ -76,6 +77,8 @@ export function Clamp({
   defaultOpen?: boolean
   /** Resets open state to `defaultOpen` when changed (e.g. a setting preference). */
   resetKey?: string
+  /** Positive nonce that forces the clamp open when search jumps into this entry. */
+  forceOpenNonce?: number
   children: ReactNode
   className?: string
   buttonClassName?: string
@@ -83,13 +86,18 @@ export function Clamp({
   const { t } = useTranslation('session')
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, setOpen] = useState(defaultOpen || forceOpenNonce > 0)
   const [seenKey, setSeenKey] = useState(resetKey)
   const [seenDefault, setSeenDefault] = useState(defaultOpen)
+  const [seenForce, setSeenForce] = useState(forceOpenNonce)
   if (resetKey !== seenKey || defaultOpen !== seenDefault) {
     setSeenKey(resetKey)
     setSeenDefault(defaultOpen)
-    setOpen(defaultOpen)
+    setOpen(defaultOpen || forceOpenNonce > 0)
+  }
+  if (forceOpenNonce !== seenForce) {
+    setSeenForce(forceOpenNonce)
+    if (forceOpenNonce > 0) setOpen(true)
   }
 
   useLayoutEffect(() => {
