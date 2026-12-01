@@ -44,7 +44,7 @@ import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { AppStateStore } from './app-state'
-import { applyAppIcon, initAppIcon } from './app-icon'
+import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { dispatchRemoteBotSession, listRemoteBotTargets } from './bot-remote-dispatch'
@@ -177,8 +177,6 @@ import {
   WindowStateStore,
 } from './window'
 
-// Must match appId in electron-builder.yml so Windows groups taskbar entries correctly.
-const APP_USER_MODEL_ID = 'sh.kettu.app'
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
 
@@ -237,7 +235,7 @@ async function start(): Promise<void> {
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
   const wasOpenedAtLogin =
     process.platform === 'darwin' ? app.getLoginItemSettings().wasOpenedAtLogin : false
-  initAppIcon(appWindows)
+  initAppIcon(appWindows, { onWindowTaskbarChanged: applyBadgeTo })
   // The session holding the computer, which the overlay draws and the Computer pane shows.
   let computerHold: ComputerHold | null = null
   // The window's page only: the menu bar panel's needs no clipboard.
