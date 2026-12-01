@@ -5,8 +5,11 @@ import {
   ConfigValueError,
   FAST_ID,
   fastTier,
+  findModel,
   initialServiceTier,
   modelSpeedTiers,
+  peerSpeedOptionId,
+  resolveCrossSpeedOption,
   resolveServiceTier,
   SERVICE_TIER_ID,
   serviceTierParam,
@@ -213,5 +216,34 @@ describe('codex speed tiers config', () => {
     expect(serviceTierParam({ serviceTier: 'ultrafast' }, MULTI_TIER_MODEL)).toBe('ultrafast')
     // Ultrafast is unsupported on a Fast-only model, so omit instead of sending an invalid tier.
     expect(serviceTierParam({ serviceTier: 'ultrafast' }, FAST_ONLY_MODEL)).toBeUndefined()
+  })
+
+  it('matches models by id or underlying model slug and resolves cross-form speed options', () => {
+    const aliased: Model = { ...FAST_ONLY_MODEL, id: 'custom-alias', model: 'gpt-6.1-sol-slug' }
+    expect(findModel([aliased], 'gpt-6.1-sol-slug')).toEqual(aliased)
+    expect(peerSpeedOptionId(SERVICE_TIER_ID)).toBe(FAST_ID)
+    expect(peerSpeedOptionId(FAST_ID)).toBe(SERVICE_TIER_ID)
+    expect(peerSpeedOptionId('model')).toBeNull()
+
+    const fastConfig = buildConfig(baseSettings(FAST_ONLY_MODEL.id, null), MODELS)
+    expect(resolveCrossSpeedOption(fastConfig, SERVICE_TIER_ID, 'priority')).toMatchObject({
+      option: { id: FAST_ID },
+      value: true,
+    })
+    expect(resolveCrossSpeedOption(fastConfig, SERVICE_TIER_ID, 'default')).toMatchObject({
+      option: { id: FAST_ID },
+      value: false,
+    })
+    expect(resolveCrossSpeedOption(fastConfig, SERVICE_TIER_ID, 'ultrafast')).toBeNull()
+
+    const multiConfig = buildConfig(baseSettings(MULTI_TIER_MODEL.id, null), MODELS)
+    expect(resolveCrossSpeedOption(multiConfig, FAST_ID, true)).toMatchObject({
+      option: { id: SERVICE_TIER_ID },
+      value: 'priority',
+    })
+    expect(resolveCrossSpeedOption(multiConfig, FAST_ID, false)).toMatchObject({
+      option: { id: SERVICE_TIER_ID },
+      value: STANDARD_SERVICE_TIER,
+    })
   })
 })

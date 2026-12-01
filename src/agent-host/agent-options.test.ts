@@ -164,6 +164,47 @@ describe('the models an agent keeps for its model menu', () => {
     options.started('claude-code', [modelOption('default')], '/repo')
     expect(options.get('claude-code')).toMatchObject({ pinned: ['sonnet'], recent: ['haiku'] })
   })
+
+  it('clears the peer Codex speed key when remembering service-tier or fast-mode', () => {
+    const { options } = store()
+    const speedSelect: ConfigOption = {
+      id: 'service-tier',
+      name: 'Speed',
+      category: 'model_config',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Standard' },
+        { value: 'priority', name: 'Fast' },
+        { value: 'ultrafast', name: 'Ultrafast' },
+      ],
+    }
+    const fastToggle: ConfigOption = {
+      id: 'fast-mode',
+      name: 'Fast mode',
+      category: 'model_config',
+      type: 'boolean',
+      value: false,
+    }
+    options.started('codex', [modelOption('default'), speedSelect], '/repo')
+    options.chose('codex', speedSelect, 'priority', [
+      modelOption('default'),
+      { ...speedSelect, value: 'priority' },
+    ])
+    expect(options.rememberedOf('codex')).toEqual({ 'service-tier': 'priority' })
+
+    options.chose('codex', fastToggle, true, [
+      modelOption('default'),
+      { ...fastToggle, value: true },
+    ])
+    expect(options.rememberedOf('codex')).toEqual({ 'fast-mode': true })
+
+    options.chose('codex', speedSelect, 'ultrafast', [
+      modelOption('default'),
+      { ...speedSelect, value: 'ultrafast' },
+    ])
+    expect(options.rememberedOf('codex')).toEqual({ 'service-tier': 'ultrafast' })
+  })
 })
 
 describe('parseAgentOptionsFile', () => {

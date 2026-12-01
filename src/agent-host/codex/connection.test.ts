@@ -35,6 +35,7 @@ import {
 } from '../testing/fake-app-server'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, userInputs } from './connection'
+import type { Model } from './protocol'
 import {
   isSubagentNotification,
   unwrapSubagentNotification,
@@ -3564,5 +3565,108 @@ describe('inter-session notifications', () => {
     }))
     const listed = await connection.listSessions('/project', null)
     expect(listed.sessions[0]?.title).toBe('Worker update')
+  })
+
+  it('requests hidden models on model/list so hidden active models keep speed tiers and falls back on older servers', async () => {
+    const hiddenModel: Model = {
+      id: 'gpt-reserve',
+      model: 'gpt-reserve-slug',
+      displayName: 'gpt-reserve',
+      description: 'Hidden reserve model',
+      hidden: true,
+      supportedReasoningEfforts: [{ reasoningEffort: 'high', description: 'Deep' }],
+      defaultReasoningEffort: 'high',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '2x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest speed' },
+      ],
+      isDefault: false,
+    }
+    const { server, connection } = await connect()
+    server.on('model/list', (params) => ({
+      data: params.includeHidden ? [...FAKE_MODELS, hiddenModel] : FAKE_MODELS,
+      nextCursor: null,
+    }))
+    server.on('thread/start', () =>
+      threadResponse('thread-hidden-model', { model: 'gpt-reserve-slug', serviceTier: 'default' }),
+    )
+
+    const opened = await connection.newSession('/project')
+    expect(server.sent('model/list')[0]).toMatchObject({ includeHidden: true })
+    expect(
+      opened.config.find((o) => o.id === 'service-tier')?.choices?.map((c) => c.value),
+    ).toEqual(['default', 'priority', 'ultrafast'])
+    // Hidden models stay out of the picker choices except as the active selection.
+    expect(opened.config.find((o) => o.id === 'reasoning_effort')?.value).toBe('high')
+
+    // Older servers rejecting includeHidden with -32602 fall back to omitting it.
+    const older = await connect()
+    let calls = 0
+    older.server.on('model/list', (params) => {
+      calls++
+      if ('includeHidden' in params) {
+        throw new FakeRpcError(-32602, 'unknown field `includeHidden`')
+      }
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+    older.server.on('thread/start', () =>
+      threadResponse('thread-older-model', { model: 'gpt-6.1-sol', serviceTier: 'default' }),
+    )
+    const fallbackOpened = await older.connection.newSession('/project')
+    expect(calls).toBe(2)
+    expect(fallbackOpened.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+  })
+
+  it('does not cache an empty model/list and republishes active session config on account/updated', async () => {
+    const { server, connection } = await connect()
+    let modelListCount = 0
+    const tierModel: Model = {
+      id: 'gpt-6.3-ultra',
+      displayName: 'gpt-6.3-ultra',
+      description: 'Multi-tier model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '2x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest speed' },
+      ],
+      isDefault: true,
+    }
+    server.on('model/list', () => {
+      modelListCount++
+      // First call returns empty list (e.g. transient startup before catalog is ready).
+      if (modelListCount === 1) return { data: [], nextCursor: null }
+      // Second call returns model without speed tiers (e.g. free plan).
+      if (modelListCount === 2) {
+        return { data: [{ ...tierModel, serviceTiers: [] }], nextCursor: null }
+      }
+      // After account/updated, model advertises Fast + Ultrafast tiers.
+      return { data: [tierModel], nextCursor: null }
+    })
+    server.on('thread/start', () =>
+      threadResponse(`thread-acct-${modelListCount}`, {
+        model: tierModel.id,
+        serviceTier: 'default',
+      }),
+    )
+
+    // Empty first read is not cached, so opening a session queries again instead of sticking at [].
+    const first = await connection.newSession('/project')
+    expect(modelListCount).toBe(2)
+    expect(first.config.find((o) => o.id === 'service-tier')).toBeUndefined()
+
+    const t = threadTarget()
+    connection.register(first.sessionId, t.target)
+    // Simulate account change (e.g. upgrade/sign-in refresh); config updates with speed tiers.
+    server.notify('account/updated', {})
+    await until(() =>
+      t.thread().session.config.some((o) => o.id === 'service-tier' && o.type === 'select'),
+    )
+    expect(
+      t
+        .thread()
+        .session.config.find((o) => o.id === 'service-tier')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['default', 'priority', 'ultrafast'])
   })
 })

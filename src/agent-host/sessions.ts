@@ -259,9 +259,17 @@ import {
 import {
   COLLABORATION_ID as CODEX_COLLABORATION_ID,
   MODE_ID as CODEX_MODE_ID,
+  peerSpeedOptionId,
+  resolveCrossSpeedOption,
 } from './codex/config'
 import { CONFIG as DSH_CONFIG } from './dsh/options'
-import { carryMode, lostValues, lostValuesNotice, type LostValue } from './config-notice'
+import {
+  carryMode,
+  isInactiveWhenMissing,
+  lostValues,
+  lostValuesNotice,
+  type LostValue,
+} from './config-notice'
 import {
   AgentRequestError,
   promptBlocks,
@@ -8083,18 +8091,25 @@ export class SessionManager {
       // As a prepared session starts: the settings' start mode and the agent's remembered values,
       // then the referenced prepared session's effective options when it could not be adopted,
       // under what the caller picked explicitly. Scoped sessions never inherit Full access or
-      // override their asking mode from global defaults.
+      // override their asking mode from global defaults, and tool-/plugin-started sessions carry
+      // only their explicit options so stale remembered model_config values (such as a removed
+      // Codex speed tier) never leak in and block auto-start.
       live.startValues = params.scope
         ? this.scopedStartValues(params.agentId, {
             ...this.deps.options?.rememberedOf(params.agentId),
             ...options,
           })
-        : {
-            ...this.startModeOf(params.agentId),
-            ...this.deps.options?.rememberedOf(params.agentId),
-            ...this.preparedOptionsOf(params, projectPath, options, portId),
-            ...options,
-          }
+        : params.startedBy !== undefined
+          ? {
+              ...this.startModeOf(params.agentId),
+              ...options,
+            }
+          : {
+              ...this.startModeOf(params.agentId),
+              ...this.deps.options?.rememberedOf(params.agentId),
+              ...this.preparedOptionsOf(params, projectPath, options, portId),
+              ...options,
+            }
       await this.startNew(live)
     } catch (error) {
       if (!(error instanceof HostError && error.code === 'auth_required')) {
@@ -8359,8 +8374,13 @@ export class SessionManager {
         await this.serializeConfig(held.id, async () => {
           if (!held.prepared || !held.connection || held.closing) return
           await this.applyStartOptions(held, held.connection, options)
-          const set = Object.keys(options)
-          held.prepared.notices = held.prepared.notices.filter((n) => !set.includes(n.optionId))
+          const cleared = new Set<string>()
+          for (const key of Object.keys(options)) {
+            cleared.add(key)
+            const peer = peerSpeedOptionId(key)
+            if (peer !== null) cleared.add(peer)
+          }
+          held.prepared.notices = held.prepared.notices.filter((n) => !cleared.has(n.optionId))
           this.touch(held.id)
         })
       }
@@ -8889,13 +8909,22 @@ export class SessionManager {
       live.heldFirst = first
       return
     }
-    // The first message never goes out with a value the user did not choose.
+    // The first message never goes out with a value the user did not choose. Per-model capability
+    // options (`thought_level` and `model_config`, such as Codex speed tiers) that the target
+    // model/session does not expose at all are not treated as fatal missing options.
     const wanted = Object.entries(live.startValues).flatMap(([id, value]): ConfigOption[] => {
-      const option =
-        finalConfig.find((o) => o.id === id) ??
-        own.find((o) => o.id === id) ??
-        cached.find((o) => o.id === id && o.category !== 'thought_level')
-      return option ? [{ ...option, value }] : []
+      const direct = finalConfig.find((o) => o.id === id)
+      if (direct) return [{ ...direct, value }]
+      const mapped = resolveCrossSpeedOption(finalConfig, id, value)
+      if (mapped) return [{ ...mapped.option, value: mapped.value }]
+      const fallback =
+        own.find(
+          (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
+        ) ??
+        cached.find(
+          (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
+        )
+      return fallback ? [{ ...fallback, value }] : []
     })
     const notice = lostValuesNotice(lostValues(wanted, finalConfig), {
       subject: 'start',
@@ -9046,19 +9075,27 @@ export class SessionManager {
     for (const id of startOrder(current(), Object.keys(options))) {
       if (stop?.()) break
       const config = current()
-      const option = config.find((o) => o.id === id)
       const asked = options[id]
-      const value =
-        option?.category === 'thought_level' &&
-        typeof asked === 'string' &&
-        !isValueOf(option, asked)
+      const direct = config.find((o) => o.id === id)
+      const mapped =
+        !direct && asked !== undefined ? resolveCrossSpeedOption(config, id, asked) : null
+      const option = direct ?? mapped?.option
+      const targetId = option?.id ?? id
+      const value = mapped
+        ? mapped.value
+        : option?.category === 'thought_level' &&
+            typeof asked === 'string' &&
+            !isValueOf(option, asked)
           ? (carriedLevel(option, asked) ?? asked)
           : asked
       const offerMissing =
         restore &&
         option?.category === 'model' &&
         Object.keys(options).some((wanted) => !config.some((o) => o.id === wanted))
-      if (value === undefined || (option?.value === value && !offerMissing && !resend?.has(id))) {
+      if (
+        value === undefined ||
+        (option?.value === value && !offerMissing && !resend?.has(targetId))
+      ) {
         continue
       }
       if (!option || !isValueOf(option, value)) {
@@ -9070,9 +9107,9 @@ export class SessionManager {
       }
       try {
         let next: ConfigOption[]
-        if (id === SYNTHETIC_MODE_ID) {
+        if (targetId === SYNTHETIC_MODE_ID) {
           await connection.setMode(live.record.acpSessionId, value as string)
-          next = config.map((o): ConfigOption => (o.id === id ? { ...o, value } : o))
+          next = config.map((o): ConfigOption => (o.id === targetId ? { ...o, value } : o))
         } else if (this.shouldRecreatePreparedAgyMode(live, connection, option, value)) {
           next = mergeConfig(
             config,
@@ -9081,20 +9118,20 @@ export class SessionManager {
         } else {
           next = mergeConfig(
             config,
-            await connection.setConfigOption(live.record.acpSessionId, id, value),
+            await connection.setConfigOption(live.record.acpSessionId, targetId, value),
           )
         }
         // Gone meanwhile: what the agent answered no longer belongs to a session.
         if (stop?.()) break
         if (held) held = next
         else this.update(live, { config: next })
-        if (!restore && remember && value === asked) {
+        if (!restore && remember && !mapped && value === asked) {
           this.deps.options?.chose(agentId, option, value, next)
         } else if (!restore) this.deps.options?.seen(agentId, next)
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
-          `${agentId} session ${live.id} refused ${id} = ${String(value)}: ${agentError(error).message}`,
+          `${agentId} session ${live.id} refused ${targetId} = ${String(value)}: ${agentError(error).message}`,
         )
       }
     }
@@ -16772,8 +16809,11 @@ export class SessionManager {
           if (activeOrPendingFull) this.allowPendingForFullAccess(live)
         }
         if (live.prepared) {
-          // Chosen again, so whatever the notice said of it no longer holds.
-          live.prepared.notices = live.prepared.notices.filter((n) => n.optionId !== optionId)
+          // Chosen again, so whatever the notice said of it (or its peer speed option) no longer holds.
+          const peer = peerSpeedOptionId(optionId)
+          live.prepared.notices = live.prepared.notices.filter(
+            (n) => n.optionId !== optionId && (peer === null || n.optionId !== peer),
+          )
           this.touch(live.id)
         }
       } catch (error) {
@@ -17520,13 +17560,29 @@ export class SessionManager {
     ])
   }
 
+  /** Remembered `model` and `thought_level` values for `agentId`, excluding per-model extras. */
+  private rememberedModelOptions(agentId: AgentId): Record<string, string | boolean> {
+    const entry = this.deps.options?.get(agentId)
+    if (!entry) return {}
+    const allowed = new Set(
+      [...entry.config, ...Object.values(entry.levels)]
+        .filter((o) => o.category === 'model' || o.category === 'thought_level')
+        .map((o) => o.id),
+    )
+    const options: Record<string, string | boolean> = {}
+    for (const [id, value] of Object.entries(entry.remembered)) {
+      if (allowed.has(id)) options[id] = value
+    }
+    return options
+  }
+
   /**
    * The model and level a session the caller starts with `agentId` takes when the caller names
    * none: with the caller's agent its own, with another the ones New session remembers.
    */
   carriedOptions(callerId: string, agentId: AgentId): Record<string, string | boolean> {
     const caller = this.recordOf(callerId)
-    if (agentId !== caller.agentId) return this.deps.options?.rememberedOf(agentId) ?? {}
+    if (agentId !== caller.agentId) return this.rememberedModelOptions(agentId)
     const options: Record<string, string | boolean> = {}
     const config = this.live.get(callerId)?.thread.session.config ?? []
     for (const option of config) {
@@ -17879,6 +17935,7 @@ export class SessionManager {
     const summary = await this.create({
       agentId: params.agentId,
       projectPath: params.projectPath,
+      options: this.rememberedModelOptions(params.agentId),
       prompt: [{ type: 'text', text: params.prompt }],
       startedBy: pluginStarter(pluginId),
       startedMode: { starter: null, wanted: params.mode ?? null },
@@ -20478,18 +20535,35 @@ function unmetValues(
 ): StartNotice[] {
   const out: StartNotice[] = []
   for (const [id, value] of Object.entries(wanted)) {
-    const option = config.find((o) => o.id === id)
-    if (option?.value === value) continue
-    const known = option ?? own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
+    const direct = config.find((o) => o.id === id)
+    if (direct?.value === value) continue
+    if (!direct) {
+      const mapped = resolveCrossSpeedOption(config, id, value)
+      if (mapped) {
+        if (mapped.option.value === mapped.value) continue
+        out.push({
+          reason: isValueOf(mapped.option, mapped.value) ? 'refused' : 'not_offered',
+          optionId: mapped.option.id,
+          category: mapped.option.category,
+          option: mapped.option.name,
+          type: mapped.option.type,
+          wanted: nameOf(mapped.option, mapped.value, cached),
+          actual: nameOf(mapped.option, mapped.option.value, cached),
+        })
+        continue
+      }
+    }
+    const known = direct ?? own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
     if (!known) continue
+    if (!direct && isInactiveWhenMissing(known, value)) continue
     out.push({
-      reason: option && isValueOf(option, value) ? 'refused' : 'not_offered',
+      reason: direct && isValueOf(direct, value) ? 'refused' : 'not_offered',
       optionId: id,
       category: known.category,
       option: known.name,
       type: known.type,
       wanted: nameOf(known, value, cached),
-      actual: option ? nameOf(option, option.value, cached) : null,
+      actual: direct ? nameOf(direct, direct.value, cached) : null,
     })
   }
   return out

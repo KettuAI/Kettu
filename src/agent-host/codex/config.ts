@@ -127,8 +127,52 @@ export function isStandardTier(value: string | null | undefined): boolean {
   return normalized === '' || STANDARD_TIER_ALIASES.has(normalized)
 }
 
-function isFastAlias(value: string): boolean {
+export function isFastAlias(value: string): boolean {
   return FAST_TIER_ALIASES.has(value.trim().toLowerCase())
+}
+
+/** Finds a Codex model entry by `id`, falling back to its `model` slug when they differ. */
+export function findModel(models: readonly Model[], modelId: string): Model | undefined {
+  return models.find((item) => item.id === modelId) ?? models.find((item) => item.model === modelId)
+}
+
+/** The other Codex speed option id (`service-tier` <-> `fast-mode`), or null for other options. */
+export function peerSpeedOptionId(optionId: string): string | null {
+  if (optionId === SERVICE_TIER_ID) return FAST_ID
+  if (optionId === FAST_ID) return SERVICE_TIER_ID
+  return null
+}
+
+/**
+ * Translates a Codex speed option across single-tier (`fast-mode` boolean) and multi-tier
+ * (`service-tier` select) models when `optionId` is absent from `config` but its peer is present.
+ * Returns null when no equivalent tier exists on `config` (e.g. `ultrafast` on a Fast-only model).
+ */
+export function resolveCrossSpeedOption(
+  config: readonly ConfigOption[],
+  optionId: string,
+  value: string | boolean,
+): { option: ConfigOption; value: string | boolean } | null {
+  if (optionId === SERVICE_TIER_ID && typeof value === 'string') {
+    const fast = config.find((o) => o.id === FAST_ID && o.type === 'boolean')
+    if (!fast) return null
+    if (isStandardTier(value)) return { option: fast, value: false }
+    if (isFastAlias(value)) return { option: fast, value: true }
+    return null
+  }
+  if (optionId === FAST_ID) {
+    const speed = config.find((o) => o.id === SERVICE_TIER_ID && o.type === 'select')
+    if (!speed?.choices) return null
+    if (value === false || value === 'off') {
+      const standard = speed.choices.find((c) => isStandardTier(c.value))
+      return standard ? { option: speed, value: standard.value } : null
+    }
+    if (value === true || value === 'on') {
+      const fast = speed.choices.find((c) => isFastAlias(c.value) || isFastAlias(c.name))
+      return fast ? { option: speed, value: fast.value } : null
+    }
+  }
+  return null
 }
 
 function isUltrafastAlias(value: string): boolean {
@@ -330,7 +374,7 @@ export function olderModels(models: readonly Model[]): Set<string> {
 
 export function buildConfig(settings: Settings, models: readonly Model[]): ConfigOption[] {
   const listed = models.filter((model) => !model.hidden)
-  const current = models.find((model) => model.id === settings.model)
+  const current = findModel(models, settings.model)
   const older = olderModels(listed)
   const modelChoices: NonNullable<ConfigOption['choices']> = listed.map((model) => ({
     value: model.id,
@@ -339,7 +383,10 @@ export function buildConfig(settings: Settings, models: readonly Model[]): Confi
     ...(older.has(model.id) ? { older: true as const } : {}),
   }))
   if (!listed.some((model) => model.id === settings.model)) {
-    modelChoices.unshift({ value: settings.model, name: modelName(settings.model) })
+    modelChoices.unshift({
+      value: settings.model,
+      name: modelName(current?.displayName ?? settings.model),
+    })
   }
   const options: ConfigOption[] = [
     {
@@ -460,12 +507,12 @@ export function applyOption(
       return { ...settings, collaboration: value }
     case MODEL_ID: {
       if (typeof value !== 'string' || value === '') throw new ConfigValueError(optionId, value)
-      const model = models.find((item) => item.id === value)
+      const model = findModel(models, value)
       if (models.length > 0 && !model) throw new ConfigValueError(optionId, value)
       return { ...settings, model: value, effort: effortFor(model, settings.effort) }
     }
     case EFFORT_ID: {
-      const model = models.find((item) => item.id === settings.model)
+      const model = findModel(models, settings.model)
       const supported =
         typeof value === 'string' &&
         (!model || model.supportedReasoningEfforts.some((e) => e.reasoningEffort === value))
@@ -473,7 +520,7 @@ export function applyOption(
       return { ...settings, effort: value as string }
     }
     case FAST_ID: {
-      const model = models.find((item) => item.id === settings.model)
+      const model = findModel(models, settings.model)
       // codex-acp's select took `on` and `off`, which a stored choice may still hold.
       if (value === true || value === 'on') {
         return { ...settings, serviceTier: fastTier(model) ?? 'priority' }
@@ -486,7 +533,7 @@ export function applyOption(
       const trimmed = value.trim()
       if (trimmed === '') throw new ConfigValueError(optionId, value)
       if (isStandardTier(trimmed)) return { ...settings, serviceTier: null }
-      const model = models.find((item) => item.id === settings.model)
+      const model = findModel(models, settings.model)
       const tiers = modelSpeedTiers(model)
       if (tiers.length > 0) {
         const resolved = resolveServiceTier(trimmed, model)

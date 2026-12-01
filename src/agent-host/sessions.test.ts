@@ -7460,3 +7460,397 @@ describe('SessionManager workflow model inheritance', () => {
     await optionsStore.flush()
   })
 })
+
+describe('Codex missing speed option and child sub-session auto-start (#3399)', () => {
+  const modeOption = (value = 'agent'): ConfigOption => ({
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value,
+    choices: [
+      { value: 'read-only', name: 'Read-only' },
+      { value: 'workspace-write', name: 'Workspace' },
+      { value: 'agent', name: 'Auto' },
+      { value: 'agent-full-access', name: 'Full access' },
+    ],
+  })
+  const modelOption = (value = 'gpt-6-luna'): ConfigOption => ({
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value,
+    choices: [
+      { value: 'gpt-6.3-ultra', name: '6.3 Ultra' },
+      { value: 'gpt-6.1-sol', name: '6.1 Sol' },
+      { value: 'gpt-6-luna', name: '6 Luna' },
+    ],
+  })
+  const effortOption = (value = 'medium'): ConfigOption => ({
+    id: 'reasoning_effort',
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value,
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+    ],
+  })
+  const speedSelectOption = (value = 'default'): ConfigOption => ({
+    id: 'service-tier',
+    name: 'Speed',
+    category: 'model_config',
+    type: 'select',
+    value,
+    choices: [
+      { value: 'default', name: 'Standard' },
+      { value: 'priority', name: 'Fast' },
+      { value: 'ultrafast', name: 'Ultrafast' },
+    ],
+  })
+  const fastToggleOption = (value = false): ConfigOption => ({
+    id: 'fast-mode',
+    name: 'Fast mode',
+    category: 'model_config',
+    type: 'boolean',
+    value,
+  })
+
+  function makeCodexRuntime(initialConfig: (call: number) => ConfigOption[]) {
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const prompted: string[] = []
+    const setCalls: { sessionId: string; optionId: string; value: string | boolean }[] = []
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => {
+        const sessionId = `codex-${++seq}`
+        const config = initialConfig(seq).map((item) => ({ ...item }))
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      },
+      setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+        setCalls.push({ sessionId, optionId, value })
+        const current = configs.get(sessionId) ?? []
+        const next = current.map((item) => (item.id === optionId ? { ...item, value } : item))
+        configs.set(sessionId, next)
+        return next
+      },
+      prompt: async (sessionId: string) => {
+        prompted.push(sessionId)
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      init: {
+        capabilities: {
+          closeSession: true,
+          prompt: { image: true, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents: Record<string, unknown> = {
+      name: (id: string) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      offersFullAccess: () => true,
+    }
+    return { agents, prompted, setCalls, configs }
+  }
+
+  it('auto-starts a Codex child sub-session without holding when remembered service-tier is unavailable', async () => {
+    const repo = path.join(dir, 'repo-3399-child')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+      now: () => 1,
+    })
+    // Prior session cached a multi-tier Codex model and remembered service-tier = priority.
+    optionsStore.started(
+      'codex',
+      [modeOption(), modelOption('gpt-6.3-ultra'), effortOption(), speedSelectOption('default')],
+      repo,
+    )
+    optionsStore.chose('codex', speedSelectOption('default'), 'priority', [
+      modeOption(),
+      modelOption('gpt-6.3-ultra'),
+      effortOption(),
+      speedSelectOption('priority'),
+    ])
+
+    // Now Codex models no longer advertise any speed tiers.
+    const fake = makeCodexRuntime(() => [modeOption(), modelOption('gpt-6-luna'), effortOption()])
+    const { sessions } = manager({}, { agents: fake.agents, options: optionsStore })
+    await sessions.load()
+
+    // Parent Codex session starts on gpt-6-luna (no Speed option).
+    const parent = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Start parent' }],
+    })
+    await vi.waitFor(() => expect(fake.prompted).toContain('codex-1'))
+    expect((await sessions.open(parent.id)).session.queuePaused).toBe(false)
+
+    // Parent spawns a child sub-session via startFromTool; it must auto-start immediately.
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Run child task',
+      options: sessions.carriedOptions(parent.id, 'codex'),
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompted).toContain('codex-2'))
+    expect(sessions.firstHeld(childId)).toBe(false)
+    const childSnap = await sessions.open(childId)
+    expect(childSnap.session.queuePaused).toBe(false)
+    expect(childSnap.entries.some((entry) => entry.kind === 'notice')).toBe(false)
+  })
+
+  it('auto-starts cross-agent child sub-sessions without carrying stale remembered service-tier', async () => {
+    const repo = path.join(dir, 'repo-3399-cross')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+      now: () => 1,
+    })
+    // Codex remembered both a model and service-tier, while current Codex exposes no speed option.
+    optionsStore.started(
+      'codex',
+      [modeOption(), modelOption('gpt-6.3-ultra'), effortOption(), speedSelectOption('default')],
+      repo,
+    )
+    optionsStore.chose('codex', modelOption('gpt-6.3-ultra'), 'gpt-6-luna', [
+      modeOption(),
+      modelOption('gpt-6-luna'),
+      effortOption(),
+    ])
+    optionsStore.chose('codex', speedSelectOption('default'), 'ultrafast', [
+      modeOption(),
+      modelOption('gpt-6.3-ultra'),
+      effortOption(),
+      speedSelectOption('ultrafast'),
+    ])
+
+    let seq = 0
+    const prompted: string[] = []
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'auto',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+    const makeConn = (agentId: 'claude-code' | 'codex') => {
+      const configs = new Map<string, ConfigOption[]>()
+      return {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+        newSession: async () => {
+          const sessionId = `${agentId}-${++seq}`
+          const config =
+            agentId === 'claude-code'
+              ? [{ ...claudeMode }]
+              : [modeOption(), modelOption('gpt-6.3-ultra'), effortOption(), speedSelectOption()]
+          configs.set(sessionId, config)
+          return { sessionId, config }
+        },
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          const current = configs.get(sessionId) ?? []
+          let next = current.map((item) => (item.id === optionId ? { ...item, value } : item))
+          // Switching to gpt-6-luna drops service-tier (model has no speed tiers).
+          if (optionId === 'model' && value === 'gpt-6-luna') {
+            next = next.filter((item) => item.id !== 'service-tier')
+          }
+          configs.set(sessionId, next)
+          return next
+        },
+        prompt: async (sessionId: string) => {
+          prompted.push(sessionId)
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        },
+        cancel: async () => {},
+        closeSession: async () => {},
+      }
+    }
+    const runtimes = {
+      'claude-code': {
+        agentId: 'claude-code' as const,
+        init: { capabilities: { closeSession: true, prompt: {} } },
+        connection: makeConn('claude-code'),
+      },
+      codex: {
+        agentId: 'codex' as const,
+        init: { capabilities: { closeSession: true, prompt: {} } },
+        connection: makeConn('codex'),
+      },
+    }
+    const agents: Record<string, unknown> = {
+      name: (id: string) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+      signedIn: () => {},
+      authRequired: () => {},
+      status: (id: 'claude-code' | 'codex') => ({
+        capabilities: runtimes[id].init.capabilities,
+        limits: [],
+      }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: (id: 'claude-code' | 'codex') => runtimes[id],
+      ensureReady: async (id: 'claude-code' | 'codex') => runtimes[id],
+      offersFullAccess: () => true,
+    }
+    const { sessions } = manager({}, { agents, options: optionsStore })
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    // Cross-agent carriedOptions only carries model and thought_level, not service-tier.
+    expect(sessions.carriedOptions(parent.id, 'codex')).toEqual({ model: 'gpt-6-luna' })
+
+    const childId = await sessions.startFromTool(parent.id, {
+      agentId: 'codex',
+      prompt: 'Cross-agent task',
+      options: sessions.carriedOptions(parent.id, 'codex'),
+      report: false,
+    })
+    await vi.waitFor(() => expect(prompted).toContain('codex-2'))
+    expect(sessions.firstHeld(childId)).toBe(false)
+    expect((await sessions.open(childId)).session.queuePaused).toBe(false)
+  })
+
+  it('maps remembered service-tier <-> fast-mode across single-tier and multi-tier Codex models without false notices', async () => {
+    const repo = path.join(dir, 'repo-3399-cross-tier')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+      now: () => 1,
+    })
+    // Remembered service-tier: priority from a multi-tier model.
+    optionsStore.started(
+      'codex',
+      [modeOption(), modelOption('gpt-6.3-ultra'), effortOption(), speedSelectOption('default')],
+      repo,
+    )
+    optionsStore.chose('codex', speedSelectOption('default'), 'priority', [
+      modeOption(),
+      modelOption('gpt-6.3-ultra'),
+      effortOption(),
+      speedSelectOption('priority'),
+    ])
+
+    // Prepared session opens on a single-Fast model exposing fast-mode (boolean) instead of service-tier.
+    const singleFast = makeCodexRuntime(() => [
+      modeOption(),
+      modelOption('gpt-6.1-sol'),
+      effortOption(),
+      fastToggleOption(false),
+    ])
+    const { sessions } = manager({}, { agents: singleFast.agents, options: optionsStore })
+    await sessions.load()
+
+    const prepared = await sessions.prepare({ agentId: 'codex', projectPath: repo }, 'port-1')
+    expect(prepared.prepared?.notices).toEqual([])
+    expect(prepared.prepared?.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+
+    // Reverse direction: remembered fast-mode: true maps to service-tier: priority on multi-tier model.
+    optionsStore.chose('codex', fastToggleOption(false), true, [
+      modeOption(),
+      modelOption('gpt-6.1-sol'),
+      effortOption(),
+      fastToggleOption(true),
+    ])
+    const multiTier = makeCodexRuntime(() => [
+      modeOption(),
+      modelOption('gpt-6.3-ultra'),
+      effortOption(),
+      speedSelectOption('default'),
+    ])
+    const { sessions: multiSessions } = manager(
+      {},
+      { agents: multiTier.agents, options: optionsStore },
+    )
+    await multiSessions.load()
+
+    const multiPrepared = await multiSessions.prepare(
+      { agentId: 'codex', projectPath: repo },
+      'port-2',
+    )
+    expect(multiPrepared.prepared?.notices).toEqual([])
+    expect(multiPrepared.prepared?.config.find((o) => o.id === 'service-tier')?.value).toBe(
+      'priority',
+    )
+  })
+
+  it('does not warn or hold when remembered standard speed or off fast-mode is absent on a model without speed options', async () => {
+    const repo = path.join(dir, 'repo-3399-standard')
+    await mkdir(repo, { recursive: true })
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+      now: () => 1,
+    })
+    optionsStore.started(
+      'codex',
+      [modeOption(), modelOption('gpt-6.3-ultra'), effortOption(), speedSelectOption('default')],
+      repo,
+    )
+    optionsStore.chose('codex', speedSelectOption('priority'), 'default', [
+      modeOption(),
+      modelOption('gpt-6.3-ultra'),
+      effortOption(),
+      speedSelectOption('default'),
+    ])
+
+    const noSpeed = makeCodexRuntime(() => [
+      modeOption(),
+      modelOption('gpt-6-luna'),
+      effortOption(),
+    ])
+    const { sessions } = manager({}, { agents: noSpeed.agents, options: optionsStore })
+    await sessions.load()
+
+    const prepared = await sessions.prepare({ agentId: 'codex', projectPath: repo }, 'port-1')
+    expect(prepared.prepared?.notices).toEqual([])
+
+    // Also verify remembered fast-mode: false emits no spurious "cannot be turned on" notice.
+    optionsStore.started(
+      'codex',
+      [modeOption(), modelOption('gpt-6.1-sol'), effortOption(), fastToggleOption(false)],
+      repo,
+    )
+    optionsStore.chose('codex', fastToggleOption(true), false, [
+      modeOption(),
+      modelOption('gpt-6.1-sol'),
+      effortOption(),
+      fastToggleOption(false),
+    ])
+    const prepared2 = await sessions.prepare(
+      { agentId: 'codex', projectPath: repo, replace: true },
+      'port-1',
+    )
+    expect(prepared2.prepared?.notices).toEqual([])
+  })
+})
