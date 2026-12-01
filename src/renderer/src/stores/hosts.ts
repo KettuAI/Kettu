@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import { useShallow } from 'zustand/react/shallow'
 import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
@@ -162,14 +161,30 @@ export function useLocalHostLabel(fallback: string): string {
   return localHostLabel(customName, self, fallback)
 }
 
+const sortedStatusHostsCache = new WeakMap<readonly HostStatus[], OtherHost[]>()
+const sortedKeptHostsCache = new WeakMap<readonly OtherHost[], OtherHost[]>()
+
 /** The other hosts, sorted by display name: as reported, or as kept until they are. */
 export function otherHosts(state: HostsStore): OtherHost[] {
-  const hosts: OtherHost[] = state.status?.hosts ? state.status.hosts.map(toOtherHost) : state.kept
-  return [...hosts].sort((a, b) => a.name.localeCompare(b.name))
+  const reported = state.status?.hosts
+  if (reported) {
+    let cached = sortedStatusHostsCache.get(reported)
+    if (!cached) {
+      cached = reported.map(toOtherHost).sort((a, b) => a.name.localeCompare(b.name))
+      sortedStatusHostsCache.set(reported, cached)
+    }
+    return cached
+  }
+  let cached = sortedKeptHostsCache.get(state.kept)
+  if (!cached) {
+    cached = [...state.kept].sort((a, b) => a.name.localeCompare(b.name))
+    sortedKeptHostsCache.set(state.kept, cached)
+  }
+  return cached
 }
 
 export function useOtherHosts(): OtherHost[] {
-  return useHostsStore(useShallow(otherHosts))
+  return useHostsStore(otherHosts)
 }
 
 /** Another host by its id, or null once this computer no longer knows it. */
