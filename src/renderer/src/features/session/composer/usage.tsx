@@ -1,4 +1,14 @@
-import { type CSSProperties, useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -74,7 +84,7 @@ import {
   windowLabel,
 } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
-import { limitLevel, limitPercent, shownPercent } from '@renderer/lib/plan-limit'
+import { limitLevel, limitPercent, shownPercent, type LimitView } from '@renderer/lib/plan-limit'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -1424,6 +1434,46 @@ function itemLabel(item: PlanLimitItem): string {
 
 /** Taller than any plan limit card can be, px: a card with its meta row wrapped is about 66. */
 const WAVE_CARD_ROWS = 80
+/** Extra SVG bleed on the left so shifting past 100% never exposes a gap at the left edge. */
+const WAVE_PAD_LEFT = 16
+/** Extra SVG room on the right for the front crest and the trailing back wave. */
+const WAVE_PAD_RIGHT = 10
+/** Wave amplitude and back-wave lead in SVG units. */
+const WAVE_AMP = 2.8
+const WAVE_BACK_LEAD = 3.6
+/** Duration of the level transition, ms, shared by the wave and percentage readout. */
+const WAVE_TRANSITION_MS = 320
+/** Settle delay after the transition ends before pausing hidden edge waves. */
+const WAVE_SETTLE_MS = 360
+
+const PLAN_VIEWS: readonly LimitView[] = ['left', 'used']
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
+
+/** Whether reduced motion is active via app setting, document attribute, or OS preference. */
+function isReducedMotion(): boolean {
+  const setting = useSettingsStore.getState().settings?.appearance?.reduceMotion
+  if (setting === 'always') return true
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement?.getAttribute?.('data-reduce-motion') === 'always'
+  ) {
+    return true
+  }
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+function easeOutQuint(t: number): number {
+  return 1 - (1 - t) ** 5
+}
+
+function formatLimitPercent(value: number | null): string {
+  return value === null ? '\u2014' : `${value}%`
+}
 
 /**
  * A wave layer repeats its edge every `length` px and slides by exactly that far per loop, so
@@ -1462,8 +1512,11 @@ function wavePhase(seed: string): number {
   return ((hash >>> 0) / 2 ** 32) * 2 * Math.PI
 }
 
-function waveStyle({ length, seconds, rows }: PlanWave): CSSProperties {
+function waveLayerStyle({ length, seconds, rows }: PlanWave, width: number): CSSProperties {
+  const svgWidth = WAVE_PAD_LEFT + width + WAVE_PAD_RIGHT
   return {
+    left: `${(-WAVE_PAD_LEFT / width) * 100}%`,
+    width: `${(svgWidth / width) * 100}%`,
     height: rows,
     '--wave-length': `${length}px`,
     '--wave-seconds': `${seconds}s`,
@@ -1471,95 +1524,191 @@ function waveStyle({ length, seconds, rows }: PlanWave): CSSProperties {
 }
 
 /**
- * The water of a plan limit card. Each wave is an SVG in a box that a CSS animation slides along
- * the edge. The box carries the animation because an SVG root's own is not run by the compositor
- * and would cost the main thread every frame.
+ * Horizontal translateX percentage for the wave level layer so the front crest aligns with
+ * `percent`, slides past the left edge at 0%, and clears the right edge cleanly at >= 99%.
+ */
+function waveShiftPercent(percent: number, width: number): number {
+  if (percent <= 0) {
+    return -100 - ((WAVE_PAD_RIGHT + 2) / width) * 100
+  }
+  if (percent >= 99) {
+    return ((WAVE_AMP + 2) / width) * 100
+  }
+  // A very low non-zero value keeps at least 12px of water so a warning never vanishes.
+  const x = Math.max(12, Math.min(width - 4, (percent / 100) * width))
+  return (x / width) * 100 - 100
+}
+
+type WaveState = 'empty' | 'partial' | 'full'
+
+/**
+ * The water of a plan limit card. The outer level wrapper shifts horizontally via compositor
+ * transform/opacity across 0%, partial, and 100% states, while each inner wrapper span carries
+ * the looping vertical flow so the static SVG never triggers main-thread repainting.
  */
 function PlanWaveFill({ percent, wide }: { percent: number; wide: boolean }) {
   const uid = useId()
-  if (percent <= 0) return null
+  const clamped = Math.min(100, Math.max(0, percent))
+  const state: WaveState = clamped <= 0 ? 'empty' : clamped >= 99 ? 'full' : 'partial'
+  const [settledPercent, setSettledPercent] = useState(clamped)
+  const settled = (state === 'empty' || state === 'full') && settledPercent === clamped
+
+  useEffect(() => {
+    if (state === 'partial' || settledPercent === clamped) return
+    const delay = isReducedMotion() ? 0 : WAVE_SETTLE_MS
+    const timer = setTimeout(() => setSettledPercent(clamped), delay)
+    return () => clearTimeout(timer)
+  }, [clamped, settledPercent, state])
 
   const width = wide ? 280 : 150
-  const height = 60
+  const svgWidth = WAVE_PAD_LEFT + width + WAVE_PAD_RIGHT
+  const frontX = WAVE_PAD_LEFT + width
+  const backX = frontX + WAVE_BACK_LEAD
 
-  // Full: flat water with a thin glint along the top
-  if (percent >= 99) {
-    return (
-      <svg
-        className="kettu-limit__wave"
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        aria-hidden
-      >
-        <defs>
-          <linearGradient id={uid} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop
-              offset="0%"
-              style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
-            />
-            <stop
-              offset="100%"
-              style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
-            />
-          </linearGradient>
-        </defs>
-        <rect x="0" y="0" width={width} height={height} fill={`url(#${uid})`} />
-        <line x1="0" y1="0.75" x2={width} y2="0.75" className="kettu-limit__wave-hi" />
-      </svg>
-    )
-  }
+  const { frontEdge, backEdge } = useMemo(() => {
+    const phase = wavePhase(uid)
+    return {
+      frontEdge: waveEdge(frontX, WAVE_AMP, FRONT_WAVE, phase),
+      backEdge: waveEdge(backX, WAVE_AMP * 0.8, BACK_WAVE, phase * 1.7 + 1),
+    }
+  }, [backX, frontX, uid])
 
-  // A very low value keeps at least 12px of water so a warning never vanishes
-  const x = Math.max(12, Math.min(width - 4, (percent / 100) * width))
-  const low = percent <= 10
-  const amp = low ? 2 : 3
-  const phase = wavePhase(uid)
-  // The back edge sits a little ahead of the front and out of step with it
-  const bx = Math.min(width - 1, x + (low ? 2.4 : 3.6))
-  const frontEdge = waveEdge(x, amp, FRONT_WAVE, phase)
-  const backEdge = waveEdge(bx, amp * 0.8, BACK_WAVE, phase * 1.7 + 1)
-
+  const shift = waveShiftPercent(clamped, width)
   const frontGradId = `${uid}-f`
   const backGradId = `${uid}-b`
 
   return (
-    <span className="kettu-limit__wave" aria-hidden>
-      <span className="kettu-limit__wave-back" style={waveStyle(BACK_WAVE)}>
-        <svg viewBox={`0 0 ${width} ${BACK_WAVE.rows}`} preserveAspectRatio="none">
-          <defs>
-            <linearGradient id={backGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0 }} />
-              <stop offset="72%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0.03 }} />
-              <stop
-                offset="100%"
-                style={{ stopColor: 'var(--wave-alt)', stopOpacity: 'var(--plan-wave-back)' }}
-              />
-            </linearGradient>
-          </defs>
-          <path d={`M -4 0 L ${backEdge} L -4 ${BACK_WAVE.rows} Z`} fill={`url(#${backGradId})`} />
-        </svg>
+    <span
+      className="kettu-limit__wave"
+      data-state={state}
+      data-settled={settled ? '' : undefined}
+      aria-hidden
+    >
+      <span
+        className="kettu-limit__wave-level"
+        style={{ transform: `translate3d(${shift.toFixed(3)}%, 0, 0)` }}
+      >
+        <span className="kettu-limit__wave-back" style={waveLayerStyle(BACK_WAVE, width)}>
+          <svg viewBox={`0 0 ${svgWidth} ${BACK_WAVE.rows}`} preserveAspectRatio="none">
+            <defs>
+              <linearGradient
+                id={backGradId}
+                gradientUnits="userSpaceOnUse"
+                x1={frontX - 48}
+                y1="0"
+                x2={backX + WAVE_AMP}
+                y2="0"
+              >
+                <stop offset="0%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0 }} />
+                <stop offset="72%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0.03 }} />
+                <stop
+                  offset="100%"
+                  style={{ stopColor: 'var(--wave-alt)', stopOpacity: 'var(--plan-wave-back)' }}
+                />
+              </linearGradient>
+            </defs>
+            <path
+              d={`M -4 0 L ${backEdge} L -4 ${BACK_WAVE.rows} Z`}
+              fill={`url(#${backGradId})`}
+            />
+          </svg>
+        </span>
+        <span className="kettu-limit__wave-front" style={waveLayerStyle(FRONT_WAVE, width)}>
+          <svg viewBox={`0 0 ${svgWidth} ${FRONT_WAVE.rows}`} preserveAspectRatio="none">
+            <defs>
+              <linearGradient
+                id={frontGradId}
+                gradientUnits="userSpaceOnUse"
+                x1={WAVE_PAD_LEFT}
+                y1="0"
+                x2={frontX}
+                y2="0"
+              >
+                <stop
+                  offset="0%"
+                  style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
+                />
+                <stop
+                  offset="100%"
+                  style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
+                />
+              </linearGradient>
+            </defs>
+            <path
+              d={`M -4 0 L ${frontEdge} L -4 ${FRONT_WAVE.rows} Z`}
+              fill={`url(#${frontGradId})`}
+            />
+            <path d={`M ${frontEdge}`} className="kettu-limit__wave-edge" />
+          </svg>
+        </span>
       </span>
-      <span className="kettu-limit__wave-front" style={waveStyle(FRONT_WAVE)}>
-        <svg viewBox={`0 0 ${width} ${FRONT_WAVE.rows}`} preserveAspectRatio="none">
-          <defs>
-            <linearGradient id={frontGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop
-                offset="0%"
-                style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
-              />
-              <stop
-                offset="100%"
-                style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
-              />
-            </linearGradient>
-          </defs>
-          <path
-            d={`M -4 0 L ${frontEdge} L -4 ${FRONT_WAVE.rows} Z`}
-            fill={`url(#${frontGradId})`}
-          />
-          <path d={`M ${frontEdge}`} className="kettu-limit__wave-edge" />
-        </svg>
-      </span>
+      <span className="kettu-limit__wave-glint" />
+    </span>
+  )
+}
+
+/**
+ * Displays a plan limit percentage and eases the readout in step with the wave fill when
+ * toggling between Left and Used. Updates the text node directly during the short rAF ease to
+ * avoid per-frame React re-renders, and snaps immediately under reduced motion.
+ */
+function AnimatedPercent({ value }: { value: number | null }) {
+  const ref = useRef<HTMLSpanElement | null>(null)
+  const displayedRef = useRef<number | null>(value)
+
+  useIsomorphicLayoutEffect(() => {
+    const el = ref.current
+    const from = displayedRef.current
+    if (
+      !el ||
+      value === null ||
+      from === null ||
+      from === value ||
+      isReducedMotion() ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      displayedRef.current = value
+      if (el) el.textContent = formatLimitPercent(value)
+      return
+    }
+
+    const delta = value - from
+    // Keep the prior readout before paint so the number eases instead of snapping on frame 1.
+    el.textContent = formatLimitPercent(from)
+    let frame = 0
+    let start: number | null = null
+    let inSchedule = false
+
+    const step = (now: number) => {
+      if (start === null) start = now
+      const progress = Math.min(1, (now - start) / WAVE_TRANSITION_MS)
+      const next = progress >= 1 ? value : Math.round(from + delta * easeOutQuint(progress))
+      if (next !== displayedRef.current) {
+        displayedRef.current = next
+        el.textContent = formatLimitPercent(next)
+      }
+      if (progress < 1) {
+        // Guard against synchronous rAF stubs that never advance timestamps.
+        if (inSchedule) {
+          displayedRef.current = value
+          el.textContent = formatLimitPercent(value)
+          return
+        }
+        inSchedule = true
+        frame = requestAnimationFrame(step)
+        inSchedule = false
+      }
+    }
+
+    inSchedule = true
+    frame = requestAnimationFrame(step)
+    inSchedule = false
+    return () => cancelAnimationFrame(frame)
+  }, [value])
+
+  return (
+    <span ref={ref} className="kettu-limit__value tabular">
+      {formatLimitPercent(value)}
     </span>
   )
 }
@@ -1688,9 +1837,7 @@ function PlanLimitGroups({
                       <span className="kettu-limit__label" title={limitLabel(limit)}>
                         {itemLabel(item)}
                       </span>
-                      <span className="kettu-limit__value tabular">
-                        {limit.usedPercent === null ? '—' : `${shown}%`}
-                      </span>
+                      <AnimatedPercent value={limit.usedPercent === null ? null : shown} />
                     </div>
                     {groupHasMeta && (
                       <div className="kettu-limit__meta">
@@ -1727,7 +1874,69 @@ function PlanLimitGroups({
   )
 }
 
-/** 上下文弹窗底部的套餐限额区块：标题、可点击切换的已用/剩余口径、套餐芯片与分组双轨卡片 */
+/** Compact two-state segmented toggle between Left and Used beside a Plan limits heading. */
+function PlanViewToggle() {
+  const { t } = useTranslation('common')
+  const view = useLimitView()
+  const buttons = useRef<Array<HTMLButtonElement | null>>([])
+
+  const select = (next: LimitView) => {
+    if (next === view) return
+    void useSettingsStore.getState().update({ usage: { limits: next } })
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % PLAN_VIEWS.length
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + PLAN_VIEWS.length) % PLAN_VIEWS.length
+    } else if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = PLAN_VIEWS.length - 1
+    }
+    if (nextIndex === null) return
+    event.preventDefault()
+    select(PLAN_VIEWS[nextIndex]!)
+    buttons.current[nextIndex]?.focus()
+  }
+
+  return (
+    <span
+      role="radiogroup"
+      aria-label={t('planView.label')}
+      className="kettu-ctx__plan-view"
+      data-view={view}
+    >
+      <span className="kettu-ctx__plan-thumb" aria-hidden />
+      {PLAN_VIEWS.map((option, index) => {
+        const active = view === option
+        return (
+          <button
+            key={option}
+            ref={(el) => {
+              buttons.current[index] = el
+            }}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-active={active ? '' : undefined}
+            data-view={option}
+            tabIndex={active ? 0 : -1}
+            className="kettu-ctx__plan-opt"
+            onClick={() => select(option)}
+            onKeyDown={(event) => onKeyDown(event, index)}
+          >
+            {t(option === 'left' ? 'planView.left' : 'planView.used')}
+          </button>
+        )
+      })}
+    </span>
+  )
+}
+
+/** Plan limits section at the bottom of the context popover: title, Left/Used toggle, tier chip, and wave cards. */
 function PlanLimits({
   limits,
   holding,
@@ -1737,35 +1946,15 @@ function PlanLimits({
   holding: PlanLimit[]
   account: AgentAccount | null
 }) {
-  const { t } = useTranslation(['composer', 'common'])
-  const view = useLimitView()
+  const { t } = useTranslation('composer')
   if (limits.length === 0) return null
   const plan = account?.label ? joinPlanTier(account.label, account.tier) : null
-  const nextView = view === 'left' ? 'used' : 'left'
-  const nextLabel = t(nextView === 'left' ? 'common:planView.left' : 'common:planView.used')
   return (
     <div className="kettu-ctx__plan">
       <div className="kettu-ctx__plan-head">
         <span className="kettu-ctx__plan-title">
           <span>{t('usage.limits.title')}</span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  className="kettu-ctx__plan-view"
-                  aria-label={t('usage.limits.toggleView', { view: nextLabel })}
-                  onClick={() =>
-                    void useSettingsStore.getState().update({ usage: { limits: nextView } })
-                  }
-                />
-              }
-            >
-              {'· '}
-              {t(view === 'left' ? 'common:planView.left' : 'common:planView.used')}
-            </TooltipTrigger>
-            <TooltipContent>{t('usage.limits.toggleView', { view: nextLabel })}</TooltipContent>
-          </Tooltip>
+          <PlanViewToggle />
         </span>
         {plan && <span className="kettu-ctx__tier">{plan}</span>}
       </div>
@@ -1968,7 +2157,7 @@ function EstimateList({
   )
 }
 
-/** 侧边栏账号悬浮卡中的套餐与限额详情，复用统一的 L1 柔波液面槽布局 */
+/** Plan and limit breakdown for sidebar account hover cards, sharing the wave-fill card layout. */
 export function PlanPart({
   limits,
   account,
@@ -1976,24 +2165,20 @@ export function PlanPart({
 }: {
   limits: PlanLimit[]
   account: AgentAccount | null
-  /** 悬浮卡已将套餐芯片合并至顶行时传 false，避免重复展示“Plan limits · Left”副标题 */
+  /** Pass false when the hover card already shows the plan tier in its top row. */
   showHeader?: boolean
 }) {
-  const { t } = useTranslation(['composer', 'common'])
-  const view = useLimitView()
+  const { t } = useTranslation('composer')
   const plan = account?.label ? joinPlanTier(account.label, account.tier) : null
   if (!showHeader) {
     return <PlanLimitGroups limits={limits} />
   }
   return (
     <div className="flex flex-col gap-2 text-hint">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-small font-medium text-tertiary">
-          {t('usage.limits.title')}
-          <span className="font-normal opacity-80">
-            {' · '}
-            {t(view === 'left' ? 'common:planView.left' : 'common:planView.used')}
-          </span>
+      <div className="kettu-ctx__plan-head">
+        <span className="kettu-ctx__plan-title">
+          <span>{t('usage.limits.title')}</span>
+          <PlanViewToggle />
         </span>
         {plan && <span className="kettu-ctx__tier">{plan}</span>}
       </div>
