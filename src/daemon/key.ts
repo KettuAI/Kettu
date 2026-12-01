@@ -6,6 +6,7 @@
 import { chmod, mkdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  loadDeviceKey,
   loadIdentity,
   loadRelayKey,
   newIdentity,
@@ -13,7 +14,7 @@ import {
   type IdentityCipher,
   type RemoteIdentity,
 } from '../main/remote-identity'
-import { keyPath } from './paths'
+import { deviceKeyPath, keyPath } from './paths'
 
 const PRIVATE_FOLDER = 0o700
 const PRIVATE_FILE = 0o600
@@ -68,6 +69,21 @@ export function loadRelayHostKey(data: string): Promise<RemoteIdentity> {
 /** A new relay key, as resetting remote access makes. */
 export function newRelayHostKey(data: string): Promise<RemoteIdentity> {
   return newRelayKey(data, NO_SYSTEM_ENCRYPTION)
+}
+
+/** daemon 出向连接其他主机使用的独立 X25519 设备私钥，与主机入向身份隔离。 */
+export async function loadDeviceHostKey(
+  data: string,
+  warn: (message: string) => void,
+): Promise<RemoteIdentity> {
+  const file = deviceKeyPath(data)
+  await privateFolder(path.dirname(file))
+  const identity = await loadDeviceKey(data, NO_SYSTEM_ENCRYPTION)
+  if ((await keyIsPrivate(file)) === false) {
+    await chmod(file, PRIVATE_FILE)
+    warn(`Others could read ${file}; it is readable only by you again`)
+  }
+  return identity
 }
 
 /** Whether only the user can read the key file, for `kettu status`; null when it is missing. */

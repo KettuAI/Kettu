@@ -24,6 +24,7 @@ function fail(error: unknown): never {
 }
 
 let agentHostSocket: string | null = null
+let hostPortSocket: string | null = null
 const terminalSockets = new Map<number, (socketPath: string | null) => void>()
 const deviceSockets = new Map<number, (socketPath: string | null) => void>()
 let nextRequest = 1
@@ -73,6 +74,8 @@ const host = startRemoteHost(
         if (message?.type === 'remote-host:init' && !listening) {
           if (!message.agentHostSocket) fail(new Error('remote-host:init names no agent host'))
           agentHostSocket = message.agentHostSocket
+          hostPortSocket =
+            typeof message.hostPortSocket === 'string' ? message.hostPortSocket : null
           const socketPath = message.socketPath
           listening = (
             socketPath
@@ -114,6 +117,13 @@ const host = startRemoteHost(
       if (!socketPath) return null
       const port = await connectPort(socketPath).catch(() => null)
       port?.send({ type: 'device-host:connect', device })
+      return port
+    },
+    openMainPort: async (hostId) => {
+      if (!hostPortSocket) return null
+      const port = await connectPort(hostPortSocket).catch(() => null)
+      // 首条消息告知连接池该端口服务哪台远端主机。
+      port?.send({ type: 'daemon-host:connect', hostId })
       return port
     },
   },

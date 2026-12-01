@@ -46,7 +46,7 @@ import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
-import { nodeSystemReleaseForRun } from '../main/system-name'
+import { nodeSystemNameForRun, nodeSystemReleaseForRun } from '../main/system-name'
 import type { RemoteIdentity } from '../main/remote-identity'
 import { SettingsStore } from '../main/settings'
 import { answerSettingsCall } from '../main/settings-call'
@@ -70,6 +70,7 @@ import { Hosts } from './hosts'
 import { takeDebugRun } from './debug'
 import {
   keyIsPrivate,
+  loadDeviceHostKey,
   loadHostKey,
   loadRelayHostKey,
   newHostKey,
@@ -205,6 +206,27 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   // Only the connection that opened a code may answer for it.
   const codeOwners = new Map<number, ControlConnection>()
+  // 只有发起出向主机配对的控制连接才能确认核对码，断开时自动关闭未完成配对。
+  const hostPairOwners = new Map<number, ControlConnection>()
+  const openHostPairing = (
+    connection: ControlConnection,
+    start: (listener: (pairing: import('@shared/remote/hosts').HostPairingState) => void) => number,
+  ): { pairId: number } => {
+    const running = starting()
+    let pairId = 0
+    pairId = start((pairing) => {
+      if (pairing.state === 'added' || pairing.state === 'failed') hostPairOwners.delete(pairId)
+      connection.notify({ type: 'host-pairing', pairId, pairing })
+    })
+    hostPairOwners.set(pairId, connection)
+    connection.onClose(() => {
+      if (hostPairOwners.get(pairId) === connection) {
+        hostPairOwners.delete(pairId)
+        running.closeHostPairing(pairId)
+      }
+    })
+    return { pairId }
+  }
   const handlers: ControlHandlers = {
     status: async () => status(),
     'host.socket': async ({ host }) => {
@@ -337,6 +359,25 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       await account?.reload()
       return null
     },
+    'hosts.list': async () => starting().knownHosts(),
+    'hosts.discover': async () => starting().discoverHosts(),
+    'hosts.pair': async ({ link }, connection) =>
+      openHostPairing(connection, (listener) => starting().pairHost(link, listener)),
+    'hosts.pairDiscovered': async ({ relayId }, connection) =>
+      openHostPairing(connection, (listener) => starting().pairDiscoveredHost(relayId, listener)),
+    'hosts.addSsh': async ({ address }, connection) =>
+      openHostPairing(connection, (listener) => starting().addSshHost(address, listener)),
+    'hosts.pairMatch': async ({ pairId, match, reverse }, connection) => {
+      if (hostPairOwners.get(pairId) !== connection) {
+        throw new ControlError('not_found', 'This connection opened no such pairing')
+      }
+      starting().matchHostPairing(pairId, match, reverse === true)
+      return null
+    },
+    'hosts.remove': async ({ id }) => {
+      await starting().removeHost(id)
+      return null
+    },
     'ssh.setup': async ({ device }) => {
       const running = starting()
       // Throws while nothing listens, before the device is added.
@@ -357,6 +398,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let settings: SettingsStore
   let identity: RemoteIdentity
   let relayKey: RemoteIdentity | null = null
+  let deviceKey: RemoteIdentity | null = null
   let sshPort: number | null
   try {
     await chmod(options.controlSocket, 0o600)
@@ -392,6 +434,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   } catch (error) {
     log.error(`The relay cannot be used without its key: ${(error as Error).message}`)
   }
+  try {
+    deviceKey = await loadDeviceHostKey(options.dataPath, (message) => log.warn(message))
+  } catch (error) {
+    log.error(
+      `Outbound host connections cannot start without a device key: ${(error as Error).message}`,
+    )
+  }
+  const devicePlatform = await nodeSystemNameForRun().catch(() => process.platform)
   // The own relay's key, in a file only the user can read, as the host's private key is.
   let accessKey = await loadAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION).catch(
     (error: unknown) => {
@@ -539,6 +589,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     firstStart: (harnesses) => settings.firstStart(harnesses),
     pluginThemes: () => admin?.refreshThemes(),
     privateKey: identity.privateKey,
+    deviceKey: deviceKey?.privateKey ?? null,
+    devicePlatform,
+    accessToken: async () =>
+      signedIn() && account
+        ? ((await account.currentToken().catch(() => null))?.token ?? null)
+        : null,
     newIdentity: async () => (await newHostKey(options.dataPath)).privateKey,
     relayKey: relayKey?.privateKey ?? null,
     accessKey: () => accessKey,
@@ -764,7 +820,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
-      ...(hosts ? { relay: hosts.relayReport() } : {}),
+      ...(hosts ? { relay: hosts.relayReport(), remoteHosts: hosts.remoteHostsSummary() } : {}),
     }
   }
 
