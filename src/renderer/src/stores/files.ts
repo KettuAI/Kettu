@@ -10,6 +10,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
 import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
 import { useGitStore } from './git'
+import { isPathWithinRepo } from './project-repos'
 import { useProjectsStore } from './projects'
 import {
   changeDocs,
@@ -223,6 +224,9 @@ function dropBuffer(projectPath: string, path: string): void {
 
 const inFlight = new Map<string, Promise<void>>()
 
+/** Projects that received a refresh signal while a `files.list` call was already in flight. */
+const queuedReloads = new Set<string>()
+
 /** By project, how many views show its list now: the Files pane and an open `@` mention list. */
 const watchers = new Map<string, number>()
 
@@ -232,10 +236,19 @@ const staleLists = new Set<string>()
 const samePaths = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((path, i) => path === b[i])
 
-/** Lists the project's files; one request at a time per project. */
-export function loadFiles(projectPath: string): Promise<void> {
+/**
+ * Lists the project's files; one request at a time per project. Pass `{ queue: true }` when a
+ * disk change or mutation occurred so a concurrent in-flight scan is followed by one fresh pass.
+ */
+export function loadFiles(projectPath: string, options: { queue?: boolean } = {}): Promise<void> {
   const running = inFlight.get(projectPath)
-  if (running) return running
+  if (running) {
+    if (options.queue) {
+      queuedReloads.add(projectPath)
+      return running.then(() => inFlight.get(projectPath))
+    }
+    return running
+  }
   staleLists.delete(projectPath)
   const request = host('files.list', { projectPath })
     .then(({ paths, folders = [], ignored = [], ignoredFolders = [], truncated }): ProjectFiles => {
@@ -305,7 +318,12 @@ export function loadFiles(projectPath: string): Promise<void> {
       }
       return files.error ? undefined : readFoldersAgain(projectPath, files.ignoredFolders)
     })
-    .finally(() => inFlight.delete(projectPath))
+    .finally(() => {
+      inFlight.delete(projectPath)
+      if (queuedReloads.delete(projectPath)) {
+        void loadFiles(projectPath)
+      }
+    })
   inFlight.set(projectPath, request)
   return request
 }
@@ -409,20 +427,26 @@ function watchOnHost(projectPath: string): void {
 }
 
 /**
- * Keeps the project's list current while a view shows it: read now if it is unknown or stale,
- * then again after each change on disk. Returns the call that stops watching.
+ * Keeps the project's list current while a view shows it: read now if it is unknown, stale, or
+ * resuming after the host watch was not active, then again after each change on disk. Returns the
+ * call that stops watching.
  */
 export function watchFiles(projectPath: string): () => void {
   const count = watchers.get(projectPath) ?? 0
   watchers.set(projectPath, count + 1)
+  let startedHostWatch = false
   if (count === 0) {
     const pending = unwatching.get(projectPath)
-    if (pending === undefined) watchOnHost(projectPath)
-    else clearTimeout(pending)
+    if (pending === undefined) {
+      watchOnHost(projectPath)
+      startedHostWatch = true
+    } else {
+      clearTimeout(pending)
+    }
     unwatching.delete(projectPath)
   }
   if (!useFilesStore.getState().byProject[projectPath]) void loadFiles(projectPath)
-  else if (staleLists.has(projectPath)) refreshFiles(projectPath)
+  else if (startedHostWatch || staleLists.has(projectPath)) refreshFiles(projectPath)
   return () => {
     const count = (watchers.get(projectPath) ?? 1) - 1
     if (count > 0) {
@@ -442,12 +466,21 @@ export function watchFiles(projectPath: string): () => void {
 
 /**
  * Watches again after a host restarts, or a new connection to another host opens: this computer's
- * projects for null, that host's for its id.
+ * projects for null, that host's for its id. Also refreshes each watched root for changes missed
+ * while disconnected.
  */
 export function rewatchFiles(hostId: string | null = null): void {
   for (const projectPath of watchers.keys()) {
-    if (hostOfPath(projectPath) === hostId) watchOnHost(projectPath)
+    if (hostOfPath(projectPath) === hostId) {
+      watchOnHost(projectPath)
+      refreshFiles(projectPath)
+    }
   }
+}
+
+/** Refreshes every currently watched project root, for window focus in multi-root or non-git workspaces. */
+export function refreshWatchedFiles(): void {
+  for (const projectPath of watchers.keys()) refreshFiles(projectPath)
 }
 
 function fresh(path: string, line: number | null, content: FileContent | null): OpenFile {
@@ -953,7 +986,9 @@ export function refreshFiles(projectPath: string): void {
     if (tab.kind === 'diff' && tab.ref === null) void readDiff(owner, tab)
     else if (tab.kind === 'file') void readOpenFile(owner, tab.id)
   }
-  if (useFilesStore.getState().byProject[projectPath]) void loadFiles(projectPath)
+  if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
+    void loadFiles(projectPath, { queue: true })
+  }
 }
 
 async function readDiff(projectPath: string, target: DiffTarget): Promise<void> {
@@ -1022,7 +1057,9 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
 function refreshSoon(projectPath: string, delay: number): void {
   if (!watchers.has(projectPath)) {
-    if (useFilesStore.getState().byProject[projectPath]) staleLists.add(projectPath)
+    if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
+      staleLists.add(projectPath)
+    }
     return
   }
   clearTimeout(timers.get(projectPath))
@@ -1037,11 +1074,26 @@ export function filesChanged(projectPath: string): void {
   refreshSoon(projectPath, CHANGED_DELAY_MS)
 }
 
+/** Refreshes `repoPath` and any cached or watched ancestor folder containing that nested repository. */
+function notifyGitPathChanged(repoPath: string): void {
+  const targets = new Set<string>([repoPath])
+  for (const watched of watchers.keys()) {
+    if (isPathWithinRepo(repoPath, watched)) targets.add(watched)
+  }
+  for (const cached of Object.keys(useFilesStore.getState().byProject)) {
+    if (isPathWithinRepo(repoPath, cached)) targets.add(cached)
+  }
+  for (const loading of inFlight.keys()) {
+    if (isPathWithinRepo(repoPath, loading)) targets.add(loading)
+  }
+  for (const target of targets) refreshSoon(target, REFRESH_DELAY_MS)
+}
+
 // A new git status means the working tree changed, after an agent's edit as after one of yours,
 // or the window came back into focus.
 useGitStore.subscribe((state, previous) => {
   for (const [projectPath, status] of Object.entries(state.status)) {
-    if (status !== previous.status[projectPath]) refreshSoon(projectPath, REFRESH_DELAY_MS)
+    if (status !== previous.status[projectPath]) notifyGitPathChanged(projectPath)
   }
 })
 

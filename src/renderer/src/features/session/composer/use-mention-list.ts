@@ -73,8 +73,9 @@ export function useMentionList(
     if (!active) return
     const paths = rootsKey ? rootsKey.split('\0') : [projectPath]
     const stops = paths.map((path) => {
+      const stop = watchFiles(path)
       void loadFiles(path)
-      return watchFiles(path)
+      return stop
     })
     return () => {
       for (const stop of stops) stop()

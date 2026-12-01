@@ -112,7 +112,11 @@ vi.mock('@renderer/stores/artifacts', () => ({
 vi.mock('@renderer/stores/connection', () => ({
   useConnectionStore: { getState: () => ({ agentHost: 'connected' }), setState: vi.fn() },
 }))
-vi.mock('@renderer/stores/files', () => ({ filesChanged: vi.fn(), rewatchFiles: vi.fn() }))
+vi.mock('@renderer/stores/files', () => ({
+  filesChanged: vi.fn(),
+  refreshWatchedFiles: vi.fn(),
+  rewatchFiles: vi.fn(),
+}))
 vi.mock('@renderer/stores/git', () => ({
   gitHostClosed: vi.fn(),
   loadGitTools: vi.fn(() => Promise.resolve()),
@@ -133,6 +137,8 @@ vi.mock('@renderer/stores/market-published', () => ({ marketPublishedChanged: vi
 vi.mock('@renderer/stores/memory', () => ({ memoryChanged: vi.fn() }))
 vi.mock('@renderer/stores/projects', () => ({
   findProjectForSession: vi.fn(),
+  projectFolders: (project: { path: string; folders?: string[] }) =>
+    project.folders && project.folders.length > 0 ? project.folders : [project.path],
   useProjectsStore: {
     getState: () => ({ refresh: vi.fn(() => Promise.resolve()), projects: [] }),
     subscribe: vi.fn(),

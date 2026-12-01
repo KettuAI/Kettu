@@ -212,7 +212,7 @@ export async function uploadInto(
     if (choice === 'stop') stopped = true
   }
   progress.close()
-  await loadFiles(projectPath)
+  await loadFiles(projectPath, { queue: true })
   report(
     place,
     total,
