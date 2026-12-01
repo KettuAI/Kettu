@@ -11,12 +11,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The head: the title, then the filters, the metric and range, and Sync, in groups ruled apart */
-/* The controls follow the title on one line while they fit, and take a line of their own when not */
+/* The head: a top bar with title, scope filters and Sync, plus a toolbar row for metric and range.
+   Separating metric and range onto their own row keeps custom date labels from shifting or
+   wrapping the header out of alignment with the grid below. */
 .k-u__head {
   position: sticky;
   top: 0;
   z-index: 6;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.k-u__bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -24,12 +30,11 @@
   column-gap: 12px;
   min-height: 52px;
   padding: 0 var(--k-u-side);
-  background: var(--panel);
 }
-.k-u__head[data-cornered] {
-  padding-left: max(var(--corner-inset), calc((100% - 1200px) / 2 - var(--corner-controls)));
+.k-u__head[data-cornered] .k-u__bar {
+  padding-left: max(var(--corner-inset), calc((100% - 1200px) / 2 - var(--corner-controls) - 10px));
 }
-.k-u__head > * {
+.k-u__bar > * {
   -webkit-app-region: no-drag;
 }
 .k-u__lead {
@@ -58,11 +63,30 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 8px;
   min-width: 0;
-  margin-left: auto;
   padding: 12px 0;
+}
+.k-u__actions:not(:has(button)) {
+  display: none;
+}
+.k-u__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  padding: 0 var(--k-u-side) 10px;
+  transition: opacity 140ms ease;
+  -webkit-app-region: no-drag;
+}
+.k-u__toolbar[data-away] {
+  opacity: 0.5;
+}
+.k-u__range {
+  justify-content: flex-start;
 }
 .k-u__group {
   display: flex;
@@ -101,21 +125,22 @@
   font-weight: 500;
   color: var(--ink);
 }
-/* Every choice sits in one grid cell, so the button keeps the widest one's width */
 .k-u-pick__value {
-  display: grid;
-  justify-items: start;
-}
-.k-u-pick__opt {
-  display: flex;
-  grid-area: 1 / 1;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
-  visibility: hidden;
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
 }
-.k-u-pick__opt[data-on] {
-  visibility: visible;
+.k-u-pick__value > :not(.k-u-pick__label) {
+  flex: none;
+}
+.k-u-pick__label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 /* Cap the calendar popover to the usage container width so it switches to its single-month layout
    before overflowing a narrow pane beside the sidebar. */
@@ -1512,23 +1537,21 @@ button.k-u-legend__item:hover {
     grid-column: 1 / -1;
   }
 }
-/* Too narrow for one line: the title, then the controls under it from the left, in as many rows as
-   they need, with no rules to start a row */
-@container k-usage (max-width: 1000px) {
+/* Narrow panes: stack scope filters under the title from the left without leading rules */
+@container k-usage (max-width: 700px) {
   .k-u__lead,
   .k-u__actions {
     flex-basis: 100%;
   }
   .k-u__actions {
     justify-content: flex-start;
-    margin-left: 0;
-    padding-top: 0;
+    padding: 0 0 8px;
   }
   .k-u__group:has(button) ~ .k-u__group[data-ruled]::before {
     content: none;
   }
-  /* The corner's controls push only the title, so the controls' rows start where the page does */
-  .k-u__head[data-cornered] {
+  /* The corner's controls push only the title, so wrapped filter rows start where the page does */
+  .k-u__head[data-cornered] .k-u__bar {
     padding-left: var(--k-u-side);
   }
   .k-u__head[data-cornered] .k-u__lead {
@@ -1571,7 +1594,8 @@ button.k-u-legend__item:hover {
 @media (prefers-reduced-motion: reduce) {
   .k-u-import__bar i,
   .k-u__body,
-  .k-u__group {
+  .k-u__group,
+  .k-u__toolbar {
     transition: none;
   }
 }
