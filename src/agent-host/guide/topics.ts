@@ -293,6 +293,10 @@ Kettu has a browser beside the conversation, which the user watches. Use it to o
 
 Use it without being asked when it fits: after you change a page or a component, open it and check that it looks and works right before you end your turn; to reproduce a bug the user reports in a web app; whenever the user asks you to look at a page. It costs the user nothing, and they see what you see.
 
+## Availability
+
+Kettu's built-in browser sits inside an open Kettu desktop window. It is unavailable in headless daemon sessions, background Routine runs, or whenever no Kettu desktop window is open; in those sessions every \`browser_*\` tool returns \`unavailable\` without creating tabs or pages.
+
 ## Opening pages
 
 \`browser_navigate\` opens a URL. A local dev server (localhost, 127.0.0.1, [::1], *.localhost or *.test) opens at once; any other site waits for the user to allow it. When the page calls other local ports on this host (such as a backend API or WebSocket server), list them in \`forward_ports\` so remote clients can reach them too. Run a dev server in a terminal the user sees first (${ref('terminals')}).
@@ -502,7 +506,9 @@ Every create, change, delete and run waits for the user's answer in a card in th
 
 ## What a Routine is not
 
-A Routine is not a wake-up of this session: its runs start fresh, without this conversation. To come back to this same session later, use your own scheduling if you have one. A Routine's own run can call these tools too; its card makes the run wait for the user like any request beyond its permissions.`
+A Routine is not a wake-up of this session: its runs start fresh, without this conversation. To come back to this same session later, use your own scheduling if you have one. A Routine's own run can call these tools too; its card makes the run wait for the user like any request beyond its permissions.
+
+Routines run in the background without attaching a desktop window: Kettu's built-in \`browser_*\` tools require an open Kettu desktop window and return \`unavailable\` when none is open, so use \`web\` scope or command-line tools for automated checks instead of relying on the built-in browser.`
 
 const mcp = () => `# Kettu's MCP servers
 

@@ -7,6 +7,7 @@ import { BrowserWindow, session as electronSession, shell, WebContentsView } fro
 import type { HandlerDetails, Input, WebContents, WindowOpenHandlerResponse } from 'electron'
 import {
   AGENT_VIEWPORT,
+  BROWSER_NO_WINDOW,
   BROWSER_PARTITION,
   canonicalBrowserUrl,
   desktopViewportFor,
@@ -86,11 +87,20 @@ export const THAW_PAINT_TIMEOUT_MS = 48
 /** How long a page may take to confirm its size before what waits on it goes on. */
 const SIZE_MS = 2_000
 
+/** Thrown when an operation requires a live desktop window to host browser views, but none exists. */
+export class NoBrowserWindowError extends Error {
+  constructor(message = BROWSER_NO_WINDOW) {
+    super(message)
+    this.name = 'NoBrowserWindowError'
+  }
+}
+
 /** A navigation that ended, or the Chromium error that stopped it. */
 export type NavigateResult =
   | { ok: true; url: string; title: string | null }
   // `not_allowed`: the user refused a new origin, or did not answer in time.
-  | { ok: false; error: string; code?: 'not_allowed' }
+  // `unavailable`: no live desktop window is open to host the built-in browser.
+  | { ok: false; error: string; code?: 'not_allowed' | 'unavailable' }
 
 /** A tab as the agent's `browser_tabs` lists it. */
 export interface AgentTabInfo {
@@ -694,6 +704,12 @@ export class BrowserViews {
     this.syncThrottling(browser)
   }
 
+  /** Whether a live desktop window exists to host native browser views. */
+  hasWindow(): boolean {
+    const window = this.deps.window()
+    return window !== null && !window.isDestroyed()
+  }
+
   /**
    * Opens `url` in the agent's tab, making one of its own when it has none rather than taking the
    * user's, and settles when the navigation has ended: the page's address and title, or
@@ -701,6 +717,9 @@ export class BrowserViews {
    * `not_allowed` without an answer.
    */
   async load(sessionId: string, url: string): Promise<NavigateResult> {
+    if (!this.hasWindow()) {
+      return { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW }
+    }
     const browser = this.browser(sessionId)
     const id = browser.strip.agent
     const tab =
@@ -708,6 +727,9 @@ export class BrowserViews {
     await this.fix(tab)
     const asked = await this.askFor(tab, url)
     if (asked) return asked
+    if (!this.hasWindow()) {
+      return { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW }
+    }
     return this.navigateAndWait(tab, url)
   }
 
@@ -747,6 +769,9 @@ export class BrowserViews {
 
   /** One step back in the agent's tab, settled as `load` is. */
   async backAndWait(sessionId: string): Promise<NavigateResult> {
+    if (!this.hasWindow()) {
+      return { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW }
+    }
     const tab = this.agentTabOf(sessionId)
     const history = tab?.view?.webContents.navigationHistory
     if (!tab || !history?.canGoBack()) {
@@ -757,6 +782,9 @@ export class BrowserViews {
       const asked = await this.askFor(tab, target)
       if (asked) return asked
     }
+    if (!this.hasWindow()) {
+      return { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW }
+    }
     const wait = this.waitForNavigation(tab)
     history.goBack()
     return wait
@@ -764,6 +792,9 @@ export class BrowserViews {
 
   /** Reloads the agent's tab, settled as `load` is. */
   async reloadAndWait(sessionId: string): Promise<NavigateResult> {
+    if (!this.hasWindow()) {
+      return { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW }
+    }
     const tab = this.agentTabOf(sessionId)
     if (!tab) throw new Error('The page has no address to reload.')
     if (!tab.view) {
@@ -775,6 +806,9 @@ export class BrowserViews {
       const asked = await this.askFor(tab, target)
       if (asked) return asked
     }
+    if (!this.hasWindow()) {
+      return { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW }
+    }
     const wait = this.waitForNavigation(tab)
     tab.view.webContents.reload()
     return wait
@@ -785,10 +819,16 @@ export class BrowserViews {
    * the agent's size, and a released one loads its page again.
    */
   async readyAgentTab(sessionId: string): Promise<void> {
+    if (!this.hasWindow()) throw new NoBrowserWindowError()
     const tab = this.agentTabOf(sessionId)
     if (!tab) return
     await this.fix(tab)
-    if (tab.released && !tab.view && tab.lastUrl) await this.navigateAndWait(tab, tab.lastUrl)
+    if (tab.released && !tab.view && tab.lastUrl) {
+      const result = await this.navigateAndWait(tab, tab.lastUrl)
+      if (!result.ok && result.code === 'unavailable') {
+        throw new NoBrowserWindowError(result.error)
+      }
+    }
     await this.pointScale(tab.id)
   }
 
@@ -950,6 +990,7 @@ export class BrowserViews {
    * showed the agent's tab, so a user reading another tab keeps it.
    */
   agentNewTab(sessionId: string): string | null {
+    if (!this.hasWindow()) throw new NoBrowserWindowError()
     const browser = this.browser(sessionId)
     if (browser.strip.size >= MAX_SESSION_TABS) return null
     const select = this.following(browser)
@@ -964,6 +1005,7 @@ export class BrowserViews {
 
   /** The agent switched to another tab, which loads again when it was released. */
   async agentSelectTab(sessionId: string, tabId: string): Promise<void> {
+    if (!this.hasWindow()) throw new NoBrowserWindowError()
     const browser = this.browsers.get(sessionId)
     const tab = this.tabs.get(tabId)
     if (!browser || !tab || !browser.strip.has(tabId)) return
@@ -980,7 +1022,12 @@ export class BrowserViews {
     this.emit(browser)
     this.syncOverlay()
     await this.fix(tab)
-    if (tab.released && !tab.view && tab.lastUrl) await this.navigateAndWait(tab, tab.lastUrl)
+    if (tab.released && !tab.view && tab.lastUrl) {
+      const result = await this.navigateAndWait(tab, tab.lastUrl)
+      if (!result.ok && result.code === 'unavailable') {
+        throw new NoBrowserWindowError(result.error)
+      }
+    }
   }
 
   /**
@@ -1480,8 +1527,21 @@ export class BrowserViews {
 
   /** Loads `url` in the tab, making its page when it has none, and waits for its end. */
   private navigateAndWait(tab: Tab, url: string): Promise<NavigateResult> {
+    if (!tab.view && !this.hasWindow()) {
+      return Promise.resolve({ ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW })
+    }
     const wait = this.waitForNavigation(tab)
-    this.open(tab, url)
+    try {
+      this.open(tab, url)
+    } catch (error) {
+      this.endNavigation(tab, {
+        ok: false,
+        ...(error instanceof NoBrowserWindowError ? { code: 'unavailable' as const } : {}),
+        error: error instanceof Error ? error.message : String(error),
+      })
+      if (error instanceof NoBrowserWindowError) return wait
+      throw error
+    }
     return wait
   }
 
@@ -1646,7 +1706,7 @@ export class BrowserViews {
   /** Makes the tab's page, adopting a popup's contents that Chromium made for `window.open`. */
   private create(tab: Tab, adopt?: WebContents): WebContentsView {
     const window = this.deps.window()
-    if (!window) throw new Error('The browser has no window to sit over')
+    if (!window || window.isDestroyed()) throw new NoBrowserWindowError()
     this.releaseFor(tab)
     const view = adopt
       ? new WebContentsView({ webContents: adopt })
