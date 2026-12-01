@@ -1,0 +1,807 @@
+// Tests for Google Antigravity account/plan cache invalidation on external `agy` CLI account
+// switches and immediate email/plan refresh after signing out and signing back in inside Kettu.
+
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import type { AgentStatus } from '@shared/agent-host'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { ProgramOptions, ProgramRun } from './adapter-install'
+import { AgentManager } from './agents'
+import { ANTIGRAVITY } from './agents/antigravity'
+import { antigravityTokenFile } from './antigravity-token'
+import type { AgentConnection, AgentInit, ConnectionHooks } from './connection'
+import { Diagnostics } from './diagnostics'
+import type { ProcessDriver } from './driver'
+import { TextRing } from './ring'
+import { EnvironmentService } from './shell-env'
+import type { AgentsFile } from './storage'
+import { tempFolder } from './testing/temp'
+
+const AGY_INIT: AgentInit = {
+  protocolVersion: 1,
+  name: 'Antigravity ACP Server',
+  version: '1.5.20',
+  capabilities: {
+    loadSession: true,
+    listSessions: true,
+    resumeSession: true,
+    closeSession: true,
+    deleteSession: false,
+    forkSession: false,
+    forkAtMessage: false,
+    ownTitles: null,
+    logout: true,
+    authStatus: false,
+    steering: false,
+    mcpHttp: true,
+    mcpSse: true,
+    mcpStdio: true,
+    prompt: { image: true, audio: false, embeddedContext: true },
+  },
+  authMethods: [
+    { id: 'oauth-personal', name: 'Log in with Google', type: 'agent', args: [], env: {} },
+    { id: 'gemini-api-key', name: 'Gemini API key', type: 'agent', args: [], env: {} },
+  ],
+  raw: {},
+}
+
+interface SimulatedAccount {
+  email: string
+  label: string
+  tier?: string
+  usageRemaining: number
+}
+
+function makeUsageReply(remainingFraction: number): string {
+  return JSON.stringify({
+    conversation_id: '',
+    status: 'SUCCESS',
+    duration_seconds: 0,
+    num_turns: 0,
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 3 Pro',
+            buckets: [
+              {
+                id: 'gemini-5h',
+                window: '5h',
+                remaining_fraction: remainingFraction,
+                reset_time: '2099-01-01T05:00:00Z',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+}
+
+function finishedProgram(stdout: string): ProgramRun {
+  const output = new TextRing(16 * 1024)
+  if (stdout) output.push(stdout)
+  return {
+    code: 0,
+    signal: null,
+    stdout,
+    output,
+    timedOut: false,
+    aborted: false,
+  }
+}
+
+function makeRunningAgent() {
+  let resolveExit!: (info: { code: number | null; signal: NodeJS.Signals | null }) => void
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    resolveExit = resolve
+  })
+  let done = false
+  const finish = () => {
+    if (done) return
+    done = true
+    resolveExit({ code: 0, signal: null })
+  }
+  return {
+    pid: null,
+    startedAt: Date.now(),
+    exited,
+    get hasExited() {
+      return done
+    },
+    stop: async () => {
+      finish()
+      return { code: 0, signal: null }
+    },
+    kill: async () => finish(),
+    transport: {} as never,
+  }
+}
+
+async function writeLogEntry(
+  home: string,
+  filename: string,
+  email: string,
+  options: { glogTime?: string; storage?: 'file' | 'keyring' } = {},
+): Promise<void> {
+  const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+  await mkdir(logDir, { recursive: true })
+  const ts = options.glogTime ?? '1201 09:00:00.000000'
+  const lines: string[] = []
+  if (options.storage === 'file') {
+    lines.push(`I${ts} 1 composite_token_storage.go:42] Using file-based token storage`)
+  } else if (options.storage === 'keyring') {
+    lines.push(`I${ts} 1 auth.go:157] ChainedAuth: authenticated via keyring (effective: keyring)`)
+  }
+  lines.push(`I${ts} 1 server_oauth.go:221] applyAuthResult: email=${email}, authMethod=consumer`)
+  await writeFile(path.join(logDir, filename), `${lines.join('\n')}\n`)
+}
+
+async function writeStoredToken(home: string, email: string): Promise<void> {
+  const file = antigravityTokenFile(home)
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      token: {
+        access_token: `ya29.${email}`,
+        token_type: 'Bearer',
+        refresh_token: `1//${email}`,
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+      id_token_email: email,
+    }),
+  )
+}
+
+async function createFakeLoginProgram(dir: string): Promise<string> {
+  if (process.platform === 'win32') {
+    const script = path.join(dir, 'fake-agy.js')
+    const cmd = path.join(dir, 'agy.cmd')
+    await writeFile(
+      script,
+      [
+        "process.stdout.write('Open: https://accounts.google.com/o/oauth2/auth?client=test\\n');",
+        "process.stdin.setEncoding('utf8');",
+        "process.stdin.once('data', () => process.exit(0));",
+      ].join('\n'),
+    )
+    await writeFile(cmd, `@"${process.execPath}" "${script}" %*\r\n`)
+    return cmd
+  }
+  const program = path.join(dir, 'agy')
+  await writeFile(
+    program,
+    [
+      `#!${process.execPath}`,
+      "process.stdout.write('Open: https://accounts.google.com/o/oauth2/auth?client=test\\n');",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.once('data', () => process.exit(0));",
+    ].join('\n'),
+  )
+  await chmod(program, 0o755)
+  return program
+}
+
+async function setupAntigravityHarness(options: {
+  initial: SimulatedAccount
+  platform?: 'darwin' | 'linux'
+  writeAuthState?: boolean
+  writeLogOnUsage?: boolean
+  writeLogOnProbe?: boolean
+  writeLogOnAuthenticate?: boolean
+  timings?: { antigravityLimitsMs?: number }
+  withWorkAgent?: boolean
+  workInitial?: SimulatedAccount
+}) {
+  const root = await tempFolder('kettu-agy-refresh-')
+  const program = await createFakeLoginProgram(root)
+  const workFolder = path.join(root, 'agents', 'antigravity~work')
+  const platform = options.platform ?? (process.platform === 'win32' ? 'darwin' : process.platform)
+  const nodeRuntime = { command: process.execPath, env: {} }
+
+  if (options.writeAuthState !== false) {
+    const cacheDir = path.join(root, '.gemini', 'antigravity-cli', 'cache')
+    await mkdir(cacheDir, { recursive: true })
+    await writeFile(
+      path.join(cacheDir, 'acp-auth-state.json'),
+      JSON.stringify({ methodId: 'oauth-personal' }),
+    )
+  }
+
+  let activeDefault: SimulatedAccount = { ...options.initial }
+  let activeWork: SimulatedAccount = { ...(options.workInitial ?? options.initial) }
+  let logSeq = 1
+  const nextLogStamp = () => {
+    const sec = String(logSeq++).padStart(2, '0')
+    return {
+      file: `20261201_1000${sec}`,
+      glog: `1201 10:00:${sec}.000000`,
+    }
+  }
+
+  const processStarts: Array<{ agentId: string; boundEmail: string; boundLabel: string }> = []
+  const hiddenSessionCalls: Array<{ agentId: string; boundEmail: string; boundLabel: string }> = []
+  const accountChangedEvents: string[] = []
+  const emittedStatuses: AgentStatus[] = []
+  const remembered: AgentsFile[] = []
+  const hooksByAgent = new Map<string, ConnectionHooks>()
+
+  const runProgram = vi.fn(async (programOpts: ProgramOptions): Promise<ProgramRun> => {
+    const isWork = programOpts.env.HOME === workFolder || programOpts.env.USERPROFILE === workFolder
+    const current = isWork ? activeWork : activeDefault
+    if (options.writeLogOnUsage) {
+      const targetHome = isWork ? workFolder : root
+      const stamp = nextLogStamp()
+      await writeLogEntry(targetHome, `cli-${stamp.file}.log`, current.email, {
+        glogTime: stamp.glog,
+        storage: platform === 'linux' ? 'file' : 'keyring',
+      })
+    }
+    return finishedProgram(makeUsageReply(current.usageRemaining))
+  })
+
+  const driver: ProcessDriver = {
+    kind: 'process',
+    connect: (_transport, context) => {
+      const { hooks } = context
+      const isWork = context.home === workFolder
+      const agentId = isWork ? 'antigravity~work' : 'antigravity'
+      // Real `agy acp` binds its credentials when the process launches; a stale idle process keeps
+      // returning the old plan tier until restarted.
+      const bound = { ...(isWork ? activeWork : activeDefault) }
+      processStarts.push({ agentId, boundEmail: bound.email, boundLabel: bound.label })
+      hooksByAgent.set(agentId, hooks)
+      return {
+        closed: new Promise<void>(() => {}),
+        isClosed: false,
+        unpromptedSessions: true,
+        initialize: async () => AGY_INIT,
+        authenticate: async () => {
+          const current = isWork ? activeWork : activeDefault
+          bound.email = current.email
+          bound.label = current.label
+          bound.tier = current.tier
+          if (options.writeLogOnAuthenticate !== false) {
+            const stamp = nextLogStamp()
+            await writeLogEntry(
+              isWork ? workFolder : root,
+              `acp-server-${stamp.file}-1.log`,
+              current.email,
+              {
+                glogTime: stamp.glog,
+                storage: platform === 'linux' ? 'file' : 'keyring',
+              },
+            )
+          }
+          // Mirrors AcpConnection.readPlan(): reports plan label/tier with `email: null`.
+          hooks.account({
+            kind: 'account',
+            label: bound.label,
+            email: null,
+            ...(bound.tier ? { tier: bound.tier } : {}),
+          })
+          hooks.signInShown?.('oauth-personal')
+        },
+        logout: async () => {},
+        newSession: async () => {
+          hiddenSessionCalls.push({ agentId, boundEmail: bound.email, boundLabel: bound.label })
+          if (options.writeLogOnProbe !== false) {
+            const stamp = nextLogStamp()
+            await writeLogEntry(
+              isWork ? workFolder : root,
+              `acp-server-${stamp.file}-2.log`,
+              bound.email,
+              {
+                glogTime: stamp.glog,
+                storage: platform === 'linux' ? 'file' : 'keyring',
+              },
+            )
+          }
+          hooks.account({
+            kind: 'account',
+            label: bound.label,
+            email: null,
+            ...(bound.tier ? { tier: bound.tier } : {}),
+          })
+          hooks.signInShown?.('oauth-personal')
+          return { sessionId: `hidden-${hiddenSessionCalls.length}`, config: [] }
+        },
+        removeHidden: async () => {},
+        setConfigOption: async () => [],
+        register: () => {},
+        unregister: () => {},
+        close: () => {},
+      } as unknown as AgentConnection
+    },
+  }
+
+  const settings: HostSettings = {
+    locale: 'en',
+    initialSetupDone: true,
+    agents: { antigravity: { enabled: true, binaryPath: program } },
+    addedAgents: options.withWorkAgent
+      ? [{ id: 'antigravity~work', name: 'Work', configDir: workFolder, created: true }]
+      : [],
+    disabledAgents: [],
+    proxy: DEFAULT_SETTINGS.proxy,
+    git: DEFAULT_SETTINGS.git,
+    mcp: DEFAULT_SETTINGS.mcp,
+    marketplace: DEFAULT_SETTINGS.marketplace,
+    startModes: DEFAULT_SETTINGS.startModes,
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    usage: { fromComputer: false, antigravityLimitsOff: [] },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    defaultAgent: null,
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+
+  const agents = new AgentManager({
+    catalog: [ANTIGRAVITY],
+    platform,
+    nodeRuntime,
+    appVersion: '0.0.0-test',
+    env: new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root, USERPROFILE: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    }),
+    diagnostics: new Diagnostics(),
+    launcher: { launch: () => makeRunningAgent() },
+    settings: () => settings,
+    reportsDir: path.join(root, 'reports'),
+    adaptersDir: root,
+    drivers: { acp: driver },
+    probeCli: async () => ({ version: '1.5.20' }),
+    runProgram,
+    status: (status) => emittedStatuses.push(status),
+    processes: () => {},
+    authCommands: () => {},
+    remember: (file) => remembered.push(file),
+    ...(options.timings ? { timings: options.timings } : {}),
+  })
+  agents.hooks = {
+    liveSessions: () => 0,
+    agentExited: () => {},
+    signedIn: () => {},
+    accountChanged: (id) => {
+      accountChangedEvents.push(id)
+    },
+    optionsKnown: () => true,
+    optionsSeen: () => {},
+    configChanged: () => {},
+  }
+
+  return {
+    root,
+    workFolder,
+    agents,
+    runProgram,
+    processStarts,
+    hiddenSessionCalls,
+    accountChangedEvents,
+    emittedStatuses,
+    remembered,
+    hooksByAgent,
+    setDefaultAccount: (next: SimulatedAccount) => {
+      activeDefault = { ...next }
+    },
+    setWorkAccount: (next: SimulatedAccount) => {
+      activeWork = { ...next }
+    },
+  }
+}
+
+describe('Google Antigravity account cache refresh (#3493)', () => {
+  it('detects external agy CLI account switch even during usage cooldown and refreshes email, plan tier, and limits', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'account-a@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.9,
+      },
+      timings: { antigravityLimitsMs: 15 * 60_000 },
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'account-a@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+
+    // Restore persisted cache from an earlier run (still within the 15-minute cooldown).
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Google AI Ultra',
+            email: 'account-a@example.com',
+            tier: '20x',
+          },
+          limits: [
+            {
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini Models',
+              usedPercent: 10,
+              resetsAt: Date.parse('2099-01-01T05:00:00Z'),
+              state: 'ok',
+              observedAt: Date.now() - 60_000,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.detectAll()
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'account-a@example.com',
+      tier: '20x',
+    })
+
+    // User switches to Account B (Google AI Pro) externally via `agy` CLI.
+    setup.setDefaultAccount({
+      email: 'account-b@example.com',
+      label: 'Google AI Pro',
+      usageRemaining: 0.4,
+    })
+    await writeLogEntry(setup.root, 'cli-20261201_090000.log', 'account-b@example.com', {
+      glogTime: '1201 09:00:00.000000',
+      storage: 'keyring',
+    })
+
+    // Non-forced Usage refresh breaks cooldown upon detecting the external switch, reads new limits,
+    // drops stale Ultra/20x metadata, and probes the new Google AI Pro tier.
+    await setup.agents.refreshLimits('antigravity')
+
+    const status = setup.agents.status('antigravity')
+    expect(status.account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'account-b@example.com',
+    })
+    expect(status.account?.tier).toBeUndefined()
+    expect(status.limits[0]?.usedPercent).toBe(60)
+    expect(setup.runProgram).toHaveBeenCalledTimes(1)
+    expect(setup.hiddenSessionCalls).toHaveLength(1)
+    expect(setup.accountChangedEvents).toContain('antigravity')
+    expect(setup.remembered.at(-1)?.agents.antigravity?.account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'account-b@example.com',
+    })
+  })
+
+  it('detects keyring-only external switch when agy -p /usage logs the new account and restarts stale idle process for plan probe', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'account-a@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.9,
+      },
+      writeLogOnUsage: true,
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'account-a@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Google AI Ultra',
+            email: 'account-a@example.com',
+            tier: '20x',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+
+    // Start an idle `agy acp` process while Account A is active so it binds Account A's tier.
+    await setup.agents.ensureReady('antigravity')
+    expect(setup.processStarts).toHaveLength(1)
+    expect(setup.processStarts[0]?.boundLabel).toBe('Google AI Ultra')
+
+    // Keyring switches to Account B without writing a log yet; forcing a usage refresh makes
+    // `agy -p /usage` log Account B, triggering restart + fresh plan probe.
+    setup.setDefaultAccount({
+      email: 'account-b@example.com',
+      label: 'Google AI Pro',
+      usageRemaining: 0.25,
+    })
+    await setup.agents.refreshLimits('antigravity', { force: true })
+
+    expect(setup.processStarts).toHaveLength(2)
+    expect(setup.processStarts[1]?.boundLabel).toBe('Google AI Pro')
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'account-b@example.com',
+    })
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(75)
+  })
+
+  it('refreshes email and plan on Settings refreshAccount after an external Linux file-token switch', async () => {
+    const setup = await setupAntigravityHarness({
+      platform: 'linux',
+      initial: {
+        email: 'account-a@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.8,
+      },
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'account-a@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'file',
+    })
+    await writeStoredToken(setup.root, 'account-a@example.com')
+
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Google AI Ultra',
+            email: 'account-a@example.com',
+            tier: '20x',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.detectAll()
+
+    // External `agy` on headless Linux replaces the local OAuth token with Account B.
+    setup.setDefaultAccount({
+      email: 'account-b@example.com',
+      label: 'Google AI Pro',
+      usageRemaining: 0.5,
+    })
+    await writeStoredToken(setup.root, 'account-b@example.com')
+
+    await setup.agents.refreshAccount('antigravity')
+
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'account-b@example.com',
+    })
+    expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(50)
+  })
+
+  it('does not resurrect pre-logout email after logout, and shows new email + plan immediately after finishAntigravityLogin', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'account-a@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.9,
+      },
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'account-a@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Google AI Ultra',
+            email: 'account-a@example.com',
+            tier: '20x',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.detectAll()
+
+    // Sign out inside Kettu: old email/plan cleared, and pre-logout log must not resurrect Account A.
+    await setup.agents.logout('antigravity')
+    expect(setup.agents.status('antigravity').signIn).toBe('required')
+    expect(setup.agents.status('antigravity').account).toBeNull()
+
+    await setup.agents.refreshAccount('antigravity')
+    expect(setup.agents.status('antigravity').account).toBeNull()
+    expect(setup.agents.status('antigravity').signIn).toBe('required')
+
+    // Sign back in as Account B via in-app `agy acp --login`: even if `--login` itself writes no
+    // log, finishAntigravityLogin probes plan + syncs email immediately without needing a user session.
+    setup.setDefaultAccount({
+      email: 'account-b@example.com',
+      label: 'Google AI Pro',
+      usageRemaining: 0.3,
+    })
+    const started = await setup.agents.startAntigravityLogin('antigravity')
+    expect(started.url).toContain('https://accounts.google.com/')
+
+    const finished = await setup.agents.finishAntigravityLogin('antigravity', '4/test-auth-code')
+    expect(finished.email).toBe('account-b@example.com')
+
+    const status = setup.agents.status('antigravity')
+    expect(status.signIn).toBe('signed-in')
+    expect(status.account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'account-b@example.com',
+    })
+    expect(status.account?.tier).toBeUndefined()
+  })
+
+  it('populates the new email immediately after ACP authenticate when readPlan reports email: null', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'account-a@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.9,
+      },
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'account-a@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    await setup.agents.ensureReady('antigravity')
+    await setup.agents.logout('antigravity')
+    expect(setup.agents.status('antigravity').account).toBeNull()
+
+    setup.setDefaultAccount({
+      email: 'account-b@example.com',
+      label: 'Google AI Pro',
+      usageRemaining: 0.6,
+    })
+    await setup.agents.authenticate('antigravity', 'oauth-personal', {
+      device: false,
+      openLink: () => {},
+    })
+
+    // Immediately after authenticate resolves, both the new plan and email are populated and emitted.
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'account-b@example.com',
+    })
+    expect(setup.emittedStatuses.at(-1)?.account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'account-b@example.com',
+    })
+  })
+
+  it('triggers async email sync from readPlan when plan tier changes instead of reusing stale cached email', async () => {
+    const setup = await setupAntigravityHarness({
+      initial: {
+        email: 'account-a@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.9,
+      },
+    })
+    await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'account-a@example.com', {
+      glogTime: '1130 12:00:00.000000',
+      storage: 'keyring',
+    })
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Google AI Ultra',
+            email: 'account-a@example.com',
+            tier: '20x',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.ensureReady('antigravity')
+
+    // A fresh session logs Account B and calls readPlan({ label: 'Google AI Pro', email: null }).
+    await writeLogEntry(setup.root, 'acp-server-20261201_110000-7.log', 'account-b@example.com', {
+      glogTime: '1201 11:00:00.000000',
+      storage: 'keyring',
+    })
+    const hooks = setup.hooksByAgent.get('antigravity')!
+    hooks.account({ kind: 'account', label: 'Google AI Pro', email: null })
+
+    // Synchronously, the stale Account A email must NOT be attached to the new Google AI Pro plan.
+    expect(setup.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: null,
+    })
+
+    // Asynchronously, the readPlan-triggered identity refresh fills in Account B's email right away.
+    await vi.waitFor(() => {
+      expect(setup.agents.status('antigravity').account).toEqual({
+        kind: 'account',
+        label: 'Google AI Pro',
+        email: 'account-b@example.com',
+      })
+    })
+  })
+
+  it('invalidates stale plan tier when an isolated Antigravity account switches token files externally', async () => {
+    const setup = await setupAntigravityHarness({
+      withWorkAgent: true,
+      initial: {
+        email: 'default@example.com',
+        label: 'Google AI Pro',
+        usageRemaining: 0.8,
+      },
+      workInitial: {
+        email: 'work-a@example.com',
+        label: 'Google AI Ultra',
+        tier: '20x',
+        usageRemaining: 0.9,
+      },
+    })
+    await writeStoredToken(setup.workFolder, 'work-a@example.com')
+    setup.agents.restore({
+      version: 1,
+      agents: {
+        'antigravity~work': {
+          account: {
+            kind: 'account',
+            label: 'Google AI Ultra',
+            email: 'work-a@example.com',
+            tier: '20x',
+          },
+          limits: [],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+    await setup.agents.detectAll()
+
+    setup.setWorkAccount({
+      email: 'work-b@example.com',
+      label: 'Google AI Pro',
+      usageRemaining: 0.35,
+    })
+    await writeStoredToken(setup.workFolder, 'work-b@example.com')
+
+    await setup.agents.refreshAccount('antigravity~work')
+
+    expect(setup.agents.status('antigravity~work').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Pro',
+      email: 'work-b@example.com',
+    })
+    expect(setup.agents.status('antigravity~work').account?.tier).toBeUndefined()
+  })
+})

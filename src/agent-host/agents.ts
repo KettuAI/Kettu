@@ -81,6 +81,7 @@ import {
   probeSystemKeychainAgyAccount,
   readAgyLogIdentity,
   readAgyTokenSummary,
+  readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
   sanitizeAgyIsolatedEnv,
   snapshotKeychainToFolder,
@@ -673,6 +674,14 @@ class Slot {
   agyTokenPresent = false
   /** Observed Google account email for an Antigravity agent (from file token or read-only log). */
   agyEmail: string | null = null
+  /** Latest observed local identity fingerprint for the default Antigravity agent. */
+  agyIdentityKey: string | null = null
+  /** Fingerprint captured on sign-out or before sign-in so pre-logout logs are not resurrected. */
+  agyClearedIdentityKey: string | null = null
+  /** True after an Antigravity account switch or sign-in until the new plan tier is probed. */
+  agyPlanNeedsRefresh = false
+  /** Monotonic epoch incremented on account transitions to drop stale in-flight log/token reads. */
+  agyStateEpoch = 0
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
   accountRefused = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -4550,13 +4559,25 @@ export class AgentManager {
     const beforeSnapshot = accountSnapshot(slot)
     const wasRequired = slot.signIn === 'required'
     const before = slot.account
+    const agyWithoutAuthStatus =
+      slot.def.id === 'antigravity' && !account.email && !slot.runtime?.init.capabilities.authStatus
+    // When `readPlan()` reports a different Google plan tier than the cached one, drop the old
+    // email and limits rather than attaching the previous account's email to the new plan.
+    const agyPlanChanged =
+      agyWithoutAuthStatus &&
+      before?.kind === 'account' &&
+      account.kind === 'account' &&
+      Boolean(before.label) &&
+      Boolean(account.label) &&
+      (before.label !== account.label || (before.tier ?? null) !== (account.tier ?? null))
+    if (agyPlanChanged) {
+      slot.agyStateEpoch++
+      slot.agyEmail = null
+      slot.limits.clear()
+      slot.limitsReadAt = 0
+    }
     const enriched =
-      slot.def.id === 'antigravity' &&
-      !account.email &&
-      slot.agyEmail &&
-      (this.ownHome(slot) || !slot.runtime?.init.capabilities.authStatus)
-        ? { ...account, email: slot.agyEmail }
-        : account
+      agyWithoutAuthStatus && slot.agyEmail ? { ...account, email: slot.agyEmail } : account
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
     const named =
       enriched.label || before?.kind !== enriched.kind || before.email !== enriched.email
@@ -4564,7 +4585,10 @@ export class AgentManager {
         : { ...enriched, label: before.label }
     const same =
       before?.kind === named.kind && before.label === named.label && before.email === named.email
-    slot.account = same && before.tier ? { ...named, tier: before.tier } : named
+    slot.account = same && before.tier && !named.tier ? { ...named, tier: before.tier } : named
+    if (slot.def.id === 'antigravity' && slot.account.kind === 'account' && slot.account.label) {
+      slot.agyPlanNeedsRefresh = false
+    }
     // A report without the end, such as a session's start, keeps the one read for the sign-in.
     const ends = before?.signInEnds
     if (named.signInEnds === undefined && ends !== undefined && sameSignIn(before, named)) {
@@ -4586,6 +4610,9 @@ export class AgentManager {
     if (wasRequired && slot.signIn === 'signed-in') this.hooks.signedIn(slot.id)
     if (slot.def.id === 'claude-code' && account.kind === 'account') {
       void this.readTier(slot, slot.account)
+    }
+    if (agyWithoutAuthStatus && account.kind === 'account') {
+      void this.readSignInMethod(slot)
     }
   }
 
@@ -4783,7 +4810,20 @@ export class AgentManager {
     if (!slot.runtime && slot.h.detection?.state !== 'available') return
     if (!force && slot.signIn === 'required') return
     if (slot.limitsRun) return slot.limitsRun
-    const now = Date.now()
+    let now = Date.now()
+    const inCooldown =
+      !force &&
+      (slot.limitsUnsupported ||
+        now < slot.limitsNextReadAt ||
+        now - slot.limitsReadAt < this.limitsCooldownMs(slot))
+    if (inCooldown && slot.def.id === 'antigravity') {
+      // Check read-only local files/logs before honoring the cooldown so an external `agy` account
+      // switch invalidates cached limits immediately without spawning `agy` when unchanged.
+      await this.syncAntigravityIdentity(slot)
+      if (slot.limitsRun) return slot.limitsRun
+      if (slot.signIn === 'required') return
+      now = Date.now()
+    }
     if (!force && (slot.limitsUnsupported || now < slot.limitsNextReadAt)) return
     if (!force && now - slot.limitsReadAt < this.limitsCooldownMs(slot)) return
     slot.limitsRun = this.afterOpenings(slot)
@@ -5180,7 +5220,11 @@ export class AgentManager {
     }
     if (!versionAtLeast(version, ANTIGRAVITY_USAGE_VERSION)) return
 
-    let method = await this.readSignInMethod(slot)
+    const beforeSync = await this.syncAntigravityIdentity(slot)
+    let method = beforeSync.method
+    if (beforeSync.accountSwitched || slot.agyPlanNeedsRefresh) {
+      await this.releaseAfterAntigravitySwitch(slot)
+    }
     if (ownHome) {
       if (antigravityLimitsRead(method) === 'none') return
       if (!slot.agyTokenPresent) {
@@ -5232,7 +5276,17 @@ export class AgentManager {
     } catch (error) {
       throw this.limitsError(slot, error)
     }
+    // `agy -p "/usage"` authenticates with the active keyring/file token and writes the observed
+    // email into a fresh CLI log; sync identity before merging limits so an external account switch
+    // clears stale limits and plan labels immediately.
+    const afterSync = await this.syncAntigravityIdentity(slot)
+    if (afterSync.accountSwitched) {
+      await this.releaseAfterAntigravitySwitch(slot)
+    }
     this.applyVendorUsage(slot, usage, now)
+    if (afterSync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
+      await this.probeAntigravityPlan(slot)
+    }
   }
 
   /**
@@ -5245,7 +5299,10 @@ export class AgentManager {
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     try {
-      if (await this.readInHiddenSession(slot, runtime, log, undefined)) this.signedIn(slot.id)
+      if (await this.readInHiddenSession(slot, runtime, log, undefined)) {
+        this.signedIn(slot.id)
+        await this.syncAntigravityIdentity(slot)
+      }
     } catch (error) {
       throw this.limitsError(slot, error)
     }
@@ -5255,12 +5312,7 @@ export class AgentManager {
     return slot.signInMethod
   }
 
-  /**
-   * The method a `sharesSignIn` agent is signed in with, its own files read again; it may have
-   * changed outside Kettu, in its terminal sign-in or its app.
-   */
-  private async readSignInMethod(slot: Slot): Promise<string | null> {
-    if (slot.def.id !== 'antigravity') return null
+  private antigravityHome(slot: Slot): { ownHome: string | null; home: string } {
     const ownHome = this.ownHome(slot)
     const defaultHome =
       getEnv(
@@ -5268,11 +5320,83 @@ export class AgentManager {
         this.deps.platform === 'win32' ? 'USERPROFILE' : 'HOME',
         this.deps.platform,
       ) || os.homedir()
-    const home = ownHome ?? defaultHome
+    return { ownHome, home: ownHome ?? defaultHome }
+  }
+
+  private async captureAgyIdentityKey(slot: Slot): Promise<string | null> {
+    if (slot.def.id !== 'antigravity' || this.ownHome(slot)) return null
+    const { home } = this.antigravityHome(slot)
+    const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(() => ({
+      email: null,
+      usesFileStorage: null,
+      sourceKey: null,
+    }))
+    return observed.sourceKey
+  }
+
+  /**
+   * Releases idle sessions and stops a stale idle Antigravity control process after an account
+   * switch so the next plan probe spawns a fresh process with the new credentials.
+   */
+  private async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
+    await this.hooks.accountChanged(slot.id)
+    if (slot.runtime && this.hooks.liveSessions(slot.id) === 0) {
+      await this.stopProcess(slot)
+    }
+  }
+
+  /**
+   * Opens a short-lived hidden ACP session to refresh Google Antigravity's plan tier (`label` /
+   * `tier`) and sync the email observed in `agy`'s log. Never interrupts live sessions and never
+   * throws so callers keep any email and limits already read.
+   */
+  private async probeAntigravityPlan(slot: Slot): Promise<void> {
+    if (slot.def.id !== 'antigravity' || this.isDisabled(slot.id)) return
+    await this.detectAll()
+    if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) return
+    if (slot.runtime && this.hooks.liveSessions(slot.id) > 0) return
+    const ownHome = this.ownHome(slot)
+    if (ownHome && !slot.agyTokenPresent) return
+    slot.agyPlanNeedsRefresh = false
+    const log = (message: string): void =>
+      this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    try {
+      const runtime = await this.ensureReady(slot.id)
+      if (!runtime.connection.unpromptedSessions) return
+      await this.readInHiddenSession(slot, runtime, log, undefined)
+      await this.syncAntigravityIdentity(slot)
+    } catch (error) {
+      if (error instanceof AgentRequestError && error.kind === 'auth_required') {
+        this.authRequired(slot.id)
+        return
+      }
+      log(`could not refresh its plan tier: ${agentError(error).message}`)
+    }
+  }
+
+  /**
+   * The method a `sharesSignIn` agent is signed in with, its own files read again; it may have
+   * changed outside Kettu, in its terminal sign-in or its app.
+   */
+  private async readSignInMethod(slot: Slot): Promise<string | null> {
+    return (await this.syncAntigravityIdentity(slot)).method
+  }
+
+  private async syncAntigravityIdentity(
+    slot: Slot,
+  ): Promise<{ method: string | null; accountSwitched: boolean }> {
+    if (slot.def.id !== 'antigravity') return { method: null, accountSwitched: false }
+    const epoch = slot.agyStateEpoch
+    const { ownHome, home } = this.antigravityHome(slot)
     const text = await readFile(antigravityAuthStateFile(home), 'utf8').catch(() => '')
+    if (slot.agyStateEpoch !== epoch) return { method: slot.signInMethod, accountSwitched: false }
     slot.signInFile = antigravitySignInMethod(text)
-    const method = this.decideSignIn(slot)
+    let method = this.decideSignIn(slot)
+    const beforeSnapshot = accountSnapshot(slot)
+    const beforeEmail =
+      slot.account?.kind === 'account' ? (slot.account.email ?? slot.agyEmail) : slot.agyEmail
     let changed = false
+    let accountSwitched = false
 
     if (ownHome) {
       const tokenPath = antigravityTokenFile(ownHome, this.deps.platform)
@@ -5285,6 +5409,7 @@ export class AgentManager {
         }))
         email = logInfo.email
       }
+      if (slot.agyStateEpoch !== epoch) return { method: slot.signInMethod, accountSwitched: false }
       if (slot.agyTokenPresent !== summary.usable) {
         slot.agyTokenPresent = summary.usable
         changed = true
@@ -5296,12 +5421,28 @@ export class AgentManager {
       const hasExplicitApiKey =
         !!slot.def.keySignIn &&
         this.deps.envKeyIsSet?.(slot.id, slot.def.keySignIn.variable) === true
-      if (summary.usable) {
+      if (slot.runtime?.init.capabilities.authStatus) {
+        // Live `auth/status` is authoritative when the process supports it; avoid clearing its
+        // account or toggling sign-in state based on absent local token files.
+      } else if (summary.usable) {
         if (slot.signIn !== 'signed-in') {
           slot.signIn = 'signed-in'
           changed = true
         }
-        if (slot.account) {
+        const switched = Boolean(beforeEmail && email && beforeEmail !== email)
+        if (switched && email) {
+          accountSwitched = true
+          slot.account = { kind: 'account', label: '', email }
+          slot.limits.clear()
+          slot.limitsReadAt = 0
+          slot.limitsError = null
+          this.resetLimitsBackoff(slot)
+          slot.answeredSignIn = null
+          slot.signInAnswered = false
+          slot.agyPlanNeedsRefresh = true
+          method = this.decideSignIn(slot)
+          changed = true
+        } else if (slot.account) {
           if (email && slot.account.email !== email) {
             slot.account = { ...slot.account, email }
             changed = true
@@ -5320,25 +5461,58 @@ export class AgentManager {
           changed = true
         }
       }
-    } else if (!slot.account?.email && !slot.runtime?.init.capabilities.authStatus) {
-      // Default Antigravity agent: read-only log lookup fallback when the process reports no email,
-      // so we never trigger OS keychain prompts or override live `auth/status` identity.
-      const logInfo = await readAgyLogIdentity(home, this.deps.platform).catch(() => ({
+    } else if (!slot.runtime?.init.capabilities.authStatus) {
+      // Default Antigravity agent: read-only local log/file lookup so external `agy` switches
+      // refresh cached identity without triggering OS keychain prompts or overriding live
+      // `auth/status` identity.
+      const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(() => ({
         email: null,
         usesFileStorage: null,
+        sourceKey: null,
       }))
-      if (logInfo.email && slot.agyEmail !== logInfo.email) {
-        slot.agyEmail = logInfo.email
-        changed = true
-      }
-      if (logInfo.email && slot.account && !slot.account.email) {
-        slot.account = { ...slot.account, email: logInfo.email }
-        changed = true
+      if (slot.agyStateEpoch !== epoch) return { method: slot.signInMethod, accountSwitched: false }
+      const stalePreLogout =
+        observed.sourceKey !== null && observed.sourceKey === slot.agyClearedIdentityKey
+      if (!stalePreLogout && observed.email) {
+        slot.agyClearedIdentityKey = null
+        slot.agyIdentityKey = observed.sourceKey
+        if (slot.agyEmail !== observed.email) {
+          slot.agyEmail = observed.email
+          changed = true
+        }
+        const isApiKey = slot.account?.kind === 'api_key' || method === 'gemini-api-key'
+        if (slot.signIn !== 'required' && !isApiKey) {
+          const switched = Boolean(beforeEmail && beforeEmail !== observed.email)
+          if (switched) {
+            accountSwitched = true
+            slot.account = { kind: 'account', label: '', email: observed.email }
+            slot.limits.clear()
+            slot.limitsReadAt = 0
+            slot.limitsError = null
+            this.resetLimitsBackoff(slot)
+            slot.answeredSignIn = null
+            slot.signInAnswered = false
+            slot.agyPlanNeedsRefresh = true
+            method = this.decideSignIn(slot)
+            changed = true
+          } else if (slot.account?.kind === 'account') {
+            if (slot.account.email !== observed.email) {
+              slot.account = { ...slot.account, email: observed.email }
+              changed = true
+            }
+          } else if (!slot.account && slot.signIn === 'signed-in') {
+            slot.account = { kind: 'account', label: '', email: observed.email }
+            changed = true
+          }
+        }
       }
     }
 
     if (changed) this.emit(slot)
-    return method
+    if (accountSwitched || accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))) {
+      void this.hooks.accountChanged(slot.id)
+    }
+    return { method, accountSwitched }
   }
 
   /**
@@ -5841,10 +6015,14 @@ export class AgentManager {
     }
     if (!slot.def.reportsAccount) {
       if (slot.def.id === 'antigravity') {
-        await this.readSignInMethod(slot)
+        const sync = await this.syncAntigravityIdentity(slot)
+        if (sync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
+          await this.releaseAfterAntigravitySwitch(slot)
+          await this.probeAntigravityPlan(slot)
+        }
         if (force && wasRequired && slot.signIn === 'required') {
           await this.checkSignIn(slot)
-          await this.readSignInMethod(slot)
+          await this.syncAntigravityIdentity(slot)
         }
         const ownHome = this.ownHome(slot)
         const canReadLimits =
@@ -6178,10 +6356,10 @@ export class AgentManager {
         log('info', `signed in again with the Google sign-in agy holds (${method})`)
         slot.signIn = 'signed-in'
         slot.accountRefused = false
+        await this.syncAntigravityIdentity(slot)
         this.emit(slot)
         await this.hooks.accountChanged(slot.id)
         this.hooks.signedIn(slot.id)
-        void this.readSignInMethod(slot)
         if (this.hasLimits(slot.id)) {
           this.refreshLimits(slot.id, { force: true }).catch((error: unknown) => {
             log('warn', `the plan limits read failed: ${agentError(error).message}`)
@@ -6258,12 +6436,26 @@ export class AgentManager {
     slot.signInAbort?.abort()
     const abort = new AbortController()
     slot.signInAbort = abort
+    const isAntigravity = slot.def.id === 'antigravity'
+    const prevAgyEmail = slot.agyEmail
+    const prevClearedKey = slot.agyClearedIdentityKey
+    if (isAntigravity) {
+      slot.agyStateEpoch++
+      if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
+        slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
+      }
+      slot.agyEmail = null
+    }
     try {
       await runtime.connection.authenticate(methodId, {
         openLink: client.openLink,
         signal: abort.signal,
       })
     } catch (error) {
+      if (isAntigravity) {
+        slot.agyEmail = prevAgyEmail
+        slot.agyClearedIdentityKey = prevClearedKey
+      }
       if (abort.signal.aborted) {
         throw new HostError('agent_error', t('agent.signInCancelled', { agent: slot.name }))
       }
@@ -6274,12 +6466,18 @@ export class AgentManager {
         this.sessionsChanged(agentId)
       }
     }
+    if (isAntigravity) {
+      slot.limits.clear()
+      slot.limitsReadAt = 0
+      slot.limitsError = null
+      this.resetLimitsBackoff(slot)
+    }
     slot.signIn = 'signed-in'
     slot.accountRefused = false
+    await this.syncAntigravityIdentity(slot)
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
     this.hooks.signedIn(agentId)
-    void this.readSignInMethod(slot)
   }
 
   /** Stops the agent's sign-in in progress, whose `authenticate` then rejects. */
@@ -6301,11 +6499,15 @@ export class AgentManager {
       }
       slot.signIn = 'required'
       slot.account = null
+      slot.agyStateEpoch++
       slot.agyTokenPresent = false
       slot.agyEmail = null
+      slot.agyPlanNeedsRefresh = false
       slot.signInFile = null
       slot.answeredSignIn = null
+      slot.signInAnswered = false
       slot.limits.clear()
+      slot.limitsReadAt = 0
       this.emit(slot)
       await this.hooks.accountChanged(agentId)
       return
@@ -6322,10 +6524,17 @@ export class AgentManager {
     slot.signIn = 'required'
     slot.account = null
     slot.limits.clear()
+    slot.limitsReadAt = 0
     slot.answeredSignIn = null
+    slot.signInAnswered = false
+    if (slot.def.id === 'antigravity') {
+      slot.agyStateEpoch++
+      slot.agyEmail = null
+      slot.agyPlanNeedsRefresh = false
+      slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
+    }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
-    void this.readSignInMethod(slot)
   }
 
   /** Starts an in-app `agy acp --login` flow for an Antigravity agent and returns its Google OAuth URL. */
@@ -6375,26 +6584,30 @@ export class AgentManager {
     if (slot.def.id !== 'antigravity') {
       throw invalidParams(t('agent.agyOnly', { agent: slot.name }))
     }
-    await this.agyLogin.finish(agentId, code)
     const ownHome = this.ownHome(slot)
+    const prevClearedKey = slot.agyClearedIdentityKey
+    if (!ownHome && !slot.agyClearedIdentityKey) {
+      slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
+    }
+    try {
+      await this.agyLogin.finish(agentId, code)
+    } catch (error) {
+      slot.agyClearedIdentityKey = prevClearedKey
+      throw error
+    }
     if (ownHome) {
       const p = this.deps.platform === 'win32' ? path.win32 : path.posix
       await rm(p.join(ownHome, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'), {
         force: true,
       }).catch(() => {})
     }
-    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
-      await this.stopProcess(slot)
+    await this.releaseAfterAntigravitySwitch(slot)
+    this.resetAntigravityAccountCache(slot, 'signed-in')
+    await this.syncAntigravityIdentity(slot)
+    if (!slot.account?.label || !slot.account?.email) {
+      await this.probeAntigravityPlan(slot)
     }
-    slot.accountRefused = false
-    slot.signIn = 'signed-in'
-    slot.limits.clear()
-    slot.limitsReadAt = 0
-    slot.limitsError = null
-    this.resetLimitsBackoff(slot)
-    await this.readSignInMethod(slot)
     this.emit(slot)
-    await this.hooks.accountChanged(agentId)
     this.hooks.signedIn(agentId)
     if (this.hasLimits(agentId)) {
       this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
@@ -6404,7 +6617,23 @@ export class AgentManager {
         )
       })
     }
-    return { email: slot.agyEmail }
+    return { email: slot.account?.email ?? slot.agyEmail }
+  }
+
+  /** Clears cached Antigravity account/plan/limits fields before re-reading fresh sign-in state. */
+  private resetAntigravityAccountCache(slot: Slot, signIn?: AgentStatus['signIn']): void {
+    slot.accountRefused = false
+    if (signIn !== undefined) slot.signIn = signIn
+    slot.agyStateEpoch++
+    slot.account = null
+    slot.agyEmail = null
+    slot.answeredSignIn = null
+    slot.signInAnswered = false
+    slot.agyPlanNeedsRefresh = true
+    slot.limits.clear()
+    slot.limitsReadAt = 0
+    slot.limitsError = null
+    this.resetLimitsBackoff(slot)
   }
 
   /** Cancels an active in-app `agy acp --login` process for `agentId`. */
@@ -6460,17 +6689,10 @@ export class AgentManager {
             home: os.homedir(),
           })
         : await importAgyTokenText(ownHome, source.content, { platform: this.deps.platform })
-    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
-      await this.stopProcess(slot)
-    }
-    slot.accountRefused = false
-    slot.limits.clear()
-    slot.limitsReadAt = 0
-    slot.limitsError = null
-    this.resetLimitsBackoff(slot)
-    await this.readSignInMethod(slot)
+    await this.releaseAfterAntigravitySwitch(slot)
+    this.resetAntigravityAccountCache(slot)
+    await this.syncAntigravityIdentity(slot)
     this.emit(slot)
-    await this.hooks.accountChanged(agentId)
     this.hooks.signedIn(agentId)
     if (this.hasLimits(agentId)) {
       this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {

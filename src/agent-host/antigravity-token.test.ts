@@ -1,7 +1,7 @@
 // Unit tests for Antigravity token decoding, env sanitization, version gating, folder probing,
 // read-only log/keychain identity, and safe file-backed import/logout.
 
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -14,6 +14,7 @@ import {
   probeAntigravityFolder,
   probeSystemKeychainAgyAccount,
   readAgyLogIdentity,
+  readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
   sanitizeAgyIsolatedEnv,
   snapshotKeychainToFolder,
@@ -199,5 +200,113 @@ describe('antigravity import, probe, log parsing and local sign-out', () => {
       email: 'log-user@example.com',
       usesFileStorage: null,
     })
+  })
+
+  it('picks the newest auth identity across acp and cli logs, including large logs and storage-only tails', async () => {
+    const dir = await tempFolder('kettu-agy-log-order-')
+    const logDir = path.join(dir, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(logDir, { recursive: true })
+
+    // Six older cli logs must not crowd out a newer acp-server log due to lexical `cli-` > `acp-`.
+    for (let i = 1; i <= 6; i++) {
+      await writeFile(
+        path.join(logDir, `cli-20261130_10000${i}.log`),
+        `I1130 10:00:0${i}.000000 1 server_oauth.go:221] applyAuthResult: email=old-a@example.com, authMethod=consumer\n`,
+      )
+    }
+    await writeFile(
+      path.join(logDir, 'acp-server-20261201_090000-42.log'),
+      'I1201 09:00:00.100000 1 server_oauth.go:221] applyAuthResult: email=new-b@example.com, authMethod=consumer\n',
+    )
+    // A newer log containing only a storage line without applyAuthResult must not mask the email.
+    await writeFile(
+      path.join(logDir, 'cli-20261201_090500.log'),
+      'I1201 09:05:00.000000 1 composite_token_storage.go:42] Using file-based token storage\n',
+    )
+    expect(await readAgyLogIdentity(dir)).toEqual({
+      email: 'new-b@example.com',
+      usesFileStorage: true,
+    })
+
+    // A long-lived >64 KB acp-server log whose startup auth was yesterday must yield to a newer
+    // cli log, while a re-auth appended to its tail wins over the older cli log.
+    const largeDir = await tempFolder('kettu-agy-log-large-')
+    const largeLogDir = path.join(largeDir, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(largeLogDir, { recursive: true })
+    const bigAcp = path.join(largeLogDir, 'acp-server-20261130_173623-99.log')
+    const padding = 'I1201 05:00:00.000000 1 runner.go:10] chatter line padding\n'.repeat(1500)
+    await writeFile(
+      bigAcp,
+      `I1130 17:36:23.200000 1 server_oauth.go:221] applyAuthResult: email=account-a@example.com\n${padding}`,
+    )
+    // Even without any cli log, startup auth at the head of a >64 KB acp log is still readable.
+    expect(await readAgyLogIdentity(largeDir)).toEqual({
+      email: 'account-a@example.com',
+      usesFileStorage: null,
+    })
+
+    await writeFile(
+      path.join(largeLogDir, 'cli-20261201_045510.log'),
+      [
+        'I1201 04:55:10.400000 1 auth.go:157] ChainedAuth: authenticated via keyring (effective: keyring)',
+        'I1201 04:55:10.500000 1 server_oauth.go:221] applyAuthResult: email=account-b@example.com',
+      ].join('\n'),
+    )
+    expect(await readAgyLogIdentity(largeDir)).toEqual({
+      email: 'account-b@example.com',
+      usesFileStorage: false,
+    })
+
+    // Re-authenticating inside the running acp-server appends a newer applyAuthResult at the tail.
+    await writeFile(
+      bigAcp,
+      `I1130 17:36:23.200000 1 server_oauth.go:221] applyAuthResult: email=account-a@example.com\n${padding}I1201 05:20:00.000000 1 server_oauth.go:221] applyAuthResult: email=account-c@example.com\n`,
+    )
+    expect(await readAgyLogIdentity(largeDir)).toEqual({
+      email: 'account-c@example.com',
+      usesFileStorage: false,
+    })
+  })
+
+  it('prefers newer local token file on file-backed setups while honoring keyring logs on darwin', async () => {
+    const dir = await tempFolder('kettu-agy-default-observed-')
+    const logDir = path.join(dir, '.gemini', 'antigravity-cli', 'log')
+    const tokenPath = antigravityTokenFile(dir)
+    await mkdir(logDir, { recursive: true })
+
+    // Old token file left behind on macOS while newer log explicitly reports keyring auth.
+    await writeFile(tokenPath, makeStoredTokenJson({ id_token_email: 'stale-file@example.com' }))
+    const oldTime = new Date('2026-11-30T10:00:00Z')
+    await utimes(tokenPath, oldTime, oldTime)
+    await writeFile(
+      path.join(logDir, 'cli-20261201_045510.log'),
+      [
+        'I1201 04:55:10.400000 1 auth.go:157] ChainedAuth: authenticated via keyring (effective: keyring)',
+        'I1201 04:55:10.500000 1 server_oauth.go:221] applyAuthResult: email=keyring-user@example.com',
+      ].join('\n'),
+    )
+    const darwinObs = await readDefaultAgyObservedIdentity(dir, 'darwin')
+    expect(darwinObs.email).toBe('keyring-user@example.com')
+    expect(darwinObs.usesFileStorage).toBe(false)
+    expect(darwinObs.sourceKey).toMatch(/^log:/)
+
+    // Headless Linux file storage: updating the local token file updates observed identity immediately.
+    const linuxDir = await tempFolder('kettu-agy-linux-observed-')
+    const linuxLogDir = path.join(linuxDir, '.gemini', 'antigravity-cli', 'log')
+    const linuxToken = antigravityTokenFile(linuxDir)
+    await mkdir(linuxLogDir, { recursive: true })
+    await writeFile(
+      path.join(linuxLogDir, 'cli-20261130_120000.log'),
+      [
+        'I1130 12:00:00.100000 1 composite_token_storage.go:42] Using file-based token storage',
+        'I1130 12:00:00.200000 1 server_oauth.go:221] applyAuthResult: email=account-a@example.com',
+      ].join('\n'),
+    )
+    await writeFile(linuxToken, makeStoredTokenJson({ id_token_email: 'account-b@example.com' }))
+
+    const linuxObs = await readDefaultAgyObservedIdentity(linuxDir, 'linux')
+    expect(linuxObs.email).toBe('account-b@example.com')
+    expect(linuxObs.usesFileStorage).toBe(true)
+    expect(linuxObs.sourceKey).toMatch(/^token:/)
   })
 })
