@@ -22,6 +22,7 @@ import {
 } from '@shared/thread'
 import { folded, type Caller } from './artifacts/tools'
 import { formatHistoryTurn, historyPage, HISTORY_TOOL, type RenderedTurn } from './carried-context'
+import { allowsBypassPermissions as allowsClaudeBypass } from './claude/config'
 import { HostError } from './errors'
 import { offered, pickedValues, type OfferedModel, type StartPick } from './started-options'
 import {
@@ -1219,7 +1220,7 @@ export class SessionTools {
 
   private allowsFullAccess(agentId: AgentId): boolean {
     if (this.deps.offersFullAccess) return this.deps.offersFullAccess(agentId)
-    return harnessOf(agentId) === 'claude-code' ? process.getuid?.() !== 0 : true
+    return harnessOf(agentId) === 'claude-code' ? allowsClaudeBypass() : true
   }
 
   /**

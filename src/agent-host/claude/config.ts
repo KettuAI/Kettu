@@ -41,6 +41,17 @@ export function modeDescription(mode: string, translate: typeof t = t): string |
   return known(mode) ? translate(`claude.mode.${mode}.description`) : undefined
 }
 
+/**
+ * Whether Claude Code accepts `--allow-dangerously-skip-permissions` in `env`: always for non-root
+ * processes, and for root only when `IS_SANDBOX=1` is set (matching Claude Code CLI's root check).
+ */
+export function allowsBypassPermissions(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  uid: number | undefined = process.getuid?.(),
+): boolean {
+  return uid !== 0 || env.IS_SANDBOX === '1'
+}
+
 /** The modes a session offers; bypass only where Claude Code allows it. */
 export function availableModes(allowBypass: boolean): PermissionMode[] {
   return MODES.filter((id) => allowBypass || id !== 'bypassPermissions')
@@ -49,7 +60,7 @@ export function availableModes(allowBypass: boolean): PermissionMode[] {
 /** The permission mode resolved from Claude Code's settings values, falling back to `default`. */
 export function defaultModeFromSettings(
   values: Record<string, unknown>,
-  allowBypass: boolean = process.getuid?.() !== 0,
+  allowBypass: boolean = allowsBypassPermissions(),
 ): PermissionMode {
   const modes = availableModes(allowBypass)
   const permissions = (values.permissions ?? {}) as { defaultMode?: unknown }

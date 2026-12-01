@@ -61,6 +61,7 @@ import {
   type CompactWindows,
 } from './compact-window'
 import {
+  allowsBypassPermissions,
   availableModes,
   buildConfig,
   DEFAULT_EFFORT,
@@ -597,6 +598,10 @@ export class ClaudeConnection implements AgentConnection {
     return this.hiddenSessions
   }
 
+  offersFullAccess(): boolean {
+    return allowsBypassPermissions(this.env)
+  }
+
   close(): void {
     if (this.done) return
     this.done = true
@@ -1009,7 +1014,7 @@ export class ClaudeConnection implements AgentConnection {
    */
   async defaultMode(cwd: string): Promise<PermissionMode> {
     const settings = await this.settings(cwd, USER_SOURCES)
-    return defaultModeFromSettings(settings.values)
+    return defaultModeFromSettings(settings.values, allowsBypassPermissions(this.env))
   }
 
   // Opening a query.
@@ -1087,7 +1092,7 @@ export class ClaudeConnection implements AgentConnection {
     const bare = hidden === 'sample'
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
     const settings = await this.settings(cwd, sources)
-    const allowBypass = process.getuid?.() !== 0
+    const allowBypass = allowsBypassPermissions(this.env)
     const modes = availableModes(allowBypass)
     const mode = defaultModeFromSettings(settings.values, allowBypass)
     const input = new Input()

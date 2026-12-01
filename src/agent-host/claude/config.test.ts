@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { buildConfig, type SessionChoices } from './config'
+import {
+  allowsBypassPermissions,
+  buildConfig,
+  defaultModeFromSettings,
+  type SessionChoices,
+} from './config'
 import type { ModelInfo } from './sdk'
 
 const MODELS: ModelInfo[] = [
@@ -70,5 +75,29 @@ describe('the model choices of a Claude Code session', () => {
     const listed = modelChoices(MODELS, 'default')
     expect(listed.find((c) => c.value === 'default')?.shownAs).toBe('opus')
     expect(listed.find((c) => c.value === 'opus')?.shownAs).toBeUndefined()
+  })
+})
+
+describe('root bypass permission detection', () => {
+  it('allows bypass for non-root users regardless of IS_SANDBOX', () => {
+    expect(allowsBypassPermissions({}, 1000)).toBe(true)
+    expect(allowsBypassPermissions({}, undefined)).toBe(true)
+    expect(allowsBypassPermissions({ IS_SANDBOX: '0' }, 501)).toBe(true)
+  })
+
+  it('allows bypass for root only when IS_SANDBOX is strictly "1"', () => {
+    expect(allowsBypassPermissions({}, 0)).toBe(false)
+    expect(allowsBypassPermissions({ IS_SANDBOX: '' }, 0)).toBe(false)
+    expect(allowsBypassPermissions({ IS_SANDBOX: '0' }, 0)).toBe(false)
+    expect(allowsBypassPermissions({ IS_SANDBOX: 'true' }, 0)).toBe(false)
+    expect(allowsBypassPermissions({ IS_SANDBOX: '1' }, 0)).toBe(true)
+  })
+
+  it('keeps bypassPermissions as default mode when allowBypass is enabled', () => {
+    const settings = { permissions: { defaultMode: 'bypassPermissions' } }
+    expect(defaultModeFromSettings(settings, allowsBypassPermissions({}, 0))).toBe('default')
+    expect(defaultModeFromSettings(settings, allowsBypassPermissions({ IS_SANDBOX: '1' }, 0))).toBe(
+      'bypassPermissions',
+    )
   })
 })

@@ -5233,4 +5233,70 @@ describe('the connection', () => {
     expect(sdk.last.options.additionalDirectories).toBeUndefined()
     expect(sdk.last.options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
   })
+
+  it('offers bypassPermissions as root only when IS_SANDBOX=1 is present in the session env', async () => {
+    const originalGetuid = process.getuid
+    const originalSandbox = process.env.IS_SANDBOX
+    Object.defineProperty(process, 'getuid', {
+      value: () => 0,
+      configurable: true,
+      writable: true,
+    })
+    delete process.env.IS_SANDBOX
+    try {
+      // Without IS_SANDBOX=1, root sessions hide Full access and reject bypassPermissions default.
+      const plain = await setup()
+      plain.sdk.settings = { permissions: { defaultMode: 'bypassPermissions' } }
+      expect(plain.connection.offersFullAccess?.()).toBe(false)
+      expect(await plain.connection.defaultMode?.('/repo')).toBe('default')
+      const plainOpened = await plain.connection.newSession('/repo', {})
+      expect(plainOpened.config[0]!.choices!.map((choice) => choice.value)).toEqual([
+        'default',
+        'acceptEdits',
+        'plan',
+        'auto',
+      ])
+      expect(plain.sdk.last.options.allowDangerouslySkipPermissions).toBe(false)
+      expect(plain.sdk.last.options.permissionMode).toBe('default')
+
+      // Non-"1" values still keep bypass disabled, matching Claude Code CLI's strict check.
+      const nonStrict = await setup({ IS_SANDBOX: 'true' })
+      expect(nonStrict.connection.offersFullAccess?.()).toBe(false)
+      const nonStrictOpened = await nonStrict.connection.newSession('/repo', {})
+      expect(nonStrictOpened.config[0]!.choices!.map((choice) => choice.value)).not.toContain(
+        'bypassPermissions',
+      )
+      expect(nonStrict.sdk.last.options.allowDangerouslySkipPermissions).toBe(false)
+
+      // With IS_SANDBOX=1 in the resolved agent env (even when absent from daemon process.env),
+      // Full access is offered, passed to the SDK, and preserved in defaultMode.
+      const sandboxed = await setup({ IS_SANDBOX: '1' })
+      sandboxed.sdk.settings = { permissions: { defaultMode: 'bypassPermissions' } }
+      expect(sandboxed.connection.offersFullAccess?.()).toBe(true)
+      expect(await sandboxed.connection.defaultMode?.('/repo')).toBe('bypassPermissions')
+      const sandboxedOpened = await sandboxed.connection.newSession('/repo', {})
+      expect(sandboxedOpened.config[0]!.choices!.map((choice) => choice.value)).toEqual([
+        'default',
+        'acceptEdits',
+        'plan',
+        'auto',
+        'bypassPermissions',
+      ])
+      expect(sandboxed.sdk.last.options.allowDangerouslySkipPermissions).toBe(true)
+      expect(sandboxed.sdk.last.options.permissionMode).toBe('bypassPermissions')
+      expect(sandboxed.sdk.last.options.env).toEqual(expect.objectContaining({ IS_SANDBOX: '1' }))
+    } finally {
+      if (originalGetuid === undefined) {
+        delete (process as { getuid?: () => number }).getuid
+      } else {
+        Object.defineProperty(process, 'getuid', {
+          value: originalGetuid,
+          configurable: true,
+          writable: true,
+        })
+      }
+      if (originalSandbox === undefined) delete process.env.IS_SANDBOX
+      else process.env.IS_SANDBOX = originalSandbox
+    }
+  })
 })

@@ -253,6 +253,7 @@ import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
 import { mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
+  allowsBypassPermissions as allowsClaudeBypass,
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
   DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL,
   OPTION_IDS as CLAUDE_OPTION_IDS,
@@ -10028,7 +10029,7 @@ export class SessionManager {
     if (typeof this.deps.agents.offersFullAccess === 'function') {
       return this.deps.agents.offersFullAccess(agentId)
     }
-    return harnessOf(agentId) === 'claude-code' ? process.getuid?.() !== 0 : true
+    return harnessOf(agentId) === 'claude-code' ? allowsClaudeBypass() : true
   }
 
   /** Strips any permission mode option so scoped sessions never start in a broader mode. */
