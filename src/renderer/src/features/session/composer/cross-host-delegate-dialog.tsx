@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import {
   AlertCircleIcon,
   Folder01Icon,
-  InformationCircleIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -102,6 +101,7 @@ export function CrossHostDelegateDialog({
   const taskFieldId = useId()
   const contextFieldId = useId()
   const contextCheckId = useId()
+  const worktreeCheckId = useId()
 
   const firstOnline = useMemo(() => targets.find((target) => target.selectable) ?? null, [targets])
   const [selectedHostKey, setSelectedHostKey] = useState<string | null>(() =>
@@ -109,6 +109,10 @@ export function CrossHostDelegateDialog({
   )
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null)
   const [selectedAgentId, setSelectedAgentId] = useState<AgentId | null>(null)
+  const [permissionMode, setPermissionMode] = useState<'default' | 'full-access'>(() =>
+    originFullAccess ? 'full-access' : 'default',
+  )
+  const [useWorktree, setUseWorktree] = useState(false)
   const [task, setTask] = useState(initialTask)
   const [includeContext, setIncludeContext] = useState(false)
   const [contextText, setContextText] = useState('')
@@ -129,6 +133,8 @@ export function CrossHostDelegateDialog({
       setSelectedHostKey(firstOnline ? hostKey(firstOnline.hostId) : null)
       setSelectedProjectKey(null)
       setSelectedAgentId(null)
+      setPermissionMode(originFullAccess ? 'full-access' : 'default')
+      setUseWorktree(false)
       setTask(initialTask)
       setIncludeContext(false)
       setContextText('')
@@ -303,6 +309,8 @@ export function CrossHostDelegateDialog({
         targetAgentName: selectedAgent.name,
         taskText: trimmedTask,
         promptText,
+        ...(permissionMode === 'full-access' ? { mode: 'full-access' } : {}),
+        ...(selectedProject && useWorktree ? { worktree: true } : {}),
       })
       onOpenChange(false)
       onDelegated()
@@ -657,30 +665,93 @@ export function CrossHostDelegateDialog({
             )}
           </section>
 
-          {/* 5. Explicit permission isolation notice */}
-          <div
-            data-cross-host-permission-note=""
-            className="flex items-start gap-2 rounded-xl bg-subtle px-3 py-2.5 text-small text-secondary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)]"
-          >
-            <HugeiconsIcon
-              aria-hidden
-              icon={InformationCircleIcon}
-              strokeWidth={1.9}
-              className="mt-0.5 size-4 shrink-0 text-tertiary"
-            />
-            <div className="flex min-w-0 flex-col gap-1">
-              <p>
-                {t('crossHostDelegation.permissionNotice', {
-                  host: selectedHost?.name ?? t('place.unknownHost'),
+          {/* 5. 权限模式与独立 worktree 选项 */}
+          {selectedHost && (
+            <section
+              className="flex flex-col gap-2"
+              aria-label={t('crossHostDelegation.permissionLabel')}
+            >
+              <span className="text-small font-medium text-primary">
+                {t('crossHostDelegation.permissionLabel')}
+              </span>
+              <div
+                role="radiogroup"
+                aria-label={t('crossHostDelegation.permissionLabel')}
+                className="grid grid-cols-2 gap-1.5"
+              >
+                {(['default', 'full-access'] as const).map((modeOption) => {
+                  const selected = permissionMode === modeOption
+                  return (
+                    <button
+                      key={modeOption}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      disabled={submitting}
+                      data-cross-host-permission-mode={modeOption}
+                      onClick={() => {
+                        setPermissionMode(modeOption)
+                        setSubmitError(null)
+                      }}
+                      className={cn(
+                        'flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-menu transition-colors outline-none focus-ring',
+                        selected
+                          ? 'bg-selected text-primary shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]'
+                          : 'bg-subtle text-primary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] enabled:hover:bg-hover',
+                      )}
+                    >
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate font-medium">
+                          {modeOption === 'full-access'
+                            ? t('crossHostDelegation.permissionFullAccess')
+                            : t('crossHostDelegation.permissionDefault')}
+                        </span>
+                        <span className="truncate text-xs text-tertiary">
+                          {modeOption === 'full-access'
+                            ? t('crossHostDelegation.permissionFullAccessHint')
+                            : t('crossHostDelegation.permissionDefaultHint', {
+                                host: selectedHost.name,
+                              })}
+                        </span>
+                      </span>
+                      {selected && (
+                        <HugeiconsIcon
+                          aria-hidden
+                          icon={Tick02Icon}
+                          strokeWidth={2}
+                          className="size-3.5 shrink-0 text-primary"
+                        />
+                      )}
+                    </button>
+                  )
                 })}
-              </p>
-              {originFullAccess && (
-                <p className="text-xs text-warning">
-                  {t('crossHostDelegation.fullAccessNotCarried')}
-                </p>
+              </div>
+
+              {selectedProject && (
+                <label
+                  htmlFor={worktreeCheckId}
+                  className="mt-0.5 flex cursor-pointer items-start gap-2 select-none"
+                >
+                  <Checkbox
+                    id={worktreeCheckId}
+                    checked={useWorktree}
+                    disabled={submitting}
+                    onCheckedChange={(checked) => setUseWorktree(checked === true)}
+                    className="mt-0.5"
+                    data-cross-host-worktree=""
+                  />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-small font-medium text-primary">
+                      {t('crossHostDelegation.worktreeLabel')}
+                    </span>
+                    <span className="text-xs text-tertiary">
+                      {t('crossHostDelegation.worktreeHint')}
+                    </span>
+                  </span>
+                </label>
               )}
-            </div>
-          </div>
+            </section>
+          )}
 
           {submitError && (
             <div

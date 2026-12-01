@@ -48,6 +48,7 @@ import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { dispatchRemoteBotSession, listRemoteBotTargets } from './bot-remote-dispatch'
+import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
@@ -69,6 +70,7 @@ import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
@@ -601,6 +603,11 @@ async function start(): Promise<void> {
     code: 'offline',
     message: 'Remote host sessions are still starting.',
   })
+  let hostBridgeHandler: (call: HostBridgeCall) => Promise<HostBridgeAnswer> = async () => ({
+    ok: false,
+    code: 'offline',
+    message: 'Remote host sessions are still starting.',
+  })
   const agentHost = new AgentHost({
     settings: () => hostSettings(settings.get(), systemLocale),
     colorMode,
@@ -674,6 +681,7 @@ async function start(): Promise<void> {
     onTerminalTurnEnded: (sessionId) => terminalHost.turnEnded(sessionId),
     terminal: (call) => terminalHost.call(call),
     botRemote: (call) => botRemoteHandler(call),
+    hostBridge: (call) => hostBridgeHandler(call),
     onBrowserTurnEnded: (sessionId) => {
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.turnEnded(sessionId)
     },
@@ -948,34 +956,58 @@ async function start(): Promise<void> {
       island.remoteClosed(hostId)
       trayHostAgents?.ended(hostId)
       agentHost.pushBotRemoteEvent({ kind: 'host_offline', hostId })
+      agentHost.pushHostBridgeEvent({ kind: 'host_offline', hostId })
     },
     opened: (hostId) => {
       browserTabsReporter.hostOpened(hostId)
       island.remoteOpened(hostId)
       trayHostAgents?.opened(hostId)
       const known = remoteHost.hosts?.find((h) => h.id === hostId)
+      const name = known ? hostDisplayName(known) : hostId
       agentHost.pushBotRemoteEvent({
         kind: 'host_online',
         hostId,
-        hostName: known ? hostDisplayName(known) : hostId,
+        hostName: name,
+      })
+      agentHost.pushHostBridgeEvent({
+        kind: 'host_online',
+        hostId,
+        hostName: name,
       })
     },
     event: (hostId, event) => {
       island.remoteEvent(hostId, event)
       trayHostAgents?.event(hostId, event)
-      if (!agentHost.wantsBotRemoteEvents) return
+      const wantsBot = agentHost.wantsBotRemoteEvents
+      const wantsBridge = agentHost.wantsHostBridgeEvents
+      if (!wantsBot && !wantsBridge) return
       const typed = event as HostEvent
       if (typed?.type === 'session.summary') {
         const s = typed.summary
-        agentHost.pushBotRemoteEvent({
-          kind: 'session_update',
+        if (wantsBot) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'session_update',
+            hostId,
+            sessionId: s.id,
+            status: s.status,
+            permissionCount: s.permissionCount,
+            title: s.title,
+            branch: s.branch,
+            archivedAt: s.archivedAt,
+          })
+        }
+        if (wantsBridge) {
+          agentHost.pushHostBridgeEvent({
+            kind: 'session_update',
+            hostId,
+            summary: s,
+          })
+        }
+      } else if (typed?.type === 'session.removed' && wantsBridge) {
+        agentHost.pushHostBridgeEvent({
+          kind: 'session_removed',
           hostId,
-          sessionId: s.id,
-          status: s.status,
-          permissionCount: s.permissionCount,
-          title: s.title,
-          branch: s.branch,
-          archivedAt: s.archivedAt,
+          sessionId: typed.sessionId,
         })
       }
     },
@@ -1064,6 +1096,14 @@ async function start(): Promise<void> {
       const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
       return { ok: false, code: offline ? 'offline' : 'failed', message }
     }
+  }
+  hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+    return handleHostBridgeCall({
+      call,
+      hosts: remoteHost.hosts ?? [],
+      openHostIds: new Set(hostSessions.openHosts()),
+      callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+    })
   }
   const remoteArtifactsDir = join(userDataPath, 'artifacts', 'remote')
   const remoteArtifacts = new RemoteArtifacts({

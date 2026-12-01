@@ -25,6 +25,7 @@ export const CORE_TOOLS: ReadonlySet<string> = new Set([
   'list_artifacts',
   'set_plan',
   'suggest_next_message',
+  'list_targets',
   'start_session',
   'send_message',
   'list_agents',

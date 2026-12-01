@@ -363,6 +363,10 @@ export interface FromSessionEnded {
 export interface FromSession {
   sessionId: string
   title: string
+  /** Optional origin host id when sent across paired hosts (null for local host). */
+  hostId?: string | null
+  /** Optional display name of the origin host for cross-host attribution labels. */
+  hostName?: string
   /** The sender asked not to be told when the turn this message begins ends. */
   report?: false
   /**
@@ -420,9 +424,19 @@ export function parseFromSession(value: unknown): FromSession | undefined {
   const raw = value as Record<string, unknown>
   if (typeof raw.sessionId !== 'string' || typeof raw.title !== 'string') return undefined
   const ended = parseFromSessionEnded(raw.ended)
+  const hostId =
+    raw.hostId === null
+      ? null
+      : typeof raw.hostId === 'string' && raw.hostId.trim() !== ''
+        ? raw.hostId
+        : undefined
+  const hostName =
+    typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
   return {
     sessionId: raw.sessionId,
     title: raw.title,
+    ...(hostId !== undefined ? { hostId } : {}),
+    ...(hostName !== undefined ? { hostName } : {}),
     ...(raw.report === false ? { report: false as const } : {}),
     ...(ended ? { ended } : {}),
   }

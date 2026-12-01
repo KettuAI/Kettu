@@ -95,8 +95,70 @@ export const BOT_CHANGE_WAIT_MS = 10 * 60_000
 
 const NAMES = new Set<string>(BOT_TOOL_NAMES)
 
+/** 普通顶层会话可见的 Bot 工具：只包含发现、移交和受确认卡保护的生命周期管理，严禁暴露内部派活工具。 */
+const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
+  LIST_BOTS,
+  HANDOFF_TO_BOT,
+  CREATE_BOT,
+  UPDATE_BOT,
+  DELETE_BOT,
+])
+
+/** Bot 主对话可见的 Bot 专属工具：派发与会话控制统一复用 SESSION_TOOLS，不再双轨混发。 */
+const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
+  LIST_BOTS,
+  READ_BOT_WORK,
+  CREATE_BOT,
+  UPDATE_BOT,
+  DELETE_BOT,
+])
+
+/** Bot 工作会话可见的最小 Bot 工具集合。 */
+const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
+  LIST_BOTS,
+  READ_BOT_WORK,
+  HANDOFF_TO_BOT,
+])
+
 export function isBotToolName(name: string): boolean {
   return NAMES.has(name)
+}
+
+/** 按会话身份裁剪应暴露的 Bot MCP 工具，彻底消除工具混发与越权调用。 */
+export function botToolsForRole(params: {
+  origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
+  isDerived: boolean
+}): Tool[] {
+  const { origin, isDerived } = params
+  if (origin === null) {
+    // 无具体会话上下文（如 Marketplace 工具清单展示）返回收口后的公开工具集合。
+    return BOT_TOOLS.filter(
+      (tool) => USER_SESSION_BOT_TOOLS.has(tool.name) || tool.name === READ_BOT_WORK,
+    )
+  }
+  if (origin === 'bot_main') {
+    return BOT_TOOLS.filter((tool) => BOT_MAIN_BOT_TOOLS.has(tool.name))
+  }
+  if (origin === 'bot_work') {
+    return BOT_TOOLS.filter((tool) => BOT_WORK_BOT_TOOLS.has(tool.name))
+  }
+  if (isDerived || origin === 'subagent' || origin === 'routine' || origin === 'task') {
+    return []
+  }
+  return BOT_TOOLS.filter((tool) => USER_SESSION_BOT_TOOLS.has(tool.name))
+}
+
+/** 判断某个会话身份是否有权调用指定 Bot 工具（在 tools/call 处做二次强制校验）。 */
+export function isBotToolAllowedForRole(
+  name: string,
+  params: {
+    origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
+    isDerived: boolean
+  },
+): boolean {
+  if (!NAMES.has(name)) return false
+  if (params.origin === null) return true
+  return botToolsForRole(params).some((tool) => tool.name === name)
 }
 
 const WAITS =

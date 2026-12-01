@@ -266,6 +266,16 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => h.botRemoteEvent(message.event))
         }
         break
+      case 'host-bridge-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
+          withHost((h) => h.hostBridgeResult(message.callId, message.answer))
+        }
+        break
+      case 'host:bridge-event':
+        if (typeof message.event === 'object' && message.event !== null) {
+          withHost((h) => h.hostBridgeEvent(message.event))
+        }
+        break
       case 'host:browser-waiting':
         if (Number.isSafeInteger(message.callId) && typeof message.waiting === 'boolean') {
           withHost((h) => h.browserWaiting(message.callId, message.waiting))

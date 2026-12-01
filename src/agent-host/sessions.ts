@@ -10,6 +10,7 @@ import type {
   GenUiUpdateResult,
 } from './genui/tools'
 import type { PublishVisibility } from '@shared/market-publish'
+import type { RemoteSessionInspect, RemoteStarterRef } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
@@ -7972,6 +7973,8 @@ export class SessionManager {
       scope?: PermissionScope
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
+      /** 跨主机派生来源标识；存在时目标会话视为叶子节点，禁止再跨机套娃。 */
+      remoteStartedBy?: RemoteStarterRef
     },
     portId?: string,
   ): Promise<SessionSummary> {
@@ -8083,6 +8086,7 @@ export class SessionManager {
       branch: worktree?.branch ?? null,
     }
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
+    if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
@@ -9374,6 +9378,7 @@ export class SessionManager {
    */
   private resolveStartedHold(
     params: {
+      agentId: AgentId
       parentId?: string
       startedBy?: string
       startedMode: { starter: ModeRank | null; wanted: string | null }
@@ -9393,20 +9398,33 @@ export class SessionManager {
       starterRecord !== undefined &&
       starterRecord.origin === 'user' &&
       starterRecord.startedBy === undefined &&
+      starterRecord.remoteStartedBy === undefined &&
       !this.live.get(starterRecord.id)?.prepared &&
       (params.parentId === undefined || params.parentId === starterRecord.id)
-    const scope = resolveStartedScope(
-      {
-        verifiedParent,
-        parentHostId,
-        targetHostId,
-        parentProject: verifiedParent ? starterRecord.projectPath : null,
-        targetProject: targetProjectPath,
-      },
-      (a, b) => samePath(a, b, this.deps.platform),
-    )
+    // 主人顶层会话在同机与跨项目场景均享受同权继承（含 Full access）；仅非顶层或插件/外部触发回落 cross-scope。
+    const scope: StartedScope = verifiedParent
+      ? 'same-scope'
+      : resolveStartedScope(
+          {
+            verifiedParent,
+            parentHostId,
+            targetHostId,
+            parentProject: verifiedParent ? starterRecord.projectPath : null,
+            targetProject: targetProjectPath,
+          },
+          (a, b) => samePath(a, b, this.deps.platform),
+        )
+    const callerRank = verifiedParent ? this.starterRank(starterRecord.id) : null
+    // 当主人顶层会话显式指定模式（例如明确要求 Full access）时，允许按目标 Agent 的显式请求档位放行上限。
+    const targetHarness = harnessOf(params.agentId)
+    const wantedRank =
+      verifiedParent && params.startedMode.wanted !== null && isRanked(targetHarness)
+        ? modeRank(targetHarness, params.startedMode.wanted)
+        : null
     const starter = verifiedParent
-      ? this.starterRank(starterRecord.id)
+      ? wantedRank !== null && (callerRank === null || wantedRank > callerRank)
+        ? wantedRank
+        : callerRank
       : params.startedMode.starter !== null
         ? (Math.min(params.startedMode.starter, STARTED_MAX) as ModeRank)
         : null
@@ -17564,6 +17582,9 @@ export class SessionManager {
   /** A session the tools list: its record and live view, narrowed. */
   private toolSession(record: SessionRecord): ToolSession {
     const live = this.live.get(record.id)
+    const remoteStarter = record.remoteStartedBy
+      ? `remote:${record.remoteStartedBy.hostId}:${record.remoteStartedBy.sessionId}`
+      : null
     return {
       id: record.id,
       title: record.customTitle ?? sanitizedTitle(live?.thread.session.title ?? record.title),
@@ -17572,9 +17593,10 @@ export class SessionManager {
       updatedAt: live?.thread.session.updatedAt ?? record.updatedAt,
       createdAt: record.createdAt,
       parentId: record.parentId,
-      startedBy: record.startedBy ?? null,
+      startedBy: record.startedBy ?? remoteStarter,
       archived: this.isArchived(record),
       projectPath: record.projectPath,
+      origin: record.origin,
     }
   }
 
@@ -17613,6 +17635,44 @@ export class SessionManager {
     return out.sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  /** 列出本机所有项目中的非隐藏普通会话（用于跨项目 list_sessions 与已有会话协同）。 */
+  allToolSessions(): ToolSession[] {
+    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
+    const out: ToolSession[] = []
+    for (const id of ids) {
+      const info = this.sessionInfo(id)
+      if (!info) continue
+      out.push(info)
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** 返回会话的身份类型（用于 MCP 按角色裁剪工具暴露）。 */
+  sessionOrigin(sessionId: string): SessionRecord['origin'] | null {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record?.origin ?? null
+  }
+
+  /** 一次性返回单会话摘要、最新回复、权限模式与模型选项（供跨机 sessions.toolInspect 使用）。 */
+  async toolInspectSession(sessionId: string): Promise<RemoteSessionInspect> {
+    this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
+    if (live?.prepared) throw notFound(t('session.notFound'))
+    const [lastReply, mode, choices] = await Promise.all([
+      this.lastReply(sessionId),
+      this.toolMode(sessionId),
+      this.toolChoices(sessionId),
+    ])
+    const summary = this.summary(sessionId)
+    return {
+      summary,
+      lastReply,
+      mode,
+      choices,
+      held: this.firstHeld(sessionId),
+    }
+  }
+
   /** The sessions in the index or in memory that the given session's agent started. */
   startedBy(callerId: string): ToolSession[] {
     const seen = new Map<string, SessionRecord>()
@@ -17639,16 +17699,19 @@ export class SessionManager {
       caller !== undefined &&
       caller.origin === 'user' &&
       caller.startedBy === undefined &&
+      caller.remoteStartedBy === undefined &&
       !this.live.get(callerId)?.prepared
+    // 主人顶层会话在同机、跨项目与已配对跨主机上默认享受同权继承（含 Full access）。
+    if (verifiedParent) return 'same-scope'
     const targetHostId = target?.hostId === undefined ? this.hostId : target.hostId
     const targetProject =
       target?.projectPath === undefined ? (caller?.projectPath ?? null) : target.projectPath
     return resolveStartedScope(
       {
         verifiedParent,
-        parentHostId: verifiedParent ? this.hostId : null,
+        parentHostId: null,
         targetHostId,
-        parentProject: verifiedParent ? caller.projectPath : null,
+        parentProject: null,
         targetProject,
       },
       (a, b) => samePath(a, b, this.deps.platform),
@@ -18056,10 +18119,12 @@ export class SessionManager {
       report: boolean
       /** A role to start as, by its reference. */
       role?: string
-      /** Optional target project path; a different project never inherits Full access. */
+      /** Optional target project path; null creates a no-project scratch session. */
       projectPath?: string | null
-      /** Optional target host identity; a different host never inherits Full access. */
+      /** Optional target host identity. */
       targetHostId?: string
+      /** Optional: start the new session in an isolated git worktree (when not sharing parent worktree). */
+      worktree?: boolean
     },
   ): Promise<string> {
     const caller = this.recordOf(callerId)
@@ -18092,6 +18157,9 @@ export class SessionManager {
       parentHostId: this.hostId,
       targetHostId,
       from,
+      ...(params.worktree && !(sameProject && sameHost) && resolvedTarget !== null
+        ? { worktree: { base: 'HEAD' } }
+        : {}),
       ...(params.role === undefined ? {} : { role: params.role }),
       ...(params.title === undefined ? {} : { title: params.title }),
     })
@@ -19135,11 +19203,14 @@ export class SessionManager {
    */
   private reportTurn(live: Live, turn: Turn, stopReason: StopReason | null): void {
     if (turn.suppressReport) return
-    const starterId = live.record.startedBy
     const entryId = turn.reportEntryId ?? turn.entryId
-    if (!starterId || entryId === null || this.stopped || live.closing) return
+    if (entryId === null || this.stopped || live.closing) return
     const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'user' || entry.from?.sessionId !== starterId) return
+    if (entry?.kind !== 'user' || !entry.from) return
+    // 跨主机来源的消息由发起方主机的 SessionDispatcher 负责回报，本机仅直接回报同机源会话。
+    if (entry.from.hostId !== undefined) return
+    const starterId = entry.from.sessionId
+    if (!starterId || starterId === live.id) return
     if (entry.from.report === false) return
     const agent = this.agentName(live.id)
     const completedAt = this.now()
@@ -19166,6 +19237,47 @@ export class SessionManager {
         )
       })
     })
+  }
+
+  /** 向本机源会话投递跨主机目标会话的完成/失败结构化回报，复用同一套 10 次上限与唤醒通道。 */
+  async deliverCrossHostReport(params: {
+    originSessionId: string
+    targetHostId: string
+    targetHostName: string
+    targetSessionId: string
+    targetTitle: string
+    targetAgentName: string
+    stopReason: StopReason | null
+    round: number
+  }): Promise<void> {
+    const how =
+      params.stopReason === 'end_turn'
+        ? 'has ended'
+        : params.stopReason === 'cancelled'
+          ? 'was stopped'
+          : params.stopReason === 'refusal'
+            ? 'ended in a refusal'
+            : params.stopReason === null
+              ? 'failed'
+              : 'ended at a limit'
+    const turnLabel = params.round >= 1 ? `the turn (round ${params.round})` : 'the turn'
+    const text =
+      `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+      `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}. ` +
+      `Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
+    const from: FromSession = {
+      sessionId: params.targetSessionId,
+      title: params.targetTitle,
+      hostId: params.targetHostId,
+      hostName: params.targetHostName,
+      ended: {
+        agent: params.targetAgentName,
+        stopReason: params.stopReason,
+        round: params.round,
+        completedAt: this.now(),
+      },
+    }
+    await this.deliverReport(params.originSessionId, text, from)
   }
 
   /**
