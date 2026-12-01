@@ -229,6 +229,8 @@ export class McpRouter {
   private readonly failures = new Map<string, { reason: string; at: number }>()
   /** The tools turned off of each server, as links last heard of them. */
   private readonly toolsOffSeen = new Map<string, string>()
+  /** The link currently receiving a `tools/list` response, skipped by synchronous `heldChanged`. */
+  private listingLink: Link | null = null
   private nextLink = 1
   private nextInstance = 1
   private closing = false
@@ -538,7 +540,15 @@ export class McpRouter {
       startMs: run.startSeconds * 1000,
       open: () => this.open(server.id, folder, log),
       answers: this.deps.answers,
-      listed: (tools, first) => this.deps.tools?.seen(server.id, tools, first ? 'list' : 'page'),
+      listed: (tools, first, link) => {
+        const previous = this.listingLink
+        this.listingLink = link
+        try {
+          this.deps.tools?.seen(server.id, tools, first ? 'list' : 'page')
+        } finally {
+          this.listingLink = previous
+        }
+      },
       client: { name: 'kettu', version: this.deps.appVersion },
       log: this.deps.log,
       status: (error) => {
@@ -732,16 +742,19 @@ export class McpRouter {
   }
 
   /** Tells the links of a server that `which` picks that its tools changed, so they list again. */
-  private toolsChanged(serverId: string, which: (caller: RouterCaller) => boolean): void {
+  private toolsChanged(
+    serverId: string,
+    which: (caller: RouterCaller, link: Link) => boolean,
+  ): void {
     for (const linked of this.links) {
-      if (linked.serverId !== serverId || !which(linked.caller)) continue
+      if (linked.serverId !== serverId || !which(linked.caller, linked.link)) continue
       linked.link.notify({ jsonrpc: '2.0', method: LIST_CHANGED_TOOLS })
     }
   }
 
   /** What a server may hand agents changed, as the user accepted tools: every agent lists again. */
   heldChanged(serverId: string): void {
-    this.toolsChanged(serverId, () => true)
+    this.toolsChanged(serverId, (_caller, link) => link !== this.listingLink)
   }
 
   /** Turns a server off or on for one session; its agent hears its tools changed. */

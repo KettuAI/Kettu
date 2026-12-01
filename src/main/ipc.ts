@@ -23,6 +23,7 @@ import {
 } from '@shared/remote/discovery'
 import {
   MAX_HOST_ADDRESSES,
+  normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
   type HostPairStart,
@@ -371,6 +372,19 @@ function browserOrigin(value: unknown): string {
 function hostIdArg(value: unknown): string {
   if (typeof value !== 'string' || !DEVICE_ID.test(value)) throw new Error('Not a host id')
   return value
+}
+
+/** A local custom display name for a known host, or null to clear back to its hostname. */
+function hostDisplayNameArg(value: unknown): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string') {
+    throw new Error('"hosts:set-display-name" takes a string or null')
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  const normalized = normalizeHostDisplayName(trimmed)
+  if (!normalized) throw new Error('Invalid host display name')
+  return normalized
 }
 
 /** The addresses a host is tried at, as the owner edited them: each one once, one at least. */
@@ -1022,6 +1036,9 @@ export function registerIpcHandlers({
   })
   handle('hosts:rename', 2, (_, id, name) =>
     remoteHost.renameOnHost(hostIdArg(id), deviceName(name)) ? null : 'not_connected',
+  )
+  handle('hosts:set-display-name', 2, (_, id, name) =>
+    remoteHost.setHostDisplayName(hostIdArg(id), hostDisplayNameArg(name)) ? null : 'unknown_host',
   )
   handle('hosts:set-addresses', 2, (_, id, addresses) =>
     remoteHost.setHostAddresses(hostIdArg(id), hostAddresses(addresses)) ? null : 'unknown_host',

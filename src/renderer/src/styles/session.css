@@ -3292,7 +3292,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Reply to a selected passage, or ask about it in the side chat: one ink capsule above it. */
+/* Quote, reply to, or ask in side chat about a selected passage: one ink capsule above it. */
 .ks-reply-pills {
   display: flex;
   align-items: center;

@@ -13,12 +13,13 @@ import type {
   UsageSource,
   UsageSummary,
 } from '@shared/usage'
+import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
-import { PRICES, type FileCursor, type UsageRow } from './model'
+import { normalizeModel, PRICES, type FileCursor, type UsageRow } from './model'
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 /** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
 export const QUARTER_MS = 900_000
@@ -150,6 +151,129 @@ const UPGRADE_3 = `
   DROP TABLE buckets;
   ALTER TABLE buckets_v4 RENAME TO buckets;
 `
+
+/**
+ * Version 4 could persist unresolved `model_placeholder_*` rows from Antigravity logs when
+ * CHECKPOINT steps lacked a matching `gen_metadata` row or used newer placeholder enums.
+ * Resolves known static placeholders and same-session neighbor models in place, rebuilds
+ * affected log buckets, and resets Antigravity cursors so local conversation DBs re-scan once
+ * with validated step/gen_metadata matching.
+ */
+function upgradeToV5(db: DatabaseSync): void {
+  const placeholderRows = db
+    .prepare(
+      `SELECT key, agent_id, session_id, model, at
+       FROM usage
+       WHERE source = 'log' AND LOWER(model) LIKE 'model_placeholder_%'`,
+    )
+    .all() as {
+    key?: unknown
+    agent_id?: unknown
+    session_id?: unknown
+    model?: unknown
+    at?: unknown
+  }[]
+
+  const updateModel = db.prepare('UPDATE usage SET model = ? WHERE key = ?')
+  const affectedAgents = new Set<string>()
+  const pendingNeighbor: { key: string; agentId: string; sessionId: string; at: number }[] = []
+
+  // Pass 1: resolve placeholders covered by the static fallback table.
+  for (const row of placeholderRows) {
+    const key = typeof row.key === 'string' ? row.key : ''
+    const agentId = typeof row.agent_id === 'string' ? row.agent_id : ''
+    const rawModel = typeof row.model === 'string' ? row.model : ''
+    if (!key || !agentId || !isAgyPlaceholderModel(rawModel)) continue
+    const resolved = resolveAgyModelName({ model: rawModel })
+    if (resolved && !isAgyPlaceholderModel(resolved)) {
+      const normalized = normalizeModel(resolved)
+      if (normalized && !isAgyPlaceholderModel(normalized)) {
+        updateModel.run(normalized, key)
+        affectedAgents.add(agentId)
+        continue
+      }
+    }
+    const sessionId = typeof row.session_id === 'string' ? row.session_id : ''
+    if (sessionId) {
+      pendingNeighbor.push({ key, agentId, sessionId, at: num(row.at as SQLOutputValue) })
+    }
+  }
+
+  // Pass 2: inherit resolved models from neighboring rows in the same session.
+  if (pendingNeighbor.length > 0) {
+    const prevNeighbor = db.prepare(`
+      SELECT model FROM usage
+      WHERE source = 'log' AND agent_id = ? AND session_id = ?
+        AND model != '' AND LOWER(model) NOT LIKE 'model_placeholder_%'
+        AND at <= ?
+      ORDER BY at DESC, key DESC
+      LIMIT 1
+    `)
+    const nextNeighbor = db.prepare(`
+      SELECT model FROM usage
+      WHERE source = 'log' AND agent_id = ? AND session_id = ?
+        AND model != '' AND LOWER(model) NOT LIKE 'model_placeholder_%'
+        AND at > ?
+      ORDER BY at ASC, key ASC
+      LIMIT 1
+    `)
+    for (const item of pendingNeighbor) {
+      const match =
+        (prevNeighbor.get(item.agentId, item.sessionId, item.at) as
+          { model?: unknown } | undefined) ??
+        (nextNeighbor.get(item.agentId, item.sessionId, item.at) as { model?: unknown } | undefined)
+      const model = typeof match?.model === 'string' ? match.model : ''
+      if (model && !isAgyPlaceholderModel(model)) {
+        updateModel.run(model, item.key)
+        affectedAgents.add(item.agentId)
+      }
+    }
+  }
+
+  if (affectedAgents.size > 0) {
+    const deleteAgentBuckets = db.prepare(
+      "DELETE FROM buckets WHERE source = 'log' AND agent_id = ?",
+    )
+    const rebuildAgentBuckets = db.prepare(`
+      INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input,
+        output, reasoning, cache_read, cache_write, cache_write_1h, turns, cost)
+      SELECT
+        CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+             ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+        source,
+        agent_id,
+        model,
+        COALESCE(project, ''),
+        CASE WHEN cost IS NULL THEN 0 ELSE 1 END,
+        COUNT(*),
+        SUM(input),
+        SUM(output),
+        COALESCE(SUM(reasoning), 0),
+        SUM(cache_read),
+        SUM(cache_write),
+        SUM(cache_write_1h),
+        SUM(turn),
+        COALESCE(SUM(cost), 0)
+      FROM usage
+      WHERE source = 'log' AND agent_id = ?
+      GROUP BY
+        CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+             ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+        source,
+        agent_id,
+        model,
+        COALESCE(project, ''),
+        CASE WHEN cost IS NULL THEN 0 ELSE 1 END
+    `)
+    for (const agentId of affectedAgents) {
+      deleteAgentBuckets.run(agentId)
+      rebuildAgentBuckets.run(agentId)
+    }
+  }
+
+  // Reset Antigravity cursors so still-present conversation DBs re-scan with validated matching.
+  db.exec("DELETE FROM cursors WHERE agent_id = 'antigravity' OR agent_id LIKE 'antigravity~%'")
+}
 
 /** The price list the queries join, in a temporary table of this connection. */
 function fillPrices(db: DatabaseSync): void {
@@ -427,6 +551,7 @@ export class UsageDb {
       if (from === 1) db.exec(UPGRADE_1)
       if (from <= 2) db.exec(UPGRADE_2)
       if (from <= 3 && !hasColumn('usage', 'cost')) db.exec(UPGRADE_3)
+      if (from <= 4) upgradeToV5(db)
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
   }

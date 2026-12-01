@@ -8,8 +8,11 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import {
+  buildAgyPlaceholderModelMap,
   decodeAgyGenMetadata,
   decodeAgyStepMetadata,
+  isAgyPlaceholderModel,
+  matchAgyStepGenMetadata,
   resolveAgyModelName,
   type AgyProtoGenMetadata,
 } from '../../acp/agy-proto'
@@ -266,20 +269,20 @@ async function readConversationDb(
       // 兼容缺少 gen_metadata 表的旧库。
     }
 
+    const placeholderMap = buildAgyPlaceholderModelMap(genMap.values())
+
     const stepRows = db
       .prepare(
         'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
       )
       .all()
     const extracted: ExtractedStep[] = []
-    let fallbackGenCursor = 0
-    const genKeys = [...genMap.keys()].sort((a, b) => a - b)
 
     for (const row of stepRows) {
       const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
       if (!Number.isFinite(idx) || !row.metadata) continue
       const meta = decodeAgyStepMetadata(row.metadata, idx)
-      // 过滤从父会话分叉或旁路提问克隆过来的步骤，防止跨会话重复计费。
+      // Skip steps cloned from a parent or side conversation to avoid double counting.
       if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
 
       const usage = meta.modelUsage
@@ -289,26 +292,14 @@ async function readConversationDb(
       const cacheRead = Math.max(0, usage.cacheReadTokens)
       if (input === 0 && output === 0 && cacheRead === 0) continue
 
-      let gen = meta.genMetadataIdx !== null ? genMap.get(meta.genMetadataIdx) : undefined
-      if (!gen && fallbackGenCursor < genKeys.length) {
-        const key = genKeys[fallbackGenCursor]!
-        const candidate = genMap.get(key)
-        if (
-          candidate?.usage &&
-          candidate.usage.inputTokens === input &&
-          candidate.usage.outputTokens === output &&
-          candidate.usage.cacheReadTokens === cacheRead
-        ) {
-          gen = candidate
-          fallbackGenCursor++
-        }
-      }
+      const gen = matchAgyStepGenMetadata(meta, (genIdx) => genMap.get(genIdx))
 
       const rawModel = resolveAgyModelName({
         responseModel: gen?.responseModel,
         model: usage.model ?? meta.generatorModel ?? gen?.model,
         extraModelEnum: gen?.extraMeta.model_enum,
         displayName: gen?.modelDisplayName,
+        placeholderMap,
       })
 
       const at = meta.finishedGeneratingAtMs ?? meta.completedAtMs ?? meta.createdAtMs ?? fallbackAt
@@ -328,28 +319,35 @@ async function readConversationDb(
   })
 }
 
+function isResolvedUsageModel(model: string | null): model is string {
+  return Boolean(model && !isAgyPlaceholderModel(model))
+}
+
 function toUsageRows(
   steps: readonly ExtractedStep[],
   normCid: string,
   project: string | null,
 ): UsageRow[] {
-  // 对省略模型名的 CHECKPOINT 压缩步，按同会话前一步（其次后一步）的模型推断归属。
+  // Infer missing or unresolved placeholder models (e.g. CHECKPOINT) from neighboring resolved steps.
   const models = steps.map((s) => s.model)
   for (let i = 0; i < models.length; i++) {
-    if (models[i]) continue
+    if (isResolvedUsageModel(models[i]!)) continue
+    let inferred: string | null = null
     for (let prev = i - 1; prev >= 0; prev--) {
-      if (models[prev]) {
-        models[i] = models[prev]!
+      if (isResolvedUsageModel(models[prev]!)) {
+        inferred = models[prev]!
         break
       }
     }
-    if (models[i]) continue
-    for (let next = i + 1; next < models.length; next++) {
-      if (models[next]) {
-        models[i] = models[next]!
-        break
+    if (!inferred) {
+      for (let next = i + 1; next < models.length; next++) {
+        if (isResolvedUsageModel(models[next]!)) {
+          inferred = models[next]!
+          break
+        }
       }
     }
+    if (inferred) models[i] = inferred
   }
 
   return steps.map((step, i): UsageRow => ({
@@ -410,12 +408,12 @@ async function readTranscriptFallback(
         typeof record.step_index === 'number' && Number.isFinite(record.step_index)
           ? Math.trunc(record.step_index)
           : lineIndex++
-      const rawModel =
-        typeof record.response_model === 'string' && record.response_model.trim()
-          ? record.response_model.trim()
-          : typeof record.model === 'string' && record.model.trim()
-            ? record.model.trim()
-            : null
+      const rawModel = resolveAgyModelName({
+        responseModel: typeof record.response_model === 'string' ? record.response_model : null,
+        model: typeof record.model === 'string' ? record.model : null,
+        displayName:
+          typeof record.model_display_name === 'string' ? record.model_display_name : null,
+      })
       const atRaw =
         typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN
 

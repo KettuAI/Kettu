@@ -156,6 +156,7 @@ import type {
   PullRequest,
   PullRequestStackLookup,
   PullRequestState,
+  PushTag,
   ProjectWorktreeSettings,
   ReferenceLookup,
   ProjectRepositorySource,
@@ -664,6 +665,8 @@ export interface AgentStatus {
   balance?: AgentProvider['usage']
   balances?: ProviderBalance[]
   limitsReason?: LimitsReason
+  /** True when the user turned off plan-limit reading for this agent in Settings; absent on older hosts. */
+  limitsOff?: boolean
   /** Its sign-in and session history are shared with the vendor's own apps (Antigravity). */
   sharesSignIn?: boolean
   /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */
@@ -2430,10 +2433,15 @@ export interface HostContract {
   'git.unwatch': { params: { projectPath: string; watcher?: string }; result: void }
   'git.fetch': { params: { projectPath: string }; result: GitOperation }
   'git.pull': { params: { projectPath: string }; result: GitOperation }
-  // Publishes the branch when it has no upstream.
+  // Publishes the branch when it has no upstream; optional tags push atomically with the branch.
   'git.push': {
-    params: { projectPath: string; remote: string; branch: string }
+    params: { projectPath: string; remote: string; branch: string; tags?: string[] }
     result: GitOperation
+  }
+  // On-demand detection of local tags on unpushed commits missing from the target remote.
+  'git.pushTags': {
+    params: { projectPath: string; remote: string; branch?: string }
+    result: PushTag[]
   }
   'git.publish': {
     params: { projectPath: string; name: string; visibility: RepositoryVisibility }
@@ -2475,7 +2483,10 @@ export interface HostContract {
     result: GitOperation
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
-  'git.publishBranch': { params: { projectPath: string; remote: string }; result: GitOperation }
+  'git.publishBranch': {
+    params: { projectPath: string; remote: string; tags?: string[] }
+    result: GitOperation
+  }
   // Commits the files' working tree changes, paths relative to the repository root, and nothing else.
   'git.commitChanges': {
     params: { projectPath: string; message: string; paths: string[] }
@@ -3256,6 +3267,7 @@ export const HOST_METHODS = [
   'git.fetch',
   'git.pull',
   'git.push',
+  'git.pushTags',
   'git.publish',
   'git.createPullRequest',
   'git.commit',

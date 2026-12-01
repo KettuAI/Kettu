@@ -34,7 +34,7 @@ export type FileContent =
   // media scheme.
   | { kind: 'media'; path: string; grant: MediaGrant }
   | { kind: 'binary'; path: string; size: number }
-  // Larger than `limit`, which is FILE_READ_LIMIT; not read.
+  // Larger than `limit`, which is FILE_READ_LIMIT (or HTML_PREVIEW_LIMIT for HTML files); not read.
   | { kind: 'too-large'; path: string; size: number; limit: number }
 
 /**
@@ -65,5 +65,36 @@ export interface FileSearch {
 
 export const FILE_LIST_LIMIT = 50_000
 export const FILE_READ_LIMIT = 1024 * 1024
+/** Maximum size in bytes for reading and previewing HTML files (10 MB). */
+export const HTML_PREVIEW_LIMIT = 10_000_000
+/** Threshold in bytes above which an HTML preview displays a dismissible large-file banner (2 MB). */
+export const HTML_PREVIEW_WARN_BYTES = 2_000_000
 export const FILE_SEARCH_LIMIT = 500
 export const FILE_MATCH_CHARS = 300
+
+const HTML_EXTENSION = /\.html?$/i
+
+/** Whether `path` names an HTML file by extension (`.html` or `.htm`). */
+export function isHtmlPath(path: string): boolean {
+  return HTML_EXTENSION.test(path)
+}
+
+/** Read and write byte limit for `path`: 10 MB for HTML files, 1 MB for other text files. */
+export function fileReadLimit(
+  path: string,
+  defaultLimit = FILE_READ_LIMIT,
+  htmlLimit = HTML_PREVIEW_LIMIT,
+): number {
+  return isHtmlPath(path) ? htmlLimit : defaultLimit
+}
+
+/** Whether `content` is a large HTML file (> 2 MB and <= 10 MB) that shows a top warning banner. */
+export function isLargeHtmlPreview(path: string, content: FileContent | null): boolean {
+  return (
+    content !== null &&
+    content.kind === 'text' &&
+    isHtmlPath(path) &&
+    content.size > HTML_PREVIEW_WARN_BYTES &&
+    content.size <= HTML_PREVIEW_LIMIT
+  )
+}

@@ -202,10 +202,7 @@ export function buildComputerUseSection({
         ? t('computer.groups.permissionsRemote')
         : t('computer.groups.permissions'),
     {
-      note:
-        !readOnly || showMacPermissions ? (
-          <GroupNote>{t('computer.permission.note')}</GroupNote>
-        ) : undefined,
+      note: showMacPermissions ? <GroupNote>{t('computer.permission.note')}</GroupNote> : undefined,
     },
   )
   const allowed = group('allowed-apps', t('computer.groups.allowedApps'), {

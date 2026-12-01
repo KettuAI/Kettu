@@ -45,7 +45,13 @@ import {
 } from './artifact-host'
 import { docLayout } from './canvas-model'
 import { CommentDraft, DeleteCommentDialog, ThreadPop } from './comment-pop'
-import { matchingOpenThread, pinsFor, threadNumbers } from './comment-threads'
+import {
+  matchingOpenThread,
+  pinsFor,
+  runBatchThreadOp,
+  threadNumbers,
+  type BatchThreadOpResult,
+} from './comment-threads'
 import { CommentsCard } from './comments-card'
 import { sendThreads, type CommentsArtifact } from './comment-send'
 import { EditPanel, type HeldBy } from './edit-panel'
@@ -169,6 +175,18 @@ export function useViewerTools(input: ToolsInput) {
 
   const [tab, setTab] = useState<'open' | 'resolved'>('open')
   const [selected, setSelected] = useState<string | null>(null)
+  const [selectingCommentsState, setSelectingCommentsState] = useState<{
+    artifactId: string
+    on: boolean
+  }>({ artifactId: id, on: false })
+  const selectingComments =
+    selectingCommentsState.artifactId === id &&
+    selectingCommentsState.on &&
+    input.right === 'comments'
+  const setSelectingComments = useCallback(
+    (on: boolean) => setSelectingCommentsState({ artifactId: id, on }),
+    [id],
+  )
   /** A thread opened from the Comments card (e.g. missing anchor, View mode, or resolved thread). */
   const [cardThread, setCardThread] = useState<{ id: string; at: Box | null } | null>(null)
   /** An explicit new-thread draft opened from an existing thread on the same element. */
@@ -179,11 +197,21 @@ export function useViewerTools(input: ToolsInput) {
     page: number | null
     at: Box | null
   } | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<{
-    artifactId: string
-    thread: CommentThread
-    onDeleted?: () => void
-  } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<
+    | {
+        kind: 'single'
+        artifactId: string
+        thread: CommentThread
+        onDeleted?: () => void
+      }
+    | {
+        kind: 'batch'
+        artifactId: string
+        threads: CommentThread[]
+        onDeleted?: (removedIds: readonly string[]) => void
+      }
+    | null
+  >(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const activeForcedDraft = forcedDraft?.artifactId === id ? forcedDraft : null
@@ -419,11 +447,13 @@ export function useViewerTools(input: ToolsInput) {
     }
   }
 
-  const afterThreadRemoved = (threadId: string, onDeleted?: () => void) => {
-    if (selected === threadId) setSelected(null)
-    if (repinning === threadId) setRepinning(null)
-    if (cardThread?.id === threadId) closeCardThread()
-    if (openThread?.id === threadId) {
+  const afterThreadsRemoved = (threadIds: readonly string[], onDeleted?: () => void) => {
+    if (threadIds.length === 0) return
+    const removed = new Set(threadIds)
+    if (selected !== null && removed.has(selected)) setSelected(null)
+    if (repinning !== null && removed.has(repinning)) setRepinning(null)
+    if (cardThread && removed.has(cardThread.id)) closeCardThread()
+    if (openThread && removed.has(openThread.id)) {
       editor?.clearPin()
       editor?.clearPick()
       closeCardThread()
@@ -442,7 +472,7 @@ export function useViewerTools(input: ToolsInput) {
       setDeleting(true)
       host('artifacts.deleteComment', { id, threadId: thread.id })
         .then(
-          () => afterThreadRemoved(thread.id, onDeleted),
+          () => afterThreadsRemoved([thread.id], onDeleted),
           (reason: unknown) =>
             toast(t('comments.deleteFailed', { error: errorMessage(reason) }), undefined, {
               tone: 'warning',
@@ -452,22 +482,70 @@ export function useViewerTools(input: ToolsInput) {
       return
     }
     setDeleteError(null)
-    setDeleteTarget({ artifactId: id, thread, onDeleted })
+    setDeleteTarget({ kind: 'single', artifactId: id, thread, onDeleted })
+  }
+
+  const requestBatchDelete = (
+    batch: readonly CommentThread[],
+    onDeleted?: (removedIds: readonly string[]) => void,
+  ) => {
+    if (!canDeleteComment || batch.length === 0) return
+    setDeleteError(null)
+    setDeleteTarget({ kind: 'batch', artifactId: id, threads: [...batch], onDeleted })
   }
 
   const confirmDelete = () => {
     if (!activeDeleteTarget || deleting) return
-    const { thread, onDeleted } = activeDeleteTarget
     setDeleting(true)
     setDeleteError(null)
-    host('artifacts.deleteComment', { id, threadId: thread.id })
-      .then(
-        () => {
+    if (activeDeleteTarget.kind === 'single') {
+      const { thread, onDeleted } = activeDeleteTarget
+      host('artifacts.deleteComment', { id, threadId: thread.id })
+        .then(
+          () => {
+            setDeleteTarget(null)
+            afterThreadsRemoved([thread.id], onDeleted)
+          },
+          (reason: unknown) =>
+            setDeleteError(t('comments.deleteFailed', { error: errorMessage(reason) })),
+        )
+        .finally(() => setDeleting(false))
+      return
+    }
+    const { threads: batch, onDeleted } = activeDeleteTarget
+    runBatchThreadOp(
+      batch,
+      (thread) => host('artifacts.deleteComment', { id, threadId: thread.id }),
+      errorMessage,
+    )
+      .then((result) => {
+        if (result.succeededIds.length > 0) {
+          afterThreadsRemoved(result.succeededIds)
+          onDeleted?.(result.succeededIds)
+        }
+        if (result.failedIds.length === 0) {
           setDeleteTarget(null)
-          afterThreadRemoved(thread.id, onDeleted)
-        },
-        (reason: unknown) => setDeleteError(errorMessage(reason)),
-      )
+          return
+        }
+        const failed = new Set(result.failedIds)
+        const remaining = batch.filter((thread) => failed.has(thread.id))
+        setDeleteTarget(
+          remaining.length > 0
+            ? { kind: 'batch', artifactId: id, threads: remaining, onDeleted }
+            : null,
+        )
+        if (result.firstError !== null) {
+          setDeleteError(
+            result.succeededIds.length > 0
+              ? t('comments.deleteBatchPartial', {
+                  done: result.succeededIds.length,
+                  total: batch.length,
+                  error: result.firstError,
+                })
+              : t('comments.deleteFailed', { error: result.firstError }),
+          )
+        }
+      })
       .finally(() => setDeleting(false))
   }
 
@@ -482,7 +560,7 @@ export function useViewerTools(input: ToolsInput) {
       threadId: thread.id,
       commentN,
     })
-    if (updated === null) afterThreadRemoved(thread.id, onThreadRemoved)
+    if (updated === null) afterThreadsRemoved([thread.id], onThreadRemoved)
   }
 
   const resolveFromCard = (thread: CommentThread, nextResolved: boolean) => {
@@ -502,6 +580,44 @@ export function useViewerTools(input: ToolsInput) {
           tone: 'warning',
         }),
       )
+  }
+
+  const resolveBatchFromCard = async (
+    batch: readonly CommentThread[],
+    nextResolved: boolean,
+  ): Promise<BatchThreadOpResult> => {
+    if (!canEditComments || batch.length === 0) {
+      return { succeededIds: [], failedIds: [], firstError: null }
+    }
+    const result = await runBatchThreadOp(
+      batch,
+      (thread) =>
+        host('artifacts.resolve', { id, threadId: thread.id, resolved: nextResolved }).then(
+          () => undefined,
+        ),
+      errorMessage,
+    )
+    if (nextResolved && openThread && result.succeededIds.includes(openThread.id)) {
+      editor?.clearPin()
+      editor?.clearPick()
+      closeCardThread()
+    } else if (!nextResolved && result.succeededIds.length > 0 && result.failedIds.length === 0) {
+      setTab('open')
+    }
+    if (result.firstError !== null) {
+      toast(
+        result.succeededIds.length > 0
+          ? t('comments.resolveBatchPartial', {
+              done: result.succeededIds.length,
+              total: batch.length,
+              error: result.firstError,
+            })
+          : t('comments.resolveFailed', { error: result.firstError }),
+        undefined,
+        { tone: 'warning' },
+      )
+    }
+    return result
   }
 
   // Beside a session there is no popover: what is selected rides above its composer.
@@ -756,6 +872,7 @@ export function useViewerTools(input: ToolsInput) {
   // The right card for the tools that have one.
   let right: RightContent | null = null
   const close = () => {
+    setSelectingComments(false)
     closeCardThread()
     setForcedDraft(null)
     editor?.clearPin()
@@ -829,7 +946,11 @@ export function useViewerTools(input: ToolsInput) {
           onFocus={focusThread}
           canResolve={canEditComments}
           onResolve={resolveFromCard}
+          onResolveBatch={resolveBatchFromCard}
           onDelete={canDeleteComment ? (thread) => requestDelete(thread) : null}
+          onDeleteBatch={canDeleteComment ? requestBatchDelete : null}
+          selecting={selectingComments}
+          onSelectingChange={setSelectingComments}
           hint={
             input.mode === 'comment'
               ? t(input.doc ? 'comments.hintCanvas' : 'comments.hintPage')
@@ -1006,7 +1127,8 @@ export function useViewerTools(input: ToolsInput) {
       <>
         {popover}
         <DeleteCommentDialog
-          thread={activeDeleteTarget?.thread ?? null}
+          thread={activeDeleteTarget?.kind === 'single' ? activeDeleteTarget.thread : null}
+          threads={activeDeleteTarget?.kind === 'batch' ? activeDeleteTarget.threads : null}
           busy={deleting}
           error={deleteError}
           onCancel={() => {
@@ -1018,7 +1140,7 @@ export function useViewerTools(input: ToolsInput) {
       </>
     ) : null
 
-  /** Esc closes a popover first. */
+  /** Esc closes a popover first, then exits comment multi-select mode before closing the card. */
   const escape = (): boolean => {
     if (activeDeleteTarget) return true
     if (ask) {
@@ -1035,6 +1157,10 @@ export function useViewerTools(input: ToolsInput) {
     }
     if (activeCardThread) {
       closeCardThread()
+      return true
+    }
+    if (selectingComments) {
+      setSelectingComments(false)
       return true
     }
     return false

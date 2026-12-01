@@ -130,4 +130,27 @@ describe.each([
       watches.stop()
     }
   }, 10_000)
+
+  it('tracks multiple roots for the same port independently when a secondary root receives a new file', async () => {
+    const { root: primary, files, changes, watches, settle } = await setup(recursive)
+    const secondary = path.join(path.dirname(primary), 'secondary')
+    await mkdir(path.join(secondary, 'src'), { recursive: true })
+    await writeFile(path.join(secondary, 'src', 'existing.ts'), 'ok')
+
+    watches.add(primary, 'port-1', primary)
+    watches.add(secondary, 'port-1', secondary)
+    watches.listed(primary, await files.list(primary))
+    watches.listed(secondary, await files.list(secondary))
+    await settle()
+
+    try {
+      await writeFile(path.join(secondary, 'src', 'agent-new.ts'), 'new')
+      await until(() => changes.some((item) => item.projectPath === secondary))
+      await delay(700)
+      expect(changes).toEqual([{ portId: 'port-1', projectPath: secondary }])
+      expect((await files.list(secondary)).paths).toEqual(['src/agent-new.ts', 'src/existing.ts'])
+    } finally {
+      watches.stop()
+    }
+  }, 10_000)
 })

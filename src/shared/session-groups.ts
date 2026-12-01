@@ -8,7 +8,7 @@ import {
   type PlanLimit,
   type SessionSummary,
 } from './agent-host'
-import { limitsForModel } from './plan-limits'
+import { limitsForModel, modelOptionForValue } from './plan-limits'
 import type { AgentId, ConfigOption } from './thread'
 
 /** Finished sessions the menu bar panel lists, the latest first. */
@@ -145,8 +145,7 @@ export function sessionModel(
   model: string | null,
 ): ConfigOption | undefined {
   const option = options?.config.find((o) => o.category === 'model')
-  if (!option || model === null) return undefined
-  return { ...option, value: model }
+  return modelOptionForValue(option, model)
 }
 
 /**

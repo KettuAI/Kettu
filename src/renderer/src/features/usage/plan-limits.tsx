@@ -37,6 +37,7 @@ import { shownPercent } from '@renderer/lib/plan-limit'
 import type { LimitWay } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { agentsOn, isInstalled, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
 import {
   useHostName,
@@ -89,6 +90,8 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
   const now = useNow()
   const shownHosts = useShownHostAgents()
   const readings = usePlanReadings()
+  const scope = useHostScope()
+  const scopedLimitsOff = scope.useSettingsStore((s) => s.settings.usage.antigravityLimitsOff ?? [])
   const away = useWindowHostAway() !== null
   // Read afresh when the page opens, unless the host is away: an account once, through one of its
   // computers; the host asks each agent at most once a minute.
@@ -119,13 +122,35 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
       )
     }
   }, [toRead])
-  const { cards, unreported } = usageCards(shownHosts, readings, used, reads, now)
+  const limitsOffByHost =
+    scopedLimitsOff.length > 0 ? { [scope.hostId ?? '']: scopedLimitsOff } : undefined
+  const { cards, unreported, limitsOff } = usageCards(
+    shownHosts,
+    readings,
+    used,
+    reads,
+    now,
+    limitsOffByHost,
+  )
   const view = useLimitView()
   const named = shownHosts.length > 1
   const read = Math.max(0, ...cards.map((card) => card.readAt ?? 0))
-  const names = new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
-    unreported.map((a) => a.name),
-  )
+  const locale = currentLocale()
+  const listFormat = new Intl.ListFormat(locale, { type: 'conjunction' })
+  const notReportedNote =
+    unreported.length > 0
+      ? t('limits.notReported', {
+          name: listFormat.format(unreported.map((a) => a.name)),
+          count: unreported.length,
+        })
+      : null
+  const limitsOffNote =
+    limitsOff.length > 0
+      ? t('limits.limitsOff', { name: listFormat.format(limitsOff.map((a) => a.name)) })
+      : null
+  const note = [notReportedNote, limitsOffNote]
+    .filter(Boolean)
+    .join(locale.startsWith('zh') ? '' : ' ')
   // The resets after the cards are one more card, while any card has a window.
   const resets = cards.some((card) => card.rings.length > 0) ? resetsAhead(cards, now) : null
   const columns = planColumns(cards.length + (resets ? 1 : 0))
@@ -154,15 +179,10 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
               {t('limits.passedKey')}
             </span>
           )}
-          {unreported.length > 0 && (
-            <span
-              className="k-u-key"
-              title={t('limits.notReported', { name: names, count: unreported.length })}
-            >
+          {note && (
+            <span className="k-u-key" title={note}>
               <Icon icon={InformationCircleIcon} size={13} />
-              <span className="k-u-key__text">
-                {t('limits.notReported', { name: names, count: unreported.length })}
-              </span>
+              <span className="k-u-key__text">{note}</span>
             </span>
           )}
           {cards.length > 0 && <LimitViewSwitch />}

@@ -652,6 +652,12 @@ export const BROWSER_UNAVAILABLE =
   'this turn did not come from one. Ask the user to check the page themselves, or to send their ' +
   'next message from the desktop app.'
 
+/** What an agent is told when Kettu has no open desktop window to host the built-in browser. */
+export const BROWSER_NO_WINDOW =
+  'The built-in browser is unavailable because Kettu has no open desktop window right now ' +
+  '(for example, during a background Routine run or while all desktop windows are closed). ' +
+  'Continue without the browser, or ask the user to open a Kettu desktop window and check the page.'
+
 /** A refused browser call, whose message says what to do next. */
 export interface BrowserToolError {
   code: BrowserToolErrorCode

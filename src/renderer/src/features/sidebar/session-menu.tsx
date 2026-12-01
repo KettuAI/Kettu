@@ -105,6 +105,7 @@ import {
 import {
   ACCELERATORS,
   canDeleteAtOnce,
+  isAccidentalMenuStop,
   isRunning,
   MULTI_ACCELERATORS,
   multiSessionMenuGroups,
@@ -270,6 +271,14 @@ export function SessionMenuItems({
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
   const listed = subagents ? listedSubagents(subagents, showFinished) : []
 
+  const openedAtRef = useRef<number | null>(null)
+  useEffect(() => {
+    openedAtRef.current = performance.now()
+    return () => {
+      openedAtRef.current = null
+    }
+  }, [])
+
   useEffect(() => {
     if (terminal) void refreshSessionTerminals(summary.projectPath)
   }, [terminal, summary.projectPath])
@@ -287,7 +296,13 @@ export function SessionMenuItems({
             key={name}
             {...props}
             variant="destructive"
-            onClick={() => void host('sessions.cancel', { sessionId: id })}
+            onClick={(event) => {
+              if (isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)) {
+                event?.preventBaseUIHandler?.()
+                return
+              }
+              void host('sessions.cancel', { sessionId: id })
+            }}
           >
             <Glyph icon={StopCircleIcon} size={15} />
             {t('row.stop')}
@@ -716,6 +731,13 @@ export function MultiSessionMenuItems({
       ),
     ),
   )
+  const openedAtRef = useRef<number | null>(null)
+  useEffect(() => {
+    openedAtRef.current = performance.now()
+    return () => {
+      openedAtRef.current = null
+    }
+  }, [])
   const count = summaries.length
   const each = (run: (summary: SessionSummary) => Promise<unknown>) => () => {
     clearSelection()
@@ -746,7 +768,15 @@ export function MultiSessionMenuItems({
                     key={name}
                     {...props}
                     variant="destructive"
-                    onClick={each((s) => host('sessions.cancel', { sessionId: s.id }))}
+                    onClick={(event) => {
+                      if (
+                        isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)
+                      ) {
+                        event?.preventBaseUIHandler?.()
+                        return
+                      }
+                      each((s) => host('sessions.cancel', { sessionId: s.id }))()
+                    }}
                   >
                     <Glyph icon={StopCircleIcon} size={15} />
                     {t('row.stopCount', { count })}

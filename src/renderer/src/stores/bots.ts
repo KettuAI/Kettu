@@ -4,6 +4,7 @@
 
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
+import type { UserContent } from '@shared/thread'
 import type {
   BotAvatarMimeType,
   BotChannelBinding,
@@ -41,7 +42,11 @@ interface BotsStore {
   sendMain(
     botId: string,
     text: string,
-    options?: { sourceSessionId?: string; sourceHostId?: string | null },
+    options?: {
+      content?: UserContent[]
+      sourceSessionId?: string
+      sourceHostId?: string | null
+    },
   ): Promise<{ sessionId: string; bot: BotView }>
   dispatch(params: {
     botId: string
@@ -172,6 +177,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const res = await host('bots.sendMain', {
       botId,
       text,
+      ...(options?.content ? { content: options.content } : {}),
       ...(options?.sourceSessionId ? { sourceSessionId: options.sourceSessionId } : {}),
       ...(options?.sourceHostId !== undefined ? { sourceHostId: options.sourceHostId } : {}),
     })

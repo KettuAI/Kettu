@@ -22,6 +22,7 @@ export function CommitsPage({
   const { projectPath, upstream, defaultBranch, head, commits } = status
   const gh = useGitStore((s) => ghStateOf(s, hostOfPath(projectPath)))
   const running = useGitStore((s) => s.running[projectPath] ?? null)
+  const checkingPush = useGitStore((s) => !!s.checkingPush?.[projectPath])
   const cards = useCommitCards()
   const behind = upstream?.behind ?? 0
   const local = commits.filter((commit) => !commit.pushed)
@@ -38,7 +39,7 @@ export function CommitsPage({
     (kind === 'push' || kind === 'publishBranch' || kind === 'publishRepo')
       ? kind
       : null
-  const pushing = running !== null && PUSHING.has(running.kind)
+  const pushing = (running !== null && PUSHING.has(running.kind)) || checkingPush
   const nothing = () => {}
 
   if (commits.length === 0 && behind === 0) {
@@ -100,7 +101,7 @@ export function CommitsPage({
                 }
                 busy={pushing}
                 disabled={running !== null && !pushing}
-                onClick={() => pushNow(projectPath)}
+                onClick={() => void pushNow(projectPath)}
               />
             )}
           </PartHead>

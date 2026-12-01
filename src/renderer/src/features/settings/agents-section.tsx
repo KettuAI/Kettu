@@ -72,6 +72,7 @@ import { newestLimits } from '@renderer/lib/plan-readings'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { clearFirstRead, readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import {
   optionsLoaded,
   optionsOn,
@@ -105,6 +106,7 @@ import {
   harnessVersion,
   startModeView,
   useAction,
+  useAgentOptionsRead,
   useAgentReads,
   useHasOtherAgents,
   VENDORS,
@@ -356,7 +358,7 @@ function AddAgentDialog({
   /** Takes focus on close: the dialog's autofocused field is taken for the opener otherwise. */
   finalFocus: RefObject<HTMLElement | null>
 }) {
-  const { api, request, useAgentsStore, useSettingsStore } = useHostScope()
+  const { api, hostId, request, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const [harness, setHarness] = useState<HarnessId>(harnesses[0]?.harnessId ?? 'claude-code')
   const [name, setName] = useState('')
@@ -556,6 +558,7 @@ function AddAgentDialog({
           requestAgyLoginDialog(id)
         }
       }
+      clearFirstRead(hostId, id)
       onOpenChange(false)
       reset()
       openAgentSettings(id)
@@ -1389,6 +1392,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const [agyLoginOpen, setAgyLoginOpen] = useState(
     () => isAntigravity && consumePendingAgyLogin(status.id),
   )
+  useAgentOptionsRead(status, { paused: agyLoginOpen })
   const signOut = () => act(() => request('agents.logout', { agentId: status.id }))
   const running = status.state === 'ready'
   const providerMode = status.providers !== undefined
@@ -1863,7 +1867,7 @@ function ApiKeyDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { request } = useHostScope()
+  const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const [value, setValue] = useState<KeyValue>({ baseUrl: '', key: '', model: '' })
   const [busy, setBusy] = useState(false)
@@ -1887,6 +1891,8 @@ function ApiKeyDialog({
         ...(providers && value.baseUrl.trim() ? { baseUrl: value.baseUrl.trim() } : {}),
         ...(providers && value.model.trim() ? { model: value.model.trim() } : {}),
       })
+      clearFirstRead(hostId, status.id)
+      void readFirstOptions(hostId, status.id, true)
       close()
     } catch (e) {
       setError(errorMessage(e))
@@ -1948,11 +1954,17 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
             {t('agents.openHarnessButton')}
           </SetButton>
         </RowFrame>
-        {takesStartMode(status.id) && <StartModeRow key={status.id} status={status} />}
-        {takesAutoCompact(status.id) && <AutoCompactRows key={status.id} status={status} />}
-        {takesClaudeSettings(status.id) && <ClaudeSettingsRows key={status.id} status={status} />}
+        {takesStartMode(status.id) && (
+          <StartModeRow key={`start-mode-${status.id}`} status={status} />
+        )}
+        {takesAutoCompact(status.id) && (
+          <AutoCompactRows key={`auto-compact-${status.id}`} status={status} />
+        )}
+        {takesClaudeSettings(status.id) && (
+          <ClaudeSettingsRows key={`claude-settings-${status.id}`} status={status} />
+        )}
         {takesCodebuddySettings(status.id) && (
-          <CodebuddySettingsRows key={status.id} status={status} />
+          <CodebuddySettingsRows key={`codebuddy-settings-${status.id}`} status={status} />
         )}
         {!status.isDefault && status.harnessId === 'antigravity' && status.isolation && (
           <AntigravityIsolationRows key={`agy-isolation-${status.id}`} status={status} />

@@ -97,6 +97,8 @@ export interface SettingsFile {
     textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
     codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
+    codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
+    codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: 'system' | 'always'
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
@@ -142,6 +144,7 @@ export interface SettingsFile {
     shellPath?: string // picked in a native dialog; the platform default when absent
     fontSize: 12 | 13 | 14
     fontFamily?: string // an installed face tried before the theme's code font
+    ctrlCopyPaste: boolean // Windows and Linux: Ctrl+C copies a selection and Ctrl+V pastes
   }
   // worktreeRoot: where sessions' worktrees go; null puts them beside each project.
   // autoFixMaxFailures: default consecutive AutoFix failure threshold before circuit-breaking.
@@ -422,6 +425,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     textSize: 'default',
     codeSize: 'default',
     conversationWidth: 'standard',
+    codeBlockWrap: false,
+    codeBlockExpand: false,
     reduceMotion: 'system',
     zoom: 1.1,
     sidebarHover: true,
@@ -446,7 +451,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   addedAgents: [],
   disabledAgents: [],
   proxy: { mode: 'environment' },
-  terminal: { fontSize: 13 },
+  terminal: { fontSize: 13, ctrlCopyPaste: false },
   git: { backgroundFetch: false, worktreeRoot: null, autoFixMaxFailures: AUTOFIX_MAX_FAILURES },
   mcp: { kettu: { off: [] } },
   marketplace: { mcp: [], skills: [] },
@@ -535,6 +540,7 @@ export interface SettingsPatch {
     shellPath?: null
     fontSize?: SettingsFile['terminal']['fontSize']
     fontFamily?: string | null // null goes back to the theme's code font
+    ctrlCopyPaste?: boolean
   }
   git?: Partial<SettingsFile['git']>
   mcp?: { kettu: { off: AgentId[] } } // the list is replaced whole

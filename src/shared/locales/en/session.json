@@ -1482,6 +1482,7 @@
     "edit": "Edit"
   },
   "reply": {
+    "quoteButton": "Quote",
     "button": "Reply",
     "placeholder": "Write a comment…",
     "quote": "Quoted text",

@@ -4,7 +4,7 @@
 import { watch, type FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { harnessOf, isAgentId, type AgentId } from '@shared/thread'
+import { harnessOf, isAgentId, type AgentId, type HarnessId } from '@shared/thread'
 import { configLocations } from './agent-details'
 import { pathKey } from './paths'
 import { JsonFile, type LogFn } from './storage'
@@ -99,6 +99,11 @@ export interface WatchTarget {
   names: string[]
 }
 
+// Extra files beside an agent's own settings file whose changes affect prepared session options.
+const AGENT_SETTINGS_EXTRAS: Partial<Record<HarnessId, readonly string[]>> = {
+  pi: ['models.json'],
+}
+
 // The project's own settings, by agent: each folder with the names in it that hold them.
 const PROJECT_SETTINGS: Partial<Record<AgentId, { dir: string; names: string[] }[]>> = {
   'claude-code': [
@@ -128,6 +133,7 @@ export function settingsTargets(
   getEnv: (name: string) => string | undefined,
   home: string,
   platform: Platform,
+  chosen: string | null = null,
 ): WatchTarget[] {
   const p = platform === 'win32' ? path.win32 : path.posix
   const targets = new Map<string, WatchTarget>()
@@ -137,10 +143,13 @@ export function settingsTargets(
     if (known) known.names = [...new Set([...known.names, ...names])]
     else targets.set(key, { dir, names })
   }
-  // An added agent reads its own folder's settings, which `getEnv` moves, and the project's.
+  // An added agent reads its own folder's settings, which `getEnv` or `chosen` moves, and the project's.
   const harness = harnessOf(agentId)
-  const settings = configLocations(harness, getEnv, home, platform).find((l) => l.id === 'settings')
-  for (const file of settings?.candidates ?? []) add(p.dirname(file), [p.basename(file)])
+  const settings = configLocations(harness, getEnv, home, platform, chosen).find(
+    (l) => l.id === 'settings',
+  )
+  const extras = AGENT_SETTINGS_EXTRAS[harness] ?? []
+  for (const file of settings?.candidates ?? []) add(p.dirname(file), [p.basename(file), ...extras])
   for (const { dir, names } of PROJECT_SETTINGS[harness] ?? []) add(p.join(folder, dir), names)
   return [...targets.values()]
 }

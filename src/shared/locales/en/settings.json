@@ -348,6 +348,16 @@
       "standard": "Standard",
       "wide": "Wide"
     },
+    "codeBlockWrap": {
+      "name": "Wrap code blocks by default",
+      "description": "Wrap long lines in conversation code blocks, including compact blocks. Individual blocks can still toggle wrap.",
+      "keywords": "code block wrap line break soft wrap pre-wrap overflow horizontal scroll compact"
+    },
+    "codeBlockExpand": {
+      "name": "Expand long code blocks by default",
+      "description": "Show code blocks longer than 20 lines in full instead of collapsing them. Individual blocks can still be collapsed.",
+      "keywords": "code block expand collapse fold unfold long lines show more"
+    },
     "effortControl": {
       "name": "Effort",
       "description": "How the model menu and the agent menu show the effort levels.",
@@ -461,9 +471,15 @@
       "name": "Font size",
       "description": "In pixels."
     },
+    "ctrlCopyPaste": {
+      "name": "Use Ctrl+C / Ctrl+V to copy and paste",
+      "description": "Copy selection with Ctrl+C (still sends interrupt when nothing is selected) and paste with Ctrl+V.",
+      "keywords": "ctrl+c ctrl+v ctrl+shift+c ctrl+shift+v copy paste clipboard shortcut keybinding terminal"
+    },
     "groups": {
       "shell": "Shell",
-      "display": "Display"
+      "display": "Display",
+      "shortcuts": "Shortcuts"
     }
   },
   "git": {
@@ -1880,7 +1896,13 @@
       "badge": "Local",
       "label": "This computer"
     },
+    "rename": {
+      "self": "Rename this computer",
+      "host": "Rename {{name}}",
+      "placeholder": "Hostname: {{hostname}}"
+    },
     "version": "Kettu {{version}}",
+    "versionOlder": "Kettu {{version}} (older)",
     "via": {
       "direct": "Direct",
       "directAt": "Direct · {{address}}",

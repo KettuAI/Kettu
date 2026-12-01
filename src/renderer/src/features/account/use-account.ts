@@ -3,15 +3,17 @@ import { useNotices } from '@renderer/features/sidebar/notices'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { settingsAttention } from './model'
 
 /** This computer's name, as devices see it: "Studio Mac". */
 export function useThisComputerName(): string {
   const { t } = useTranslation('sidebar')
+  const custom = useSettingsStore((s) => s.settings.remote.name)
   const remote = useRemoteStore((s) => s.status?.hostName)
   const self = useHostsStore((s) => s.status?.self.name)
-  return remote || self || t('hosts.thisComputer')
+  return custom || remote || self || t('hosts.thisComputer')
 }
 
 /** Whether Settings needs you, which its button marks with a dot. */

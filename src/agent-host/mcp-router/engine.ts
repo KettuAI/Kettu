@@ -112,8 +112,8 @@ export interface InstanceOptions {
   answers: Answers
   client: { name: string; version: string }
   log(level: 'info' | 'warn' | 'error', message: string): void
-  /** The server listed tools: a list's first page, or a later one. */
-  listed?(tools: readonly unknown[], first: boolean): void
+  /** The server listed tools: a list's first page, or a later one, for `link`. */
+  listed?(tools: readonly unknown[], first: boolean, link: Link): void
   /** It started (null) or failed to start or ended on its own, with the reason. */
   status?(error: string | null): void
   /** It stopped and has no links left. */
@@ -148,6 +148,17 @@ export function lastLine(stderr: string): string {
   return line.length > STDERR_LINE ? `${line.slice(0, STDERR_LINE)}…` : line
 }
 
+/**
+ * Advertises `tools.listChanged` whenever the server offers tools, since the router itself emits
+ * `notifications/tools/list_changed` for tool switches, session toggles and accepted tool changes
+ * in addition to forwarding the upstream server's own notifications.
+ */
+function withToolListChanged(capabilities: unknown): Record<string, unknown> {
+  if (!isRecord(capabilities)) return {}
+  if (!isRecord(capabilities.tools) || capabilities.tools.listChanged === true) return capabilities
+  return { ...capabilities, tools: { ...capabilities.tools, listChanged: true } }
+}
+
 /** What an old client's `initialize` is answered with, from what the server opened with. */
 export function legacyInit(
   era: Era,
@@ -158,12 +169,16 @@ export function legacyInit(
   const asked = typeof requested === 'string' ? requested : LEGACY_VERSION
   if (era === 'legacy') {
     const version = typeof init.protocolVersion === 'string' ? init.protocolVersion : asked
-    return { ...init, protocolVersion: earlierVersion(asked, version) }
+    return {
+      ...init,
+      protocolVersion: earlierVersion(asked, version),
+      capabilities: withToolListChanged(init.capabilities),
+    }
   }
   const server = metaOf(init)[META_SERVER]
   return {
     protocolVersion: earlierVersion(asked, LEGACY_VERSION),
-    capabilities: isRecord(init.capabilities) ? init.capabilities : {},
+    capabilities: withToolListChanged(init.capabilities),
     serverInfo: isRecord(server) ? server : { name: serverName, version: '0' },
     ...(typeof init.instructions === 'string' ? { instructions: init.instructions } : {}),
   }
@@ -171,11 +186,14 @@ export function legacyInit(
 
 /** What a new client's `server/discover` is answered with. */
 export function modernDiscover(era: Era, init: Record<string, unknown>): Record<string, unknown> {
-  if (era === 'modern') return init
+  if (era === 'modern') {
+    const capabilities = withToolListChanged(init.capabilities)
+    return capabilities === init.capabilities ? init : { ...init, capabilities }
+  }
   return {
     resultType: 'complete',
     supportedVersions: [MODERN_VERSION],
-    capabilities: isRecord(init.capabilities) ? init.capabilities : {},
+    capabilities: withToolListChanged(init.capabilities),
     ...(typeof init.instructions === 'string' ? { instructions: init.instructions } : {}),
     ...(isRecord(init.serverInfo) ? { _meta: { [META_SERVER]: init.serverInfo } } : {}),
   }
@@ -504,7 +522,7 @@ export class Instance {
       return
     }
     if (result && forwarded.method === 'tools/list' && Array.isArray(result.tools)) {
-      this.options.listed?.(result.tools, forwarded.params?.cursor === undefined)
+      this.options.listed?.(result.tools, forwarded.params?.cursor === undefined, link)
     }
     if (result && forwarded.keeps && isListMethod(forwarded.method)) {
       this.options.answers.listed(

@@ -2,11 +2,17 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from './agents'
 import type { ProgramOptions, ProgramRun } from './adapter-install'
+import { spawnArguments } from './agent-process'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { detectAgent, type DetectContext, type Detection, type LaunchSpec } from './catalog'
+import type { AgentConnection, AgentInit } from './connection'
 import { Diagnostics } from './diagnostics'
+import type { ProcessDriver } from './driver'
+import { needsShell } from './find-command'
 import { TextRing } from './ring'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile } from './storage'
@@ -262,8 +268,17 @@ describe('Google Antigravity plan limits', () => {
     timings?: { antigravityLimitsMs?: number; antigravityLimitsBackgroundMs?: number }
     writeDefaultAuthState?: boolean
     writeWorkToken?: boolean
+    platform?: Platform
+    binaryPath?: string | null
+    nodeRuntime?: { command: string; env: Record<string, string> }
+    sessionRouterPath?: string | null
+    detect?: (def: typeof ANTIGRAVITY, ctx: DetectContext) => Promise<Detection>
+    drivers?: { acp: ProcessDriver }
+    launcher?: { launch: () => never | ReturnType<typeof runningAgent> }
   }) {
     const root = await tempFolder('kettu-agy-limits-')
+    const platform =
+      options?.platform ?? (process.platform === 'win32' ? 'win32' : process.platform)
     const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
     await writeFile(program, '')
     await chmod(program, 0o755)
@@ -287,12 +302,17 @@ describe('Google Antigravity plan limits', () => {
         }),
       )
     }
-    const platform = process.platform === 'win32' ? 'win32' : process.platform
-    const nodeRuntime = { command: process.execPath, env: {} }
+    const nodeRuntime = options?.nodeRuntime ?? { command: process.execPath, env: {} }
+    const configuredBinary = options?.binaryPath === undefined ? program : options.binaryPath
     let currentSettings: HostSettings = {
       locale: 'en',
       initialSetupDone: true,
-      agents: { antigravity: { enabled: true, binaryPath: program } },
+      agents: {
+        antigravity: {
+          enabled: true,
+          ...(configuredBinary !== null ? { binaryPath: configuredBinary } : {}),
+        },
+      },
       addedAgents: [{ id: 'antigravity~work', name: 'Work', configDir: workFolder, created: true }],
       disabledAgents: [],
       proxy: DEFAULT_SETTINGS.proxy,
@@ -329,9 +349,18 @@ describe('Google Antigravity plan limits', () => {
       }
     })
     const launch = vi.fn(() => {
+      if (options?.launcher) return options.launcher.launch()
       throw new Error('agy ACP must not be launched when auth is already known')
     })
     const remembered: AgentsFile[] = []
+    const defaultBaseEnv: Record<string, string> = {
+      ...(options?.baseEnv &&
+      Object.keys(options.baseEnv).some((key) => key.toUpperCase() === 'PATH')
+        ? {}
+        : { PATH: '' }),
+      ...(platform === 'win32' ? { USERPROFILE: root } : { HOME: root }),
+      ...(options?.baseEnv ?? {}),
+    }
     const agents = new AgentManager({
       catalog: [ANTIGRAVITY],
       platform,
@@ -340,7 +369,7 @@ describe('Google Antigravity plan limits', () => {
       env: new EnvironmentService({
         platform,
         nodeRuntime,
-        baseEnv: { PATH: '', HOME: root, ...(options?.baseEnv ?? {}) },
+        baseEnv: defaultBaseEnv,
         resolve: async ({ baseEnv }) => ({
           env: baseEnv,
           source: 'inherited',
@@ -352,6 +381,11 @@ describe('Google Antigravity plan limits', () => {
       }),
       diagnostics: new Diagnostics(),
       launcher: { launch },
+      ...(options?.drivers ? { drivers: options.drivers } : {}),
+      ...(options?.detect ? { detect: (def, ctx) => options.detect!(def, ctx) } : {}),
+      ...(options?.sessionRouterPath !== undefined
+        ? { sessionRouterPath: options.sessionRouterPath }
+        : {}),
       settings: () => currentSettings,
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
@@ -376,8 +410,28 @@ describe('Google Antigravity plan limits', () => {
       remembered,
       workFolder,
       root,
+      program,
       setSettings,
       getSettings: () => currentSettings,
+    }
+  }
+
+  function runningAgent() {
+    let exit!: () => void
+    const exited = new Promise<{ code: number; signal: null }>((resolve) => {
+      exit = () => resolve({ code: 0, signal: null })
+    })
+    return {
+      pid: null,
+      startedAt: 0,
+      exited,
+      hasExited: false,
+      stop: async () => {
+        exit()
+        return { code: 0, signal: null }
+      },
+      kill: async () => exit(),
+      transport: {} as never,
     }
   }
 
@@ -468,10 +522,13 @@ describe('Google Antigravity plan limits', () => {
     expect(agents.hasLimits('antigravity')).toBe(true)
     expect(agents.hasLimits('antigravity~work')).toBe(false)
     expect(agents.status('antigravity').limits).toHaveLength(2)
+    expect(agents.status('antigravity').limitsOff).toBeUndefined()
     expect(agents.status('antigravity~work')).toMatchObject({
       limits: [],
+      limitsOff: true,
       capabilities: { reports: false },
     })
+    expect(agents.status('antigravity~work').limitsReason).toBeUndefined()
     const persisted = remembered.at(-1)
     expect(persisted?.agents['antigravity~work']?.limits).toEqual([])
 
@@ -487,6 +544,7 @@ describe('Google Antigravity plan limits', () => {
       expect(runProgram).toHaveBeenCalledTimes(3)
     })
     expect(agents.status('antigravity~work').limits).toHaveLength(2)
+    expect(agents.status('antigravity~work').limitsOff).toBeUndefined()
   })
 
   it('prunes persisted limits on restore only for opted-out Antigravity agents and preserves cooldown for enabled ones', async () => {
@@ -531,7 +589,10 @@ describe('Google Antigravity plan limits', () => {
   })
 
   it('reports console-managed limitsReason and skips agy -p when signed in with an API key', async () => {
-    const { agents, runProgram } = await makeAntigravityManager({ envKeySet: true })
+    const { agents, runProgram } = await makeAntigravityManager({
+      envKeySet: true,
+      antigravityLimitsOff: ['antigravity'],
+    })
     agents.restore({
       version: 1,
       agents: {
@@ -545,7 +606,193 @@ describe('Google Antigravity plan limits', () => {
       limitsReason: 'console-managed',
       capabilities: { reports: false },
     })
+    expect(agents.status('antigravity').limitsOff).toBeUndefined()
     await agents.refreshLimits('antigravity', { force: true })
     expect(runProgram).not.toHaveBeenCalled()
+  })
+
+  it('uses the resolved Windows executable instead of display command "agy" or node runtime (#3382)', async () => {
+    const winAgy = 'C:\\Users\\Alice\\AppData\\Local\\agy\\bin\\agy.exe'
+    const { agents, runProgram } = await makeAntigravityManager({
+      platform: 'win32',
+      binaryPath: null,
+      writeDefaultAuthState: true,
+      nodeRuntime: { command: 'D:\\Kettu\\Kettu.exe', env: { ELECTRON_RUN_AS_NODE: '1' } },
+      sessionRouterPath: 'D:\\Kettu\\session-router.js',
+      baseEnv: {
+        Path: 'C:\\Windows\\System32',
+        LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local',
+      },
+      detect: (def, ctx) =>
+        detectAgent(def, {
+          ...ctx,
+          isExecutable: async (file) => file.toLowerCase() === winAgy.toLowerCase(),
+        }),
+    })
+
+    await agents.refreshLimits('antigravity', { force: true })
+
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    const call = runProgram.mock.calls[0]![0]
+    expect(call.program).toBe(winAgy)
+    expect(call.platform).toBe('win32')
+    expect(call.args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(call.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+    expect(needsShell(call.program, 'win32')).toBe(false)
+  })
+
+  it('uses resolved Windows .cmd shims, custom binary paths, and .gemini/bin binaries for limits reads', async () => {
+    // 1. npm-style .cmd shim on PATH unwrapped by AGY_CLI to its underlying .exe.
+    const pathShim = 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\agy.cmd'
+    const shimExe = 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\node_modules\\agy\\bin\\agy.exe'
+    const shimSetup = await makeAntigravityManager({
+      platform: 'win32',
+      binaryPath: null,
+      writeDefaultAuthState: true,
+      sessionRouterPath: 'D:\\Kettu\\session-router.js',
+      baseEnv: {
+        Path: 'C:\\Users\\Alice\\AppData\\Roaming\\npm',
+        PATHEXT: '.COM;.EXE;.BAT;.CMD',
+      },
+      detect: (def, ctx) =>
+        detectAgent(def, {
+          ...ctx,
+          isExecutable: async (file) => file.toLowerCase() === pathShim.toLowerCase(),
+          cliFiles: {
+            isFile: async (file) => file.toLowerCase() === shimExe.toLowerCase(),
+            realpath: async (file) => file,
+            readText: async () => '@"%~dp0\\node_modules\\agy\\bin\\agy.exe" %*\r\n',
+          },
+        }),
+    })
+
+    await shimSetup.agents.refreshLimits('antigravity', { force: true })
+    expect(shimSetup.runProgram).toHaveBeenCalledTimes(1)
+    expect(shimSetup.runProgram.mock.calls[0]![0].program).toBe(shimExe)
+
+    // 2. Custom configured Windows .cmd binaryPath with spaces runs through cmd.exe quoting.
+    const customCmd = 'D:\\Custom Tools\\npm\\agy.cmd'
+    const customSetup = await makeAntigravityManager({
+      platform: 'win32',
+      binaryPath: customCmd,
+      writeDefaultAuthState: true,
+      sessionRouterPath: 'D:\\Kettu\\session-router.js',
+      detect: (def, ctx) =>
+        detectAgent(def, {
+          ...ctx,
+          isExecutable: async (file) => file.toLowerCase() === customCmd.toLowerCase(),
+        }),
+    })
+
+    await customSetup.agents.refreshLimits('antigravity', { force: true })
+    expect(customSetup.runProgram).toHaveBeenCalledTimes(1)
+    const customCall = customSetup.runProgram.mock.calls[0]![0]
+    expect(customCall.program).toBe(customCmd)
+    expect(needsShell(customCall.program, 'win32')).toBe(true)
+    expect(
+      spawnArguments({
+        command: customCall.program,
+        args: [...customCall.args],
+        env: {},
+        shell: needsShell(customCall.program, 'win32'),
+        display: { command: customCall.program, args: [...customCall.args], env: {} },
+      }),
+    ).toEqual({
+      file: '"D:\\Custom Tools\\npm\\agy.cmd" -p /usage --output-format json',
+      args: [],
+      shell: true,
+    })
+
+    // 3. Binary under %USERPROFILE%\.gemini\bin when absent from PATH.
+    const geminiBin = 'C:\\Users\\Alice\\.gemini\\bin\\agy.exe'
+    const geminiSetup = await makeAntigravityManager({
+      platform: 'win32',
+      binaryPath: null,
+      writeDefaultAuthState: true,
+      sessionRouterPath: 'D:\\Kettu\\session-router.js',
+      detect: (def, ctx) =>
+        detectAgent(def, {
+          ...ctx,
+          env: { ...ctx.env, USERPROFILE: 'C:\\Users\\Alice', Path: 'C:\\Windows\\System32' },
+          isExecutable: async (file) => file.toLowerCase() === geminiBin.toLowerCase(),
+        }),
+    })
+
+    await geminiSetup.agents.refreshLimits('antigravity', { force: true })
+    expect(geminiSetup.runProgram).toHaveBeenCalledTimes(1)
+    expect(geminiSetup.runProgram.mock.calls[0]![0].program).toBe(geminiBin)
+  })
+
+  it('keeps the resolved binary path for isolated accounts and running routed Antigravity sessions', async () => {
+    const resolvedProgram = '/Users/me/.gemini/bin/agy'
+    const routedSpec: LaunchSpec = {
+      command: process.execPath,
+      args: ['/kettu/router.js', '--folder-per-session', resolvedProgram, 'acp'],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+      shell: false,
+      display: { command: 'agy', args: ['acp'], env: {} },
+      program: resolvedProgram,
+    }
+    const readyInit: AgentInit = {
+      protocolVersion: 1,
+      name: 'antigravity',
+      version: '1.5.20',
+      capabilities: {
+        loadSession: true,
+        listSessions: true,
+        resumeSession: true,
+        closeSession: true,
+        deleteSession: false,
+        forkSession: false,
+        forkAtMessage: false,
+        ownTitles: null,
+        logout: true,
+        steering: false,
+        mcpHttp: true,
+        mcpSse: true,
+        mcpStdio: true,
+        prompt: { image: true, audio: false, embeddedContext: true },
+      },
+      authMethods: [],
+      raw: {},
+    }
+    const connection = {
+      closed: new Promise<void>(() => {}),
+      isClosed: false,
+      initialize: async () => readyInit,
+      newSession: async () => ({ sessionId: 's1', config: [] }),
+      setConfigOption: async () => [],
+      register: () => {},
+      unregister: () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+    const { agents, runProgram, workFolder } = await makeAntigravityManager({
+      binaryPath: null,
+      writeDefaultAuthState: true,
+      writeWorkToken: true,
+      detect: async () => ({
+        state: 'available',
+        adapter: null,
+        spec: routedSpec,
+        cli: { path: resolvedProgram, version: '1.5.20', variable: null, problem: null },
+      }),
+      drivers: { acp: { kind: 'process', connect: () => connection } },
+      launcher: { launch: () => runningAgent() },
+    })
+
+    // Start the default agent so slot.launchSpec is active and state is ready.
+    await agents.ensureReady('antigravity')
+    await agents.refreshLimits('antigravity', { force: true })
+    await agents.refreshLimits('antigravity~work', { force: true })
+
+    expect(runProgram).toHaveBeenCalledTimes(2)
+    expect(runProgram.mock.calls[0]![0].program).toBe(resolvedProgram)
+    expect(runProgram.mock.calls[1]![0].program).toBe(resolvedProgram)
+    expect(
+      process.platform === 'win32'
+        ? runProgram.mock.calls[1]![0].env.USERPROFILE
+        : runProgram.mock.calls[1]![0].env.HOME,
+    ).toBe(workFolder)
+    expect(runProgram.mock.calls[1]![0].env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
   })
 })

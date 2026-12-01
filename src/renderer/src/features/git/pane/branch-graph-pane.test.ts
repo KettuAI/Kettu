@@ -129,6 +129,7 @@ vi.mock('@renderer/components/ui/spinner', () => ({
 
 import { receiveGitStatus, useGitStore } from '@renderer/stores/git'
 import { noteSelectedTab, toggleSidePane, useViewStore } from '@renderer/stores/view'
+import { clearCommitAuthorAvatarCache } from '../commit-author-avatar'
 import { clearCommitCaches } from '../use-git-data'
 import BranchGraphPane from './branch-graph-pane'
 import { openBranchGraph } from './open-pane'
@@ -489,6 +490,7 @@ describe('BranchGraphPane UI', () => {
     hostMock.mockReset()
     openChangeDiffMock.mockReset()
     clearCommitCaches()
+    clearCommitAuthorAvatarCache()
     useGitStore.setState({ status: {}, currentPr: {} })
     receiveGitStatus(makeStatus(true))
 
@@ -515,11 +517,12 @@ describe('BranchGraphPane UI', () => {
     })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     if (root) {
       flushSync(() => root!.unmount())
       root = null
     }
+    await new Promise((resolve) => setImmediate(resolve))
     const g = globalThis as unknown as Record<string, unknown>
     for (const [k, v] of Object.entries(prevGlobals)) {
       if (v === undefined) delete g[k]
@@ -709,5 +712,100 @@ describe('BranchGraphPane UI', () => {
     mount()
     await flushMicrotasks()
     expect(container.textContent).toContain('graph.emptyTitle')
+  })
+
+  it('renders author avatars in commit rows and inspector with initials fallback', async () => {
+    const avatarPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+    const loadAvatarMock = vi.fn(async (url: string) =>
+      url === 'https://avatars.githubusercontent.com/u/583231?s=40' ? avatarPng : null,
+    )
+    const win = globalThis.window as unknown as Record<string, unknown>
+    win.kettu = {
+      platform: 'darwin',
+      client: 'desktop',
+      avatars: { load: loadAvatarMock },
+    }
+
+    const page: BranchGraphPage = {
+      commits: [
+        {
+          oid: OID_1,
+          shortOid: OID_1.slice(0, 7),
+          parents: [OID_2],
+          subject: 'feat: github noreply author',
+          authorName: 'Octo Cat',
+          authorEmail: '583231+octocat@users.noreply.github.com',
+          authoredAt: 1_700_000_200_000,
+          refs: [{ name: 'main', kind: 'local', current: true }],
+        },
+        {
+          oid: OID_2,
+          shortOid: OID_2.slice(0, 7),
+          parents: [],
+          subject: 'chore: fallback author',
+          authorName: 'Bob Smith',
+          authorEmail: 'bob@example.com',
+          authoredAt: 1_700_000_100_000,
+          refs: [],
+        },
+      ],
+      headOid: OID_1,
+      currentBranch: 'main',
+      detached: false,
+      hasMore: false,
+      nextSkip: 2,
+    }
+
+    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+      if (method === 'git.status') return Promise.resolve(makeStatus(true))
+      if (method === 'git.tools') {
+        return Promise.resolve({
+          git: { found: true, version: '2.50.0' },
+          gh: { state: 'not-installed', version: null, account: null },
+        })
+      }
+      if (method === 'git.graph') return Promise.resolve(page)
+      if (method === 'git.commit' && params.oid === OID_1) {
+        return Promise.resolve({
+          oid: OID_1,
+          parents: [OID_2],
+          subject: 'feat: github noreply author',
+          body: '',
+          authorName: 'Octo Cat',
+          authorEmail: '583231+octocat@users.noreply.github.com',
+          authoredAt: 1_700_000_200_000,
+          files: [],
+        } satisfies CommitDetails)
+      }
+      return Promise.reject(new Error(`Unexpected RPC: ${method}`))
+    })
+
+    mount()
+    await flushMicrotasks()
+
+    const rows = findAll(container, (n) => n.getAttribute('data-graph-commit') !== null)
+    expect(rows).toHaveLength(2)
+
+    const octoAvatar = findOne(rows[0]!, (n) => n.getAttribute('data-author-avatar') !== null)
+    expect(octoAvatar?.getAttribute('data-avatar-state')).toBe('image')
+    expect(findOne(octoAvatar!, (n) => n.tagName === 'IMG')?.getAttribute('src')).toBe(avatarPng)
+
+    const bobAvatar = findOne(rows[1]!, (n) => n.getAttribute('data-author-avatar') !== null)
+    expect(bobAvatar?.getAttribute('data-avatar-state')).toBe('initials')
+    expect(bobAvatar?.textContent).toBe('BS')
+
+    // Opening commit inspector reuses the cached avatar image without refetching.
+    click(rows[0]!)
+    await flushMicrotasks()
+    const detail = findOne(container, (n) => n.getAttribute('data-graph-detail') === OID_1)
+    const detailAvatar = findOne(detail!, (n) => n.getAttribute('data-author-avatar') !== null)
+    expect(detailAvatar?.getAttribute('data-avatar-state')).toBe('image')
+    expect(findOne(detailAvatar!, (n) => n.tagName === 'IMG')?.getAttribute('src')).toBe(avatarPng)
+    expect(
+      loadAvatarMock.mock.calls.filter(
+        ([u]) => u === 'https://avatars.githubusercontent.com/u/583231?s=40',
+      ),
+    ).toHaveLength(1)
   })
 })

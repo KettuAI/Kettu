@@ -768,6 +768,36 @@ export function ConversationWidth() {
   )
 }
 
+export function CodeBlockWrap({ label }: { label: string }) {
+  const checked = useSettings().appearance.codeBlockWrap
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { codeBlockWrap: v } })}
+      />
+    </>
+  )
+}
+
+export function CodeBlockExpand({ label }: { label: string }) {
+  const checked = useSettings().appearance.codeBlockExpand
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { codeBlockExpand: v } })}
+      />
+    </>
+  )
+}
+
 export function BoardPlacement() {
   const { t } = useTranslation('settings')
   const value = useViewStore((s) => s.boardPlacement)
@@ -943,6 +973,21 @@ export function FontSize({ label }: { label: ReactNode }) {
         {/* Powerline branch, folder and code icons: boxes show when the face lacks them. */}
         {fontFamily && <div className="k-term__faint">{'\ue0a0 \uf07b \uf121'}</div>}
       </div>
+    </>
+  )
+}
+
+export function TerminalCtrlCopyPaste({ label }: { label: string }) {
+  const checked = useSettings().terminal.ctrlCopyPaste ?? DEFAULT_SETTINGS.terminal.ctrlCopyPaste
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ terminal: { ctrlCopyPaste: v } })}
+      />
     </>
   )
 }

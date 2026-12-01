@@ -9,7 +9,7 @@ import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
 import { terminalFontStack } from './font-stack'
-import { passesHeld } from './held-keys'
+import { createTerminalKeyController } from './terminal-keys'
 import { onColorsChange } from '@renderer/stores/themes'
 
 // One xterm.js instance per terminal for the terminal's whole life. A tab that is hidden, or a
@@ -222,19 +222,34 @@ async function create(id: string): Promise<Instance> {
     webgl: null,
   }
 
-  term.attachCustomKeyEventHandler((event) => keyHandler(instance, event))
+  const keys = createTerminalKeyController({
+    isMac,
+    ctrlCopyPaste: () => useSettingsStore.getState().settings.terminal.ctrlCopyPaste,
+    holdsInput: () => holdsTerminalInput(id),
+    hasSelection: () => instance.term.hasSelection(),
+    getSelection: () => instance.term.getSelection(),
+    clearSelection: () => instance.term.clearSelection(),
+    copy: () =>
+      void copySelection(instance).catch((error: unknown) => console.warn('Copy failed', error)),
+    paste: () =>
+      void pasteClipboard(instance).catch((error: unknown) => console.warn('Paste failed', error)),
+    askSelection: () => {
+      askAboutSelection(instance)
+    },
+    notifyHeld: () => held(instance),
+  })
+
+  term.attachCustomKeyEventHandler((event) => keys.handleKey(event))
   // Input, acks and resizes fail only for a terminal that has ended, which its tab already shows.
   term.onData((data) => void terminals('terminals.input', { id, data }).catch(() => undefined))
   // While an agent's turn uses the terminal, keys are held back in keyHandler. onData also carries
   // xterm.js's answers to the program, such as focus and cursor reports, so IME text and pastes are
   // held back as they start instead; xterm.js stops a paste event's propagation, hence the capture.
+  // The capture handler also suppresses duplicate native paste events after Ctrl+V / Ctrl+Shift+V.
   element.addEventListener(
     'paste',
     (event) => {
-      if (!holdsTerminalInput(id)) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      held(instance)
+      keys.handlePaste(event)
     },
     true,
   )
@@ -486,40 +501,5 @@ export function askAboutSelection(instance: Instance): boolean {
     text: `${fence}\n${text}\n${fence}\n`,
   })
   instance.term.clearSelection()
-  return true
-}
-
-// Keys the app keeps while the terminal has focus: Ctrl+` and Ctrl+Shift+` everywhere, the
-// clipboard keys of the platform, and Mod+L while text is selected.
-function keyHandler(instance: Instance, event: KeyboardEvent): boolean {
-  if (holdsTerminalInput(instance.id) && !passesHeld(event, isMac)) {
-    if (event.type === 'keydown' && !event.repeat) held(instance)
-    return false
-  }
-  if (event.type !== 'keydown') return true
-  if (event.ctrlKey && !event.metaKey && event.code === 'Backquote') return false
-  if (
-    event.key.toLowerCase() === 'l' &&
-    isMod(event) &&
-    !event.shiftKey &&
-    instance.term.hasSelection()
-  ) {
-    event.preventDefault()
-    askAboutSelection(instance)
-    return false
-  }
-  if (isMac) return !event.metaKey
-  if (event.ctrlKey && event.shiftKey && !event.altKey) {
-    if (event.code === 'KeyC') {
-      event.preventDefault()
-      void copySelection(instance)
-      return false
-    }
-    if (event.code === 'KeyV') {
-      event.preventDefault()
-      void pasteClipboard(instance).catch((error: unknown) => console.warn('Paste failed', error))
-      return false
-    }
-  }
   return true
 }

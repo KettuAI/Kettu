@@ -227,6 +227,35 @@ export interface GitOperation {
   log: string
 }
 
+/** A local tag pointing to an unpushed commit that does not yet exist on the target remote. */
+export interface PushTag {
+  name: string
+  /** Target commit OID (peeled for annotated tags). */
+  oid: string
+  annotated: boolean
+}
+
+export const MAX_PUSH_TAGS = 200
+export const MAX_TAG_NAME_LENGTH = 250
+
+/**
+ * Validates a git tag name against `git check-ref-format` rules and rejects a leading `-`
+ * so a tag name can never be parsed as a CLI option or refspec separator (`:`).
+ */
+export function isValidTagName(name: string): boolean {
+  if (name.length === 0 || name.length > MAX_TAG_NAME_LENGTH) return false
+  if (name.startsWith('-') || name === '@' || name === 'HEAD') return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f~^:?*[\\]/.test(name)) return false
+  if (name.includes('..') || name.includes('@{')) return false
+  if (name.startsWith('/') || name.endsWith('/') || name.includes('//')) return false
+  if (name.endsWith('.')) return false
+  for (const component of name.split('/')) {
+    if (component.startsWith('.') || component.endsWith('.lock')) return false
+  }
+  return true
+}
+
 export type RepositoryVisibility = 'private' | 'public'
 
 /** Whether git and the GitHub CLI are usable, for Settings › Git and the popover. */

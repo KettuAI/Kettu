@@ -301,7 +301,7 @@ export interface IpcInvokeContract {
   // `refresh`: read the index from GitHub again rather than the copy main kept.
   'themes:catalog': { args: [refresh: boolean]; result: CatalogState }
   'themes:install-catalog': { args: [id: string]; result: CatalogInstallResult }
-  // `url`: an avatar URL `git.avatarUrl` gave; null when it is none or the picture did not load.
+  // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
@@ -539,6 +539,11 @@ export interface IpcInvokeContract {
   // This computer's name on a connected host. Each change answers null once done, else a code
   // the page words in the user's language.
   'hosts:rename': { args: [id: string, name: string]; result: 'not_connected' | null }
+  // Local custom display name (alias) for a known host, or null to fall back to its hostname.
+  'hosts:set-display-name': {
+    args: [id: string, name: string | null]
+    result: 'unknown_host' | null
+  }
   'hosts:set-addresses': {
     args: [id: string, addresses: DirectAddress[]]
     result: 'unknown_host' | null
@@ -977,6 +982,8 @@ export interface KettuApi {
     matchPairing(pairId: number, match: boolean, reverse?: boolean): Promise<void>
     /** Renames this computer on a connected host; null once renamed, else why not. */
     rename(id: string, name: string): Promise<'not_connected' | null>
+    /** Sets or clears a local display name for a known host; null once saved, else why not. */
+    setDisplayName(id: string, name: string | null): Promise<'unknown_host' | null>
     setAddresses(id: string, addresses: DirectAddress[]): Promise<'unknown_host' | null>
     /** Forgets the host here; nothing changes on it. Null once forgotten, else why not. */
     remove(id: string): Promise<'unknown_host' | null>

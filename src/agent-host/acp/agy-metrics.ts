@@ -12,7 +12,15 @@ import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
-import { decodeAgyGenMetadata, decodeAgyStepMetadata, resolveAgyModelName } from './agy-proto'
+import {
+  buildAgyPlaceholderModelMap,
+  decodeAgyGenMetadata,
+  decodeAgyStepMetadata,
+  isAgyPlaceholderModel,
+  matchAgyStepGenMetadata,
+  resolveAgyModelName,
+  type AgyProtoGenMetadata,
+} from './agy-proto'
 import { withAgySqliteReadOnly } from './agy-sqlite'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR, isSafeAgyAppDataDir } from './agy-store'
 import { fromAgy } from './agy-tools'
@@ -161,9 +169,14 @@ export function parseAgyPlannerStep(json: string): AgyStepUsage | null {
     nonNegative(record.cache_write_tokens) ?? nonNegative(record.cache_creation_tokens)
   const thinking = nonNegative(record.thinking_tokens)
   const isCompaction = record.type === 'CHECKPOINT'
+  const rawModel = resolveAgyModelName({
+    responseModel: typeof record.response_model === 'string' ? record.response_model : null,
+    model: typeof record.model === 'string' ? record.model : null,
+    displayName: typeof record.model_display_name === 'string' ? record.model_display_name : null,
+  })
   return {
     stepIndex,
-    model: typeof record.model === 'string' && record.model !== '' ? record.model : null,
+    model: rawModel && !isAgyPlaceholderModel(rawModel) ? rawModel : null,
     createdAt: parseIsoTime(record.created_at),
     input: input ?? 0,
     cacheRead: cacheRead ?? 0,
@@ -216,13 +229,16 @@ export async function readAgyDbStepSupplement(
         { metadata?: unknown } | undefined
       if (!row?.metadata) return null
       const meta = decodeAgyStepMetadata(row.metadata, stepIndex)
-      let gen = null
-      if (meta.genMetadataIdx !== null) {
-        const gRow = db
-          .prepare('SELECT data FROM gen_metadata WHERE idx = ? LIMIT 1')
-          .get(meta.genMetadataIdx) as { data?: unknown } | undefined
-        if (gRow?.data) gen = decodeAgyGenMetadata(gRow.data, { includeContext: false })
-      }
+      const gen = matchAgyStepGenMetadata(meta, (genIdx) => {
+        try {
+          const gRow = db
+            .prepare('SELECT data FROM gen_metadata WHERE idx = ? LIMIT 1')
+            .get(genIdx) as { data?: unknown } | undefined
+          return gRow?.data ? decodeAgyGenMetadata(gRow.data, { includeContext: false }) : null
+        } catch {
+          return null
+        }
+      })
       const thinking =
         meta.modelUsage?.thinkingOutputTokens ?? gen?.usage?.thinkingOutputTokens ?? null
       const ttftMs = gen?.ttftMs ?? null
@@ -235,12 +251,37 @@ export async function readAgyDbStepSupplement(
       ) {
         streamingMs = meta.finishedGeneratingAtMs - meta.viewableAtMs
       }
-      const model = resolveAgyModelName({
+      let model = resolveAgyModelName({
         responseModel: gen?.responseModel,
         model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model,
         extraModelEnum: gen?.extraMeta.model_enum,
         displayName: gen?.modelDisplayName,
       })
+      if (!model || isAgyPlaceholderModel(model)) {
+        // Resolve unknown placeholder enums (e.g. trailing CHECKPOINT) using other gen_metadata rows.
+        const decodedGens: AgyProtoGenMetadata[] = []
+        try {
+          const allGenRows = db.prepare('SELECT data FROM gen_metadata').all() as {
+            data?: unknown
+          }[]
+          for (const gRow of allGenRows) {
+            if (!gRow.data) continue
+            const decoded = decodeAgyGenMetadata(gRow.data, { includeContext: false })
+            if (decoded) decodedGens.push(decoded)
+          }
+        } catch {
+          // Ignore legacy databases without gen_metadata.
+        }
+        const placeholderMap = buildAgyPlaceholderModelMap(decodedGens)
+        const resolved = resolveAgyModelName({
+          responseModel: gen?.responseModel,
+          model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model,
+          extraModelEnum: gen?.extraMeta.model_enum,
+          displayName: gen?.modelDisplayName,
+          placeholderMap,
+        })
+        model = resolved && !isAgyPlaceholderModel(resolved) ? resolved : null
+      }
       return { thinking, ttftMs, streamingMs, model }
     })
   } catch {
@@ -263,9 +304,11 @@ export function agyStepReader(
       () => null,
     )
     if (!sup) return step
+    const stepModel = step.model && !isAgyPlaceholderModel(step.model) ? step.model : null
+    const supModel = sup.model && !isAgyPlaceholderModel(sup.model) ? sup.model : null
     return {
       ...step,
-      model: step.model ?? sup.model,
+      model: stepModel ?? supModel,
       ...(sup.thinking !== null ? { thinking: sup.thinking } : {}),
       ...(sup.ttftMs !== null ? { ttftMs: sup.ttftMs } : {}),
       ...(sup.streamingMs !== null ? { streamingMs: sup.streamingMs } : {}),

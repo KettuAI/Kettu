@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { buildView, type HostState } from './view'
 
 function makeSummary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -72,6 +72,40 @@ describe('island buildView with waiting_background sessions (#2855)', () => {
     expect(runningRow?.status).toBe('running')
     expect(runningRow?.group).toBe('running')
     expect(runningRow?.phase).toBe('write')
+  })
+
+  it('does not mark an Antigravity Gemini 4 Neon High session limited when only Claude and GPT models is exhausted (#3377)', () => {
+    const now = 10_000
+    const limits: PlanLimit[] = [
+      {
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 12,
+        resetsAt: now + 60_000,
+        state: 'ok',
+        observedAt: now,
+        models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+      },
+      {
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 100,
+        resetsAt: now + 60_000,
+        state: 'reached',
+        observedAt: now,
+        models: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+      },
+    ]
+    const geminiSession = makeSummary('agy-gemini', { model: 'gemini-4-neon-high' })
+    const claudeSession = makeSummary('agy-claude', { model: 'claude-opus-5-5' })
+    const host: HostState = {
+      ...hostOf([geminiSession, claudeSession]),
+      agents: new Map([['antigravity', { id: 'antigravity', limits } as AgentStatus]]),
+    }
+
+    const view = buildView([host], now).view
+    expect(view.rows.find((row) => row.sessionId === 'agy-gemini')?.status).toBe('idle')
+    expect(view.rows.find((row) => row.sessionId === 'agy-claude')?.status).toBe('limited')
   })
 })
 

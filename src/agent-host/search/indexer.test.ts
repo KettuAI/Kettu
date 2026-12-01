@@ -219,3 +219,115 @@ it('does not stop for a failed update: it is logged and checked again', async ()
   await done
   expect(s.found('missed')).toEqual([['s1', 1, 1]])
 })
+
+it('indexes plan cards and tool contents on live writes and full reconciles', async () => {
+  const s = setup({ start: true })
+  await s.idle()
+
+  const planPending: ThreadEntry = {
+    kind: 'tool',
+    id: 'plan-1',
+    title: 'ExitPlanMode',
+    toolKind: 'switch_mode',
+    status: 'in_progress',
+    content: [],
+    locations: [],
+    planVersion: 1,
+    permission: {
+      requestId: 'req-plan-1',
+      options: [{ id: 'approve', name: 'Approve', kind: 'allow_once' }],
+      plan: {
+        markdown: '# Architecture Plan\nVerify PLAN_UNIQUE_TOKEN end to end',
+        previous: null,
+      },
+    },
+    permissionResult: null,
+  }
+  const bashStep: ThreadEntry = {
+    kind: 'tool',
+    id: 'bash-1',
+    title: 'Run vitest',
+    toolKind: 'execute',
+    status: 'completed',
+    rawInput: 'pnpm vitest run --grep TOOL_CMD_TOKEN',
+    content: [{ type: 'markdown', markdown: 'Assertion failed: TOOL_OUTPUT_TOKEN' }],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+  }
+  const genuiCard: ThreadEntry = {
+    kind: 'genui',
+    id: 'genui-1',
+    format: 1,
+    mode: 'spec',
+    title: 'Release Checklist',
+    interaction: 'blocking',
+    status: 'waiting',
+    spec: { body: [{ type: 'text', content: 'Checklist ready' }] },
+    state: {},
+    fallbackMarkdown: 'Verify GENUI_RECONCILE_TOKEN',
+    after: null,
+  }
+
+  // Live write path: plan card is found both globally and in-session; bash tool is found in-session.
+  s.write('s1', [
+    { pos: 0, entry: say('u0', 'Please draft a rollout plan') },
+    { pos: 1, entry: planPending },
+    { pos: 2, entry: bashStep },
+    { pos: 3, entry: genuiCard },
+  ])
+  expect(s.found('PLAN_UNIQUE_TOKEN')).toEqual([['s1', 1, 1]])
+  expect(s.found('TOOL_OUTPUT_TOKEN')).toEqual([])
+  expect(
+    s.indexer
+      .current()
+      .findIn('s1', queryWords('PLAN_UNIQUE_TOKEN'), 10)
+      .matches.map((m) => m.entryId),
+  ).toEqual(['plan-1'])
+  expect(
+    s.indexer
+      .current()
+      .findIn('s1', queryWords('TOOL_CMD_TOKEN'), 10)
+      .matches.map((m) => m.entryId),
+  ).toEqual(['bash-1'])
+  expect(
+    s.indexer
+      .current()
+      .findIn('s1', queryWords('TOOL_OUTPUT_TOKEN'), 10)
+      .matches.map((m) => m.entryId),
+  ).toEqual(['bash-1'])
+
+  // Full reconcile path via ThreadDb.messagesIn (e.g. rebuilding an index from existing threads).
+  const settledPlan: ThreadEntry = {
+    ...planPending,
+    status: 'completed',
+    permission: null,
+    content: [{ type: 'markdown', markdown: '# Architecture Plan\nVerify PLAN_SETTLED_TOKEN' }],
+    permissionResult: { optionId: 'keep', kind: 'reject_once', note: 'PLAN_NOTE_TOKEN' },
+  }
+  s.db.write('s2', {
+    head,
+    entries: [
+      { pos: 0, entry: settledPlan },
+      { pos: 1, entry: bashStep },
+      { pos: 2, entry: genuiCard },
+    ],
+  })
+  const done = s.idle()
+  s.indexer.recovered()
+  await done
+
+  expect(s.found('PLAN_SETTLED_TOKEN')).toEqual([['s2', 0, 1]])
+  expect(s.found('PLAN_NOTE_TOKEN')).toEqual([['s2', 0, 1]])
+  expect(s.found('GENUI_RECONCILE_TOKEN')).toEqual([
+    ['s2', 2, 1],
+    ['s1', 3, 1],
+  ])
+  expect(s.found('TOOL_OUTPUT_TOKEN')).toEqual([])
+  expect(
+    s.indexer
+      .current()
+      .findIn('s2', queryWords('TOOL_OUTPUT_TOKEN'), 10)
+      .matches.map((m) => m.entryId),
+  ).toEqual(['bash-1'])
+})

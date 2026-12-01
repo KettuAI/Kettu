@@ -11,12 +11,16 @@
 }
 
 .kr-body {
+  min-width: 0;
   padding: 0;
+  container: kr-pane / inline-size;
 }
 .kr-scroll {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   padding: 4px 12px 20px;
+  overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: auto;
 }
@@ -41,16 +45,20 @@
 /* The session's totals in one card of five cells. */
 .kr-totals {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.55fr);
+  min-width: 0;
+  max-width: 100%;
   margin: 2px 2px 12px;
   padding: 10px 4px;
+  overflow: hidden;
   border-radius: var(--radius-card);
   background: var(--card);
   box-shadow: var(--shadow-card);
 }
 .kr-totals > div {
   min-width: 0;
-  padding: 0 10px;
+  padding: 0 8px;
+  overflow: hidden;
   border-left: 1px solid var(--border-subtle);
 }
 .kr-totals > div:first-child {
@@ -58,24 +66,49 @@
 }
 .kr-totals small {
   display: block;
+  overflow: hidden;
   font-size: 11.5px;
   line-height: 16px;
   color: var(--text-tertiary);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kr-totals b {
   display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kr-totals b.kr-totals__cost {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+.kr-totals b.kr-totals__cost > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kr-totals em {
+  flex: none;
   font-size: 11px;
   font-style: normal;
   font-weight: 400;
+  line-height: 16px;
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
 
 /* The system prompt and tools: one card that opens in place. */
@@ -104,10 +137,13 @@
   min-width: 0;
 }
 .kr-system__text b {
+  overflow: hidden;
   font-size: 13px;
   font-weight: 500;
   line-height: 18px;
   color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kr-system__text small {
   overflow: hidden;
@@ -137,6 +173,7 @@
 
 /* A turn: its head, the column names and a row per request. */
 .kr-turn {
+  min-width: 0;
   content-visibility: auto;
   contain-intrinsic-size: auto 40px;
 }
@@ -145,7 +182,9 @@
   align-items: baseline;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   padding: 14px 6px 6px;
+  overflow: hidden;
   font-size: 12px;
   text-align: left;
   color: var(--text-tertiary);
@@ -170,12 +209,21 @@
   align-self: center;
 }
 
+.kr-table-wrap {
+  --kr-table-min-width: 436px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
 .kr-cols,
 .kr-row {
   display: grid;
-  grid-template-columns: 14px 56px minmax(0, 1fr) 52px 44px 44px 64px;
+  grid-template-columns: 14px 56px minmax(96px, 1fr) 52px 48px 44px 64px;
   align-items: center;
   gap: 8px;
+  min-width: var(--kr-table-min-width);
   padding: 0 8px 0 6px;
 }
 .kr-cols {
@@ -183,6 +231,10 @@
   padding-bottom: 4px;
   font-size: 11px;
   color: var(--text-tertiary);
+}
+.kr-cols > span {
+  white-space: nowrap;
+  word-break: keep-all;
 }
 .kr-cols > span:nth-child(n + 4) {
   text-align: right;
@@ -212,6 +264,7 @@
 .kr-row__time {
   font-size: 12px;
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
 .kr-row__what {
   display: flex;
@@ -270,11 +323,16 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  margin: 2px 0 8px 26px;
+  min-width: 0;
+  margin: 2px 2px 8px 26px;
   padding: 12px;
   border-radius: var(--radius-card);
   background: var(--card);
   box-shadow: var(--shadow-card);
+}
+.kr-table-wrap > .kr-detail {
+  position: sticky;
+  left: 0;
 }
 .kr-detail--flat {
   margin: 0;
@@ -291,13 +349,16 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   height: 22px;
   padding: 0 7px;
+  overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-strong);
   font-size: 11.5px;
   color: var(--text-secondary);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kr-fact b {
@@ -349,6 +410,9 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
   margin: 0;
+}
+.kr-split > div {
+  min-width: 0;
 }
 .kr-split dt {
   display: flex;
@@ -476,4 +540,58 @@
   flex: none;
   margin-top: 2px;
   color: var(--text-tertiary);
+}
+
+@container kr-pane (max-width: 460px) {
+  .kr-totals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 4px;
+  }
+  .kr-totals > div {
+    padding: 6px 10px;
+  }
+  .kr-totals > div:nth-child(3n + 1) {
+    border-left: 0;
+  }
+  .kr-totals > div:nth-child(n + 4) {
+    border-top: 1px solid var(--border-subtle);
+  }
+  .kr-totals > div:nth-child(5) {
+    grid-column: span 2;
+  }
+}
+
+@container kr-pane (max-width: 360px) {
+  .kr-detail {
+    margin: 2px 2px 8px 10px;
+  }
+  .kr-detail--flat {
+    margin: 0;
+  }
+  .kr-split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container kr-pane (max-width: 320px) {
+  .kr-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .kr-totals > div {
+    padding: 6px 8px;
+  }
+  .kr-totals > div:nth-child(n) {
+    border-top: 0;
+    border-left: 1px solid var(--border-subtle);
+  }
+  .kr-totals > div:nth-child(odd) {
+    border-left: 0;
+  }
+  .kr-totals > div:nth-child(n + 3) {
+    border-top: 1px solid var(--border-subtle);
+  }
+  .kr-totals > div:nth-child(5) {
+    grid-column: 1 / -1;
+    border-left: 0;
+  }
 }

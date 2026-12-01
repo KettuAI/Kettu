@@ -60,7 +60,10 @@ export function useAddMenu({
   // Only a page in front draws a frame to capture; the pane shows the main session's.
   const pageShown = useViewStore(
     (s) =>
-      shownSidePane(s) === 'browser' && s.main.kind === 'session' && s.main.sessionId === sessionId,
+      sessionId !== null &&
+      shownSidePane(s) === 'browser' &&
+      s.main.kind === 'session' &&
+      s.main.sessionId === sessionId,
   )
   const atMost = full ? t('attachments.atMost') : undefined
   const shot = full

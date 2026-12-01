@@ -449,49 +449,64 @@ export function ThreadPop({
   )
 }
 
-/** Explicit confirmation dialog before permanently deleting a comment thread. */
+/** Explicit confirmation dialog before permanently deleting one or more comment threads. */
 export function DeleteCommentDialog({
-  thread,
+  thread = null,
+  threads = null,
   busy,
   error,
   onCancel,
   onConfirm,
 }: {
-  thread: CommentThread | null
+  thread?: CommentThread | null
+  /** Non-empty batch of selected threads to confirm deleting together. */
+  threads?: readonly CommentThread[] | null
   busy: boolean
   error: string | null
   onCancel: () => void
   onConfirm: () => void
 }) {
   const { t } = useTranslation('artifacts')
-  const count = thread?.comments.length ?? 0
+  const isBatch = threads !== null && threads.length > 0
+  const open = isBatch || thread !== null
+  const batchCount = threads?.length ?? 0
+  const messageCount = thread?.comments.length ?? 0
+  const title = isBatch
+    ? t('comments.deleteBatchTitle', { count: batchCount })
+    : messageCount > 1
+      ? t('comments.deleteTitleReplies')
+      : t('comments.deleteTitle')
+  const description = isBatch
+    ? t('comments.deleteBatchDescription', { count: batchCount })
+    : messageCount > 1
+      ? t('comments.deleteDescriptionReplies', { count: messageCount })
+      : t('comments.deleteDescription')
+  const confirmLabel = busy
+    ? t('comments.deleting')
+    : isBatch
+      ? t('comments.deleteBatchConfirm', { count: batchCount })
+      : t('comments.deleteConfirm')
   return (
     <AlertDialog
-      open={thread !== null}
-      onOpenChange={(open) => {
-        if (!open && !busy) onCancel()
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !busy) onCancel()
       }}
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>
-            {count > 1 ? t('comments.deleteTitleReplies') : t('comments.deleteTitle')}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {count > 1
-              ? t('comments.deleteDescriptionReplies', { count })
-              : t('comments.deleteDescription')}
-          </AlertDialogDescription>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         {error && (
           <p role="alert" className="k-av-error">
-            {t('comments.deleteFailed', { error })}
+            {error}
           </p>
         )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('comments.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" disabled={busy} onClick={onConfirm}>
-            {busy ? t('comments.deleting') : t('comments.deleteConfirm')}
+            {confirmLabel}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

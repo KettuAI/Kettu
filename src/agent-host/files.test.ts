@@ -10,6 +10,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT } from '@shared/files'
 import { copyName, FilesService } from './files'
 import { createExec, type Exec } from './git/exec'
 import { tempFolder } from './testing/temp'
@@ -525,5 +526,196 @@ describe('FilesService nested repositories', () => {
     const listed = await files.list(root)
     expect(listed.paths).toEqual(['README.md', 'api/server.ts'])
     expect(listed.truncated).toBe(false)
+  })
+
+  it('uses git listing for child repositories under a plain parent so gitignored build output does not truncate real files', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 15 },
+    })
+
+    const repoA = path.join(base.root, 'repo-a')
+    await initRepo(exec, repoA)
+    await writeFile(path.join(repoA, '.gitignore'), 'target/\n')
+    await mkdir(path.join(repoA, 'target'), { recursive: true })
+    for (let i = 0; i < 25; i++) {
+      await writeFile(path.join(repoA, 'target', `artifact-${i}.bin`), '')
+    }
+    await mkdir(path.join(repoA, 'src'), { recursive: true })
+    await writeFile(path.join(repoA, 'src', 'app.ts'), '')
+
+    const repoB = path.join(base.root, 'repo-b')
+    await initRepo(exec, repoB)
+    await mkdir(path.join(repoB, 'src', 'nested'), { recursive: true })
+    await writeFile(path.join(repoB, 'src', 'nested', 'agent-generated.ts'), '')
+
+    const emptyRepo = path.join(base.root, 'repo-empty')
+    await initRepo(exec, emptyRepo)
+
+    const listed = await files.list(base.root)
+    expect(listed.paths).toEqual([
+      'repo-a/.gitignore',
+      'repo-a/src/app.ts',
+      'repo-b/src/nested/agent-generated.ts',
+    ])
+    expect(listed.folders).toEqual(['repo-empty'])
+    expect(listed.ignoredFolders).toEqual(['repo-a/target'])
+    expect(listed.truncated).toBe(false)
+  })
+
+  it('expands tracked git submodules (gitlinks) and includes newly created files inside them', async () => {
+    const exec = createExec(() => process.env).exec
+    const { root, files } = await setup(exec)
+    const parentGit = await initRepo(exec, root)
+    await parentGit('config', 'user.email', 'test@example.com')
+    await parentGit('config', 'user.name', 'Test')
+    await writeFile(path.join(root, 'root.ts'), 'root\n')
+    await parentGit('add', 'root.ts')
+    await parentGit('commit', '-q', '-m', 'init parent')
+
+    const sub = path.join(root, 'libs', 'core')
+    const subGit = await initRepo(exec, sub)
+    await subGit('config', 'user.email', 'test@example.com')
+    await subGit('config', 'user.name', 'Test')
+    await writeFile(path.join(sub, 'index.ts'), 'export {}\n')
+    await subGit('add', 'index.ts')
+    await subGit('commit', '-q', '-m', 'init sub')
+    // Add newly created untracked file inside the submodule after indexing the gitlink.
+    await parentGit('add', 'libs/core')
+    await writeFile(path.join(sub, 'agent-created.ts'), 'export const fresh = 1\n')
+
+    // Also add an uninitialized submodule gitlink backed by an empty directory on disk.
+    const uninit = path.join(root, 'libs', 'uninit')
+    const uninitGit = await initRepo(exec, uninit)
+    await uninitGit('config', 'user.email', 'test@example.com')
+    await uninitGit('config', 'user.name', 'Test')
+    await writeFile(path.join(uninit, 'stub.ts'), '')
+    await uninitGit('add', 'stub.ts')
+    await uninitGit('commit', '-q', '-m', 'init uninit')
+    await parentGit('add', 'libs/uninit')
+    await rm(uninit, { recursive: true, force: true })
+    await mkdir(uninit, { recursive: true })
+
+    const listed = await files.list(root)
+    expect(listed.paths).toEqual(['libs/core/agent-created.ts', 'libs/core/index.ts', 'root.ts'])
+    expect(listed.folders).toEqual(['libs/uninit'])
+    expect(listed.truncated).toBe(false)
+  })
+})
+
+describe('FilesService read and write size limits', () => {
+  it('raises the read and write limit to 10 MB for HTML files while keeping 1 MB for other files', async () => {
+    const { root, files } = await setup()
+    const htmlMedium = 'a'.repeat(2_500_000)
+    const htmlUpper = 'b'.repeat(HTML_PREVIEW_LIMIT)
+    const htmlTooLarge = 'c'.repeat(HTML_PREVIEW_LIMIT + 1)
+    const plainTooLarge = 'd'.repeat(FILE_READ_LIMIT + 1)
+
+    await writeFile(path.join(root, 'report.html'), htmlMedium)
+    await writeFile(path.join(root, 'PAGE.HTM'), htmlUpper)
+    await writeFile(path.join(root, 'oversize.html'), htmlTooLarge)
+    await writeFile(path.join(root, 'notes.txt'), plainTooLarge)
+    await writeFile(path.join(root, 'backup.html.bak'), plainTooLarge)
+
+    const mediumRead = await files.read(root, 'report.html')
+    expect(mediumRead.kind).toBe('text')
+    if (mediumRead.kind === 'text') {
+      expect(mediumRead.size).toBe(2_500_000)
+      expect(mediumRead.editable).toBe(true)
+    }
+
+    const upperRead = await files.read(root, 'PAGE.HTM')
+    expect(upperRead.kind).toBe('text')
+    if (upperRead.kind === 'text') {
+      expect(upperRead.size).toBe(HTML_PREVIEW_LIMIT)
+    }
+
+    expect(await files.read(root, 'oversize.html')).toEqual({
+      kind: 'too-large',
+      path: 'oversize.html',
+      size: HTML_PREVIEW_LIMIT + 1,
+      limit: HTML_PREVIEW_LIMIT,
+    })
+
+    // Non-HTML files remain capped at FILE_READ_LIMIT (1 MB).
+    expect(await files.read(root, 'notes.txt')).toEqual({
+      kind: 'too-large',
+      path: 'notes.txt',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+    expect(await files.read(root, 'backup.html.bak')).toEqual({
+      kind: 'too-large',
+      path: 'backup.html.bak',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+
+    // Agent-owned HTML files read through readAllowed follow the same HTML vs non-HTML limits.
+    const allowedHtml = await files.readAllowed(
+      path.join(root, 'report.html'),
+      path.join(root, 'report.html'),
+    )
+    expect(allowedHtml.kind).toBe('text')
+    expect(
+      await files.readAllowed(path.join(root, 'oversize.html'), path.join(root, 'oversize.html')),
+    ).toEqual({
+      kind: 'too-large',
+      path: path.join(root, 'oversize.html'),
+      size: HTML_PREVIEW_LIMIT + 1,
+      limit: HTML_PREVIEW_LIMIT,
+    })
+    expect(
+      await files.readAllowed(path.join(root, 'notes.txt'), path.join(root, 'notes.txt')),
+    ).toEqual({
+      kind: 'too-large',
+      path: path.join(root, 'notes.txt'),
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+    })
+
+    // Saving edits on a 2.5 MB HTML file succeeds, while > 10 MB HTML and > 1 MB non-HTML fail.
+    if (mediumRead.kind === 'text') {
+      const updated = `${htmlMedium}\n`
+      const written = await files.write(root, 'report.html', updated, mediumRead.version)
+      expect(written.size).toBe(updated.length)
+    }
+    await rejectsWith(files.write(root, 'report.html', htmlTooLarge, null), 'invalid_params')
+    await rejectsWith(files.write(root, 'notes.txt', plainTooLarge, null), 'invalid_params')
+  })
+
+  it('respects custom htmlRead limits when configured for tests', async () => {
+    const base = await realpath(await tempFolder('kettu-files-limits-'))
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { read: 10, htmlRead: 50 },
+    })
+    await writeFile(path.join(base, 'a.txt'), 'x'.repeat(11))
+    await writeFile(path.join(base, 'a.html'), 'x'.repeat(50))
+    await writeFile(path.join(base, 'b.html'), 'x'.repeat(51))
+
+    expect(await files.read(base, 'a.txt')).toEqual({
+      kind: 'too-large',
+      path: 'a.txt',
+      size: 11,
+      limit: 10,
+    })
+    expect((await files.read(base, 'a.html')).kind).toBe('text')
+    expect(await files.read(base, 'b.html')).toEqual({
+      kind: 'too-large',
+      path: 'b.html',
+      size: 51,
+      limit: 50,
+    })
   })
 })

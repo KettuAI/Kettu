@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealGroupNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
 import { groupLabel, toolStep } from './helpers'
@@ -39,9 +40,11 @@ export const ToolGroup = memo(function ToolGroup({
   const pictures = useMemo(() => runPictures(entries), [entries])
   const label = groupLabel(tools.map(toolStep))
   const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealGroupNonce(sessionId, entryIds)
   const { open, opened, onOpenChange } = useAutoExpand(
     shouldAutoExpandGroup(prefs),
     expandPrefsKey(prefs),
+    revealNonce,
   )
   return (
     <ToolCallGroup

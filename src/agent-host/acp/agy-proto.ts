@@ -93,12 +93,21 @@ const KNOWN_API_PROVIDERS: Readonly<Record<number, string>> = {
 
 /** 已知占位符到透明模型 ID 的回退映射（仅在 responseModel 缺失时兜底）。 */
 const PLACEHOLDER_MODELS: Readonly<Record<string, string>> = {
+  MODEL_PLACEHOLDER_M532: 'gemini-4-neon',
+  MODEL_PLACEHOLDER_M534: 'gemini-4-neon',
   MODEL_PLACEHOLDER_M535: 'gemini-4-neon',
   MODEL_PLACEHOLDER_M537: 'gemini-4-neon',
+  MODEL_PLACEHOLDER_M525: 'gemini-4-hydrogen',
+  MODEL_PLACEHOLDER_M528: 'gemini-4-hydrogen',
+  MODEL_PLACEHOLDER_M530: 'gemini-4-hydrogen',
+  MODEL_PLACEHOLDER_M427: 'gemini-4-carbon',
   MODEL_PLACEHOLDER_M417: 'gemini-4-argon',
   MODEL_PLACEHOLDER_M418: 'gemini-4-argon',
   MODEL_PLACEHOLDER_M419: 'gemini-4-argon',
   MODEL_PLACEHOLDER_M681: 'gemini-4-argon',
+  MODEL_PLACEHOLDER_M318: 'gemini-3.8-flash',
+  MODEL_PLACEHOLDER_M320: 'gemini-3.8-flash',
+  MODEL_PLACEHOLDER_M322: 'gemini-3.8-flash',
   MODEL_PLACEHOLDER_M406: 'claude-opus-5-5-max',
   MODEL_PLACEHOLDER_M402: 'claude-opus-5-5-high',
   MODEL_PLACEHOLDER_M401: 'claude-opus-5-5-medium',
@@ -122,6 +131,13 @@ const PLACEHOLDER_MODELS: Readonly<Record<string, string>> = {
   MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING: 'gemini-2.5-flash',
   MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE: 'gemini-2.5-flash-lite',
   MODEL_OPENAI_GPT_OSS_120B_MEDIUM: 'gpt-oss-120b-medium',
+}
+
+const PLACEHOLDER_MODEL_RE = /^model_placeholder_[a-z0-9_]+$/i
+
+/** Returns whether a model identifier is an unresolved Antigravity placeholder enum. */
+export function isAgyPlaceholderModel(model: string | null | undefined): boolean {
+  return typeof model === 'string' && PLACEHOLDER_MODEL_RE.test(model.trim())
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -238,12 +254,9 @@ function decodeModelEnum(raw: bigint): string | null {
   const num = Number(BigInt.asUintN(32, raw))
   if (!Number.isFinite(num) || num <= 0) return null
   if (KNOWN_MODEL_ENUMS[num]) return KNOWN_MODEL_ENUMS[num]!
-  // Antigravity 新模型占位符枚举（>= 1000，如 1535 对应 MODEL_PLACEHOLDER_M535）。
-  if (num >= 1000) {
-    const key = `MODEL_PLACEHOLDER_M${num - 1000}`
-    return PLACEHOLDER_MODELS[key] ?? key
-  }
-  return `MODEL_PLACEHOLDER_M${num}`
+  // Antigravity placeholder enums (>= 1000 map to MODEL_PLACEHOLDER_M<num-1000>).
+  const key = num >= 1000 ? `MODEL_PLACEHOLDER_M${num - 1000}` : `MODEL_PLACEHOLDER_M${num}`
+  return PLACEHOLDER_MODELS[key] ?? key
 }
 
 function decodeModelUsage(buf: Uint8Array, cursor: Cursor, limit: number): AgyProtoModelUsage {
@@ -654,25 +667,102 @@ export function decodeAgyParentIds(raw: unknown): string[] {
   return [...ids]
 }
 
-/** 综合 responseModel、枚举占位符与展示名称，解析可用于统计与计价的模型 ID。 */
+/**
+ * Verifies that a decoded `gen_metadata` row belongs to `meta` by matching `requestId`
+ * (when both sides carry one) or exact non-zero `(inputTokens, outputTokens, cacheReadTokens)`.
+ * Prevents `CHECKPOINT` steps from adopting the next `PLANNER_RESPONSE`'s `gen_metadata`.
+ */
+export function matchesAgyStepGenMetadata(
+  meta: AgyProtoStepMetadata,
+  gen: AgyProtoGenMetadata | null | undefined,
+): gen is AgyProtoGenMetadata {
+  const stepUsage = meta.modelUsage
+  const genUsage = gen?.usage
+  if (!stepUsage || !genUsage) return false
+  if (stepUsage.requestId && genUsage.requestId) {
+    return stepUsage.requestId === genUsage.requestId
+  }
+  const hasTokens =
+    stepUsage.inputTokens > 0 || stepUsage.outputTokens > 0 || stepUsage.cacheReadTokens > 0
+  return (
+    hasTokens &&
+    stepUsage.inputTokens === genUsage.inputTokens &&
+    stepUsage.outputTokens === genUsage.outputTokens &&
+    stepUsage.cacheReadTokens === genUsage.cacheReadTokens
+  )
+}
+
+/**
+ * Resolves the validated `gen_metadata` entry for a step.
+ * When `meta.genMetadataIdx` is null (Protobuf 3 omits scalar default 0 on the first model call),
+ * probes `gen_metadata[0]` and accepts it only if validation passes.
+ */
+export function matchAgyStepGenMetadata(
+  meta: AgyProtoStepMetadata,
+  lookupGen: (idx: number) => AgyProtoGenMetadata | null | undefined,
+): AgyProtoGenMetadata | null {
+  const candidateIdx = meta.genMetadataIdx ?? 0
+  const candidate = lookupGen(candidateIdx)
+  return matchesAgyStepGenMetadata(meta, candidate) ? candidate : null
+}
+
+/**
+ * Builds an uppercase `MODEL_PLACEHOLDER_* -> resolvedModel` map from decoded `gen_metadata`
+ * entries in a conversation database so steps without a matching `gen_metadata` row (such as
+ * `CHECKPOINT`) can still resolve newly introduced placeholder enums.
+ */
+export function buildAgyPlaceholderModelMap(
+  gens: Iterable<AgyProtoGenMetadata | null | undefined>,
+): Map<string, string> {
+  const map = new Map<string, string>()
+  const authoritative = new Set<string>()
+  for (const gen of gens) {
+    if (!gen) continue
+    const resolved = resolveAgyModelName({
+      responseModel: gen.responseModel,
+      model: gen.usage?.model ?? gen.model,
+      extraModelEnum: gen.extraMeta.model_enum,
+      displayName: gen.modelDisplayName,
+    })
+    if (!resolved || isAgyPlaceholderModel(resolved)) continue
+    const hasResponseModel = Boolean(
+      gen.responseModel?.trim() && !isAgyPlaceholderModel(gen.responseModel),
+    )
+    for (const raw of [gen.extraMeta.model_enum, gen.model, gen.usage?.model]) {
+      if (!isAgyPlaceholderModel(raw)) continue
+      const key = raw!.trim().toUpperCase()
+      if (!map.has(key) || (hasResponseModel && !authoritative.has(key))) {
+        map.set(key, resolved)
+        if (hasResponseModel) authoritative.add(key)
+      }
+    }
+  }
+  return map
+}
+
+/** Resolves a canonical model id from responseModel, placeholder maps, enum candidates, and display name. */
 export function resolveAgyModelName(input: {
   responseModel?: string | null
   model?: string | null
   extraModelEnum?: string | null
   displayName?: string | null
+  placeholderMap?: ReadonlyMap<string, string>
 }): string | null {
   const clean = (v: string | null | undefined): string => (typeof v === 'string' ? v.trim() : '')
   const response = clean(input.responseModel)
-  if (response && !response.startsWith('MODEL_PLACEHOLDER_')) return response
+  if (response && !isAgyPlaceholderModel(response)) return response
 
   const candidates = [clean(input.model), clean(input.extraModelEnum), response]
   for (const cand of candidates) {
     if (!cand) continue
-    if (PLACEHOLDER_MODELS[cand]) return PLACEHOLDER_MODELS[cand]!
-    if (!cand.startsWith('MODEL_PLACEHOLDER_') && !cand.startsWith('MODEL_')) return cand
+    const upper = cand.toUpperCase()
+    const dynamic = input.placeholderMap?.get(upper)
+    if (dynamic && !isAgyPlaceholderModel(dynamic)) return dynamic
+    if (PLACEHOLDER_MODELS[upper]) return PLACEHOLDER_MODELS[upper]!
+    if (!isAgyPlaceholderModel(cand) && !upper.startsWith('MODEL_')) return cand
   }
 
-  // 当只有可读展示名（如 "Gemini 4 Neon (XHigh)"）时规整为可读 slug。
+  // Fall back to a normalized slug derived from displayName (e.g. "Gemini 4 Neon (XHigh)").
   const display = clean(input.displayName)
   if (display) {
     const base = display.replace(/\s*\([^)]*\)\s*$/, '').trim()

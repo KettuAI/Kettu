@@ -57,7 +57,7 @@ import {
 import { isBotChannelReplyMode, parseBotChannelKey } from '@shared/plugin-bot-channels'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import { isComputerAppDecision } from '@shared/computer-use'
-import { FILE_READ_LIMIT } from '@shared/files'
+import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
 import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
@@ -91,6 +91,8 @@ import {
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
   isRepositoryName,
+  isValidTagName,
+  MAX_PUSH_TAGS,
   type CheckRun,
   type ProjectWorktreeSettings,
   type PullRequest,
@@ -621,6 +623,25 @@ function refName(o: Fields, key: string): string {
     throw invalidParams(`${key} is not a branch or remote name`)
   }
   return value
+}
+
+function optionalTagNames(o: Fields, key: string): string[] | undefined {
+  if (o[key] === undefined) return undefined
+  if (!Array.isArray(o[key])) throw invalidParams(`${key} must be an array`)
+  if (o[key].length > MAX_PUSH_TAGS)
+    throw invalidParams(`${key} has more than ${MAX_PUSH_TAGS} items`)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of o[key]) {
+    if (typeof item !== 'string' || !isValidTagName(item)) {
+      throw invalidParams(`${key} contains an invalid tag name`)
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
 }
 
 const MAX_SETUP_COMMAND = 8192
@@ -3235,10 +3256,15 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.sendMain': (params) => {
       const o = fields(params)
+      const text = boundedText(o, 'text', TEXT_CHARS)
+      const content = o.content === undefined ? undefined : promptContent(o.content)
+      if (content === undefined && text.trim() === '') {
+        throw invalidParams(t('validate.promptEmpty'))
+      }
       return {
         botId: string(o, 'botId', ID_CHARS),
-        text: boundedText(o, 'text', TEXT_CHARS),
-        ...(o.content === undefined ? {} : { content: promptContent(o.content) }),
+        text,
+        ...(content === undefined ? {} : { content }),
         ...(o.sourceSessionId === undefined
           ? {}
           : { sourceSessionId: string(o, 'sourceSessionId', ID_CHARS) }),
@@ -3604,10 +3630,21 @@ export function createValidators(platform: Platform): Validators {
     'git.pull': project,
     'git.push': (params) => {
       const o = fields(params)
+      const tags = optionalTagNames(o, 'tags')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         remote: refName(o, 'remote'),
         branch: refName(o, 'branch'),
+        ...(tags === undefined ? {} : { tags }),
+      }
+    },
+    'git.pushTags': (params) => {
+      const o = fields(params)
+      const branch = o.branch === undefined ? undefined : refName(o, 'branch')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        remote: refName(o, 'remote'),
+        ...(branch === undefined ? {} : { branch }),
       }
     },
     'git.publish': (params) => {
@@ -3712,7 +3749,12 @@ export function createValidators(platform: Platform): Validators {
     },
     'git.publishBranch': (params) => {
       const o = fields(params)
-      return { projectPath: absolutePath(o, 'projectPath', platform), remote: refName(o, 'remote') }
+      const tags = optionalTagNames(o, 'tags')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        remote: refName(o, 'remote'),
+        ...(tags === undefined ? {} : { tags }),
+      }
     },
     'git.commitChanges': (params) => {
       const o = fields(params)
@@ -3938,10 +3980,18 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       // An empty file is text too, so `string` does not fit; the host checks the size in bytes.
       if (typeof o.text !== 'string') throw invalidParams('text must be a string')
-      if (o.text.length > FILE_READ_LIMIT) throw invalidParams(t('validate.textTooLarge'))
+      const path = relativePath(o, 'path', platform)
+      const writeLimit = fileReadLimit(path)
+      if (o.text.length > writeLimit) {
+        throw invalidParams(
+          writeLimit === FILE_READ_LIMIT
+            ? t('validate.textTooLarge')
+            : t('files.textTooLarge', { bytes: writeLimit }),
+        )
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
-        path: relativePath(o, 'path', platform),
+        path,
         text: o.text,
         version: o.version === null ? null : string(o, 'version', ID_CHARS),
       }

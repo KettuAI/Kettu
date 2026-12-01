@@ -288,6 +288,7 @@
       "commit": "Commit",
       "discard": "Discard"
     },
+    "atomicUnsupported": "{{operation}} failed: the remote does not support atomic push. Push the branch alone instead.",
     "rejected": "{{operation}} was rejected: the remote has new commits.",
     "notFastForward": "{{operation}} stopped: the branches have diverged.",
     "localChanges": "{{operation}} stopped: local changes would be overwritten.",
@@ -306,7 +307,20 @@
       "description_one": "{{count}} commit goes straight to {{branch}}, the default branch, without a pull request.",
       "description_other": "{{count}} commits go straight to {{branch}}, the default branch, without a pull request.",
       "descriptionUncounted": "This branch goes straight to {{branch}}, the default branch, without a pull request.",
+      "tagsTitle": "Push {{branch}} with tags?",
+      "tagsDescription_one": "Unpushed commits on {{branch}} include {{count}} local tag not yet on {{remote}}.",
+      "tagsDescription_other": "Unpushed commits on {{branch}} include {{count}} local tags not yet on {{remote}}.",
       "action": "Push to {{branch}}"
+    },
+    "pushTags": {
+      "detected_one": "{{count}} local tag to push",
+      "detected_other": "{{count}} local tags to push",
+      "atomicNote": "Atomic push sends the branch and these tags together, so either all succeed or none update.",
+      "checking": "Checking local tags...",
+      "pushWithTags": "Push branch & tags",
+      "pushBranchOnly": "Push branch only",
+      "publishWithTags": "Publish with tags",
+      "publishBranchOnly": "Publish branch only"
     },
     "publish": {
       "title": "Publish to GitHub",
@@ -391,7 +405,11 @@
     "pushed_one": "Pushed {{count}} commit to {{remote}}",
     "pushed_other": "Pushed {{count}} commits to {{remote}}",
     "pushedBranch": "Pushed {{branch}} to {{remote}}",
+    "pushedWithTags_one": "Pushed {{branch}} and {{count}} tag to {{remote}}",
+    "pushedWithTags_other": "Pushed {{branch}} and {{count}} tags to {{remote}}",
     "published": "Published {{branch}} to {{remote}}",
+    "publishedWithTags_one": "Published {{branch}} and {{count}} tag to {{remote}}",
+    "publishedWithTags_other": "Published {{branch}} and {{count}} tags to {{remote}}",
     "publishedRepo": "Published {{name}} to GitHub",
     "created": "Created {{branch}}",
     "switched": "Switched to {{branch}}",
@@ -406,7 +424,8 @@
     "prCreated": "Pull request #{{number}} created",
     "createPr": "Create PR",
     "openPr": "Open",
-    "pullAndRetry": "Pull and retry"
+    "pullAndRetry": "Pull and retry",
+    "pushBranchOnly": "Push branch only"
   },
   "journey": {
     "title": "Progress from changes to merge",

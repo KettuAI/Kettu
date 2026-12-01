@@ -22,11 +22,11 @@ import { IconAction } from '@renderer/components/copy-action'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { showFind, useFindStore } from '@renderer/stores/find'
+import { clearFindReveal, revealFindEntry, showFind, useFindStore } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useJumpToMessage } from '../outline/use-jump'
 import type { ThreadJumps } from '../thread'
-import { clearMarks, MESSAGE_BODY, rangesOf, setMarks } from './find-marks'
+import { clearMarks, findEntryElement, rangesOf, searchBodiesOf, setMarks } from './find-marks'
 
 /** How long the query rests before the host is asked. */
 const REST_MS = 120
@@ -42,6 +42,8 @@ const EDGE = 72
 const PREFILL_CHARS = 100
 /** Passes a scroll to a match may take, as the messages near it render at their real height. */
 const REVEAL_PASSES = 4
+/** How long a reveal waits for async expansion or digested tool loading to render the match text. */
+const PENDING_REVEAL_MS = 2_000
 
 type Status = 'idle' | 'searching' | 'done' | 'failed' | 'unsupported'
 
@@ -104,12 +106,15 @@ export function FindInSession({
   // What the last request was for, to tell a new query from the same one asked again.
   const asked = useRef({ text: '', version: 0 })
   const current = useRef<string | null>(null)
+  const pendingReveal = useRef<{ entryId: string; until: number } | null>(null)
 
   const words = useMemo(() => queryWords(query.trim()), [query])
   const ready = longEnough(words)
   const text = words.join(' ')
-  // A new message or turn changes what a find would list.
-  const version = useThreadsStore((s) => s.replicas[sessionId]?.state?.order.length ?? 0)
+  // Any update to the thread while the bar is open (new entry, plan update, or tool output) refreshes matches.
+  const version = useThreadsStore((s) =>
+    open ? (s.replicas[sessionId]?.seq ?? s.replicas[sessionId]?.state?.order.length ?? 0) : 0,
+  )
   // What a query too short to ask for leaves behind is not shown.
   const shown = ready ? found : null
   const shownStatus: Status = ready ? status : 'idle'
@@ -128,6 +133,8 @@ export function FindInSession({
   }, [])
 
   const close = useCallback(() => {
+    pendingReveal.current = null
+    clearFindReveal(sessionId)
     setOpen(false)
     setQuery('')
     setFound(null)
@@ -137,7 +144,7 @@ export function FindInSession({
     const back = leftFocus.current
     leftFocus.current = null
     if (back?.isConnected) back.focus()
-  }, [])
+  }, [sessionId])
 
   // Mod+F, in the pane in focus.
   useEffect(
@@ -219,41 +226,67 @@ export function FindInSession({
     const bottom = box.bottom + box.height
     const others: Range[] = []
     const now: Range[] = []
+    const currentEntry = current.current
     for (const child of column.children) {
-      if (!(child instanceof HTMLElement)) continue
+      if (!(child instanceof HTMLElement) || child.childElementCount === 0) continue
       const id = child.dataset.messageId
-      if (!id || !ids.has(id)) continue
-      const isCurrent = id === current.current
-      if (!isCurrent) {
-        const rect = child.getBoundingClientRect()
-        if (rect.bottom < top || rect.top > bottom) continue
+      if (!id) continue
+      if (ids.has(id)) {
+        const isCurrent = id === currentEntry
+        if (!isCurrent) {
+          const rect = child.getBoundingClientRect()
+          if (rect.bottom < top || rect.top > bottom) continue
+        }
+        for (const body of searchBodiesOf(child)) {
+          ;(isCurrent ? now : others).push(...rangesOf(body, words))
+        }
+        continue
       }
-      for (const body of child.querySelectorAll(MESSAGE_BODY)) {
-        ;(isCurrent ? now : others).push(...rangesOf(body, words))
+      if (!id.startsWith('run:') && !id.startsWith('group:')) continue
+      const rect = child.getBoundingClientRect()
+      const near = rect.bottom >= top && rect.top <= bottom
+      for (const nested of child.querySelectorAll<HTMLElement>('[data-entry-id]')) {
+        const entryId = nested.dataset.entryId
+        if (!entryId || !ids.has(entryId)) continue
+        const isCurrent = entryId === currentEntry
+        if (!isCurrent && !near) continue
+        for (const body of searchBodiesOf(nested)) {
+          ;(isCurrent ? now : others).push(...rangesOf(body, words))
+        }
       }
     }
     setMarks(owner.current, others, now)
   }
 
-  /** Scrolls the first word of the message into the view, if it is not in it already. */
-  const reveal = (entryId: string): void => {
+  /**
+   * Scrolls the first matching text range of `entryId` into view. Returns true once a text range
+   * was located and positioned; otherwise brings the entry container into view and returns false
+   * so pending async expansions or digested tool loads can refine the scroll when they render.
+   */
+  const reveal = (entryId: string): boolean => {
     const view = viewport.current
     const column = content.current
-    if (!view || !column) return
-    const item = [...column.children].find(
-      (child): child is HTMLElement =>
-        child instanceof HTMLElement && child.dataset.messageId === entryId,
-    )
-    const range = item
-      ? [...item.querySelectorAll(MESSAGE_BODY)]
-          .flatMap((body) => rangesOf(body, words))
-          .reduce<Range | undefined>(
-            (first, next) =>
-              !first || next.compareBoundaryPoints(Range.START_TO_START, first) < 0 ? next : first,
-            undefined,
-          )
-      : undefined
-    if (!item || !range) return
+    if (!view || !column) return false
+    const item = findEntryElement(column, entryId)
+    if (!item) return false
+    const range = searchBodiesOf(item)
+      .flatMap((body) => rangesOf(body, words))
+      .reduce<Range | undefined>(
+        (first, next) =>
+          !first || next.compareBoundaryPoints(Range.START_TO_START, first) < 0 ? next : first,
+        undefined,
+      )
+    if (!range) {
+      const rect = item.getBoundingClientRect()
+      const box = view.getBoundingClientRect()
+      if (rect.height > 0 && (rect.top < box.top + EDGE || rect.bottom > box.bottom - EDGE)) {
+        view.scrollTo({
+          top: view.scrollTop + rect.top - box.top - box.height / 3,
+          behavior: 'instant',
+        })
+      }
+      return false
+    }
     for (let pass = 0; pass < REVEAL_PASSES; pass++) {
       const rect = range.getBoundingClientRect()
       const box = view.getBoundingClientRect()
@@ -261,24 +294,31 @@ export function FindInSession({
         item.scrollIntoView({ block: 'start', behavior: 'instant' })
         continue
       }
-      if (rect.top >= box.top + EDGE && rect.bottom <= box.bottom - EDGE) return
+      if (rect.top >= box.top + EDGE && rect.bottom <= box.bottom - EDGE) return true
       view.scrollTo({
         top: view.scrollTop + rect.top - box.top - box.height / 3,
         behavior: 'instant',
       })
     }
+    return true
   }
 
-  const latest = useRef({ jumpTo, mark, reveal, matches })
+  const latest = useRef({ jumpTo, mark, reveal, matches, words })
   useEffect(() => {
-    latest.current = { jumpTo, mark, reveal, matches }
+    latest.current = { jumpTo, mark, reveal, matches, words }
   })
 
   // The outline marks the matches while the bar is open, and may ask for one of them.
   useEffect(() => {
     showFind(sessionId, open && matches && matches.length > 0 ? { matches, currentId } : null)
   }, [sessionId, open, matches, currentId])
-  useEffect(() => () => showFind(sessionId, null), [sessionId])
+  useEffect(
+    () => () => {
+      showFind(sessionId, null)
+      clearFindReveal(sessionId)
+    },
+    [sessionId],
+  )
   useEffect(() => {
     // An ask from before this bar was mounted is not its own.
     let seen = useFindStore.getState().asked[sessionId]?.nonce ?? 0
@@ -291,29 +331,36 @@ export function FindInSession({
     })
   }, [sessionId, go])
 
-  // Takes the thread to the match: loads and renders the message when it is not rendered yet.
+  // Takes the thread to the match: unfolds collapsed plan/tool cards and loads older pages when needed.
   useEffect(() => {
     if (!target) return
     let live = true
+    let frame = 0
+    revealFindEntry(sessionId, target.entryId, latest.current.words)
     void (async () => {
-      const rendered = (): boolean =>
-        [...(content.current?.children ?? [])].some(
-          (child) => child instanceof HTMLElement && child.dataset.messageId === target.entryId,
-        )
-      if (!rendered()) {
+      const column = content.current
+      if (!column || !findEntryElement(column, target.entryId)) {
         const arrived = await latest.current.jumpTo(
           { entryId: target.entryId, pos: target.pos },
           { instant: true },
         )
         if (!live || !arrived) return
       }
-      latest.current.reveal(target.entryId)
-      latest.current.mark()
+      pendingReveal.current = { entryId: target.entryId, until: Date.now() + PENDING_REVEAL_MS }
+      // Wait one frame for React to commit expanded plan/tool/run subtrees before measuring ranges.
+      frame = requestAnimationFrame(() => {
+        if (!live) return
+        if (latest.current.reveal(target.entryId)) {
+          pendingReveal.current = null
+        }
+        latest.current.mark()
+      })
     })()
     return () => {
       live = false
+      if (frame) cancelAnimationFrame(frame)
     }
-  }, [target, content])
+  }, [sessionId, target, content])
 
   // Keeps the marks drawn as the thread scrolls, renders more and grows.
   useEffect(() => {
@@ -324,20 +371,44 @@ export function FindInSession({
       return
     }
     let timer: ReturnType<typeof setTimeout> | null = null
+    const flushPendingReveal = (): void => {
+      const pending = pendingReveal.current
+      if (!pending) return
+      if (Date.now() > pending.until) {
+        pendingReveal.current = null
+        return
+      }
+      if (latest.current.reveal(pending.entryId)) {
+        pendingReveal.current = null
+      }
+    }
     const schedule = (): void => {
       timer ??= setTimeout(() => {
         timer = null
         latest.current.mark()
       }, MARK_MS)
     }
+    const onMutation = (): void => {
+      flushPendingReveal()
+      schedule()
+    }
+    const cancelPendingReveal = (): void => {
+      pendingReveal.current = null
+    }
     latest.current.mark()
     view.addEventListener('scroll', schedule, { passive: true })
-    const observer = new MutationObserver(schedule)
+    view.addEventListener('wheel', cancelPendingReveal, { passive: true })
+    view.addEventListener('touchmove', cancelPendingReveal, { passive: true })
+    view.addEventListener('pointerdown', cancelPendingReveal, { passive: true })
+    const observer = new MutationObserver(onMutation)
     observer.observe(column, { childList: true, subtree: true, characterData: true })
     const by = owner.current
     return () => {
       if (timer) clearTimeout(timer)
       view.removeEventListener('scroll', schedule)
+      view.removeEventListener('wheel', cancelPendingReveal)
+      view.removeEventListener('touchmove', cancelPendingReveal)
+      view.removeEventListener('pointerdown', cancelPendingReveal)
       observer.disconnect()
       clearMarks(by)
     }
