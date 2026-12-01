@@ -19,6 +19,7 @@ vi.mock('@renderer/lib/host', () => ({
 }))
 
 import { BOT_CHANNEL_RECONNECT_GRACE_MS, useBotsStore } from './bots'
+import { shownBotId } from './view'
 
 function makeChannel(overrides: Partial<BotChannelView> = {}): BotChannelView {
   return {
@@ -64,6 +65,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     updatedAt: 1,
     roleMarkdown: '',
     status: 'idle',
+    unread: false,
     activeCount: 0,
     needsYouCount: 0,
     pendingHostCount: 0,
@@ -235,5 +237,46 @@ describe('useBotsStore channel reconnect grace (#3475)', () => {
     // A genuine error clears grace right away.
     store.receiveChannels([makeChannel({ state: 'error', detail: '401 Unauthorized' })])
     expect(useBotsStore.getState().channelGrace['plugin:tg:telegram']).toBeUndefined()
+  })
+})
+
+describe('useBotsStore unread state and shownBotId (#3473)', () => {
+  beforeEach(() => {
+    hostMock.mockReset()
+    useBotsStore.setState({ byId: {}, requestsById: {}, channels: [], targets: [], avatars: {} })
+  })
+
+  it('optimistically clears unread locally and avoids redundant updates when already read', () => {
+    const bot = makeBot({ id: 'bot-unread-1', unread: true })
+    useBotsStore.getState().receiveBot(bot)
+    expect(useBotsStore.getState().byId['bot-unread-1']?.unread).toBe(true)
+
+    useBotsStore.getState().clearUnreadLocal('bot-unread-1')
+    expect(useBotsStore.getState().byId['bot-unread-1']?.unread).toBe(false)
+
+    // Calling clearUnreadLocal again on an already-read Bot keeps the same byId reference.
+    const byIdBefore = useBotsStore.getState().byId
+    useBotsStore.getState().clearUnreadLocal('bot-unread-1')
+    useBotsStore.getState().clearUnreadLocal('bot-missing')
+    expect(useBotsStore.getState().byId).toBe(byIdBefore)
+  })
+
+  it('identifies the actively viewed Bot workbench via shownBotId while excluding settings and bot-edit views', () => {
+    const closedSettings = { open: false, section: null, item: null }
+    const openSettings = { open: true, section: null, item: null }
+
+    expect(shownBotId({ main: { kind: 'bot', botId: 'bot-1' }, settings: closedSettings })).toBe(
+      'bot-1',
+    )
+    expect(shownBotId({ main: { kind: 'bot', botId: 'bot-1' }, settings: openSettings })).toBeNull()
+    expect(
+      shownBotId({ main: { kind: 'bot-edit', botId: 'bot-1' }, settings: closedSettings }),
+    ).toBeNull()
+    expect(
+      shownBotId({
+        main: { kind: 'session', sessionId: 'sess-1' },
+        settings: closedSettings,
+      }),
+    ).toBeNull()
   })
 })

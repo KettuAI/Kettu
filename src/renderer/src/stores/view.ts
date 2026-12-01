@@ -842,6 +842,12 @@ export function shownLayoutSessions(state: ViewStore): string[] {
   )
 }
 
+/** The Bot whose workbench is currently shown in front, or null when viewing another page. */
+export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string | null {
+  if (state.settings.open) return null
+  return state.main.kind === 'bot' ? state.main.botId : null
+}
+
 export function openSession(sessionId: string, projectPath: string): void {
   const before = useViewStore.getState()
   if (

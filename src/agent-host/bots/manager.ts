@@ -153,6 +153,10 @@ export interface BotSessionBridge {
   isSessionRunning(sessionId: string): boolean
   /** Returns whether a local session is currently awaiting user approval on a card. */
   isSessionWaiting?(sessionId: string): boolean
+  /** Returns whether any client port currently shows this local session in front. */
+  isSessionInFront?(sessionId: string): boolean
+  /** Marks a local session as read (clears unread attention). */
+  markRead?(sessionId: string): void
   /**
    * Counts all listed active sessions on this local Home Host (excluding prepared, routine,
    * and task sessions) whose status is starting, running, or awaiting_permission.
@@ -365,6 +369,10 @@ export class BotManager {
   private readonly pendingMainReplies = new Map<string, PendingMainReply[]>()
   /** Ephemeral in-memory "Allow once" grants keyed by `${botId}::${sessionId}` (never persisted). */
   private readonly temporaryGrants = new Map<string, BotTemporaryGrant[]>()
+  /** Bot IDs currently shown in front per connected client port (`portId -> botId`). */
+  private readonly shownBots = new Map<string, string>()
+  /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
+  private readonly botWrites = new Map<string, Promise<void>>()
   /** Cached remote host targets from the latest query. */
   private remoteTargetsCache: BotHostTarget[] = []
   private remoteEventsNeeded = false
@@ -445,11 +453,88 @@ export class BotManager {
     this.unattendedLimitNoticed.clear()
     this.mainTurnQueues.clear()
     this.mainTurnArmed.clear()
+    this.shownBots.clear()
     await Promise.all([
+      ...[...this.botWrites.values()].map((write) => write.catch(() => {})),
       this.requestsWrite.catch(() => {}),
       this.handoffsWrite.catch(() => {}),
       this.channels.dispose(),
     ])
+  }
+
+  /** Reports which Bot workbench a client port currently shows (null when viewing another page). */
+  async show(botId: string | null, portId: string): Promise<void> {
+    if (botId === null) {
+      this.shownBots.delete(portId)
+      return
+    }
+    this.shownBots.set(portId, botId)
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) return
+    if (bot.unread) {
+      await this.setBotUnread(botId, false)
+    }
+    if (bot.mainSessionId) {
+      this.deps.sessions.markRead?.(bot.mainSessionId)
+    }
+  }
+
+  /** Drops active Bot view tracking for a disconnected client port. */
+  portClosed(portId: string): void {
+    this.shownBots.delete(portId)
+  }
+
+  /** Clears a Bot's unread flag when a client views its main conversation directly. */
+  async onSessionSeen(sessionId: string): Promise<void> {
+    if (!this.loaded) return
+    const botId = this.botIdOfMainSession(sessionId)
+    if (!botId) return
+    const bot = this.bots.get(botId)
+    if (!bot?.unread) return
+    await this.setBotUnread(botId, false)
+  }
+
+  private isBotInFront(bot: Pick<Bot, 'id' | 'mainSessionId'>): boolean {
+    for (const shownId of this.shownBots.values()) {
+      if (shownId === bot.id) return true
+    }
+    if (bot.mainSessionId && this.deps.sessions.isSessionInFront?.(bot.mainSessionId)) {
+      return true
+    }
+    return false
+  }
+
+  private persistBot(botId: string): Promise<void> {
+    const prev = this.botWrites.get(botId) ?? Promise.resolve()
+    const run = async () => {
+      const latest = this.bots.get(botId)
+      if (!latest) return
+      await this.storage.saveBot(latest, this.roles.get(botId) ?? '')
+    }
+    const next = prev.then(run, run)
+    this.botWrites.set(botId, next)
+    void next.finally(() => {
+      if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
+    })
+    return next
+  }
+
+  private async setBotUnread(
+    botId: string,
+    unread: boolean,
+    options: { emit?: boolean } = {},
+  ): Promise<void> {
+    const current = this.bots.get(botId)
+    if (!current || Boolean(current.unread) === unread) return
+    const next: Bot = unread ? { ...current, unread: true } : { ...current }
+    if (!unread) delete next.unread
+    this.bots.set(botId, next)
+    await this.persistBot(botId)
+    if (options.emit !== false) {
+      const latest = this.bots.get(botId)
+      if (latest) await this.emitBotChanged(latest)
+    }
   }
 
   /** Resolves the owning Bot ID for a Bot main session. */
@@ -581,6 +666,7 @@ export class BotManager {
       ...bot,
       roleMarkdown: this.roles.get(bot.id) ?? '',
       status: computeBotStatus(bot, { needsYouCount, activeCount, mainRunning }),
+      unread: bot.unread === true,
       activeCount,
       needsYouCount,
       pendingHostCount,
@@ -985,6 +1071,10 @@ export class BotManager {
     }
     this.bots.delete(botId)
     this.roles.delete(botId)
+    for (const [portId, shownId] of this.shownBots.entries()) {
+      if (shownId === botId) this.shownBots.delete(portId)
+    }
+    await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
     await Promise.all([
       this.storage.deleteBotDir(botId),
@@ -1528,8 +1618,9 @@ export class BotManager {
       await this.retireMainSession(bot.mainSessionId)
     }
     const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
-    await this.storage.saveBot(updated, this.roles.get(botId) ?? '')
+    delete updated.unread
     this.bots.set(botId, updated)
+    await this.persistBot(botId)
     this.unattendedRounds.delete(botId)
     this.unattendedLimitNoticed.delete(botId)
     await this.handleMainSessionResetForHandoffs(botId)
@@ -2253,6 +2344,7 @@ export class BotManager {
       (r) => r.botId === botId && r.source.kind === 'routine' && r.source.runId === run.id,
     )
     if (req) {
+      const prevStatus = req.status
       if (run.status === 'succeeded') {
         req.status = 'delivered'
         req.summary = run.output ?? null
@@ -2269,7 +2361,16 @@ export class BotManager {
       await this.persistRequests()
       this.syncMainDispatchCard(bot, req)
       this.emitRequest(req)
-      await this.emitBotChanged(bot)
+      const latestBot = this.bots.get(bot.id)
+      if (
+        latestBot &&
+        req.status === 'delivered' &&
+        prevStatus !== 'delivered' &&
+        !this.isBotInFront(latestBot)
+      ) {
+        await this.setBotUnread(latestBot.id, true, { emit: false })
+      }
+      await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
     }
 
     if (run.status === 'failed' || run.status === 'timed_out') {
@@ -2654,7 +2755,10 @@ export class BotManager {
             this.mainTurnArmed.delete(mainBotId)
           }
         }
-        await this.emitBotChanged(bot)
+        if (wasArmed && !this.isBotInFront(bot)) {
+          await this.setBotUnread(mainBotId, true, { emit: false })
+        }
+        await this.emitBotChanged(this.bots.get(mainBotId) ?? bot)
         if (turnEnded) {
           const pending = this.pendingMainReplies.get(mainBotId)
           const hasPendingDm = Boolean(pending && pending.length > 0)
@@ -2783,7 +2887,16 @@ export class BotManager {
     await this.persistRequests()
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
-    await this.emitBotChanged(bot)
+    const latestBot = this.bots.get(request.botId)
+    if (
+      latestBot &&
+      request.status === 'delivered' &&
+      prevStatus !== 'delivered' &&
+      !this.isBotInFront(latestBot)
+    ) {
+      await this.setBotUnread(latestBot.id, true, { emit: false })
+    }
+    await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
 
     if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
       void this.channels.notifyWaitingApproval(request)

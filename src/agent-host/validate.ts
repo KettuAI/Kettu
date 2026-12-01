@@ -3252,6 +3252,10 @@ export function createValidators(platform: Platform): Validators {
     'routines.markSeen': (params) => ({ routineId: routineId(fields(params)) }),
     'bots.list': none,
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.show': (params) => {
+      const o = fields(params)
+      return { botId: o.botId === null ? null : string(o, 'botId', ID_CHARS) }
+    },
     'bots.create': (params) => botDraft(params),
     'bots.update': (params) => {
       const o = fields(params)

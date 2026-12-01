@@ -9,6 +9,37 @@ export interface BotSidebarSubtitle {
   tone: 'attention' | 'warning' | 'muted'
 }
 
+/** Highest-priority trailing status indicator rendered on a persistent sidebar Bot row. */
+export type BotSidebarIndicator =
+  | { kind: 'needs_you'; count: number }
+  | { kind: 'running'; activeCount: number }
+  | { kind: 'unread' }
+  | { kind: 'pending_host'; count: number }
+  | { kind: 'idle' }
+
+/**
+ * Computes the trailing sidebar indicator for a Bot row by priority:
+ * `needs_you` > `running` / active work > `unread` (hidden while actively viewing the Bot) > `pending_host` > `idle`.
+ */
+export function botSidebarIndicator(
+  bot: Pick<BotView, 'status' | 'needsYouCount' | 'activeCount' | 'pendingHostCount' | 'unread'>,
+  options?: { active?: boolean },
+): BotSidebarIndicator {
+  if (bot.needsYouCount > 0) {
+    return { kind: 'needs_you', count: bot.needsYouCount }
+  }
+  if (bot.status === 'running' || bot.activeCount > 0) {
+    return { kind: 'running', activeCount: bot.activeCount }
+  }
+  if (!options?.active && bot.unread) {
+    return { kind: 'unread' }
+  }
+  if (bot.pendingHostCount > 0) {
+    return { kind: 'pending_host', count: bot.pendingHostCount }
+  }
+  return { kind: 'idle' }
+}
+
 /**
  * Returns whether `channel` should still be represented in the sidebar subtitle:
  * live-connected, or enabled and within its transient reconnect grace window.

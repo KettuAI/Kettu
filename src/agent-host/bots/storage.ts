@@ -321,6 +321,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     paused: o.paused === true,
     mainSessionId: typeof o.mainSessionId === 'string' ? o.mainSessionId : null,
+    ...(o.unread === true ? { unread: true } : {}),
     createdAt,
     updatedAt,
   }

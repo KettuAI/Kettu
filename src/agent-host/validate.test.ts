@@ -3005,4 +3005,14 @@ describe('worktree requests', () => {
       }),
     )
   })
+
+  it('validates bots.show with a bounded botId or null (#3473)', () => {
+    expect(posix['bots.show']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(posix['bots.show']({ botId: null })).toEqual({ botId: null })
+    rejects(() => posix['bots.show']({ botId: '' }))
+    rejects(() => posix['bots.show']({}))
+    rejects(() => posix['bots.show']({ botId: 123 }))
+  })
 })

@@ -236,6 +236,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'routines.markSeen': HOST_MS,
   'bots.list': HOST_MS,
   'bots.get': HOST_MS,
+  'bots.show': HOST_MS,
   'bots.create': HOST_MS,
   'bots.update': HOST_MS,
   'bots.delete': HOST_MS,

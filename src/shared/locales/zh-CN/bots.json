@@ -31,7 +31,8 @@
     "noActiveWork": "暂无进行中工作",
     "subReady": "常驻就绪",
     "subNeedsYou": "{{count}} 项等你拍板",
-    "subWorking": "{{count}} 个会话处理中"
+    "subWorking": "{{count}} 个会话处理中",
+    "unread": "未读"
   },
   "status": {
     "needs_you": "等你拍板",

@@ -141,6 +141,7 @@ import {
   resetLayout,
   restoreLayout,
   savedLayout,
+  shownBotId,
   shownLayoutSessions,
   useViewStore,
 } from '@renderer/stores/view'
@@ -492,6 +493,7 @@ function finishLaunch(): void {
 }
 
 let shownSessions = ''
+let shownBot: string | null | undefined = undefined
 // macOS hid the window on close, keeping the page: it shows no session until it comes back.
 let windowHidden = false
 
@@ -503,17 +505,34 @@ export function setWindowHidden(hidden: boolean): void {
 }
 
 /**
- * Tells the host the sessions the panes in view show; a turn that ends anywhere else leaves it
- * unread. Every session of the split stays watched, folded panes included.
+ * Tells the host which sessions and Bot workbench are shown in front; work that finishes
+ * anywhere else leaves its session or Bot unread. Every session of the split stays watched,
+ * folded panes included.
  */
 function showFront(again = false): void {
   const state = useViewStore.getState()
-  const sessionIds = windowHidden ? [] : shownLayoutSessions(state)
+  const activeBotId = windowHidden ? null : shownBotId(state)
+  const activeBot = activeBotId ? useBotsStore.getState().byId[activeBotId] : undefined
+  const botMainSessionId = activeBot?.mainSessionId ?? null
+  const sessionIds = windowHidden
+    ? []
+    : botMainSessionId
+      ? [...shownLayoutSessions(state), botMainSessionId]
+      : shownLayoutSessions(state)
   keepWatched(layoutSessions(state.layout))
   const key = sessionIds.join('\n')
-  if (key === shownSessions && !again) return
-  shownSessions = key
-  void host('sessions.show', { sessionIds }).catch(() => {})
+  if (key !== shownSessions || again) {
+    shownSessions = key
+    void host('sessions.show', { sessionIds }).catch(() => {})
+  }
+  const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
+  if (activeBotId !== shownBot || botUnreadWhileShown || again) {
+    shownBot = activeBotId
+    if (activeBotId !== null) {
+      useBotsStore.getState().clearUnreadLocal(activeBotId)
+    }
+    void host('bots.show', { botId: activeBotId }).catch(() => {})
+  }
 }
 
 let wasDisconnected = false
@@ -554,6 +573,18 @@ export function bootstrap(): Promise<unknown> {
     rewatchFiles(null)
   })
   useViewStore.subscribe(() => showFront())
+  useBotsStore.subscribe((state, prev) => {
+    const activeBotId = windowHidden ? null : shownBotId(useViewStore.getState())
+    if (!activeBotId) return
+    const nextBot = state.byId[activeBotId]
+    const prevBot = prev.byId[activeBotId]
+    if (
+      nextBot?.mainSessionId !== prevBot?.mainSessionId ||
+      (nextBot?.unread === true && prevBot?.unread !== true)
+    ) {
+      showFront()
+    }
+  })
   onHiddenArtifacts((hidden) => {
     closeHiddenArtifacts(hidden)
     clearArtifactViewerState(hidden)

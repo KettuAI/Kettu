@@ -207,6 +207,7 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     updatedAt: 1,
     roleMarkdown: '',
     status: 'idle',
+    unread: false,
     activeCount: 0,
     needsYouCount: 0,
     pendingHostCount: 0,

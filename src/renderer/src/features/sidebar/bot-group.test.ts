@@ -9,7 +9,7 @@ import {
   type BotChannelGraceMap,
 } from '@renderer/stores/bots'
 import { SEARCH_ACTIONS } from '../search/search-model'
-import { botSidebarSubtitle, connectedChannelLabels } from './bot-group-model'
+import { botSidebarIndicator, botSidebarSubtitle, connectedChannelLabels } from './bot-group-model'
 
 function sampleBot(overrides: Partial<BotView> = {}): BotView {
   return {
@@ -33,6 +33,7 @@ function sampleBot(overrides: Partial<BotView> = {}): BotView {
     updatedAt: 0,
     roleMarkdown: '',
     status: 'idle',
+    unread: false,
     activeCount: 0,
     needsYouCount: 0,
     pendingHostCount: 0,
@@ -318,5 +319,93 @@ describe('bot sidebar channel reconnect grace (#3475)', () => {
         mockT,
       ),
     ).toEqual({ text: 'sidebar.subReady · Feishu', tone: 'muted' })
+  })
+})
+
+describe('bot sidebar unread indicator and priority (#3473)', () => {
+  const source = readFileSync(join(import.meta.dirname, 'bot-group.tsx'), 'utf8')
+
+  it('orders indicator priority as needs_you > running/active work > unread > pending_host > idle', () => {
+    // needsYou wins over running, activeCount, unread, and pendingHost.
+    expect(
+      botSidebarIndicator(
+        sampleBot({
+          status: 'needs_you',
+          needsYouCount: 2,
+          activeCount: 1,
+          pendingHostCount: 1,
+          unread: true,
+        }),
+      ),
+    ).toEqual({ kind: 'needs_you', count: 2 })
+
+    // Running main turn wins over unread and pendingHost.
+    expect(
+      botSidebarIndicator(
+        sampleBot({
+          status: 'running',
+          activeCount: 0,
+          pendingHostCount: 1,
+          unread: true,
+        }),
+      ),
+    ).toEqual({ kind: 'running', activeCount: 0 })
+
+    // Active dispatched work wins over unread even if status lags behind.
+    expect(
+      botSidebarIndicator(
+        sampleBot({
+          status: 'idle',
+          activeCount: 2,
+          pendingHostCount: 1,
+          unread: true,
+        }),
+      ),
+    ).toEqual({ kind: 'running', activeCount: 2 })
+
+    // Unseen completed work (main reply or dispatched task) shows unread when not actively viewing.
+    expect(
+      botSidebarIndicator(
+        sampleBot({
+          status: 'idle',
+          pendingHostCount: 1,
+          unread: true,
+        }),
+        { active: false },
+      ),
+    ).toEqual({ kind: 'unread' })
+
+    // Actively viewing the Bot suppresses the unread dot and falls through cleanly.
+    expect(
+      botSidebarIndicator(
+        sampleBot({
+          status: 'idle',
+          unread: true,
+        }),
+        { active: true },
+      ),
+    ).toEqual({ kind: 'idle' })
+
+    // Pending offline host shows when not needs_you, running, or unread.
+    expect(
+      botSidebarIndicator(
+        sampleBot({
+          status: 'idle',
+          pendingHostCount: 3,
+          unread: false,
+        }),
+      ),
+    ).toEqual({ kind: 'pending_host', count: 3 })
+
+    // Calm idle state shows no indicator.
+    expect(botSidebarIndicator(sampleBot())).toEqual({ kind: 'idle' })
+  })
+
+  it('reuses Kettu native TurnDots for running and native unread blue dot + bold title for unread', () => {
+    expect(source).toContain("import { TurnDots } from '@renderer/features/session/turn-dots'")
+    expect(source).toContain('<TurnDots phase="working" />')
+    expect(source).toContain('size-1.5 rounded-full bg-(--accent)')
+    expect(source).toContain("active || unreadEmphasized ? 'font-semibold' : 'font-medium'")
+    expect(source).toContain("data-bot-unread={unreadEmphasized ? '' : undefined}")
   })
 })

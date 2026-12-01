@@ -182,6 +182,7 @@ interface BotsStore {
   receiveRemoved(botId: string): void
   receiveRequest(request: BotRequest): void
   receiveChannels(channels: BotChannelView[]): void
+  clearUnreadLocal(botId: string): void
 }
 
 const loadingAvatars = new Set<string>()
@@ -447,6 +448,19 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   receiveChannels(channels) {
     applyChannelsUpdate(set, () => channels)
+  },
+
+  clearUnreadLocal(botId) {
+    set((state) => {
+      const existing = state.byId[botId]
+      if (!existing || !existing.unread) return state
+      return {
+        byId: {
+          ...state.byId,
+          [botId]: { ...existing, unread: false },
+        },
+      }
+    })
   },
 }))
 

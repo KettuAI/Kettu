@@ -273,6 +273,8 @@ export interface Bot {
   paused: boolean
   /** Bound main conversation session ID; created lazily on first message. */
   mainSessionId: string | null
+  /** Persisted unread flag set when background work completes while this Bot is not viewed. */
+  unread?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -281,6 +283,8 @@ export interface Bot {
 export interface BotView extends Bot {
   roleMarkdown: string
   status: BotStatus
+  /** Whether this Bot has unseen completed work (main reply or dispatched task) since last opened. */
+  unread: boolean
   /** Unarchived requests currently active or waiting for user approval. */
   activeCount: number
   /** Requests requiring user approval or attention after failure. */

@@ -1823,6 +1823,8 @@ export interface HostContract {
   // Bots: persistent coordinators, external channels, and dispatch ledger.
   'bots.list': { params: void; result: BotList }
   'bots.get': { params: { botId: string }; result: BotView }
+  /** Reports which Bot workbench this port currently shows (null when viewing another page). */
+  'bots.show': { params: { botId: string | null }; result: void }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
   'bots.delete': { params: { botId: string; keepSessions?: boolean }; result: void }
@@ -3188,6 +3190,7 @@ export const HOST_METHODS = [
   'routines.markSeen',
   'bots.list',
   'bots.get',
+  'bots.show',
   'bots.create',
   'bots.update',
   'bots.delete',
