@@ -258,10 +258,12 @@ export class RoutinesManager {
   async create(draft: RoutineDraft): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     const now = this.now()
-    const { botId, ...rest } = draft
+    const { botId, permissionMode, allowSubsessions, ...rest } = draft
     const routine: Routine = {
       ...rest,
       ...(typeof botId === 'string' && botId.length > 0 ? { botId } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      ...(allowSubsessions === true ? { allowSubsessions: true } : {}),
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath:
@@ -303,6 +305,14 @@ export class RoutinesManager {
     if (changes.options !== undefined) next.options = changes.options
     if (changes.trigger !== undefined) next.trigger = changes.trigger
     if (changes.scope !== undefined) next.scope = changes.scope
+    if (changes.permissionMode !== undefined) {
+      if (changes.permissionMode === null) delete next.permissionMode
+      else next.permissionMode = changes.permissionMode
+    }
+    if (changes.allowSubsessions !== undefined) {
+      if (changes.allowSubsessions) next.allowSubsessions = true
+      else delete next.allowSubsessions
+    }
     if (changes.timeLimitMinutes !== undefined) next.timeLimitMinutes = changes.timeLimitMinutes
     if (changes.keptRunSessions !== undefined) next.keptRunSessions = changes.keptRunSessions
     const turnedOn = changes.enabled === true && !routine.enabled
@@ -833,6 +843,9 @@ export class RoutinesManager {
         this.discard(live)
         return
       }
+      // Bot-assigned routines stay capped by the Bot's scope sandbox and never bypass it via
+      // routine-level permission presets.
+      const effectivePermissionMode = routine.botId ? null : (routine.permissionMode ?? null)
       summary = await this.deps.sessions.createRun({
         agentId: effectiveAgent,
         projectPath: folder,
@@ -846,6 +859,8 @@ export class RoutinesManager {
         },
         scope: effectiveScope,
         mode: askingModeForScope(effectiveAgent, effectiveScope.level),
+        ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+        ...(routine.allowSubsessions === true ? { allowSubsessions: true } : {}),
       })
       if (routine.botId && this.deps.bots) {
         void this.deps.bots

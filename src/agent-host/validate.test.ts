@@ -3188,4 +3188,80 @@ describe('worktree requests', () => {
     rejects(() => posix['bots.show']({}))
     rejects(() => posix['bots.show']({ botId: 123 }))
   })
+
+  it('validates Routine permissionMode/allowSubsessions, Bot ownerPermissionMode, and sessions.create permissionMode', () => {
+    const routineBase = {
+      name: 'Nightly',
+      prompt: 'Check build',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+    }
+    expect(
+      posix['routines.create']({
+        ...routineBase,
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+      }),
+    ).toMatchObject({ permissionMode: 'full-access', allowSubsessions: true })
+    expect(
+      posix['routines.update']({
+        routineId: 'r-0123456789ab',
+        changes: { permissionMode: null, allowSubsessions: false },
+      }),
+    ).toEqual({
+      routineId: 'r-0123456789ab',
+      changes: { permissionMode: null, allowSubsessions: false },
+    })
+    rejects(() => posix['routines.create']({ ...routineBase, permissionMode: 'invalid' }))
+    rejects(() => posix['routines.create']({ ...routineBase, allowSubsessions: 'yes' }))
+
+    expect(
+      posix['bots.create']({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'codex',
+        ownerPermissionMode: 'auto',
+      }),
+    ).toMatchObject({ ownerPermissionMode: 'auto' })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { ownerPermissionMode: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { ownerPermissionMode: null },
+    })
+    rejects(() =>
+      posix['bots.create']({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'codex',
+        ownerPermissionMode: 'root',
+      }),
+    )
+
+    expect(
+      posix['sessions.create']({
+        agentId: 'claude-code',
+        projectPath: null,
+        permissionMode: 'full-access',
+      }),
+    ).toMatchObject({ permissionMode: 'full-access' })
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'claude-code',
+        projectPath: null,
+        permissionMode: 'invalid',
+      }),
+    )
+  })
 })

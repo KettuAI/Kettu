@@ -12,6 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCHEDULE,
@@ -400,6 +401,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             onKept={saveKept}
             scope={routine.scope}
             onScope={(scope) => save({ scope })}
+            permissionMode={routine.permissionMode ?? null}
+            onPermissionMode={(permissionMode) => save({ permissionMode })}
+            allowSubsessions={routine.allowSubsessions === true}
+            onAllowSubsessions={(allowSubsessions) => save({ allowSubsessions })}
             botId={routine.botId ?? null}
             onBotId={(botId) => save({ botId })}
             schedule={routine.trigger.schedule}
@@ -499,6 +504,8 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(DEFAULT_TIME_LIMIT)
   const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
   const [scope, setScope] = useState<PermissionScope>(seed?.scope ?? DEFAULT_SCOPE)
+  const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(null)
+  const [allowSubsessions, setAllowSubsessions] = useState(false)
   const [botId, setBotId] = useState<string | null>(null)
   const [schedule, setSchedule] = useState<Schedule>(seed?.schedule ?? DEFAULT_SCHEDULE)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
@@ -539,6 +546,8 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
           options: entry ? routineOptions(entry, values) : optionsFrom(values),
           trigger: { kind: 'schedule', schedule },
           scope,
+          ...(permissionMode !== null ? { permissionMode } : {}),
+          ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(hostId === null && botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
           keptRunSessions: kept,
@@ -647,6 +656,10 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
             onKept={setKept}
             scope={scope}
             onScope={setScope}
+            permissionMode={permissionMode}
+            onPermissionMode={setPermissionMode}
+            allowSubsessions={allowSubsessions}
+            onAllowSubsessions={setAllowSubsessions}
             botId={hostId === null ? botId : null}
             onBotId={setBotId}
             schedule={schedule}
@@ -716,6 +729,10 @@ function RoutineFields({
   onKept,
   scope,
   onScope,
+  permissionMode,
+  onPermissionMode,
+  allowSubsessions,
+  onAllowSubsessions,
   botId,
   onBotId,
   schedule,
@@ -747,6 +764,10 @@ function RoutineFields({
   onKept: (kept: KeptRunSessions) => void
   scope: PermissionScope
   onScope: (scope: PermissionScope) => void
+  permissionMode: WorkflowPermissionMode | null
+  onPermissionMode: (mode: WorkflowPermissionMode | null) => void
+  allowSubsessions: boolean
+  onAllowSubsessions: (allow: boolean) => void
   botId: string | null
   onBotId: (botId: string | null) => void
   schedule: Schedule
@@ -756,7 +777,8 @@ function RoutineFields({
   onSchedule: (schedule: Schedule) => void
   onScheduleProblem?: (problem: ScheduleProblem | null) => void
 }) {
-  const { t } = useTranslation(['routines', 'bots'])
+  const { t } = useTranslation('routines')
+  const { t: tBots } = useTranslation('bots')
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
   const localBots = hostId === null ? sortedBots(botsById) : []
@@ -820,14 +842,14 @@ function RoutineFields({
         </Row>
         {localBots.length > 0 && (
           <Row
-            title={t('bots:channels.routineAssignTitle')}
-            note={t('bots:channels.routineAssignHint')}
+            title={tBots('channels.routineAssignTitle')}
+            note={tBots('channels.routineAssignHint')}
           >
             <Select
-              label={t('bots:channels.routineAssignTitle')}
+              label={tBots('channels.routineAssignTitle')}
               value={botId ?? ''}
               options={[
-                { value: '', label: t('bots:channels.routineAssignNone') },
+                { value: '', label: tBots('channels.routineAssignNone') },
                 ...localBots.map((bot) => ({
                   value: bot.id,
                   label: `${bot.name} (@${bot.handle})`,
@@ -847,7 +869,16 @@ function RoutineFields({
         {...(onScheduleProblem ? { onProblem: onScheduleProblem } : {})}
       />
       <Head title={t('routine.permissions')} note={t('routine.permissionsHint')} />
-      <PermissionField scope={scope} agentId={agentId} onChange={onScope} />
+      <PermissionField
+        scope={scope}
+        agentId={agentId}
+        onChange={onScope}
+        permissionMode={permissionMode}
+        onPermissionMode={onPermissionMode}
+        allowSubsessions={allowSubsessions}
+        onAllowSubsessions={onAllowSubsessions}
+        botBound={botId !== null}
+      />
       <Head title={t('routine.limits')} />
       <div className="ui-sg-card">
         <Row title={t('routine.timeLimit')} note={t('routine.timeLimitDescription')}>

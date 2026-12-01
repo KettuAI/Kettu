@@ -210,6 +210,46 @@ describe('permission mode inheritance mapping', () => {
       }),
     ).toBeNull()
   })
+
+  it('treats Antigravity pending Full access upgrade as effective Full access for inheritance and task capture', () => {
+    const agyPendingFull: ConfigOption[] = [
+      {
+        ...modeSelect('auto', AGY_CHOICES),
+        pending: { value: ANTIGRAVITY_FULL_ACCESS, wait: 'turn' },
+      },
+    ]
+
+    expect(effectiveModeOf('antigravity', agyPendingFull)).toEqual({
+      optionId: 'mode',
+      value: ANTIGRAVITY_FULL_ACCESS,
+      planning: false,
+    })
+
+    expect(
+      resolveInheritedParentMode({
+        parentAgentId: 'antigravity',
+        parentConfig: agyPendingFull,
+        targetAgentId: 'claude-code',
+        targetConfig: [modeSelect('default', CLAUDE_CHOICES)],
+      }),
+    ).toEqual({ optionId: 'mode', value: 'bypassPermissions' })
+
+    expect(captureTaskPermissionFromConfig('antigravity', agyPendingFull)).toEqual({
+      source: 'inherited',
+      level: 'full-access',
+      agentId: 'antigravity',
+      mode: ANTIGRAVITY_FULL_ACCESS,
+    })
+
+    // Pending downgrade (e.g. Full access -> auto) does NOT pre-apply before restart.
+    const agyPendingDowngrade: ConfigOption[] = [
+      {
+        ...modeSelect(ANTIGRAVITY_FULL_ACCESS, AGY_CHOICES),
+        pending: { value: 'auto', wait: 'turn' },
+      },
+    ]
+    expect(effectiveModeOf('antigravity', agyPendingDowngrade)?.value).toBe(ANTIGRAVITY_FULL_ACCESS)
+  })
 })
 
 describe('workflow step permission capture and resolution (#3312)', () => {

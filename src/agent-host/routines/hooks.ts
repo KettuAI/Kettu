@@ -1,6 +1,7 @@
 // What a routine's run needs of the session that carries it, and what it hears back.
 
 import type { PermissionScope, RoutineRef } from '@shared/routines'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { AgentId, StopReason, TokenTotals } from '@shared/thread'
 import type { SessionSummary } from '@shared/agent-host'
 
@@ -43,6 +44,10 @@ export interface RoutineSessionStart {
   scope: PermissionScope
   /** The mode its level names for the agent; null when the agent offers no modes. */
   mode: string | null
+  /** Optional explicit 4-tier permission mode overriding the legacy scope asking lock. */
+  permissionMode?: WorkflowPermissionMode | null
+  /** Whether this routine run is permitted to spawn sub-sessions via `start_session`. */
+  allowSubsessions?: boolean
 }
 
 /** What the routines manager needs of the sessions manager. */

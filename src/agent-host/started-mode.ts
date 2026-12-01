@@ -147,9 +147,12 @@ export function starterRank(
  * The widest rank a started session may have:
  * - Under `'same-scope'` with a ranked starter (`starter !== null`), the child inherits the
  *   parent's current effective rank directly (including Full access rank 4).
- * - Under `'cross-scope'` or an unranked starter (`starter === null`), the child is bounded by the
- *   target agent's configured/default mode, the starter's rank (when known), and `STARTED_MAX` (3),
- *   so Full access never carries over across projects, hosts, or unverified scopes.
+ * - Under `'same-scope'` with an unranked top-level owner starter (`starter === null`), Kettu
+ *   allows up to `FULL_ACCESS_RANK` (4) so the target agent's configured/requested mode can take
+ *   effect without forcing an artificial Auto cap (still bounded by `allowFullAccess`).
+ * - Under `'cross-scope'`, the child is bounded by the target agent's configured/default mode,
+ *   the starter's rank (when known), and `STARTED_MAX` (3), so Full access never carries over
+ *   across unverified or restricted boundaries.
  */
 export function startedCeiling(
   starter: ModeRank | null,
@@ -157,7 +160,9 @@ export function startedCeiling(
   agentMode: string | null,
   scope: StartedScope = 'cross-scope',
 ): ModeRank {
-  if (scope === 'same-scope' && starter !== null) return starter
+  if (scope === 'same-scope') {
+    return starter ?? FULL_ACCESS_RANK
+  }
   const effective = agentMode ?? defaultMode(harness)
   const agent = modeRank(harness, effective) ?? 1
   return Math.min(starter ?? STARTED_MAX, agent, STARTED_MAX) as ModeRank

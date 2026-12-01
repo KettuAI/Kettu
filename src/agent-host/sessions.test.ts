@@ -3717,7 +3717,7 @@ describe('SessionManager.setConfigOption serialization', () => {
       name: () => 'Google Antigravity',
       signedIn: () => {},
       authRequired: () => {},
-      offersFullAccess: () => connection.offersFullAccess(),
+      offersFullAccess: () => connection.offersFullAccess?.() === true,
       status: () => ({ capabilities: init.capabilities, limits: [] }),
       runtime: () => runtime,
       ensureReady: async () => runtime,
@@ -3883,7 +3883,7 @@ describe('SessionManager.setConfigOption serialization', () => {
       name: () => 'Google Antigravity',
       signedIn: () => {},
       authRequired: () => {},
-      offersFullAccess: () => connection.offersFullAccess(),
+      offersFullAccess: () => connection.offersFullAccess?.() === true,
       status: () => ({ capabilities: init.capabilities, limits: [] }),
       runtime: () => runtime,
       ensureReady: async () => runtime,
@@ -4027,7 +4027,7 @@ describe('SessionManager.setConfigOption serialization', () => {
       name: () => 'Google Antigravity',
       signedIn: () => {},
       authRequired: () => {},
-      offersFullAccess: () => connection.offersFullAccess(),
+      offersFullAccess: () => connection.offersFullAccess?.() === true,
       status: () => ({ capabilities: init.capabilities, limits: [] }),
       runtime: () => runtime,
       ensureReady: async () => runtime,
@@ -8320,7 +8320,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       name: () => 'Google Antigravity',
       signedIn: () => {},
       authRequired: () => {},
-      offersFullAccess: () => connection.offersFullAccess(),
+      offersFullAccess: () => connection.offersFullAccess?.() === true,
       status: () => ({ capabilities: init.capabilities, limits: [] }),
       runtime: () => runtime,
       ensureReady: async () => runtime,
@@ -9329,6 +9329,248 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     expect(setModeMock).toHaveBeenCalledWith('syn-2', 'auto')
     await sessions.flush()
     await optionsStore.flush()
+  })
+
+  it('lets unranked top-level owners start ranked targets in Full access unless in plan mode', async () => {
+    const repo = path.join(dir, 'repo-unranked-owner')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db } = await createMultiHarnessFixture()
+
+    const parent = await sessions.create({ agentId: 'opencode', projectPath: repo })
+    await sessions.open(parent.id)
+    // OpenCode fixture starts in `plan`, so switch to `build` first to verify non-planning owner flow.
+    await sessions.setConfigOption(parent.id, 'mode', 'build')
+    const fullChildId = await sessions.startFromTool(parent.id, {
+      agentId: 'claude-code',
+      mode: 'bypassPermissions',
+      prompt: 'audit in full access',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(fullChildId))?.id).toBe('bypassPermissions'),
+    )
+
+    // Switching OpenCode to `plan` clamps its derived Claude Code child down to rank 1 (`default`).
+    await sessions.setConfigOption(parent.id, 'mode', 'plan')
+    const plannedChildId = await sessions.startFromTool(parent.id, {
+      agentId: 'claude-code',
+      mode: 'bypassPermissions',
+      prompt: 'should be clamped',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(plannedChildId))?.id).toBe('default'),
+    )
+
+    await sessions.flush()
+    await optionsStore.flush()
+    db.close()
+  })
+
+  it('inherits workflow step permissionPolicy ceiling (including Full access) for startFromTool without widening', async () => {
+    const repo = path.join(dir, 'repo-step-inherit')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db } = await createMultiHarnessFixture()
+
+    const fullStep = await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'full-access' },
+      prompt: 'run step in full access',
+      title: 'Full step',
+      task: { taskId: 'task-1', stepId: 's1', roundId: 'r1' },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(fullStep.id))?.id).toBe('bypassPermissions'),
+    )
+
+    const childOfFull = await sessions.startFromTool(fullStep.id, {
+      agentId: 'codex',
+      prompt: 'helper under full-access step',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(childOfFull))?.id).toBe('agent-full-access'),
+    )
+
+    // A step capped at accept-edits must clamp requested bypassPermissions down to acceptEdits.
+    const editStep = await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'accept-edits' },
+      prompt: 'run step in accept-edits',
+      title: 'Edit step',
+      task: { taskId: 'task-2', stepId: 's1', roundId: 'r1' },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(editStep.id))?.id).toBe('acceptEdits'),
+    )
+
+    const childOfEdit = await sessions.startFromTool(editStep.id, {
+      agentId: 'claude-code',
+      mode: 'bypassPermissions',
+      prompt: 'try escalate',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(childOfEdit))?.id).toBe('acceptEdits'),
+    )
+
+    await sessions.flush()
+    await optionsStore.flush()
+    db.close()
+  })
+
+  it('applies Routine permissionMode and allowSubsessions while keeping scope-gated routines sandboxed (#2885)', async () => {
+    const repo = path.join(dir, 'repo-routine-perm')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db } = await createMultiHarnessFixture()
+
+    const fullRoutine = await sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'nightly full access run',
+      routine: { routineId: 'r-full', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+      scope: { level: 'commands', web: false },
+      mode: 'default',
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(fullRoutine.id))?.id).toBe('bypassPermissions'),
+    )
+    expect(sessions.sessionInfo(fullRoutine.id)?.routineAllowSubsessions).toBe(true)
+
+    const routineChild = await sessions.startFromTool(fullRoutine.id, {
+      agentId: 'codex',
+      prompt: 'routine helper',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(routineChild))?.id).toBe('agent-full-access'),
+    )
+
+    // A scope-gated routine (no explicit permissionMode) with allowSubsessions still keeps its child
+    // inside the routine scope sandbox and never grants Full access.
+    const scopedRoutine = await sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'scoped run',
+      routine: { routineId: 'r-scope', runId: 'run-2', trigger: 'manual', scheduledFor: null },
+      scope: { level: 'read', web: false },
+      mode: 'default',
+      permissionMode: null,
+      allowSubsessions: true,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(scopedRoutine.id))?.id).toBe('default'),
+    )
+
+    const scopedChild = await sessions.startFromTool(scopedRoutine.id, {
+      agentId: 'claude-code',
+      mode: 'bypassPermissions',
+      prompt: 'try escape scope',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () => expect((await sessions.toolMode(scopedChild))?.id).toBe('default'))
+
+    await sessions.flush()
+    await optionsStore.flush()
+    db.close()
+  })
+
+  it('grants ownerPermissionMode to main-origin bot_work (and its local child) while locking external channel bot_work to scope', async () => {
+    const repo = path.join(dir, 'repo-bot-perm')
+    await mkdir(repo, { recursive: true })
+    const { sessions, optionsStore, db } = await createMultiHarnessFixture()
+
+    const ownerWork = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'owner bot dispatch',
+      title: 'Owner Work',
+      scope: { level: 'edit', web: false },
+      permissionMode: 'full-access',
+      mode: 'bypassPermissions',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-owner',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(ownerWork.sessionId))?.id).toBe('bypassPermissions'),
+    )
+
+    const ownerChild = await sessions.startFromTool(ownerWork.sessionId, {
+      agentId: 'codex',
+      prompt: 'owner bot local child',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(ownerChild))?.id).toBe('agent-full-access'),
+    )
+
+    // External channel bot_work must ignore permissionMode & mode and stay locked to scope.
+    const externalWork = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'external channel dispatch',
+      title: 'Channel Work',
+      scope: { level: 'read', web: false },
+      permissionMode: 'full-access',
+      mode: 'bypassPermissions',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-chan',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'channel',
+      },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(externalWork.sessionId))?.id).toBe('default'),
+    )
+
+    const externalChild = await sessions.startFromTool(externalWork.sessionId, {
+      agentId: 'claude-code',
+      mode: 'bypassPermissions',
+      prompt: 'external channel child attempt',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(externalChild))?.id).toBe('default'),
+    )
+
+    await sessions.flush()
+    await optionsStore.flush()
+    db.close()
   })
 })
 
@@ -10352,7 +10594,10 @@ describe('computerRefusal remote & external bot policy', () => {
       register: () => {},
       unregister: () => {},
       reopen: () => {},
-      newSession: async () => ({ sessionId: `acp-${Math.random().toString(36).slice(2)}`, config: [] }),
+      newSession: async () => ({
+        sessionId: `acp-${Math.random().toString(36).slice(2)}`,
+        config: [],
+      }),
       prompt: async () => {
         await new Promise<void>((resolve) => {
           releaseTurn = resolve

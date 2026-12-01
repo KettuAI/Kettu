@@ -133,7 +133,7 @@ import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-option
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { toolAgentStatus } from './session-tools'
-import { offered } from './started-options'
+import { offered, offeredServiceTierMeta, unrankedModesOf } from './started-options'
 import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
@@ -1908,6 +1908,8 @@ export class AgentHost {
             prompt: params.prompt,
             ...(params.agentId ? { agentId: params.agentId } : {}),
             ...(params.model !== undefined ? { model: params.model } : {}),
+            ...(params.mode !== undefined ? { mode: params.mode } : {}),
+            ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
             worktree: params.worktree === true,
             source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null },
           })
@@ -2650,6 +2652,7 @@ export class AgentHost {
       settings: () => this.settings,
       projects: () => this.projects.list(),
       agents: () => this.agents.statuses(),
+      agentOptions: (agentId) => this.agentOptions.get(agentId),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         createWorkSession: (params) => this.sessions.createBotWorkSession(params),
@@ -6340,18 +6343,33 @@ export class AgentHost {
         ) {
           await this.agents.readFirstOptions(agentId).catch(() => {})
         }
-        const agents = listed.map(({ status, state }) => ({
-          id: status.id,
-          name: status.name,
-          harnessId: status.harnessId,
-          harnessName: status.harnessName,
-          status: state,
-          offersFullAccess: this.agents.offersFullAccess(status.id),
-          ...(startModeIn(this.settings, status.id) !== undefined
-            ? { startMode: startModeIn(this.settings, status.id) }
-            : {}),
-          ...offered(this.agentOptions.get(status.id)),
-        }))
+        const agents = listed.map(({ status, state }) => {
+          const cached = this.agentOptions.get(status.id)
+          const offer = offered(cached)
+          const unranked = unrankedModesOf(cached)
+          const tierMeta = offeredServiceTierMeta(cached)
+          return {
+            id: status.id,
+            name: status.name,
+            harnessId: status.harnessId,
+            harnessName: status.harnessName,
+            status: state,
+            offersFullAccess: this.agents.offersFullAccess(status.id),
+            ...(startModeIn(this.settings, status.id) !== undefined
+              ? { startMode: startModeIn(this.settings, status.id) }
+              : {}),
+            ...(unranked ? { modes: unranked.modes } : {}),
+            models: offer.models,
+            efforts: offer.efforts,
+            ...(tierMeta
+              ? {
+                  serviceTiers: tierMeta.tiers,
+                  serviceTierOptionId: tierMeta.optionId,
+                  serviceTierOptionType: tierMeta.type,
+                }
+              : {}),
+          }
+        })
         const roles = (await this.roles.list()).map((role) => ({
           id: role.ref,
           name: role.title,
@@ -7117,16 +7135,20 @@ export class AgentHost {
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) =>
         memoryCall(() => sessions.undoMemory(sessionId, entryId)),
-      'sessions.answerSshAccess': (
-        { sessionId, entryId, decision, durationMinutes },
-        { device },
-      ) =>
+      'sessions.answerSshAccess': ({ sessionId, entryId, decision, durationMinutes }, { device }) =>
         sessions.answerSshAccess(sessionId, entryId, decision, durationMinutes, fromDevice(device)),
       'sessions.answerSshExec': (
         { sessionId, entryId, decision, canary, canaryAlias },
         { device },
       ) =>
-        sessions.answerSshExec(sessionId, entryId, decision, canary, canaryAlias, fromDevice(device)),
+        sessions.answerSshExec(
+          sessionId,
+          entryId,
+          decision,
+          canary,
+          canaryAlias,
+          fromDevice(device),
+        ),
       'sessions.answerSshRollout': ({ sessionId, entryId, decision }, { device }) =>
         sessions.answerSshRollout(sessionId, entryId, decision, fromDevice(device)),
       'ssh.listLeases': (params) => this.sshTools.leases.listActive(params?.sessionId),

@@ -284,6 +284,30 @@
       "name": "Use the web",
       "description": "Fetch pages and search the web, at any level."
     },
+    "mode": {
+      "name": "Session permission mode",
+      "description": "Override the scope above with a fixed session permission tier; defaults to following the scope.",
+      "botLockedDescription": "Assigned to a Bot, so runs stay bounded by the Bot’s permission scope.",
+      "botLockedLabel": "Controlled by Bot scope",
+      "followScope": "Follow scope above",
+      "followScopeDesc": "Default · governed by the 3 levels and web switch",
+      "ask": "Ask",
+      "askDesc": "Pause for confirmation before edits and commands",
+      "acceptEdits": "Accept edits",
+      "acceptEditsDesc": "Write files automatically; still ask before commands",
+      "auto": "Auto",
+      "autoDesc": "Approve routine actions automatically; ask for risky ones",
+      "fullAccess": "Full access",
+      "fullAccessDesc": "Run all edits and commands without asking",
+      "fullAccessWarning": "Unattended runs will apply edits and run shell commands without asking. If Allow sub-sessions is enabled below, derived sub-sessions can also inherit Full access."
+    },
+    "allowSubsessions": {
+      "name": "Allow sub-sessions",
+      "description": "Let this Routine call start_session to spawn sub-sessions, capped at this Routine’s permission ceiling.",
+      "cardLabel": "Sub-sessions",
+      "allowed": "Allowed",
+      "blocked": "Not allowed"
+    },
     "caption": {
       "claude-code": "Claude Code asks before edits and most commands, so Kettu answers each.",
       "codex": "Codex keeps its own sandbox: Edit the project also runs commands inside the project without asking; leaving the project or reaching the network asks.",

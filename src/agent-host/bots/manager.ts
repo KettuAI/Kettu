@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
-import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import { harnessOf, type AgentId } from '@shared/agents'
 import {
   BOT_DESCRIPTION_CHARS,
@@ -66,6 +66,7 @@ import {
   type BotWorkspaceList,
 } from '@shared/bots'
 import type { BotChannelReplyMode } from '@shared/plugin-bot-channels'
+import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import {
   isPermissionScope,
@@ -82,6 +83,7 @@ import type {
 } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
+import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
 import { BotChannelManager, type BotChannelPluginTransport } from './channels/manager'
 import type { ChannelInboundMessage } from './channels/types'
@@ -110,6 +112,9 @@ export interface BotSessionBridge {
     prompt: string
     title: string
     scope: PermissionScope
+    permissionMode?: WorkflowPermissionMode | null
+    mode?: string | null
+    options?: Record<string, string | boolean>
     worktree: boolean
     bot: BotSessionRef
   }): Promise<{ sessionId: string; branch: string | null }>
@@ -195,6 +200,7 @@ export interface BotManagerDeps {
   settings(): HostSettings
   projects(): readonly Project[]
   agents(): readonly AgentStatus[]
+  agentOptions?(agentId: AgentId): AgentOptions | null
   sessions: BotSessionBridge
   channelPlugins?: BotChannelPluginTransport
   remote?(call: BotRemoteCall): Promise<BotRemoteAnswer>
@@ -219,6 +225,8 @@ export interface DispatchParams {
   prompt: string
   agentId?: AgentId
   model?: string | null
+  mode?: string
+  serviceTier?: string
   scope?: PermissionScope
   worktree?: boolean
   dedupKey?: string | null
@@ -834,6 +842,14 @@ export class BotManager {
       draft.scope && isPermissionScope(draft.scope)
         ? draft.scope
         : { level: 'edit' as const, web: true }
+    if (
+      draft.ownerPermissionMode !== undefined &&
+      draft.ownerPermissionMode !== null &&
+      !isWorkflowPermissionMode(draft.ownerPermissionMode)
+    ) {
+      throw invalidParams('Invalid Bot ownerPermissionMode.')
+    }
+    const ownerPermissionMode = draft.ownerPermissionMode ?? null
     const limits = normalizeBotLimits(draft.limits)
     const channels = draft.channels ? normalizeBotChannels(draft.channels) : undefined
     const roleMarkdown = (draft.roleMarkdown ?? '').slice(0, BOT_ROLE_CHARS)
@@ -853,6 +869,7 @@ export class BotManager {
       targetMode: derivedTargets.targetMode,
       targets: derivedTargets.targets,
       scope,
+      ...(ownerPermissionMode ? { ownerPermissionMode } : {}),
       limits,
       ...(channels && Object.keys(channels).length > 0 ? { channels } : {}),
       paused: false,
@@ -974,6 +991,15 @@ export class BotManager {
     if (changes.scope !== undefined) {
       if (!isPermissionScope(changes.scope)) throw invalidParams('Invalid Bot scope.')
       next.scope = changes.scope
+    }
+    if (changes.ownerPermissionMode !== undefined) {
+      if (changes.ownerPermissionMode === null) {
+        delete next.ownerPermissionMode
+      } else if (isWorkflowPermissionMode(changes.ownerPermissionMode)) {
+        next.ownerPermissionMode = changes.ownerPermissionMode
+      } else {
+        throw invalidParams('Invalid Bot ownerPermissionMode.')
+      }
     }
     if (changes.limits !== undefined) {
       next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
@@ -1887,6 +1913,18 @@ export class BotManager {
       }
     }
 
+    // Only owner-initiated dispatches from `bot_main` may use `ownerPermissionMode` or an
+    // explicit `mode` argument; external channels and routines always stay locked to `scope`.
+    const effectivePermissionMode = fromMain ? (freshBot.ownerPermissionMode ?? null) : null
+    const requestedMode =
+      fromMain && typeof params.mode === 'string' && params.mode.trim() !== ''
+        ? params.mode.trim()
+        : null
+    const requestedServiceTier =
+      typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
+        ? params.serviceTier.trim()
+        : null
+
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -1901,6 +1939,9 @@ export class BotManager {
       agentId,
       model,
       scope,
+      ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+      ...(requestedMode ? { requestedMode } : {}),
+      ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
       worktree: params.worktree === true,
       branch: null,
       sessionId: null,
@@ -1985,8 +2026,24 @@ export class BotManager {
       botHandle: bot.handle,
       sourceKind: request.source.kind,
     }
+    const ownerOnly = request.source.kind === 'main'
+    const launchPermissionMode = ownerOnly ? (request.permissionMode ?? null) : null
+    const launchRequestedMode = ownerOnly ? (request.requestedMode ?? null) : null
     try {
       if (request.targetHostId === null) {
+        const extraOptions: Record<string, string | boolean> = {}
+        if (request.serviceTier) {
+          const meta = offeredServiceTierMeta(this.deps.agentOptions?.(request.agentId) ?? null)
+          if (meta) {
+            const matched = matchServiceTier(meta.tiers, request.serviceTier)
+            if (matched) {
+              extraOptions[meta.optionId] =
+                meta.type === 'boolean' ? matched.id !== 'standard' : matched.id
+            }
+          } else {
+            extraOptions.service_tier = request.serviceTier
+          }
+        }
         const created = await this.deps.sessions.createWorkSession({
           projectPath: request.projectPath,
           agentId: request.agentId,
@@ -1994,6 +2051,9 @@ export class BotManager {
           prompt: request.prompt,
           title: request.title,
           scope: request.scope,
+          ...(launchPermissionMode ? { permissionMode: launchPermissionMode } : {}),
+          ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
+          ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
           worktree: request.worktree,
           bot: botRef,
         })
@@ -2013,6 +2073,9 @@ export class BotManager {
           prompt: request.prompt,
           title: request.title,
           scope: request.scope,
+          ...(launchPermissionMode ? { permissionMode: launchPermissionMode } : {}),
+          ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
+          ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
           worktree: request.worktree,
           bot: botRef,
         })
