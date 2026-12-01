@@ -277,6 +277,7 @@
       "tools_one": "{{count}} tool",
       "tools_other": "{{count}} tools",
       "perTurn": "~{{tokens}} tokens / turn",
+      "perTurnShort": "~{{tokens}}/turn",
       "offHere": "Off for this session",
       "turnOn": "Turn on",
       "signIn": "Sign in",
