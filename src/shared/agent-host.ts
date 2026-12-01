@@ -409,6 +409,8 @@ export interface SessionFindMatch {
   pos: number
   entryId: string
   role: 'user' | 'agent'
+  /** How many matching occurrences appear in this message; absent from older hosts. */
+  occurrences?: number
 }
 
 /** The search index is still being built: sessions done of those it started with. */

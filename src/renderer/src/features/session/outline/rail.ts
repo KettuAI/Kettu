@@ -183,7 +183,7 @@ export interface RowFinds {
  */
 export function findsByRow(
   rows: readonly { entryId: string; pos: number | null }[],
-  matches: readonly { entryId: string; pos: number }[],
+  matches: readonly { entryId: string; pos: number; occurrences?: number }[],
   currentId: string | null,
 ): RowFinds {
   const counts = rows.map(() => 0)
@@ -199,7 +199,7 @@ export function findsByRow(
     }
     const index = own.get(match.entryId) ?? row
     if (index < 0) continue
-    counts[index]!++
+    counts[index]! += Math.max(1, match.occurrences ?? 1)
     first[index] ??= match.entryId
     if (match.entryId === currentId) current = index
   }
