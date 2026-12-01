@@ -109,6 +109,7 @@ import {
 import { useDiscoveredHosts } from './use-discovered'
 import {
   AddHostButton,
+  AutoUpdateSshDaemonsSwitch,
   HostRow,
   HostsLoading,
   HostsNote,
@@ -1444,6 +1445,13 @@ function useDesktopHostsSection(): SectionDef {
       render: () => <HostsLoading />,
     })
   }
+  const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
+  rows.push({
+    id: 'auto-update-ssh-daemons',
+    setting: 'hosts.auto-update-ssh-daemons',
+    group: sshUpdates,
+    render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
+  })
   const relayNodes = status?.relayNodes
   if (relayNodes && (relayNodes.official.length > 0 || relayNodes.own.length > 0)) {
     const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'), {

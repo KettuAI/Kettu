@@ -709,6 +709,7 @@ describe('WebSettings host remote read-only vs writable sync', () => {
       relay: true,
       relayRegions: ['gz-1'],
       relayPreference: 'auto',
+      autoUpdateSshDaemons: false,
       ownRelayEnabled: false,
       ownRelay: null,
       discoverable: false,
@@ -738,7 +739,10 @@ describe('WebSettings host remote read-only vs writable sync', () => {
     const persisted = JSON.parse(storage.getItem('kettu.settings') ?? '{}') as {
       remote?: Record<string, unknown>
     }
-    expect(persisted.remote).toEqual({ relayPreference: 'auto' })
+    expect(persisted.remote).toEqual({
+      relayPreference: 'auto',
+      autoUpdateSshDaemons: false,
+    })
 
     // Every read-only remote setting is rejected locally without sending a host RPC.
     for (const patch of [

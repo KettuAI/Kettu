@@ -54,6 +54,7 @@ function makeSettings(): SettingsFile {
     relay: true,
     relayRegions: ['gz-1'],
     relayPreference: 'auto',
+    autoUpdateSshDaemons: false,
     ownRelayEnabled: true,
     ownRelay: { url: 'https://relay.example.com', pin: null },
     discoverable: true,
@@ -341,9 +342,7 @@ describe('Remote access settings UI trust boundary', () => {
       // Chinese localized copy.
       void i18nMod.i18n.changeLanguage('zh-CN')
       const zhHtml = renderRemoteSection(scope)
-      expect(zhHtml).toContain(
-        '远程访问设置、设备配对和设备管理只能在 Studio Mac 上更改。',
-      )
+      expect(zhHtml).toContain('远程访问设置、设备配对和设备管理只能在 Studio Mac 上更改。')
       expect(zhHtml).toContain('要添加或移除其他设备，请在 Studio Mac 上打开 设置 › 远程访问。')
       expect(zhHtml).not.toContain('role="switch"')
     })
@@ -359,7 +358,9 @@ describe('Remote access settings UI trust boundary', () => {
       expect(html).not.toContain('role="switch"')
 
       const deviceHtml = renderDevicePage(scope, OTHER_DEVICE_ID)
-      expect(deviceHtml).toContain('Manage or remove other devices on Build Linux using the kettu CLI.')
+      expect(deviceHtml).toContain(
+        'Manage or remove other devices on Build Linux using the kettu CLI.',
+      )
       expect(deviceHtml).not.toContain('ui-sg-danger')
     })
 

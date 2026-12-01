@@ -213,4 +213,31 @@ describe('fleet-updates pure model', () => {
     expect(onceRemoteSettled.shouldHoldSelfRestart).toBe(false)
     expect(onceRemoteSettled.overallPhase).toBe('self_ready')
   })
+
+  it('maps a legacy SSH daemon deferring auto-update for busy work to waiting_idle', () => {
+    const waiting = deriveFleetNode(
+      baseInput({
+        id: 'ssh-1',
+        name: 'Build Box',
+        platform: 'linux',
+        currentVersion: '0.1.40',
+        hasSsh: true,
+        hostInfo: {
+          ...baseInput().hostInfo!,
+          version: '0.1.40',
+          updates: false,
+          remoteUpdateFlow: false,
+        },
+        status: null,
+        legacySshWaiting: { targetVersion: '0.1.42', sessions: 2, terminals: 1 },
+      }),
+    )
+    expect(waiting.channel).toBe('ssh')
+    expect(waiting.phase).toBe('waiting_idle')
+    expect(waiting.targetVersion).toBe('0.1.42')
+    expect(waiting.busySessions).toBe(2)
+    expect(waiting.busyTerminals).toBe(1)
+    expect(waiting.canTrigger).toBe(false)
+    expect(waiting.inPrimaryList).toBe(true)
+  })
 })
