@@ -6,6 +6,7 @@ import type { MainToTerminalHost, TerminalHostToMain } from '@shared/host-contro
 import { setLocale, t } from '@shared/hosts-text'
 import { isLocale } from '@shared/locale'
 import { writeLog } from '@shared/log/process-log'
+import type { Platform } from '@shared/platform'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -16,6 +17,7 @@ import { ProjectRegistry } from './projects'
 import { PortServer } from './server'
 import { type PtySpawn, TerminalManager } from './terminals'
 import { listWindowsProcesses } from './windows-busy'
+import { disableWindowsConsoleListKill, killWindowsProcessTree } from './windows-kill'
 
 export interface StartedTerminalHost {
   /**
@@ -42,9 +44,12 @@ function logShell(level: 'info' | 'warn', message: string, data?: Record<string,
   writeLog(level, 'shell', message, data)
 }
 
-async function loadPty(): Promise<PtySpawn> {
+async function loadPty(platform: Platform): Promise<PtySpawn> {
   const pty = await import('node-pty')
-  return (file, args, options) => pty.spawn(file, args, options)
+  return (file, args, options) => {
+    const spawned = pty.spawn(file, args, options)
+    return platform === 'win32' ? disableWindowsConsoleListKill(spawned) : spawned
+  }
 }
 
 export function startTerminalHost(
@@ -66,9 +71,13 @@ export function startTerminalHost(
       appVersion: message.appVersion,
       env: process.env,
       projects,
-      loadPty: options.loadPty ?? loadPty,
+      loadPty: options.loadPty ?? (() => loadPty(message.platform)),
       windowsProcesses:
         message.platform === 'win32' ? () => listWindowsProcesses(process.env) : undefined,
+      killWindowsTree:
+        message.platform === 'win32'
+          ? (pid) => killWindowsProcessTree(pid, process.env)
+          : undefined,
       warn,
       log: logShell,
       isDevicePort: (port) => server?.isDevice(port) ?? false,

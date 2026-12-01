@@ -2186,3 +2186,112 @@ describe('Browser window-availability guard in windowless sessions (#3383)', () 
     expect('result' in navRes).toBe(true)
   })
 })
+
+describe('BrowserViews session teardown on archive or end (#3326)', () => {
+  it('closes all tabs, emits empty state, and runs ended/removed callbacks for ended sessions only', async () => {
+    const states: BrowserState[] = []
+    const ended: string[] = []
+    const removed: string[] = []
+    const removeChildView = vi.fn()
+    const fakeWindow = {
+      isDestroyed: () => false,
+      contentView: { addChildView: vi.fn(), removeChildView },
+      webContents: { focus: vi.fn() },
+    }
+    const views = new BrowserViews({
+      window: () => fakeWindow as never,
+      send: (state) => states.push(state),
+      control: () => IDLE_CONTROL,
+      ended: (sessionId) => ended.push(sessionId),
+      removed: (sessionId) => removed.push(sessionId),
+      settings: () => ({ appearance: { zoom: 1 } }) as never,
+      themes: () => ({}) as never,
+      origins: {
+        read: () => ({}),
+        write: async () => {},
+      } as never,
+    })
+
+    views.show('s-child')
+    views.setBounds('s-child', WIDE_PANE)
+    await views.load('s-child', 'http://localhost:3000/a')
+    views.newTab('s-child')
+    views.navigate('s-child', 'http://localhost:3000/b')
+
+    views.show('s-parent')
+    views.setBounds('s-parent', WIDE_PANE)
+    await views.load('s-parent', 'http://localhost:3000/parent')
+
+    expect(createdViews).toHaveLength(3)
+    const [childViewA, childViewB, parentView] = createdViews
+    states.length = 0
+
+    views.endSessions(['s-child', 's-unknown'])
+
+    expect(childViewA!.webContents.isDestroyed()).toBe(true)
+    expect(childViewB!.webContents.isDestroyed()).toBe(true)
+    expect(parentView!.webContents.isDestroyed()).toBe(false)
+    expect(removeChildView).toHaveBeenCalledWith(childViewA)
+    expect(removeChildView).toHaveBeenCalledWith(childViewB)
+    expect(removeChildView).not.toHaveBeenCalledWith(parentView)
+    expect(ended).toEqual(['s-child'])
+    expect(removed).toEqual(['s-child'])
+
+    const cleared = states.filter((s) => s.sessionId === 's-child')
+    expect(cleared).toHaveLength(1)
+    expect(cleared[0]).toMatchObject({
+      sessionId: 's-child',
+      tabs: [],
+      selected: null,
+      agentTab: null,
+      page: false,
+      annotating: false,
+    })
+  })
+
+  it('closes tabs and cancels active annotation without emitting stale non-empty state when setSessions drops an ended session', async () => {
+    const states: BrowserState[] = []
+    const ended: string[] = []
+    const removed: string[] = []
+    const fakeWindow = {
+      isDestroyed: () => false,
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      webContents: { focus: vi.fn() },
+    }
+    const views = new BrowserViews({
+      window: () => fakeWindow as never,
+      send: (state) => states.push(state),
+      control: () => IDLE_CONTROL,
+      ended: (sessionId) => ended.push(sessionId),
+      removed: (sessionId) => removed.push(sessionId),
+      settings: () => ({ appearance: { zoom: 1 } }) as never,
+      themes: () => ({}) as never,
+      origins: {
+        read: () => ({}),
+        write: async () => {},
+      } as never,
+    })
+
+    views.show('s-live')
+    views.setBounds('s-live', WIDE_PANE)
+    await views.load('s-live', 'http://localhost:3000/live')
+
+    views.show('s-archived')
+    views.setBounds('s-archived', WIDE_PANE)
+    await views.load('s-archived', 'http://localhost:3000/archived')
+    expect(await views.setAnnotate('s-archived', true)).toBe(true)
+
+    const [liveView, archivedView] = createdViews
+    states.length = 0
+
+    views.setSessions(['s-live'])
+
+    expect(archivedView!.webContents.isDestroyed()).toBe(true)
+    expect(liveView!.webContents.isDestroyed()).toBe(false)
+    expect(ended).toEqual(['s-archived'])
+    expect(removed).toEqual(['s-archived'])
+    expect(states).toEqual([])
+    expect(views.owns(archivedView!.webContents as never)).toBe(false)
+    expect(views.owns(liveView!.webContents as never)).toBe(true)
+  })
+})

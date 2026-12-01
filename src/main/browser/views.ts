@@ -1354,34 +1354,45 @@ export class BrowserViews {
     await this.browserSession.clearCache()
   }
 
+  /** Tears down a session's browser completely and notifies listeners that it ended and was removed. */
+  private removeBrowser(sessionId: string, browser: Browser, notifyState: boolean): void {
+    browser.frozen = false
+    this.cancelFreeze(browser)
+    for (const tab of this.tabsOf(browser)) this.dropTab(tab)
+    browser.strip.clear()
+    this.origins.close(sessionId)
+    this.browsers.delete(sessionId)
+    this.deps.ended?.(sessionId)
+    if (notifyState) this.emit(browser)
+    this.deps.removed?.(sessionId)
+  }
+
   /** Closes every open browser across all sessions (for example once the last app window closes). */
   closeAll(): void {
     for (const [sessionId, browser] of [...this.browsers]) {
-      browser.frozen = false
-      this.cancelFreeze(browser)
-      this.disableBrowserAnnotate(browser, false)
-      for (const tab of this.tabsOf(browser)) this.dropTab(tab)
-      browser.strip.clear()
-      this.origins.close(sessionId)
-      this.browsers.delete(sessionId)
-      this.deps.ended?.(sessionId)
-      this.deps.removed?.(sessionId)
+      this.removeBrowser(sessionId, browser, false)
     }
     this.syncOverlay()
+  }
+
+  /** Closes the browser of every session that was archived or deleted. */
+  endSessions(sessionIds: readonly string[]): void {
+    let changed = false
+    for (const sessionId of sessionIds) {
+      const browser = this.browsers.get(sessionId)
+      if (!browser) continue
+      this.removeBrowser(sessionId, browser, true)
+      changed = true
+    }
+    if (changed) this.syncOverlay()
   }
 
   /** Closes the browser of every session that no longer exists in the renderer's list. */
   setSessions(sessionIds: readonly string[]): void {
     const live = new Set(sessionIds)
-    for (const [sessionId, browser] of this.browsers) {
+    for (const [sessionId, browser] of [...this.browsers]) {
       if (live.has(sessionId)) continue
-      browser.frozen = false
-      this.cancelFreeze(browser)
-      for (const tab of this.tabsOf(browser)) this.dropTab(tab)
-      this.origins.close(sessionId)
-      this.browsers.delete(sessionId)
-      this.deps.ended?.(sessionId)
-      this.deps.removed?.(sessionId)
+      this.removeBrowser(sessionId, browser, false)
     }
     this.syncOverlay()
   }

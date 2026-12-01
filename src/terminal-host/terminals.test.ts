@@ -756,3 +756,135 @@ describe('Windows busy terminal detection', () => {
     expect(await checking).toEqual([])
   })
 })
+
+describe('Windows terminal shutdown and process tree teardown (#3326)', () => {
+  class TrackingFakePty extends FakePty {
+    killCalls = 0
+    override kill(): void {
+      this.killCalls++
+    }
+  }
+
+  function windowsKillHost(killWindowsTree: (pid: number) => Promise<void>) {
+    const ptys: TrackingFakePty[] = []
+    const removed: string[] = []
+    const warnings: string[] = []
+    let nextPid = 4000
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.0.0',
+      env: { SystemRoot: 'C:\\Windows' },
+      projects,
+      findOnPath: async (program) =>
+        program === 'pwsh.exe' ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' : null,
+      loadPty: async () => () => {
+        const pty = new TrackingFakePty(nextPid++)
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: (id) => removed.push(id),
+      },
+      warn: (message) => warnings.push(message),
+      killWindowsTree,
+    })
+    return { manager, ptys, removed, warnings }
+  }
+
+  it('kills the Windows process tree before calling pty.kill on kill() and endSessions()', async () => {
+    const resolvers = new Map<number, () => void>()
+    const killWindowsTree = vi.fn(
+      (pid: number) =>
+        new Promise<void>((resolve) => {
+          resolvers.set(pid, resolve)
+        }),
+    )
+    const { manager, ptys, removed } = windowsKillHost(killWindowsTree)
+
+    const first = await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's-child',
+      cols: 80,
+      rows: 24,
+    })
+    const second = await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's-child',
+      cols: 80,
+      rows: 24,
+    })
+    const keep = await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's-parent',
+      cols: 80,
+      rows: 24,
+    })
+
+    // Closing one terminal starts process-tree teardown synchronously and defers pty.kill until it settles.
+    manager.kill(first.id)
+    expect(removed).toEqual([first.id])
+    expect(killWindowsTree).toHaveBeenCalledWith(ptys[0]!.pid)
+    expect(ptys[0]!.killCalls).toBe(0)
+
+    resolvers.get(ptys[0]!.pid)!()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(ptys[0]!.killCalls).toBe(1)
+
+    // Ending the dispatched child session tears down its remaining terminal and keeps the parent's.
+    manager.endSessions(['s-child'])
+    expect(removed).toEqual([first.id, second.id])
+    expect(killWindowsTree).toHaveBeenCalledWith(ptys[1]!.pid)
+    expect(ptys[1]!.killCalls).toBe(0)
+    expect(ptys[2]!.killCalls).toBe(0)
+
+    resolvers.get(ptys[1]!.pid)!()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(ptys[1]!.killCalls).toBe(1)
+    expect((await manager.list()).map((t) => t.id)).toEqual([keep.id])
+  })
+
+  it('still calls pty.kill and warns when killWindowsTree rejects', async () => {
+    const killWindowsTree = vi.fn(async () => {
+      throw new Error('taskkill failed')
+    })
+    const { manager, ptys, warnings } = windowsKillHost(killWindowsTree)
+    const created = await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+
+    manager.kill(created.id)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(killWindowsTree).toHaveBeenCalledWith(ptys[0]!.pid)
+    expect(ptys[0]!.killCalls).toBe(1)
+    expect(warnings).toHaveLength(1)
+  })
+
+  it('starts process-tree kill and invokes pty.kill synchronously during dispose()', async () => {
+    const killWindowsTree = vi.fn(() => new Promise<void>(() => {}))
+    const { manager, ptys } = windowsKillHost(killWindowsTree)
+    await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+
+    manager.dispose()
+
+    expect(killWindowsTree).toHaveBeenCalledWith(ptys[0]!.pid)
+    expect(ptys[0]!.killCalls).toBe(1)
+  })
+})
