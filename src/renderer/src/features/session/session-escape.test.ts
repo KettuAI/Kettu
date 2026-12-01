@@ -95,6 +95,7 @@ vi.mock('@renderer/features/settings/harness-install', () => ({ useMissingCopy: 
 vi.mock('@renderer/stores/agents', () => ({
   agentName: () => 'Agent',
   agentsOn: () => ({ byId: {} }),
+  isAgentRemoved: () => false,
   useAgentsStore: <T>(selector: (state: Record<string, never>) => T) => selector({}),
 }))
 vi.mock('@renderer/stores/files', () => ({
