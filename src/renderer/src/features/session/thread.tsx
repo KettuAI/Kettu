@@ -55,7 +55,15 @@ import {
   type ViewportScrollFollowState,
 } from './reading-position'
 import { playEntrance } from './thread-entrance'
-import { buildRailProfile, railSignatureOf, sameRailMeta, type ItemRailMeta } from './timeline-rail'
+import {
+  buildRailProfile,
+  diffRailTransitions,
+  railSignatureOf,
+  sameRailMeta,
+  sameRailTransition,
+  type ItemRailMeta,
+  type RailTransition,
+} from './timeline-rail'
 import { TurnStatus } from './turn-status'
 import {
   buildItems,
@@ -169,6 +177,7 @@ interface ThreadItemProps {
   isTail: boolean
   isLatestRun: boolean
   railMeta?: ItemRailMeta
+  railTransition?: RailTransition
 }
 
 function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
@@ -184,6 +193,7 @@ function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
     a.isTail === b.isTail &&
     a.isLatestRun === b.isLatestRun &&
     sameRailMeta(a.railMeta, b.railMeta) &&
+    sameRailTransition(a.railTransition, b.railTransition) &&
     sameItem(a.item, b.item)
   )
 }
@@ -201,22 +211,12 @@ const ThreadItem = memo(function ThreadItem({
   isTail,
   isLatestRun,
   railMeta,
+  railTransition,
 }: ThreadItemProps) {
   const isChained = Boolean(railMeta?.chain)
   const isInterim = Boolean(railMeta?.interim)
-  const rendered = !gapPlaceholder && virtualizedHeight === null
-  // Historical chained nodes mount settled; a lone tool/run/git node that gains a neighbor live
-  // animates right, pops its dot, and draws the connecting rail just like intermediate text.
-  const [seenUnchained, setSeenUnchained] = useState(!isChained)
-  const [animateChain, setAnimateChain] = useState(false)
-  if (rendered) {
-    if (!isChained && (!seenUnchained || animateChain)) {
-      if (!seenUnchained) setSeenUnchained(true)
-      if (animateChain) setAnimateChain(false)
-    } else if (isChained && !isInterim && seenUnchained && !animateChain) {
-      setAnimateChain(true)
-    }
-  }
+  const promote = isChained && Boolean(railTransition?.promote)
+  const follow = railTransition?.follow ?? null
   if (gapPlaceholder) {
     return (
       <MessageScrollerItem
@@ -248,7 +248,8 @@ const ThreadItem = memo(function ThreadItem({
       messageId={item.key}
       data-reply-key={replyKey ?? undefined}
       data-rail-chain={isChained ? 'true' : undefined}
-      data-rail-chain-animate={isChained && !isInterim && animateChain ? 'true' : undefined}
+      data-rail-chain-animate={promote && !isInterim ? 'true' : undefined}
+      data-rail-follow={follow !== null ? String(follow) : undefined}
       data-rail-head={isChained ? railMeta?.headTone : undefined}
       data-rail-tail={isChained ? railMeta?.tailTone : undefined}
       data-rail-prev={railMeta?.prevTone ?? undefined}
@@ -257,6 +258,7 @@ const ThreadItem = memo(function ThreadItem({
       data-rail-interim={isInterim ? 'true' : undefined}
       data-rail-git={isChained && railMeta?.gitEvent ? 'true' : undefined}
       data-rail-permission={isChained && railMeta?.permission ? 'true' : undefined}
+      data-rail-card={isChained && railMeta?.card ? 'true' : undefined}
       data-rail-pt={isChained ? railPt : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
@@ -305,6 +307,18 @@ const ThreadItem = memo(function ThreadItem({
           projectPath={projectPath}
           agentName={agentName}
         />
+      ) : railMeta?.card ? (
+        <div className="ks-rail-card min-w-0">
+          <Entry
+            sessionId={sessionId}
+            entryId={item.id}
+            endId={item.endId}
+            projectPath={projectPath}
+            agentName={agentName}
+            interim={false}
+            interimAnimate={false}
+          />
+        </div>
       ) : (
         <Entry
           sessionId={sessionId}
@@ -313,6 +327,7 @@ const ThreadItem = memo(function ThreadItem({
           projectPath={projectPath}
           agentName={agentName}
           interim={Boolean(railMeta?.interim)}
+          interimAnimate={promote && isInterim}
         />
       )}
     </MessageScrollerItem>
@@ -593,6 +608,78 @@ function spacing(item: Item, previous: Item): string {
   return 'pt-3.5'
 }
 
+const RAIL_TRANSITION_MS = 1100
+const EMPTY_RAIL_TRANSITIONS: ReadonlyMap<string, RailTransition> = new Map()
+const EMPTY_RAIL_PROMOTING: ReadonlySet<string> = new Set()
+
+interface RailAnimState {
+  scope: string
+  prevChain: ReadonlyMap<string, boolean>
+  active: ReadonlyMap<string, RailTransition>
+  promoting: ReadonlySet<string>
+  wave: number
+}
+
+function chainSnapshotOf(
+  items: readonly Item[],
+  profile: readonly ItemRailMeta[] | null,
+): Map<string, boolean> {
+  const map = new Map<string, boolean>()
+  for (let i = 0; i < items.length; i++) map.set(items[i]!.key, Boolean(profile?.[i]?.chain))
+  return map
+}
+
+function useRailTransitions(
+  sessionId: string,
+  timelineRail: boolean,
+  items: readonly Item[],
+  profile: readonly ItemRailMeta[] | null,
+): ReadonlyMap<string, RailTransition> {
+  const scope = `${sessionId}:${timelineRail ? '1' : '0'}`
+  const [anim, setAnim] = useState<RailAnimState>(() => ({
+    scope,
+    prevChain: chainSnapshotOf(items, profile),
+    active: EMPTY_RAIL_TRANSITIONS,
+    promoting: EMPTY_RAIL_PROMOTING,
+    wave: 0,
+  }))
+
+  if (anim.scope !== scope) {
+    setAnim({
+      scope,
+      prevChain: chainSnapshotOf(items, profile),
+      active: EMPTY_RAIL_TRANSITIONS,
+      promoting: EMPTY_RAIL_PROMOTING,
+      wave: 0,
+    })
+  } else if (timelineRail && profile) {
+    const diff = diffRailTransitions(items, profile, anim.prevChain, anim.active, anim.promoting)
+    if (diff.changed) {
+      setAnim({
+        scope,
+        prevChain: diff.nextChain,
+        active: diff.nextActive,
+        promoting: diff.nextPromoting,
+        wave: diff.started ? anim.wave + 1 : anim.wave,
+      })
+    }
+  }
+
+  useEffect(() => {
+    if (anim.active.size === 0) return
+    const timer = window.setTimeout(() => {
+      setAnim((curr) =>
+        curr.wave === anim.wave
+          ? { ...curr, active: EMPTY_RAIL_TRANSITIONS, promoting: EMPTY_RAIL_PROMOTING }
+          : curr,
+      )
+    }, RAIL_TRANSITION_MS)
+    return () => window.clearTimeout(timer)
+  }, [anim.wave, anim.active.size])
+
+  return timelineRail ? anim.active : EMPTY_RAIL_TRANSITIONS
+}
+
 export const Thread = memo(function Thread({
   sessionId,
   projectPath,
@@ -627,6 +714,7 @@ export const Thread = memo(function Thread({
     if (!timelineRail) return null
     return buildRailProfile(items, useThreadsStore.getState().replicas[sessionId]?.state?.byId)
   }, [timelineRail, items, railSig, sessionId])
+  const railTransitions = useRailTransitions(sessionId, timelineRail, items, railProfile)
   const statusLast = useMemo(() => items.at(-1)?.type === 'status', [items])
   const replies = useMemo(() => replyKeys(items), [items])
   // Another session's footer may share a key, so a switch made from the keyboard starts clear.
@@ -1146,6 +1234,7 @@ export const Thread = memo(function Thread({
                     isTail={isTail}
                     isLatestRun={isLatestRun}
                     railMeta={railProfile ? railProfile[index] : undefined}
+                    railTransition={railTransitions.get(item.key)}
                   />
                 )
               })}

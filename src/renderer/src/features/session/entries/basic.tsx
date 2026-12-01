@@ -66,6 +66,8 @@ export interface EntryProps {
   entryId: string
   /** True when the beta semantic rail links this agent entry before trailing tool or git work. */
   interim?: boolean
+  /** True during the live transition when this reply shifts right onto the beta rail. */
+  interimAnimate?: boolean
 }
 
 export const UserEntry = memo(function UserEntry({
@@ -183,6 +185,7 @@ export const AgentEntry = memo(function AgentEntry({
   sessionId,
   entryId,
   interim = false,
+  interimAnimate = false,
 }: EntryProps) {
   const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'agent')
@@ -192,15 +195,6 @@ export const AgentEntry = memo(function AgentEntry({
   // dots, for the label to fade out when it is done.
   const [wrote, setWrote] = useState(writing)
   if (writing && !wrote) setWrote(true)
-  // Historical intermediate messages mount settled; live ones animate into the rail once trailing work arrives.
-  const [seenNonInterim, setSeenNonInterim] = useState(!interim)
-  const [animateInterim, setAnimateInterim] = useState(false)
-  if (!interim && (!seenNonInterim || animateInterim)) {
-    if (!seenNonInterim) setSeenNonInterim(true)
-    if (animateInterim) setAnimateInterim(false)
-  } else if (interim && seenNonInterim && !animateInterim) {
-    setAnimateInterim(true)
-  }
   if (!entry) return null
   // Legacy threads recorded before host-side interception kept agy's inline warnings as agent text.
   const inlineWarning =
@@ -223,7 +217,7 @@ export const AgentEntry = memo(function AgentEntry({
       data-agent-message=""
       data-entry-id={entryId}
       data-interim={interim ? 'true' : undefined}
-      data-interim-animate={interim && animateInterim ? 'true' : undefined}
+      data-interim-animate={interim && interimAnimate ? 'true' : undefined}
     >
       <AIAnswer
         sources={NO_SOURCES}

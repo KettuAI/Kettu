@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ThreadEntry, ThreadState } from '@shared/thread'
 import { buildItems, signatureOf, withoutHidden } from './thread-items'
-import { buildRailProfile, isGitCommand } from './timeline-rail'
+import { buildRailProfile, diffRailTransitions, isGitCommand } from './timeline-rail'
 
 function user(id: string): ThreadEntry {
   return { kind: 'user', id, content: [{ type: 'text', text: 'hi' }] }
@@ -35,6 +35,37 @@ function git(id: string): ThreadEntry {
     id,
     event: 'branch',
     branch: 'feat/demo',
+  }
+}
+
+function artifact(id: string): ThreadEntry {
+  return {
+    kind: 'artifact',
+    id,
+    artifactId: 'art_demo',
+    title: 'Verification report',
+    action: 'update',
+    version: 5,
+    writes: 1,
+    after: null,
+  }
+}
+
+function compaction(id: string): ThreadEntry {
+  return {
+    kind: 'compaction',
+    id,
+    status: 'completed',
+    summary: 'Compacted earlier messages.',
+  }
+}
+
+function notice(id: string): ThreadEntry {
+  return {
+    kind: 'notice',
+    id,
+    severity: 'info',
+    title: 'Heads up',
   }
 }
 
@@ -210,5 +241,165 @@ describe('timeline rail profile', () => {
       headTone: 'error',
       tailTone: 'error',
     })
+  })
+
+  it('sequences upstream unchained->chained promotions ahead of newly arrived downstream items', () => {
+    const step1 = profileFor([user('u1'), tool('t1', { status: 'failed' })], true)
+    const baseChain = new Map(step1.items.map((item, i) => [item.key, step1.profile[i]!.chain]))
+    expect(baseChain.get('run:t1')).toBe(false)
+
+    // Two downstream nodes arrive together: lone tool promotes first, then mid text (1) and git (2).
+    const step2 = profileFor(
+      [user('u1'), tool('t1', { status: 'failed' }), agent('a1', 'Fixing'), git('g1')],
+      true,
+    )
+    const d1 = diffRailTransitions(step2.items, step2.profile, baseChain, new Map(), new Set())
+    expect(d1.started).toBe(true)
+    expect(d1.nextActive.get('run:t1')).toEqual({ promote: true, follow: null })
+    expect(d1.nextActive.get('a1')).toEqual({ promote: false, follow: 1 })
+    expect(d1.nextActive.get('g1')).toEqual({ promote: false, follow: 2 })
+
+    // Once the animation window clears, later arrivals appear immediately without waiting.
+    const step3 = profileFor(
+      [
+        user('u1'),
+        tool('t1', { status: 'failed' }),
+        agent('a1', 'Fixing'),
+        git('g1'),
+        tool('t2', { toolKind: 'read' }),
+      ],
+      true,
+    )
+    const d2 = diffRailTransitions(step3.items, step3.profile, d1.nextChain, new Map(), new Set())
+    expect(d2.started).toBe(false)
+    expect(d2.nextActive.get('run:t2')).toBeUndefined()
+
+    // Separate turn chains never bleed promotion delays into each other, while a newly arrived
+    // trailing final reply in the same turn waits behind the newly linked work above it.
+    const multiTurn1 = profileFor([user('u1'), agent('a1', 'Checking')], true)
+    const multiBase = new Map(
+      multiTurn1.items.map((item, i) => [item.key, multiTurn1.profile[i]!.chain]),
+    )
+    const multiTurn2 = profileFor(
+      [
+        user('u1'),
+        agent('a1', 'Checking'),
+        tool('t1'),
+        agent('a_end', 'Done'),
+        user('u2'),
+        tool('t2'),
+        git('g2'),
+      ],
+      true,
+    )
+    const d3 = diffRailTransitions(
+      multiTurn2.items,
+      multiTurn2.profile,
+      multiBase,
+      new Map(),
+      new Set(),
+    )
+    expect(d3.nextActive.get('a1')).toEqual({ promote: true, follow: null })
+    expect(d3.nextActive.get('run:t1')).toEqual({ promote: false, follow: 1 })
+    expect(d3.nextActive.get('a_end')).toEqual({ promote: false, follow: 2 })
+    expect(d3.nextActive.get('run:t2')).toBeUndefined()
+    expect(d3.nextActive.get('g2')).toBeUndefined()
+  })
+
+  it('links mid-turn artifact and interactive cards with neutral solid dots without breaking the chain', () => {
+    const linked = profileFor([
+      user('u1'),
+      tool('t1', { toolKind: 'execute', rawInput: 'python3 verify.py' }),
+      tool('t2', { toolKind: 'execute', rawInput: 'mkdir -p .verify-tmp' }),
+      artifact('art1'),
+      tool('t3', { toolKind: 'execute', rawInput: 'pnpm typecheck' }),
+      tool('t4', { toolKind: 'execute', rawInput: 'pnpm build' }),
+      agent('a1', 'All checks passed'),
+    ])
+    const run1 = linked.items.findIndex((i) => i.type === 'run' && i.ids.includes('t1'))
+    const artIdx = linked.items.findIndex((i) => i.type === 'entry' && i.id === 'art1')
+    const run2 = linked.items.findIndex((i) => i.type === 'run' && i.ids.includes('t3'))
+    const a1 = linked.items.findIndex((i) => i.type === 'entry' && i.id === 'a1')
+
+    expect(linked.profile[run1]).toMatchObject({
+      chain: true,
+      prevTone: null,
+      nextTone: 'neutral',
+    })
+    expect(linked.profile[artIdx]).toMatchObject({
+      chain: true,
+      card: true,
+      headTone: 'neutral',
+      tailTone: 'neutral',
+      prevTone: 'blue',
+      nextTone: 'blue',
+    })
+    expect(linked.profile[run2]).toMatchObject({
+      chain: true,
+      prevTone: 'neutral',
+      nextTone: null,
+    })
+    expect(linked.profile[a1]).toMatchObject({ chain: false, interim: false })
+
+    // Agent text before an artifact card promotes to interim, while a lone artifact stays unchained.
+    const textThenCard = profileFor([user('u1'), agent('a1', 'Updating report'), artifact('art1')])
+    expect(textThenCard.profile[1]).toMatchObject({
+      chain: true,
+      interim: true,
+      nextTone: 'neutral',
+    })
+    expect(textThenCard.profile[2]).toMatchObject({
+      chain: true,
+      card: true,
+      prevTone: 'neutral',
+      nextTone: null,
+    })
+
+    const loneCard = profileFor([user('u1'), artifact('art1'), agent('a1', 'Done')])
+    expect(loneCard.profile[1]).toMatchObject({
+      chain: false,
+      card: true,
+      prevTone: null,
+      nextTone: null,
+    })
+
+    // Answered question cards (char 'r' with result.questions) link as neutral cards, not PermissionEntry.
+    const answeredQ = profileFor([
+      user('u1'),
+      tool('t1'),
+      tool('q1', {
+        permissionResult: {
+          optionId: 'opt-1',
+          kind: 'allow_once',
+          name: 'Yes',
+          questions: [{ question: 'Proceed?', answered: true, answer: 'Yes' }],
+        },
+      }),
+    ])
+    const qIdx = answeredQ.items.findIndex((i) => i.type === 'entry' && i.id === 'q1')
+    expect(answeredQ.profile[qIdx]).toMatchObject({
+      chain: true,
+      card: true,
+      permission: false,
+      headTone: 'neutral',
+      tailTone: 'neutral',
+      prevTone: 'blue',
+    })
+
+    // Compaction and notice entries remain section dividers and still break the rail.
+    const broken = profileFor([
+      user('u1'),
+      tool('t1'),
+      compaction('c1'),
+      tool('t2'),
+      notice('n1'),
+      tool('t3'),
+    ])
+    const r1 = broken.items.findIndex((i) => i.type === 'run' && i.ids.includes('t1'))
+    const r2 = broken.items.findIndex((i) => i.type === 'run' && i.ids.includes('t2'))
+    const r3 = broken.items.findIndex((i) => i.type === 'run' && i.ids.includes('t3'))
+    expect(broken.profile[r1]!.chain).toBe(false)
+    expect(broken.profile[r2]!.chain).toBe(false)
+    expect(broken.profile[r3]!.chain).toBe(false)
   })
 })

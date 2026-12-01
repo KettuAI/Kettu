@@ -2,6 +2,14 @@ import { parseAgyInlineWarning, type ThreadEntry } from '@shared/thread'
 import type { Item } from './thread-items'
 
 export type RailTone = 'blue' | 'error' | 'git' | 'neutral'
+export type RailFollowRank = 1 | 2 | 3
+
+export interface RailTransition {
+  /** Item just transitioned live from unchained (no dot) onto the rail. */
+  promote: boolean
+  /** Newly mounted downstream chained item waiting for an upstream promoted dot & line to connect. */
+  follow: RailFollowRank | null
+}
 
 export interface ItemRailMeta {
   chain: boolean
@@ -12,6 +20,8 @@ export interface ItemRailMeta {
   interim: boolean
   gitEvent: boolean
   permission: boolean
+  /** Mid-turn event or artifact card linked with a solid neutral dot on the 8 px rail. */
+  card: boolean
   /** Tail tone taken by a multi-step RunGroup when expanded (used by CSS `:has([data-open])`). */
   runLastTone: RailTone | null
 }
@@ -25,7 +35,63 @@ const EMPTY_META: ItemRailMeta = {
   interim: false,
   gitEvent: false,
   permission: false,
+  card: false,
   runLastTone: null,
+}
+
+const RAIL_CARD_KINDS: ReadonlySet<ThreadEntry['kind']> = new Set([
+  'artifact',
+  'subagent',
+  'session_started',
+  'genui',
+  'browser_origin',
+  'device_access',
+  'surface_access',
+  'computer_app',
+  'computer_setup',
+  'project_mcp',
+  'project_hooks',
+  'problem_report',
+  'market_publish',
+  'settings_change',
+  'routine_change',
+  'mcp_change',
+  'bot_change',
+  'bot_target_access',
+  'bot_dispatch',
+  'bot_handoff',
+  'control_ask',
+  'control_note',
+  'task_delivery',
+  'plugin_denial',
+  'remote_delegation',
+  'ssh_access',
+  'ssh_exec',
+  'ssh_alert',
+])
+
+/**
+ * Tool entries rendered by `ToolCard` as their own mid-turn card (Question, Plan, Elicitation)
+ * rather than `PermissionEntry`, even while waiting (`w`) or answered (`r`).
+ */
+function isStandaloneToolCard(entry: ThreadEntry | undefined): boolean {
+  if (entry?.kind !== 'tool') return false
+  const perm = entry.permission
+  if (perm?.plan || perm?.elicitation || perm?.questions) return true
+  if (entry.question !== undefined || entry.planVersion !== undefined || entry.elicitation) {
+    return true
+  }
+  const res = entry.permissionResult
+  return typeof res === 'object' && res !== null && res.questions !== undefined
+}
+
+/** Mid-turn event, artifact, or interactive card that stays linked on the rail with a neutral dot. */
+function isRailCardEntry(entry: ThreadEntry | undefined, char: string): boolean {
+  if (!entry) return false
+  if (isStandaloneToolCard(entry)) return true
+  if (char !== 'o') return false
+  if (entry.kind === 'tool' || entry.kind === 'memory') return true
+  return RAIL_CARD_KINDS.has(entry.kind)
 }
 
 const GIT_MUTATING_CMD =
@@ -81,7 +147,9 @@ export function railSignatureOf(
       out += ';'
     } else if (item.type === 'entry') {
       const entry = byId[item.id]
-      if (item.char === 'w' || item.char === 'r') {
+      if (isRailCardEntry(entry, item.char)) {
+        out += 'c;'
+      } else if (item.char === 'w' || item.char === 'r') {
         const head = isDeniedPermission(entry) ? 'e' : 'b'
         out += `P:${head}${entryTone(entry)[0]};`
       } else if (entry?.kind === 'git') {
@@ -113,8 +181,10 @@ export function buildRailProfile(
     const item = items[index]!
     if (item.type === 'run' || item.type === 'group') return true
     if (item.type !== 'entry') return false
+    const entry = byId?.[item.id]
+    if (isRailCardEntry(entry, item.char)) return true
     if (item.char === 'w' || item.char === 'r') return true
-    return byId?.[item.id]?.kind === 'git'
+    return entry?.kind === 'git'
   }
 
   const isCandidateAgent = (index: number): boolean => {
@@ -153,12 +223,17 @@ export function buildRailProfile(
         }
       } else if (item.type === 'entry') {
         const entry = byId?.[item.id]
-        const tone = entryTone(entry)
-        if (item.char === 'w' || item.char === 'r') {
+        if (isRailCardEntry(entry, item.char)) {
+          meta.card = true
+          meta.headTone = 'neutral'
+          meta.tailTone = 'neutral'
+        } else if (item.char === 'w' || item.char === 'r') {
+          const tone = entryTone(entry)
           meta.permission = true
           meta.headTone = isDeniedPermission(entry) ? 'error' : 'blue'
           meta.tailTone = tone
         } else {
+          const tone = entryTone(entry)
           meta.headTone = tone
           meta.tailTone = tone
           meta.gitEvent = entry?.kind === 'git'
@@ -214,6 +289,109 @@ export function sameRailMeta(a: ItemRailMeta | undefined, b: ItemRailMeta | unde
     a.interim === b.interim &&
     a.gitEvent === b.gitEvent &&
     a.permission === b.permission &&
+    a.card === b.card &&
     a.runLastTone === b.runLastTone
   )
+}
+
+export function sameRailTransition(
+  a: RailTransition | undefined,
+  b: RailTransition | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.promote === b.promote && a.follow === b.follow
+}
+
+/**
+ * Compares the latest rail profile against the previously committed chain map so only live
+ * unchained -> chained promotions animate, and any newly arrived downstream items in the same
+ * contiguous chain wait for the upstream dot and connecting line before appearing.
+ */
+export function diffRailTransitions(
+  items: readonly Item[],
+  profile: readonly ItemRailMeta[] | null,
+  prevChain: ReadonlyMap<string, boolean>,
+  active: ReadonlyMap<string, RailTransition>,
+  promoting: ReadonlySet<string>,
+): {
+  nextChain: Map<string, boolean>
+  nextActive: Map<string, RailTransition>
+  nextPromoting: Set<string>
+  changed: boolean
+  started: boolean
+} {
+  const nextChain = new Map<string, boolean>()
+  const nextActive = new Map<string, RailTransition>()
+  const nextPromoting = new Set<string>()
+  let changed = prevChain.size !== items.length
+  let started = false
+
+  for (let i = 0; i < items.length; i++) {
+    const key = items[i]!.key
+    const now = Boolean(profile?.[i]?.chain)
+    const was = prevChain.get(key)
+    nextChain.set(key, now)
+    if (was !== now) changed = true
+
+    if (!now) {
+      const existing = active.get(key)
+      if (existing?.follow) nextActive.set(key, existing)
+      continue
+    }
+    if (was === false) {
+      nextActive.set(key, { promote: true, follow: null })
+      nextPromoting.add(key)
+      started = true
+    } else {
+      const existing = active.get(key)
+      if (existing) nextActive.set(key, existing)
+      if (promoting.has(key)) nextPromoting.add(key)
+    }
+  }
+
+  let waveActive = false
+  let rank = 0
+  for (let i = 0; i < items.length; i++) {
+    const key = items[i]!.key
+    const now = Boolean(profile?.[i]?.chain)
+    if (!now) {
+      // Keep newly arrived trailing answer/footer items in the same turn behind the active wave
+      // so they never pop in ahead of the chained nodes connecting above them.
+      const item = items[i]!
+      const isTrailingAnswer = item.type === 'reply' || (item.type === 'entry' && item.char === 'a')
+      if (waveActive && isTrailingAnswer) {
+        const existing = nextActive.get(key)
+        if (existing?.follow) {
+          rank = Math.max(rank, existing.follow)
+          continue
+        }
+        if (prevChain.get(key) === undefined) {
+          rank = Math.min(3, rank + 1)
+          nextActive.set(key, { promote: false, follow: rank as RailFollowRank })
+          started = true
+          continue
+        }
+      }
+      waveActive = false
+      rank = 0
+      continue
+    }
+    if (nextPromoting.has(key)) {
+      waveActive = true
+      continue
+    }
+    const existing = nextActive.get(key)
+    if (existing?.follow) {
+      rank = Math.max(rank, existing.follow)
+      continue
+    }
+    if (waveActive && prevChain.get(key) === undefined) {
+      rank = Math.min(3, rank + 1)
+      nextActive.set(key, { promote: false, follow: rank as RailFollowRank })
+      started = true
+    }
+  }
+
+  return { nextChain, nextActive, nextPromoting, changed, started }
 }
