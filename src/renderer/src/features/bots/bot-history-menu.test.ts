@@ -120,6 +120,7 @@ vi.mock('react-i18next', () => ({
 }))
 
 vi.mock('@renderer/lib/host', () => ({
+  artifactHost: () => null,
   host: vi.fn(async () => []),
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }))
