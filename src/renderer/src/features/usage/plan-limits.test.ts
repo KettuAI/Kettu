@@ -336,28 +336,6 @@ describe('PlanLimits header notice copy (#3444)', () => {
     )
   })
 
-  it('uses settings antigravityLimitsOff fallback when an older host omits limitsOff on status', () => {
-    seedHostAgents(null, [
-      makeAgent({
-        id: 'antigravity',
-        name: 'Google Antigravity',
-        limits: [],
-        capabilities: { ...makeAgent().capabilities, reports: false },
-      }),
-    ])
-    useSettingsStore.setState({
-      settings: {
-        ...DEFAULT_SETTINGS,
-        usage: { ...DEFAULT_SETTINGS.usage, antigravityLimitsOff: ['antigravity'] },
-      },
-      loaded: true,
-    })
-
-    const html = renderToStaticMarkup(createElement(PlanLimits, { used: { '': ['antigravity'] } }))
-    expect(html).toContain(enUsage.limits.limitsOff.replace('{{name}}', 'Google Antigravity'))
-    expect(html).not.toContain('report plan usage')
-  })
-
   it('keeps genuinely unsupported harnesses under limits.notReported and separates turned-off agents', () => {
     seedHostAgents(null, [
       makeAgent({

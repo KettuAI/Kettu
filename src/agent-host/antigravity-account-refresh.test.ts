@@ -194,7 +194,7 @@ async function setupAntigravityHarness(options: {
   writeLogOnUsage?: boolean
   writeLogOnProbe?: boolean
   writeLogOnAuthenticate?: boolean
-  timings?: { antigravityLimitsMs?: number }
+  timings?: { limitsMs?: number }
   withWorkAgent?: boolean
   workInitial?: SimulatedAccount
 }) {
@@ -336,7 +336,7 @@ async function setupAntigravityHarness(options: {
     idleSessions: DEFAULT_SETTINGS.idleSessions,
     workflow: DEFAULT_SETTINGS.workflow,
     startedSessions: DEFAULT_SETTINGS.startedSessions,
-    usage: { fromComputer: false, antigravityLimitsOff: [] },
+    usage: { fromComputer: false },
     sessionTitles: true,
     promptSuggestions: true,
     continueAfterLimit: true,
@@ -420,7 +420,7 @@ describe('Google Antigravity account cache refresh (#3493)', () => {
         tier: '20x',
         usageRemaining: 0.9,
       },
-      timings: { antigravityLimitsMs: 15 * 60_000 },
+      timings: { limitsMs: 15 * 60_000 },
     })
     await writeLogEntry(setup.root, 'cli-20261130_120000.log', 'account-a@example.com', {
       glogTime: '1130 12:00:00.000000',

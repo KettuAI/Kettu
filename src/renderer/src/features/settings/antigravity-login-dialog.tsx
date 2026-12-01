@@ -58,11 +58,6 @@ function looksLikeAuthInput(raw: string): boolean {
   return !/\s/.test(trimmed)
 }
 
-function initialLetter(email: string | null | undefined): string {
-  const first = email?.trim().charAt(0)
-  return first ? first.toUpperCase() : 'G'
-}
-
 export function AntigravityLoginDialog({
   status,
   open,
@@ -550,13 +545,7 @@ function AntigravityLoginDialogBody({
                 <div className="k-agy-aux-panel">
                   <div className="flex items-center justify-between gap-3">
                     <div className="k-agy-slot__lead">
-                      {probingKeychain ? (
-                        <Spin />
-                      ) : keychain?.available ? (
-                        <span className="k-agy-avatar">{initialLetter(keychain.email)}</span>
-                      ) : (
-                        <Icon icon={Key01Icon} size={15} />
-                      )}
+                      {probingKeychain ? <Spin /> : <Icon icon={Key01Icon} size={15} />}
                       <div className="k-agy-slot__text">
                         <span className="k-agy-slot__title">
                           {probingKeychain
