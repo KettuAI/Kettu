@@ -507,6 +507,11 @@ const setFirstRead = (hostId: string | null, agentId: AgentId, read: FirstRead |
     return { firstReads }
   })
 
+/** Clears any recorded first-read state so a newly added or reconfigured agent can probe again. */
+export function clearFirstRead(hostId: string | null, agentId: AgentId): void {
+  setFirstRead(hostId, agentId, null)
+}
+
 /**
  * Reads the options of an agent whose own defaults are not cached, while New session has no
  * folder or another agent is picked to take a session over, so its menu lists the models and its

@@ -1,10 +1,11 @@
 // A Codebuddy Code agent's site on its page, read from and saved to its settings file on the
 // agent's host, with a note for each shell variable that wins over it.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, CodebuddySettings } from '@shared/agent-host'
 import { CODEBUDDY_SITES, signsInWithKeyOnly, type CodebuddySite } from '@shared/agents'
+import { clearFirstRead, readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAction } from './agent-helpers'
@@ -19,20 +20,27 @@ type Read =
 type Choice = CodebuddySite | 'automatic' | 'other'
 
 export function CodebuddySettingsRows({ status }: { status: AgentStatus }) {
-  const { request } = useHostScope()
+  const { hostId, request } = useHostScope()
   const { t } = useTranslation('settings')
   const [read, setRead] = useState<Read>({ state: 'loading' })
   const [save, busy, saveError] = useAction()
-  const load = useCallback(
-    () =>
-      request('agents.codebuddySettings', { agentId: status.id }).then(
-        (settings) => setRead({ state: 'ready', settings }),
-        (error: unknown) => setRead({ state: 'failed', error: errorMessage(error) }),
-      ),
-    [request, status.id],
-  )
+  const loadSeq = useRef(0)
+  const load = useCallback(() => {
+    const seq = ++loadSeq.current
+    return request('agents.codebuddySettings', { agentId: status.id }).then(
+      (settings) => {
+        if (loadSeq.current === seq) setRead({ state: 'ready', settings })
+      },
+      (error: unknown) => {
+        if (loadSeq.current === seq) setRead({ state: 'failed', error: errorMessage(error) })
+      },
+    )
+  }, [request, status.id])
   useEffect(() => {
     void load()
+    return () => {
+      loadSeq.current += 1
+    }
   }, [load])
 
   const settings = read.state === 'ready' ? read.settings : null
@@ -87,6 +95,8 @@ export function CodebuddySettingsRows({ status }: { status: AgentStatus }) {
                   agentId: status.id,
                   change: { site: next },
                 })
+                clearFirstRead(hostId, status.id)
+                void readFirstOptions(hostId, status.id, true)
                 await load()
               })
             }}

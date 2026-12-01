@@ -5,9 +5,17 @@ import { useEffect, useState } from 'react'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { limitPercent, type LimitView } from '@renderer/lib/plan-limit'
+import {
+  optionsLoaded,
+  optionsOn,
+  readHostAgentOptions,
+  useAgentOptionsStore,
+} from '@renderer/stores/agent-options'
 import { isInstalled, type AgentsStoreHook } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 
@@ -90,6 +98,47 @@ export function useAgentReads(status: AgentStatus, options?: { force?: boolean }
       .catch((e: unknown) => console.warn(`Could not read the agent details: ${errorMessage(e)}`))
   }, [status.id, status.state, task, status.configDir?.runs, useAgentsStore])
   return reading
+}
+
+/**
+ * Whether opening this agent's settings page should trigger a first options read so its models
+ * and modes populate automatically without requiring a manual refresh in a session view.
+ */
+export function shouldReadAgentOptions(input: {
+  status: AgentStatus
+  entry: AgentOptions | undefined
+  loaded: boolean
+  paused?: boolean
+}): boolean {
+  const { status, entry, loaded, paused = false } = input
+  if (!loaded || paused) return false
+  if (status.registered === false || status.disabled || status.uninstalled) return false
+  if (agentNeed(status) !== null) return false
+  return !entry || entry.provisional === true
+}
+
+/**
+ * Ensures cached options for the active agent page are loaded and triggers first-time discovery
+ * when a newly added or signed-in agent has no known options yet.
+ */
+export function useAgentOptionsRead(status: AgentStatus, options?: { paused?: boolean }): void {
+  const { hostId } = useHostScope()
+  const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[status.id])
+  const loaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
+  const paused = options?.paused === true
+  const shouldRead = shouldReadAgentOptions({ status, entry, loaded, paused })
+
+  useEffect(() => {
+    if (hostId === null || loaded) return
+    readHostAgentOptions(hostId).catch((e: unknown) =>
+      console.warn(`Could not read the agents' options: ${errorMessage(e)}`),
+    )
+  }, [hostId, loaded])
+
+  useEffect(() => {
+    if (!shouldRead) return
+    void readFirstOptions(hostId, status.id)
+  }, [hostId, status.id, shouldRead])
 }
 
 /** The windows whose reset has not passed; an older reading of them no longer holds. */

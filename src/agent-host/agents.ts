@@ -642,6 +642,7 @@ class Slot {
   resetsReadAt = 0
   resetsRetry: ReturnType<typeof setTimeout> | null = null
   optionsRun: Promise<void> | null = null
+  firstOptionsRun: Promise<void> | null = null
   /** Its sessions opening now, each settled once its start has. */
   openings = new Set<Promise<void>>()
   /** The removal of the hidden session that read the options, once its `session/new` answered. */
@@ -5516,6 +5517,7 @@ export class AgentManager {
     if (this.isDisabled(agentId)) return null
     const slot = this.slot(agentId)
     await slot.optionsRun?.catch(() => {})
+    await slot.firstOptionsRun?.catch(() => {})
     return this.openForOptions(slot, folder, true)
   }
 
@@ -5547,17 +5549,29 @@ export class AgentManager {
 
   /**
    * Reads the config options of an agent none are cached for, for the agent menu while New
-   * session has no folder: starts the agent if it is not running, installing what its first start
-   * needs, then reads them as readOptions does in the hidden folder. Unlike readOptions it rejects
-   * with the reason, which the menu shows. An agent that must sign in first, or whose hidden
+   * session has no folder or for a newly opened agent settings page: starts the agent if it is not
+   * running, installing what its first start needs, then reads them as readOptions does in the
+   * hidden folder. Unlike readOptions it rejects with the reason, which the menu shows. Concurrent
+   * callers share a single in-flight probe. An agent that must sign in first, or whose hidden
    * sessions would leave a trace, is not read.
    */
-  async readFirstOptions(agentId: AgentId): Promise<void> {
-    if (this.isDisabled(agentId)) return
+  readFirstOptions(agentId: AgentId): Promise<void> {
+    if (this.isDisabled(agentId)) return Promise.resolve()
     const slot = this.slot(agentId)
+    slot.firstOptionsRun ??= this.runReadFirstOptions(slot).finally(() => {
+      slot.firstOptionsRun = null
+    })
+    return slot.firstOptionsRun
+  }
+
+  private async runReadFirstOptions(slot: Slot): Promise<void> {
+    const agentId = slot.id
+    const wasKnown = this.hooks.optionsKnown(agentId)
     const runtime = await this.ensureReady(agentId)
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
+    await slot.optionsRun?.catch(() => {})
+    if (!wasKnown && this.hooks.optionsKnown(agentId)) return
     if (slot.signIn === 'required' || !runtime.connection.unpromptedSessions) return
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
@@ -5846,6 +5860,7 @@ export class AgentManager {
     await this.detectAll()
     if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) return
     await slot.optionsRun?.catch(() => {})
+    await slot.firstOptionsRun?.catch(() => {})
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     try {
