@@ -192,3 +192,109 @@ export function canInlineDeckThread(
     slide <= options.slideCount
   )
 }
+
+/** Result of toggling one thread or a Shift-click range inside the visible comments list. */
+export interface ThreadSelectionUpdate {
+  selected: Set<string>
+  anchorId: string | null
+}
+
+/**
+ * Toggles `targetId` in `selected`, or applies its toggled state across the contiguous visible
+ * range between `anchorId` and `targetId` when `shiftKey` is held and `anchorId` is still visible.
+ */
+export function toggleThreadSelection(
+  selected: ReadonlySet<string>,
+  orderedIds: readonly string[],
+  targetId: string,
+  anchorId: string | null,
+  shiftKey: boolean,
+): ThreadSelectionUpdate {
+  const next = new Set(selected)
+  const wantSelected = !selected.has(targetId)
+  if (shiftKey && anchorId !== null) {
+    const from = orderedIds.indexOf(anchorId)
+    const to = orderedIds.indexOf(targetId)
+    if (from >= 0 && to >= 0) {
+      const start = Math.min(from, to)
+      const end = Math.max(from, to)
+      for (let i = start; i <= end; i++) {
+        const id = orderedIds[i]!
+        if (wantSelected) next.add(id)
+        else next.delete(id)
+      }
+      return { selected: next, anchorId }
+    }
+  }
+  if (wantSelected) next.add(targetId)
+  else next.delete(targetId)
+  return { selected: next, anchorId: targetId }
+}
+
+/** Selects every thread id currently shown in the filtered list. */
+export function selectAllVisible(orderedIds: readonly string[]): Set<string> {
+  return new Set(orderedIds)
+}
+
+/** Drops selected ids that are no longer present in the currently visible list. */
+export function pruneSelection(
+  selected: ReadonlySet<string>,
+  visibleIds: readonly string[],
+): Set<string> {
+  const visible = new Set(visibleIds)
+  const next = new Set<string>()
+  for (const id of selected) {
+    if (visible.has(id)) next.add(id)
+  }
+  return next
+}
+
+/** Selection counts and checkbox state derived from the currently visible list. */
+export function selectionSummary(
+  visibleIds: readonly string[],
+  selected: ReadonlySet<string>,
+): { count: number; total: number; allSelected: boolean; someSelected: boolean } {
+  const total = visibleIds.length
+  let count = 0
+  for (const id of visibleIds) {
+    if (selected.has(id)) count += 1
+  }
+  return {
+    count,
+    total,
+    allSelected: total > 0 && count === total,
+    someSelected: count > 0 && count < total,
+  }
+}
+
+/** Aggregated outcome of a sequential batch operation over comment threads. */
+export interface BatchThreadOpResult {
+  succeededIds: string[]
+  failedIds: string[]
+  firstError: string | null
+}
+
+/**
+ * Runs an async operation over each thread sequentially so host SQLite writes do not contend,
+ * continuing past individual failures and reporting both succeeded and failed ids.
+ */
+export async function runBatchThreadOp(
+  threads: readonly CommentThread[],
+  op: (thread: CommentThread) => Promise<void>,
+  formatError: (reason: unknown) => string = (reason) =>
+    reason instanceof Error ? reason.message : String(reason),
+): Promise<BatchThreadOpResult> {
+  const succeededIds: string[] = []
+  const failedIds: string[] = []
+  let firstError: string | null = null
+  for (const thread of threads) {
+    try {
+      await op(thread)
+      succeededIds.push(thread.id)
+    } catch (reason) {
+      failedIds.push(thread.id)
+      if (firstError === null) firstError = formatError(reason)
+    }
+  }
+  return { succeededIds, failedIds, firstError }
+}

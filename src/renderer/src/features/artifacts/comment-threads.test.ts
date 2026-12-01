@@ -15,10 +15,15 @@ import {
   canInlineDeckThread,
   canInlineDocThread,
   matchingOpenThread,
+  pruneSelection,
   rowSendKind,
+  runBatchThreadOp,
+  selectAllVisible,
+  selectionSummary,
   threadNumbers,
   threadRowMenuKinds,
   threadState,
+  toggleThreadSelection,
 } from './comment-threads'
 
 function anchor(patch: Partial<CommentAnchor> = {}): CommentAnchor {
@@ -39,7 +44,13 @@ function thread(patch: Partial<CommentThread> = {}): CommentThread {
     id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
     anchor: anchor(),
     comments: [
-      { n: 0, author: { person: 'owner', session: null }, createdAt: 1, sentAt: null, body: 'Fix this' },
+      {
+        n: 0,
+        author: { person: 'owner', session: null },
+        createdAt: 1,
+        sentAt: null,
+        body: 'Fix this',
+      },
     ],
     resolvedAt: null,
     sentAt: null,
@@ -282,7 +293,13 @@ describe('per-message unsent state and thread history helpers', () => {
     const mixed = thread({
       comments: [
         { n: 0, author: { person: 'owner', session: null }, createdAt: 1, sentAt: 5, body: 'Sent' },
-        { n: 1, author: { person: 'owner', session: 's1' }, createdAt: 6, sentAt: null, body: 'AI' },
+        {
+          n: 1,
+          author: { person: 'owner', session: 's1' },
+          createdAt: 6,
+          sentAt: null,
+          body: 'AI',
+        },
         {
           n: 2,
           author: { person: 'owner', session: null },
@@ -384,6 +401,25 @@ describe('artifact comments bilingual locales', () => {
     'deleting',
     'deleteFailed',
     'resolveFailed',
+    'selectMode',
+    'exitSelectMode',
+    'selectAll',
+    'clearSelection',
+    'done',
+    'selectNone',
+    'selectRow',
+    'batchBar',
+    'deleteBatchConfirm',
+    'deleteBatchPartial',
+    'resolveBatchPartial',
+    'resolving',
+  ] as const
+
+  const pluralKeys = [
+    ['selectedCount_one', 'selectedCount_other'],
+    ['sendSelected_one', 'sendSelected_other'],
+    ['deleteBatchTitle_one', 'deleteBatchTitle_other'],
+    ['deleteBatchDescription_one', 'deleteBatchDescription_other'],
   ] as const
 
   it('keeps English and Simplified Chinese keys present with matching placeholders', () => {
@@ -398,9 +434,114 @@ describe('artifact comments bilingual locales', () => {
       expect(zh.trim().length).toBeGreaterThan(0)
       expect(placeholders(zh)).toEqual(placeholders(en))
     }
+    for (const [enOneKey, otherKey] of pluralKeys) {
+      const enOne = enArtifacts.comments[enOneKey]
+      const enOther = enArtifacts.comments[otherKey]
+      const zhOther = zhArtifacts.comments[otherKey]
+      expect(typeof enOne).toBe('string')
+      expect(typeof enOther).toBe('string')
+      expect(typeof zhOther).toBe('string')
+      expect(enOne.trim().length).toBeGreaterThan(0)
+      expect(enOther.trim().length).toBeGreaterThan(0)
+      expect(zhOther.trim().length).toBeGreaterThan(0)
+      expect(placeholders(enOther)).toEqual(placeholders(enOne))
+      expect(placeholders(zhOther)).toEqual(placeholders(enOther))
+    }
     expect(enArtifacts.comments.deleteDescription).toContain('main session conversation')
     expect(enArtifacts.comments.deleteDescriptionReplies).toContain('main session conversation')
+    expect(enArtifacts.comments.deleteBatchDescription_one).toContain('main session conversation')
+    expect(enArtifacts.comments.deleteBatchDescription_other).toContain('main session conversation')
     expect(zhArtifacts.comments.deleteDescription).toContain('主会话')
     expect(zhArtifacts.comments.deleteDescriptionReplies).toContain('主会话')
+    expect(
+      zhArtifacts.comments.deleteBatchDescription_other.includes(
+        zhArtifacts.comments.deleteDescription.slice(-16),
+      ),
+    ).toBe(true)
+  })
+})
+
+describe('batch selection helpers', () => {
+  const ordered = ['t1', 't2', 't3', 't4', 't5']
+
+  it('toggles single threads and updates the anchor id', () => {
+    const first = toggleThreadSelection(new Set(), ordered, 't2', null, false)
+    expect([...first.selected]).toEqual(['t2'])
+    expect(first.anchorId).toBe('t2')
+
+    const second = toggleThreadSelection(first.selected, ordered, 't4', first.anchorId, false)
+    expect([...second.selected]).toEqual(['t2', 't4'])
+    expect(second.anchorId).toBe('t4')
+
+    const third = toggleThreadSelection(second.selected, ordered, 't2', second.anchorId, false)
+    expect([...third.selected]).toEqual(['t4'])
+    expect(third.anchorId).toBe('t2')
+  })
+
+  it('selects and deselects contiguous ranges with Shift-click in both directions', () => {
+    // Select downward from t2 to t4.
+    const start = toggleThreadSelection(new Set(), ordered, 't2', null, false)
+    const down = toggleThreadSelection(start.selected, ordered, 't4', start.anchorId, true)
+    expect([...down.selected].sort()).toEqual(['t2', 't3', 't4'])
+    expect(down.anchorId).toBe('t2')
+
+    // Select upward from t4 to t1.
+    const fromBottom = toggleThreadSelection(new Set(), ordered, 't4', null, false)
+    const up = toggleThreadSelection(fromBottom.selected, ordered, 't1', fromBottom.anchorId, true)
+    expect([...up.selected].sort()).toEqual(['t1', 't2', 't3', 't4'])
+    expect(up.anchorId).toBe('t4')
+
+    // Deselect range when Shift-clicking an already-selected item.
+    const cleared = toggleThreadSelection(new Set(ordered), ordered, 't4', 't2', true)
+    expect([...cleared.selected].sort()).toEqual(['t1', 't5'])
+  })
+
+  it('falls back to single toggle when shift anchor is no longer in the visible list', () => {
+    const next = toggleThreadSelection(new Set(['t1']), ordered, 't3', 'missing', true)
+    expect([...next.selected].sort()).toEqual(['t1', 't3'])
+    expect(next.anchorId).toBe('t3')
+  })
+
+  it('computes visible selection summary, select-all, and pruning', () => {
+    const all = selectAllVisible(ordered)
+    expect([...all]).toEqual(ordered)
+    expect(selectionSummary(ordered, all)).toEqual({
+      count: 5,
+      total: 5,
+      allSelected: true,
+      someSelected: false,
+    })
+
+    const pruned = pruneSelection(all, ['t2', 't4'])
+    expect([...pruned]).toEqual(['t2', 't4'])
+    expect(selectionSummary(['t2', 't3', 't4'], pruned)).toEqual({
+      count: 2,
+      total: 3,
+      allSelected: false,
+      someSelected: true,
+    })
+    expect(selectionSummary([], new Set())).toEqual({
+      count: 0,
+      total: 0,
+      allSelected: false,
+      someSelected: false,
+    })
+  })
+
+  it('runs batch thread operations sequentially and reports partial failures cleanly', async () => {
+    const threads = [
+      thread({ id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D1' }),
+      thread({ id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D2' }),
+      thread({ id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3' }),
+    ]
+    const seen: string[] = []
+    const result = await runBatchThreadOp(threads, async (item) => {
+      seen.push(item.id)
+      if (item.id === threads[1]!.id) throw new Error('disk busy')
+    })
+    expect(seen).toEqual(threads.map((item) => item.id))
+    expect(result.succeededIds).toEqual([threads[0]!.id, threads[2]!.id])
+    expect(result.failedIds).toEqual([threads[1]!.id])
+    expect(result.firstError).toBe('disk busy')
   })
 })

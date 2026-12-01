@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  CheckListIcon,
   Comment01Icon,
   Delete02Icon,
   FilterHorizontalIcon,
@@ -16,6 +17,7 @@ import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-s
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -26,14 +28,22 @@ import { anchorLabel } from './anchors'
 import { sendThreads, type CommentsArtifact } from './comment-send'
 import {
   openOrder,
+  pruneSelection,
+  runBatchThreadOp,
+  selectAllVisible,
+  selectionSummary,
   threadNumbers,
   threadRowMenuKinds,
   threadState,
+  toggleThreadSelection,
+  type BatchThreadOpResult,
   type ThreadState,
 } from './comment-threads'
 import { NEW_SESSION, useTargetName, type SendTargets } from './send-targets'
 import { ToMenu } from './send-to'
 import { CardHead } from './tool-parts'
+
+const EMPTY_SELECTION: ReadonlySet<string> = new Set()
 
 /** A thread's state as a small tinted tag. */
 export function StateTag({ state }: { state: ThreadState }) {
@@ -127,7 +137,11 @@ export function CommentsCard({
   onFocus,
   canResolve = true,
   onResolve,
+  onResolveBatch,
   onDelete = null,
+  onDeleteBatch = null,
+  selecting: selectingProp,
+  onSelectingChange,
   hint,
   emptyText,
 }: {
@@ -149,8 +163,24 @@ export function CommentsCard({
   canResolve?: boolean
   /** Marks a thread resolved or reopens it; falls back to calling the host directly. */
   onResolve?: (thread: CommentThread, resolved: boolean) => void
+  /** Marks multiple threads resolved or reopens them in one batch action; falls back to host calls. */
+  onResolveBatch?: (
+    threads: readonly CommentThread[],
+    resolved: boolean,
+  ) => Promise<BatchThreadOpResult | void> | void
   /** Requests deleting a thread with confirmation; null when unavailable. */
   onDelete?: ((thread: CommentThread) => void) | null
+  /** Requests deleting multiple threads with confirmation; null when unavailable. */
+  onDeleteBatch?:
+    | ((
+        threads: readonly CommentThread[],
+        onDeleted?: (removedIds: readonly string[]) => void,
+      ) => void)
+    | null
+  /** Controlled multi-select mode; manages internal state when omitted. */
+  selecting?: boolean
+  /** Called whenever multi-select mode enters or exits. */
+  onSelectingChange?: (selecting: boolean) => void
   /** What a click on the content does, under the title. */
   hint: string
   /** What the empty card says, for the kind shown. */
@@ -159,6 +189,16 @@ export function CommentsCard({
   const { t } = useTranslation(['artifacts', 'common'])
   const [onlyPage, setOnlyPage] = useState(false)
   const [onlyUnsent, setOnlyUnsent] = useState(false)
+  const [ownSelecting, setOwnSelecting] = useState(false)
+  const scope = `${artifact.id}:${tab}`
+  const [selectionState, setSelectionState] = useState<{
+    scope: string
+    ids: ReadonlySet<string>
+    anchorId: string | null
+  }>({ scope, ids: EMPTY_SELECTION, anchorId: null })
+  const [resolvingBatch, setResolvingBatch] = useState(false)
+  const [batchError, setBatchError] = useState<string | null>(null)
+
   const all = useMemo(() => threads ?? [], [threads])
   const numbers = useMemo(() => threadNumbers(all), [all])
   const open = useMemo(() => openOrder(all), [all])
@@ -170,11 +210,43 @@ export function CommentsCard({
     [all],
   )
   const pending = open.filter(isPending)
-  const onPage = (thread: CommentThread) =>
-    !onlyPage || !pageFiles || pageFiles.has(thread.anchor.path)
-  const list = (
-    tab === 'open' ? open.filter((th) => !onlyUnsent || isPending(th)) : resolved
-  ).filter(onPage)
+  const list = useMemo(() => {
+    const onPage = (thread: CommentThread) =>
+      !onlyPage || !pageFiles || pageFiles.has(thread.anchor.path)
+    return (tab === 'open' ? open.filter((th) => !onlyUnsent || isPending(th)) : resolved).filter(
+      onPage,
+    )
+  }, [tab, open, resolved, onlyUnsent, onlyPage, pageFiles])
+
+  const rawSelecting = selectingProp ?? ownSelecting
+  const setSelecting = useCallback(
+    (next: boolean) => {
+      if (selectingProp === undefined) setOwnSelecting(next)
+      onSelectingChange?.(next)
+    },
+    [selectingProp, onSelectingChange],
+  )
+  const canBatchDelete = onDeleteBatch !== null
+  const canSelectTab = tab === 'open' || canResolve || canBatchDelete
+  const isSelecting = rawSelecting && all.length > 0 && canSelectTab
+
+  const scopedSelection =
+    selectionState.scope === scope
+      ? selectionState
+      : { scope, ids: EMPTY_SELECTION, anchorId: null }
+  const visibleIds = useMemo(() => list.map((thread) => thread.id), [list])
+  const activeSelectedIds = useMemo(
+    () => (isSelecting ? pruneSelection(scopedSelection.ids, visibleIds) : EMPTY_SELECTION),
+    [isSelecting, scopedSelection.ids, visibleIds],
+  )
+  const selectedThreads = useMemo(
+    () => list.filter((thread) => activeSelectedIds.has(thread.id)),
+    [list, activeSelectedIds],
+  )
+  const summary = useMemo(
+    () => selectionSummary(visibleIds, activeSelectedIds),
+    [visibleIds, activeSelectedIds],
+  )
 
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -186,15 +258,151 @@ export function CommentsCard({
 
   const [sending, setSending] = useState<string[] | null>(null)
   const [failed, setFailed] = useState<{ ids: string[]; error: string } | null>(null)
+  const batchBusy = !!sending || resolvingBatch
   const name = useTargetName()
-  const send = (batch: readonly CommentThread[]) => {
-    if (batch.length === 0 || sending) return
+
+  const exitSelectMode = useCallback(() => {
+    setSelectionState({ scope, ids: EMPTY_SELECTION, anchorId: null })
+    setBatchError(null)
+    setFailed(null)
+    setSelecting(false)
+  }, [scope, setSelecting])
+
+  const enterSelectMode = useCallback(() => {
+    setSelectionState({ scope, ids: EMPTY_SELECTION, anchorId: null })
+    setBatchError(null)
+    setFailed(null)
+    setSelecting(true)
+  }, [scope, setSelecting])
+
+  const toggleSelectMode = () => {
+    if (isSelecting) exitSelectMode()
+    else enterSelectMode()
+  }
+
+  const handleTabChange = (next: Tab) => {
+    setSelectionState({ scope: `${artifact.id}:${next}`, ids: EMPTY_SELECTION, anchorId: null })
+    setBatchError(null)
+    setFailed(null)
+    onTab(next)
+  }
+
+  const toggleRow = (threadId: string, shiftKey: boolean) => {
+    if (batchBusy) return
+    setBatchError(null)
+    setFailed(null)
+    const next = toggleThreadSelection(
+      activeSelectedIds,
+      visibleIds,
+      threadId,
+      scopedSelection.anchorId,
+      shiftKey,
+    )
+    setSelectionState({ scope, ids: next.selected, anchorId: next.anchorId })
+  }
+
+  const selectAll = () => {
+    if (batchBusy) return
+    setBatchError(null)
+    setFailed(null)
+    setSelectionState({
+      scope,
+      ids: selectAllVisible(visibleIds),
+      anchorId: visibleIds.at(-1) ?? null,
+    })
+  }
+
+  const clearSelection = () => {
+    if (batchBusy) return
+    setBatchError(null)
+    setFailed(null)
+    setSelectionState({ scope, ids: EMPTY_SELECTION, anchorId: null })
+  }
+
+  const send = (batch: readonly CommentThread[], options?: { exitOnSuccess?: boolean }) => {
+    if (batch.length === 0 || sending || resolvingBatch) return
     const ids = batch.map((thread) => thread.id)
     setSending(ids)
     setFailed(null)
+    setBatchError(null)
     sendThreads(artifact, batch, target)
-      .catch((reason: unknown) => setFailed({ ids, error: errorMessage(reason) }))
+      .then(
+        () => {
+          if (options?.exitOnSuccess) exitSelectMode()
+        },
+        (reason: unknown) => setFailed({ ids, error: errorMessage(reason) }),
+      )
       .finally(() => setSending(null))
+  }
+
+  const runBatchResolve = (nextResolved: boolean) => {
+    if (selectedThreads.length === 0 || batchBusy || !canResolve) return
+    const batch = selectedThreads
+    setResolvingBatch(true)
+    setBatchError(null)
+    setFailed(null)
+    const run = onResolveBatch
+      ? Promise.resolve(onResolveBatch(batch, nextResolved))
+      : runBatchThreadOp(
+          batch,
+          (thread) =>
+            host('artifacts.resolve', {
+              id: artifact.id,
+              threadId: thread.id,
+              resolved: nextResolved,
+            }).then(() => undefined),
+          errorMessage,
+        )
+    run
+      .then(
+        (result) => {
+          if (!result || result.failedIds.length === 0) {
+            if (!onResolveBatch && !nextResolved) onTab('open')
+            exitSelectMode()
+            return
+          }
+          const remaining = new Set(result.failedIds)
+          setSelectionState({ scope, ids: remaining, anchorId: null })
+          if (result.firstError !== null) {
+            setBatchError(
+              result.succeededIds.length > 0
+                ? t('comments.resolveBatchPartial', {
+                    done: result.succeededIds.length,
+                    total: batch.length,
+                    error: result.firstError,
+                  })
+                : t('comments.resolveFailed', { error: result.firstError }),
+            )
+          }
+        },
+        (reason: unknown) =>
+          setBatchError(t('comments.resolveFailed', { error: errorMessage(reason) })),
+      )
+      .finally(() => setResolvingBatch(false))
+  }
+
+  const requestBatchDelete = () => {
+    if (selectedThreads.length === 0 || batchBusy || !onDeleteBatch) return
+    setBatchError(null)
+    const pendingIds = new Set(selectedThreads.map((thread) => thread.id))
+    onDeleteBatch(selectedThreads, (removedIds) => {
+      if (removedIds.length === 0) return
+      const removed = new Set(removedIds)
+      for (const id of removed) pendingIds.delete(id)
+      setSelectionState((prev) => {
+        if (prev.scope !== scope) return prev
+        const next = new Set<string>()
+        for (const id of prev.ids) {
+          if (!removed.has(id)) next.add(id)
+        }
+        return {
+          scope,
+          ids: next,
+          anchorId: prev.anchorId && !removed.has(prev.anchorId) ? prev.anchorId : null,
+        }
+      })
+      if (pendingIds.size === 0) exitSelectMode()
+    })
   }
 
   let body: React.ReactNode
@@ -239,10 +447,12 @@ export function CommentsCard({
       })
     }
     body = list.map((thread) => {
-      const kinds = threadRowMenuKinds(thread, tab, {
-        canResolve,
-        canDelete: onDelete !== null,
-      })
+      const kinds = isSelecting
+        ? []
+        : threadRowMenuKinds(thread, tab, {
+            canResolve,
+            canDelete: onDelete !== null,
+          })
       const menuItems: MenuItem[] = kinds.map((kind) => {
         switch (kind) {
           case 'locate':
@@ -297,19 +507,37 @@ export function CommentsCard({
           thread={thread}
           n={numbers.get(thread.id) ?? 0}
           state={threadState(thread, versions)}
-          selected={thread.id === selected}
+          selected={!isSelecting && thread.id === selected}
+          selecting={isSelecting}
+          checked={activeSelectedIds.has(thread.id)}
+          selectionDisabled={batchBusy}
           compact={tab === 'resolved'}
           onFocus={() => onFocus(thread)}
+          onToggleSelect={(shiftKey) => toggleRow(thread.id, shiftKey)}
           menuItems={menuItems}
-          onResolve={tab === 'open' && canResolve ? () => resolveThread(thread, true) : null}
-          onReopen={tab === 'resolved' && canResolve ? () => resolveThread(thread, false) : null}
+          onResolve={
+            !isSelecting && tab === 'open' && canResolve ? () => resolveThread(thread, true) : null
+          }
+          onReopen={
+            !isSelecting && tab === 'resolved' && canResolve
+              ? () => resolveThread(thread, false)
+              : null
+          }
         />
       )
     })
   }
 
   return (
-    <aside aria-label={t('comments.title')} className="k-av-side k-vt-card">
+    <aside
+      aria-label={t('comments.title')}
+      className="k-av-side k-vt-card"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !isSelecting || event.defaultPrevented) return
+        event.preventDefault()
+        exitSelectMode()
+      }}
+    >
       <CardHead icon={Comment01Icon} title={t('comments.title')} sub={hint} />
       {all.length > 0 && (
         <div className="k-vt-bar">
@@ -319,99 +547,274 @@ export function CommentsCard({
             size="sm"
             kind="tabs"
             value={tab}
-            onChange={onTab}
+            onChange={handleTabChange}
             options={[
               { value: 'open', label: t('comments.open'), count: open.length },
               { value: 'resolved', label: t('comments.resolvedTab') },
             ]}
           />
-          <Dropdown
-            align="end"
-            items={[
-              ...(pageFiles
-                ? [
-                    {
-                      label: t('comments.allPages'),
-                      checked: !onlyPage,
-                      onSelect: () => setOnlyPage(false),
-                    },
-                    {
-                      label: t('comments.thisPage'),
-                      checked: onlyPage,
-                      onSelect: () => setOnlyPage(true),
-                    },
-                  ]
-                : []),
-              {
-                label: t('comments.unsentOnly'),
-                checked: onlyUnsent,
-                divider: !!pageFiles,
-                disabled: tab !== 'open',
-                onSelect: () => setOnlyUnsent((on) => !on),
-              },
-            ]}
-            trigger={({ open: menuOpen, toggle }) => (
+          <span className="k-vt-bar__acts">
+            {canSelectTab && (
               <button
                 type="button"
-                aria-label={t('comments.filter')}
-                title={t('comments.filter')}
-                aria-expanded={menuOpen}
-                data-on={onlyPage || onlyUnsent || undefined}
-                onClick={toggle}
-                className="k-vt-icon k-vt-filter"
+                aria-label={isSelecting ? t('comments.exitSelectMode') : t('comments.selectMode')}
+                title={isSelecting ? t('comments.exitSelectMode') : t('comments.selectMode')}
+                aria-pressed={isSelecting}
+                data-on={isSelecting || undefined}
+                disabled={list.length === 0 && !isSelecting}
+                onClick={toggleSelectMode}
+                className="k-vt-icon k-vt-select-toggle"
               >
-                <Icon icon={FilterHorizontalIcon} size={15} />
+                <Icon icon={CheckListIcon} size={15} />
               </button>
             )}
-          />
+            <Dropdown
+              align="end"
+              items={[
+                ...(pageFiles
+                  ? [
+                      {
+                        label: t('comments.allPages'),
+                        checked: !onlyPage,
+                        onSelect: () => setOnlyPage(false),
+                      },
+                      {
+                        label: t('comments.thisPage'),
+                        checked: onlyPage,
+                        onSelect: () => setOnlyPage(true),
+                      },
+                    ]
+                  : []),
+                {
+                  label: t('comments.unsentOnly'),
+                  checked: onlyUnsent,
+                  divider: !!pageFiles,
+                  disabled: tab !== 'open',
+                  onSelect: () => setOnlyUnsent((on) => !on),
+                },
+              ]}
+              trigger={({ open: menuOpen, toggle }) => (
+                <button
+                  type="button"
+                  aria-label={t('comments.filter')}
+                  title={t('comments.filter')}
+                  aria-expanded={menuOpen}
+                  data-on={onlyPage || onlyUnsent || undefined}
+                  onClick={toggle}
+                  className="k-vt-icon k-vt-filter"
+                >
+                  <Icon icon={FilterHorizontalIcon} size={15} />
+                </button>
+              )}
+            />
+          </span>
+        </div>
+      )}
+      {isSelecting && (
+        <div className="k-vt-selbar">
+          <span className="k-vt-selbar__lead">
+            <Checkbox
+              data-select-all=""
+              checked={summary.allSelected}
+              indeterminate={summary.someSelected}
+              disabled={list.length === 0 || batchBusy}
+              aria-label={
+                summary.allSelected ? t('comments.clearSelection') : t('comments.selectAll')
+              }
+              onCheckedChange={() => {
+                if (summary.allSelected) clearSelection()
+                else selectAll()
+              }}
+            />
+            <span className="k-vt-selbar__count">
+              {summary.count > 0
+                ? t('comments.selectedCount', { count: summary.count })
+                : t('comments.selectNone')}
+            </span>
+          </span>
+          <span className="k-vt-selbar__acts">
+            {summary.count > 0 && summary.allSelected ? (
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={clearSelection}
+                className="k-vt-selbar__btn"
+              >
+                {t('comments.clearSelection')}
+              </button>
+            ) : list.length > 0 ? (
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={selectAll}
+                className="k-vt-selbar__btn"
+              >
+                {t('comments.selectAll')}
+              </button>
+            ) : null}
+            {summary.count > 0 && !summary.allSelected && (
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={clearSelection}
+                className="k-vt-selbar__btn"
+              >
+                {t('comments.clearSelection')}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={batchBusy}
+              onClick={exitSelectMode}
+              className="k-vt-selbar__btn k-vt-selbar__btn--done"
+            >
+              {t('comments.done')}
+            </button>
+          </span>
         </div>
       )}
       <div ref={box} className="k-vt-list">
         {body}
       </div>
-      {open.length > 0 && (
-        <div className="k-vt-send">
-          {failed ? (
-            <p role="alert" className="k-vt-send__fail" title={failed.error}>
-              {t('comments.sendFailedCount', { count: failed.ids.length })}
-            </p>
-          ) : null}
-          <div className="k-vt-send__row">
-            {sending ? (
-              <span role="status" className="k-vt-send__status">
-                {t('comments.sending', { count: sending.length, session: name(targets, target) })}
-              </span>
-            ) : (
-              <ToMenu targets={targets} target={target} onPick={onTarget} />
-            )}
-            {failed && !sending ? (
-              <Button
-                size="sm"
-                onClick={() => send(open.filter((th) => failed.ids.includes(th.id)))}
-              >
-                {t('viewer.retry')}
-              </Button>
-            ) : pending.length > 0 ? (
-              <Button
-                size="sm"
-                icon={<Icon icon={SentIcon} size={14} />}
-                loading={!!sending}
-                onClick={() => send(pending)}
-              >
-                {t('comments.sendCount', { count: pending.length })}
-              </Button>
-            ) : (
-              <span className="k-vt-allsent">
-                <Icon icon={Tick02Icon} size={14} />
-                {t('comments.allSentShort')}
-              </span>
-            )}
-          </div>
-          {target === NEW_SESSION && pending.length > 0 && (
-            <p className="k-vt-send__note">{t('comments.newSessionNote')}</p>
+      {isSelecting
+        ? selectedThreads.length > 0 && (
+            <div role="region" aria-label={t('comments.batchBar')} className="k-vt-send k-vt-batch">
+              {failed ? (
+                <p role="alert" className="k-vt-send__fail" title={failed.error}>
+                  {t('comments.sendFailedCount', { count: failed.ids.length })}
+                </p>
+              ) : null}
+              {batchError ? (
+                <p role="alert" className="k-vt-send__fail" title={batchError}>
+                  {batchError}
+                </p>
+              ) : null}
+              {tab === 'open' && (
+                <>
+                  <div className="k-vt-send__row">
+                    {sending ? (
+                      <span role="status" className="k-vt-send__status">
+                        {t('comments.sending', {
+                          count: sending.length,
+                          session: name(targets, target),
+                        })}
+                      </span>
+                    ) : (
+                      <ToMenu targets={targets} target={target} onPick={onTarget} />
+                    )}
+                    {failed && !sending ? (
+                      <Button
+                        size="sm"
+                        disabled={resolvingBatch}
+                        onClick={() =>
+                          send(
+                            open.filter((th) => failed.ids.includes(th.id)),
+                            { exitOnSuccess: true },
+                          )
+                        }
+                      >
+                        {t('viewer.retry')}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        icon={<Icon icon={SentIcon} size={14} />}
+                        loading={!!sending}
+                        disabled={resolvingBatch}
+                        aria-label={t('comments.sendSelected', { count: selectedThreads.length })}
+                        onClick={() => send(selectedThreads, { exitOnSuccess: true })}
+                      >
+                        {t('comments.sendCount', { count: selectedThreads.length })}
+                      </Button>
+                    )}
+                  </div>
+                  {target === NEW_SESSION && (
+                    <p className="k-vt-send__note">{t('comments.newSessionNote')}</p>
+                  )}
+                </>
+              )}
+              {(canResolve || canBatchDelete) && (
+                <div className="k-vt-batch__acts">
+                  {canResolve && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="k-vt-batch__grow"
+                      icon={
+                        <Icon icon={tab === 'open' ? Tick02Icon : RotateLeft01Icon} size={14} />
+                      }
+                      loading={resolvingBatch}
+                      disabled={!!sending}
+                      onClick={() => runBatchResolve(tab === 'open')}
+                    >
+                      {resolvingBatch
+                        ? t('comments.resolving')
+                        : tab === 'open'
+                          ? t('comments.resolve')
+                          : t('comments.reopen')}
+                    </Button>
+                  )}
+                  {canBatchDelete && (
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      icon={<Icon icon={Delete02Icon} size={14} />}
+                      disabled={batchBusy}
+                      onClick={requestBatchDelete}
+                    >
+                      {t('comments.delete')}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        : open.length > 0 && (
+            <div className="k-vt-send">
+              {failed ? (
+                <p role="alert" className="k-vt-send__fail" title={failed.error}>
+                  {t('comments.sendFailedCount', { count: failed.ids.length })}
+                </p>
+              ) : null}
+              <div className="k-vt-send__row">
+                {sending ? (
+                  <span role="status" className="k-vt-send__status">
+                    {t('comments.sending', {
+                      count: sending.length,
+                      session: name(targets, target),
+                    })}
+                  </span>
+                ) : (
+                  <ToMenu targets={targets} target={target} onPick={onTarget} />
+                )}
+                {failed && !sending ? (
+                  <Button
+                    size="sm"
+                    onClick={() => send(open.filter((th) => failed.ids.includes(th.id)))}
+                  >
+                    {t('viewer.retry')}
+                  </Button>
+                ) : pending.length > 0 ? (
+                  <Button
+                    size="sm"
+                    icon={<Icon icon={SentIcon} size={14} />}
+                    loading={!!sending}
+                    onClick={() => send(pending)}
+                  >
+                    {t('comments.sendCount', { count: pending.length })}
+                  </Button>
+                ) : (
+                  <span className="k-vt-allsent">
+                    <Icon icon={Tick02Icon} size={14} />
+                    {t('comments.allSentShort')}
+                  </span>
+                )}
+              </div>
+              {target === NEW_SESSION && pending.length > 0 && (
+                <p className="k-vt-send__note">{t('comments.newSessionNote')}</p>
+              )}
+            </div>
           )}
-        </div>
-      )}
     </aside>
   )
 }
@@ -421,8 +824,12 @@ function ThreadRow({
   n,
   state,
   selected,
+  selecting,
+  checked,
+  selectionDisabled,
   compact,
   onFocus,
+  onToggleSelect,
   menuItems,
   onResolve,
   onReopen,
@@ -431,77 +838,117 @@ function ThreadRow({
   n: number
   state: ThreadState
   selected: boolean
+  selecting: boolean
+  checked: boolean
+  selectionDisabled: boolean
   compact: boolean
   onFocus: () => void
+  onToggleSelect: (shiftKey: boolean) => void
   menuItems: MenuItem[]
   onResolve: (() => void) | null
   onReopen: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
   const now = useNow()
+  const shiftClickRef = useRef(false)
   const first = thread.comments[0]
   const last = thread.comments.length > 1 ? thread.comments.at(-1) : undefined
   if (!first) return null
   return (
     <div
-      role="button"
-      tabIndex={0}
+      role={selecting ? undefined : 'button'}
+      tabIndex={selecting ? undefined : 0}
       data-thread={thread.id}
       data-selected={selected || undefined}
+      data-selecting={selecting || undefined}
+      data-checked={(selecting && checked) || undefined}
       data-compact={compact || undefined}
-      aria-label={t('comments.rowLabel', { n, text: first.body })}
-      onClick={onFocus}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          onFocus()
+      aria-label={selecting ? undefined : t('comments.rowLabel', { n, text: first.body })}
+      onClick={(event) => {
+        if (selecting) {
+          onToggleSelect(event.shiftKey)
+          return
         }
+        onFocus()
       }}
+      onKeyDown={
+        selecting
+          ? undefined
+          : (event) => {
+              if (event.target !== event.currentTarget) return
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                onFocus()
+              }
+            }
+      }
       className="k-vt-row"
     >
       <span className="k-vt-row__meta">
+        {selecting && (
+          <span className="k-vt-row__check">
+            <Checkbox
+              checked={checked}
+              disabled={selectionDisabled}
+              aria-label={t('comments.selectRow', { n })}
+              onClick={(event) => {
+                shiftClickRef.current = event.shiftKey
+                event.stopPropagation()
+              }}
+              onKeyDown={(event) => {
+                shiftClickRef.current = event.shiftKey
+              }}
+              onCheckedChange={() => {
+                const shift = shiftClickRef.current
+                shiftClickRef.current = false
+                onToggleSelect(shift)
+              }}
+            />
+          </span>
+        )}
         <PinChip n={n} state={state} />
         <Writer comment={first} mark={!compact} />
         <time className="k-vt-row__time" dateTime={new Date(first.createdAt).toISOString()}>
           {longAgo(first.createdAt, now)}
         </time>
-        <span className="k-vt-row__act" onClick={(event) => event.stopPropagation()}>
-          {onResolve && (
-            <button
-              type="button"
-              aria-label={t('comments.resolve')}
-              title={t('comments.resolve')}
-              onClick={onResolve}
-              className="k-vt-icon"
-            >
-              <Icon icon={Tick02Icon} size={14} />
-            </button>
-          )}
-          {onReopen && (
-            <Button variant="secondary" size="sm" onClick={onReopen}>
-              {t('comments.reopen')}
-            </Button>
-          )}
-          {menuItems.length > 0 && (
-            <Dropdown
-              align="end"
-              items={menuItems}
-              trigger={({ open, toggle }) => (
-                <button
-                  type="button"
-                  aria-label={t('viewer.more')}
-                  title={t('viewer.more')}
-                  aria-expanded={open}
-                  onClick={toggle}
-                  className="k-vt-icon"
-                >
-                  <Icon icon={MoreHorizontalIcon} size={15} />
-                </button>
-              )}
-            />
-          )}
-        </span>
+        {!selecting && (
+          <span className="k-vt-row__act" onClick={(event) => event.stopPropagation()}>
+            {onResolve && (
+              <button
+                type="button"
+                aria-label={t('comments.resolve')}
+                title={t('comments.resolve')}
+                onClick={onResolve}
+                className="k-vt-icon"
+              >
+                <Icon icon={Tick02Icon} size={14} />
+              </button>
+            )}
+            {onReopen && (
+              <Button variant="secondary" size="sm" onClick={onReopen}>
+                {t('comments.reopen')}
+              </Button>
+            )}
+            {menuItems.length > 0 && (
+              <Dropdown
+                align="end"
+                items={menuItems}
+                trigger={({ open, toggle }) => (
+                  <button
+                    type="button"
+                    aria-label={t('viewer.more')}
+                    title={t('viewer.more')}
+                    aria-expanded={open}
+                    onClick={toggle}
+                    className="k-vt-icon"
+                  >
+                    <Icon icon={MoreHorizontalIcon} size={15} />
+                  </button>
+                )}
+              />
+            )}
+          </span>
+        )}
       </span>
       <p className="k-vt-row__text">{first.body}</p>
       {last && !compact && (
