@@ -21,10 +21,100 @@ import type {
 } from '@shared/bots'
 import { errorMessage, host } from '@renderer/lib/host'
 
+/**
+ * Grace window (ms) during which a previously connected external channel keeps its
+ * sidebar presence while transiently reconnecting (covers e.g. Telegram 20s long-poll
+ * recovery and WebSocket backoff retries without flickering the Bot subtitle).
+ */
+export const BOT_CHANNEL_RECONNECT_GRACE_MS = 30_000
+
+/** Per-channel stability record used by the sidebar to absorb transient reconnects. */
+export type BotChannelGraceEntry =
+  { status: 'connected' } | { status: 'reconnecting'; graceUntil: number }
+
+export type BotChannelGraceMap = Readonly<Record<string, BotChannelGraceEntry>>
+
+/**
+ * Reconciles sidebar reconnect-grace state against the latest channel snapshots.
+ *
+ * - `connected` channels are tracked as connected.
+ * - Enabled, configured channels transitioning from `connected` into `reconnecting`
+ *   or `connecting` enter a single fixed grace window (`now + graceMs`) that is not
+ *   extended by subsequent retry transitions (`reconnecting` <-> `connecting`).
+ * - Channels reporting `off` or `error`, disabled/unconfigured channels, removed
+ *   channels, and expired grace windows are dropped immediately.
+ * - Channels never observed as `connected` do not receive a grace window.
+ */
+export function reconcileBotChannelGrace(
+  prev: BotChannelGraceMap,
+  channels: readonly BotChannelView[],
+  now: number,
+  graceMs = BOT_CHANNEL_RECONNECT_GRACE_MS,
+): BotChannelGraceMap {
+  const next: Record<string, BotChannelGraceEntry> = {}
+  let changed = false
+
+  for (const ch of channels) {
+    const key = ch.channelKey
+    const existing = prev[key]
+
+    if (ch.state === 'connected') {
+      if (existing?.status === 'connected') {
+        next[key] = existing
+      } else {
+        next[key] = { status: 'connected' }
+        changed = true
+      }
+      continue
+    }
+
+    const isTransientReconnect =
+      ch.config.enabled &&
+      ch.missingRequiredSettings.length === 0 &&
+      (ch.state === 'reconnecting' || ch.state === 'connecting')
+
+    if (isTransientReconnect && existing) {
+      if (existing.status === 'connected') {
+        if (graceMs > 0) {
+          next[key] = { status: 'reconnecting', graceUntil: now + graceMs }
+        }
+        changed = true
+        continue
+      }
+      if (now < existing.graceUntil) {
+        next[key] = existing
+        continue
+      }
+    }
+
+    if (existing !== undefined) {
+      changed = true
+    }
+  }
+
+  if (!changed && Object.keys(next).length === Object.keys(prev).length) {
+    return prev
+  }
+  return next
+}
+
+/** Returns the earliest active grace deadline (ms), or null when no channel is in grace. */
+export function nextBotChannelGraceExpiry(grace: BotChannelGraceMap): number | null {
+  let earliest: number | null = null
+  for (const entry of Object.values(grace)) {
+    if (entry.status !== 'reconnecting') continue
+    if (earliest === null || entry.graceUntil < earliest) {
+      earliest = entry.graceUntil
+    }
+  }
+  return earliest
+}
+
 interface BotsStore {
   byId: Record<string, BotView>
   requestsById: Record<string, BotRequest>
   channels: BotChannelView[]
+  channelGrace: BotChannelGraceMap
   targets: BotHostTarget[]
   /** Cached custom image avatar data URLs keyed by `${botId}:${file}`. */
   avatars: Record<string, string>
@@ -95,11 +185,56 @@ interface BotsStore {
 }
 
 const loadingAvatars = new Set<string>()
+let channelGraceTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearChannelGraceTimer(): void {
+  if (channelGraceTimer !== null) {
+    clearTimeout(channelGraceTimer)
+    channelGraceTimer = null
+  }
+}
+
+function scheduleChannelGraceExpiry(grace: BotChannelGraceMap, now: number): void {
+  clearChannelGraceTimer()
+  const earliest = nextBotChannelGraceExpiry(grace)
+  if (earliest === null) return
+  const delay = Math.max(0, earliest - now)
+  channelGraceTimer = setTimeout(() => {
+    channelGraceTimer = null
+    const state = useBotsStore.getState()
+    const currentNow = Date.now()
+    const nextGrace = reconcileBotChannelGrace(state.channelGrace, state.channels, currentNow)
+    scheduleChannelGraceExpiry(nextGrace, currentNow)
+    if (nextGrace !== state.channelGrace) {
+      useBotsStore.setState({ channelGrace: nextGrace })
+    }
+  }, delay)
+}
+
+function applyChannelsUpdate(
+  set: (partial: (state: BotsStore) => Partial<BotsStore>) => void,
+  deriveChannels: (state: BotsStore) => BotChannelView[],
+  extra?: Partial<BotsStore>,
+): void {
+  const now = Date.now()
+  let nextGrace: BotChannelGraceMap = {}
+  set((state) => {
+    const channels = deriveChannels(state)
+    nextGrace = reconcileBotChannelGrace(state.channelGrace, channels, now)
+    return {
+      ...extra,
+      channels,
+      channelGrace: nextGrace,
+    }
+  })
+  scheduleChannelGraceExpiry(nextGrace, now)
+}
 
 export const useBotsStore = create<BotsStore>()((set, get) => ({
   byId: {},
   requestsById: {},
   channels: [],
+  channelGrace: {},
   targets: [],
   avatars: {},
   loaded: false,
@@ -112,10 +247,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       for (const bot of list.bots) byId[bot.id] = bot
       const requestsById: Record<string, BotRequest> = {}
       for (const req of list.requests) requestsById[req.id] = req
-      set({
+      const nextChannels = list.channels ?? []
+      applyChannelsUpdate(set, () => nextChannels, {
         byId,
         requestsById,
-        channels: list.channels ?? [],
         loaded: true,
         error: null,
       })
@@ -137,7 +272,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   async refreshChannels() {
     try {
       const channels = await host('bots.channelsList', undefined)
-      set({ channels })
+      applyChannelsUpdate(set, () => channels)
       return channels
     } catch {
       return get().channels
@@ -217,13 +352,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async configureChannel(channelKey, config) {
     const updated = await host('bots.channelConfigure', { channelKey, config })
-    set((state) => {
+    applyChannelsUpdate(set, (state) => {
       const exists = state.channels.some((c) => c.channelKey === updated.channelKey)
-      return {
-        channels: exists
-          ? state.channels.map((c) => (c.channelKey === updated.channelKey ? updated : c))
-          : [...state.channels, updated],
-      }
+      return exists
+        ? state.channels.map((c) => (c.channelKey === updated.channelKey ? updated : c))
+        : [...state.channels, updated]
     })
     return updated
   },
@@ -313,7 +446,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 
   receiveChannels(channels) {
-    set({ channels })
+    applyChannelsUpdate(set, () => channels)
   },
 }))
 
