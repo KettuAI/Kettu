@@ -16,20 +16,22 @@ function resolveStartConfig(
   entry: AgentOptions | undefined,
   picks: OptionValues | undefined,
   prepared: { config: readonly ConfigOption[] } | undefined,
+  inheritedMode?: { optionId: string; value: string } | null,
 ): ConfigOption[] | null {
   if (prepared) return preparedConfig(prepared.config, entry?.levels ?? {}, picks)
-  return entry ? startConfig(entry, picks, { startMode: true }) : null
+  return entry ? startConfig(entry, picks, { startMode: true, inheritedMode }) : null
 }
 
 /**
  * The options a new session with the agent on the host named starts with: its prepared session's
- * once it answered, else the cached ones with the agent's start mode; null while neither is
- * known.
+ * once it answered, else the cached ones with the agent's start mode (or inherited parent mode
+ * for sub-sessions); null while neither is known.
  */
 export function useStartConfig(
   agentId: AgentId | null,
   values?: OptionValues,
   hostId: string | null = null,
+  inheritedMode?: { optionId: string; value: string } | null,
 ): ConfigOption[] | null {
   const entry = useAgentOptionsStore((s) => (agentId ? optionsOn(s, hostId)[agentId] : undefined))
   const picks = useAgentOptionsStore((s) => (agentId ? picksOf(s, hostId, agentId) : undefined))
@@ -37,8 +39,8 @@ export function useStartConfig(
     agentId ? preparedFor(s, hostId, agentId)?.summary?.prepared : undefined,
   )
   return useMemo(
-    () => resolveStartConfig(entry, values ?? picks, prepared),
-    [entry, picks, prepared, values],
+    () => resolveStartConfig(entry, values ?? picks, prepared, inheritedMode),
+    [entry, picks, prepared, values, inheritedMode],
   )
 }
 
