@@ -59,6 +59,12 @@ export interface RoundRecord {
   pickedBy: PickedBy
   reason: string | null
   sessionId: string | null
+  /** 远端步骤运行的目标主机 ID；本机步骤省略或为 null。 */
+  hostId?: string | null
+  /** 远端步骤运行的目标主机名称；本机步骤省略或为 null。 */
+  hostName?: string | null
+  /** 远端步骤在目标主机上的项目目录路径；本机步骤省略或为 null。 */
+  projectPath?: string | null
   lane: string
   queuedAt: number
   startedAt: number | null
@@ -234,6 +240,10 @@ function isBlocked(value: unknown): value is BlockedReason {
       return true
     case 'picking':
       return isString(value.roundId)
+    case 'host_offline':
+      return isString(value.host) && isNullableString(value.hostId)
+    case 'host_unknown':
+      return isString(value.host)
     default:
       return false
   }
@@ -284,6 +294,9 @@ function isRound(value: unknown): value is RoundRecord {
     isPickedBy(value.pickedBy) &&
     isNullableString(value.reason) &&
     isNullableString(value.sessionId) &&
+    (value.hostId === undefined || isNullableString(value.hostId)) &&
+    (value.hostName === undefined || isNullableString(value.hostName)) &&
+    (value.projectPath === undefined || isNullableString(value.projectPath)) &&
     isString(value.lane) &&
     isTime(value.queuedAt) &&
     isNullableTime(value.startedAt) &&
@@ -368,6 +381,8 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         isStringList(step.tools.mcp) &&
         isStringList(step.tools.skills) &&
         (step.role === undefined || isString(step.role)) &&
+        (step.host === undefined || isString(step.host)) &&
+        (step.project === undefined || isString(step.project)) &&
         Array.isArray(step.outcomes) &&
         step.outcomes.every(
           (outcome) =>

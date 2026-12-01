@@ -1832,6 +1832,8 @@
     "personNoReview": "a person's step reviews nothing",
     "personNoTools": "a person's step has no session to hand tools to",
     "personNoRole": "a person's step has no agent to give a role to",
+    "personNoHost": "a person's step cannot run on another host",
+    "projectNeedsHost": "project requires host on the same step",
     "twoOutcomes": "a step that hands in an outcome needs at least two outcomes",
     "outcomesMapping": "must map step ids to their outcomes",
     "outcomeNames": "must map outcome names to names",

@@ -343,4 +343,78 @@ steps:
     expect(workflowHash(STEPS)).toMatch(/^[0-9a-f]{64}$/)
     expect(workflowHash(STEPS)).not.toBe(workflowHash(`${STEPS} `))
   })
+
+  it('parses optional host and project on agent steps and skips local tool checks for remote steps', () => {
+    const remoteYaml = workflow(`
+steps:
+  - id: build-ios
+    name: Build iOS
+    host: mac-studio
+    project: /Users/ci/ios
+    prompt: Archive the iOS app.
+    tools:
+      mcp: [xcode-remote]
+      skills: [remote-release]
+    outcomes:
+      - name: Done
+        end: done
+`)
+    const read = parseWorkflow(remoteYaml)
+    expect(read.problems).toEqual([])
+    expect(read.workflow!.steps[0]).toMatchObject({
+      id: 'build-ios',
+      host: 'mac-studio',
+      project: '/Users/ci/ios',
+    })
+    // 远端步骤不校验本机工具集
+    expect(toolProblems(read.workflow!, { mcp: new Set(), skills: new Set() })).toEqual([])
+  })
+
+  it('rejects host/project on person steps and project without a remote host', () => {
+    const personHost = workflow(`
+steps:
+  - id: ok
+    name: Approve
+    by: you
+    host: mac-studio
+    prompt: Approve?
+    outcomes:
+      - name: Yes
+        end: done
+      - name: No
+        end: dropped
+`)
+    expect(problemsOf(personHost)).toContain(
+      "steps[0].host: a person's step cannot run on another host",
+    )
+
+    const projectAlone = workflow(`
+steps:
+  - id: build
+    name: Build
+    project: /tmp/other
+    prompt: Build.
+    outcomes:
+      - name: Done
+        end: done
+`)
+    expect(problemsOf(projectAlone)).toContain(
+      'steps[0].project: project requires host on the same step',
+    )
+
+    const projectWithLocal = workflow(`
+steps:
+  - id: build
+    name: Build
+    host: local
+    project: /tmp/other
+    prompt: Build.
+    outcomes:
+      - name: Done
+        end: done
+`)
+    expect(problemsOf(projectWithLocal)).toContain(
+      'steps[0].project: project requires host on the same step',
+    )
+  })
 })

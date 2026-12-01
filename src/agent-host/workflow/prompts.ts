@@ -2,13 +2,26 @@
 // back or reminded, and the facts it picks from. Agents read these, so they are English whatever
 // the user's language.
 
-import { stepIndex, type WorkflowOutcome, type WorkflowStep } from '@shared/workflow'
+import {
+  DELIVERABLE_DETAIL_CHARS,
+  DELIVERABLE_PATH_CHARS,
+  DELIVERABLE_TITLE_CHARS,
+  DELIVERABLE_URL_CHARS,
+  MAX_STEP_DELIVERABLES,
+  REPORT_NOTE_CHARS,
+  stepIndex,
+  type StepDeliverable,
+  type WorkflowOutcome,
+  type WorkflowStep,
+} from '@shared/workflow'
 import { SERVICE_NAME } from '../service-name'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
 
 export const REPORT_TOOL = 'report_step'
 export const PICK_TOOL = 'pick_step_agents'
+/** 远端步骤在回复末尾输出结构化回报块时使用的代码块语言标识。 */
+export const REMOTE_REPORT_FENCE = 'kettu-step-report'
 
 /** What every step session is told about how the flow works, once. */
 const HOW =
@@ -197,6 +210,263 @@ export function resumePrompt(owed: readonly string[] | null): string {
 /** A note the user added for the steps of the task. */
 export function notePrompt(text: string): string {
   return `A note from the user for this task, to keep in mind from now on:\n\n${text}`
+}
+
+/** 远端步骤通用的结构化回报格式说明。 */
+function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
+  const outcomes = step.outcomes.map((o) => `"${o.name}"`).join(', ')
+  const docField =
+    step.handIn === 'document'
+      ? `,\n  "document": { "title": "Short document title", "content": "Full markdown document" }`
+      : ''
+  return (
+    `This workflow is coordinated by Kettu on "${coordinatorName}"; do not call \`${REPORT_TOOL}\` ` +
+    `on this host. When your step is done, end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` ` +
+    `JSON block so the coordinator can verify and advance the workflow:\n\n` +
+    '```' +
+    REMOTE_REPORT_FENCE +
+    '\n{\n' +
+    `  "outcome": ${outcomes.length > 0 ? `<one of ${outcomes}>` : '"done"'},\n` +
+    `  "note": "What you did and how you verified it"${docField}\n` +
+    '}\n```\n\n' +
+    `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
+    `(or \`"url": "https://..."\`) for files or links you produced beyond the document.`
+  )
+}
+
+function remoteHandInText(step: WorkflowStep): string {
+  switch (step.handIn) {
+    case 'document':
+      return (
+        'Include a `"document": { "title": "...", "content": "..." }` object inside your ' +
+        `\`${REMOTE_REPORT_FENCE}\` block with the complete Markdown document. The coordinator ` +
+        'saves it as a document artifact for review and later steps.'
+      )
+    case 'note':
+      return `Explain in \`"note"\` inside your \`${REMOTE_REPORT_FENCE}\` block what you did and how you verified it.`
+    case 'outcome':
+      return `Choose one of the outcomes below in \`"outcome"\` and explain your reasoning in \`"note"\`.`
+  }
+}
+
+/** 远端步骤的首条启动提示词。 */
+export function remoteStepPrompt(
+  task: TaskRecord,
+  round: RoundRecord,
+  where: { hostName: string; coordinatorName: string; folder: string | null },
+): string {
+  const step = stepOf(task.workflow, round.stepId)!
+  const n = stepIndex(task.workflow, step.id) + 1
+  const sections: string[] = [
+    `You are doing one remote step on host "${where.hostName}" for the workflow "${task.workflow.name}".`,
+    remoteHowText(step, where.coordinatorName),
+    `## The task\n\n${task.text}`,
+    `## Your step: ${step.name} (step ${n} of ${task.workflow.steps.length})\n\n${step.prompt.trim()}`,
+    `## What you hand in\n\n${remoteHandInText(step)}`,
+    '## Outcomes\n\n' +
+      step.outcomes.map((o) => `- "${o.name}" ${arrowText(task, step, o)}.`).join('\n') +
+      (step.youReview
+        ? '\n\nThe user reviews what you hand in on the coordinator host before the task goes on, and may send it back.'
+        : ''),
+  ]
+  const before = earlierText(task, round)
+  if (before) sections.push(`## Earlier steps\n\n${before}`)
+  if (step.reviewOf.length > 0) {
+    const names = step.reviewOf.map((id) => `"${stepOf(task.workflow, id)?.name ?? id}"`).join(', ')
+    sections.push(`## What you review\n\nThe work of ${names}. Do not change it yourself.`)
+  }
+  if (task.notes.length > 0) {
+    sections.push(
+      '## Notes from the user\n\n' + task.notes.map((note) => `- ${note.text}`).join('\n'),
+    )
+  }
+  const back = sentBackText(task, round)
+  if (back) sections.push(`## Sent back\n\n${back}`)
+  if (round.retryNote) sections.push(`## From the user\n\n${round.retryNote}`)
+  sections.push(
+    `## Where you work\n\n` +
+      (where.folder
+        ? `You work on host "${where.hostName}" in \`${where.folder}\`.`
+        : `You work on host "${where.hostName}".`),
+  )
+  return sections.join('\n\n')
+}
+
+/** 远端步骤退回重做或复用会话时的追发提示词。 */
+export function remoteAgainPrompt(
+  task: TaskRecord,
+  round: RoundRecord,
+  where: { hostName: string; coordinatorName: string; folder: string | null },
+): string {
+  const step = stepOf(task.workflow, round.stepId)!
+  const parts = [
+    `The remote step "${step.name}" starts again (round ${round.n}) on host "${where.hostName}".`,
+    remoteHowText(step, where.coordinatorName),
+    sentBackText(task, round) ?? '',
+    round.retryNote ? `From the user:\n\n${round.retryNote}` : '',
+    where.folder ? `You work in \`${where.folder}\`.` : '',
+  ]
+  return parts.filter(Boolean).join('\n\n')
+}
+
+/** 远端步骤首轮未按格式回报或未通过校验时发送的一次纠错提醒。 */
+export function remoteReminderPrompt(step: WorkflowStep, failures: readonly string[]): string {
+  const outcomes = step.outcomes.map((o) => `"${o.name}"`).join(', ')
+  const reasons =
+    failures.length > 0
+      ? `The coordinator could not accept your report:\n${failures.map((f) => `- ${f}`).join('\n')}\n\n`
+      : `Your step is not reported yet.\n\n`
+  const docHint =
+    step.handIn === 'document'
+      ? `,\n  "document": { "title": "Document title", "content": "Full markdown" }`
+      : ''
+  return (
+    `${reasons}Finish any remaining work and end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block:\n\n` +
+    '```' +
+    REMOTE_REPORT_FENCE +
+    `\n{\n  "outcome": <one of ${outcomes}>,\n  "note": "Summary of what you did and checked"${docHint}\n}\n` +
+    '```\n\n' +
+    `Kettu stops the step for the user if this turn also ends without a valid report.`
+  )
+}
+
+export type ParsedRemoteStepReport =
+  | {
+      ok: true
+      outcome: string | null
+      note: string | null
+      document: { title: string; content: string } | null
+      deliverables: StepDeliverable[] | null
+    }
+  | { ok: false; reason: 'missing' | 'invalid'; detail: string }
+
+/** 从远端会话最新回复中解析最后一个 `kettu-step-report` 结构化回报块。 */
+export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {
+  const pattern = /(`{3,})kettu-step-report[ \t]*\r?\n([\s\S]*?)\r?\n\1(?=[ \t]*(?:\r?\n|$))/g
+  let lastBody: string | null = null
+  for (const match of reply.matchAll(pattern)) {
+    lastBody = match[2] ?? null
+  }
+  if (lastBody === null) {
+    return {
+      ok: false,
+      reason: 'missing',
+      detail: `Missing \`${REMOTE_REPORT_FENCE}\` JSON block at the end of the reply.`,
+    }
+  }
+  let raw: unknown
+  try {
+    raw = JSON.parse(lastBody.trim())
+  } catch (error) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      detail: `Invalid JSON in \`${REMOTE_REPORT_FENCE}\` block: ${(error as Error).message}`,
+    }
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      detail: `The \`${REMOTE_REPORT_FENCE}\` JSON block must be an object.`,
+    }
+  }
+  const obj = raw as Record<string, unknown>
+  let outcome: string | null = null
+  if (obj.outcome !== undefined && obj.outcome !== null) {
+    if (typeof obj.outcome !== 'string' || obj.outcome.length > 60) {
+      return { ok: false, reason: 'invalid', detail: 'outcome must be a string (up to 60 chars).' }
+    }
+    outcome = obj.outcome.trim() || null
+  }
+  let note: string | null = null
+  if (obj.note !== undefined && obj.note !== null) {
+    if (typeof obj.note !== 'string') {
+      return { ok: false, reason: 'invalid', detail: 'note must be a string.' }
+    }
+    note = obj.note.slice(0, REPORT_NOTE_CHARS)
+  }
+  let document: { title: string; content: string } | null = null
+  if (obj.document !== undefined && obj.document !== null) {
+    if (typeof obj.document !== 'object' || Array.isArray(obj.document)) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        detail: 'document must be an object with title and content.',
+      }
+    }
+    const doc = obj.document as Record<string, unknown>
+    const title = typeof doc.title === 'string' ? doc.title.trim() : ''
+    const content = typeof doc.content === 'string' ? doc.content : ''
+    if (!title || !content.trim()) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        detail: 'document requires non-empty title and content strings.',
+      }
+    }
+    document = { title: title.slice(0, 120), content }
+  }
+  let deliverables: StepDeliverable[] | null = null
+  if (obj.deliverables !== undefined && obj.deliverables !== null) {
+    if (!Array.isArray(obj.deliverables) || obj.deliverables.length > MAX_STEP_DELIVERABLES) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        detail: `deliverables must be an array of at most ${MAX_STEP_DELIVERABLES} items.`,
+      }
+    }
+    deliverables = []
+    for (let i = 0; i < obj.deliverables.length; i++) {
+      const item = obj.deliverables[i]
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        return { ok: false, reason: 'invalid', detail: `deliverables[${i}] must be an object.` }
+      }
+      const d = item as Record<string, unknown>
+      const title = typeof d.title === 'string' ? d.title.trim() : ''
+      if (!title || title.length > DELIVERABLE_TITLE_CHARS) {
+        return {
+          ok: false,
+          reason: 'invalid',
+          detail: `deliverables[${i}].title must be a non-empty string.`,
+        }
+      }
+      const detail =
+        typeof d.detail === 'string' && d.detail.trim()
+          ? d.detail.trim().slice(0, DELIVERABLE_DETAIL_CHARS)
+          : null
+      const file = typeof d.path === 'string' && d.path.trim() ? d.path.trim() : null
+      const url = typeof d.url === 'string' && d.url.trim() ? d.url.trim() : null
+      if ((file === null) === (url === null)) {
+        return {
+          ok: false,
+          reason: 'invalid',
+          detail: `deliverables[${i}] needs either path or url, not both.`,
+        }
+      }
+      if (url !== null) {
+        const protocol = URL.parse(url)?.protocol
+        if (url.length > DELIVERABLE_URL_CHARS || (protocol !== 'https:' && protocol !== 'http:')) {
+          return {
+            ok: false,
+            reason: 'invalid',
+            detail: `deliverables[${i}].url must be a valid http(s) URL.`,
+          }
+        }
+        deliverables.push({ kind: 'link', title, detail, url })
+      } else {
+        if (file!.length > DELIVERABLE_PATH_CHARS) {
+          return {
+            ok: false,
+            reason: 'invalid',
+            detail: `deliverables[${i}].path is too long.`,
+          }
+        }
+        deliverables.push({ kind: 'file', title, detail, path: file! })
+      }
+    }
+  }
+  return { ok: true, outcome, note, document, deliverables }
 }
 
 /**

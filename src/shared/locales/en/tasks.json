@@ -142,6 +142,8 @@
     "noAgent": "No agent is allowed for Auto. Turn one on in Settings › Agents, or pin someone.",
     "noPicker": "No step handed off to it, so it needs someone pinned.",
     "picking": "It waits for the step before it to pick who does it.",
+    "hostOffline": "Host “{{host}}” is offline. The step starts once it reconnects.",
+    "hostUnknown": "Host “{{host}}” isn’t paired with this computer. Pair it or pin another host.",
     "pin": "Pin someone else…"
   },
   "stuckTitle": "{{step}} is stuck",
@@ -169,10 +171,13 @@
     "confirm": "Pin for this task",
     "auto": "Back to Auto",
     "onlySteps": "Only Claude Code, Codex and Pi agents can do steps.",
-    "notYet": "Pinned, but {{agent}} can’t take the step yet."
+    "notYet": "Pinned, but {{agent}} can’t take the step yet.",
+    "host": "Host",
+    "thisComputer": "This computer"
   },
   "flow": {
     "auto": "Auto",
+    "onHost": "on {{host}}",
     "you": "You",
     "yourCall": "You choose the outcome",
     "youSendBack": "You send back",

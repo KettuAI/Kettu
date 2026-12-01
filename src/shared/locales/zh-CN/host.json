@@ -1826,6 +1826,8 @@
     "personNoReview": "由人完成的步骤不审核别的步骤",
     "personNoTools": "由人完成的步骤没有会话可以交付工具",
     "personNoRole": "由人完成的步骤没有智能体可以指定角色",
+    "personNoHost": "由人完成的步骤不能指定在另一台主机上执行",
+    "projectNeedsHost": "project 必须与同一步骤上的 host 搭配使用",
     "twoOutcomes": "交出结果的步骤至少要有两个结果",
     "outcomesMapping": "必须把步骤 id 映射到各自的结果",
     "outcomeNames": "必须把结果名映射到名称",

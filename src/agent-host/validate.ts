@@ -748,7 +748,15 @@ function stepPickOf(value: unknown): StepPick | null {
   if (value === null) return null
   if (!isStepPick(value))
     throw invalidParams('pick must name an agent, a model or null and an effort or null')
-  return { agentId: value.agentId, model: value.model, effort: value.effort }
+  const host = typeof value.host === 'string' ? value.host.trim() || null : value.host
+  const project = typeof value.project === 'string' ? value.project.trim() || null : value.project
+  return {
+    agentId: value.agentId,
+    model: value.model,
+    effort: value.effort,
+    ...(host !== undefined ? { host } : {}),
+    ...(project !== undefined ? { project } : {}),
+  }
 }
 
 function stepPicks(value: unknown): Record<string, StepPick> {

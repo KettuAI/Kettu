@@ -90,7 +90,7 @@ import type {
   SettingsCallAnswer,
   SettingsSnapshot,
 } from '@shared/host-control'
-import type { ArtifactExportFormat } from '@shared/artifact-types'
+import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import type { ComputerFrame } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
 import { limitsForModel } from '@shared/plan-limits'
@@ -715,6 +715,9 @@ export class AgentHost {
   private nextBotRemoteCall = 1
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
+  private dispatcherNeedsBridgeEvents = false
+  private tasksNeedBridgeEvents = false
+  private bridgeEventsNeeded = false
   private nextTerminalCall = 1
   // Sessions whose running turn used a terminal, told to the terminal host when the turn ends.
   private readonly terminalTurns = new Set<string>()
@@ -1712,7 +1715,10 @@ export class AgentHost {
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       roles: () => this.roles.list(),
       bridge: (call) => this.hostBridgeCall(call),
-      onEventsNeeded: (needed) => this.options.send({ type: 'host:bridge-events', needed }),
+      onEventsNeeded: (needed) => {
+        this.dispatcherNeedsBridgeEvents = needed
+        this.syncBridgeEventsNeeded()
+      },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
@@ -2713,6 +2719,18 @@ export class AgentHost {
           (await this.artifacts.threads(artifactId))
             .filter((thread) => thread.resolvedAt === null)
             .map((thread) => thread.comments.map((comment) => comment.body).join(' / ')),
+        createFromRemote: async ({ projectPath, sessionId, title, content, note }) => {
+          const { id, version } = await this.artifacts.create({
+            project: projectPath,
+            sessionId,
+            title,
+            files: [{ path: CONTENT_ENTRIES.document, data: Buffer.from(content, 'utf8') }],
+            pages: 1,
+            note: note ?? null,
+            type: { name: 'document', format: CURRENT_FORMATS.document },
+          })
+          return { artifactId: id, version, title }
+        },
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
       agents: () =>
@@ -2757,6 +2775,15 @@ export class AgentHost {
         sessionIds.flatMap((id) =>
           this.sessions.has(id) ? (this.sessions.summary(id).prs ?? []).map((pr) => pr.url) : [],
         ),
+      remote: {
+        selfHostId: () => os.hostname(),
+        selfHostName: () => os.hostname(),
+        call: (call) => this.hostBridgeCall(call),
+        onEventsNeeded: (needed) => {
+          this.tasksNeedBridgeEvents = needed
+          this.syncBridgeEventsNeeded()
+        },
+      },
       log,
     })
     taskHooks.current = this.tasks
@@ -5441,9 +5468,18 @@ export class AgentHost {
     resolve(answer)
   }
 
+  /** 合并 SessionDispatcher 与 TaskEngine 的跨机事件监听需求，避免彼此关闭事件流。 */
+  private syncBridgeEventsNeeded(): void {
+    const needed = this.dispatcherNeedsBridgeEvents || this.tasksNeedBridgeEvents
+    if (needed === this.bridgeEventsNeeded) return
+    this.bridgeEventsNeeded = needed
+    this.options.send({ type: 'host:bridge-events', needed })
+  }
+
   /** `host:bridge-event`: 接收主进程转发的跨机主机上下线与远端会话事件。 */
   hostBridgeEvent(event: HostBridgeEvent): void {
     void this.dispatcher.onHostBridgeEvent(event)
+    this.tasks.onRemoteEvent(event)
   }
 
   /** `host:terminal-handed-back`: the user handed a terminal back; the thread says for how long. */
@@ -6247,7 +6283,11 @@ export class AgentHost {
             const state = toolAgentStatus(status)
             return state ? [{ status, state }] : []
           })
-        if (agentId !== undefined && listed[0]?.state === 'ready' && !this.agentOptions.get(agentId)) {
+        if (
+          agentId !== undefined &&
+          listed[0]?.state === 'ready' &&
+          !this.agentOptions.get(agentId)
+        ) {
           await this.agents.readFirstOptions(agentId).catch(() => {})
         }
         const agents = listed.map(({ status, state }) => ({
@@ -6509,7 +6549,11 @@ export class AgentHost {
       'tasks.list': () => this.tasks.list(),
       'tasks.get': ({ taskId }) => this.tasks.get(taskId),
       'tasks.sessions': ({ taskId }) => {
-        const ids = new Set(this.tasks.get(taskId).rounds.flatMap((round) => round.sessionId ?? []))
+        const ids = new Set(
+          this.tasks
+            .get(taskId)
+            .rounds.flatMap((round) => (!round.hostId && round.sessionId ? [round.sessionId] : [])),
+        )
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
       'tasks.start': ({ from, ...params }) => this.tasks.start(params, from),

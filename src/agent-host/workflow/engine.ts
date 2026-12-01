@@ -12,9 +12,11 @@ import {
   MAX_TASK_STEPS,
   isBackArrow,
   stepIndex,
+  type BlockedReason,
   type CheckLine,
   type CheckNext,
   type PickCheck,
+  type PickedBy,
   type ReportCheck,
   type SentBack,
   type SessionTaskRef,
@@ -31,6 +33,15 @@ import {
 } from '@shared/workflow'
 import type { SessionSummary } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import {
+  ACTIVE_DISPATCH_STATUSES,
+  type HostBridgeAnswer,
+  type HostBridgeCall,
+  type HostBridgeEvent,
+  type HostBridgeTarget,
+  type RemoteAgentCatalog,
+  type RemoteSessionInspect,
+} from '@shared/host-dispatch'
 import {
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
@@ -55,11 +66,13 @@ import {
   type WaitingRecord,
 } from './model'
 import {
+  STEP_HARNESSES,
   blockedFor,
   checkPick,
   factsFor,
   historyOf,
   resolveStepPick,
+  reviewed,
   type PickFacts,
   type PickInput,
   type RoleHint,
@@ -69,10 +82,23 @@ import {
   againPrompt,
   carryOnPrompt,
   notePrompt,
+  parseRemoteStepReport,
   reminderPrompt,
+  remoteAgainPrompt,
+  remoteReminderPrompt,
+  remoteStepPrompt,
   resumePrompt,
   stepPrompt,
 } from './prompts'
+import {
+  findRemoteTarget,
+  isSelfHostRef,
+  pickRemoteAgent,
+  remoteSessionKey,
+  remoteSessionOptions,
+  resolveRemoteProject,
+  stepTargetSpecs,
+} from './remote'
 import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
 
 /** Refused picks in a row before the task waits for the user. */
@@ -149,6 +175,22 @@ export interface TaskDocuments {
   written(artifactId: string, sessionId: string, since: number): Promise<WrittenDocument>
   /** The open comments on it, for a review sent back. */
   openComments(artifactId: string): Promise<string[]>
+  /** 将远端步骤回报的 Markdown 文档落盘为本机 document artifact，供审阅与后续步骤引用。 */
+  createFromRemote?(params: {
+    projectPath: string
+    sessionId: string
+    title: string
+    content: string
+    note?: string
+  }): Promise<{ artifactId: string; version: number; title: string }>
+}
+
+/** 供 TaskEngine 复用统一跨机调度桥的最小依赖接口。 */
+export interface TaskRemoteBridge {
+  selfHostId(): string
+  selfHostName(): string
+  call(call: HostBridgeCall): Promise<HostBridgeAnswer>
+  onEventsNeeded?(needed: boolean): void
 }
 
 /** A step of a task as its start and its end are told: no note, report or text of the task. */
@@ -223,6 +265,8 @@ export interface TaskEngineDeps {
   pullRequests?(sessionIds: readonly string[]): string[]
   /** Whether a file or folder a report hands over is there. */
   exists?(path: string): Promise<boolean>
+  /** 可选：跨主机步骤调度桥（接入主进程 HostSessions 或 Daemon 主机连接池）。 */
+  remote?: TaskRemoteBridge
   log: LogFn
   now?(): number
   random?(): string
@@ -286,6 +330,14 @@ export interface TaskSessionHooksRef {
 }
 
 const MAIN = 'main'
+/** 远端目标列表缓存有效期（毫秒），过期或在主机事件触发时自动刷新。 */
+const REMOTE_TARGETS_TTL_MS = 30_000
+
+interface RemoteRoundRuntime {
+  sawActive: boolean
+  baseLastTurnAt: number | null
+  inspecting: boolean
+}
 
 async function pathExists(file: string): Promise<boolean> {
   try {
@@ -300,6 +352,14 @@ export class TaskEngine implements TaskSessionHooks {
   private readonly tasks = new Map<string, TaskRecord>()
   /** Rounds by their session. */
   private readonly bySession = new Map<string, { taskId: string; roundId: string }>()
+  /** 远端步骤轮次按 `${hostId}:${sessionId}` 索引，与本机会话彻底隔离。 */
+  private readonly byRemoteSession = new Map<string, { taskId: string; roundId: string }>()
+  /** 活跃远端轮次的运行时状态，用于防止复用会话时将旧回复误判为新回合完结。 */
+  private readonly remoteRuntime = new Map<string, RemoteRoundRuntime>()
+  private remoteTargets: HostBridgeTarget[] = []
+  private remoteTargetsFetchedAt = 0
+  private remoteTargetsInFlight: Promise<void> | null = null
+  private remoteEventsNeeded = false
   /**
    * Rounds whose non-user turn ended while an unanswered question/request was open, so the usual
    * reminder or stuck handling was paused until the user replies or dismisses the question.
@@ -343,13 +403,25 @@ export class TaskEngine implements TaskSessionHooks {
 
   async load(): Promise<void> {
     const tasks = await this.deps.store.all()
+    let hasRemoteWork = false
     for (const task of tasks) {
       this.tasks.set(task.id, task)
       for (const round of task.rounds) {
-        if (round.sessionId)
-          this.bySession.set(round.sessionId, { taskId: task.id, roundId: round.id })
+        if (round.sessionId) {
+          if (round.hostId) {
+            this.byRemoteSession.set(remoteSessionKey(round.hostId, round.sessionId), {
+              taskId: task.id,
+              roundId: round.id,
+            })
+          } else {
+            this.bySession.set(round.sessionId, { taskId: task.id, roundId: round.id })
+          }
+        }
       }
+      if (task.status === 'running' && this.taskUsesRemote(task)) hasRemoteWork = true
     }
+    if (hasRemoteWork) await this.refreshRemoteTargets(true)
+    const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
       for (const task of this.tasks.values()) {
         if (task.status !== 'running') continue
@@ -369,19 +441,37 @@ export class TaskEngine implements TaskSessionHooks {
             round.sessionId &&
             !round.limited
           ) {
-            // A step a plan limit holds goes on when its session carries on, or the user retries.
-            round.reminded = false
-            const owed =
-              round.state === 'picking' && round.picks
-                ? round.picks.needed.filter((id) => !round.picks!.made.includes(id))
-                : null
-            void this.message(round.sessionId, resumePrompt(owed))
+            if (round.hostId) {
+              // 远端步骤可能仍在目标主机上正常运行，重启后通过 inspect 对账而不打断其执行。
+              this.remoteRuntime.set(round.id, {
+                sawActive: true,
+                baseLastTurnAt: null,
+                inspecting: false,
+              })
+              toReconcile.push({ taskId: task.id, roundId: round.id })
+            } else {
+              // A step a plan limit holds goes on when its session carries on, or the user retries.
+              round.reminded = false
+              const owed =
+                round.state === 'picking' && round.picks
+                  ? round.picks.needed.filter((id) => !round.picks!.made.includes(id))
+                  : null
+              void this.message(round.sessionId, resumePrompt(owed))
+            }
           }
+        }
+        if (task.waiting.some((w) => w.blocked?.kind === 'host_offline')) {
+          this.advance(task)
+          changed = true
         }
         if (changed) this.save(task)
       }
+      this.syncRemoteEvents()
       this.pump()
     })
+    for (const item of toReconcile) {
+      void this.reconcileRemoteRound(item.taskId, item.roundId)
+    }
   }
 
   close(): void {
@@ -390,6 +480,11 @@ export class TaskEngine implements TaskSessionHooks {
     this.timer = null
     for (const handle of this.deferredChecks) clearImmediate(handle)
     this.deferredChecks.clear()
+    this.remoteRuntime.clear()
+    if (this.remoteEventsNeeded) {
+      this.remoteEventsNeeded = false
+      this.deps.remote?.onEventsNeeded?.(false)
+    }
   }
 
   private locked<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -423,7 +518,9 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   private view(task: TaskRecord): TaskView {
-    const sessions = [...new Set(task.rounds.flatMap((r) => (r.sessionId ? [r.sessionId] : [])))]
+    const sessions = [
+      ...new Set(task.rounds.flatMap((r) => (r.sessionId && !r.hostId ? [r.sessionId] : []))),
+    ]
     return viewOf(task, this.deps.pullRequests?.(sessions) ?? [])
   }
 
@@ -518,7 +615,18 @@ export class TaskEngine implements TaskSessionHooks {
       strippedOptions,
     )
     const first = resolved.workflow.steps[0]!
-    if (first.by === 'agent') {
+    const workflowPins = this.deps.library.pins(resolved.id)
+    const firstHostSpec =
+      params.pins?.[first.id]?.host ?? workflowPins[first.id]?.host ?? first.host ?? null
+    const firstIsRemote =
+      first.by === 'agent' &&
+      firstHostSpec !== null &&
+      !isSelfHostRef(
+        firstHostSpec,
+        this.deps.remote?.selfHostId() ?? '',
+        this.deps.remote?.selfHostName() ?? '',
+      )
+    if (first.by === 'agent' && !firstIsRemote) {
       const pick = this.deps.pickOf(params.agentId, startOptions)
       const agent = this.deps.agents().find((a) => a.id === pick.agentId)
       const blocked = blockedFor(agent, pick, first, this.now())
@@ -529,6 +637,19 @@ export class TaskEngine implements TaskSessionHooks {
         )
       }
     }
+    const anyRemote = resolved.workflow.steps.some((step) => {
+      if (step.by !== 'agent') return false
+      const spec = params.pins?.[step.id]?.host ?? workflowPins[step.id]?.host ?? step.host ?? null
+      return (
+        spec !== null &&
+        !isSelfHostRef(
+          spec,
+          this.deps.remote?.selfHostId() ?? '',
+          this.deps.remote?.selfHostName() ?? '',
+        )
+      )
+    })
+    if (anyRemote) await this.refreshRemoteTargets(true)
     const explicitTitle = params.title?.trim()
     const worktrees = this.deps.worktrees
     const hasWorktree = worktrees && (await this.deps.git.isRepo(projectPath))
@@ -702,7 +823,157 @@ export class TaskEngine implements TaskSessionHooks {
     const held = task.ahead[step.id]
     if (held) return { by: { ...held.by }, pickedBy: { ...held.pickedBy }, reason: held.reason }
     if (waiting.picker) return { blocked: { kind: 'picking', roundId: waiting.picker } }
+    // 若该本机 Auto 步骤由已完成的远端步骤交棒而来（远端会话无法调用本机 pick_step_agents），
+    // 自动按允许 Auto 的本机就绪 Agent 选人，避免流程卡死在 no_picker。
+    const remotePrev = this.latestRemotePredecessor(task, step)
+    if (remotePrev) {
+      return this.autoPickLocalAfterRemote(task, step, agents, remotePrev)
+    }
     return { blocked: { kind: 'no_picker' } }
+  }
+
+  /** 查找刚刚向 `step` 交棒的已完成远端步骤轮次（包括跨过中间人工步骤的前驱）。 */
+  private latestRemotePredecessor(task: TaskRecord, step: WorkflowStep): RoundRecord | null {
+    const visited = new Set<string>()
+    const incoming = (stepId: string): WorkflowStep[] =>
+      task.workflow.steps.filter(
+        (s) =>
+          s.id !== stepId &&
+          !visited.has(s.id) &&
+          s.outcomes.some((o) => !isBackArrow(task.workflow, s.id, o) && o.to.includes(stepId)),
+      )
+    const queue = incoming(step.id)
+    const predecessorIds = new Set<string>()
+    while (queue.length > 0) {
+      const candidate = queue.shift()!
+      if (visited.has(candidate.id)) continue
+      visited.add(candidate.id)
+      if (candidate.by === 'you') {
+        queue.push(...incoming(candidate.id))
+      } else {
+        predecessorIds.add(candidate.id)
+      }
+    }
+    return (
+      task.rounds.findLast(
+        (r) => r.state === 'done' && Boolean(r.hostId) && predecessorIds.has(r.stepId),
+      ) ?? null
+    )
+  }
+
+  /** 远端步骤交棒回本机 Auto 步骤时的自动选人（严格遵守 Auto 开关、限额与审查回避规则）。 */
+  private autoPickLocalAfterRemote(
+    task: TaskRecord,
+    step: WorkflowStep,
+    agents: readonly WorkflowAgent[],
+    remotePrev: RoundRecord,
+  ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
+    const now = this.now()
+    const inherited = this.inheritedPick(task)
+    const candidates = agents.filter(
+      (agent) =>
+        !agent.disabled &&
+        !agent.missing &&
+        STEP_HARNESSES.has(agent.harness) &&
+        agent.kettu &&
+        this.deps.library.autoPick(agent.id, agent.apiKey).allowed,
+    )
+    if (candidates.length === 0) return { blocked: { kind: 'no_agent' } }
+
+    const reviewedDone = reviewed(task, step)
+    const preferOrder = [
+      ...candidates.filter((a) => a.id === inherited.agentId),
+      ...candidates.filter((a) => a.id !== inherited.agentId),
+    ]
+    const buildPick = (agent: WorkflowAgent): StepPick =>
+      resolveStepPick({ agentId: agent.id, model: null, effort: null }, inherited, agent)
+    const usable = preferOrder
+      .map((agent) => ({ agent, pick: buildPick(agent) }))
+      .filter(({ agent, pick }) => blockedFor(agent, pick, step, now) === null)
+    const distinct = usable.find(
+      ({ pick }) =>
+        !reviewedDone.some((done) => done.agentId === pick.agentId && done.model === pick.model),
+    )
+    const chosen = distinct ?? usable[0]
+    if (!chosen) {
+      const firstBlocked = blockedFor(preferOrder[0], buildPick(preferOrder[0]!), step, now)
+      return { blocked: firstBlocked ?? { kind: 'no_agent' } }
+    }
+    const pickedBy: PickedBy = remotePrev.by
+      ? {
+          kind: 'agent',
+          stepId: remotePrev.stepId,
+          roundId: remotePrev.id,
+          agentId: remotePrev.by.agentId,
+        }
+      : { kind: 'first' }
+    return { by: chosen.pick, pickedBy, reason: null }
+  }
+
+  /** 判断某步骤当前是否指向远端主机（而非本机）。 */
+  private isRemoteStep(task: TaskRecord, step: WorkflowStep): boolean {
+    if (step.by !== 'agent') return false
+    const specs = stepTargetSpecs(task, step, this.deps.library.pins(task.workflowId))
+    if (specs.host === null) return false
+    return !isSelfHostRef(
+      specs.host,
+      this.deps.remote?.selfHostId() ?? '',
+      this.deps.remote?.selfHostName() ?? '',
+    )
+  }
+
+  /** 判断整条 Task 是否包含任何远端步骤或活跃远端轮次。 */
+  private taskUsesRemote(task: TaskRecord): boolean {
+    if (task.rounds.some((r) => Boolean(r.hostId) && LIVE.has(r.state))) return true
+    return task.workflow.steps.some((step) => this.isRemoteStep(task, step))
+  }
+
+  /** 解析步骤的目标主机与远端项目信息。 */
+  private resolveStepHost(
+    task: TaskRecord,
+    step: WorkflowStep,
+  ):
+    | { kind: 'local' }
+    | { kind: 'blocked'; reason: BlockedReason; refresh?: boolean }
+    | {
+        kind: 'remote'
+        target: HostBridgeTarget
+        hostId: string
+        hostName: string
+        projectPath: string | null
+      } {
+    const specs = stepTargetSpecs(task, step, this.deps.library.pins(task.workflowId))
+    const selfId = this.deps.remote?.selfHostId() ?? ''
+    const selfName = this.deps.remote?.selfHostName() ?? ''
+    if (specs.host === null || isSelfHostRef(specs.host, selfId, selfName)) {
+      return { kind: 'local' }
+    }
+    if (!this.deps.remote) {
+      return { kind: 'blocked', reason: { kind: 'host_offline', host: specs.host, hostId: null } }
+    }
+    const target = findRemoteTarget(this.remoteTargets, specs.host)
+    const stale = this.now() - this.remoteTargetsFetchedAt > REMOTE_TARGETS_TTL_MS
+    if (!target) {
+      return {
+        kind: 'blocked',
+        reason: { kind: 'host_unknown', host: specs.host },
+        refresh: stale || this.remoteTargetsFetchedAt === 0,
+      }
+    }
+    if (!target.online || !target.hostId) {
+      return {
+        kind: 'blocked',
+        reason: { kind: 'host_offline', host: target.name, hostId: target.hostId },
+        refresh: stale,
+      }
+    }
+    return {
+      kind: 'remote',
+      target,
+      hostId: target.hostId,
+      hostName: target.name,
+      projectPath: resolveRemoteProject(target, specs.project, task.projectPath),
+    }
   }
 
   /** Moves every waiting step that can go into a round, and holds the rest with why. */
@@ -710,6 +981,8 @@ export class TaskEngine implements TaskSessionHooks {
     if (task.status !== 'running') return
     const now = this.now()
     const agents = this.deps.agents()
+    const workflowPins = this.deps.library.pins(task.workflowId)
+    let needsRefresh = false
     for (const waiting of [...task.waiting]) {
       if (!this.joinReady(task, waiting.stepId)) {
         waiting.blocked = null
@@ -750,6 +1023,84 @@ export class TaskEngine implements TaskSessionHooks {
         task.waiting = task.waiting.filter((w) => w !== waiting)
         continue
       }
+
+      const targetInfo = this.resolveStepHost(task, step)
+      if (targetInfo.kind === 'blocked') {
+        waiting.blocked = targetInfo.reason
+        if (targetInfo.refresh) needsRefresh = true
+        continue
+      }
+
+      if (targetInfo.kind === 'remote') {
+        const previous = task.rounds.findLast(
+          (r) => r.stepId === step.id && r.hostId === targetInfo.hostId && r.by !== null,
+        )
+        const taskPin = task.pins[step.id] ?? null
+        const workflowPin = workflowPins[step.id] ?? null
+        const held = task.ahead[step.id] ?? null
+        let explicitPick: StepPick | null = null
+        let pickedBy: PickedBy
+        let reason: string | null = null
+
+        if (taskPin) {
+          explicitPick = taskPin
+          pickedBy = { kind: 'task_pin' }
+        } else if (workflowPin) {
+          explicitPick = workflowPin
+          pickedBy = { kind: 'workflow_pin' }
+        } else if (previous?.by) {
+          explicitPick = previous.by
+          pickedBy = { kind: 'previous', roundId: previous.id }
+        } else if (held) {
+          explicitPick = held.by
+          pickedBy = { ...held.pickedBy }
+          reason = held.reason
+        } else {
+          const prevDone = task.rounds.findLast((r) => r.state === 'done' && r.by !== null)
+          pickedBy =
+            stepIndex(task.workflow, step.id) === 0 || !prevDone?.by
+              ? { kind: 'first' }
+              : {
+                  kind: 'agent',
+                  stepId: prevDone.stepId,
+                  roundId: prevDone.id,
+                  agentId: prevDone.by.agentId,
+                }
+        }
+
+        const selected = pickRemoteAgent(targetInfo.target, task.first.agentId, explicitPick)
+        if ('blocked' in selected) {
+          waiting.blocked = selected.blocked
+          continue
+        }
+        const chosen = selected.pick
+        // 退回重做且目标主机、项目和 Agent 均未变化时，复用同一远端会话保留上下文。
+        const resumeRemote =
+          previous?.sessionId &&
+          previous.hostId === targetInfo.hostId &&
+          (previous.projectPath ?? null) === targetInfo.projectPath &&
+          previous.by?.agentId === chosen.agentId &&
+          previous.by.model === chosen.model
+            ? previous.sessionId
+            : null
+        task.rounds.push({
+          ...base,
+          state: 'queued',
+          by: chosen,
+          pickedBy,
+          reason,
+          sessionId: resumeRemote,
+          hostId: targetInfo.hostId,
+          hostName: targetInfo.hostName,
+          projectPath: targetInfo.projectPath,
+          // 远端步骤不共享本机 Git 仓库，无需本机分支合并。
+          merge: null,
+        })
+        delete task.ahead[step.id]
+        task.waiting = task.waiting.filter((w) => w !== waiting)
+        continue
+      }
+
       const who = this.whoFor(task, step, waiting, agents)
       if ('blocked' in who) {
         waiting.blocked = who.blocked
@@ -766,7 +1117,9 @@ export class TaskEngine implements TaskSessionHooks {
         continue
       }
       // A session sent back works on in the session it had, when that is still there.
-      const previous = task.rounds.findLast((r) => r.stepId === step.id && r.sessionId !== null)
+      const previous = task.rounds.findLast(
+        (r) => r.stepId === step.id && !r.hostId && r.sessionId !== null,
+      )
       const resume =
         previous?.sessionId &&
         previous.lane === lane &&
@@ -787,6 +1140,10 @@ export class TaskEngine implements TaskSessionHooks {
       task.waiting = task.waiting.filter((w) => w !== waiting)
     }
     this.armLimitTimer()
+    this.syncRemoteEvents()
+    if (needsRefresh) {
+      void this.refreshRemoteTargets(true).then(() => this.recheck())
+    }
   }
 
   /** The lane a join works in: the nearest one every arriving branch comes from. */
@@ -846,6 +1203,10 @@ export class TaskEngine implements TaskSessionHooks {
     const found = await this.locked(() => this.roundOf(taskId, roundId))
     if (!found || found.round.state !== 'starting') return
     const { task, round } = found
+    if (round.hostId) {
+      await this.launchRemote(task, round)
+      return
+    }
     try {
       const prepared = await this.prepareLane(task, round)
       const merged = await this.mergeArrivals(task, round)
@@ -1004,6 +1365,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** Makes a parallel branch's worktree when its first step starts; true when it is new. */
   private async prepareLane(task: TaskRecord, round: RoundRecord): Promise<boolean> {
+    if (round.hostId) return false
     const lane = task.lanes.find((l) => l.id === round.lane)
     const main = task.lanes.find((l) => l.id === MAIN)!
     if (!lane || lane.id === MAIN)
@@ -1312,6 +1674,608 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
+  // 跨主机步骤调度与远端会话事件追踪。
+
+  /** 刷新已配对远端主机目标快照（并发去重）。 */
+  private async refreshRemoteTargets(force = false): Promise<void> {
+    const remote = this.deps.remote
+    if (!remote || this.closed) return
+    if (
+      !force &&
+      this.remoteTargetsFetchedAt > 0 &&
+      this.now() - this.remoteTargetsFetchedAt < REMOTE_TARGETS_TTL_MS
+    ) {
+      return
+    }
+    if (this.remoteTargetsInFlight) return this.remoteTargetsInFlight
+    const task = (async () => {
+      try {
+        const answer = await remote.call({ kind: 'list_targets' })
+        if (answer.ok && Array.isArray(answer.data)) {
+          this.remoteTargets = answer.data as HostBridgeTarget[]
+          this.remoteTargetsFetchedAt = this.now()
+        }
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not refresh remote workflow targets: ${(error as Error).message}`,
+        )
+      } finally {
+        this.remoteTargetsInFlight = null
+      }
+    })()
+    this.remoteTargetsInFlight = task
+    return task
+  }
+
+  /** 根据当前活跃或等待中的远端步骤，通知宿主是否需要持续转发远端事件。 */
+  private syncRemoteEvents(): void {
+    const remote = this.deps.remote
+    if (!remote) return
+    let needed = false
+    if (!this.closed) {
+      for (const task of this.tasks.values()) {
+        if (task.status !== 'running') continue
+        if (task.rounds.some((r) => Boolean(r.hostId) && LIVE.has(r.state))) {
+          needed = true
+          break
+        }
+        if (
+          task.waiting.some((w) => {
+            if (w.blocked?.kind === 'host_offline' || w.blocked?.kind === 'host_unknown') {
+              return true
+            }
+            const step = stepOf(task.workflow, w.stepId)
+            return step ? this.isRemoteStep(task, step) : false
+          })
+        ) {
+          needed = true
+          break
+        }
+      }
+    }
+    if (needed === this.remoteEventsNeeded) return
+    this.remoteEventsNeeded = needed
+    remote.onEventsNeeded?.(needed)
+  }
+
+  /** 接收跨机桥推送的主机上下线与远端会话状态事件。 */
+  onRemoteEvent(event: HostBridgeEvent): void {
+    if (this.closed) return
+    if (event.kind === 'host_online') {
+      const existing = this.remoteTargets.find((t) => t.hostId === event.hostId)
+      if (existing) {
+        existing.online = true
+        existing.name = event.hostName
+      }
+      const toReconcile: { taskId: string; roundId: string }[] = []
+      for (const task of this.tasks.values()) {
+        if (task.status !== 'running') continue
+        for (const round of task.rounds) {
+          if (
+            round.hostId === event.hostId &&
+            round.state === 'working' &&
+            round.sessionId !== null
+          ) {
+            toReconcile.push({ taskId: task.id, roundId: round.id })
+          }
+        }
+      }
+      void this.refreshRemoteTargets(true).then(() => {
+        this.recheck()
+        for (const item of toReconcile) {
+          void this.reconcileRemoteRound(item.taskId, item.roundId)
+        }
+      })
+      return
+    }
+    if (event.kind === 'host_offline') {
+      const existing = this.remoteTargets.find((t) => t.hostId === event.hostId)
+      if (existing) existing.online = false
+      return
+    }
+    if (event.kind === 'session_removed') {
+      const key = remoteSessionKey(event.hostId, event.sessionId)
+      void this.locked(() => {
+        const found = this.roundOfRemoteSession(event.hostId, event.sessionId)
+        this.byRemoteSession.delete(key)
+        if (!found) return
+        const { task, round } = found
+        this.remoteRuntime.delete(round.id)
+        round.asking = false
+        if (task.status === 'running' && LIVE.has(round.state) && round.state !== 'reviewing') {
+          this.stick(round, 'session_gone', null)
+        }
+        for (const r of task.rounds) {
+          if (r.hostId === event.hostId && r.sessionId === event.sessionId) r.sessionId = null
+        }
+        this.save(task)
+        this.syncRemoteEvents()
+        this.pump()
+      })
+      return
+    }
+    if (event.kind === 'session_update') {
+      void this.locked(() => {
+        const found = this.roundOfRemoteSession(event.hostId, event.summary.id)
+        if (!found) return
+        const { task, round } = found
+        if (task.status !== 'running') return
+        if (round.state !== 'working' && round.state !== 'starting') return
+
+        const summary = event.summary
+        const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
+        if (round.asking !== asking) {
+          round.asking = asking
+          this.save(task)
+        }
+        const rt = this.remoteRuntime.get(round.id) ?? {
+          sawActive: false,
+          baseLastTurnAt: null,
+          inspecting: false,
+        }
+        this.remoteRuntime.set(round.id, rt)
+        const active = ACTIVE_DISPATCH_STATUSES.has(summary.status)
+        if (active) {
+          rt.sawActive = true
+          return
+        }
+        if (round.state !== 'working' || asking || rt.inspecting) return
+        const lastTurnAt = summary.lastTurn?.endedAt ?? null
+        const turnAdvanced = lastTurnAt !== null && lastTurnAt !== rt.baseLastTurnAt
+        if (!rt.sawActive && !turnAdvanced) return
+        rt.inspecting = true
+        void this.inspectAndSettleRemoteRound(task.id, round.id)
+      })
+    }
+  }
+
+  private roundOfRemoteSession(
+    hostId: string,
+    sessionId: string,
+  ): { task: TaskRecord; round: RoundRecord } | null {
+    const ref = this.byRemoteSession.get(remoteSessionKey(hostId, sessionId))
+    if (!ref) return null
+    const found = this.roundOf(ref.taskId, ref.roundId)
+    if (!found) return null
+    const latest = found.task.rounds.findLast(
+      (r) => r.hostId === hostId && r.sessionId === sessionId,
+    )
+    return latest ? { task: found.task, round: latest } : found
+  }
+
+  /** 在目标远端主机上启动或复用该步骤的远端会话。 */
+  private async launchRemote(task: TaskRecord, round: RoundRecord): Promise<void> {
+    const remote = this.deps.remote
+    const hostId = round.hostId!
+    const hostName = round.hostName ?? hostId
+    const step = stepOf(task.workflow, round.stepId)!
+    if (!remote) {
+      await this.locked(() => {
+        if (round.state !== 'starting') return
+        this.stick(round, 'start_failed', 'Cross-host bridge is not available on this host.')
+        this.save(task)
+        this.syncRemoteEvents()
+        this.pump()
+      })
+      return
+    }
+    try {
+      const coordinatorName = remote.selfHostName() || remote.selfHostId() || 'Kettu'
+      const where = {
+        hostName,
+        coordinatorName,
+        folder: round.projectPath ?? null,
+      }
+      round.startedAt = this.now()
+
+      let sessionId = round.sessionId
+      let baseLastTurnAt: number | null = null
+      let sawActive = false
+      let reused = false
+
+      if (sessionId) {
+        const inspect = await remote.call({
+          kind: 'inspect_session',
+          hostId,
+          sessionId,
+        })
+        if (inspect.ok && inspect.data) {
+          const data = inspect.data as RemoteSessionInspect
+          baseLastTurnAt = data.summary.lastTurn?.endedAt ?? null
+          const own = !task.rounds.some(
+            (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
+          )
+          const sendAns = await remote.call({
+            kind: 'send_session',
+            hostId,
+            sessionId,
+            text: own
+              ? remoteStepPrompt(task, round, where)
+              : remoteAgainPrompt(task, round, where),
+            from: {
+              sessionId: task.from?.sessionId ?? task.id,
+              title: task.title,
+              hostId: remote.selfHostId(),
+              hostName: coordinatorName,
+              report: false,
+            },
+          })
+          if (!sendAns.ok) {
+            if (sendAns.code === 'offline') {
+              await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
+              return
+            }
+            if (sendAns.code !== 'not_found') {
+              throw new Error(sendAns.message)
+            }
+            sessionId = null
+          } else {
+            reused = true
+          }
+        } else if (!inspect.ok && inspect.code === 'offline') {
+          await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
+          return
+        } else {
+          sessionId = null
+        }
+      }
+
+      let createdSummary: SessionSummary | null = null
+      if (!reused) {
+        let catalog: RemoteAgentCatalog | null = null
+        try {
+          const catalogAns = await remote.call({
+            kind: 'list_agents',
+            hostId,
+            agentId: round.by!.agentId,
+          })
+          if (catalogAns.ok && catalogAns.data) {
+            catalog = catalogAns.data as RemoteAgentCatalog
+          }
+        } catch {
+          // 远端目录拉取失败不阻断创建，按默认映射透传选项。
+        }
+        const options = remoteSessionOptions(round.by!, task.permission ?? null, catalog)
+        const createAns = await remote.call({
+          kind: 'create_session',
+          hostId,
+          params: {
+            agentId: round.by!.agentId,
+            projectPath: round.projectPath ?? null,
+            options,
+            prompt: [{ type: 'text', text: remoteStepPrompt(task, round, where) }],
+            title: `${task.title} · ${step.name}`,
+            ...(step.role === undefined ? {} : { role: step.role }),
+            remoteStartedBy: {
+              hostId: remote.selfHostId(),
+              hostName: coordinatorName,
+              sessionId: task.from?.sessionId ?? task.id,
+            },
+          },
+        })
+        if (!createAns.ok) {
+          if (createAns.code === 'offline') {
+            await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
+            return
+          }
+          throw new Error(createAns.message)
+        }
+        createdSummary = createAns.data as SessionSummary
+        sessionId = createdSummary.id
+        sawActive = ACTIVE_DISPATCH_STATUSES.has(createdSummary.status)
+        baseLastTurnAt = sawActive ? (createdSummary.lastTurn?.endedAt ?? null) : null
+      }
+
+      let inspectImmediately = false
+      await this.locked(() => {
+        if (round.state !== 'starting') {
+          if (sessionId) void this.stopRemoteSession(hostId, sessionId)
+          return
+        }
+        round.sessionId = sessionId
+        if (createdSummary?.projectPath) {
+          round.projectPath = createdSummary.projectPath
+        }
+        this.byRemoteSession.set(remoteSessionKey(hostId, sessionId!), {
+          taskId: task.id,
+          roundId: round.id,
+        })
+        const rt: RemoteRoundRuntime = {
+          sawActive,
+          baseLastTurnAt,
+          inspecting: false,
+        }
+        this.remoteRuntime.set(round.id, rt)
+        round.state = 'working'
+        round.startedAt ??= this.now()
+        this.save(task)
+        this.stepEvent(task, round, 'started')
+        this.syncRemoteEvents()
+
+        if (createdSummary && !sawActive && createdSummary.status !== 'awaiting_permission') {
+          rt.inspecting = true
+          inspectImmediately = true
+        }
+      })
+      if (inspectImmediately) {
+        void this.inspectAndSettleRemoteRound(task.id, round.id)
+      }
+    } catch (error) {
+      await this.locked(() => {
+        if (round.state !== 'starting') return
+        this.stick(round, 'start_failed', (error as Error).message)
+        this.save(task)
+        this.syncRemoteEvents()
+        this.pump()
+      })
+    }
+  }
+
+  /** 启动瞬间发现目标机离线时，将轮次安全放回等待队列以待重新上线后自动启动。 */
+  private async requeueOfflineRemoteRound(
+    task: TaskRecord,
+    round: RoundRecord,
+    hostName: string,
+    hostId: string,
+  ): Promise<void> {
+    await this.locked(() => {
+      if (round.state !== 'starting') return
+      round.state = 'stopped'
+      round.endedAt = this.now()
+      const existing = this.remoteTargets.find((t) => t.hostId === hostId)
+      if (existing) existing.online = false
+      const already = task.waiting.find((w) => w.stepId === round.stepId)
+      const blocked: BlockedReason = { kind: 'host_offline', host: hostName, hostId }
+      if (already) {
+        already.blocked = blocked
+      } else {
+        task.waiting.push({
+          stepId: round.stepId,
+          since: this.now(),
+          arrivals: [round.lane],
+          sentBack: round.sentBack,
+          retryNote: round.retryNote,
+          blocked,
+          picker: null,
+        })
+      }
+      this.save(task)
+      this.syncRemoteEvents()
+      this.pump()
+    })
+  }
+
+  /** 重启或远端重连后对账活跃远端轮次的真实状态。 */
+  private async reconcileRemoteRound(taskId: string, roundId: string): Promise<void> {
+    const remote = this.deps.remote
+    if (!remote || this.closed) return
+    const snapshot = await this.locked(() => {
+      const found = this.roundOf(taskId, roundId)
+      if (
+        !found ||
+        found.task.status !== 'running' ||
+        found.round.state !== 'working' ||
+        !found.round.hostId ||
+        !found.round.sessionId
+      ) {
+        return null
+      }
+      const rt = this.remoteRuntime.get(roundId) ?? {
+        sawActive: true,
+        baseLastTurnAt: null,
+        inspecting: false,
+      }
+      if (rt.inspecting) return null
+      rt.inspecting = true
+      this.remoteRuntime.set(roundId, rt)
+      return { hostId: found.round.hostId, sessionId: found.round.sessionId }
+    })
+    if (!snapshot) return
+    await this.inspectAndSettleRemoteRound(taskId, roundId)
+  }
+
+  /** 读取远端会话最新回复，解析结构化回报块并走统一校验推进管线。 */
+  private async inspectAndSettleRemoteRound(taskId: string, roundId: string): Promise<void> {
+    const remote = this.deps.remote
+    if (!remote || this.closed) return
+    const ref = await this.locked(() => {
+      const found = this.roundOf(taskId, roundId)
+      if (
+        !found ||
+        found.task.status !== 'running' ||
+        found.round.state !== 'working' ||
+        !found.round.hostId ||
+        !found.round.sessionId
+      ) {
+        return null
+      }
+      return {
+        hostId: found.round.hostId,
+        sessionId: found.round.sessionId,
+        projectPath: found.task.projectPath,
+        step: stepOf(found.task.workflow, found.round.stepId)!,
+      }
+    })
+    if (!ref) return
+
+    let answer: HostBridgeAnswer
+    try {
+      answer = await remote.call({
+        kind: 'inspect_session',
+        hostId: ref.hostId,
+        sessionId: ref.sessionId,
+      })
+    } catch (error) {
+      await this.locked(() => {
+        const rt = this.remoteRuntime.get(roundId)
+        if (rt) rt.inspecting = false
+      })
+      this.deps.log(
+        'warn',
+        `Could not inspect remote step session ${ref.sessionId}: ${(error as Error).message}`,
+      )
+      return
+    }
+
+    if (!answer.ok) {
+      await this.locked(() => {
+        const rt = this.remoteRuntime.get(roundId)
+        if (rt) rt.inspecting = false
+        if (answer.code === 'not_found') {
+          const found = this.roundOf(taskId, roundId)
+          if (found && found.task.status === 'running' && found.round.state === 'working') {
+            this.byRemoteSession.delete(remoteSessionKey(ref.hostId, ref.sessionId))
+            this.remoteRuntime.delete(roundId)
+            found.round.sessionId = null
+            this.stick(found.round, 'session_gone', null)
+            this.save(found.task)
+            this.syncRemoteEvents()
+            this.pump()
+          }
+        }
+      })
+      return
+    }
+
+    const inspect = answer.data as RemoteSessionInspect
+    const summary = inspect.summary
+    const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
+    if (ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking) {
+      await this.locked(() => {
+        const found = this.roundOf(taskId, roundId)
+        const rt = this.remoteRuntime.get(roundId)
+        if (rt) {
+          rt.inspecting = false
+          rt.sawActive = true
+        }
+        if (found && found.round.asking !== asking) {
+          found.round.asking = asking
+          this.save(found.task)
+        }
+      })
+      return
+    }
+
+    const parsed = parseRemoteStepReport(inspect.lastReply ?? '')
+    let prebuiltDocument: RoundRecord['document'] = null
+    let documentError: string | null = null
+    if (parsed.ok && ref.step.handIn === 'document' && parsed.document) {
+      if (this.deps.documents.createFromRemote) {
+        try {
+          prebuiltDocument = await this.deps.documents.createFromRemote({
+            projectPath: ref.projectPath,
+            sessionId: ref.sessionId,
+            title: parsed.document.title,
+            content: parsed.document.content,
+            note: parsed.note ?? undefined,
+          })
+        } catch (error) {
+          documentError = `Could not save remote document artifact: ${(error as Error).message}`
+        }
+      } else {
+        documentError = 'This host cannot store a remote document artifact.'
+      }
+    }
+
+    let reminderToSend: string | null = null
+    await this.locked(async () => {
+      const found = this.roundOf(taskId, roundId)
+      const rt = this.remoteRuntime.get(roundId)
+      if (rt) rt.inspecting = false
+      if (!found || found.task.status !== 'running' || found.round.state !== 'working') return
+      const { task, round } = found
+      const step = stepOf(task.workflow, round.stepId)!
+
+      if (round.asking) round.asking = false
+
+      if (!parsed.ok || documentError) {
+        const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
+        if (!round.reminded) {
+          round.reminded = true
+          if (rt) {
+            rt.sawActive = false
+            rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
+          }
+          this.save(task)
+          reminderToSend = remoteReminderPrompt(step, failureText ? [failureText] : [])
+        } else {
+          this.stick(round, 'no_report', failureText || null)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+        }
+        return
+      }
+
+      const reportResult = await this.applyReport(
+        task,
+        round,
+        ref.sessionId,
+        {
+          outcome: parsed.outcome,
+          note: parsed.note,
+          artifactId: prebuiltDocument?.artifactId ?? null,
+          deliverables: parsed.deliverables,
+        },
+        { remote: true, prebuiltDocument },
+      )
+      if (!reportResult.accepted) {
+        const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
+        if (!round.reminded) {
+          round.reminded = true
+          if (rt) {
+            rt.sawActive = false
+            rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
+          }
+          this.save(task)
+          reminderToSend = remoteReminderPrompt(step, failures)
+        } else {
+          this.stick(round, 'no_report', failures.join('; ') || null)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+        }
+      } else {
+        this.remoteRuntime.delete(round.id)
+        this.syncRemoteEvents()
+      }
+    })
+
+    if (reminderToSend) {
+      await this.sendRemoteMessage(ref.hostId, ref.sessionId, reminderToSend)
+    }
+  }
+
+  private async sendRemoteMessage(hostId: string, sessionId: string, text: string): Promise<void> {
+    const remote = this.deps.remote
+    if (!remote) return
+    try {
+      const answer = await remote.call({ kind: 'send_session', hostId, sessionId, text })
+      if (!answer.ok) {
+        this.deps.log(
+          'warn',
+          `Could not message remote step session ${sessionId}: ${answer.message}`,
+        )
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not message remote step session ${sessionId}: ${(error as Error).message}`,
+      )
+    }
+  }
+
+  private async stopRemoteSession(hostId: string, sessionId: string): Promise<void> {
+    const remote = this.deps.remote
+    if (!remote) return
+    try {
+      await remote.call({ kind: 'stop_session', hostId, sessionId, cascade: true })
+    } catch {
+      // 远端可能已离线或已停，不向上抛异常。
+    }
+  }
+
   // The step's tools.
 
   /** A step session's report: checked, then the flow moves or it is refused with why. */
@@ -1319,191 +2283,217 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(async () => {
       const found = this.roundOfSession(sessionId)
       if (!found) throw new HostError('restricted', 'This session does not work on a workflow step')
-      const { task, round } = found
-      const step = stepOf(task.workflow, round.stepId)!
-      const checks: CheckLine<ReportCheck>[] = []
-      const line = (check: ReportCheck, ok: boolean, detail: string | null = null) =>
-        checks.push({ check, ok, detail: ok ? null : detail })
-      const refused = (): ReportResult => ({
-        accepted: false,
-        checks,
-        next: { kind: 'retry' },
-        facts: null,
-      })
-      const waitingPick =
-        task.status === 'running' &&
-        ((round.state === 'picking' && round.picks !== null) || isPickStuck(round))
-      const openForReport =
-        task.status === 'running' &&
-        (round.state === 'working' || round.state === 'starting' || isReportStuck(round))
-      if (!openForReport) {
-        line(
-          'step_open',
-          false,
-          waitingPick
-            ? `Your report was accepted already; call pick_step_agents for ${round.picks!.needed.filter((s) => !round.picks!.made.includes(s)).join(', ')}.`
-            : 'This step is not open for a report: it was reported, stopped or the task ended.',
-        )
-        return refused()
-      }
-      line('step_open', true)
-      if (round.asking) {
-        line(
-          'answered',
-          false,
-          'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.',
-        )
-        return refused()
-      }
-      const outcome =
-        input.outcome === null
-          ? step.outcomes.length === 1
-            ? step.outcomes[0]!
-            : undefined
-          : outcomeOf(step, input.outcome)
-      const names = step.outcomes.map((o) => `"${o.name}"`).join(', ')
-      line('outcome', outcome !== undefined, `Report one of this step's outcomes: ${names}.`)
-      const back = outcome ? isBackArrow(task.workflow, step.id, outcome) : false
-      const note = input.note?.trim() || null
-      const needsNote = step.handIn === 'note' || back
+      return this.applyReport(found.task, found.round, sessionId, input, { remote: false })
+    })
+  }
+
+  /** 本机 MCP `report_step` 与远端结构化回报共享的统一校验与流程推进逻辑。 */
+  private async applyReport(
+    task: TaskRecord,
+    round: RoundRecord,
+    sessionId: string,
+    input: ReportInput,
+    mode: { remote: boolean; prebuiltDocument?: RoundRecord['document'] },
+  ): Promise<ReportResult> {
+    const step = stepOf(task.workflow, round.stepId)!
+    const checks: CheckLine<ReportCheck>[] = []
+    const line = (check: ReportCheck, ok: boolean, detail: string | null = null) =>
+      checks.push({ check, ok, detail: ok ? null : detail })
+    const refused = (): ReportResult => ({
+      accepted: false,
+      checks,
+      next: { kind: 'retry' },
+      facts: null,
+    })
+    const waitingPick =
+      task.status === 'running' &&
+      ((round.state === 'picking' && round.picks !== null) || isPickStuck(round))
+    const openForReport =
+      task.status === 'running' &&
+      (round.state === 'working' || round.state === 'starting' || isReportStuck(round))
+    if (!openForReport) {
       line(
-        'note',
-        !needsNote || note !== null,
-        back
-          ? 'An outcome that sends work back needs a note that says what must change.'
-          : 'This step hands in a note: say what you did and how you checked it.',
+        'step_open',
+        false,
+        waitingPick
+          ? `Your report was accepted already; call pick_step_agents for ${round.picks!.needed.filter((s) => !round.picks!.made.includes(s)).join(', ')}.`
+          : 'This step is not open for a report: it was reported, stopped or the task ended.',
       )
-      let document: RoundRecord['document'] = null
-      if (step.handIn === 'document') {
-        if (input.artifactId === null) {
+      return refused()
+    }
+    line('step_open', true)
+    if (round.asking) {
+      line(
+        'answered',
+        false,
+        'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.',
+      )
+      return refused()
+    }
+    const outcome =
+      input.outcome === null
+        ? step.outcomes.length === 1
+          ? step.outcomes[0]!
+          : undefined
+        : outcomeOf(step, input.outcome)
+    const names = step.outcomes.map((o) => `"${o.name}"`).join(', ')
+    line('outcome', outcome !== undefined, `Report one of this step's outcomes: ${names}.`)
+    const back = outcome ? isBackArrow(task.workflow, step.id, outcome) : false
+    const note = input.note?.trim() || null
+    const needsNote = step.handIn === 'note' || back
+    line(
+      'note',
+      !needsNote || note !== null,
+      back
+        ? 'An outcome that sends work back needs a note that says what must change.'
+        : 'This step hands in a note: say what you did and how you checked it.',
+    )
+    let document: RoundRecord['document'] = null
+    if (step.handIn === 'document') {
+      if (mode.remote) {
+        if (mode.prebuiltDocument) {
+          document = mode.prebuiltDocument
+          line('document', true)
+        } else {
           line(
             'document',
             false,
-            'This step hands in a document artifact; pass its id as artifact_id.',
+            'This step hands in a document; include a "document": { "title", "content" } object in your kettu-step-report block.',
           )
-        } else {
-          const written = await this.deps.documents.written(
-            input.artifactId,
-            sessionId,
-            round.startedAt ?? round.queuedAt,
-          )
-          if (written.ok) {
-            document = {
-              artifactId: input.artifactId,
-              version: written.version,
-              title: written.title,
-            }
-            line('document', true)
-          } else {
-            line(
-              'document',
-              false,
-              written.why === 'not_found'
-                ? `No artifact ${input.artifactId} exists.`
-                : written.why === 'not_document'
-                  ? `${input.artifactId} is not a document artifact; write one of type document.`
-                  : `This session wrote no version of ${input.artifactId} during this step; write your result into it first.`,
-            )
-          }
         }
-      }
-      const lane = task.lanes.find((l) => l.id === round.lane)
-      const folder = lane?.worktree?.path ?? null
-      const deliverables: StepDeliverable[] = []
-      if (input.deliverables && input.deliverables.length > 0) {
-        const missing: string[] = []
-        for (const item of input.deliverables) {
-          if (item.kind === 'link') {
-            deliverables.push({ ...item })
-            continue
-          }
-          const file = path.resolve(folder ?? task.projectPath, item.path)
-          if (await this.exists(file)) deliverables.push({ ...item, path: file })
-          else missing.push(item.path)
-        }
+      } else if (input.artifactId === null) {
         line(
-          'deliverables',
-          missing.length === 0,
-          `These files you hand over are not there: ${missing.join(', ')}. Pass paths that exist, absolute or from your folder.`,
+          'document',
+          false,
+          'This step hands in a document artifact; pass its id as artifact_id.',
         )
+      } else {
+        const written = await this.deps.documents.written(
+          input.artifactId,
+          sessionId,
+          round.startedAt ?? round.queuedAt,
+        )
+        if (written.ok) {
+          document = {
+            artifactId: input.artifactId,
+            version: written.version,
+            title: written.title,
+          }
+          line('document', true)
+        } else {
+          line(
+            'document',
+            false,
+            written.why === 'not_found'
+              ? `No artifact ${input.artifactId} exists.`
+              : written.why === 'not_document'
+                ? `${input.artifactId} is not a document artifact; write one of type document.`
+                : `This session wrote no version of ${input.artifactId} during this step; write your result into it first.`,
+          )
+        }
       }
-      if (folder && round.merge) {
-        const merging = await this.deps.git.merging(folder)
-        const conflicts = merging ? await this.deps.git.conflicts(folder) : []
-        if (merging || conflicts.length > 0) {
+    }
+    const lane = task.lanes.find((l) => l.id === round.lane)
+    const folder = mode.remote ? null : (lane?.worktree?.path ?? null)
+    const deliverables: StepDeliverable[] = []
+    if (input.deliverables && input.deliverables.length > 0) {
+      const missing: string[] = []
+      for (const item of input.deliverables) {
+        if (item.kind === 'link') {
+          deliverables.push({ ...item })
+          continue
+        }
+        if (mode.remote) {
+          // 远端交付物文件位于目标主机文件系统上，不在本机检查存在性。
+          deliverables.push({ ...item })
+          continue
+        }
+        const file = path.resolve(folder ?? task.projectPath, item.path)
+        if (await this.exists(file)) deliverables.push({ ...item, path: file })
+        else missing.push(item.path)
+      }
+      line(
+        'deliverables',
+        missing.length === 0,
+        `These files you hand over are not there: ${missing.join(', ')}. Pass paths that exist, absolute or from your folder.`,
+      )
+    }
+    if (folder && round.merge) {
+      const merging = await this.deps.git.merging(folder)
+      const conflicts = merging ? await this.deps.git.conflicts(folder) : []
+      if (merging || conflicts.length > 0) {
+        line(
+          'merged',
+          false,
+          `The merge is not committed yet${conflicts.length > 0 ? `; these files still conflict: ${conflicts.join(', ')}` : ''}. Resolve and commit it.`,
+        )
+      } else if (round.merge.lanes.length > 0) {
+        // The next branch merges now; a conflict there goes back to the agent too.
+        const ok = await this.mergeArrivals(task, round)
+        const left = round.merge as RoundRecord['merge']
+        if (!ok) return refused()
+        if (left && left.conflicts.length > 0) {
           line(
             'merged',
             false,
-            `The merge is not committed yet${conflicts.length > 0 ? `; these files still conflict: ${conflicts.join(', ')}` : ''}. Resolve and commit it.`,
+            `The next branch conflicts in: ${left.conflicts.join(', ')}. Resolve and commit that merge too.`,
           )
-        } else if (round.merge.lanes.length > 0) {
-          // The next branch merges now; a conflict there goes back to the agent too.
-          const ok = await this.mergeArrivals(task, round)
-          const left = round.merge as RoundRecord['merge']
-          if (!ok) return refused()
-          if (left && left.conflicts.length > 0) {
-            line(
-              'merged',
-              false,
-              `The next branch conflicts in: ${left.conflicts.join(', ')}. Resolve and commit that merge too.`,
-            )
-          } else line('merged', true)
         } else line('merged', true)
-      }
-      const splits = (outcome?.to.length ?? 0) > 1
-      if (folder && (round.lane !== MAIN || splits)) {
-        const left = await this.deps.git.uncommitted(folder).catch(() => [])
-        line(
-          'committed',
-          left.length === 0,
-          `Commit your changes before reporting; not committed: ${left.slice(0, 10).join(', ')}.`,
-        )
-      }
-      if (checks.some((c) => !c.ok) || !outcome) return refused()
+      } else line('merged', true)
+    }
+    const splits = (outcome?.to.length ?? 0) > 1
+    if (folder && (round.lane !== MAIN || splits)) {
+      const left = await this.deps.git.uncommitted(folder).catch(() => [])
+      line(
+        'committed',
+        left.length === 0,
+        `Commit your changes before reporting; not committed: ${left.slice(0, 10).join(', ')}.`,
+      )
+    }
+    if (checks.some((c) => !c.ok) || !outcome) return refused()
 
-      const wasUserResumed = this.resumedFromStuck.delete(round.id)
-      round.stuck = null
-      round.limited = null
-      round.reminded = false
-      round.outcome = outcome.name
-      round.note = note
-      round.document = document
-      if (deliverables.length > 0) round.deliverables = deliverables
-      else delete round.deliverables
-      if (round.merge) round.merge = null
-      if (back) {
-        const key = arrowKey(step.id, outcome.name)
-        const limit = (outcome.limit ?? task.workflow.sendBackLimit) + (task.extra[key] ?? 0)
-        if ((task.arrows[key] ?? 0) >= limit) {
-          this.stick(round, 'send_back_limit', `${step.name} -> ${outcome.name}`)
-          this.save(task)
-          this.pump()
-          return { accepted: true, checks, next: { kind: 'stuck' }, facts: null }
-        }
-      }
-      const needed = this.picksNeeded(task, round, outcome)
-      if (needed.length > 0) {
-        round.state = 'picking'
-        round.picks = { needed, made: [], refusals: 0 }
-        round.reminded = false
-        if (wasUserResumed) {
-          this.resumedFromStuck.set(round.id, { reason: 'no_pick', detail: null })
-        }
-        for (const stepId of needed) {
-          const waiting = task.waiting.find((w) => w.stepId === stepId)
-          if (waiting) waiting.picker = round.id
-        }
+    const wasUserResumed = this.resumedFromStuck.delete(round.id)
+    round.stuck = null
+    round.limited = null
+    round.reminded = false
+    round.outcome = outcome.name
+    round.note = note
+    round.document = document
+    if (deliverables.length > 0) round.deliverables = deliverables
+    else delete round.deliverables
+    if (round.merge) round.merge = null
+    if (back) {
+      const key = arrowKey(step.id, outcome.name)
+      const limit = (outcome.limit ?? task.workflow.sendBackLimit) + (task.extra[key] ?? 0)
+      if ((task.arrows[key] ?? 0) >= limit) {
+        this.stick(round, 'send_back_limit', `${step.name} -> ${outcome.name}`)
         this.save(task)
-        return {
-          accepted: true,
-          checks,
-          next: { kind: 'pick', steps: needed },
-          facts: await this.factsFor(task, needed),
-        }
+        this.pump()
+        return { accepted: true, checks, next: { kind: 'stuck' }, facts: null }
       }
-      const next = await this.afterReport(task, round)
-      return { accepted: true, checks, next, facts: null }
-    })
+    }
+    const needed = this.picksNeeded(task, round, outcome)
+    if (needed.length > 0) {
+      round.state = 'picking'
+      round.picks = { needed, made: [], refusals: 0 }
+      round.reminded = false
+      if (wasUserResumed) {
+        this.resumedFromStuck.set(round.id, { reason: 'no_pick', detail: null })
+      }
+      for (const stepId of needed) {
+        const waiting = task.waiting.find((w) => w.stepId === stepId)
+        if (waiting) waiting.picker = round.id
+      }
+      this.save(task)
+      return {
+        accepted: true,
+        checks,
+        next: { kind: 'pick', steps: needed },
+        facts: await this.factsFor(task, needed),
+      }
+    }
+    const next = await this.afterReport(task, round)
+    return { accepted: true, checks, next, facts: null }
   }
 
   /** Who does the next steps, from the agent that reported. */
@@ -1612,6 +2602,8 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** The steps the reporting round must pick for: Auto steps its arrow makes ready now. */
   private picksNeeded(task: TaskRecord, round: RoundRecord, outcome: WorkflowOutcome): string[] {
+    // 远端步骤无法调用本机 pick_step_agents；由引擎在推进下一步时按目标主机自动选人。
+    if (round.hostId) return []
     if (outcome.end !== null || isBackArrow(task.workflow, round.stepId, outcome)) return []
     const candidates: string[] = []
     for (const id of outcome.to) {
@@ -1631,6 +2623,9 @@ export class TaskEngine implements TaskSessionHooks {
     const pins = this.deps.library.pins(task.workflowId)
     const except = new Set([round.id])
     return [...new Set(candidates)].filter((id) => {
+      const step = stepOf(task.workflow, id)
+      // 目标为远端主机的步骤不要求本机前驱猜测远端 Agent，交由引擎按远端就绪目录自动选人。
+      if (step && this.isRemoteStep(task, step)) return false
       if (task.pins[id] || pins[id] || task.ahead[id]) return false
       if (task.rounds.some((r) => r.stepId === id && r.by !== null)) return false
       return this.joinReady(task, id, except)
@@ -1750,7 +2745,8 @@ export class TaskEngine implements TaskSessionHooks {
     this.resumedFromStuck.delete(round.id)
     this.pendingDispatch.delete(round.id)
     this.deliveredDispatch.delete(round.id)
-    if (round.sessionId) this.deps.sessions.withdrawPending(round.sessionId)
+    this.remoteRuntime.delete(round.id)
+    if (round.sessionId && !round.hostId) this.deps.sessions.withdrawPending(round.sessionId)
   }
 
   private stopRound(round: RoundRecord): void {
@@ -1759,7 +2755,11 @@ export class TaskEngine implements TaskSessionHooks {
     this.leaveWorking(round)
     if (round.sessionId) {
       const sessionId = round.sessionId
-      void this.deps.sessions.cancel(sessionId).catch(() => {})
+      if (round.hostId) {
+        void this.stopRemoteSession(round.hostId, sessionId)
+      } else {
+        void this.deps.sessions.cancel(sessionId).catch(() => {})
+      }
     }
   }
 
@@ -1806,6 +2806,7 @@ export class TaskEngine implements TaskSessionHooks {
     task.unread = true
     for (const lane of task.lanes)
       if (lane.id !== MAIN && lane.state === 'open') lane.state = 'abandoned'
+    this.syncRemoteEvents()
     void this.cleanLanes(task)
     this.deps.events.attention(summaryOf(task), 'ended')
     this.deliver(task)
@@ -1963,16 +2964,30 @@ export class TaskEngine implements TaskSessionHooks {
           round.state = round.picks ? 'picking' : 'working'
           round.reminded = false
           if (round.picks) round.picks.refusals = 0
-          const message = [text, reminderPrompt(round.state === 'picking')]
-            .filter(Boolean)
-            .join('\n\n')
-          if (round.sessionId) void this.message(round.sessionId, message)
+          if (round.hostId && round.sessionId) {
+            const step = stepOf(task.workflow, stepId)!
+            const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
+            const rt = this.remoteRuntime.get(round.id)
+            this.remoteRuntime.set(round.id, {
+              sawActive: false,
+              baseLastTurnAt: rt?.baseLastTurnAt ?? null,
+              inspecting: false,
+            })
+            void this.sendRemoteMessage(round.hostId, round.sessionId, message)
+          } else {
+            const message = [text, reminderPrompt(round.state === 'picking')]
+              .filter(Boolean)
+              .join('\n\n')
+            if (round.sessionId) void this.message(round.sessionId, message)
+          }
         } else {
           // Its session failed or is gone: the same person starts the step again.
           round.state = 'stopped'
           round.endedAt ??= this.now()
           const sessionId =
-            round.sessionId && this.deps.sessions.has(round.sessionId) ? round.sessionId : null
+            !round.hostId && round.sessionId && this.deps.sessions.has(round.sessionId)
+              ? round.sessionId
+              : null
           task.rounds.push({
             ...structuredClone(round),
             id: this.roundId(task),
@@ -1997,11 +3012,15 @@ export class TaskEngine implements TaskSessionHooks {
       } else {
         const waiting = task.waiting.find((w) => w.stepId === stepId)
         if (!waiting) throw new HostError('conflict', t('tasks.nothingToRetry'))
+        if (waiting.blocked?.kind === 'host_offline' || waiting.blocked?.kind === 'host_unknown') {
+          await this.refreshRemoteTargets(true)
+        }
         waiting.blocked = null
         if (text) waiting.retryNote = text
         this.advance(task)
       }
       this.save(task)
+      this.syncRemoteEvents()
       this.pump()
       return this.view(task)
     })
@@ -2017,6 +3036,7 @@ export class TaskEngine implements TaskSessionHooks {
       task.status = 'cancelled'
       task.endedAt = this.now()
       this.save(task)
+      this.syncRemoteEvents()
       this.deps.events.attention(summaryOf(task), 'ended')
       this.deliver(task)
       this.pump()
@@ -2029,8 +3049,18 @@ export class TaskEngine implements TaskSessionHooks {
       const task = this.task(taskId)
       if (task.status === 'running') throw new HostError('conflict', t('tasks.stillRunning'))
       this.tasks.delete(taskId)
-      const sessions = new Set(task.rounds.flatMap((r) => (r.sessionId ? [r.sessionId] : [])))
-      for (const sessionId of sessions) {
+      const localSessions = new Set<string>()
+      for (const round of task.rounds) {
+        this.remoteRuntime.delete(round.id)
+        if (!round.sessionId) continue
+        if (round.hostId) {
+          // 遵守绝不远程删除历史会话的约束，仅清理本机内存索引。
+          this.byRemoteSession.delete(remoteSessionKey(round.hostId, round.sessionId))
+        } else {
+          localSessions.add(round.sessionId)
+        }
+      }
+      for (const sessionId of localSessions) {
         this.bySession.delete(sessionId)
         await this.deps.sessions.delete(sessionId).catch((error: unknown) => {
           this.deps.log('warn', `Could not delete a step's session: ${(error as Error).message}`)
@@ -2038,6 +3068,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
       await this.deps.store.remove(taskId)
       this.deps.events.removed(taskId)
+      this.syncRemoteEvents()
     })
   }
 
@@ -2049,8 +3080,13 @@ export class TaskEngine implements TaskSessionHooks {
       if (!clean) throw invalidParams(t('tasks.noteEmpty'))
       task.notes = [...task.notes, { at: this.now(), text: clean }].slice(-MAX_TASK_NOTES)
       for (const round of task.rounds) {
-        if ((WORKING.has(round.state) || this.pendingDispatch.has(round.id)) && round.sessionId)
-          void this.message(round.sessionId, notePrompt(clean))
+        if ((WORKING.has(round.state) || this.pendingDispatch.has(round.id)) && round.sessionId) {
+          if (round.hostId) {
+            void this.sendRemoteMessage(round.hostId, round.sessionId, notePrompt(clean))
+          } else {
+            void this.message(round.sessionId, notePrompt(clean))
+          }
+        }
       }
       this.save(task)
       return this.view(task)
@@ -2059,11 +3095,15 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** Who does a step for this task only; a step that waits for someone starts with them. */
   pinStep(taskId: string, stepId: string, pick: StepPick | null): Promise<TaskView> {
-    return this.locked(() => {
+    return this.locked(async () => {
       const task = this.task(taskId)
       if (!canPinStep(task, stepId)) throw new HostError('conflict', t('tasks.cannotPin'))
       if (pick) task.pins[stepId] = { ...pick }
       else delete task.pins[stepId]
+      const step = stepOf(task.workflow, stepId)
+      if (step && this.isRemoteStep(task, step)) {
+        await this.refreshRemoteTargets()
+      }
       const held = task.rounds.find((r) => r.stepId === stepId && heldWorking(r))
       const resolvedPin = pick
         ? resolveStepPick(
@@ -2090,6 +3130,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (waiting) waiting.blocked = null
       this.advance(task)
       this.save(task)
+      this.syncRemoteEvents()
       this.pump()
       return this.view(task)
     })
@@ -2225,7 +3266,13 @@ function firstLine(text: string): string {
 }
 
 function samePick(a: StepPick | null, b: StepPick): boolean {
-  return a?.agentId === b.agentId && a.model === b.model && a.effort === b.effort
+  return (
+    a?.agentId === b.agentId &&
+    a.model === b.model &&
+    a.effort === b.effort &&
+    (a.host ?? null) === (b.host ?? null) &&
+    (a.project ?? null) === (b.project ?? null)
+  )
 }
 
 function isReportStuck(round: RoundRecord): boolean {

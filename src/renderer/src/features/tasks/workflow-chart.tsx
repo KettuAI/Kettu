@@ -6,7 +6,12 @@ import { useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { SparklesIcon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { SuggestedTool, Workflow, WorkflowStep } from '@shared/workflow'
+import {
+  isLocalHostAlias,
+  type SuggestedTool,
+  type Workflow,
+  type WorkflowStep,
+} from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
@@ -205,6 +210,9 @@ function stepLine(
     }
   }
   if (step.reviewOf.length > 0) return { text: t('workflow.card.node.other'), you: false }
+  if (step.host && !isLocalHostAlias(step.host)) {
+    return { text: t('tasks:flow.onHost', { host: step.host }), you: false }
+  }
   const titles = toolTitles(tools, step)
   if (titles.length > 0)
     return { text: t('workflow.card.node.uses', { tools: listOf(titles) }), you: false }
@@ -285,6 +293,12 @@ function StepTile({
           )}
           {step.youReview && step.by === 'agent' && (
             <span className="text-secondary">{t('workflow.card.tip.see')}</span>
+          )}
+          {step.host && !isLocalHostAlias(step.host) && (
+            <span className="text-secondary">
+              {t('tasks:flow.onHost', { host: step.host })}
+              {step.project ? ` · ${step.project}` : ''}
+            </span>
           )}
           {titles.length > 0 && (
             <span className="text-secondary">
