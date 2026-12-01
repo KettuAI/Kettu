@@ -57,4 +57,21 @@ describe('nodeCommand', () => {
       env,
     })
   })
+
+  it('replaces case variants of ELECTRON_RUN_AS_NODE on Windows under Electron', () => {
+    const result = nodeCommand(
+      { Path: 'C:\\Windows\\System32', electron_run_as_node: '0' },
+      {
+        isElectron: true,
+        execPath: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        platform: 'win32',
+      },
+    )
+
+    expect(result).toEqual({
+      file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+      env: { Path: 'C:\\Windows\\System32', ELECTRON_RUN_AS_NODE: '1' },
+    })
+    expect('electron_run_as_node' in result.env).toBe(false)
+  })
 })

@@ -7,7 +7,7 @@ import { createServer } from 'node:net'
 import path from 'node:path'
 import { t } from '@shared/hosts-text'
 import { electronNodeRuntime, type ResolveNodeExecOptions } from '@shared/node-runtime'
-import { isExecutableFile } from '../agent-host/find-command'
+import { deleteEnv, isExecutableFile } from '../agent-host/find-command'
 
 const require = createRequire(__filename)
 
@@ -42,7 +42,13 @@ export function nodeCommand(
   const isElectron = options.isElectron ?? Boolean(process.versions.electron)
   if (isElectron) {
     const runtime = electronNodeRuntime(execPath, options)
-    return { file: runtime.command, env: { ...env, ...runtime.env } }
+    const platform = options.platform ?? process.platform
+    const next: NodeJS.ProcessEnv = { ...env }
+    for (const [key, value] of Object.entries(runtime.env)) {
+      deleteEnv(next, key, platform)
+      next[key] = value
+    }
+    return { file: runtime.command, env: next }
   }
   return { file: execPath, env }
 }
