@@ -85,13 +85,17 @@ export function PlanLimits({ used }: { used: Readonly<Record<string, readonly Ag
   return <HostPlanLimits key={host.kind === 'all' ? '*' : (host.hostId ?? '')} used={used} />
 }
 
+const EMPTY_AGENT_IDS: readonly AgentId[] = []
+
 function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly AgentId[]>> }) {
   const { t } = useTranslation('usage')
   const now = useNow()
   const shownHosts = useShownHostAgents()
   const readings = usePlanReadings()
   const scope = useHostScope()
-  const scopedLimitsOff = scope.useSettingsStore((s) => s.settings.usage.antigravityLimitsOff ?? [])
+  const scopedLimitsOff = scope.useSettingsStore(
+    (s) => s.settings.usage.antigravityLimitsOff ?? EMPTY_AGENT_IDS,
+  )
   const away = useWindowHostAway() !== null
   // Read afresh when the page opens, unless the host is away: an account once, through one of its
   // computers; the host asks each agent at most once a minute.
