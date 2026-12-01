@@ -23,6 +23,8 @@ let mockMcpChanged: string[] | undefined = undefined
 let mockMcpServers: SessionMcpServer[] = []
 let mockContextReports: Record<string, ContextReport | undefined> = {}
 let mockContextEstimates: ContextEstimates | null = null
+let mockLimitView: 'left' | 'used' = 'used'
+let mockReduceMotion: 'system' | 'always' = 'system'
 let capturedPopoverContentProps: Record<string, unknown> | null = null
 let capturedReviewDialogProps: {
   server: { id: string; title: string }
@@ -31,18 +33,25 @@ let capturedReviewDialogProps: {
   onOpenChange: (open: boolean) => void
 } | null = null
 
-const { mockCollisionPadding, mockHost, mockLoadContext, mockOpenMarketplace, mockRefreshLimits } =
-  vi.hoisted(() => ({
-    mockCollisionPadding: { top: 40, right: 5, bottom: 5, left: 5 },
-    mockHost: vi.fn<(...args: unknown[]) => Promise<unknown>>(async (method: unknown) => {
-      if (method === 'sessions.mcpServers') return mockMcpServers
-      if (method === 'sessions.contextEstimates') return mockContextEstimates
-      return undefined
-    }),
-    mockRefreshLimits: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
-    mockLoadContext: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
-    mockOpenMarketplace: vi.fn(),
-  }))
+const {
+  mockCollisionPadding,
+  mockHost,
+  mockLoadContext,
+  mockOpenMarketplace,
+  mockRefreshLimits,
+  mockUpdateSettings,
+} = vi.hoisted(() => ({
+  mockCollisionPadding: { top: 40, right: 5, bottom: 5, left: 5 },
+  mockHost: vi.fn<(...args: unknown[]) => Promise<unknown>>(async (method: unknown) => {
+    if (method === 'sessions.mcpServers') return mockMcpServers
+    if (method === 'sessions.contextEstimates') return mockContextEstimates
+    return undefined
+  }),
+  mockRefreshLimits: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
+  mockLoadContext: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
+  mockOpenMarketplace: vi.fn(),
+  mockUpdateSettings: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
+}))
 
 function lookup(catalog: Record<string, unknown>, key: string): string {
   const value = key.split('.').reduce<unknown>((cur, part) => {
@@ -221,7 +230,7 @@ vi.mock('@renderer/features/session/use-thread', () => ({
 }))
 
 vi.mock('@renderer/hooks/use-limit-view', () => ({
-  useLimitView: () => 'used',
+  useLimitView: () => mockLimitView,
 }))
 
 vi.mock('@renderer/lib/use-now', () => ({
@@ -240,7 +249,10 @@ vi.mock('@renderer/lib/host', () => ({
 
 vi.mock('@renderer/stores/settings', () => ({
   useSettingsStore: {
-    getState: () => ({ update: vi.fn() }),
+    getState: () => ({
+      settings: { appearance: { reduceMotion: mockReduceMotion } },
+      update: mockUpdateSettings,
+    }),
   },
 }))
 
@@ -275,7 +287,7 @@ vi.mock('@renderer/stores/view', () => ({
   toggleSidePane: vi.fn(),
 }))
 
-import { CacheButton, ContextButton } from './usage'
+import { CacheButton, ContextButton, PlanPart } from './usage'
 
 // Minimal DOM harness so React 19 `createRoot` interaction tests run directly in Node.
 class FakeNodeBase {
@@ -288,6 +300,19 @@ class FakeNodeBase {
 class FakeElementBase extends FakeNodeBase {}
 class FakeDocumentBase extends FakeNodeBase {}
 
+class FakeStyle {
+  [key: string]: unknown
+  setProperty(name: string, value: string): void {
+    this[name] = String(value)
+  }
+  removeProperty(name: string): void {
+    delete this[name]
+  }
+  getPropertyValue(name: string): string {
+    return typeof this[name] === 'string' ? this[name] : ''
+  }
+}
+
 class FakeDomNode extends FakeElementBase {
   nodeType: number
   nodeName: string
@@ -297,7 +322,7 @@ class FakeDomNode extends FakeElementBase {
   childNodes: FakeDomNode[] = []
   attributes = new Map<string, string>()
   dataset: Record<string, string> = {}
-  style: Record<string, string> = {}
+  style = new FakeStyle()
   listeners = new Map<string, Set<(event: unknown) => void>>()
   nodeValue: string | null = null
   disabled = false
@@ -417,6 +442,9 @@ class FakeDomNode extends FakeElementBase {
   click(): void {
     if (this.disabled) return
     this.dispatchEvent({ type: 'click', bubbles: true })
+  }
+  focus(): void {
+    this.ownerDocument.activeElement = this
   }
   contains(other: FakeDomNode | null): boolean {
     let cur = other
@@ -620,12 +648,15 @@ describe('ContextButton popover', () => {
     mockMcpServers = []
     mockContextReports = {}
     mockContextEstimates = null
+    mockLimitView = 'used'
+    mockReduceMotion = 'system'
     capturedPopoverContentProps = null
     capturedReviewDialogProps = null
     mockHost.mockClear()
     mockRefreshLimits.mockClear()
     mockLoadContext.mockClear()
     mockOpenMarketplace.mockClear()
+    mockUpdateSettings.mockClear()
   })
 
   afterEach(async () => {
@@ -1418,5 +1449,285 @@ describe('ContextButton popover', () => {
       model: 'Claude Opus 5.5',
     })
     expect(expiredHtml).not.toContain('kettu-tray-limit')
+  })
+
+  it('renders a dotless Left/Used segmented toggle in PlanLimits and PlanPart and handles clicks and arrow keys', async () => {
+    mockLimitView = 'left'
+    const root = await mountContextButton({
+      account: ACCOUNT_WITH_PLAN,
+      limits: [SAMPLE_LIMIT],
+    })
+
+    const head = root.find((el) => el.hasClass('kettu-ctx__plan-head'))
+    expect(head).not.toBeNull()
+    expect(head!.textContent).not.toContain('\u00b7')
+
+    const group = head!.find((el) => el.hasClass('kettu-ctx__plan-view'))
+    expect(group).not.toBeNull()
+    expect(group!.getAttribute('role')).toBe('radiogroup')
+    expect(group!.getAttribute('data-view')).toBe('left')
+    expect(group!.find((el) => el.hasClass('kettu-ctx__plan-thumb'))).not.toBeNull()
+
+    const options = group!.findAll((el) => el.hasClass('kettu-ctx__plan-opt'))
+    expect(options).toHaveLength(2)
+    expect(options[0]!.textContent).toBe('Left')
+    expect(options[1]!.textContent).toBe('Used')
+    expect(options[0]!.getAttribute('aria-checked')).toBe('true')
+    expect(options[1]!.getAttribute('aria-checked')).toBe('false')
+
+    // Clicking the already active segment does not trigger redundant updates.
+    await act(async () => {
+      options[0]!.click()
+    })
+    expect(mockUpdateSettings).not.toHaveBeenCalled()
+
+    // Clicking the inactive segment switches the limit view setting.
+    await act(async () => {
+      options[1]!.click()
+    })
+    expect(mockUpdateSettings).toHaveBeenCalledWith({ usage: { limits: 'used' } })
+    mockUpdateSettings.mockClear()
+
+    // Keyboard navigation switches view and moves focus to the chosen radio button.
+    await act(async () => {
+      options[0]!.dispatchEvent({ type: 'keydown', key: 'ArrowRight' })
+    })
+    expect(mockUpdateSettings).toHaveBeenCalledWith({ usage: { limits: 'used' } })
+    expect(options[0]!.ownerDocument.activeElement).toBe(options[1])
+
+    // PlanPart with showHeader=true shares the same dotless segmented toggle.
+    const partHtml = renderToStaticMarkup(
+      createElement(PlanPart, {
+        limits: [SAMPLE_LIMIT],
+        account: ACCOUNT_WITH_PLAN,
+        showHeader: true,
+      }),
+    )
+    expect(partHtml).toContain('kettu-ctx__plan-view')
+    expect(partHtml).not.toContain('\u00b7 Left')
+    expect(partHtml).not.toContain('\u00b7 Used')
+  })
+
+  it('smoothly transitions wave fill levels (including 0% and 100% edges) and percentage text on Left/Used toggle', async () => {
+    vi.useFakeTimers()
+    try {
+      const limits: PlanLimit[] = [
+        { ...SAMPLE_LIMIT, window: 'five_hour', label: '5-hour', usedPercent: 0 },
+        {
+          ...SAMPLE_LIMIT,
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 100,
+          state: 'reached',
+        },
+        {
+          ...SAMPLE_LIMIT,
+          window: 'seven_day_sonnet',
+          label: 'Weekly \u00b7 Sonnet',
+          usedPercent: 24,
+        },
+        {
+          ...SAMPLE_LIMIT,
+          window: 'seven_day_opus',
+          label: 'Weekly \u00b7 Opus',
+          usedPercent: null,
+        },
+      ]
+
+      mockLimitView = 'used'
+      const { container } = installFakeDom()
+
+      // Capture rAF frames so we can verify both mid-transition easing and final convergence.
+      let nextFrameId = 1
+      const pendingFrames = new Map<number, FrameRequestCallback>()
+      const stubRaf = (cb: FrameRequestCallback) => {
+        const id = nextFrameId++
+        pendingFrames.set(id, cb)
+        return id
+      }
+      const stubCancel = (id: number) => {
+        pendingFrames.delete(id)
+      }
+      Object.assign(globalThis, {
+        requestAnimationFrame: stubRaf,
+        cancelAnimationFrame: stubCancel,
+      })
+      Object.assign(window, { requestAnimationFrame: stubRaf, cancelAnimationFrame: stubCancel })
+
+      const flushFrame = (timestamp: number) => {
+        const batch = [...pendingFrames.entries()]
+        pendingFrames.clear()
+        for (const [, cb] of batch) cb(timestamp)
+      }
+
+      mountedRoot = createRoot(container as unknown as Element)
+      await act(async () => {
+        mountedRoot!.render(createElement(ContextButton, baseProps({ limits })))
+        await Promise.resolve()
+      })
+
+      const cards = container.findAll((el) => el.hasClass('kettu-limit'))
+      expect(cards).toHaveLength(4)
+
+      const cardByLabel = (name: string) =>
+        cards.find(
+          (card) => card.find((el) => el.hasClass('kettu-limit__label'))?.textContent === name,
+        )!
+
+      const zeroCard = cardByLabel('5-hour')
+      const fullCard = cardByLabel('Weekly')
+      const midCard = cardByLabel('Sonnet')
+      const nullCard = cardByLabel('Opus')
+
+      const waveOf = (card: FakeDomNode) => card.find((el) => el.hasClass('kettu-limit__wave'))!
+      const levelOf = (card: FakeDomNode) =>
+        card.find((el) => el.hasClass('kettu-limit__wave-level'))!
+      const valueOf = (card: FakeDomNode) => card.find((el) => el.hasClass('kettu-limit__value'))!
+
+      // Initial state in Used view: 0% is empty+settled, 100% is full+settled, 24% is partial.
+      expect(waveOf(zeroCard).tagName).toBe('SPAN')
+      expect(waveOf(zeroCard).getAttribute('data-state')).toBe('empty')
+      expect(waveOf(zeroCard).getAttribute('data-settled')).toBe('')
+      expect(String(levelOf(zeroCard).style.transform)).toContain('translate3d(-')
+      expect(valueOf(zeroCard).textContent).toBe('0%')
+
+      expect(waveOf(fullCard).tagName).toBe('SPAN')
+      expect(waveOf(fullCard).getAttribute('data-state')).toBe('full')
+      expect(waveOf(fullCard).getAttribute('data-settled')).toBe('')
+      expect(String(levelOf(fullCard).style.transform)).toMatch(/translate3d\(\d+\.\d+%/)
+      expect(valueOf(fullCard).textContent).toBe('100%')
+
+      expect(waveOf(midCard).getAttribute('data-state')).toBe('partial')
+      expect(waveOf(midCard).getAttribute('data-settled')).toBeNull()
+      expect(valueOf(midCard).textContent).toBe('24%')
+
+      expect(valueOf(nullCard).textContent).toBe('\u2014')
+
+      // Toggle from Used -> Left on the same mounted tree.
+      mockLimitView = 'left'
+      await act(async () => {
+        mountedRoot!.render(createElement(ContextButton, baseProps({ limits })))
+        await Promise.resolve()
+      })
+
+      // Edge cards keep their DOM nodes mounted, un-settle during transition, and shift transforms.
+      expect(waveOf(zeroCard).getAttribute('data-state')).toBe('full')
+      expect(waveOf(zeroCard).getAttribute('data-settled')).toBeNull()
+      expect(String(levelOf(zeroCard).style.transform)).toMatch(/translate3d\(\d+\.\d+%/)
+
+      expect(waveOf(fullCard).getAttribute('data-state')).toBe('empty')
+      expect(waveOf(fullCard).getAttribute('data-settled')).toBeNull()
+      expect(String(levelOf(fullCard).style.transform)).toContain('translate3d(-')
+
+      // Before paint / frame 1, percentage readouts hold their prior values without snapping.
+      expect(valueOf(zeroCard).textContent).toBe('0%')
+      expect(valueOf(fullCard).textContent).toBe('100%')
+      expect(valueOf(midCard).textContent).toBe('24%')
+      expect(valueOf(nullCard).textContent).toBe('\u2014')
+      // ARIA meter values reflect the target immediately for assistive technologies.
+      expect(zeroCard.getAttribute('aria-valuenow')).toBe('100')
+      expect(fullCard.getAttribute('aria-valuenow')).toBe('0')
+      expect(midCard.getAttribute('aria-valuenow')).toBe('76')
+
+      // Step through rAF frames: t=0 starts, t=80 shows intermediate eased values, t=320 finishes.
+      flushFrame(0)
+      flushFrame(80)
+      const midZero = Number.parseInt(valueOf(zeroCard).textContent, 10)
+      const midFull = Number.parseInt(valueOf(fullCard).textContent, 10)
+      const midPartial = Number.parseInt(valueOf(midCard).textContent, 10)
+      expect(midZero).toBeGreaterThan(0)
+      expect(midZero).toBeLessThan(100)
+      expect(midFull).toBeGreaterThan(0)
+      expect(midFull).toBeLessThan(100)
+      expect(midPartial).toBeGreaterThan(24)
+      expect(midPartial).toBeLessThan(76)
+
+      flushFrame(320)
+      expect(valueOf(zeroCard).textContent).toBe('100%')
+      expect(valueOf(fullCard).textContent).toBe('0%')
+      expect(valueOf(midCard).textContent).toBe('76%')
+      expect(pendingFrames.size).toBe(0)
+
+      // After the settle timer elapses, hidden edge waves pause while partial waves keep flowing.
+      await act(async () => {
+        vi.advanceTimersByTime(400)
+      })
+      expect(waveOf(zeroCard).getAttribute('data-settled')).toBe('')
+      expect(waveOf(fullCard).getAttribute('data-settled')).toBe('')
+      expect(waveOf(midCard).getAttribute('data-settled')).toBeNull()
+
+      // With reduced motion enabled via setting, toggling snaps immediately with zero rAF frames.
+      mockReduceMotion = 'always'
+      mockLimitView = 'used'
+      await act(async () => {
+        mountedRoot!.render(createElement(ContextButton, baseProps({ limits })))
+        await Promise.resolve()
+      })
+      expect(pendingFrames.size).toBe(0)
+      expect(valueOf(zeroCard).textContent).toBe('0%')
+      expect(valueOf(fullCard).textContent).toBe('100%')
+      expect(valueOf(midCard).textContent).toBe('24%')
+
+      // With reduced motion enabled via :root[data-reduce-motion='always'], toggling also snaps.
+      mockReduceMotion = 'system'
+      document.documentElement.setAttribute('data-reduce-motion', 'always')
+      mockLimitView = 'left'
+      await act(async () => {
+        mountedRoot!.render(createElement(ContextButton, baseProps({ limits })))
+        await Promise.resolve()
+      })
+      expect(pendingFrames.size).toBe(0)
+      expect(valueOf(zeroCard).textContent).toBe('100%')
+      expect(valueOf(fullCard).textContent).toBe('0%')
+      expect(valueOf(midCard).textContent).toBe('76%')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps looping wave animations on wrapper spans, uses compositor-only level transitions, and honors reduced motion', async () => {
+    const root = await mountContextButton({
+      account: ACCOUNT_WITH_PLAN,
+      limits: [
+        SAMPLE_LIMIT,
+        { ...SAMPLE_LIMIT, window: 'seven_day', label: 'Weekly', usedPercent: 100 },
+      ],
+    })
+
+    // Every wave root and looping layer is a <span> wrapping a static <svg>, never animating <svg>.
+    for (const wave of root.findAll((el) => el.hasClass('kettu-limit__wave'))) {
+      expect(wave.tagName).toBe('SPAN')
+      for (const layer of wave.findAll(
+        (el) => el.hasClass('kettu-limit__wave-front') || el.hasClass('kettu-limit__wave-back'),
+      )) {
+        expect(layer.tagName).toBe('SPAN')
+        const svg = layer.find((el) => el.tagName === 'SVG')
+        expect(svg).not.toBeNull()
+        expect(svg!.className).toBe('')
+      }
+    }
+
+    const css = readFileSync(
+      path.resolve(import.meta.dirname, '../../../styles/affect.css'),
+      'utf8',
+    )
+
+    const levelBlock = /\.kettu-limit__wave-level\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(levelBlock).toContain('transform 320ms')
+    expect(levelBlock).toContain('opacity 220ms')
+    expect(levelBlock).not.toMatch(/\b(width|height|left|top)\s+\d/)
+
+    const thumbBlock = /\.kettu-ctx__plan-thumb\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(thumbBlock).toContain('transition: transform')
+
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.kettu-ctx__plan-thumb,[\s\S]*?\.kettu-limit__wave-level,[\s\S]*?\.kettu-limit__wave-glint[\s\S]*?transition: none;/,
+    )
+    expect(css).toMatch(
+      /:root\[data-reduce-motion='always'\][\s\S]*?\.kettu-ctx__plan-thumb,[\s\S]*?\.kettu-limit__wave-level,[\s\S]*?\.kettu-limit__wave-glint[\s\S]*?transition: none;/,
+    )
+    expect(css).toContain(
+      ":root[data-reduce-motion='always'] :is(.kettu-limit__wave-front, .kettu-limit__wave-back)",
+    )
   })
 })
