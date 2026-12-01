@@ -41,6 +41,7 @@ import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -341,43 +342,45 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                 <TooltipContent>{t('workbench.mainHistory')}</TooltipContent>
               </Tooltip>
               <DropdownMenuContent align="end" sideOffset={6} className="w-72">
-                <DropdownMenuLabel>{t('workbench.mainHistory')}</DropdownMenuLabel>
-                <DropdownMenuItem onClick={() => setViewingHistory(null)}>
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate font-medium text-primary">
-                      {t('workbench.currentMainThread')}
-                    </span>
-                    <span className="truncate text-[11px] text-tertiary">
-                      {currentMainSummary
-                        ? sessionTitle(currentMainSummary)
-                        : t('workbench.newMainThreadState')}
-                    </span>
-                  </div>
-                  {activeHistory === null && (
-                    <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
-                  )}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                {archivedMainThreads.map((item) => {
-                  const selected = activeHistory?.id === item.id
-                  const when = item.archivedAt ?? item.updatedAt
-                  return (
-                    <DropdownMenuItem
-                      key={item.id}
-                      onClick={() => setViewingHistory({ botId: bot.id, sessionId: item.id })}
-                    >
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-primary">{sessionTitle(item)}</span>
-                        <span className="text-[11px] text-tertiary" title={fullTime(when)}>
-                          {mediumAgo(when, now)}
-                        </span>
-                      </div>
-                      {selected && (
-                        <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
-                      )}
-                    </DropdownMenuItem>
-                  )
-                })}
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t('workbench.mainHistory')}</DropdownMenuLabel>
+                  <DropdownMenuItem onClick={() => setViewingHistory(null)}>
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate font-medium text-primary">
+                        {t('workbench.currentMainThread')}
+                      </span>
+                      <span className="truncate text-[11px] text-tertiary">
+                        {currentMainSummary
+                          ? sessionTitle(currentMainSummary)
+                          : t('workbench.newMainThreadState')}
+                      </span>
+                    </div>
+                    {activeHistory === null && (
+                      <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
+                    )}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  {archivedMainThreads.map((item) => {
+                    const selected = activeHistory?.id === item.id
+                    const when = item.archivedAt ?? item.updatedAt
+                    return (
+                      <DropdownMenuItem
+                        key={item.id}
+                        onClick={() => setViewingHistory({ botId: bot.id, sessionId: item.id })}
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="truncate text-primary">{sessionTitle(item)}</span>
+                          <span className="text-[11px] text-tertiary" title={fullTime(when)}>
+                            {mediumAgo(when, now)}
+                          </span>
+                        </div>
+                        {selected && (
+                          <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
+                        )}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
           )}
