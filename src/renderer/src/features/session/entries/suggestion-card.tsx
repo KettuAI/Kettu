@@ -40,11 +40,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { ConnectButton } from '@renderer/features/marketplace/connect'
 import { useConnection } from '@renderer/features/marketplace/hooks'
 import { InstallButton } from '@renderer/features/marketplace/listing'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { TurnDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
 import { chartShown, chartToTask, holdChart } from '@renderer/features/tasks/chart-morph'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
@@ -105,7 +105,7 @@ export function SuggestionCard({
           </span>
           <span className="ml-auto flex shrink-0 items-center">
             {status === 'loading' ? (
-              <Spinner className="size-3.5 text-muted-foreground" />
+              <TurnDots phase="working" />
             ) : (
               cardId && (
                 <Button size="xs" variant="outline" onClick={retry}>
@@ -456,6 +456,7 @@ function Facts({
           ? t('workflow.card.firstRun')
           : t('workflow.card.about', { time: rough(pastMs) })}
       </Fact>
+      <Fact icon={SparklesIcon}>{t('workflow.card.autoModel')}</Fact>
       <Fact icon={DashboardSpeed01Icon}>
         {agents > 6 || branches ? t('workflow.card.usesMuchMore') : t('workflow.card.usesMore')}
       </Fact>
@@ -712,7 +713,7 @@ function Progress({ items }: { items: StartProgress[] }) {
             ) : progress.state === 'failed' ? (
               <Glyph icon={CancelCircleIcon} size={15} className="text-danger" />
             ) : progress.state === 'running' ? (
-              <span className="ui-as-spinner" aria-hidden />
+              <TurnDots phase="working" />
             ) : (
               <span className="size-3 rounded-full border border-(--thread-line-strong)" />
             )}

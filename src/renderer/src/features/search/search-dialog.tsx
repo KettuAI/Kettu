@@ -32,6 +32,8 @@ import {
   type CommandGroup,
 } from '@renderer/components/affect/command-menu'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WORKFLOW_ICON } from '@renderer/features/session/new-session/workflow-picks'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
@@ -56,7 +58,9 @@ import {
   openRoutines,
   openSession,
   openSettings,
+  openTask,
   openUsage,
+  openWorkflowEditor,
   showSearch,
   showShortcuts,
   toggleSidebar,
@@ -107,6 +111,9 @@ function runAction(action: SearchAction): void {
     case 'newBot':
       openBotEditor(null)
       break
+    case 'newWorkflow':
+      openWorkflowEditor(null)
+      break
     case 'openProject':
       void openProjectDialog()
       break
@@ -145,6 +152,19 @@ function openEntry(entry: SearchEntry): void {
     case 'session':
       openSession(entry.sessionId, entry.projectPath)
       break
+    case 'task':
+      openTask(entry.taskId, { flow: true })
+      break
+    case 'workflow':
+      if (entry.editable) openWorkflowEditor(entry.workflowId, entry.hostId)
+      else {
+        openMarketplace({
+          item: `workflow:${entry.workflowId}`,
+          tab: 'workflow',
+          hostId: entry.hostId,
+        })
+      }
+      break
     case 'conversation':
       revealMessage({ sessionId: entry.sessionId, entryId: entry.entryId, pos: entry.pos })
       openSession(entry.sessionId, entry.projectPath)
@@ -182,6 +202,8 @@ function openEntry(entry: SearchEntry): void {
 
 const SCOPE_OF_KIND: Partial<Record<ResultGroup['key'], Exclude<SearchScope, 'all'>>> = {
   session: 'sessions',
+  task: 'tasks',
+  workflow: 'workflows',
   conversation: 'conversations',
   artifact: 'artifacts',
   routine: 'routines',
@@ -405,6 +427,7 @@ function SearchPalette() {
 const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   newSession: PencilEdit02Icon,
   newBot: Add01Icon,
+  newWorkflow: WORKFLOW_ICON,
   openProject: FolderOpenIcon,
   openOverview: KanbanIcon,
   openUsage: PieChartIcon,
@@ -437,6 +460,20 @@ function commandOf(entry: SearchEntry): Command {
       return {
         ...base,
         logo: <AgentMark agent={entry.agentId} size={16} hostId={entry.hostId} />,
+      }
+    case 'task':
+      return {
+        ...base,
+        icon: entry.running ? (
+          <TurnDots phase="working" />
+        ) : (
+          <Icon icon={WORKFLOW_ICON} size={16} />
+        ),
+      }
+    case 'workflow':
+      return {
+        ...base,
+        icon: <Icon icon={WORKFLOW_ICON} size={16} />,
       }
     case 'conversation':
       return {

@@ -54,6 +54,8 @@ export function placeTitle(place: HistoryPlace): string {
     }
     case 'task':
       return useTasksStore.getState().summaries[place.taskId]?.title ?? t('history.places.task')
+    case 'workflow-editor':
+      return place.workflowId ?? i18n.t('session:newSession.workflow.label')
     case 'artifact': {
       const { list, deleted } = useArtifactsStore.getState()
       const found = [...(list ?? []), ...(deleted ?? [])].find((a) => a.id === place.id)

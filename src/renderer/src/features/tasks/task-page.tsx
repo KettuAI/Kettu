@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   ArrowUp02Icon,
@@ -8,8 +8,10 @@ import {
   GitMergeIcon,
   MinusSignCircleIcon,
   MoreHorizontalIcon,
+  SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import type { TaskSummary, TaskView } from '@shared/workflow'
@@ -29,15 +31,23 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@renderer/components/ui/empty'
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@renderer/components/ui/resizable'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { useReferenceData } from '@renderer/features/git/gh-reference-data'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { ThreadSkeleton } from '@renderer/features/session/session-states'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useNarrowWindow } from '@renderer/features/shell/narrow'
+import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { loadReference } from '@renderer/stores/git'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
@@ -48,14 +58,50 @@ import { Flowchart } from './flowchart'
 import { progressText, workflowTitle } from './model'
 import { CancelTaskDialog, DeleteTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
 import { updateTask } from './actions'
+import { TaskInspector, type TaskInspectorTab } from './task-inspector'
 import { TaskRing } from './task-ring'
 import { StartedFrom, Timeline } from './timeline'
 import { useTaskSessions, useTaskView } from './use-task'
 
+const PANEL_OPEN_KEY = 'kettu:task-inspector-open'
+const PANEL_DEFAULT_SIZE = '384px'
+const PANEL_MIN_WIDTH = 320
+const MAIN_MIN_WIDTH = 420
+
+function readInspectorOpen(): boolean {
+  try {
+    const raw = layoutStorage.getItem(PANEL_OPEN_KEY)
+    if (raw === '0' || raw === 'false') return false
+    return true
+  } catch {
+    return true
+  }
+}
+
+function writeInspectorOpen(open: boolean): void {
+  try {
+    layoutStorage.setItem(PANEL_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    // Ignore storage quota or sandbox restrictions.
+  }
+}
+
+function defaultStepOf(view: TaskView): string {
+  const active =
+    view.needs[0]?.stepId ??
+    view.steps.find((s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error')
+      ?.id ??
+    [...view.steps].reverse().find((s) => s.state === 'done')?.id ??
+    view.workflow.steps[0]?.id ??
+    ''
+  return active
+}
+
 /**
- * A task's page: its name, workflow and progress in the top bar with Timeline and Flowchart beside
- * them, the view chosen under it, and a composer that adds notes for the steps at work and every
- * later one, which move nothing.
+ * Plan A native dual-sheet Task workbench:
+ * - Left independent SHEET: 52px top bar (TaskRing, title, workflow chip, Flowchart | Timeline
+ *   switch, inspector toggle), top-down vertical flowchart or timeline, and bottom NotesComposer.
+ * - Right independent SHEET: flush 52px TaskInspector with Step / Needs / Deliverables / Host & Pin.
  */
 export default function TaskPage({ taskId, flow }: { taskId: string; flow: boolean }) {
   const { t } = useTranslation('tasks')
@@ -70,6 +116,47 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     ',',
   )
   useTaskSessions(taskId, missing, !!task && !away)
+
+  const narrow = useNarrowWindow()
+  const [inspectorPref, setInspectorPref] = useState<boolean | null>(null)
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
+  const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
+
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: 'kettu-task-workbench',
+    storage: layoutStorage,
+  })
+
+  const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
+  const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
+  const inspectorTab: TaskInspectorTab = userTab ?? (hasNeeds ? 'needs' : 'step')
+
+  const effectiveStepId = useMemo(() => {
+    if (!view) return ''
+    if (selectedStepId && view.workflow.steps.some((s) => s.id === selectedStepId)) {
+      return selectedStepId
+    }
+    return defaultStepOf(view)
+  }, [view, selectedStepId])
+
+  const toggleInspector = () => {
+    const next = !inspectorOpen
+    setInspectorPref(next)
+    writeInspectorOpen(next)
+  }
+
+  const handleSelectStep = (stepId: string) => {
+    setSelectedStepId(stepId)
+    if (!inspectorOpen) {
+      setInspectorPref(true)
+      writeInspectorOpen(true)
+    }
+    if (view?.status === 'running' && view.needs.some((n) => n.stepId === stepId)) {
+      setUserTab('needs')
+    } else if (inspectorTab !== 'pin') {
+      setUserTab('step')
+    }
+  }
 
   // The timeline opens at its end, as a thread does, where what waits for you is.
   const scroller = useRef<HTMLDivElement>(null)
@@ -87,9 +174,11 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
 
   if (!task) {
     return listLoaded ? (
-      <Missing />
+      <div className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
+        <Missing />
+      </div>
     ) : (
-      <div className="flex h-full flex-col">
+      <div className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
         <TopBar>
           <Skeleton className="h-4 w-48" />
         </TopBar>
@@ -101,8 +190,13 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   }
 
   let body
-  if (view) body = flow ? <Flowchart view={view} /> : <Timeline view={view} />
-  else if (error || away) {
+  if (view) {
+    body = flow ? (
+      <Flowchart view={view} selectedStepId={effectiveStepId} onSelectStep={handleSelectStep} />
+    ) : (
+      <Timeline view={view} />
+    )
+  } else if (error || away) {
     body = (
       <Empty className="mt-12">
         <EmptyHeader>
@@ -116,23 +210,31 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         )}
       </Empty>
     )
-  } else body = <ThreadSkeleton />
+  } else {
+    body = <ThreadSkeleton />
+  }
 
-  return (
-    <div className="ks-session flex h-full min-h-0 flex-col">
-      <TaskBar task={task} view={view} flow={flow} />
+  const leftSheet = (
+    <div className={cn(SHEET, 'ks-session flex h-full min-h-0 flex-1 flex-col')}>
+      <TaskBar
+        task={task}
+        view={view}
+        flow={flow}
+        inspectorOpen={inspectorOpen}
+        onToggleInspector={toggleInspector}
+      />
       {flow ? (
-        // The flowchart's canvas fills the room and pans itself.
-        <div className="flex min-h-0 flex-1 flex-col gap-2 px-8 pt-4 pb-4">
+        // The vertical flowchart's canvas fills the sheet and pans/zooms smoothly.
+        <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-3 pb-3">
           {view && <StartedFrom view={view} className="mx-auto w-full max-w-(--thread-column)" />}
           {body}
         </div>
       ) : (
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="ks-thread ks-thread__column mx-auto w-full px-8 pt-4 pb-6">{body}</div>
+          <div className="ks-thread ks-thread__column mx-auto w-full px-6 pt-4 pb-6">{body}</div>
         </div>
       )}
-      <div className="px-8 pb-6">
+      <div className="px-5 pb-4">
         <div className="mx-auto w-full max-w-(--thread-column)">
           {task.status === 'running' ? (
             <NotesComposer task={task} view={view} disabled={away} />
@@ -142,6 +244,62 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         </div>
       </div>
     </div>
+  )
+
+  const showInspector = !!view && inspectorOpen
+  if (!showInspector) return leftSheet
+
+  const rightSheet = (
+    <div className={cn(SHEET, 'flex h-full min-h-0 flex-col')}>
+      <TaskInspector
+        view={view}
+        selectedStepId={effectiveStepId}
+        tab={inspectorTab}
+        onTabChange={setUserTab}
+        onClose={() => {
+          setInspectorPref(false)
+          writeInspectorOpen(false)
+        }}
+      />
+    </div>
+  )
+
+  if (narrow) {
+    return (
+      <div className="relative flex h-full min-h-0 flex-1">
+        {leftSheet}
+        <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
+      </div>
+    )
+  }
+
+  return (
+    <ResizablePanelGroup
+      orientation="horizontal"
+      defaultLayout={defaultLayout}
+      onLayoutChanged={onLayoutChanged}
+      className="h-full min-h-0 flex-1"
+    >
+      <ResizablePanel
+        id="task-main"
+        minSize={MAIN_MIN_WIDTH}
+        style={SHEET_PANEL}
+        className="flex min-w-0 flex-col"
+      >
+        {leftSheet}
+      </ResizablePanel>
+      <ResizableHandle className="w-2 bg-transparent after:hidden" />
+      <ResizablePanel
+        id="task-inspector"
+        defaultSize={PANEL_DEFAULT_SIZE}
+        minSize={PANEL_MIN_WIDTH}
+        maxSize="48%"
+        style={SHEET_PANEL}
+        className="flex min-w-0 flex-col"
+      >
+        {rightSheet}
+      </ResizablePanel>
+    </ResizablePanelGroup>
   )
 }
 
@@ -171,16 +329,20 @@ function Missing() {
 
 /**
  * The top bar: the ring and the task's name, which a click renames, its More menu, the workflow with
- * the step it is on, Needs you or how it ended; Timeline and Flowchart at the right.
+ * the step it is on, Needs you or how it ended; Flowchart | Timeline and inspector toggle on right.
  */
 function TaskBar({
   task,
   view,
   flow,
+  inspectorOpen,
+  onToggleInspector,
 }: {
   task: TaskSummary
   view: TaskView | undefined
   flow: boolean
+  inspectorOpen: boolean
+  onToggleInspector: () => void
 }) {
   const { t } = useTranslation('tasks')
   const titleRef = useRef<HTMLButtonElement>(null)
@@ -258,7 +420,7 @@ function TaskBar({
         <TaskState task={task} />
       </NoDrag>
       <span className="flex-1" />
-      <NoDrag className="shrink-0">
+      <NoDrag className="flex shrink-0 items-center gap-1.5">
         <SegmentedControl
           aria-label={t('page.view')}
           variant="tray"
@@ -266,10 +428,27 @@ function TaskBar({
           value={flow ? 'flow' : 'timeline'}
           onChange={(value) => setTaskFlow(task.id, value === 'flow')}
           options={[
-            { value: 'timeline', label: t('page.timeline') },
             { value: 'flow', label: t('page.flowchart') },
+            { value: 'timeline', label: t('page.timeline') },
           ]}
         />
+        <Button
+          variant="quiet"
+          size="icon-sm"
+          aria-label={t('inspector.toggle')}
+          title={t('inspector.toggle')}
+          aria-pressed={inspectorOpen}
+          onClick={onToggleInspector}
+          className={cn('relative shrink-0', inspectorOpen && 'bg-hover text-primary')}
+        >
+          <Glyph icon={SidebarRightIcon} size={15} />
+          {!inspectorOpen && task.needsYou && task.status === 'running' && (
+            <span
+              aria-hidden
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-attention-dot"
+            />
+          )}
+        </Button>
       </NoDrag>
       <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
       <DeleteTaskDialog

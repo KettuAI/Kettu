@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { SparklesIcon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { Pace, Workflow, WireWorkflowEntry } from '@shared/workflow'
+import type { Workflow, WireWorkflowEntry } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import type { FlowEdge, FlowMetrics } from '@renderer/features/tasks/flow-layout'
@@ -39,19 +39,16 @@ const NO_PINS = {}
 
 /**
  * A workflow at a glance, in the hover card of New session's workflow: its name, steps and
- * description over a small chart from the left with who does each step, the first on the tray's
- * agent, then the pace the task starts with.
+ * description over a small chart from the left with who does each step.
  */
 export function WorkflowPreview({
   entry,
   hostId,
   firstAgentId,
-  pace,
 }: {
   entry: WireWorkflowEntry & { workflow: Workflow }
   hostId: string | null
   firstAgentId: AgentId | null
-  pace: Pace
 }) {
   const { t, i18n } = useTranslation(['session', 'tasks'])
   const workflow = entry.workflow
@@ -141,9 +138,7 @@ export function WorkflowPreview({
         )}
       />
       <div className="flex items-center gap-3 px-0.5 text-meta text-tertiary">
-        <span className="min-w-0 truncate">
-          {t('newSession.workflow.previewFoot', { pace: t(`workflow.paces.${pace}`) })}
-        </span>
+        <span className="min-w-0 truncate">{t('newSession.workflow.previewFootAuto')}</span>
         <button
           type="button"
           className="ml-auto shrink-0 text-meta text-link hover:underline"

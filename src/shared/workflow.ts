@@ -245,6 +245,22 @@ export interface WorkflowSettingsChange {
 export type WorkflowAddSource =
   { kind: 'url'; url: string } | { kind: 'file'; name: string; text: string }
 
+/** Parameters for creating or saving a user-authored workflow YAML from the editor. */
+export interface WorkflowSaveParams {
+  /** Existing workflow id to overwrite; omitted to create a new workflow file. */
+  workflowId?: string
+  /** Raw `format: 1` YAML text. */
+  text: string
+  /** Approve the saved revision immediately when parsing succeeds without format errors. */
+  approve?: boolean
+}
+
+export interface WorkflowSaveResult {
+  entry: WireWorkflowEntry
+  text: string
+  problems: WorkflowProblem[]
+}
+
 // Tasks.
 
 export type TaskStatus = 'running' | 'done' | 'dropped' | 'cancelled'
@@ -497,10 +513,13 @@ export interface TaskStart {
   workflowId: string
   text: string
   title?: string
-  pace: Pace
+  /** Optional legacy pace hint; defaults to balanced while agents pick models from the prompt. */
+  pace?: Pace
   paceReason?: string
   /** The first step's agent and its option values, as New session's tray chose them. */
   agentId: AgentId
+  /** When true, the host picks the first step's agent automatically from the allowed Auto pool. */
+  autoAgent?: boolean
   options: Record<string, string | boolean>
   /**
    * Explicit task-level permission mode override, or `'inherit'` to inherit the originating

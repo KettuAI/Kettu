@@ -694,7 +694,13 @@
       "yours": "Yours",
       "community": "Community"
     },
-    "yoursEmpty": "None yet. Ask an agent in any session to write one for you; it waits here for your approval.",
+    "yoursEmpty": "None yet. Create a workflow in the composer, or ask an agent in any session to write one.",
+    "editButton": "Edit",
+    "create": {
+      "rowTitle": "Create a workflow",
+      "rowLine": "Author steps visually or in YAML with the dual-mode composer",
+      "rowButton": "New"
+    },
     "readFailed": "Couldn’t read the workflows: {{error}}",
     "readFailedTitle": "Couldn’t read the workflows",
     "missingTitle": "This workflow isn’t here",
@@ -816,6 +822,7 @@
       "first": "First step: the agent you start with",
       "reviews": "Reviews {{steps}}; never the same agent and model",
       "hint": "“{{hint}}”",
+      "onHost": "Runs on {{host}}",
       "uses": "Uses {{tools}}"
     },
     "pin": {

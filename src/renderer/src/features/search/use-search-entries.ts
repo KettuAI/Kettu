@@ -2,8 +2,10 @@ import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ConversationHit, Project, SessionSummary } from '@shared/agent-host'
+import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { artifactKind, recency } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
+import { workflowDescription, workflowName } from '@renderer/features/marketplace/workflow-model'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { scheduleWords } from '@renderer/features/routines/model'
 import { projectNameHints } from '@renderer/features/session/project-names'
@@ -38,8 +40,10 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useGitHubStarStore } from '@renderer/stores/github-star'
+import { useTasksStore } from '@renderer/stores/tasks'
 import type { SettingsSection } from '@renderer/stores/view'
 import { useHostName, useNamesHosts, useWindowHost } from '@renderer/stores/window-host'
+import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { haystackOf, SEARCH_ACTIONS, type SearchAction, type SearchEntry } from './search-model'
 
 /** Settings sections in the order the page lists them. */
@@ -94,6 +98,8 @@ function findable(
 /** Everything Search can find, across the window's stores. */
 export function useSearchEntries(): SearchEntry[] {
   const sessions = useSessionEntries()
+  const tasks = useTaskEntries()
+  const workflows = useWorkflowEntries()
   const artifacts = useArtifactEntries()
   const routines = useRoutineEntries()
   const projects = useProjectEntries()
@@ -104,6 +110,8 @@ export function useSearchEntries(): SearchEntry[] {
   return useMemo(
     () => [
       ...sessions,
+      ...tasks,
+      ...workflows,
       ...artifacts,
       ...routines,
       ...projects,
@@ -112,7 +120,18 @@ export function useSearchEntries(): SearchEntry[] {
       ...sections,
       ...pluginSettings,
     ],
-    [sessions, artifacts, routines, projects, actions, pluginActions, sections, pluginSettings],
+    [
+      sessions,
+      tasks,
+      workflows,
+      artifacts,
+      routines,
+      projects,
+      actions,
+      pluginActions,
+      sections,
+      pluginSettings,
+    ],
   )
 }
 
@@ -231,6 +250,94 @@ export function useConversationEntries(hits: readonly ConversationHit[]): Search
         ]
       }),
     [hits, byId, projects, lineOf, t],
+  )
+}
+
+function useTaskEntries(): SearchEntry[] {
+  const { t } = useTranslation(['sidebar', 'tasks'])
+  const summaries = useTasksStore((s) => s.summaries)
+  const hosts = useTasksStore((s) => s.hosts)
+  const projectName = useProjectName()
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const only = useOnlyHost()
+  const named = namesHosts && only === undefined
+
+  return useMemo(() => {
+    return Object.values(summaries)
+      .filter((task) => !task.archivedAt && onHost(only, hosts[task.id] ?? null))
+      .map((task): SearchEntry => {
+        const hostId = hosts[task.id] ?? null
+        const project = projectName(task.projectPath)
+        const host = named ? hostName(hostId) : null
+        const title = task.title || task.workflowName
+        const state = task.needsYou
+          ? t('tasks:state.needsYou')
+          : task.running
+            ? t('tasks:state.running')
+            : task.status === 'done'
+              ? t('tasks:ended.done')
+              : shortAgo(task.updatedAt)
+        const meta = [task.workflowName, project, host].filter(Boolean).join(' · ')
+        return {
+          kind: 'task',
+          key: `task:${task.id}`,
+          title,
+          meta,
+          trailing: state,
+          haystack: haystackOf(title, task.workflowName, project, host, task.branch),
+          at: task.updatedAt,
+          taskId: task.id,
+          workflowName: task.workflowName,
+          running: task.running,
+          needsYou: task.needsYou,
+          hostId,
+        }
+      })
+  }, [summaries, hosts, only, projectName, named, hostName, t])
+}
+
+function useWorkflowEntries(): SearchEntry[] {
+  const { t, i18n: language } = useTranslation('sidebar')
+  const only = useOnlyHost()
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const byHost = useWorkflowsStore((s) => s.byHost)
+  const hostIds = usePluginHostIds()
+  const named = namesHosts && only === undefined
+
+  useEffect(() => {
+    for (const hostId of hostIds) {
+      if (!byHost[workflowsKey(hostId)]) void useWorkflowsStore.getState().load(hostId)
+    }
+  }, [hostIds, byHost])
+
+  return useMemo(
+    () =>
+      hostIds.flatMap((hostId) => {
+        const host = named ? hostName(hostId) : null
+        return (byHost[workflowsKey(hostId)]?.entries ?? []).map((entry): SearchEntry => {
+          const title = workflowName(entry, language.language)
+          const description = workflowDescription(entry, language.language)
+          const steps = entry.workflow?.steps.length ?? 0
+          const stepLabel = steps > 0 ? t('search.workflowSteps', { count: steps }) : null
+          const meta = [stepLabel, host, description].filter(Boolean).join(' · ') || null
+          const editable = entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin'
+          return {
+            kind: 'workflow',
+            key: `workflow:${hostId ?? ''}/${entry.id}`,
+            title,
+            meta,
+            trailing: entry.approval === 'approved' ? null : t('search.workflowPending'),
+            haystack: haystackOf(title, entry.id, description, host),
+            at: entry.addedAt ?? 0,
+            workflowId: entry.id,
+            hostId,
+            editable,
+          }
+        })
+      }),
+    [hostIds, byHost, language.language, named, hostName, t],
   )
 }
 
