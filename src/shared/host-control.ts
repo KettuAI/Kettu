@@ -17,6 +17,7 @@ import type {
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
 import type { ControlOutcome } from './control'
+import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
 import type { MediaGrantRecord } from './media'
@@ -41,8 +42,9 @@ import type {
   SshManageAction,
   SshManageResult,
 } from './remote/hosts'
+import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
-import type { DirectAddress } from './remote/protocol'
+import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
@@ -160,6 +162,9 @@ export type MainToHost =
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
     }
+  // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
+  | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
+  | { type: 'host:ssh-secrets'; secrets: SshSecretsPush }
   | { type: 'mcp-install-result'; callId: number; error: string | null }
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
@@ -590,6 +595,8 @@ export type HostToMain =
   | { type: 'host:plugin-host'; run: boolean }
   // The index of the themes plugins bring changed, so the themes are read again.
   | { type: 'host:plugin-themes' }
+  // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
+  | { type: 'host:ssh-audit'; record: SshAuditRecord }
   | { type: 'host:stopped' }
 
 export type MainToTerminalHost =
@@ -665,6 +672,29 @@ export type RemoteHostStopReason = 'remote_off' | 'stopping'
 /** How the host's parent answers an owner's call: the result, or the error that refused it. */
 export type AdminAnswer = { result: unknown } | { error: PortError }
 
+/** daemon 主机的静态系统信息，由 daemon 传给 remote-host 随 Welcome 下发。 */
+export interface DaemonClientMeta {
+  os: string
+  arch: string
+  user?: string
+}
+
+/** main 响应 remote-host 代签发 daemon 账号凭证的结果。 */
+export type DelegateDaemonAnswer =
+  | {
+      ok: true
+      familyId: string
+      account: { id: string; email: string; name: string | null; avatarUrl: string | null }
+      subscription: string
+      refreshToken: string
+    }
+  | {
+      ok: false
+      reason: 'device_limit' | 'signed_out' | 'network' | 'failed'
+      devices?: number
+      maxDevices?: number
+    }
+
 export type MainToRemoteHost =
   | {
       type: 'remote-host:init'
@@ -697,10 +727,19 @@ export type MainToRemoteHost =
        * The desktop app as a device of other hosts: the 32 bytes of its own X25519 private key, in
        * base64 and never logged, and its system as its hello names it. Absent under the daemon.
        */
-      device?: { privateKey: string; platform: string }
+      device?: {
+        privateKey: string
+        platform: string
+        /** 出向客户端类型；缺省为 desktop，无头 daemon 传入 daemon。 */
+        kind?: 'desktop' | 'daemon'
+        /** 是否在握手中声明支持内置浏览器调用；缺省为 true，无头 daemon 传入 false。 */
+        browser?: boolean
+      }
       // Under Node.js: the agent host's socket, which each device's session connects to, and a
       // local socket devices may connect on, each connection a stream transport.
       agentHostSocket?: string
+      /** Node.js daemon 下的出向主机连接池私有套接字路径，用于承接各远端主机的主协议端口。 */
+      hostPortSocket?: string
       socketPath?: string
       /**
        * Under the daemon: the port to take channels from SSH on, on 127.0.0.1 alone, as the last
@@ -732,6 +771,8 @@ export type MainToRemoteHost =
       reverseHosts?: boolean
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
+      /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
+      daemonInfo?: DaemonClientMeta
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -895,6 +936,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:presence'; present: boolean }
   // Outbound patch pace (ms) requested from connected remote hosts (0 when visible, throttled when hidden).
   | { type: 'remote-host:client-pace'; ms: number }
+  // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
+  | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1022,6 +1065,17 @@ export type RemoteHostToMain =
     }
   | { type: 'remote-host:events-flushed'; requestId: number }
   | { type: 'remote-host:relay-measured'; requestId: number }
+  // 向 main 请求为尚未登录账号的 daemon 代签发凭证；由 remote-host:daemon-delegated 应答。
+  | {
+      type: 'remote-host:delegate-daemon'
+      requestId: number
+      clientInfo: WelcomeDaemonClientInfo
+      mode: DaemonDelegationMode
+    }
+  // 当代签发后挂载失败、并发撞车或取消时，立即通知 main 撤销多余的 daemon 凭证。
+  | { type: 'remote-host:revoke-daemon'; refreshToken: string }
+  // 通知 main 刷新账号额度统计（例如 daemon 挂载账号成功后立即更新设备用量）。
+  | { type: 'remote-host:account-check' }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

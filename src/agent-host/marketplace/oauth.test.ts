@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import {
   browserLogin,
@@ -7,6 +9,7 @@ import {
   isCancelled,
   parseSignIn,
   probe,
+  registrationFetch,
   RenewalRefused,
   renew,
   type SignIn,
@@ -41,7 +44,12 @@ const MCP = 'https://mcp.example.com/mcp'
 const AS = 'https://auth.example.com'
 const PRM = 'https://mcp.example.com/.well-known/oauth-protected-resource/mcp'
 
-function authorizationServer(options: { pkce?: boolean } = {}) {
+function authorizationServer(
+  options: {
+    pkce?: boolean
+    registerResponse?: (registration: Record<string, unknown>) => Response
+  } = {},
+) {
   const seen = {
     registration: null as Record<string, unknown> | null,
     challenge: '',
@@ -68,6 +76,7 @@ function authorizationServer(options: { pkce?: boolean } = {}) {
       }),
     [`POST ${AS}/register`]: (_, init) => {
       seen.registration = JSON.parse(String(init.body)) as Record<string, unknown>
+      if (options.registerResponse) return options.registerResponse(seen.registration)
       return json({ ...seen.registration, client_id: 'kettu-client' }, 201)
     },
     [`POST ${AS}/token`]: (_, init) => {
@@ -261,6 +270,186 @@ describe('browserLogin', () => {
     cancelled.cancel()
     const error = await cancelled.done.catch((reason: unknown) => reason)
     expect(isCancelled(error)).toBe(true)
+  })
+
+  it('succeeds when registration returns an empty client_uri string', async () => {
+    const { fetcher, seen } = authorizationServer({
+      registerResponse: (registration) =>
+        json({ ...registration, client_id: 'kettu-client', client_uri: '' }, 201),
+    })
+    const asked = await probe(MCP, {}, fetcher)
+    if (asked.kind !== 'oauth') throw new Error('expected a sign-in')
+    const login = await browserLogin({ url: MCP, probe: asked, fetch: fetcher, now: () => 2_000 })
+    const page = new URL(login.url)
+    expect(page.origin + page.pathname).toBe(`${AS}/authorize`)
+    const redirect = page.searchParams.get('redirect_uri')!
+    seen.challenge = page.searchParams.get('code_challenge')!
+    const back = await fetch(`${redirect}?code=the-code&state=${page.searchParams.get('state')}`)
+    expect(back.status).toBe(200)
+    const sign = await login.done
+    expect(sign).toMatchObject({
+      kind: 'browser',
+      url: MCP,
+      issuer: AS,
+      client: { client_id: 'kettu-client' },
+      tokens: { access: 'access-1', refresh: 'refresh-1', expiresAt: 2_000 + 3600_000 },
+    })
+  })
+
+  it('succeeds when registration returns a valid client_uri URL', async () => {
+    const { fetcher } = authorizationServer({
+      registerResponse: (registration) =>
+        json(
+          { ...registration, client_id: 'kettu-client', client_uri: 'https://example.com' },
+          201,
+        ),
+    })
+    const login = await browserLogin({
+      url: MCP,
+      probe: { kind: 'oauth' },
+      fetch: fetcher,
+      now: () => 0,
+    })
+    try {
+      expect(new URL(login.url).searchParams.get('client_id')).toBe('kettu-client')
+    } finally {
+      login.cancel()
+      await login.done.catch(() => {})
+    }
+  })
+
+  it('still rejects non-empty invalid client_uri values during registration', async () => {
+    for (const invalidUri of ['not-a-valid-url', '   ']) {
+      const { fetcher } = authorizationServer({
+        registerResponse: (registration) =>
+          json({ ...registration, client_id: 'kettu-client', client_uri: invalidUri }, 201),
+      })
+      await expect(
+        browserLogin({ url: MCP, probe: { kind: 'oauth' }, fetch: fetcher, now: () => 0 }),
+      ).rejects.toThrow(/client_uri|URL/i)
+    }
+  })
+
+  it('propagates HTTP error responses from registration unchanged', async () => {
+    const { fetcher } = authorizationServer({
+      registerResponse: () =>
+        json(
+          { error: 'invalid_client_metadata', error_description: 'unsupported redirect_uri' },
+          400,
+        ),
+    })
+    await expect(
+      browserLogin({ url: MCP, probe: { kind: 'oauth' }, fetch: fetcher, now: () => 0 }),
+    ).rejects.toThrow(/unsupported redirect_uri/)
+  })
+})
+
+describe('registrationFetch', () => {
+  it('omits empty client_uri while preserving status, headers, and other fields', async () => {
+    const body = JSON.stringify({
+      client_id: 'kettu-client',
+      redirect_uris: ['http://127.0.0.1:1234/callback'],
+      client_uri: '',
+    })
+    const wrapped = registrationFetch(
+      (async () =>
+        new Response(body, {
+          status: 201,
+          statusText: 'Created',
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': String(Buffer.byteLength(body)),
+            'X-Request-Id': 'req-123',
+          },
+        })) as typeof fetch,
+    )
+
+    const response = await wrapped(`${AS}/register`, { method: 'POST' })
+    expect(response.status).toBe(201)
+    expect(response.statusText).toBe('Created')
+    expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    expect(response.headers.get('x-request-id')).toBe('req-123')
+    expect(response.headers.has('content-length')).toBe(false)
+    expect(await response.json()).toEqual({
+      client_id: 'kettu-client',
+      redirect_uris: ['http://127.0.0.1:1234/callback'],
+    })
+  })
+
+  it('handles streamed HTTP 201 responses from a real loopback server', async () => {
+    const server = http.createServer((req, res) => {
+      const clientUri = req.url === '/valid' ? 'https://example.com' : ''
+      const payload = JSON.stringify({
+        client_id: 'live-client',
+        redirect_uris: ['http://127.0.0.1:1234/callback'],
+        client_uri: clientUri,
+      })
+      res.writeHead(201, {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(payload)),
+        'X-Mock-Server': 'dcr',
+      })
+      res.end(payload)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = (server.address() as AddressInfo).port
+      const wrapped = registrationFetch(fetch)
+
+      const emptyRes = await wrapped(`http://127.0.0.1:${port}/empty`, { method: 'POST' })
+      expect(emptyRes.status).toBe(201)
+      expect(emptyRes.headers.get('x-mock-server')).toBe('dcr')
+      expect(emptyRes.headers.has('content-length')).toBe(false)
+      expect(await emptyRes.json()).toEqual({
+        client_id: 'live-client',
+        redirect_uris: ['http://127.0.0.1:1234/callback'],
+      })
+
+      const validRes = await wrapped(`http://127.0.0.1:${port}/valid`, { method: 'POST' })
+      expect(validRes.status).toBe(201)
+      expect(validRes.headers.get('x-mock-server')).toBe('dcr')
+      expect(await validRes.json()).toEqual({
+        client_id: 'live-client',
+        redirect_uris: ['http://127.0.0.1:1234/callback'],
+        client_uri: 'https://example.com',
+      })
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('preserves valid and non-empty invalid client_uri values as-is', async () => {
+    for (const uri of ['https://example.com', 'not-a-valid-url', '   ']) {
+      const original = json(
+        {
+          client_id: 'kettu-client',
+          redirect_uris: ['http://127.0.0.1:1234/callback'],
+          client_uri: uri,
+        },
+        201,
+      )
+      const wrapped = registrationFetch((async () => original) as typeof fetch)
+      const response = await wrapped(`${AS}/register`, { method: 'POST' })
+      expect(response).toBe(original)
+      expect(await response.json()).toMatchObject({ client_id: 'kettu-client', client_uri: uri })
+    }
+  })
+
+  it('passes through error, non-JSON, malformed JSON, and non-object responses unchanged', async () => {
+    const cases = [
+      json({ error: 'invalid_client_metadata', client_uri: '' }, 400),
+      new Response('internal error', { status: 500 }),
+      new Response('plain text', { status: 200, headers: { 'Content-Type': 'text/plain' } }),
+      new Response('{not-json', { status: 201, headers: { 'Content-Type': 'application/json' } }),
+      json(['not', 'an', 'object'], 200),
+      new Response(null, { status: 204 }),
+    ]
+    for (const original of cases) {
+      const wrapped = registrationFetch((async () => original) as typeof fetch)
+      const response = await wrapped(`${AS}/register`, { method: 'POST' })
+      expect(response).toBe(original)
+    }
   })
 })
 

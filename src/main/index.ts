@@ -35,7 +35,15 @@ import type { SettingFacts } from '@shared/host-control'
 import { stepZoom, type SettingsFile, type ZoomStep } from '@shared/settings'
 import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
-import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
+import {
+  ACCOUNT_URL,
+  AccountApi,
+  AccountNetworkError,
+  AccountServiceError,
+  accountBaseUrl,
+  clientInfo,
+  DEVICE_LIMIT,
+} from './account/service'
 import { accountFile } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost } from './agent-host'
@@ -127,6 +135,9 @@ import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
 import { MarketKeys, marketKeysFile } from './market-keys'
+import { SshAuditLog, sshAuditFile } from './ssh-audit'
+import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
+import { SshVault, sshVaultFile } from './ssh-vault'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
@@ -528,6 +539,23 @@ async function start(): Promise<void> {
     changed: (contents) => hostRef.current?.pushMarketKeys(contents),
     log: createLogger('market-keys'),
   })
+  const sshSecrets = await SshSecretsStore.load({
+    file: sshSecretsFile(userDataPath),
+    cipher: identityCipher,
+    changed: (secrets) => hostRef.current?.pushSshSecrets(secrets),
+    log: createLogger('ssh-secrets'),
+  })
+  const sshVault = await SshVault.load({
+    file: sshVaultFile(userDataPath),
+    secrets: sshSecrets,
+    changed: (snapshot) => {
+      hostRef.current?.pushSshVault(snapshot)
+      broadcast('ssh-vault:changed', snapshot)
+      hostAdmin?.sshVaultChanged(snapshot)
+    },
+    log: createLogger('ssh-vault'),
+  })
+  const sshAudit = new SshAuditLog(sshAuditFile(userDataPath), createLogger('ssh-audit'))
   const computerOverlay = new ComputerOverlay({
     control: (sessionId, action) => agentHost.computerControl(sessionId, action),
     frame: () => agentHost.computerFrame(),
@@ -618,6 +646,9 @@ async function start(): Promise<void> {
     settings: () => hostSettings(settings.get(), systemLocale),
     colorMode,
     marketKeys: () => marketKeys.contentsForHost(),
+    sshVault: () => sshVault.snapshot(),
+    sshSecrets: () => sshSecrets.pushPayload(),
+    onSshAudit: (record) => void sshAudit.append(record),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
@@ -780,6 +811,7 @@ async function start(): Promise<void> {
         arch: process.arch,
         version: app.getVersion(),
       }),
+    deviceName: hostName,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -1220,6 +1252,35 @@ async function start(): Promise<void> {
       hostAdmin
         ? hostAdmin.answer(deviceId, method, params)
         : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
+    delegateDaemon: async (info, mode) => {
+      if (!accountInUse() || account.status().state !== 'signed-in') {
+        return { ok: false, reason: 'signed_out' }
+      }
+      try {
+        const delegated = await account.delegateDaemon(info, mode)
+        return {
+          ok: true,
+          familyId: delegated.familyId,
+          account: delegated.account,
+          subscription: delegated.subscription,
+          refreshToken: delegated.refreshToken,
+        }
+      } catch (error) {
+        if (error instanceof NotSignedIn) return { ok: false, reason: 'signed_out' }
+        if (error instanceof AccountNetworkError) return { ok: false, reason: 'network' }
+        if (error instanceof AccountServiceError && error.code === DEVICE_LIMIT) {
+          return {
+            ok: false,
+            reason: 'device_limit',
+            ...(error.deviceLimit ?? {}),
+          }
+        }
+        remoteLog.warn(`Could not delegate daemon sign-in: ${(error as Error).message}`)
+        return { ok: false, reason: 'failed' }
+      }
+    },
+    revokeDaemon: (refreshToken) => account.revokeDaemon(refreshToken),
+    accountCheck: () => void account.check(),
     changed: remoteChanged,
     hostsChanged,
     hostOpened: (hostId, port) => hostSessions.opened(hostId, port),
@@ -1377,6 +1438,7 @@ async function start(): Promise<void> {
         updater.flush(),
         sharing.flush(),
         marketKeys.flush(),
+        sshAudit.flush(),
         browserOrigins.flush(),
         signIns.store.flush(),
         siteIcons.flush(),
@@ -1491,6 +1553,7 @@ async function start(): Promise<void> {
       computerUse: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
+      sshVault: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
@@ -1514,6 +1577,8 @@ async function start(): Promise<void> {
     },
     themes,
     marketKeys,
+    sshVault,
+    sshAudit,
     thumbnail: (id, version, layout) => artifacts.thumbnail(ownArtifact(id), version, layout),
     partThumbnail: (id, version, part) => artifacts.partThumbnail(ownArtifact(id), version, part),
     png: (id, version, page, size) => artifacts.png(ownArtifact(id), version, page, size),
@@ -1571,12 +1636,14 @@ async function start(): Promise<void> {
       relayToken.update()
       void remoteHost.setEnabled(next.remote.enabled)
       remoteHost.setHostName(hostName())
+      void account.syncClientName()
       remoteChanged()
       hostsChanged()
     }
     if (changed.has('cloud')) {
       // The window signs out first, while the service can still be told; this forgets it here.
       if (!next.cloud.enabled && account.status().state !== 'signed-out') void account.signOut()
+      if (next.cloud.enabled) void account.syncClientName()
       relayToken.update()
       remoteHost.accountChanged()
       remoteHost.relayChanged()
@@ -1629,6 +1696,8 @@ async function start(): Promise<void> {
     mediaGrants,
     sharing,
     marketKeys,
+    sshVault,
+    sshAudit,
     remoteHost,
     remoteOffers,
     hostSessions,
@@ -1773,6 +1842,7 @@ async function start(): Promise<void> {
   agentHost.start()
   // A sign-in left from before Kettu cloud was turned off is forgotten here, without the service.
   if (!cloudOn() && account.status().state !== 'signed-out') void account.signOut()
+  if (accountInUse()) void account.syncClientName()
   relayToken.update()
   if (start === 'hidden' || start === 'minimized') {
     remoteHost.setClientPace(HIDDEN_REMOTE_PACE_MS)

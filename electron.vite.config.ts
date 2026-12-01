@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
 const sharedAlias = { '@shared': resolve('src/shared') }
@@ -15,7 +16,7 @@ const runtime = (): ReturnType<typeof pageRuntime> =>
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [notices(), runtime()],
+    plugins: [ssh2PureJs(), notices(), runtime()],
   },
   preload: {
     resolve: { alias: sharedAlias },

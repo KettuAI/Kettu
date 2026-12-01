@@ -500,7 +500,10 @@ function qualify(hostId: string, value: unknown, depth: number): void {
     qualifySession(hostId, record)
   } else {
     if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
-      record.projectPath = onHost(hostId, record.projectPath)
+      // 跨主机步骤轮次或摘要可能显式指向第三台主机，保留其自身 hostId 而不覆写为父任务主机。
+      const targetHost =
+        typeof record.hostId === 'string' && record.hostId.length > 0 ? record.hostId : hostId
+      record.projectPath = onHost(targetHost, record.projectPath)
     }
     if (typeof record.projectOwner === 'string' && hostOfPath(record.projectOwner) === null) {
       record.projectOwner = onHost(hostId, record.projectOwner)

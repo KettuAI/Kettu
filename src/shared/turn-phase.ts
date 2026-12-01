@@ -50,6 +50,7 @@ const QUIET = new Set([
   'task_delivery',
   'plugin_denial',
   'remote_delegation',
+  'ssh_alert',
 ])
 
 // The phase is read on every streamed chunk, so a long run of tool calls is read no further back.

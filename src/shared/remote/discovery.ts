@@ -9,7 +9,7 @@ import { isDeviceField, isDeviceModel, isDeviceName } from './device'
 import type { DeviceChannel } from './device-channel'
 import type { PairingDevice } from './pairing'
 import { currentPrimitives } from './primitives'
-import { parseClosing, type ClosingReason } from './protocol'
+import { isClientId, parseClosing, type ClosingReason } from './protocol'
 import {
   MAX_LISTED_HOSTS,
   MAX_PROFILE_NAME,
@@ -93,8 +93,12 @@ export interface DiscoveredHost {
   name: string
   platform: Platform
   /**
-   * The desktop app or the daemon, as the account's client of the same name says; absent when
-   * none does. Only a desktop app can be let use the computer that connects to it.
+   * The host's signed-in client id (`token_family.id`) at the account service, as carried by
+   * relays that report it; absent from older relays or hosts signed in without one.
+   */
+  clientId?: string
+  /**
+   * The desktop app or the daemon, as the account's matching client says; absent when none does.
    */
   kind?: 'desktop' | 'daemon'
 }
@@ -122,7 +126,7 @@ export interface RemoteOffer {
   /** The client's sign-in at the account service. */
   clientId: string
   name: string
-  kind: 'ios' | 'web' | 'desktop' | 'daemon'
+  kind: 'ios' | 'android' | 'harmonyos' | 'web' | 'desktop' | 'daemon'
 }
 
 /** How recently a computer the relay does not list used the account to count as on. */
@@ -411,22 +415,28 @@ const computerNameKey = (name: string): string => name.trim().toLowerCase()
 
 /**
  * Attaches each discovered host's client kind (`desktop` or `daemon`) from the account's
- * signed-in clients, matching names case-insensitively and preferring the most recently used
- * matching entry when several share a name.
+ * signed-in clients, matching by stable client id first and falling back to case-insensitive name
+ * matching (preferring the most recently used entry when several share a name).
  */
 export function attachClientKinds(
   hosts: readonly DiscoveredHost[],
-  clients: readonly { kind: string; name: string; current: boolean }[],
+  clients: readonly { id?: string; kind: string; name: string; current: boolean }[],
 ): DiscoveredHost[] {
-  const kinds = new Map<string, 'desktop' | 'daemon'>()
+  const byId = new Map<string, 'desktop' | 'daemon'>()
+  const byName = new Map<string, { id?: string; kind: 'desktop' | 'daemon' }>()
   for (const client of clients) {
     if (client.current || (client.kind !== 'desktop' && client.kind !== 'daemon')) continue
+    if (client.id && !byId.has(client.id)) byId.set(client.id, client.kind)
     const key = computerNameKey(client.name)
-    if (!kinds.has(key)) kinds.set(key, client.kind)
+    if (!byName.has(key)) byName.set(key, { id: client.id, kind: client.kind })
   }
   return hosts.map((host) => {
-    const kind = kinds.get(computerNameKey(host.name))
-    return kind ? { ...host, kind } : host
+    const matchedById = host.clientId ? byId.get(host.clientId) : undefined
+    if (matchedById) return { ...host, kind: matchedById }
+    const matchedByName = byName.get(computerNameKey(host.name))
+    if (!matchedByName) return host
+    if (host.clientId && matchedByName.id && matchedByName.id !== host.clientId) return host
+    return { ...host, kind: matchedByName.kind }
   })
 }
 
@@ -462,6 +472,10 @@ export function accountComputers(input: {
   type KnownEntry = (typeof input.known)[number]
   const computers: AccountComputer[] = []
   const named = new Set(input.listed.map((host) => computerNameKey(host.name)))
+  const listedClientIds = new Set<string>()
+  for (const host of input.listed) {
+    if (host.clientId) listedClientIds.add(host.clientId)
+  }
   const clients = input.clients.filter(
     (client) => !client.current && (client.kind === 'desktop' || client.kind === 'daemon'),
   )
@@ -477,44 +491,72 @@ export function accountComputers(input: {
   }
   const isMatched = (client: ClientEntry): boolean =>
     matchedClients.has(client) || (client.id !== undefined && matchedClientIds.has(client.id))
+  const compatibleClient = (hostClientId: string | undefined, client: ClientEntry): boolean =>
+    !hostClientId || !client.id || hostClientId === client.id
 
-  // Another account's host is folded away, not listed here.
+  // Another account's host is folded away, not listed here. Known hosts whose stable client id is
+  // already represented in `listed` are superseded by the relay-listed entry so they do not emit a
+  // duplicate `added` row or hide a distinct computer sharing an older name.
   const candidateKnown = input.known.filter(
-    (host) => host.account === undefined || host.account === null || host.account === input.account,
+    (host) =>
+      (host.account === undefined || host.account === null || host.account === input.account) &&
+      !(host.clientId && listedClientIds.has(host.clientId)),
   )
   const activeNames = new Set<string>([
     ...named,
     ...candidateKnown.map((host) => computerNameKey(host.name)),
   ])
+  const matchedListed = new Set<DiscoveredHost>()
   const matchedKnown = new Set<KnownEntry>()
   const consumedAliases = new Set<string>()
 
-  // 1. Bind known hosts by stable token family id before name matching so renamed hosts match
+  // 1. Bind relay-listed hosts by stable token family id before name matching so an unpaired host
+  //    with a custom display name claims its account client even while the client record still
+  //    holds an older name, without hiding a distinct computer using that older name.
+  for (const host of input.listed) {
+    if (!host.clientId) continue
+    const match = clientsById.get(host.clientId)
+    if (!match) continue
+    if (!isMatched(match)) markMatched(match)
+    matchedListed.add(host)
+  }
+
+  // 2. Bind known hosts by stable token family id before name matching so renamed hosts match
   //    even when the account client still holds the old name, without hiding a distinct computer
   //    now using that old name.
   for (const host of candidateKnown) {
     if (!host.clientId) continue
     const match = clientsById.get(host.clientId)
-    if (!match || isMatched(match)) continue
-    markMatched(match)
+    if (!match) continue
+    if (!isMatched(match)) markMatched(match)
     matchedKnown.add(host)
   }
 
-  // 2. Claim clients represented by relay-listed hosts.
+  // 3. Claim clients represented by remaining relay-listed hosts by current name (case-insensitive).
   for (const host of input.listed) {
+    if (matchedListed.has(host)) continue
     const key = computerNameKey(host.name)
     const match = clients.find(
-      (client) => !isMatched(client) && computerNameKey(client.name) === key,
+      (client) =>
+        !isMatched(client) &&
+        compatibleClient(host.clientId, client) &&
+        computerNameKey(client.name) === key,
     )
-    if (match) markMatched(match)
+    if (match) {
+      markMatched(match)
+      matchedListed.add(host)
+    }
   }
 
-  // 3. Match remaining known hosts by current name (case-insensitive).
+  // 4. Match remaining known hosts by current name (case-insensitive).
   for (const host of candidateKnown) {
     if (matchedKnown.has(host)) continue
     const key = computerNameKey(host.name)
     const match = clients.find(
-      (client) => !isMatched(client) && computerNameKey(client.name) === key,
+      (client) =>
+        !isMatched(client) &&
+        compatibleClient(host.clientId, client) &&
+        computerNameKey(client.name) === key,
     )
     if (match) {
       markMatched(match)
@@ -522,7 +564,7 @@ export function accountComputers(input: {
     }
   }
 
-  // 4. Fall back to recorded prior aliases (such as system hostname or pre-rename name) for older
+  // 5. Fall back to recorded prior aliases (such as system hostname or pre-rename name) for older
   //    hosts without a client id, skipping names actively used by another listed or known host.
   for (const host of candidateKnown) {
     if (matchedKnown.has(host) || !host.aliases?.length) continue
@@ -530,7 +572,10 @@ export function accountComputers(input: {
       const aliasKey = computerNameKey(alias)
       if (!aliasKey || activeNames.has(aliasKey)) continue
       const match = clients.find(
-        (client) => !isMatched(client) && computerNameKey(client.name) === aliasKey,
+        (client) =>
+          !isMatched(client) &&
+          compatibleClient(host.clientId, client) &&
+          computerNameKey(client.name) === aliasKey,
       )
       if (!match) continue
       markMatched(match)
@@ -588,7 +633,7 @@ export function parseDiscoveredHosts(value: unknown): DiscoveredHosts | null {
   const kept: DiscoveredHost[] = []
   for (const entry of hosts) {
     if (typeof entry !== 'object' || entry === null) return null
-    const { relayId, publicKey, name, platform, kind } = entry as Record<string, unknown>
+    const { relayId, publicKey, name, platform, clientId, kind } = entry as Record<string, unknown>
     if (!isRelayHostId(relayId) || !isText(publicKey, 64) || !isText(name, MAX_PROFILE_NAME)) {
       return null
     }
@@ -598,6 +643,7 @@ export function parseDiscoveredHosts(value: unknown): DiscoveredHosts | null {
       publicKey,
       name,
       platform: platform as Platform,
+      ...(isClientId(clientId) ? { clientId } : {}),
       ...(kind === 'desktop' || kind === 'daemon' ? { kind } : {}),
     })
   }
@@ -661,8 +707,8 @@ export function parseDiscoveryEvent(value: unknown): DiscoveryRequestEvent | nul
 }
 
 /**
- * The welcome's feature of a host that takes `remote.addReverseHost`: a desktop app, whose own
- * client can be given another computer as a host. A daemon has no client and leaves it out.
+ * The welcome's feature of a host that takes `remote.addReverseHost`: a desktop app or daemon
+ * with an outbound host client that can be given another computer as a host.
  */
 export const REVERSE_HOST_FEATURE = 'reverse-host'
 

@@ -13,17 +13,19 @@ import { rowStatus, type RowStatus } from './row-status'
 /**
  * Activity priority buckets for the sidebar Activity view:
  * - `waiting`: sessions awaiting user approval or input (always pinned to the top)
+ * - `interrupted`: sessions interrupted while running by a restart, update, or crash
  * - `running`: sessions actively running a turn or starting up
  * - `background`: sessions idle between turns with background commands, sub-agents, monitors, or schedules
  * - `completed`: sessions that finished in the background and still have unread replies
  */
-export type ActivityBucket = 'waiting' | 'running' | 'background' | 'completed'
+export type ActivityBucket = 'waiting' | 'interrupted' | 'running' | 'background' | 'completed'
 
 const BUCKET_RANK: Record<ActivityBucket, number> = {
   waiting: 0,
-  running: 1,
-  background: 2,
-  completed: 3,
+  interrupted: 1,
+  running: 2,
+  background: 3,
+  completed: 4,
 }
 
 export interface ActivitySession {
@@ -39,6 +41,7 @@ export interface ActivitySession {
 
 export interface ActivityCounts {
   waiting: number
+  interrupted: number
   running: number
   background: number
   completed: number
@@ -65,10 +68,11 @@ function hasRunningSubagent(node: SessionNode): boolean {
 }
 
 function activeUpdatedAt(node: SessionNode): number {
-  let latest = node.summary.updatedAt
+  let latest = Math.max(node.summary.updatedAt, node.summary.interrupted?.at ?? 0)
   for (const child of node.children) {
     if (child.summary.archivedAt != null) continue
-    if (child.summary.updatedAt > latest) latest = child.summary.updatedAt
+    const childLatest = Math.max(child.summary.updatedAt, child.summary.interrupted?.at ?? 0)
+    if (childLatest > latest) latest = childLatest
   }
   return latest
 }
@@ -122,10 +126,17 @@ function hasUnreadCompleted(node: SessionNode, activeIds?: ReadonlySet<string>):
   )
 }
 
+function hasInterrupted(node: SessionNode): boolean {
+  if (node.summary.archivedAt == null && node.summary.interrupted != null) return true
+  return node.children.some(
+    (child) => child.summary.archivedAt == null && child.summary.interrupted != null,
+  )
+}
+
 /**
  * Classifies a top-level session tree node for the Activity view using `rowStatus(node, true)`.
- * Returns null for archived, idle read, or currently viewed completed sessions so only active or
- * unread recently completed sessions appear.
+ * Returns null for archived, idle read, or currently viewed completed sessions so only active,
+ * interrupted-by-restart, or unread recently completed sessions appear.
  */
 export function classifyActivityNode(
   node: SessionNode,
@@ -144,6 +155,9 @@ export function classifyActivityNode(
   )
   if (status.running || status.starting || startingChild) {
     return { bucket: 'running', status }
+  }
+  if (status.interrupted || hasInterrupted(node)) {
+    return { bucket: 'interrupted', status }
   }
   if (status.background !== null || hasRunningSubagent(node)) {
     return { bucket: 'background', status }
@@ -242,32 +256,54 @@ export function unreadIdsForOpen(
   return []
 }
 
+/** Collects all non-archived interrupted session IDs (top-level and sub-sessions) across `items`. */
+export function collectInterruptedSessionIds(
+  items: readonly Pick<ActivitySession, 'node'>[],
+): string[] {
+  const ids: string[] = []
+  for (const { node } of items) {
+    if (node.summary.archivedAt == null && node.summary.interrupted != null) {
+      ids.push(node.summary.id)
+    }
+    for (const child of node.children) {
+      if (child.summary.archivedAt == null && child.summary.interrupted != null) {
+        ids.push(child.summary.id)
+      }
+    }
+  }
+  return ids
+}
+
 /** Counts activity sessions per bucket and overall. */
 export function countActivitySessions(
   items: readonly Pick<ActivitySession, 'bucket'>[],
 ): ActivityCounts {
   let waiting = 0
+  let interrupted = 0
   let running = 0
   let background = 0
   let completed = 0
   for (const item of items) {
     if (item.bucket === 'waiting') waiting++
+    else if (item.bucket === 'interrupted') interrupted++
     else if (item.bucket === 'running') running++
     else if (item.bucket === 'background') background++
     else completed++
   }
   return {
     waiting,
+    interrupted,
     running,
     background,
     completed,
-    total: waiting + running + background + completed,
+    total: waiting + interrupted + running + background + completed,
   }
 }
 
 /** Strongest indicator tone for the sidebar Activity button dot, or null when idle. */
 export function activityButtonTone(counts: ActivityCounts): ActivityBucket | null {
   if (counts.waiting > 0) return 'waiting'
+  if (counts.interrupted > 0) return 'interrupted'
   if (counts.running > 0) return 'running'
   if (counts.completed > 0) return 'completed'
   if (counts.background > 0) return 'background'
@@ -298,6 +334,9 @@ export function activitySummaryText(
 ): string | null {
   const parts: string[] = []
   if (counts.waiting > 0) parts.push(t('activity.waitingCount', { count: counts.waiting }))
+  if (counts.interrupted > 0) {
+    parts.push(t('activity.interruptedCount', { count: counts.interrupted }))
+  }
   if (counts.running > 0) parts.push(t('activity.runningCount', { count: counts.running }))
   if (counts.background > 0) parts.push(t('activity.backgroundCount', { count: counts.background }))
   if (counts.completed > 0) parts.push(t('activity.completedCount', { count: counts.completed }))

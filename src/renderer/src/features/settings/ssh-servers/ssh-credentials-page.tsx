@@ -1,0 +1,452 @@
+// Shared SSH Credentials sub-page inside Settings › SSH Servers.
+// Supports managed private keys (PEM paste or file import), managed passwords, and local key file
+// references with clear isolation indicators. Secret values are write-only and never returned.
+
+import { useState, type ChangeEvent } from 'react'
+import {
+  Add01Icon,
+  Alert02Icon,
+  ArrowLeft01Icon,
+  Delete02Icon,
+  Edit02Icon,
+  Key01Icon,
+  LockPasswordIcon,
+  Shield01Icon,
+  Tick02Icon,
+  Upload01Icon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { useTranslation } from 'react-i18next'
+import type {
+  SshAuthType,
+  SshCredentialMeta,
+  SshCredentialUpsertInput,
+} from '@shared/ssh-vault'
+import { Button } from '@renderer/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
+import { toast } from '@renderer/components/ui/toast'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { cn } from '@renderer/lib/utils'
+import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostSshState } from '@renderer/stores/ssh-vault'
+import { settingsBack } from '@renderer/stores/view'
+
+export function SshCredentialsPage() {
+  const { t } = useTranslation('settings')
+  const scope = useHostScope()
+  const { snapshot } = useHostSshState(scope.hostId)
+  const credentials = snapshot?.credentials ?? []
+  const servers = snapshot?.servers ?? []
+  const plainTextSecrets = snapshot?.plainTextSecrets ?? false
+
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editing, setEditing] = useState<SshCredentialMeta | null>(null)
+  const [name, setName] = useState('')
+  const [authType, setAuthType] = useState<SshAuthType>('managed_key')
+  const [privateKey, setPrivateKey] = useState('')
+  const [passphrase, setPassphrase] = useState('')
+  const [password, setPassword] = useState('')
+  const [keyFilePath, setKeyFilePath] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const openNew = (): void => {
+    setEditing(null)
+    setName('')
+    setAuthType('managed_key')
+    setPrivateKey('')
+    setPassphrase('')
+    setPassword('')
+    setKeyFilePath('')
+    setDialogOpen(true)
+  }
+
+  const openEdit = (cred: SshCredentialMeta): void => {
+    setEditing(cred)
+    setName(cred.name)
+    setAuthType(cred.authType)
+    setPrivateKey('')
+    setPassphrase('')
+    setPassword('')
+    setKeyFilePath(cred.keyFilePath ?? '')
+    setDialogOpen(true)
+  }
+
+  const handleFileImport = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (file.size > 64 * 1024) {
+      toast(t('sshServers.credentials.keyTooLarge'))
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPrivateKey(reader.result)
+        if (!name.trim()) setName(file.name.replace(/\.[^.]+$/, ''))
+      }
+    }
+    reader.readAsText(file)
+    event.target.value = ''
+  }
+
+  const handleSave = async (): Promise<void> => {
+    setSaving(true)
+    try {
+      const input: SshCredentialUpsertInput = {
+        ...(editing ? { id: editing.id } : {}),
+        name: name.trim(),
+        authType,
+        ...(authType === 'managed_key'
+          ? {
+              ...(privateKey.trim() ? { privateKey: privateKey.trim() } : {}),
+              ...(passphrase ? { passphrase } : {}),
+            }
+          : authType === 'managed_password'
+            ? { ...(password ? { password } : {}) }
+            : {
+                keyFilePath: keyFilePath.trim(),
+                ...(passphrase ? { passphrase } : {}),
+              }),
+      }
+      await scope.api.sshVault.upsertCredential(input)
+      toast(
+        editing
+          ? t('sshServers.credentials.toastUpdated')
+          : t('sshServers.credentials.toastCreated'),
+      )
+      setDialogOpen(false)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDelete = async (cred: SshCredentialMeta): Promise<void> => {
+    try {
+      await scope.api.sshVault.deleteCredential(cred.id)
+      toast(t('sshServers.credentials.toastDeleted', { name: cred.name }))
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const canSave =
+    !saving &&
+    name.trim().length > 0 &&
+    (authType === 'managed_key'
+      ? Boolean(editing || privateKey.trim())
+      : authType === 'managed_password'
+        ? Boolean(editing || password)
+        : keyFilePath.trim().length > 0)
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => settingsBack()}
+            aria-label={t('sshServers.actions.back')}
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={16} strokeWidth={1.9} />
+          </Button>
+          <div>
+            <h1 className="ui-as-page-title">{t('sshServers.credentials.title')}</h1>
+            <p className="ui-as-page-sub mt-0.5">{t('sshServers.credentials.subtitle')}</p>
+          </div>
+        </div>
+        <Button type="button" size="dialog" onClick={openNew}>
+          <HugeiconsIcon icon={Add01Icon} size={14} strokeWidth={2} />
+          <span>{t('sshServers.credentials.add')}</span>
+        </Button>
+      </div>
+
+      {plainTextSecrets && (
+        <div className="flex items-start gap-2 rounded-xl border border-border-subtle bg-(--warning-tint) px-3.5 py-2.5 text-hint text-(--warning)">
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            size={15}
+            strokeWidth={1.9}
+            className="mt-0.5 shrink-0"
+          />
+          <span>{t('sshServers.credentials.plainTextNote')}</span>
+        </div>
+      )}
+
+      {credentials.length === 0 ? (
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-border-default bg-surface px-6 py-10 text-center">
+          <div className="flex size-10 items-center justify-center rounded-xl bg-subtle text-secondary">
+            <HugeiconsIcon icon={Key01Icon} size={20} strokeWidth={1.7} />
+          </div>
+          <div>
+            <p className="text-ui font-medium text-foreground">
+              {t('sshServers.credentials.emptyTitle')}
+            </p>
+            <p className="mt-1 max-w-md text-hint text-secondary">
+              {t('sshServers.credentials.emptyHint')}
+            </p>
+          </div>
+          <Button type="button" size="dialog" onClick={openNew}>
+            <HugeiconsIcon icon={Add01Icon} size={14} strokeWidth={2} />
+            <span>{t('sshServers.credentials.add')}</span>
+          </Button>
+        </div>
+      ) : (
+        <div className="divide-y divide-border-subtle overflow-hidden rounded-2xl border border-border-default bg-surface">
+          {credentials.map((cred) => {
+            const boundCount = servers.filter((s) => s.credentialId === cred.id).length
+            const isIsolated = cred.authType !== 'key_file'
+            return (
+              <div
+                key={cred.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-subtle text-secondary">
+                    <HugeiconsIcon
+                      icon={cred.authType === 'managed_password' ? LockPasswordIcon : Key01Icon}
+                      size={16}
+                      strokeWidth={1.8}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-ui font-medium text-foreground">{cred.name}</span>
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                          isIsolated
+                            ? 'bg-(--success-tint) text-(--success)'
+                            : 'bg-(--warning-tint) text-(--warning)',
+                        )}
+                      >
+                        <HugeiconsIcon
+                          icon={isIsolated ? Shield01Icon : Alert02Icon}
+                          size={12}
+                          strokeWidth={1.9}
+                        />
+                        {isIsolated
+                          ? plainTextSecrets
+                            ? t('sshServers.credentials.badgeFile0600')
+                            : t('sshServers.credentials.badgeKeychain')
+                          : t('sshServers.credentials.badgeLocalFile')}
+                      </span>
+                      <span className="text-[12px] text-tertiary">
+                        {t('sshServers.credentials.usedBy', { count: boundCount })}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-secondary">
+                      {cred.authType === 'managed_key'
+                        ? `${cred.keyAlgorithm ?? 'key'} · ${cred.keyFingerprint ?? ''}`
+                        : cred.authType === 'managed_password'
+                          ? t('sshServers.credentials.passwordMasked')
+                          : cred.keyFilePath}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => openEdit(cred)}
+                  >
+                    <HugeiconsIcon icon={Edit02Icon} size={13} strokeWidth={1.8} />
+                    <span>{t('sshServers.credentials.rotate')}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => void handleDelete(cred)}
+                    aria-label={t('sshServers.actions.delete')}
+                  >
+                    <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={1.8} />
+                  </Button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {editing
+                ? t('sshServers.credentials.editTitle')
+                : t('sshServers.credentials.addTitle')}
+            </DialogTitle>
+            <DialogDescription>{t('sshServers.credentials.dialogDesc')}</DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1 text-hint">
+              <span className="font-medium text-secondary">
+                {t('sshServers.credentials.nameLabel')}
+              </span>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="prod-deploy-ed25519"
+                className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+              />
+            </label>
+
+            <div className="inline-grid grid-cols-3 rounded-xl bg-subtle p-1 text-hint font-medium">
+              {(['managed_key', 'managed_password', 'key_file'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setAuthType(kind)}
+                  className={cn(
+                    'rounded-lg px-2 py-1.5 transition-colors',
+                    authType === kind
+                      ? 'bg-surface text-foreground shadow-sm'
+                      : 'text-secondary hover:text-foreground',
+                  )}
+                >
+                  {t(`sshServers.credentials.types.${kind}`)}
+                </button>
+              ))}
+            </div>
+
+            {authType === 'managed_key' && (
+              <>
+                <div className="flex flex-col gap-1 text-hint">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-secondary">
+                      {t('sshServers.credentials.pemLabel')}
+                    </span>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium text-foreground hover:bg-hover">
+                      <HugeiconsIcon icon={Upload01Icon} size={13} strokeWidth={1.8} />
+                      <span>{t('sshServers.credentials.importFile')}</span>
+                      <input
+                        type="file"
+                        className="sr-only"
+                        onChange={handleFileImport}
+                      />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={privateKey}
+                    onChange={(e) => setPrivateKey(e.target.value)}
+                    placeholder={
+                      editing
+                        ? t('sshServers.credentials.keepExistingPlaceholder')
+                        : '-----BEGIN OPENSSH PRIVATE KEY-----\n...'
+                    }
+                    className="rounded-xl border border-border-default bg-(--bg-code-block) p-2.5 font-mono text-[11px] text-foreground outline-none focus:border-(--focus)"
+                  />
+                </div>
+                <label className="flex flex-col gap-1 text-hint">
+                  <span className="font-medium text-secondary">
+                    {t('sshServers.credentials.passphraseLabel')}
+                  </span>
+                  <input
+                    type="password"
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    placeholder={t('sshServers.credentials.optional')}
+                    className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+                  />
+                </label>
+              </>
+            )}
+
+            {authType === 'managed_password' && (
+              <label className="flex flex-col gap-1 text-hint">
+                <span className="font-medium text-secondary">
+                  {t('sshServers.credentials.passwordLabel')}
+                </span>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={editing ? t('sshServers.credentials.keepExistingPlaceholder') : ''}
+                  className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+                />
+              </label>
+            )}
+
+            {authType === 'key_file' && (
+              <>
+                <div className="flex items-start gap-2 rounded-xl border border-border-subtle bg-(--warning-tint) p-2.5 text-[12px] text-(--warning)">
+                  <HugeiconsIcon
+                    icon={Alert02Icon}
+                    size={15}
+                    strokeWidth={1.9}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <span>{t('sshServers.credentials.localFileWarning')}</span>
+                </div>
+                <label className="flex flex-col gap-1 text-hint">
+                  <span className="font-medium text-secondary">
+                    {t('sshServers.credentials.keyFilePathLabel')}
+                  </span>
+                  <input
+                    type="text"
+                    value={keyFilePath}
+                    onChange={(e) => setKeyFilePath(e.target.value)}
+                    placeholder="~/.ssh/id_ed25519"
+                    className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 font-mono text-ui text-foreground outline-none focus:border-(--focus)"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-hint">
+                  <span className="font-medium text-secondary">
+                    {t('sshServers.credentials.passphraseLabel')}
+                  </span>
+                  <input
+                    type="password"
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    placeholder={t('sshServers.credentials.optional')}
+                    className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
+                  />
+                </label>
+              </>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="dialog"
+              onClick={() => setDialogOpen(false)}
+            >
+              {t('sshServers.actions.cancel')}
+            </Button>
+            <Button
+              type="button"
+              size="dialog"
+              disabled={!canSave}
+              onClick={() => void handleSave()}
+            >
+              {saving ? (
+                <TurnDots phase="working" className="size-3" />
+              ) : (
+                <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
+              )}
+              <span>{t('sshServers.actions.save')}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

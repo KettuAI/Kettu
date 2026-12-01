@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { importRelayKey, relayHostId } from '@shared/remote/relay'
 import {
   keyIsPrivate,
+  loadDeviceHostKey,
   loadHostKey,
   loadRelayHostKey,
   newHostKey,
@@ -115,5 +116,28 @@ describeUnix('loadRelayHostKey', () => {
     )
     expect(next).not.toBe(id)
     expect((await loadHostKey(dir, () => {})).privateKey).not.toBe(first.privateKey)
+  })
+})
+
+describeUnix('loadDeviceHostKey', () => {
+  it('生成独立的 0600 出向设备私钥，重置入向主机身份时保持不变，并自动收紧过宽权限', async () => {
+    const hostFirst = await loadHostKey(dir, () => {})
+    const deviceFirst = await loadDeviceHostKey(dir, () => {})
+    const file = path.join(dir, 'remote', 'device-key.json')
+    expect(Buffer.from(deviceFirst.privateKey, 'base64')).toHaveLength(32)
+    expect(deviceFirst.plainText).toBe(true)
+    expect(deviceFirst.privateKey).not.toBe(hostFirst.privateKey)
+    expect(await mode(file)).toBe(0o600)
+
+    // 重置主机入向身份不得破坏已配对出向主机依赖的设备私钥。
+    await newHostKey(dir)
+    expect((await loadDeviceHostKey(dir, () => {})).privateKey).toBe(deviceFirst.privateKey)
+
+    // 权限被放宽时应自动收紧回 0600 并输出告警。
+    await chmod(file, 0o644)
+    const warnings: string[] = []
+    await loadDeviceHostKey(dir, (message) => warnings.push(message))
+    expect(await mode(file)).toBe(0o600)
+    expect(warnings).toEqual([`Others could read ${file}; it is readable only by you again`])
   })
 })

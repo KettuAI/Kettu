@@ -144,6 +144,11 @@ export interface RelayHostProfile {
 /** A host of the account as `GET /v1/hosts` lists it. */
 export interface RelayListedHost extends RelayHostProfile {
   id: string
+  /**
+   * The host's signed-in client id (`token_family.id`) at the account service when the relay
+   * knows it; absent from older relays or hosts signed in without one.
+   */
+  clientId?: string
 }
 
 /** The feature of a relay that takes hosts' profiles and lists them on `GET /v1/hosts`. */
@@ -419,9 +424,13 @@ export function parseRelayHosts(value: unknown): RelayListedHost[] | null {
   const listed: RelayListedHost[] = []
   for (const entry of hosts) {
     const profile = parseProfile(entry)
-    const id = (entry as { id?: unknown }).id
+    const { id, clientId } = entry as { id?: unknown; clientId?: unknown }
     if (!profile || typeof id !== 'string' || !RELAY_HOST_ID.test(id)) return null
-    listed.push({ id, ...profile })
+    listed.push({
+      id,
+      ...profile,
+      ...(typeof clientId === 'string' && TOKEN_FAMILY_ID.test(clientId) ? { clientId } : {}),
+    })
   }
   return listed
 }

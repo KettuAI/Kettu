@@ -1,14 +1,22 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Activity01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { Button } from '@renderer/components/ui/button'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { markSessionsRead } from '@renderer/stores/sessions'
+import { errorMessage } from '@renderer/lib/host'
+import {
+  dismissInterruptedSession,
+  dismissInterruptedSessions,
+  markSessionsRead,
+  resumeInterruptedSession,
+} from '@renderer/stores/sessions'
 import { setSidebarView, useViewStore } from '@renderer/stores/view'
 import {
   activityContextText,
+  collectInterruptedSessionIds,
   collectUnreadSessionIds,
   unreadIdsForOpen,
   type ActivitySession,
@@ -20,13 +28,13 @@ import { SessionRow } from './session-row'
 import { useActivitySessions } from './use-activity-sessions'
 
 const ACTIVITY_WAITING_GROUP = 'activity:waiting'
+const ACTIVITY_INTERRUPTED_GROUP = 'activity:interrupted'
 const ACTIVITY_RUNNING_GROUP = 'activity:running'
 const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
 
 /**
- * Focused sidebar list showing non-archived sessions that need attention, are actively running,
- * or finished in the background with unread replies, ordered with waiting approvals/replies
- * pinned above running sessions and recently completed items below.
+ * Focused sidebar list showing non-archived sessions that need attention, were interrupted by a
+ * restart/update/crash, are actively running, or finished in the background with unread replies.
  */
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
@@ -36,6 +44,7 @@ export function ActivityView() {
   )
 
   const waiting = useMemo(() => items.filter((item) => item.bucket === 'waiting'), [items])
+  const interrupted = useMemo(() => items.filter((item) => item.bucket === 'interrupted'), [items])
   const running = useMemo(
     () => items.filter((item) => item.bucket === 'running' || item.bucket === 'background'),
     [items],
@@ -52,6 +61,12 @@ export function ActivityView() {
     const ids = collectUnreadSessionIds(completed, activeIds)
     if (ids.length === 0) return
     void markSessionsRead(ids)
+  }
+
+  const handleDismissAllInterrupted = () => {
+    const ids = collectInterruptedSessionIds(interrupted)
+    if (ids.length === 0) return
+    void dismissInterruptedSessions(ids)
   }
 
   const handleOpenCompleted = (item: ActivitySession, opened: SessionSummary) => {
@@ -108,6 +123,26 @@ export function ActivityView() {
               showHost={showHost}
             />
           )}
+          {interrupted.length > 0 && (
+            <ActivitySection
+              section="interrupted"
+              scope={ACTIVITY_INTERRUPTED_GROUP}
+              label={t('activity.interrupted')}
+              items={interrupted}
+              tabStopId={tabStopId}
+              showHost={showHost}
+              action={
+                <button
+                  type="button"
+                  data-activity-dismiss-all=""
+                  onClick={handleDismissAllInterrupted}
+                  className="kettu-activity-section__action"
+                >
+                  {t('activity.dismissAll')}
+                </button>
+              }
+            />
+          )}
           {running.length > 0 && (
             <ActivitySection
               section="running"
@@ -155,7 +190,7 @@ function ActivitySection({
   action,
   onOpenItem,
 }: {
-  section: 'waiting' | 'running' | 'completed'
+  section: 'waiting' | 'interrupted' | 'running' | 'completed'
   scope: string
   label: string
   items: readonly ActivitySession[]
@@ -217,5 +252,89 @@ function ActivitySessionItem({
     showHost,
     separator: t('activity.separator'),
   })
-  return <SessionRow node={item.node} tabStopId={tabStopId} context={context} onOpen={onOpen} />
+  const footer =
+    item.bucket === 'interrupted' && item.node.summary.interrupted ? (
+      <InterruptedRowActions summary={item.node.summary} />
+    ) : undefined
+  return (
+    <SessionRow
+      node={item.node}
+      tabStopId={tabStopId}
+      context={context}
+      footer={footer}
+      onOpen={onOpen}
+    />
+  )
+}
+
+function InterruptedRowActions({ summary }: { summary: SessionSummary }) {
+  const { t } = useTranslation('sidebar')
+  const [resuming, setResuming] = useState(false)
+  const [dismissing, setDismissing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const busy = resuming || dismissing
+  const canResume =
+    summary.worktree?.state !== 'gone' &&
+    summary.status !== 'failed' &&
+    summary.status !== 'auth_required'
+
+  const handleContinue = () => {
+    if (busy || !canResume) return
+    setResuming(true)
+    setError(null)
+    void resumeInterruptedSession(summary.id)
+      .then((result) => {
+        if (!result.resumed) setResuming(false)
+      })
+      .catch((cause: unknown) => {
+        setError(errorMessage(cause))
+        setResuming(false)
+      })
+  }
+
+  const handleDismiss = () => {
+    if (busy) return
+    setDismissing(true)
+    setError(null)
+    void dismissInterruptedSession(summary.id).catch((cause: unknown) => {
+      setError(errorMessage(cause))
+      setDismissing(false)
+    })
+  }
+
+  return (
+    <div
+      className="kettu-activity-interrupted-actions"
+      data-activity-interrupted-actions={summary.id}
+    >
+      <div className="flex items-center gap-1.5">
+        {canResume && (
+          <button
+            type="button"
+            disabled={busy}
+            data-activity-continue={summary.id}
+            onClick={handleContinue}
+            className="kettu-activity-interrupted-actions__btn kettu-activity-interrupted-actions__btn--primary"
+          >
+            {resuming && <TurnDots phase="thinking" />}
+            <span>{t(resuming ? 'activity.continuing' : 'activity.continue')}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          data-activity-dismiss={summary.id}
+          onClick={handleDismiss}
+          className="kettu-activity-interrupted-actions__btn"
+        >
+          {t('activity.dismiss')}
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="text-[11px] leading-4 text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  )
 }

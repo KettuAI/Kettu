@@ -40,6 +40,11 @@ export function keyPath(data: string): string {
   return path.join(data, 'remote', 'identity.json')
 }
 
+/** daemon 作为客户端出向连接其他主机时使用的独立设备私钥文件。 */
+export function deviceKeyPath(data: string): string {
+  return path.join(data, 'remote', 'device-key.json')
+}
+
 /** Where the macOS service writes the daemon's output, which launchd sends to a file. */
 export function logPath(data: string): string {
   return path.join(data, 'logs', 'service-output.log')

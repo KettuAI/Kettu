@@ -78,6 +78,8 @@ elif other=$(command -v kettu 2> /dev/null) && [ -n "$other" ]; then
 fi
 
 if [ -n "$kettu" ]; then
+  # 卸载前尽力登出账号以归还设备额度；离线或未登录时不阻断卸载流程。
+  "$kettu" logout > /dev/null 2>&1 || true
   "$kettu" service uninstall || fail 'Could not remove the service; nothing else was removed'
   # A daemon run by hand, as with kettu run, would keep running from the files deleted next.
   if "$kettu" status > /dev/null 2>&1; then

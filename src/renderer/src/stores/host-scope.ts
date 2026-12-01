@@ -57,6 +57,7 @@ import { createMcpStore, useMcpStore, type McpStoreHook } from './mcp'
 import { useRemoteStore, type RemoteStore } from './remote'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
+import { receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -86,6 +87,8 @@ export interface ScopeApi {
   }
   /** Sets or clears a variable an agent of the host starts with; the value is never read back. */
   setAgentEnv: KettuApi['marketplace']['setAgentEnv']
+  /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
+  sshVault: KettuApi['sshVault']
 }
 
 /** A store the host sections only read. */
@@ -179,6 +182,9 @@ export const LOCAL_SCOPE: HostScope = {
     },
     setAgentEnv: (agentId, variable, value) =>
       window.kettu.marketplace.setAgentEnv(agentId, variable, value),
+    get sshVault() {
+      return window.kettu.sshVault
+    },
   },
   useSettingsStore,
   useAgentsStore,
@@ -280,6 +286,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'plugins.changed':
       marketPluginsChanged(other.scope.useMarketplaceStore)
       break
+    case 'ssh.leases':
+      receiveSshLeases(hostId, event.leases)
+      break
   }
 }
 
@@ -296,6 +305,8 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
     other.scope.sharing.useSharingStore.setState({ status: event.status })
   } else if (event.type === 'diagnostics.changed') {
     other.diagnostics.setState({ status: event.status })
+  } else if (event.type === 'sshVault.changed') {
+    receiveSshVault(other.scope.hostId, event.snapshot)
   }
   for (const listener of other.adminListeners) listener(event)
 }
@@ -591,6 +602,22 @@ function createScope(hostId: string): OtherScope {
       },
       setAgentEnv: (agentId, variable, value) =>
         admin('marketplace.setAgentEnv', { agentId, variable, value }),
+      sshVault: {
+        get: () => admin('sshVault.get'),
+        setEnabled: (enabled) => admin('sshVault.setEnabled', { enabled }),
+        upsertServer: (input) => admin('sshVault.upsertServer', { input }),
+        bulkUpdateServers: (ids, patch) => admin('sshVault.bulkUpdateServers', { ids, patch }),
+        deleteServers: (ids) => admin('sshVault.deleteServers', { ids }),
+        trustHostKeys: (entries) => admin('sshVault.trustHostKeys', { entries }),
+        upsertCredential: (input) => admin('sshVault.upsertCredential', { input }),
+        deleteCredential: (id) => admin('sshVault.deleteCredential', { id }),
+        discoverConfig: () => admin('sshVault.discoverConfig'),
+        importServers: (candidates, options) =>
+          admin('sshVault.importServers', { candidates, options }),
+        queryAudit: (query) => admin('sshVault.queryAudit', { query }),
+        exportAudit: () => admin('sshVault.exportAudit'),
+        onChanged: (listener) => listen('sshVault.changed', (event) => listener(event.snapshot)),
+      },
     },
     useSettingsStore: settings,
     useAgentsStore: createAgentsStore(request),

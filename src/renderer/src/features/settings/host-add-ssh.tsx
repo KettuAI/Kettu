@@ -6,6 +6,7 @@ import {
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  ArrowUpRight01Icon,
   FolderOpenIcon,
   RefreshIcon,
   Tick02Icon,
@@ -24,7 +25,8 @@ import {
 import { DialogClose } from '@renderer/components/ui/dialog'
 import { RadioGroup } from '@renderer/components/ui/radio-group'
 import { PANEL } from '@renderer/features/session/entries/helpers'
-import { FindField, IconAction, SetButton, Skel } from './controls'
+import { useAccountStore } from '@renderer/stores/account'
+import { FindField, IconAction, LinkButton, SetButton, Skel } from './controls'
 import {
   Choice,
   DIALOG_MONO_FIELD,
@@ -593,6 +595,9 @@ function SshFailure({
   folded?: boolean
 }) {
   const { t } = useTranslation('settings')
+  const accountStatus = useAccountStore((s) => s.status)
+  const devicesUrl =
+    accountStatus?.state === 'signed-in' ? `${accountStatus.manageUrl}devices/` : null
   let text: ReactNode
   if (reason === 'unavailable') text = t('hosts.keyFailed')
   else if (reason === 'ssh_unsupported') {
@@ -620,6 +625,13 @@ function SshFailure({
       <p className="kettu-sd__error" data-selectable="">
         {text}
       </p>
+      {reason === 'device_limit' && devicesUrl && (
+        <div>
+          <LinkButton href={devicesUrl} icon={<Icon icon={ArrowUpRight01Icon} size={14} />}>
+            {t('account.devices.manage')}
+          </LinkButton>
+        </div>
+      )}
       {pre &&
         (folded ? (
           <Collapsible>

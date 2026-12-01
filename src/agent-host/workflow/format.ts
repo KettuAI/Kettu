@@ -14,7 +14,10 @@ import {
   WORKFLOW_FORMAT,
   WORKFLOW_NAME_CHARS,
   STEP_HINT_CHARS,
+  STEP_HOST_CHARS,
+  STEP_PROJECT_CHARS,
   STEP_PROMPT_CHARS,
+  isLocalHostAlias,
   marketToolRef,
   stepIndex,
   type HandIn,
@@ -242,6 +245,8 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
       'review_of',
       'tools',
       'role',
+      'host',
+      'project',
     ],
     p,
   )
@@ -269,6 +274,16 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
   const reviewOf = names(own(value, 'review_of'), join(path, 'review_of'), p)
   const tools = readTools(own(value, 'tools'), join(path, 'tools'), p)
   const role = readRole(own(value, 'role'), join(path, 'role'), p)
+  const rawHost = text(value, 'host', path, STEP_HOST_CHARS, p, true)
+  const host =
+    rawHost !== null && /[\r\n\u2028\u2029]/u.test(rawHost)
+      ? (p.add(join(path, 'host'), 'workflowFile.oneLine'), null)
+      : rawHost
+  const rawProject = text(value, 'project', path, STEP_PROJECT_CHARS, p, true)
+  const project =
+    rawProject !== null && /[\r\n\u2028\u2029]/u.test(rawProject)
+      ? (p.add(join(path, 'project'), 'workflowFile.oneLine'), null)
+      : rawProject
 
   const outcomesValue = own(value, 'outcomes')
   const outcomes: WorkflowOutcome[] = []
@@ -298,6 +313,11 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
       p.add(join(path, 'tools'), 'workflowFile.personNoTools')
     }
     if (role !== null) p.add(join(path, 'role'), 'workflowFile.personNoRole')
+    if (host !== null) p.add(join(path, 'host'), 'workflowFile.personNoHost')
+    if (project !== null) p.add(join(path, 'project'), 'workflowFile.personNoHost')
+  } else if (project !== null && (host === null || isLocalHostAlias(host))) {
+    // project 仅用于为跨机步骤指定目标主机上的项目目录或项目名。
+    p.add(join(path, 'project'), 'workflowFile.projectNeedsHost')
   }
   if (handIn === 'outcome' && outcomes.length < 2) {
     p.add(join(path, 'outcomes'), 'workflowFile.twoOutcomes')
@@ -315,6 +335,8 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
     reviewOf,
     tools,
     ...(role === null ? {} : { role }),
+    ...(host === null ? {} : { host }),
+    ...(project === null ? {} : { project }),
   }
 }
 
@@ -586,6 +608,8 @@ export function toolProblems(
 ): WorkflowProblem[] {
   const problems: WorkflowProblem[] = []
   workflow.steps.forEach((step, index) => {
+    // 远端步骤运行在另一台主机上，不在本机强校验其所需工具是否安装于本机。
+    if (step.host && !isLocalHostAlias(step.host)) return
     for (const kind of ['mcp', 'skills'] as const) {
       step.tools[kind].forEach((name, i) => {
         if (!known[kind].has(name) && !marketToolRef(kind === 'mcp' ? 'mcp' : 'skill', name)) {

@@ -20,6 +20,18 @@ describe('Usage header and date picker responsive layout contracts', () => {
   const phoneCss = readFileSync(path.join(RENDERER_SRC, 'styles/phone.css'), 'utf8')
 
   it('allows Usage header control groups and pickers to wrap and shrink without overflowing narrow panes', () => {
+    const headRule = cssRule(usageCss, '.k-u__head')
+    expect(headRule).toContain('flex-direction: column;')
+
+    const actionsRule = cssRule(usageCss, '.k-u__actions')
+    expect(actionsRule).toContain('flex-wrap: wrap;')
+    expect(actionsRule).not.toContain('justify-content: flex-end;')
+    expect(actionsRule).not.toContain('margin-left: auto;')
+
+    const toolbarRule = cssRule(usageCss, '.k-u__toolbar')
+    expect(toolbarRule).toContain('flex-wrap: wrap;')
+    expect(toolbarRule).toContain('justify-content: space-between;')
+
     const groupRule = cssRule(usageCss, '.k-u__group')
     expect(groupRule).toContain('flex-wrap: wrap;')
     expect(groupRule).toContain('min-width: 0;')

@@ -211,7 +211,12 @@ vi.mock('@renderer/stores/sessions', () => ({
 }))
 vi.mock('@renderer/stores/settings', () => ({
   initSettings: vi.fn(() => Promise.resolve()),
-  useSettingsStore: { getState: () => ({ settings: { general: { restoreLastSession: false } } }) },
+  useSettingsStore: {
+    getState: () => ({
+      settings: { general: { restoreLastSession: false }, remote: { autoUpdateSshDaemons: false } },
+    }),
+    subscribe: vi.fn(() => () => {}),
+  },
 }))
 vi.mock('@renderer/stores/host-scope', () => ({
   hostScopeEvent: hostScopeEventMock,
@@ -242,7 +247,13 @@ vi.mock('@renderer/stores/session-browser-tabs', () => ({
   receiveSessionBrowserTabs: vi.fn(),
 }))
 vi.mock('@renderer/stores/viewers', () => ({ forgetViewers: vi.fn(), receiveViewers: vi.fn() }))
-vi.mock('@renderer/stores/updates', () => ({ initUpdates: vi.fn(() => Promise.resolve()) }))
+vi.mock('@renderer/stores/updates', () => ({
+  initUpdates: vi.fn(() => Promise.resolve()),
+  useUpdatesStore: {
+    getState: () => ({ status: null }),
+    subscribe: vi.fn(() => () => {}),
+  },
+}))
 vi.mock('@renderer/stores/debug', () => ({ initDebug: vi.fn(() => Promise.resolve()) }))
 vi.mock('@renderer/stores/usage', () => ({
   followUsageHosts: vi.fn(),

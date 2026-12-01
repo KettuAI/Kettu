@@ -7,6 +7,7 @@ import {
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
+import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import {
   previewsCommand,
   type PermissionKind,
@@ -221,6 +222,7 @@ export function PermissionEntry({
   const allowWords = (s: PermissionScope): string => {
     const option = answers.allows[s]
     if (!option) return ''
+    if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) return t('permission.card.allowSession')
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
     if (alike === 1 && option.kind === 'allow_once') return t('permission.card.allowOnce')
     if (alike === 1 && option.kind === 'allow_always') return t('permission.card.allowAlways')
@@ -231,6 +233,7 @@ export function PermissionEntry({
   const allowNote = (s: PermissionScope): string | undefined => {
     const option = answers.allows[s]
     if (!option) return undefined
+    if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) return option.description
     const name = plainName(option.name)
     return name === allowWords(s) ? option.description : name
   }
@@ -278,7 +281,8 @@ export function PermissionEntry({
         note: t('permission.card.note.withdrawn', { agent: agentName }),
       }
     }
-    const key = ANSWER_KEY[result.kind]
+    const isSessionAllow = result.optionId === KETTU_ALLOW_SESSION_OPTION_ID
+    const key = isSessionAllow ? 'allowSession' : ANSWER_KEY[result.kind]
     const note = t(`permission.card.note.${key}`, { agent: agentName })
     const { relayed } = result
     if (relayed) {

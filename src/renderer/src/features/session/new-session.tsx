@@ -4,7 +4,17 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
-import { resolveInheritedParentMode } from '@shared/permission-modes'
+import { harnessOf } from '@shared/agents'
+import {
+  effectiveModeOf,
+  explicitTaskPermission,
+  isRankedHarness,
+  isWorkflowPermissionMode,
+  resolveInheritedParentMode,
+  resolveWorkflowStepPermission,
+  WORKFLOW_PERMISSION_MODES,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import type { AgentId, SlashCommand, UserContent } from '@shared/thread'
 import { usableWorkflow, type Workflow, type WireWorkflowEntry } from '@shared/workflow'
 import { limitsForModel } from '@shared/plan-limits'
@@ -142,7 +152,12 @@ import {
 import { applyRole, suggestedAgent, toggleRole, useRoleChoice } from './new-session/role-choice'
 import { useStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
-import { chooseWorkflow, taskStarted, useWorkflowChoice } from './new-session/workflow-choice'
+import {
+  chooseWorkflow,
+  chooseWorkflowPermissionMode,
+  taskStarted,
+  useWorkflowChoice,
+} from './new-session/workflow-choice'
 import { WorkflowMenu, TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { runsSteps } from './new-session/workflow-picks'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
@@ -553,7 +568,11 @@ function DraftComposer({
   useEffect(() => onInput(holdsMessage), [holdsMessage, onInput])
 
   // With a workflow the message starts a task, its first step on the tray's agent and options.
-  const startTask = async (entry: WireWorkflowEntry, options: Record<string, string | boolean>) => {
+  const startTask = async (
+    entry: WireWorkflowEntry,
+    options: Record<string, string | boolean>,
+    permissionMode?: WorkflowPermissionMode,
+  ) => {
     if (!agentId || !taskPath) return
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
@@ -567,6 +586,7 @@ function DraftComposer({
           pace,
           agentId,
           options,
+          ...(permissionMode ? { permissionMode } : {}),
           ...(base ? { worktree: { base } } : {}),
         },
         hostId,
@@ -605,12 +625,28 @@ function DraftComposer({
             })
           : null
       if (workflow) {
-        // A step session works in the mode Kettu gives steps, so the tray's mode stays behind.
         const sourceConfig = preparedList ?? entry?.config
-        const kept = Object.entries(options ?? {}).filter(
-          ([id]) => sourceConfig?.find((o) => o.id === id)?.category !== 'mode',
+        const explicitPermission = useWorkflowChoice.getState().permissionMode
+        const effective =
+          explicitPermission === null && sourceConfig
+            ? effectiveModeOf(agentId, sourceConfig)
+            : null
+        const resolvedPermission =
+          explicitPermission ?? (effective?.planning ? ('ask' as const) : undefined)
+        // Pass an explicit workflow permission override cleanly without mutating agent options;
+        // otherwise include the tray's displayed permission mode so every step honors what the
+        // user sees (safely clamping plan mode on both renderer and host).
+        const kept = Object.fromEntries(
+          Object.entries(options ?? {}).filter(
+            ([id]) =>
+              resolvedPermission === undefined ||
+              sourceConfig?.find((o) => o.id === id)?.category !== 'mode',
+          ),
         )
-        await startTask(workflow, Object.fromEntries(kept))
+        if (resolvedPermission === undefined && rawMode && !(rawMode.id in kept)) {
+          kept[rawMode.id] = rawMode.value
+        }
+        await startTask(workflow, kept, resolvedPermission)
         return
       }
       const preparedId = prepared?.summary?.id ?? null
@@ -714,13 +750,74 @@ function DraftComposer({
     requestAnimationFrame(() => editor.current?.focus())
   }
 
+  const workflowPermissionMode = useWorkflowChoice((s) => s.permissionMode)
   // New session's picks only change what the session starts with, which the send reads.
   const pick = (optionId: string, value: string | boolean) => {
     if (agentId) setOption(hostId, agentId, optionId, value)
     return Promise.resolve(true)
   }
-  const mode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
-  const modeControl = useModeControl(agentId ? mode : undefined, pick)
+  const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
+  const mode: SelectOption | undefined = useMemo(() => {
+    if (!agentId) return undefined
+    if (!workflow) return rawMode
+    if (rawMode) {
+      const choices = rawMode.choices.filter((c) => c.value !== 'plan')
+      if (choices.length > 0) {
+        if (!isRankedHarness(harnessOf(agentId))) {
+          const value = choices.some((c) => c.value === rawMode.value)
+            ? rawMode.value
+            : choices[0]!.value
+          return { ...rawMode, value, choices }
+        }
+        const planning = effectiveModeOf(agentId, config ?? [rawMode])?.planning === true
+        const mapped =
+          workflowPermissionMode !== null
+            ? resolveWorkflowStepPermission({
+                policy: explicitTaskPermission({ permissionMode: workflowPermissionMode }),
+                targetAgentId: agentId,
+                targetConfig: [rawMode],
+              }).mode?.value
+            : planning
+              ? resolveWorkflowStepPermission({
+                  policy: explicitTaskPermission({ permissionMode: 'ask' }),
+                  targetAgentId: agentId,
+                  targetConfig: [rawMode],
+                }).mode?.value
+              : rawMode.value
+        const value = mapped && choices.some((c) => c.value === mapped) ? mapped : choices[0]!.value
+        return { ...rawMode, value, choices }
+      }
+    }
+    return {
+      id: 'workflow_permission',
+      name: t('workflow.permission.label'),
+      category: 'mode',
+      type: 'select',
+      value: workflowPermissionMode ?? 'ask',
+      choices: WORKFLOW_PERMISSION_MODES.map((level) => ({
+        value: level,
+        name: t(`workflow.permission.modes.${level}.name`),
+        description: t(`workflow.permission.modes.${level}.description`),
+      })),
+    }
+  }, [agentId, workflow, rawMode, config, workflowPermissionMode, t])
+  const pickMode = (optionId: string, value: string | boolean) => {
+    if (workflow && agentId && typeof value === 'string') {
+      if (rawMode && !isRankedHarness(harnessOf(agentId))) {
+        chooseWorkflowPermissionMode(null)
+        return pick(optionId, value)
+      }
+      if (isWorkflowPermissionMode(value)) {
+        chooseWorkflowPermissionMode(value)
+        return Promise.resolve(true)
+      }
+      const level = explicitTaskPermission({ agentId, mode: value })?.level ?? 'ask'
+      chooseWorkflowPermissionMode(level)
+      return Promise.resolve(true)
+    }
+    return pick(optionId, value)
+  }
+  const modeControl = useModeControl(mode, pickMode)
   const hasModelMenu =
     !!agentId &&
     !!config?.some(

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -97,6 +97,7 @@ export const SessionRow = memo(function SessionRow({
   tabStopId,
   showHost = false,
   context,
+  footer,
   onOpen,
   indent = false,
   branch,
@@ -108,6 +109,8 @@ export const SessionRow = memo(function SessionRow({
   showHost?: boolean
   /** Secondary context line under the title (such as project and host in the Activity view). */
   context?: string
+  /** Optional sibling controls rendered below the row button inside the list item (never nested inside the button). */
+  footer?: ReactNode
   /** Optional hook run after opening a session from this row or one of its nested sub-sessions. */
   onOpen?: (summary: SessionSummary) => void
   /** In a project's folder, so the row lines up with the folder's name. */
@@ -617,6 +620,7 @@ export const SessionRow = memo(function SessionRow({
           </>
         )}
       </div>
+      {footer}
       {expanded && (
         <ul className="flex flex-col">
           <AnimatePresence initial={false}>

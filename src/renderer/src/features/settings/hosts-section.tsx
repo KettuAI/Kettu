@@ -8,6 +8,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
@@ -29,7 +30,7 @@ import {
 import { LoadColumns } from './host-load'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { deviceShape } from './remote-text'
-import { IconAction, Pill, SetButton, Spin } from './controls'
+import { ControlError, IconAction, Pill, SetButton, SettingSwitch, Spin } from './controls'
 import { GroupNote, ItemLine, ItemRow, Thing } from './rows'
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
@@ -352,6 +353,26 @@ export function HostsLoading() {
     <div className="ui-sg-row">
       <Spin />
     </div>
+  )
+}
+
+/** Desktop toggle under Settings › Computers to automatically sync connected SSH host daemons. */
+export function AutoUpdateSshDaemonsSwitch({ label }: { label: string }) {
+  const checked = useSettingsStore(
+    (s) => s.settings.remote.autoUpdateSshDaemons ?? DEFAULT_SETTINGS.remote.autoUpdateSshDaemons,
+  )
+  const [error, setError] = useState<string | null>(null)
+  const toggle = (next: boolean): void => {
+    setError(null)
+    window.kettu.settings
+      .update({ remote: { autoUpdateSshDaemons: next } })
+      .catch((err: unknown) => setError(errorMessage(err)))
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch label={label} checked={checked} onChange={toggle} />
+    </>
   )
 }
 

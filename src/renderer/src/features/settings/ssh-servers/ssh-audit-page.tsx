@@ -1,0 +1,239 @@
+// Host-local Managed SSH Audit Log sub-page inside Settings › SSH Servers.
+// Supports filtering by action type and free-text query, plus one-click JSONL export.
+
+import { useEffect, useState } from 'react'
+import {
+  ArrowLeft01Icon,
+  Download01Icon,
+  RefreshIcon,
+  Search01Icon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { useTranslation } from 'react-i18next'
+import type { SshAuditAction, SshAuditRecord } from '@shared/ssh-vault'
+import { Button } from '@renderer/components/ui/button'
+import { toast } from '@renderer/components/ui/toast'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { cn } from '@renderer/lib/utils'
+import { useHostScope } from '@renderer/stores/host-scope'
+import { settingsBack } from '@renderer/stores/view'
+
+const ACTION_FILTERS: readonly ('all' | SshAuditAction)[] = [
+  'all',
+  'exec',
+  'read_file',
+  'grant',
+  'revoke',
+  'blocked',
+]
+
+function formatTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+  } catch {
+    return String(ts)
+  }
+}
+
+export function SshAuditPage() {
+  const { t } = useTranslation('settings')
+  const { api } = useHostScope()
+
+  const [action, setAction] = useState<'all' | SshAuditAction>('all')
+  const [query, setQuery] = useState('')
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const [records, setRecords] = useState<SshAuditRecord[]>([])
+  const [settledKey, setSettledKey] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
+
+  const requestKey = `${action}\0${query.trim()}\0${reloadNonce}`
+  const loading = settledKey !== requestKey
+
+  useEffect(() => {
+    let cancelled = false
+    const trimmed = query.trim()
+    void api.sshVault
+      .queryAudit({
+        action,
+        ...(trimmed ? { query: trimmed } : {}),
+        limit: 200,
+      })
+      .then(
+        (next) => {
+          if (cancelled) return
+          setRecords(next)
+          setSettledKey(requestKey)
+        },
+        (error: unknown) => {
+          if (cancelled) return
+          toast(error instanceof Error ? error.message : String(error))
+          setSettledKey(requestKey)
+        },
+      )
+    return () => {
+      cancelled = true
+    }
+  }, [api, action, query, requestKey])
+
+  const handleExport = async (): Promise<void> => {
+    setExporting(true)
+    try {
+      const jsonl = await api.sshVault.exportAudit()
+      const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `kettu-ssh-audit-${new Date().toISOString().slice(0, 10)}.jsonl`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+      toast(t('sshServers.audit.exported'))
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => settingsBack()}
+            aria-label={t('sshServers.actions.back')}
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={16} strokeWidth={1.9} />
+          </Button>
+          <div>
+            <h1 className="ui-as-page-title">{t('sshServers.audit.title')}</h1>
+            <p className="ui-as-page-sub mt-0.5">{t('sshServers.audit.subtitle')}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="dialog"
+            disabled={loading}
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={1.8} />
+            <span>{t('sshServers.audit.refresh')}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="dialog"
+            disabled={exporting}
+            onClick={() => void handleExport()}
+          >
+            <HugeiconsIcon icon={Download01Icon} size={14} strokeWidth={1.8} />
+            <span>{t('sshServers.audit.export')}</span>
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-52 flex-1">
+          <HugeiconsIcon
+            icon={Search01Icon}
+            size={14}
+            strokeWidth={1.8}
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-tertiary"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('sshServers.audit.searchPlaceholder')}
+            className="h-8 w-full rounded-lg border border-border-default bg-surface pr-2.5 pl-8 text-hint text-foreground outline-none focus:border-(--focus)"
+          />
+        </div>
+
+        <select
+          value={action}
+          onChange={(e) => setAction(e.target.value as 'all' | SshAuditAction)}
+          className="h-8 rounded-lg border border-border-default bg-surface px-2.5 text-hint text-foreground outline-none focus:border-(--focus)"
+        >
+          {ACTION_FILTERS.map((kind) => (
+            <option key={kind} value={kind}>
+              {t(`sshServers.audit.actions.${kind}`)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 rounded-2xl border border-border-subtle bg-subtle py-10 text-hint text-secondary">
+          <TurnDots phase="working" className="size-3.5" />
+          <span>{t('sshServers.audit.loading')}</span>
+        </div>
+      ) : records.length === 0 ? (
+        <div className="rounded-2xl border border-border-default bg-surface p-8 text-center text-hint text-secondary">
+          {t('sshServers.audit.empty')}
+        </div>
+      ) : (
+        <div className="divide-y divide-border-subtle overflow-hidden rounded-2xl border border-border-default bg-surface">
+          {records.map((rec) => {
+            const isDanger = rec.action === 'blocked' || !rec.ok
+            const isSuccess = rec.ok && rec.action !== 'blocked'
+            return (
+              <div key={rec.id} className="flex flex-col gap-1 px-4 py-3 text-hint">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={cn(
+                      'rounded-md px-1.5 py-0.5 text-[11px] font-medium',
+                      isDanger
+                        ? 'bg-(--danger-tint) text-(--danger)'
+                        : isSuccess
+                          ? 'bg-(--success-tint) text-(--success)'
+                          : 'bg-subtle text-secondary',
+                    )}
+                  >
+                    {t(`sshServers.audit.actions.${rec.action}`)}
+                  </span>
+                  <span className="font-mono text-[12px] font-medium text-foreground">
+                    {rec.servers.join(', ')}
+                  </span>
+                  {rec.tier === 'production' && (
+                    <span className="rounded bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold text-(--danger)">
+                      PROD
+                    </span>
+                  )}
+                  <span className="ml-auto font-mono text-[11px] text-tertiary tabular-nums">
+                    {formatTime(rec.timestamp)}
+                  </span>
+                </div>
+                {(rec.command || rec.path) && (
+                  <p className="rounded-md bg-(--bg-code-block) px-2 py-1 font-mono text-[11px] break-words text-foreground">
+                    {rec.command ?? rec.path}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-secondary">
+                  <span>{rec.summary}</span>
+                  <span className="text-tertiary">· {rec.agentName}</span>
+                  {rec.approvedByDevice && (
+                    <span className="text-tertiary">
+                      · {t('sshServers.audit.approvedBy', { device: rec.approvedByDevice })}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

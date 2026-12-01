@@ -128,6 +128,7 @@ let modules: {
   createAgentsStore: typeof import('@renderer/stores/agents').createAgentsStore
   LOCAL_SCOPE: typeof import('@renderer/stores/host-scope').LOCAL_SCOPE
   HostScopeContext: typeof import('@renderer/stores/host-scope').HostScopeContext
+  AgentPage: typeof import('./agents-section').AgentPage
   UsageGroup: typeof import('./agent-parts').UsageGroup
   TooltipProvider: typeof import('@renderer/components/ui/tooltip').TooltipProvider
 }
@@ -138,9 +139,18 @@ beforeAll(async () => {
   await i18n.changeLanguage('zh-CN')
   const { createAgentsStore } = await import('@renderer/stores/agents')
   const { LOCAL_SCOPE, HostScopeContext } = await import('@renderer/stores/host-scope')
+  const { AgentPage } = await import('./agents-section')
   const { UsageGroup } = await import('./agent-parts')
   const { TooltipProvider } = await import('@renderer/components/ui/tooltip')
-  modules = { i18n, createAgentsStore, LOCAL_SCOPE, HostScopeContext, UsageGroup, TooltipProvider }
+  modules = {
+    i18n,
+    createAgentsStore,
+    LOCAL_SCOPE,
+    HostScopeContext,
+    AgentPage,
+    UsageGroup,
+    TooltipProvider,
+  }
 }, 20_000)
 
 afterAll(() => {
@@ -148,8 +158,8 @@ afterAll(() => {
   vi.unstubAllGlobals()
 })
 
-function renderUsage(status: AgentStatus, settings: SettingsFile = DEFAULT_SETTINGS) {
-  const { createAgentsStore, LOCAL_SCOPE, HostScopeContext, UsageGroup, TooltipProvider } = modules
+function makeScope(status: AgentStatus, settings: SettingsFile = DEFAULT_SETTINGS) {
+  const { createAgentsStore, LOCAL_SCOPE } = modules
   const request = vi.fn(async () => [status]) as unknown as HostRequest
   const rawAgentsStore = createAgentsStore(request)
   rawAgentsStore.getState().setAll([status])
@@ -168,55 +178,64 @@ function renderUsage(status: AgentStatus, settings: SettingsFile = DEFAULT_SETTI
       selector(rawSettingsStore.getState()),
     rawSettingsStore,
   ) as unknown as typeof LOCAL_SCOPE.useSettingsStore
-  const scope = {
+  return {
     ...LOCAL_SCOPE,
     hostId: null,
     request,
     useAgentsStore,
     useSettingsStore,
   }
+}
+
+function renderUsage(status: AgentStatus, settings: SettingsFile = DEFAULT_SETTINGS) {
+  const { HostScopeContext, UsageGroup, TooltipProvider } = modules
   return renderToStaticMarkup(
     createElement(
       TooltipProvider,
       null,
       createElement(
         HostScopeContext.Provider,
-        { value: scope },
+        { value: makeScope(status, settings) },
         createElement(UsageGroup, { status, reading: false, running: false }),
       ),
     ),
   )
 }
 
-describe('Settings › Agents › Antigravity plan-limits toggle UI', () => {
-  it('renders an enabled switch with a warning risk badge and quota rows by default', async () => {
+function renderAgentPage(status: AgentStatus, settings: SettingsFile = DEFAULT_SETTINGS) {
+  const { HostScopeContext, AgentPage, TooltipProvider } = modules
+  return renderToStaticMarkup(
+    createElement(
+      TooltipProvider,
+      null,
+      createElement(
+        HostScopeContext.Provider,
+        { value: makeScope(status, settings) },
+        createElement(AgentPage, { agentId: status.id }),
+      ),
+    ),
+  )
+}
+
+describe('Settings › Agents › Antigravity plan-limits and account UI', () => {
+  it('renders quota rows directly without the retired toggle or risk badge', async () => {
     await modules.i18n.changeLanguage('zh-CN')
-    const html = renderUsage(makeAgyStatus())
-    expect(html).toContain('读取套餐限额')
-    expect(html).toContain('有风险')
-    expect(html).toContain('data-tone="warn"')
-    expect(html).toContain('aria-checked="true"')
-    expect(html).toContain('agy -p /usage')
-    expect(html).toContain('20%')
+    const zhHtml = renderUsage(makeAgyStatus())
+    expect(zhHtml).not.toContain('读取套餐限额')
+    expect(zhHtml).not.toContain('有风险')
+    expect(zhHtml).not.toContain('role="switch"')
+    expect(zhHtml).not.toContain('agy -p /usage')
+    expect(zhHtml).toContain('20%')
+
+    await modules.i18n.changeLanguage('en')
+    const enHtml = renderUsage(makeAgyStatus())
+    expect(enHtml).not.toContain('Read plan limits')
+    expect(enHtml).not.toContain('Risky')
+    expect(enHtml).not.toContain('role="switch"')
+    expect(enHtml).toContain('20%')
   })
 
-  it('hides quota rows and shows off-state guidance when opted out', async () => {
-    await modules.i18n.changeLanguage('zh-CN')
-    const offSettings: SettingsFile = {
-      ...DEFAULT_SETTINGS,
-      usage: { ...DEFAULT_SETTINGS.usage, antigravityLimitsOff: ['antigravity'] },
-    }
-    const html = renderUsage(
-      makeAgyStatus({ capabilities: { ...makeAgyStatus().capabilities, reports: false } }),
-      offSettings,
-    )
-    expect(html).toContain('读取套餐限额')
-    expect(html).toContain('aria-checked="false"')
-    expect(html).toContain('关闭后不会触发后台查询')
-    expect(html).not.toContain('20%')
-  })
-
-  it('omits the toggle when signed in with console-managed credentials', async () => {
+  it('shows console-managed guidance when signed in with API key credentials', async () => {
     await modules.i18n.changeLanguage('en')
     const html = renderUsage(
       makeAgyStatus({
@@ -227,5 +246,27 @@ describe('Settings › Agents › Antigravity plan-limits toggle UI', () => {
     )
     expect(html).not.toContain('Read plan limits')
     expect(html).toContain('Google AI Studio')
+  })
+
+  it('renders Account email without placeholder avatar, inline env key row, and destructive sign-out button', async () => {
+    await modules.i18n.changeLanguage('en')
+    const html = renderAgentPage(
+      makeAgyStatus({
+        authMethods: [
+          {
+            id: 'gemini-api-key',
+            name: 'Gemini API key',
+            type: 'env',
+            envVars: [{ name: 'GEMINI_API_KEY', optional: true, set: false }],
+          },
+        ],
+      }),
+    )
+    expect(html).toContain('me@example.com')
+    expect(html).not.toContain('k-agy-avatar')
+    expect(html).toContain('placeholder="GEMINI_API_KEY"')
+    expect(html).toContain('ui-sg-input k-input k-mono')
+    expect(html).not.toContain('kettu-sd__stack')
+    expect(html).toMatch(/data-variant="destructive"[^>]*>.*Sign out/)
   })
 })

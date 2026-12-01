@@ -198,10 +198,11 @@ const NO_TOTALS: DayTotal[] = []
 const LOADING_AFTER_MS = 200
 
 /**
- * The sticky head: the title, then what is counted (the agents, the computers and the source), the
- * metric and the range, then Sync. On macOS with the sidebar collapsed it leaves room for the
- * controls in the corner. With nothing read yet only the computers can be chosen; while the host
- * is away, nothing but them.
+ * The sticky head: a top bar with the title, what is counted (the agents, the computers and the
+ * source) and Sync, and a toolbar row below with the metric and the range. On macOS with the
+ * sidebar collapsed the top bar leaves room for the controls in the corner. With nothing read yet
+ * only the title and computers show; while the host is away, nothing but the computers can be
+ * chosen.
  */
 function Head({
   page,
@@ -222,46 +223,55 @@ function Head({
   const { t } = useTranslation('usage')
   const cornered = useCornered()
   return (
-    <header className="k-u__head app-region-drag" data-cornered={cornered || undefined}>
-      <span className="k-u__lead">
-        {cornered && <CornerControlsSpace />}
-        <span aria-hidden className="k-u__title">
-          {t('page.title')}
+    <header className="k-u__head" data-cornered={cornered || undefined}>
+      <div className="k-u__bar app-region-drag">
+        <span className="k-u__lead">
+          {cornered && <CornerControlsSpace />}
+          <span aria-hidden className="k-u__title">
+            {t('page.title')}
+          </span>
+          {waiting && <Spinner className="k-u__wait" />}
         </span>
-        {waiting && <Spinner className="k-u__wait" />}
-      </span>
-      <span className="k-u__actions">
-        {bare ? (
-          <ComputerPicker />
-        ) : (
-          <>
-            <span className="k-u__group">
-              <span className="k-u__group" inert={away || undefined} data-away={away || undefined}>
-                <AgentPicker page={page} />
+        <span className="k-u__actions">
+          {bare ? (
+            <ComputerPicker />
+          ) : (
+            <>
+              <span className="k-u__group">
+                <span
+                  className="k-u__group"
+                  inert={away || undefined}
+                  data-away={away || undefined}
+                >
+                  <AgentPicker page={page} />
+                </span>
+                <ComputerPicker />
+                <span
+                  className="k-u__group"
+                  inert={away || undefined}
+                  data-away={away || undefined}
+                >
+                  <SourcePicker />
+                </span>
               </span>
-              <ComputerPicker />
-              <span className="k-u__group" inert={away || undefined} data-away={away || undefined}>
-                <SourcePicker />
-              </span>
-            </span>
-            <span
-              className="k-u__group"
-              data-ruled=""
-              inert={away || undefined}
-              data-away={away || undefined}
-            >
-              <MetricSwitch />
-              <RangeChoice page={page} used={used} />
-            </span>
-            <SyncButton away={away} />
-          </>
-        )}
-      </span>
+              <SyncButton away={away} />
+            </>
+          )}
+        </span>
+      </div>
+      {!bare && (
+        <div className="k-u__toolbar" inert={away || undefined} data-away={away || undefined}>
+          <MetricSwitch />
+          <span className="k-u__group k-u__range">
+            <RangeChoice page={page} used={used} />
+          </span>
+        </div>
+      )}
     </header>
   )
 }
 
-/** A filter's button, as wide as its longest choice, so picking one never moves what follows. */
+/** A filter's button, sized to its active choice with ellipsis for very long labels. */
 function Picker<T extends string>({
   icon,
   label,
@@ -291,28 +301,28 @@ function Picker<T extends string>({
           toggle={toggle}
           icon={icon}
           ariaLabel={current ? `${label}: ${current.label}` : label}
-          value={value}
-          choices={choices}
+          logo={current?.logo}
+          text={current?.label ?? label}
         />
       )}
     />
   )
 }
 
-function PickerTrigger<T extends string>({
+function PickerTrigger({
   open,
   toggle,
   icon,
   ariaLabel,
-  value,
-  choices,
+  logo,
+  text,
 }: {
   open: boolean
   toggle: () => void
   icon: Parameters<typeof Icon>[0]['icon']
   ariaLabel: string
-  value: T
-  choices: readonly (Omit<MenuItem, 'checked' | 'onSelect'> & { value: T })[]
+  logo?: ReactNode
+  text: string
 }) {
   useOverlayPresence(open, { dismissible: true })
   return (
@@ -326,16 +336,8 @@ function PickerTrigger<T extends string>({
     >
       <Icon icon={icon} size={14} />
       <span aria-hidden className="k-u-pick__value">
-        {choices.map((choice) => (
-          <span
-            key={choice.value}
-            className="k-u-pick__opt"
-            data-on={choice.value === value || undefined}
-          >
-            {choice.logo}
-            {choice.label}
-          </span>
-        ))}
+        {logo}
+        <span className="k-u-pick__label">{text}</span>
       </span>
       <Icon icon={ArrowDown01Icon} size={13} />
     </button>

@@ -3,6 +3,7 @@
 import type { SessionSummary } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
+  isLocalHostAlias,
   outcomeName,
   stepIndex,
   stepName,
@@ -19,9 +20,13 @@ import {
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import type { RowStatus } from '@renderer/features/sidebar/row-status'
+import { learnSessionHosts } from '@renderer/lib/host'
+import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openSession } from '@renderer/stores/view'
 import { useShallow } from 'zustand/react/shallow'
 
 const t = i18n.getFixedT(null, 'tasks')
@@ -58,6 +63,7 @@ export function taskRowStatus(
     waiting: live ? waits : 0,
     failed: live && task.error,
     running: live && task.running,
+    interrupted: false,
     background: null,
     starting: live && sessions.some((s) => s?.status === 'starting'),
     unread: task.unread,
@@ -67,6 +73,7 @@ export function taskRowStatus(
     waiting: own.waiting + sessions.reduce((n, s) => n + (s?.permissionCount ?? 0), 0),
     failed: own.failed || sessions.some(failed),
     running: own.running,
+    interrupted: false,
     background: null,
     starting: own.starting,
     unread: own.unread || sessions.some((s) => s?.attention === 'unread'),
@@ -87,6 +94,7 @@ export function stepRowStatus(
     waiting: asking,
     failed: step.state === 'error' || failed(summary),
     running: step.state === 'running' && summary?.status !== 'starting',
+    interrupted: false,
     background: null,
     starting: summary?.status === 'starting',
     unread: summary?.attention === 'unread',
@@ -265,7 +273,43 @@ export function blockedText(
       return t('blocked.noPicker')
     case 'picking':
       return t('blocked.picking')
+    case 'host_offline':
+      return t('blocked.hostOffline', { host: reason.host })
+    case 'host_unknown':
+      return t('blocked.hostUnknown', { host: reason.host })
   }
+}
+
+/** 步骤关联的远端主机显示名称；若在本机运行则返回 null。 */
+export function stepHostLabel(view: TaskView, stepId: string): string | null {
+  const round = latestRound(view, stepId)
+  if (round?.hostName) return round.hostName
+  const pinHost = view.pins[stepId]?.host
+  if (pinHost && !isLocalHostAlias(pinHost)) return pinHost
+  const stepHost = view.workflow.steps.find((s) => s.id === stepId)?.host
+  if (stepHost && !isLocalHostAlias(stepHost)) return stepHost
+  return null
+}
+
+/** 打开任务步骤对应的会话；跨主机步骤先注册会话所在主机再以限定路径打开。 */
+export function openStepSession(
+  sessionId: string,
+  fallbackProjectPath: string,
+  stepHostId?: string | null,
+  stepProjectPath?: string | null,
+): void {
+  const existing = useSessionsStore.getState().byId[sessionId]
+  if (existing) {
+    openSession(existing.id, existing.projectPath)
+    return
+  }
+  if (stepHostId) {
+    learnSessionHosts(stepHostId, [sessionId])
+    const rawPath = stepProjectPath ? hostPath(stepProjectPath) : ''
+    openSession(sessionId, onHost(stepHostId, rawPath))
+    return
+  }
+  openSession(sessionId, fallbackProjectPath)
 }
 
 /** A key for a need, stable while it waits. */

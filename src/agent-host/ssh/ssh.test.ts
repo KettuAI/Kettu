@@ -1,0 +1,403 @@
+import { generateKeyPairSync } from 'node:crypto'
+import type { AddressInfo } from 'node:net'
+import { Server as SshServer, utils as sshUtils } from 'ssh2'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ManagedSshServer, SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
+import type { SshExecEntry } from '@shared/thread'
+import { probeManagedSshServer } from './client-pool'
+import { evaluateSshExecPolicy } from './policy'
+import {
+  SSH_EXEC,
+  SSH_LIST_SERVERS,
+  SSH_READ_FILE,
+  SSH_REQUEST_ACCESS,
+  SshTools,
+  type SshAlertDraft,
+  type SshExecAskDraft,
+} from './tools'
+
+interface MockSshd {
+  port: number
+  fingerprint: string
+  algorithm: string
+  close(): Promise<void>
+}
+
+function generateRsaPem(): { privateKey: string; publicKeySsh: Buffer } {
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  const parsed = sshUtils.parseKey(privateKey)
+  if (parsed instanceof Error || Array.isArray(parsed)) throw new Error('key parse failed')
+  return { privateKey, publicKeySsh: parsed.getPublicSSH() }
+}
+
+async function startMockSshd(options: {
+  hostKeyPem: string
+  allowedUser: string
+  execHandler: (command: string) => { code: number; stdout?: string; stderr?: string }
+  files?: Record<string, string>
+}): Promise<MockSshd> {
+  const parsedHost = sshUtils.parseKey(options.hostKeyPem)
+  if (parsedHost instanceof Error || Array.isArray(parsedHost)) {
+    throw new Error('bad host key')
+  }
+  const { formatHostKeyFingerprint } = await import('../../main/ssh-secrets')
+  const fingerprint = formatHostKeyFingerprint(parsedHost.getPublicSSH())
+  const algorithm = parsedHost.type
+
+  const server = new SshServer({ hostKeys: [options.hostKeyPem] }, (client) => {
+    client.on('error', () => {})
+    client.on('authentication', (ctx) => {
+      if (ctx.username === options.allowedUser && (ctx.method === 'publickey' || ctx.method === 'password')) {
+        ctx.accept()
+      } else {
+        ctx.reject()
+      }
+    })
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept()
+        session.on('exec', (acceptExec, _rejectExec, info) => {
+          const stream = acceptExec()
+          const result = options.execHandler(info.command)
+          if (result.stdout) stream.write(result.stdout)
+          if (result.stderr) stream.stderr.write(result.stderr)
+          stream.exit(result.code)
+          stream.end()
+        })
+        session.on('sftp', (acceptSftp) => {
+          const sftp = acceptSftp()
+          const handles = new Map<number, Buffer>()
+          let nextHandle = 1
+          sftp.on('STAT', (reqid, remotePath) => {
+            const content = options.files?.[remotePath]
+            if (content === undefined) {
+              sftp.status(reqid, 2) // NO_SUCH_FILE
+              return
+            }
+            const buf = Buffer.from(content, 'utf8')
+            sftp.attrs(reqid, {
+              mode: 0o100644,
+              uid: 0,
+              gid: 0,
+              size: buf.length,
+              atime: 0,
+              mtime: 0,
+            })
+          })
+          sftp.on('OPEN', (reqid, remotePath) => {
+            const content = options.files?.[remotePath]
+            if (content === undefined) {
+              sftp.status(reqid, 2)
+              return
+            }
+            const id = nextHandle++
+            handles.set(id, Buffer.from(content, 'utf8'))
+            const handleBuf = Buffer.alloc(4)
+            handleBuf.writeUInt32BE(id, 0)
+            sftp.handle(reqid, handleBuf)
+          })
+          sftp.on('READ', (reqid, handleBuf, offset, length) => {
+            const id = handleBuf.readUInt32BE(0)
+            const buf = handles.get(id)
+            if (!buf || offset >= buf.length) {
+              sftp.status(reqid, 1) // EOF
+              return
+            }
+            sftp.data(reqid, buf.subarray(offset, offset + length))
+          })
+          sftp.on('CLOSE', (reqid, handleBuf) => {
+            handles.delete(handleBuf.readUInt32BE(0))
+            sftp.status(reqid, 0)
+          })
+        })
+      })
+    })
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as AddressInfo).port
+  return {
+    port,
+    fingerprint,
+    algorithm,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  }
+}
+
+describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () => {
+  const closers: (() => Promise<void>)[] = []
+
+  afterEach(async () => {
+    while (closers.length > 0) {
+      await closers.pop()!()
+    }
+  })
+
+  it('enforces production, high-risk, batch > 3 and plan/unattended rules in evaluateSshExecPolicy', () => {
+    const std: ManagedSshServer = {
+      id: 's1',
+      alias: 'staging-01',
+      host: '127.0.0.1',
+      port: 22,
+      username: 'ops',
+      groups: ['staging'],
+      tier: 'standard',
+      note: '',
+      updatedAt: 1,
+    }
+    const prod: ManagedSshServer = { ...std, id: 'p1', alias: 'prod-01', tier: 'production' }
+
+    expect(
+      evaluateSshExecPolicy({ mode: 'full_access', unattended: false, servers: [prod], command: 'uptime' })
+        .decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: false,
+        servers: [std],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        unattended: false,
+        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
+        command: 'uptime',
+      }),
+    ).toMatchObject({ decision: 'ask', defaultCanary: true })
+    expect(
+      evaluateSshExecPolicy({ mode: 'auto', unattended: false, servers: [std], command: 'uptime' })
+        .decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({ mode: 'plan', unattended: false, servers: [std], command: 'uptime' })
+        .decision,
+    ).toBe('deny')
+    expect(
+      evaluateSshExecPolicy({ mode: 'full_access', unattended: true, servers: [std], command: 'uptime' })
+        .decision,
+    ).toBe('deny')
+  })
+
+  it('probes new fingerprints, detects mismatches, reads files over SFTP, and runs canary + circuit breaker', async () => {
+    const clientKey = generateRsaPem()
+    const hostKey1 = generateRsaPem()
+    const hostKey2 = generateRsaPem()
+    const hostKey3 = generateRsaPem()
+
+    const node1 = await startMockSshd({
+      hostKeyPem: hostKey1.privateKey,
+      allowedUser: 'deploy',
+      execHandler: (cmd) => ({ code: 0, stdout: `ok:${cmd}\n` }),
+      files: {
+        '/var/log/nginx/error.log': 'line1\nline2\nline3\nline4\n502 bad gateway\n',
+      },
+    })
+    closers.push(() => node1.close())
+
+    const node2 = await startMockSshd({
+      hostKeyPem: hostKey2.privateKey,
+      allowedUser: 'deploy',
+      execHandler: () => ({ code: 1, stderr: 'reload failed on node2\n' }),
+    })
+    closers.push(() => node2.close())
+
+    const node3 = await startMockSshd({
+      hostKeyPem: hostKey3.privateKey,
+      allowedUser: 'deploy',
+      execHandler: () => ({ code: 0, stdout: 'should be skipped\n' }),
+    })
+    closers.push(() => node3.close())
+
+    const credentials = [
+      {
+        id: 'cred-1',
+        name: 'prod-ops',
+        authType: 'managed_key' as const,
+        updatedAt: 1,
+      },
+    ]
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-1': { privateKey: clientKey.privateKey } },
+      plainText: false,
+    }
+
+    const servers: ManagedSshServer[] = [
+      {
+        id: 'n1',
+        alias: 'prod-web-01',
+        host: '127.0.0.1',
+        port: node1.port,
+        username: 'deploy',
+        groups: ['prod-web'],
+        tier: 'production',
+        note: 'Web 1',
+        credentialId: 'cred-1',
+        updatedAt: 1,
+      },
+      {
+        id: 'n2',
+        alias: 'prod-web-02',
+        host: '127.0.0.1',
+        port: node2.port,
+        username: 'deploy',
+        groups: ['prod-web'],
+        tier: 'production',
+        note: 'Web 2',
+        credentialId: 'cred-1',
+        hostKey: { algorithm: node2.algorithm, fingerprint: node2.fingerprint, verifiedAt: 1 },
+        updatedAt: 1,
+      },
+      {
+        id: 'n3',
+        alias: 'prod-web-03',
+        host: '127.0.0.1',
+        port: node3.port,
+        username: 'deploy',
+        groups: ['prod-web'],
+        tier: 'production',
+        note: 'Web 3',
+        credentialId: 'cred-1',
+        hostKey: { algorithm: node3.algorithm, fingerprint: node3.fingerprint, verifiedAt: 1 },
+        updatedAt: 1,
+      },
+    ]
+
+    // 1. Probe node1 before trusting -> returns new_fingerprint
+    const probe1 = await probeManagedSshServer(servers[0]!, servers, credentials, secrets)
+    expect(probe1.status).toBe('new_fingerprint')
+    expect(probe1.fingerprint).toBe(node1.fingerprint)
+
+    // 2. Trust wrong fingerprint -> probe detects mismatch
+    servers[0]!.hostKey = {
+      algorithm: node1.algorithm,
+      fingerprint: 'SHA256:WRONG_FINGERPRINT',
+      verifiedAt: 1,
+    }
+    const mismatchProbe = await probeManagedSshServer(servers[0]!, servers, credentials, secrets)
+    expect(mismatchProbe.status).toBe('mismatch')
+
+    // 3. Trust real fingerprint for node1 -> verified
+    servers[0]!.hostKey = {
+      algorithm: node1.algorithm,
+      fingerprint: node1.fingerprint,
+      verifiedAt: 1,
+    }
+    const okProbe = await probeManagedSshServer(servers[0]!, servers, credentials, secrets)
+    expect(okProbe.status).toBe('verified')
+
+    const vault: SshVaultSnapshot = {
+      enabled: true,
+      servers,
+      credentials,
+      plainTextSecrets: false,
+    }
+
+    const alerts: SshAlertDraft[] = []
+    const audits: SshAuditRecord[] = []
+    const execPhases: string[] = []
+    const execDrafts: SshExecAskDraft[] = []
+
+    const tools = new SshTools({
+      hostName: () => 'Test Mac',
+      vault: () => vault,
+      secrets: () => secrets,
+      sessionMode: () => ({ mode: 'full_access', unattended: false, agentName: 'Claude Code' }),
+      askAccess: () => ({
+        entryId: 'acc-1',
+        answer: Promise.resolve({ decision: 'allow', durationMinutes: 30 }),
+      }),
+      settleAccess: () => {},
+      askExec: (_sid, draft) => {
+        execDrafts.push(draft)
+        return {
+          entryId: 'exec-1',
+          answer: Promise.resolve({ decision: 'run', canary: true, canaryAlias: 'prod-web-01' }),
+        }
+      },
+      recordExecDirect: () => 'exec-direct',
+      updateExec: (_sid, _eid, changes: Partial<SshExecEntry>) => {
+        if (changes.phase) execPhases.push(changes.phase)
+      },
+      askRollout: () => Promise.resolve({ decision: 'continue' }),
+      recordAlert: (_sid, draft) => alerts.push(draft),
+      audit: (rec) => audits.push(rec),
+    })
+
+    const caller = { sessionId: 'sess-1' } as never
+
+    // List exposes metadata only (no private key)
+    const listed = await tools.call(SSH_LIST_SERVERS, { group: 'prod-web' }, caller)
+    expect(listed.isError).toBeFalsy()
+    expect(JSON.stringify(listed)).not.toContain('BEGIN RSA PRIVATE KEY')
+
+    // Read before lease fails
+    const deniedRead = await tools.call(
+      SSH_READ_FILE,
+      { server: 'prod-web-01', path: '/var/log/nginx/error.log' },
+      caller,
+    )
+    expect(deniedRead.isError).toBe(true)
+
+    // Request exec lease -> approved
+    const granted = await tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['group:prod-web'], level: 'exec', reason: 'Inspect 502 and reload nginx' },
+      caller,
+    )
+    expect(granted.isError).toBeFalsy()
+
+    // SFTP tail read succeeds
+    const readRes = await tools.call(
+      SSH_READ_FILE,
+      { server: 'prod-web-01', path: '/var/log/nginx/error.log', tailLines: 2 },
+      caller,
+    )
+    expect(readRes.isError).toBeFalsy()
+    expect((readRes.structuredContent as { content: string }).content).toContain('502 bad gateway')
+
+    // Batch exec with canary: node1 succeeds (canary), user continues, node2 fails -> node3 skipped or circuit breaks!
+    const execRes = await tools.call(
+      SSH_EXEC,
+      { servers: ['group:prod-web'], command: 'nginx -t', canary: true },
+      caller,
+    )
+    expect(execRes.isError).toBeFalsy()
+    expect(execDrafts.at(-1)?.fullAccessOverride).toBe(true)
+    expect(execPhases).toContain('canary_running')
+    expect(execPhases).toContain('pending_rollout')
+    expect(execPhases).toContain('rolling')
+    expect(execPhases).toContain('settled')
+    const structured = execRes.structuredContent as {
+      succeeded: number
+      failed: number
+      results: { alias: string; status: string }[]
+    }
+    expect(structured.results.find((r) => r.alias === 'prod-web-01')?.status).toBe('ok')
+    expect(structured.results.find((r) => r.alias === 'prod-web-02')?.status).toBe('failed')
+
+    // Simulate host key mismatch on live connection -> triggers Card 4 alert and blocks
+    tools.pool.disconnectAll()
+    servers[0]!.hostKey = {
+      algorithm: node1.algorithm,
+      fingerprint: 'SHA256:STALE_KEY',
+      verifiedAt: 1,
+    }
+    const mismatchRead = await tools.call(
+      SSH_READ_FILE,
+      { server: 'prod-web-01', path: '/var/log/nginx/error.log' },
+      caller,
+    )
+    expect(mismatchRead.isError).toBe(true)
+    expect(alerts.some((a) => a.alertKind === 'host_key_mismatch')).toBe(true)
+    expect(audits.some((a) => a.action === 'blocked')).toBe(true)
+
+    tools.disconnectAll()
+  })
+})

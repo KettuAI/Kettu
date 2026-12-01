@@ -1193,6 +1193,7 @@
       "routines": "Routines",
       "mcp": "MCP servers",
       "bots": "Bots",
+      "ssh": "SSH servers",
       "plugins": "Plugins"
     },
     "new": "New",

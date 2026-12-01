@@ -240,6 +240,13 @@ export function serviceInstructions(flags: GuideFlags, plan = true): string {
       'read_bot_work, send_to_bot_session, archive_bot_session and handoff_to_bot coordinate ' +
       'long-lived cross-computer Bots; create_bot, update_bot and delete_bot act only when the ' +
       "user asks and ALWAYS wait for the user's confirmation card in every mode. Topic bots.",
+    ...(flags.ssh
+      ? [
+          'Managed SSH: ssh_list_servers, ssh_request_access, ssh_read_file and ssh_exec operate ' +
+            'remote servers managed by Kettu with Keychain-isolated credentials and session leases; ' +
+            'prefer them over raw host ssh. Topic ssh.',
+        ]
+      : []),
     `Problems: ${REPORT_TOOL} drafts a report for the Kettu team, only for problems with Kettu ` +
       "itself, never for bugs in the user's project, your model provider's limits or your own " +
       'mistakes; the user sends it.',
@@ -258,7 +265,9 @@ export function guideTool(flags: GuideFlags): Tool {
       '(handing work to another session or agent); workflows; browser; devices; terminals' +
       (flags.computer ? '; computer (the user’s desktop apps)' : '') +
       (flags.market ? '; marketplace (publishing)' : '') +
-      "; settings (Kettu's settings); routines (scheduled prompts); mcp (MCP servers); bots (long-lived coordinators); genui (inline UI).",
+      "; settings (Kettu's settings); routines (scheduled prompts); mcp (MCP servers); bots (long-lived coordinators); genui (inline UI)" +
+      (flags.ssh ? '; ssh (managed SSH servers)' : '') +
+      '.',
     inputSchema: {
       type: 'object',
       properties: {

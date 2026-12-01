@@ -87,6 +87,12 @@ export function runningReport(status: DaemonStatus, account: string): string {
     status.connectedDevices === null
       ? 'unknown, remote access is not running'
       : String(status.connectedDevices)
+  const pairedHosts =
+    status.remoteHosts === undefined
+      ? null
+      : status.remoteHosts.total === 0
+        ? '0'
+        : `${status.remoteHosts.online} online / ${status.remoteHosts.total} total`
   return `Kettu daemon ${status.version} ${state} (pid ${status.pid})
 ${rows([
   ['Data folder', status.dataPath],
@@ -95,6 +101,7 @@ ${rows([
   ['Terminal host', host(status.hosts.terminal)],
   ['Remote host', host(status.hosts.remote)],
   ['Connected devices', devices],
+  ...(pairedHosts !== null ? ([['Paired hosts', pairedHosts]] as [string, string][]) : []),
   ['Direct connections', directLine(status.direct)],
   ...relayRows(status.relay),
   ['Account', account],

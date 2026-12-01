@@ -83,6 +83,7 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { receiveSshLeases, receiveSshVault } from '@renderer/stores/ssh-vault'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
@@ -378,6 +379,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'market.publishedChanged':
       marketPublishedChanged(null)
       break
+    case 'ssh.leases':
+      receiveSshLeases(null, event.leases)
+      break
   }
 }
 
@@ -549,6 +553,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.client = window.kettu.client
   const agents = window.kettu.agents
   agents.onEvent((event) => onHostEvent(event))
+  window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
     // The host keeps the session through the drop: nothing is read again.

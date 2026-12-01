@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { findItemForEntry, type Item } from '../thread-items'
-import { findEntryElement, MESSAGE_BODY, rangesOf, searchBodiesOf } from './find-marks'
+import {
+  entryRangesOf,
+  findEntryElement,
+  MESSAGE_BODY,
+  rangesOf,
+  searchBodiesOf,
+} from './find-marks'
 
 class FakeNode {
   parentNode: FakeNode | null = null
@@ -231,5 +237,55 @@ describe('find-marks helpers for plan and tool entries', () => {
     expect(findItemForEntry(items, 'run:t1')).toBe(1)
     expect(findItemForEntry(items, 'g2')).toBe(2)
     expect(findItemForEntry(items, 'missing')).toBe(-1)
+  })
+
+  it('returns multi-word, duplicate-word, and overlapping-word ranges in strict document order', () => {
+    installRangeDom()
+    const root = new FakeElement('div')
+      .attr('data-agent-message', '')
+      .append(
+        new FakeElement('p').append(new FakeText('The MENU at the café lists a second Cafe menu')),
+      )
+
+    const multi = rangesOf(root as unknown as Element, ['cafe', 'menu']) as unknown as FakeRange[]
+    expect(multi.map((r) => r.text())).toEqual(['MENU', 'café', 'Cafe', 'menu'])
+
+    const dup = rangesOf(root as unknown as Element, ['cafe', 'cafe']) as unknown as FakeRange[]
+    expect(dup.map((r) => r.text())).toEqual(['café', 'Cafe'])
+
+    const overlapRoot = new FakeElement('div')
+      .attr('data-agent-message', '')
+      .append(new FakeText('foobar and FOO'))
+    const overlap = rangesOf(overlapRoot as unknown as Element, [
+      'foo',
+      'foobar',
+    ]) as unknown as FakeRange[]
+    expect(overlap.map((r) => r.text())).toEqual(['foobar', 'FOO'])
+  })
+
+  it('collects entryRangesOf across multiple search bodies in document order and respects limits', () => {
+    installRangeDom()
+    const entry = new FakeElement('div')
+      .attr('data-message-id', 'tool-1')
+      .append(
+        new FakeElement('div')
+          .attr('data-search-body', '')
+          .append(new FakeText('第一处失效和第二处失效')),
+        new FakeElement('div').attr('data-search-body', '').append(new FakeText('第三处失效')),
+      )
+
+    const all = entryRangesOf(entry as unknown as Element, ['失效']) as unknown as FakeRange[]
+    expect(all).toHaveLength(3)
+    expect(all.map((r) => r.text())).toEqual(['失效', '失效', '失效'])
+    expect(all[0]!.startOffset).toBe(3)
+    expect(all[1]!.startOffset).toBe(9)
+    expect(all[2]!.startOffset).toBe(3)
+
+    const limited = entryRangesOf(
+      entry as unknown as Element,
+      ['失效'],
+      2,
+    ) as unknown as FakeRange[]
+    expect(limited).toHaveLength(2)
   })
 })

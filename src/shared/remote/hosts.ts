@@ -361,6 +361,8 @@ export type HostPairingFailure =
   | 'other_account'
   /** The pasted pairing link belongs to a different host than the one being updated. */
   | 'other_host'
+  /** 账号已达到套餐允许的设备数量上限，无法再接入新的 daemon。 */
+  | 'device_limit'
   | SshAddFailure
 
 /** Where adding a machine over SSH is, in order; installing or updating only when needed. */
@@ -710,6 +712,7 @@ const FAILURES: readonly string[] = [
   'host_offline',
   'other_account',
   'other_host',
+  'device_limit',
   'ssh_missing',
   'ssh_unreachable',
   'ssh_auth',

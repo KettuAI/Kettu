@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 import type { TFunction } from 'i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { sessionTree } from '@renderer/stores/sessions'
-import { backgroundText, hasNamedBackground, joinBackground, rowStatus } from './row-status'
+import {
+  backgroundText,
+  hasNamedBackground,
+  hasSessionIndicator,
+  joinBackground,
+  rowStatus,
+} from './row-status'
 
 function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -118,5 +124,27 @@ describe('rowStatus and joinBackground for waitingBackground sessions (#2855)', 
     expect(backgroundText(fakeT, { commands: 0, subagents: 0, monitors: 1, scheduled: 2 })).toBe(
       'stillRunning.monitors(1), stillRunning.scheduled(2)',
     )
+  })
+
+  it('propagates interrupted state on own rows, collapsed parents, and session indicators (#3452)', () => {
+    const parent = summary('p', { status: 'closed' })
+    const child = summary('c', {
+      parentId: 'p',
+      status: 'closed',
+      interrupted: { at: 500, reason: 'restart' },
+    })
+    const [tree] = sessionTree({ p: parent, c: child }, '/proj/a')
+
+    const ownParent = rowStatus(tree!, false)
+    expect(ownParent.interrupted).toBe(false)
+    expect(hasSessionIndicator(ownParent, null)).toBe(false)
+
+    const rolledUp = rowStatus(tree!, true)
+    expect(rolledUp.interrupted).toBe(true)
+    expect(hasSessionIndicator(rolledUp, null)).toBe(true)
+
+    const ownChild = rowStatus(tree!.children[0]!, false)
+    expect(ownChild.interrupted).toBe(true)
+    expect(hasSessionIndicator(ownChild, null)).toBe(true)
   })
 })

@@ -119,6 +119,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           ),
         )
         break
+      case 'host:ssh-vault':
+        withHost((h) => h.setSshVault(message.vault))
+        break
+      case 'host:ssh-secrets':
+        withHost((h) => h.setSshSecrets(message.secrets))
+        break
       case 'host:market-account':
         withHost((h) => h.setMarketAccount(message.account))
         break

@@ -30,7 +30,7 @@ export interface ChainAnswer {
   models: ModelTokens[]
 }
 
-function addModels(sum: ModelTokens[], more: ModelTokens[]): ModelTokens[] {
+export function addModels(sum: ModelTokens[], more: ModelTokens[]): ModelTokens[] {
   const out = sum.map((item) => ({ ...item }))
   for (const item of more) {
     const known = out.find((other) => other.model === item.model)

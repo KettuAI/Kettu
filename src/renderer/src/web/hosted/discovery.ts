@@ -47,6 +47,8 @@ export interface HostedDiscoveredHost {
   key: string
   name: string
   platform: Platform
+  /** Signed-in client id at the account service when reported by the relay. */
+  clientId?: string
   /** Relay origins that listed this host. */
   relays: string[]
 }
@@ -269,6 +271,7 @@ export async function listAccountHosts(
       const kept = byId.get(entry.id)
       if (kept) {
         if (!kept.relays.includes(relay)) kept.relays.push(relay)
+        if (!kept.clientId && entry.clientId) kept.clientId = entry.clientId
         continue
       }
       if (pairedIds.has(entry.id) || pairedKeys.has(entry.key)) continue
@@ -280,6 +283,7 @@ export async function listAccountHosts(
         key: entry.key,
         name: entry.name,
         platform: entry.platform as Platform,
+        ...(entry.clientId ? { clientId: entry.clientId } : {}),
         relays: [relay],
       })
     }

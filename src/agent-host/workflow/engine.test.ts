@@ -238,6 +238,8 @@ async function harness(
     roles?: Record<string, RoleHint>
     /** Inherited options provided for a source session and target agent. */
     sourceOptions?: TaskEngineDeps['sourceOptions']
+    /** Inherited permission policy captured from a source session. */
+    sourcePermission?: TaskEngineDeps['sourcePermission']
     optionsOf?: TaskEngineDeps['optionsOf']
     pickOf?: TaskEngineDeps['pickOf']
   } = {},
@@ -372,6 +374,7 @@ async function harness(
         effort: typeof values.effort === 'string' ? values.effort : null,
       })),
     ...(options.sourceOptions ? { sourceOptions: options.sourceOptions } : {}),
+    ...(options.sourcePermission ? { sourcePermission: options.sourcePermission } : {}),
     events: {
       changed: (view) => events.changed.push(view),
       removed: () => {},
@@ -2216,5 +2219,126 @@ steps:
     const r3 = h.engine.get(task.id).rounds[2]!
     expect(r3.sessionId).not.toBe(designSession)
     expect(r3.by).toEqual({ agentId: 'claude-code', model: 'opus', effort: null })
+  })
+
+  it('inherits originating session permission policy across every workflow step and persists it (#3312)', async () => {
+    const inherited = {
+      source: 'inherited' as const,
+      level: 'auto' as const,
+      agentId: 'claude-code' as const,
+      mode: 'auto',
+    }
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      sourcePermission: (sessionId) => (sessionId === 'origin-1' ? inherited : null),
+    })
+
+    const view = await h.start('reviewed', { model: 'opus' }, { sessionId: 'origin-1' })
+    expect(view.permission).toEqual(inherited)
+    expect(h.created).toHaveLength(1)
+    expect(h.created[0]!.permission).toEqual(inherited)
+    expect(h.created[0]!.options).toEqual({ model: 'opus' })
+
+    // Advance to the next step (on a different agent) and verify the task policy propagates cleanly.
+    const designSession = h.sessionOf(view.id, 'design')
+    h.documents.add('art_perm')
+    await h.engine.report(designSession, {
+      outcome: null,
+      note: null,
+      artifactId: 'art_perm',
+    })
+    await h.engine.pick(designSession, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Build it' },
+    ])
+    const r1 = h.engine.get(view.id).rounds[0]!
+    await h.engine.review(view.id, r1.id, true, null)
+    await h.settle()
+
+    expect(h.created).toHaveLength(2)
+    expect(h.created[1]!.agentId).toBe('codex')
+    expect(h.created[1]!.permission).toEqual(inherited)
+
+    // Stored record round-trips through taskRecordOf cleanly, while malformed permission fails validation.
+    const saved = h.store.get(view.id)!
+    expect(saved.permission).toEqual(inherited)
+    expect(taskRecordOf(structuredClone(saved))?.permission).toEqual(inherited)
+    expect(
+      taskRecordOf({
+        ...structuredClone(saved),
+        permission: { source: 'explicit', level: 'plan' },
+      }),
+    ).toBeNull()
+  })
+
+  it('honors explicit permissionMode override, clamps Codex collaboration plan mode, and strips mode from step options (#3312)', async () => {
+    const inherited = {
+      source: 'inherited' as const,
+      level: 'ask' as const,
+      agentId: 'claude-code' as const,
+      mode: 'default',
+    }
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [
+        agent('claude-code', ['opus']),
+        agent('codex', ['gpt']),
+        agent('opencode', ['default']),
+      ],
+      sourcePermission: () => inherited,
+    })
+
+    const [wf] = await h.library.list()
+    const reviewedId = wf!.id
+
+    // Explicit permissionMode overrides sourcePermission and strips any raw mode from options.
+    const override = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: reviewedId,
+        text: 'Override permission',
+        pace: 'balanced',
+        agentId: 'claude-code',
+        options: { model: 'opus', mode: 'default' },
+        permissionMode: 'full-access',
+      },
+      { sessionId: 'origin-1' },
+    )
+    await h.settle()
+    expect(override.permission).toEqual({ source: 'explicit', level: 'full-access' })
+    expect(h.created[0]!.permission).toEqual({ source: 'explicit', level: 'full-access' })
+    expect(h.created[0]!.options).toEqual({ model: 'opus' })
+
+    // Codex with collaboration_mode='plan' alongside mode='agent-full-access' clamps safely to ask
+    // and strips collaboration_mode='plan' so workflow steps never enter plan mode.
+    const codexPlan = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: reviewedId,
+      text: 'From codex plan',
+      pace: 'balanced',
+      agentId: 'codex',
+      options: { model: 'gpt', mode: 'agent-full-access', collaboration_mode: 'plan' },
+    })
+    await h.settle()
+    expect(codexPlan.permission).toEqual({ source: 'explicit', level: 'ask' })
+    expect(h.created[1]!.permission).toEqual({ source: 'explicit', level: 'ask' })
+    expect(h.created[1]!.options).toEqual({ model: 'gpt' })
+
+    // Unranked harness mode option is captured into task permission and stripped from step options.
+    const unranked = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: reviewedId,
+      text: 'From opencode build',
+      pace: 'balanced',
+      agentId: 'opencode',
+      options: { model: 'default', mode: 'build' },
+    })
+    await h.settle()
+    expect(unranked.permission).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'build',
+    })
+    expect(h.created[2]!.options).toEqual({ model: 'default' })
   })
 })

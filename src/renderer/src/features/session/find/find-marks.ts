@@ -2,12 +2,10 @@
 // paints a background behind ranges without touching the nodes, so selecting and copying are
 // unaffected and a re-render of Markdown leaves nothing behind.
 
-import { fold } from '@shared/search-fold'
+import { fold, matchSpans, MAX_MATCH_SPANS } from '@shared/search-fold'
 
 const MATCH = 'find-match'
 const CURRENT = 'find-current'
-// A word like "a" in a very long reply would make thousands of ranges.
-const MAX_RANGES = 2_000
 
 /**
  * What marks searchable text inside a thread entry: agent replies, user bubbles, and explicit
@@ -65,8 +63,13 @@ function isSkippedText(node: Text, root: Element): boolean {
   return false
 }
 
-/** Ranges over each place the folded `words` occur in the text of `root`, in no set order. */
-export function rangesOf(root: Element, words: readonly string[]): Range[] {
+/** Ranges over each place the folded `words` occur in the text of `root`, in document order. */
+export function rangesOf(
+  root: Element,
+  words: readonly string[],
+  limit = MAX_MATCH_SPANS,
+): Range[] {
+  if (limit <= 0) return []
   const nodes: Text[] = []
   const starts: number[] = []
   let text = ''
@@ -95,16 +98,29 @@ export function rangesOf(root: Element, words: readonly string[]): Range[] {
   }
 
   const out: Range[] = []
-  for (const word of words) {
-    if (word === '') continue
-    const next = (from: number): number => folded.text.indexOf(word, from)
-    for (let at = next(0); at !== -1; at = next(at + word.length)) {
-      if (out.length >= MAX_RANGES) return out
-      const range = new Range()
-      range.setStart(...place(folded.from[at]!, false))
-      range.setEnd(...place(folded.from[at + word.length]!, true))
-      out.push(range)
-    }
+  for (const { start, end } of matchSpans(folded.text, words, limit)) {
+    const range = new Range()
+    range.setStart(...place(folded.from[start]!, false))
+    range.setEnd(...place(folded.from[end]!, true))
+    out.push(range)
+  }
+  return out
+}
+
+/**
+ * Ranges over each occurrence of `words` across all searchable bodies inside `entry`,
+ * ordered in document order and capped at `limit`.
+ */
+export function entryRangesOf(
+  entry: Element,
+  words: readonly string[],
+  limit = MAX_MATCH_SPANS,
+): Range[] {
+  const out: Range[] = []
+  for (const body of searchBodiesOf(entry)) {
+    const remaining = limit - out.length
+    if (remaining <= 0) break
+    out.push(...rangesOf(body, words, remaining))
   }
   return out
 }

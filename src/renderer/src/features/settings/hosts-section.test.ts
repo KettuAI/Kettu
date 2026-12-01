@@ -3,8 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TFunction } from 'i18next'
 import enSettings from '@shared/locales/en/settings.json'
+import zhSettings from '@shared/locales/zh-CN/settings.json'
 import type { HostsStatus, HostStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import { CATALOG } from '@shared/settings-catalog'
 
 const mockSettingsState = vi.hoisted(() => ({
   settings: {
@@ -95,7 +97,8 @@ vi.mock('@renderer/stores/terminals', () => ({
 
 import { HostPage } from './host-page'
 import { HostPicker } from './host-picker'
-import { HostRow, SelfRow } from './hosts-section'
+import { AutoUpdateSshDaemonsSwitch, HostRow, SelfRow } from './hosts-section'
+import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { hostRowLine, isOlderHostVersion, nextHostDisplayName } from './host-text'
 import {
   localHostLabel,
@@ -384,5 +387,66 @@ describe('Settings > Computers list and detail version & alias display', () => {
     expect(html).toContain('SuGerady')
     expect(html).toContain('Kettu 0.1.34')
     expect(html).toContain('0.1.34, older than this computer')
+  })
+
+  it('registers hosts.auto-update-ssh-daemons in settings-catalog with en/zh-CN labels and renders the toggle and waiting status', () => {
+    const entry = CATALOG['hosts.auto-update-ssh-daemons']
+    expect(entry.section).toBe('hosts')
+    expect(entry.row).toBe('auto-update-ssh-daemons')
+    expect(entry.part).toBe('desktop')
+    expect(entry.access).toBe('change')
+    expect(entry.kind).toBe('switch')
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(false)
+    expect(entry.patch?.(true, DEFAULT_SETTINGS, null)).toEqual({
+      remote: { autoUpdateSshDaemons: true },
+    })
+
+    // Both en and zh-CN locales provide the group, name, description, keywords, and waiting copy.
+    for (const locale of [
+      enSettings as Record<string, unknown>,
+      zhSettings as Record<string, unknown>,
+    ]) {
+      for (const key of [
+        'hosts.sshUpdates.group',
+        'hosts.sshUpdates.autoUpdate.name',
+        'hosts.sshUpdates.autoUpdate.description',
+        'hosts.sshUpdates.autoUpdate.keywords',
+        'hosts.page.kettu.waitingIdle',
+      ]) {
+        const resolved = lookup(locale, key)
+        expect(resolved).not.toBe(key)
+        expect(resolved.trim().length).toBeGreaterThan(0)
+      }
+    }
+
+    // Toggle reflects current persisted setting state.
+    mockSettingsState.settings.remote.autoUpdateSshDaemons = false
+    const offHtml = renderToStaticMarkup(
+      createElement(AutoUpdateSshDaemonsSwitch, {
+        label: translate('hosts.sshUpdates.autoUpdate.name'),
+      }),
+    )
+    expect(offHtml).toContain('role="switch"')
+    expect(offHtml).toContain('aria-checked="false"')
+
+    mockSettingsState.settings.remote.autoUpdateSshDaemons = true
+    const onHtml = renderToStaticMarkup(
+      createElement(AutoUpdateSshDaemonsSwitch, {
+        label: translate('hosts.sshUpdates.autoUpdate.name'),
+      }),
+    )
+    expect(onHtml).toContain('aria-checked="true"')
+
+    // SSH host detail page renders deferred waiting-for-idle state with Kettu BackgroundDots.
+    const sshHost = makeHost({ version: '0.1.38' })
+    useHostsStore.setState({ status: makeStatus({ hosts: [sshHost] }) })
+    useFleetUpdatesStore.setState({
+      legacySshWaiting: {
+        [sshHost.id]: { targetVersion: '0.1.40', sessions: 1, terminals: 0 },
+      },
+    })
+    const detailHtml = renderToStaticMarkup(createElement(HostPage, { id: sshHost.id }))
+    expect(detailHtml).toContain('Will update to 0.1.40 once running sessions and terminals finish')
+    useFleetUpdatesStore.setState({ legacySshWaiting: {} })
   })
 })

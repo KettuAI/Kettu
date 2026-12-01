@@ -134,17 +134,10 @@ export type LimitRead = 'reading' | 'failed'
 const normalizeName = (name: string): string => name.trim().toLowerCase()
 
 /**
- * Whether plan-limit reading was manually disabled for `agent` in Settings, preferring the host's
- * own status flag and falling back to per-host settings for older hosts without `limitsOff`.
+ * Whether plan-limit reading was disabled on an older host that still exposed a per-agent toggle.
  */
-function isLimitsOff(
-  agent: AgentStatus,
-  hostId: string | null,
-  limitsOffByHost?: Readonly<Record<string, readonly AgentId[]>>,
-): boolean {
-  if (agent.limitsOff === true) return true
-  if (agent.harnessId !== 'antigravity' || agent.limitsReason === 'console-managed') return false
-  return (limitsOffByHost?.[hostId ?? ''] ?? []).includes(agent.id)
+function isLimitsOff(agent: AgentStatus): boolean {
+  return agent.limitsOff === true
 }
 
 /**
@@ -191,8 +184,6 @@ export function usageCards(
   used: Readonly<Record<string, readonly AgentId[]>>,
   reads: Readonly<Partial<Record<string, LimitRead>>>,
   now: number,
-  /** Optional per-host opted-out Antigravity agent ids, as fallback for older hosts without `limitsOff`. */
-  limitsOffByHost?: Readonly<Record<string, readonly AgentId[]>>,
 ): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
   const unreportedCandidates: AgentStatus[] = []
@@ -247,7 +238,7 @@ export function usageCards(
         balances.length === 0 &&
         (perRequest || !agent.capabilities.reports)
       ) {
-        if (!perRequest && isLimitsOff(agent, hostId, limitsOffByHost)) {
+        if (!perRequest && isLimitsOff(agent)) {
           limitsOffCandidates.push(agent)
         } else {
           unreportedCandidates.push(agent)

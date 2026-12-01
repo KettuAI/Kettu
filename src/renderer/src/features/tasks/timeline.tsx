@@ -28,9 +28,11 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import {
+  openStepSession,
   outcomeTitle,
   pickedByText,
   pickLine,
+  stepHostLabel,
   workflowTitle,
   stepTitle,
   useModelText,
@@ -166,7 +168,7 @@ function reviewedBack(view: TaskView, round: RoundView) {
 function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
   const { t } = useTranslation('tasks')
   const now = useNow()
-  const hostId = hostOfPath(view.projectPath)
+  const hostId = round.hostId ?? hostOfPath(view.projectPath)
   const models = useModelText(hostId, round.by)
   const name = stepTitle(view.workflow, round.stepId)
   const several = view.rounds.filter((r) => r.stepId === round.stepId).length > 1
@@ -176,10 +178,12 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
   const outcome = step?.outcomes.find((o) => o.name === round.outcome)
   const backward = !!outcome && isBackArrow(view.workflow, round.stepId, outcome)
   const session = useSessionsStore((s) => (round.sessionId ? s.byId[round.sessionId] : undefined))
+  const canOpen = Boolean(session || (round.sessionId && round.hostId))
   const time =
     round.startedAt !== null ? runningFor((round.endedAt ?? now) - round.startedAt) : null
   const who = [
     round.by ? pickLine(round.by, hostId, models) : null,
+    round.hostName ?? null,
     pickedByText(round.pickedBy, view),
   ]
     .filter(Boolean)
@@ -195,11 +199,13 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
           )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          {session ? (
+          {canOpen && round.sessionId ? (
             <button
               type="button"
               className="w-fit max-w-full truncate text-left text-label font-medium text-(--thread-ink) hover:underline"
-              onClick={() => openSession(session.id, session.projectPath)}
+              onClick={() =>
+                openStepSession(round.sessionId!, view.projectPath, round.hostId, round.projectPath)
+              }
             >
               {title}
             </button>
@@ -360,23 +366,31 @@ function Upcoming({ view }: { view: TaskView }) {
   return (
     <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-hint text-(--thread-faint)">
       <span>{t('timeline.next')}</span>
-      {next.map((step, i) => (
-        <span key={step.id} className="inline-flex items-center gap-1.5">
-          {i > 0 && <span aria-hidden>→</span>}
-          <span className="text-(--thread-muted)">{stepTitle(view.workflow, step.id)}</span>
-          {(step.by === 'you' || step.youReview) && (
-            <Badge variant="warning" className="font-medium">
-              {step.by === 'you' ? t('flow.you') : t('timeline.youReview')}
-            </Badge>
-          )}
-          {view.pins[step.id] && (
-            <span className="inline-flex items-center gap-1">
-              <AgentMark agent={view.pins[step.id]!.agentId} size={11} hostId={hostId} />
-              {t('timeline.pinned')}
-            </span>
-          )}
-        </span>
-      ))}
+      {next.map((step, i) => {
+        const remoteHost = stepHostLabel(view, step.id)
+        return (
+          <span key={step.id} className="inline-flex items-center gap-1.5">
+            {i > 0 && <span aria-hidden>→</span>}
+            <span className="text-(--thread-muted)">{stepTitle(view.workflow, step.id)}</span>
+            {remoteHost && (
+              <Badge variant="neutral" className="font-normal">
+                {remoteHost}
+              </Badge>
+            )}
+            {(step.by === 'you' || step.youReview) && (
+              <Badge variant="warning" className="font-medium">
+                {step.by === 'you' ? t('flow.you') : t('timeline.youReview')}
+              </Badge>
+            )}
+            {view.pins[step.id] && (
+              <span className="inline-flex items-center gap-1">
+                <AgentMark agent={view.pins[step.id]!.agentId} size={11} hostId={hostId} />
+                {t('timeline.pinned')}
+              </span>
+            )}
+          </span>
+        )
+      })}
     </p>
   )
 }

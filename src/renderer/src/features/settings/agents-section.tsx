@@ -7,6 +7,7 @@ import {
   Add01Icon,
   Alert02Icon,
   Cancel01Icon,
+  CheckmarkCircle02Icon,
   ComputerTerminal01Icon,
   Edit02Icon,
   FolderOpenIcon,
@@ -121,6 +122,7 @@ import {
   Pill,
   Segmented,
   SetButton,
+  SetInput,
   SettingSelect,
   SettingSwitch,
   Skel,
@@ -335,11 +337,6 @@ function agySlugPreview(rawName: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 24)
   return `~/.kettu/agents/antigravity~${slug || 'account'}`
-}
-
-function initialAvatarChar(text: string | null | undefined): string {
-  const ch = text?.trim().charAt(0)
-  return ch ? ch.toUpperCase() : 'G'
 }
 
 /**
@@ -850,9 +847,7 @@ function AddAgentDialog({
                             {probingFolder ? (
                               <Spin />
                             ) : folderProbe?.usable ? (
-                              <span className="k-agy-avatar">
-                                {initialAvatarChar(folderProbe.email)}
-                              </span>
+                              <Icon icon={CheckmarkCircle02Icon} size={15} />
                             ) : (
                               <Icon icon={FolderOpenIcon} size={15} />
                             )}
@@ -1332,29 +1327,30 @@ function AgentEnvKeyRow({
         />
       }
     >
-      <div className="kettu-sd__stack">
-        <input
-          type="password"
-          value={value}
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={variable.name}
-          placeholder={variable.name}
-          className={DIALOG_MONO_FIELD}
-          onChange={(event) => setValue(event.target.value)}
-        />
-        <div className="flex gap-2">
-          <SetButton disabled={busy || !value.trim()} onClick={() => void save(value)}>
-            {t('agents.key.save')}
-          </SetButton>
-          {variable.set && (
-            <SetButton variant="ghost" disabled={busy} onClick={() => void save(null)}>
-              {t('agents.key.clear')}
-            </SetButton>
-          )}
-        </div>
-        <ControlError error={error} />
-      </div>
+      <ControlError error={error} />
+      <SetInput
+        type="password"
+        value={value}
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={variable.name}
+        placeholder={variable.name}
+        className="k-mono"
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing && value.trim() && !busy) {
+            void save(value)
+          }
+        }}
+      />
+      <SetButton loading={busy} disabled={busy || !value.trim()} onClick={() => void save(value)}>
+        {t('agents.key.save')}
+      </SetButton>
+      {variable.set && (
+        <SetButton variant="ghost" disabled={busy} onClick={() => void save(null)}>
+          {t('agents.key.clear')}
+        </SetButton>
+      )}
     </RowFrame>
   )
 }
@@ -1550,18 +1546,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 </Fact>
               )}
               {status.account?.email && (
-                <Fact name={t('agents.email')}>
-                  {isAntigravity ? (
-                    <span className="inline-flex items-center gap-2">
-                      <span className="k-agy-avatar" aria-hidden="true">
-                        {initialAvatarChar(status.account.email)}
-                      </span>
-                      <span>{status.account.email}</span>
-                    </span>
-                  ) : (
-                    status.account.email
-                  )}
-                </Fact>
+                <Fact name={t('agents.email')}>{status.account.email}</Fact>
               )}
               {status.isolation && (
                 <RowFrame
@@ -1624,7 +1609,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 >
                   {status.canLogout && status.signIn === 'signed-in' && !status.disabled && (
                     <SetButton
-                      variant="ghost"
+                      variant="destructive"
                       disabled={busy}
                       onClick={() => (status.sharesSignIn ? setSigningOut(true) : signOut())}
                     >

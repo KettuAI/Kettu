@@ -40,7 +40,6 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
   headOf,
@@ -56,9 +55,11 @@ import {
 import {
   latestRound,
   modelTextOf,
+  openStepSession,
   outcomeTitle,
   pickedByText,
   pickLine,
+  stepHostLabel,
   stepTitle,
   stepWord,
   useModelText,
@@ -110,6 +111,10 @@ interface StepFacts {
   waiting: WaitingView | undefined
   /** Who does it or will: the round's agent, a pick made ahead, or this task's pin. */
   pick: StepPick | null
+  /** 若该步骤指向或运行于远端主机，显示目标主机名。 */
+  remoteHost: string | null
+  /** 该步骤实际归属的远端主机 ID（用于解析 Agent 名称与打开远端会话）。 */
+  stepHostId: string | null
   word: Word | null
   state: TaskView['steps'][number]['state']
 }
@@ -129,6 +134,8 @@ function factsOf(view: TaskView, stepId: string): StepFacts {
     round,
     waiting,
     pick: live?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by ?? null,
+    remoteHost: stepHostLabel(view, stepId),
+    stepHostId: round?.hostId ?? null,
     word: stepWord(summary, view),
     state: summary.state,
   }
@@ -141,15 +148,17 @@ function whoLine(
   models: { model: string | null; effort: string | null },
   t: TFunction<['tasks', 'session']>,
 ): string {
+  const effectiveHostId = facts.stepHostId ?? hostId
   const who =
     facts.by === 'you'
       ? t('session:workflow.card.node.yours')
       : facts.pick
-        ? pickLine(facts.pick, hostId, { model: models.model, effort: null })
+        ? pickLine(facts.pick, effectiveHostId, { model: models.model, effort: null })
         : t('flow.picksAtStart')
-  return facts.reviews.length > 0
-    ? `${who}${t('separator')}${t('session:workflow.card.node.other')}`
-    : who
+  const parts = [who]
+  if (facts.remoteHost) parts.push(facts.remoteHost)
+  if (facts.reviews.length > 0) parts.push(t('session:workflow.card.node.other'))
+  return parts.join(t('separator'))
 }
 
 /** Beside a step's state: that you see it, and its round once it was sent back. */
@@ -247,7 +256,8 @@ function Canvas({ view }: { view: TaskView }) {
     useShallow((s) =>
       view.workflow.steps.map((step) => {
         const facts = factsOf(view, step.id)
-        return whoLine(facts, hostId, modelTextOf(s, hostId, facts.pick), t)
+        const effectiveHost = facts.stepHostId ?? hostId
+        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), t)
       }),
     ),
   )
@@ -585,12 +595,13 @@ function StepCard({
 }) {
   const { t } = useTranslation(['tasks', 'session'])
   const [pinning, setPinning] = useState(false)
-  const hostId = hostOfPath(view.projectPath)
+  const hostId = facts.stepHostId ?? hostOfPath(view.projectPath)
   const models = useModelText(hostId, facts.pick)
   const sessionId = facts.round?.sessionId
   const session = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
+  const canOpenSession = Boolean(session || (sessionId && facts.round?.hostId))
   const live = view.rounds.some((r) => r.stepId === facts.id && LIVE.has(r.state))
-  const canPin = !session && view.status === 'running' && facts.by === 'agent' && !live
+  const canPin = !canOpenSession && view.status === 'running' && facts.by === 'agent' && !live
   const round = facts.round
   const picked =
     facts.by === 'you'
@@ -615,7 +626,7 @@ function StepCard({
           : null
   const [see, again] = besideText(facts, index, t) ?? [null, null]
   const reason = round?.reason ?? facts.waiting?.pick?.reason
-  const action = session
+  const action = canOpenSession
     ? t('asking.open')
     : canPin
       ? view.pins[facts.id]
@@ -625,6 +636,7 @@ function StepCard({
   const title = [
     facts.name,
     facts.pick ? pickLine(facts.pick, hostId, models) : who,
+    facts.remoteHost ? t('flow.onHost', { host: facts.remoteHost }) : null,
     picked,
     now,
     reason ? t('timeline.why', { reason }) : null,
@@ -676,12 +688,14 @@ function StepCard({
       </span>
     </>
   )
-  if (session) {
+  if (canOpenSession && sessionId) {
     return (
       <button
         type="button"
         title={title}
-        onClick={() => openSession(session.id, session.projectPath)}
+        onClick={() =>
+          openStepSession(sessionId, view.projectPath, round?.hostId, round?.projectPath)
+        }
         className={className}
       >
         {body}

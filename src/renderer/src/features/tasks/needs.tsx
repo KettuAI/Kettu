@@ -22,12 +22,12 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openSession } from '@renderer/stores/view'
 import {
   blockedText,
   heldRound,
   needKey,
   nextAfter,
+  openStepSession,
   outcomeTitle,
   stepTitle,
   stuckText,
@@ -244,8 +244,11 @@ function AskingCard({
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => s.byId[need.sessionId])
-  const hostId = hostOfPath(view.projectPath)
+  const stepHostId = need.hostId ?? round?.hostId ?? null
+  const stepProjectPath = need.projectPath ?? round?.projectPath ?? null
+  const hostId = stepHostId ?? hostOfPath(view.projectPath)
   const agent = round?.by ? agentName(round.by.agentId, hostId) : ''
+  const canOpen = Boolean(session || stepHostId)
   return (
     <Card
       icon={HelpCircleIcon}
@@ -255,8 +258,11 @@ function AskingCard({
       <div className="flex justify-end">
         <Button
           size="sm"
-          disabled={!session}
-          onClick={() => session && openSession(session.id, session.projectPath)}
+          disabled={!canOpen}
+          onClick={() =>
+            canOpen &&
+            openStepSession(need.sessionId, view.projectPath, stepHostId, stepProjectPath)
+          }
         >
           {t('asking.open')}
         </Button>
@@ -317,6 +323,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
+  const canOpen = Boolean(session || (round?.sessionId && round.hostId))
   const step = stepTitle(view.workflow, need.stepId)
   return (
     <Card
@@ -338,11 +345,14 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
         view={view}
         stepId={need.stepId}
         extra={
-          session && (
+          canOpen &&
+          round?.sessionId && (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => openSession(session.id, session.projectPath)}
+              onClick={() =>
+                openStepSession(round.sessionId!, view.projectPath, round.hostId, round.projectPath)
+              }
             >
               {t('asking.open')}
             </Button>
