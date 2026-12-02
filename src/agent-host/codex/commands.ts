@@ -133,6 +133,8 @@ export interface StatusFacts {
   account: AgentAccount | null
   sessionId: string
   usage: ThreadTokenUsage | null
+  /** Active context tokens calibrated against Codex's internal compaction accounting, when known. */
+  activeContextTokens?: number | null
   /** Null when they could not be read. */
   limits: readonly PlanLimit[] | null
   now: number
@@ -169,10 +171,10 @@ function tokensText(usage: ThreadTokenUsage | null): string {
   })
 }
 
-function contextText(usage: ThreadTokenUsage | null): string {
+function contextText(usage: ThreadTokenUsage | null, activeContextTokens?: number | null): string {
   const size = usage?.modelContextWindow
   if (!usage || !size) return t('codex.status.notAvailable')
-  const used = usage.last.totalTokens
+  const used = activeContextTokens ?? usage.last.totalTokens
   return t('codex.status.contextUsed', {
     percent: Math.round((used / size) * 100),
     used: tokenCount(used),
@@ -228,7 +230,7 @@ export function statusMessage(facts: StatusFacts): string {
     t('codex.status.session', { value: facts.sessionId }),
     '',
     t('codex.status.tokens', { value: tokensText(facts.usage) }),
-    t('codex.status.context', { value: contextText(facts.usage) }),
+    t('codex.status.context', { value: contextText(facts.usage, facts.activeContextTokens) }),
     ...limitLines(facts.limits, facts.now),
   ].join('  \n')
 }
