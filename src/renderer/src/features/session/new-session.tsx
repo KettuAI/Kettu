@@ -293,7 +293,7 @@ export function NewSessionView({
             <div
               role="tablist"
               aria-label={t('newSession.workflow.modeSwitch')}
-              className="mb-3 inline-flex items-center gap-0.5 rounded-[10px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
+              className="kettu-start__mode inline-flex items-center gap-0.5 rounded-[10px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
             >
               <button
                 type="button"

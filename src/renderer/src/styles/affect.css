@@ -9462,7 +9462,21 @@ button.kettu-ctx__part-row:focus-visible {
   }
 }
 
-/* New session: the notes under the composer and the sessions to pick up. */
+/* New session: the mode switcher, notes under the composer, and the sessions to pick up. */
+.ui-as-start > .kettu-start__mode {
+  margin-top: 16px;
+}
+.ui-as-start > .kettu-start__mode + .ui-as-start__composer {
+  margin-top: 20px;
+}
+@container ui-as (max-width: 600px) {
+  .ui-as-start > .kettu-start__mode {
+    margin-top: 14px;
+  }
+  .ui-as-start > .kettu-start__mode + .ui-as-start__composer {
+    margin-top: 16px;
+  }
+}
 .kettu-start__notes {
   display: flex;
   flex-direction: column;
