@@ -21,6 +21,7 @@ function sampleBot(overrides: Partial<BotView> = {}): BotView {
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',

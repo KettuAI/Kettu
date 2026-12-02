@@ -398,6 +398,7 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [
       {
         hostId: null,

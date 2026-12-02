@@ -14,8 +14,11 @@ import {
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { grantLevelRank } from '@shared/bot-grants'
 import {
+  BOT_GRANT_LEVELS,
   normalizeBotProjectPath,
+  type BotGrantLevel,
   type BotHostProjectMode,
   type BotTargetAccessDecision,
 } from '@shared/bots'
@@ -30,6 +33,13 @@ import { cn } from '@renderer/lib/utils'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useAnswering } from './use-answering'
+
+const LEVEL_LABELS = {
+  read: 'bots:targetAccess.levelRead',
+  write: 'bots:targetAccess.levelWrite',
+  commands: 'bots:targetAccess.levelCommands',
+  full: 'bots:targetAccess.levelFull',
+} as const satisfies Record<BotGrantLevel, string>
 
 export const BotTargetAccessEntry = memo(function BotTargetAccessEntry({
   sessionId,
@@ -62,6 +72,12 @@ function BotTargetAccessCard({
   const card = useRef<HTMLDivElement>(null)
 
   const [projectMode, setProjectMode] = useState<BotHostProjectMode>('selected_projects')
+  // The user may lower the level the Bot asked for, never raise it.
+  const askedLevel: BotGrantLevel = entry.level ?? 'read'
+  const levels = BOT_GRANT_LEVELS.filter(
+    (level) => grantLevelRank(level) <= grantLevelRank(askedLevel),
+  )
+  const [level, setLevel] = useState<BotGrantLevel>(askedLevel)
   const [selectedPaths, setSelectedPaths] = useState<string[]>(() => {
     if (!entry.requestedProjectPath) return []
     const wantKey = normalizeBotProjectPath(entry.requestedProjectPath, entry.platform)
@@ -117,6 +133,7 @@ function BotTargetAccessCard({
           : {
               projectMode,
               projectPaths: projectMode === 'selected_projects' ? selectedPaths : [],
+              level,
             }),
       }),
     )
@@ -236,6 +253,41 @@ function BotTargetAccessCard({
               })}
             </div>
           </div>
+
+          {levels.length > 1 && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[11.5px] font-medium text-secondary">
+                {t('bots:targetAccess.levelLabel')}
+              </span>
+              <div
+                role="radiogroup"
+                aria-label={t('bots:targetAccess.levelLabel')}
+                className="flex flex-wrap gap-1.5 rounded-lg bg-(--bg-subtle) p-1"
+              >
+                {levels.map((option) => {
+                  const active = level === option
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={busy}
+                      onClick={() => setLevel(option)}
+                      className={cn(
+                        'flex-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors',
+                        active
+                          ? 'bg-(--bg-surface) text-primary shadow-(--elevation-control)'
+                          : 'text-tertiary hover:text-primary',
+                      )}
+                    >
+                      {t(LEVEL_LABELS[option])}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
 
           {projectMode === 'all_projects' ? (
             <p className="text-[12px] text-secondary">

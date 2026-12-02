@@ -116,11 +116,19 @@ import {
   normalizeBotProjectPath,
   type Bot,
   type BotChangeAction,
+  type BotGrantLevel,
   type BotHostProjectMode,
   type BotSessionRef,
   type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
 } from '@shared/bots'
+import {
+  BOT_WORKSPACE_LEVEL,
+  isOwnerBotSource,
+  minGrantLevel,
+  scopeLevelOf,
+  scopeOfLevel,
+} from '@shared/bot-grants'
 import type { PermissionScope } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
 import {
@@ -539,6 +547,9 @@ import { ThreadStoreError, type ThreadStore } from './threads/store'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
 import { buildTurnUsage, recordRows } from './usage/record'
 
+/** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
+const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex'])
+
 /** What a step may do without asking until it reports: edit and run commands in its folder. */
 const STEP_SCOPE: PermissionScope = { level: 'commands', web: false }
 
@@ -872,6 +883,8 @@ export interface SessionManagerDeps {
   routine?: RoutineSessionHooksRef
   /** Returns the workspace-scoped permission boundary restored for a Bot main session. */
   botMainScope?(botId: string, agentId: AgentId): PermissionScope | null
+  /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
+  botReadRoots?(botId: string, sessionId: string): string[]
   /** Returns the hidden `<kettu-bot-context>` system block for a Bot main session. */
   botMainContext?(botId: string): Promise<string | null>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
@@ -4573,6 +4586,7 @@ export class SessionManager {
     projectMode?: BotHostProjectMode,
     projectPaths?: string[],
     device?: FromDevice,
+    level?: BotGrantLevel,
   ): void {
     this.recordOf(sessionId)
     const live = this.live.get(sessionId)
@@ -4605,10 +4619,13 @@ export class SessionManager {
         throw invalidParams('Select at least one registered project to authorize.')
       }
     }
+    // The user may lower the level the card asked for, never raise it.
+    const asked = entry.level ?? 'read'
+    const allowed = level ? minGrantLevel(asked, level) : asked
     this.settleBotTargetAccess(
       sessionId,
       entryId,
-      { decision, projectMode: resolvedMode, projectPaths: resolvedPaths },
+      { decision, projectMode: resolvedMode, projectPaths: resolvedPaths, level: allowed },
       device,
     )
   }
@@ -4649,6 +4666,7 @@ export class SessionManager {
                 decision: answer.decision,
                 projectMode: answer.projectMode,
                 projectPaths: answer.projectPaths,
+                ...(answer.level ? { level: answer.level } : {}),
               }
             : { decision: answer.decision }
         this.emit(live, [
@@ -5043,12 +5061,8 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    if (params.workspaceScoped) {
-      live.routineScope = { level: 'edit', web: params.bot.scope.web }
-      live.routineMode = askingModeForScope(params.bot.agentId, 'edit')
-    } else {
-      live.routineScope = null
-    }
+    // The Bot's own folder runs at read-write + commands.
+    this.configureBotLevel(live, params.bot.agentId, BOT_WORKSPACE_LEVEL, null)
     this.touch(live.id)
     try {
       const built = this.buildBotStartOptions(
@@ -5061,13 +5075,7 @@ export class SessionManager {
       )
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
       if (built.explicitKeys.size > 0) live.skipRememberKeys = built.explicitKeys
-      const baseStart = this.scopedStartValues(params.bot.agentId, built.values)
-      live.startValues = params.workspaceScoped
-        ? baseStart
-        : {
-            ...baseStart,
-            ...this.startModeOf(params.bot.agentId),
-          }
+      live.startValues = this.scopedStartValues(params.bot.agentId, built.values)
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -5086,9 +5094,8 @@ export class SessionManager {
     model: string | null
     prompt: string
     title: string
-    scope: PermissionScope
-    /** Optional owner-only permission tier (enforced only when `bot.sourceKind === 'main'`). */
-    permissionMode?: WorkflowPermissionMode | null
+    /** Level to run at: the lower of the grant and the entry's ceiling. */
+    level: BotGrantLevel
     /** Optional explicit mode requested via `start_session(mode: ...)` after clamping. */
     mode?: string | null
     /** Optional extra config options (e.g. resolved speed tier). */
@@ -5141,15 +5148,14 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const ownerTier = params.bot.sourceKind === 'main' ? (params.permissionMode ?? null) : null
     const requestedMode = params.bot.sourceKind === 'main' ? (params.mode ?? null) : null
     const extraOptions = params.options ?? {}
-    this.configureScopedOrTieredPermission(live, {
-      agentId: params.agentId,
-      scope: params.scope,
-      permissionMode: ownerTier,
-      requestedMode,
-    })
+    // Someone else's text never reaches full access, whatever the caller passed.
+    const level =
+      params.bot.sourceKind === undefined || isOwnerBotSource(params.bot.sourceKind)
+        ? params.level
+        : minGrantLevel(params.level, 'commands')
+    this.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     live.first = { content, entryId: this.addPrompt(live, content, now) }
     this.touch(live.id)
@@ -5497,6 +5503,11 @@ export class SessionManager {
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */
   botIdOfSession(sessionId: string): string | null {
     return this.records.get(sessionId)?.bot?.botId ?? null
+  }
+
+  /** The Bot a session belongs to, with its role and where its work came from. */
+  botRefOf(sessionId: string): BotSessionRef | null {
+    return this.records.get(sessionId)?.bot ?? null
   }
 
   /** Counts local work sessions currently owned by the given Bot. */
@@ -9981,6 +9992,40 @@ export class SessionManager {
     }
     this.update(live, { config })
     this.save(live)
+  }
+
+  /**
+   * Starts a Bot work session at its level: full access in the agent's full access mode; below
+   * that, Claude Code and Codex in an asking mode with Kettu answering inside the level, and
+   * other agents in their own asking mode so every change asks the user.
+   */
+  private configureBotLevel(
+    live: Live,
+    agentId: AgentId,
+    level: BotGrantLevel,
+    requestedMode: string | null,
+  ): void {
+    if (level === 'full') {
+      this.configureScopedOrTieredPermission(live, {
+        agentId,
+        scope: scopeOfLevel('commands'),
+        permissionMode: 'full-access',
+        requestedMode,
+      })
+      return
+    }
+    if (BOT_GATED_HARNESSES.has(harnessOf(agentId))) {
+      this.configureScopedOrTieredPermission(live, {
+        agentId,
+        scope: scopeOfLevel(level),
+        permissionMode: null,
+        requestedMode,
+      })
+      return
+    }
+    // No scope gate: the agent's own asking mode puts every change to the user.
+    live.routineScope = null
+    live.routineMode = askingModeForScope(agentId, scopeLevelOf(level))
   }
 
   /**
@@ -17313,6 +17358,7 @@ export class SessionManager {
     if (request.plan !== undefined || request.elicitation || request.questions) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
+    const bot = live.record.bot
     return scopeAnswer(
       scope,
       workDir(live.record),
@@ -17322,6 +17368,7 @@ export class SessionManager {
         options: request.options,
       },
       this.deps.platform,
+      bot ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? []) : [],
     )
   }
 

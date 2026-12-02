@@ -26,10 +26,13 @@ import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
+  BOT_MAX_GRANTS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   isBotAuthorizedHost,
+  isBotGrant,
+  isBotGrantLevel,
   isBotAvatar,
   isBotHandle,
   isBotHostProjectMode,
@@ -45,6 +48,8 @@ import {
   type BotChannelConfig,
   type BotChanges,
   type BotDraft,
+  type BotGrant,
+  type BotGrantLevel,
   type BotHostProjectMode,
   type BotTargetAccessDecision,
 } from '@shared/bots'
@@ -1235,6 +1240,19 @@ function boundedText(o: Fields, key: string, max: number): string {
   return value
 }
 
+/** Validates a Bot's whole list of grants. */
+function botGrants(value: unknown): BotGrant[] {
+  if (!Array.isArray(value) || value.length > BOT_MAX_GRANTS || !value.every(isBotGrant)) {
+    throw invalidParams(`grants must be a list of at most ${BOT_MAX_GRANTS} valid grants`)
+  }
+  return value
+}
+
+function grantLevel(value: unknown): BotGrantLevel {
+  if (!isBotGrantLevel(value)) throw invalidParams('level must be read, write, commands or full')
+  return value
+}
+
 /** Validates input parameters for creating a Bot. */
 function botDraft(value: unknown): BotDraft {
   const o = fields(value)
@@ -1304,6 +1322,7 @@ function botDraft(value: unknown): BotDraft {
     ...(o.effort === undefined
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
+    ...(o.grants === undefined ? {} : { grants: botGrants(o.grants) }),
     ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
     ...(o.unassignedTargetPolicy === undefined
       ? {}
@@ -1328,6 +1347,7 @@ function botChanges(value: unknown): BotChanges {
     'agentId',
     'model',
     'effort',
+    'grants',
     'authorizedHosts',
     'unassignedTargetPolicy',
     'targetMode',
@@ -1364,6 +1384,7 @@ function botChanges(value: unknown): BotChanges {
   if (o.effort !== undefined) {
     changes.effort = o.effort === null ? null : string(o, 'effort', 200)
   }
+  if (o.grants !== undefined) changes.grants = botGrants(o.grants)
   if (o.authorizedHosts !== undefined) {
     if (
       !Array.isArray(o.authorizedHosts) ||
@@ -4738,6 +4759,7 @@ export function createValidators(platform: Platform): Validators {
         decision,
         ...(projectMode === undefined ? {} : { projectMode }),
         ...(projectPaths === undefined ? {} : { projectPaths }),
+        ...(o.level === undefined ? {} : { level: grantLevel(o.level) }),
       }
     },
     'sessions.undoMemory': (params) => {

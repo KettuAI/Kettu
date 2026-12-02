@@ -199,6 +199,7 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     agentId: 'claude-code',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',
@@ -425,10 +426,10 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     expect(pendingHtml).toContain(enBots.targetAccess.allowOnce)
     expect(pendingHtml).toContain(enBots.targetAccess.allowPermanent)
     expect(pendingHtml).toContain(enBots.targetAccess.selectProjectHint)
-    // Allow once & Allow permanently are disabled when 0 projects are checked, while Decline remains enabled.
-    expect(pendingHtml).not.toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Decline<\/button>/)
-    expect(pendingHtml).toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Allow once<\/button>/)
-    expect(pendingHtml).toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Allow permanently<\/button>/)
+    // Just this once & Add to grants are disabled when 0 projects are checked, while Deny remains enabled.
+    expect(pendingHtml).not.toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Deny<\/button>/)
+    expect(pendingHtml).toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Just this once<\/button>/)
+    expect(pendingHtml).toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Add to grants<\/button>/)
 
     // Pre-selected requestedProjectPath enables allow buttons immediately and renders Requested tag.
     const pendingPreselected: BotTargetAccessThreadEntry = {

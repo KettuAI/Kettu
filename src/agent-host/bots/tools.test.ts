@@ -15,7 +15,6 @@ import {
   BotTools,
   CREATE_BOT,
   DELETE_BOT,
-  DISPATCH_BOT_SESSION,
   LIST_BOTS,
   UPDATE_BOT,
   type BotAnswer,
@@ -44,6 +43,7 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     agentId: 'claude-code',
     model: 'claude-sonnet-4-5',
     effort: 'medium',
+    grants: [],
     authorizedHosts: defaultBotAuthorizedHosts(),
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',
@@ -83,11 +83,7 @@ function createHarness(initialBot?: BotView) {
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
-      authorizedHosts: draft.authorizedHosts ?? defaultBotAuthorizedHosts(),
-      unassignedTargetPolicy: draft.unassignedTargetPolicy ?? 'ask',
-      targetMode: draft.targetMode ?? 'local',
-      targets: draft.targets ?? [],
-      scope: draft.scope ?? { level: 'edit', web: true },
+      grants: draft.grants ?? [],
       limits: { ...DEFAULT_BOT_LIMITS, ...draft.limits },
       roleMarkdown: draft.roleMarkdown ?? '',
     })
@@ -104,15 +100,7 @@ function createHarness(initialBot?: BotView) {
       ...(changes.agentId !== undefined ? { agentId: changes.agentId } : {}),
       ...(changes.model !== undefined ? { model: changes.model } : {}),
       ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
-      ...(changes.authorizedHosts !== undefined
-        ? { authorizedHosts: changes.authorizedHosts }
-        : {}),
-      ...(changes.unassignedTargetPolicy !== undefined
-        ? { unassignedTargetPolicy: changes.unassignedTargetPolicy }
-        : {}),
-      ...(changes.targetMode !== undefined ? { targetMode: changes.targetMode } : {}),
-      ...(changes.targets !== undefined ? { targets: changes.targets } : {}),
-      ...(changes.scope !== undefined ? { scope: changes.scope } : {}),
+      ...(changes.grants !== undefined ? { grants: changes.grants } : {}),
       ...(changes.limits !== undefined ? { limits: { ...current.limits, ...changes.limits } } : {}),
       ...(changes.roleMarkdown !== undefined ? { roleMarkdown: changes.roleMarkdown } : {}),
       updatedAt: current.updatedAt + 1000,
@@ -121,7 +109,6 @@ function createHarness(initialBot?: BotView) {
   })
 
   const deleteSpy = vi.fn(async () => undefined)
-  const dispatchSpy = vi.fn()
 
   const deps: BotToolsDeps = {
     list: async () => ({ bots: [current], requests: [], channels: [] }),
@@ -133,11 +120,7 @@ function createHarness(initialBot?: BotView) {
     create: createSpy,
     update: updateSpy,
     delete: deleteSpy,
-    listTargets: async () => [],
-    dispatch: dispatchSpy,
     workOf: async () => [],
-    sendToWorkSession: vi.fn(),
-    archiveRequest: vi.fn(),
     handoff: vi.fn(),
     countSessions: () => 0,
     allowAgentHandoff: () => true,
@@ -165,7 +148,6 @@ function createHarness(initialBot?: BotView) {
     createSpy,
     updateSpy,
     deleteSpy,
-    dispatchSpy,
     getBot: () => current,
     resolveCard: (answer: BotAnswer) => {
       if (!pendingResolve) throw new Error('No pending confirmation card')
@@ -181,7 +163,7 @@ function resultText(result: Awaited<ReturnType<BotTools['call']>>): string {
 }
 
 describe('BotTools argument validation and no-op refusal (#3628)', () => {
-  it('keeps ownerPermissionMode out of MCP schemas and documents flat argument shapes', () => {
+  it('keeps ownerPermissionMode out of MCP schemas and documents flat argument shapes and grants', () => {
     const createTool = BOT_TOOLS.find((t) => t.name === CREATE_BOT)!
     const updateTool = BOT_TOOLS.find((t) => t.name === UPDATE_BOT)!
 
@@ -194,18 +176,20 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
 
     expect(createProps).not.toContain('ownerPermissionMode')
     expect(updateProps).not.toContain('ownerPermissionMode')
-    expect(createTool.description).toContain('ownerPermissionMode')
-    expect(updateTool.description).toContain('ownerPermissionMode')
     expect(updateTool.description).toContain('flat top-level arguments')
+    expect(createProps).toContain('grants')
+    expect(updateProps).toContain('grants')
+    for (const removed of ['scope', 'web', 'authorizedHosts', 'targetMode', 'targets']) {
+      expect(createProps).not.toContain(removed)
+    }
   })
 
   it('refuses unknown keys (including nested limits and ownerPermissionMode) without showing a confirmation card', async () => {
     const h = createHarness()
 
-    // Exact reproduction payload from #3628: nested limits + object scope.
+    // Exact reproduction payload from #3628: nested limits.
     const repro = await h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
-      scope: { level: 'commands', web: true },
       limits: { maxConcurrent: 3, maxDaily: 50, timeLimitMinutes: 120 },
     })
     expect(repro.isError).toBe(true)
@@ -249,20 +233,18 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(resultText(nonObj)).toContain('must be a JSON object')
   })
 
-  it('refuses object scope and invalid field types instead of silently falling back', async () => {
+  it('refuses invalid field types instead of silently falling back', async () => {
     const h = createHarness()
 
-    const objectScope = await h.tools.call(h.caller, UPDATE_BOT, {
+    const removed = await h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
-      scope: { level: 'commands', web: true },
+      scope: 'commands',
+      authorizedHosts: [],
     })
-    expect(objectScope.isError).toBe(true)
-    expect(resultText(objectScope)).toContain('flat string')
-    expect(resultText(objectScope)).toContain('"web"')
+    expect(removed.isError).toBe(true)
+    expect(resultText(removed)).toContain('Unknown argument(s) for update_bot')
 
     const invalidCases: Array<{ args: Record<string, unknown>; expected: string }> = [
-      { args: { bot: '@dev', scope: 'full' }, expected: 'scope must be one of' },
-      { args: { bot: '@dev', web: 'true' }, expected: 'web must be a boolean' },
       { args: { bot: '@dev', maxConcurrent: '4' }, expected: 'maxConcurrent must be an integer' },
       { args: { bot: '@dev', maxConcurrent: 1.5 }, expected: 'maxConcurrent must be an integer' },
       { args: { bot: '@dev', maxConcurrent: 0 }, expected: 'maxConcurrent must be an integer' },
@@ -293,24 +275,14 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       { args: { bot: '@dev', effort: false }, expected: 'effort must be a string or null' },
       { args: { bot: '@dev', avatarPreset: 'dragon' }, expected: 'avatarPreset must be one of' },
       { args: { bot: '@dev', avatarPalette: 'neon' }, expected: 'avatarPalette must be one of' },
-      { args: { bot: '@dev', targetMode: 'everywhere' }, expected: 'targetMode must be one of' },
+      { args: { bot: '@dev', grants: '/repo' }, expected: 'grants must be an array' },
       {
-        args: { bot: '@dev', unassignedTargetPolicy: 'allow' },
-        expected: 'unassignedTargetPolicy must be one of',
-      },
-      { args: { bot: '@dev', targets: '/repo' }, expected: 'targets must be an array' },
-      {
-        args: { bot: '@dev', targets: [{ hostId: null, projectPath: '/repo', extra: 1 }] },
-        expected: 'Each entry in targets',
+        args: { bot: '@dev', grants: [{ kind: 'project', hostId: null, path: '/r', level: 'x' }] },
+        expected: 'Each grant must be',
       },
       {
-        args: {
-          bot: '@dev',
-          authorizedHosts: [
-            { hostId: null, projectMode: 'all_projects', projects: [], bogusKey: true },
-          ],
-        },
-        expected: 'authorizedHosts must be an array',
+        args: { bot: '@dev', grants: [{ kind: 'ssh', serverId: 's1', level: 'full' }] },
+        expected: 'Each grant must be',
       },
       { args: { bot: '@dev', roleMarkdown: 123 }, expected: 'roleMarkdown must be a string' },
       {
@@ -326,13 +298,6 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     }
 
     // create_bot also refuses invalid field types instead of falling back to defaults.
-    const badCreateScope = await h.tools.call(h.caller, CREATE_BOT, {
-      name: 'New Bot',
-      scope: { level: 'commands', web: true },
-    })
-    expect(badCreateScope.isError).toBe(true)
-    expect(resultText(badCreateScope)).toContain('flat string')
-
     const badCreateAgent = await h.tools.call(h.caller, CREATE_BOT, {
       name: 'New Bot',
       agent: 'nonexistent-agent',
@@ -347,17 +312,6 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(badCreateHandle.isError).toBe(true)
     expect(resultText(badCreateHandle)).toContain('handle must start with')
 
-    // dispatch_bot_session and delete_bot also reject mis-typed fields.
-    const badDispatch = await h.tools.call(h.caller, DISPATCH_BOT_SESSION, {
-      botId: 'bot-dev-1',
-      projectPath: '/Users/dev/app',
-      title: 'Task',
-      prompt: 'Run check',
-      scope: { level: 'commands', web: true },
-    })
-    expect(badDispatch.isError).toBe(true)
-    expect(resultText(badDispatch)).toContain('flat string')
-
     const badDelete = await h.tools.call(h.caller, DELETE_BOT, {
       bot: '@dev',
       keepSessions: 'no',
@@ -369,7 +323,6 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(h.updateSpy).not.toHaveBeenCalled()
     expect(h.createSpy).not.toHaveBeenCalled()
     expect(h.deleteSpy).not.toHaveBeenCalled()
-    expect(h.dispatchSpy).not.toHaveBeenCalled()
   })
 
   it('refuses no-op update_bot calls without showing a confirmation card or returning done', async () => {
@@ -389,10 +342,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       effort: 'medium',
       avatarPreset: 'architect',
       avatarPalette: 'fox',
-      authorizedHosts: defaultBotAuthorizedHosts(),
-      unassignedTargetPolicy: 'ask',
-      scope: 'edit',
-      web: false,
+      grants: [],
       maxConcurrent: DEFAULT_BOT_LIMITS.maxConcurrent,
       maxDaily: DEFAULT_BOT_LIMITS.maxDaily,
       timeLimitMinutes: DEFAULT_BOT_LIMITS.timeLimitMinutes,
@@ -401,14 +351,6 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(identicalFields.isError).toBe(true)
     expect(resultText(identicalFields)).toContain('No effective changes')
 
-    const identicalLegacyMode = await h.tools.call(h.caller, UPDATE_BOT, {
-      bot: '@dev',
-      targetMode: 'local',
-      targets: [],
-    })
-    expect(identicalLegacyMode.isError).toBe(true)
-    expect(resultText(identicalLegacyMode)).toContain('No effective changes')
-
     expect(h.asks).toHaveLength(0)
     expect(h.updateSpy).not.toHaveBeenCalled()
   })
@@ -416,12 +358,15 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
   it('shows a confirmation card and applies valid flat update_bot and create_bot calls', async () => {
     const h = createHarness()
 
-    // Valid flat update_bot (including an unchanged name alongside real scope/limit changes).
+    const grants = [
+      { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+      { kind: 'ssh', serverId: 'prod-1', level: 'read' },
+    ]
+    // Valid flat update_bot (including an unchanged name alongside real grant/limit changes).
     const updatePromise = h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
       name: 'Dev Bot',
-      scope: 'commands',
-      web: true,
+      grants,
       maxConcurrent: 5,
       maxDaily: 120,
       timeLimitMinutes: 120,
@@ -429,7 +374,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(h.asks).toHaveLength(1)
     expect(h.asks[0]?.action).toBe('update')
-    expect(h.asks[0]?.bot.scope).toEqual({ level: 'commands', web: true })
+    expect(h.asks[0]?.bot.grants).toEqual(grants)
     expect(h.asks[0]?.bot.limits).toEqual({
       maxConcurrent: 5,
       maxDaily: 120,
@@ -444,7 +389,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(h.updateSpy).toHaveBeenCalledTimes(1)
     // Unchanged name was stripped from the change payload.
     expect(h.updateSpy.mock.calls[0]?.[1]).toEqual({
-      scope: { level: 'commands', web: true },
+      grants,
       limits: {
         maxConcurrent: 5,
         maxDaily: 120,
@@ -452,7 +397,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
         maxUnattendedRounds: DEFAULT_BOT_LIMITS.maxUnattendedRounds,
       },
     })
-    expect(h.getBot().scope).toEqual({ level: 'commands', web: true })
+    expect(h.getBot().grants).toEqual(grants)
     expect(h.getBot().limits.timeLimitMinutes).toBe(120)
 
     // Updating only roleMarkdown (even with an unchanged name) produces a role_edit card.
@@ -474,8 +419,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       name: 'CI Watcher',
       handle: 'ci',
       agent: 'codex',
-      scope: 'commands',
-      web: true,
+      grants: [{ kind: 'computer', hostId: null, level: 'write' }],
       maxConcurrent: 2,
       maxDaily: 40,
       timeLimitMinutes: 30,
@@ -494,7 +438,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       name: 'CI Watcher',
       handle: 'ci',
       agentId: 'codex',
-      scope: { level: 'commands', web: true },
+      grants: [{ kind: 'computer', hostId: null, level: 'write' }],
       limits: { maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30 },
       avatar: { kind: 'preset', preset: 'sentinel', palette: 'amber' },
     })

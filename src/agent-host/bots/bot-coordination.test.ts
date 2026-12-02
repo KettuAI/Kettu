@@ -96,11 +96,7 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
     agentId: 'antigravity',
     model: null,
     effort: null,
-    authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
-    unassignedTargetPolicy: 'ask',
-    targetMode: 'local',
-    targets: [],
-    scope: { level: 'commands', web: true },
+    grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
     limits: {
       maxConcurrent: 3,
       maxDaily: 50,
