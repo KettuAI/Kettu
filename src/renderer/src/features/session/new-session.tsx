@@ -36,13 +36,14 @@ import { FixButton } from '@renderer/features/agents/fix-button'
 import { openInstall } from '@renderer/features/settings/harness-install'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
-import { isSelect } from '@renderer/features/session/composer/options'
+import { nextChoice } from '@renderer/features/session/composer/modes'
+import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { ModelMenu, ModelMenuLoading } from '@renderer/features/session/composer/model-menu'
 import { SendButton } from '@renderer/features/session/composer/send-button'
-import type { SelectOption } from '@renderer/features/session/composer/levels'
+import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { tightestLimit } from '@shared/session-groups'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { ClosePaneButton, HeaderTools } from '@renderer/features/shell/header-tools'
@@ -832,15 +833,6 @@ function DraftComposer({
   const shownError =
     box.error ?? (held && !held.adding ? held.message : null) ?? blockedEnter.refused
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Enter') return
-    const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
-    if (!sends) return
-    event.preventDefault()
-    if (canSend) void send()
-    else if (holdsMessage) blockedEnter.enter()
-  }
-
   const choose = (id: AgentId) => {
     if (paneId) choosePaneAgent(paneId, id)
     requestAnimationFrame(() => editor.current?.focus())
@@ -931,6 +923,60 @@ function DraftComposer({
     return pick(optionId, value)
   }
   const modeControl = useModeControl(mode, pickMode)
+  const effort =
+    agentId && !(workflowMode && modelPolicy === 'auto')
+      ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
+      : undefined
+  // Tracks rapid Alt+E presses before React commits the updated effort option.
+  const steppedEffort = useRef<{
+    optionId: string
+    from: string | undefined
+    to: string
+  } | null>(null)
+  const effortReported =
+    effort?.pending?.value ?? (effort?.value === undefined ? undefined : String(effort.value))
+  useEffect(() => {
+    if (
+      steppedEffort.current &&
+      (steppedEffort.current.optionId !== effort?.id ||
+        steppedEffort.current.from !== effortReported)
+    ) {
+      steppedEffort.current = null
+    }
+  }, [effort?.id, effortReported])
+  // Shift+Tab steps through permission modes and Alt+E steps through effort levels.
+  const cycle = (category: 'mode' | 'thought_level') => {
+    if (category === 'mode') {
+      if (!mode) return false
+      return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
+    }
+    if (!effort) return false
+    const asked = steppedEffort.current
+    const current =
+      asked && asked.optionId === effort.id && asked.from === effortReported
+        ? asked.to
+        : effortReported
+    const levels = dialStops(effort, current)
+    const next = nextChoice(levels.stops, levels.shown)
+    if (next === undefined || next === current) return true
+    steppedEffort.current = { optionId: effort.id, from: effortReported, to: next }
+    void pick(effort.id, next)
+    return true
+  }
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (onCycleKeys(event, cycle)) {
+      event.preventDefault()
+      return
+    }
+    if (event.key !== 'Enter') return
+    const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
+    if (!sends) return
+    event.preventDefault()
+    if (canSend) void send()
+    else if (holdsMessage) blockedEnter.enter()
+  }
+
   const hasModelMenu =
     !!agentId &&
     !!config?.some(

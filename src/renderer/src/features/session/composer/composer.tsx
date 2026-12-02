@@ -82,7 +82,7 @@ import { RewoundHeader } from './rewound-header'
 import { dialStops, type SelectOption } from './levels'
 import { shownChoice } from './model-list'
 import { ModelMenu } from './model-menu'
-import { nextChoice, nextMode } from './modes'
+import { nextChoice } from './modes'
 import { HeldStrip } from './held-strip'
 import { OutOfCreditStrip } from './out-of-credit-strip'
 import { useAddMenu } from './add-menu'
@@ -767,16 +767,27 @@ export function Composer({
 
   // A step asked for and not yet reported, so quick presses keep stepping from it.
   const stepped = useRef<Record<string, { from: string | undefined; to: string }>>({})
+  const effortReported =
+    effort?.pending?.value ?? (effort?.value === undefined ? undefined : String(effort.value))
+  useEffect(() => {
+    if (!effort) return
+    const asked = stepped.current[effort.id]
+    if (asked && asked.from !== effortReported) delete stepped.current[effort.id]
+  }, [effort, effortReported])
   // Shift+Tab steps through the permission modes and Alt+E through the effort levels.
   const cycle = (category: 'mode' | 'thought_level') => {
+    if (category === 'mode') {
+      if (!mode) return false
+      return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
+    }
     const option = config.find((o) => o.category === category && o.type === 'select')
     if (!option?.choices?.length) return false
     const reported =
       option.pending?.value ?? (option.value === undefined ? undefined : String(option.value))
     const asked = stepped.current[option.id]
     const current = asked && asked.from === reported ? asked.to : reported
-    const levels = category === 'mode' ? null : dialStops(option as SelectOption, current)
-    const next = levels ? nextChoice(levels.stops, levels.shown) : nextMode(option.choices, current)
+    const levels = dialStops(option as SelectOption, current)
+    const next = nextChoice(levels.stops, levels.shown)
     if (next === undefined || next === current) return true
     stepped.current[option.id] = { from: reported, to: next }
     if (pending) {
