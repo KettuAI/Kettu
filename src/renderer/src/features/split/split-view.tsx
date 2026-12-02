@@ -12,6 +12,7 @@ import {
   allPanes,
   cornerPane,
   isSplit,
+  shownLayout,
   shownMinLength,
   visibleLayout,
   type Layout,
@@ -53,20 +54,25 @@ export function SplitView() {
     return () => observer.disconnect()
   }, [])
 
-  // What showed last is kept, while it still fits around the focus.
-  const visible = useMemo(
-    () => (size ? visibleLayout(layout, size, visiblePanes) : null),
+  // What showed last is kept, while it still fits around the focus. The size decides only which
+  // panes fit, so a resize that keeps them, as every sidebar toggle does, keeps the tree and the
+  // panes are not rendered again.
+  const shown = useMemo(
+    () => (size ? visibleLayout(layout, size, visiblePanes).panes.join(',') : null),
     [layout, size, visiblePanes],
   )
-  const shown = visible?.panes.join(',') ?? ''
+  const visible = useMemo(
+    () => (shown ? shownLayout(layout, new Set(shown.split(','))) : null),
+    [layout, shown],
+  )
 
   useEffect(() => {
     setVisiblePanes(shown ? shown.split(',') : [])
   }, [shown])
 
-  return (
-    <div ref={box} data-split-root="" className="relative h-full min-h-0 w-full">
-      {visible && (
+  const parts = useMemo(
+    () =>
+      visible && (
         <>
           <Part
             node={visible.root}
@@ -76,7 +82,13 @@ export function SplitView() {
           />
           <DropHint />
         </>
-      )}
+      ),
+    [visible, layout],
+  )
+
+  return (
+    <div ref={box} data-split-root="" className="relative h-full min-h-0 w-full">
+      {parts}
     </div>
   )
 }
