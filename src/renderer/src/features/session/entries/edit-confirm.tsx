@@ -11,6 +11,7 @@ import { cacheExpiry, knownExpiry } from '@shared/prompt-cache'
 import { Button } from '@renderer/components/ui/button'
 import { useCacheLeft, useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { timeLeft, tokens } from '@renderer/lib/format'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
@@ -96,6 +97,7 @@ function Fact({
 /** The prompt cache, for an agent that says when it expires: still warm, or what goes again. */
 function CacheFact({ sessionId, kept }: { sessionId: string; kept: number | null }) {
   const { t } = useTranslation('session')
+  const tokenUnit = useTokenUnit()
   const session = useThreadsStore(
     useShallow((s) => {
       const view = s.replicas[sessionId]?.state?.session
@@ -121,7 +123,9 @@ function CacheFact({ sessionId, kept }: { sessionId: string; kept: number | null
   }
   return (
     <Fact icon={Timer02Icon} warn>
-      {kept ? t('editFrom.cacheExpired', { tokens: tokens(kept) }) : t('editFrom.cacheExpiredOnly')}
+      {kept
+        ? t('editFrom.cacheExpired', { tokens: tokens(kept, tokenUnit) })
+        : t('editFrom.cacheExpiredOnly')}
     </Fact>
   )
 }

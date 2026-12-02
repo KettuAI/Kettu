@@ -1791,4 +1791,60 @@ describe('ContextButton popover', () => {
       ":root[data-reduce-motion='always'] :is(.kettu-limit__wave-front, .kettu-limit__wave-back)",
     )
   })
+
+  it('re-renders session context and token counts live when usage.tokenUnit switches while keeping exact hover titles (#3482)', async () => {
+    const [{ i18n }, { DEFAULT_SETTINGS }, { useSettingsStore }] = await Promise.all([
+      import('@renderer/lib/i18n'),
+      import('@shared/settings'),
+      import('@renderer/stores/settings-store'),
+    ])
+    const setUnit = (tokenUnit: 'locale' | 'kmb') => {
+      useSettingsStore.setState({
+        settings: {
+          ...structuredClone(DEFAULT_SETTINGS),
+          usage: { ...DEFAULT_SETTINGS.usage, tokenUnit },
+        },
+      })
+    }
+
+    await i18n.changeLanguage('zh-CN')
+    setUnit('locale')
+    try {
+      const root = await mountContextButton({
+        usage: {
+          used: 120_000,
+          size: 200_000,
+          cost: null,
+          tokens: {
+            total: 1_234_567,
+            input: 800_000,
+            output: 200_000,
+            thought: 0,
+            cacheRead: 200_000,
+            cacheWrite: 34_567,
+          },
+        },
+      })
+
+      const counts = root.find((el) => el.hasClass('kettu-ctx__counts'))
+      const stat = root.find((el) => el.hasClass('kettu-ctx__stat'))
+      expect(counts?.textContent).toBe('12万 / 20万')
+      expect(stat?.getAttribute('title')).toContain('120,000 / 200,000')
+      expect(root.textContent).toContain('123.5万')
+
+      // Switching the store alone must re-render the open context popover immediately.
+      await act(async () => {
+        setUnit('kmb')
+        await Promise.resolve()
+      })
+
+      expect(counts?.textContent).toBe('120K / 200K')
+      expect(stat?.getAttribute('title')).toContain('120,000 / 200,000')
+      expect(root.textContent).toContain('1.2M')
+      expect(root.textContent).not.toContain('123.5万')
+    } finally {
+      setUnit('locale')
+      await i18n.changeLanguage('en')
+    }
+  })
 })

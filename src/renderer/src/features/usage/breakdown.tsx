@@ -4,7 +4,8 @@ import type { AgentId } from '@shared/thread'
 import type { UsageScope } from '@shared/usage'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { basename, count, exactCount, percent, usd } from '@renderer/lib/format'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { basename, exactCount, percent, tokens, usd } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
 import { ChartTip, TipRow } from './chart'
 import { COMPOSITION, PART_COLOR } from './plot'
@@ -75,6 +76,7 @@ export function BreakdownCard({
   className?: string
 }) {
   const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
   const color = useAgentColor()
   const groupings: Grouping[] =
     agent === 'all' ? ['model', 'project', 'agent', 'type'] : ['model', 'project', 'type']
@@ -82,7 +84,8 @@ export function BreakdownCard({
   const grouping = groupings.includes(chosen) ? chosen : 'model'
   const [hover, setHover] = useState<{ key: string; at: DOMRect | null } | null>(null)
   const counted = kind === 'requests' || kind === 'turns'
-  const format = kind === 'cost' && grouping !== 'type' ? usd : count
+  const formatCount = (value: number) => tokens(value, tokenUnit)
+  const format = kind === 'cost' && grouping !== 'type' ? usd : formatCount
 
   const { lines, all } = useMemo((): { lines: Line[]; all: number } => {
     if (grouping === 'type') {
@@ -180,8 +183,11 @@ export function BreakdownCard({
               onPoint={(key, at) => setHover(key === null ? null : { key, at })}
             />
             <div className="k-u-bd__sum">
-              <strong className="k-num">
-                {grouping === 'type' ? count(total) : format(total)}
+              <strong
+                className="k-num"
+                title={grouping === 'type' || kind !== 'cost' ? exactCount(total) : undefined}
+              >
+                {grouping === 'type' ? formatCount(total) : format(total)}
               </strong>
               <span>
                 {grouping === 'type'
@@ -202,7 +208,7 @@ export function BreakdownCard({
                   <Trans
                     t={t}
                     i18nKey="breakdown.tokens"
-                    values={{ tokens: count(tokensTotal) }}
+                    values={{ tokens: formatCount(tokensTotal) }}
                     components={{ b: <b /> }}
                   />
                 ) : facts.parts.cost !== null ? (
@@ -247,15 +253,28 @@ export function BreakdownCard({
                         {line.label}
                       </span>
                     </th>
-                    <td className="k-num">
+                    <td
+                      className="k-num"
+                      title={
+                        line.value !== null && (grouping === 'type' || kind !== 'cost')
+                          ? exactCount(line.value)
+                          : undefined
+                      }
+                    >
                       {line.value === null ? t('noPrice') : format(line.value)}
                     </td>
                     {grouping !== 'type' && (
-                      <td className="k-num" data-faint="">
+                      <td
+                        className="k-num"
+                        data-faint=""
+                        title={
+                          line.side != null && kind === 'cost' ? exactCount(line.side) : undefined
+                        }
+                      >
                         {line.side == null
                           ? t('noPrice')
                           : kind === 'cost'
-                            ? count(line.side)
+                            ? formatCount(line.side)
                             : usd(line.side)}
                       </td>
                     )}

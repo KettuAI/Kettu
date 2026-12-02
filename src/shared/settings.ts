@@ -180,6 +180,7 @@ export interface SettingsFile {
     fromComputer: boolean // read the agents' own logs
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
+    tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
   }
   remote: {
     enabled: boolean // paired devices may connect to this computer; keeps Kettu in the background
@@ -398,6 +399,14 @@ export function isConversationWidth(value: unknown): value is ConversationWidth 
   return (CONVERSATION_WIDTHS as readonly unknown[]).includes(value)
 }
 
+/** How compact token and usage counts are abbreviated: follow the interface language or always K / M / B. */
+export const TOKEN_UNITS = ['locale', 'kmb'] as const
+export type TokenUnit = (typeof TOKEN_UNITS)[number]
+
+export function isTokenUnit(value: unknown): value is TokenUnit {
+  return (TOKEN_UNITS as readonly unknown[]).includes(value)
+}
+
 /** Chrome's page zoom steps from 80% to 150%. */
 export const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25, 1.5] as const
 export type ZoomLevel = (typeof ZOOM_LEVELS)[number]
@@ -499,7 +508,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   updates: { automatic: 'download', source: 'auto' },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
-  usage: { fromComputer: false, sidebar: 'today', limits: 'used' },
+  usage: { fromComputer: false, sidebar: 'today', limits: 'used', tokenUnit: 'locale' },
   remote: {
     enabled: false,
     name: null,

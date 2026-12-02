@@ -1,7 +1,8 @@
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import { count, percent, usd } from '@renderer/lib/format'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { percent, tokens, usd } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import {
   addDays,
@@ -63,10 +64,11 @@ export function dayText(day: number): string {
 /** An amount in the metric, compact, and in words for screen readers. */
 export function useMetricText(kind: MetricKind) {
   const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
   return useMemo(() => {
-    const short = (value: number) => (kind === 'cost' ? usd(value) : count(value))
+    const short = (value: number) => (kind === 'cost' ? usd(value) : tokens(value, tokenUnit))
     const unit = (value: number): string => {
-      const text = count(value)
+      const text = tokens(value, tokenUnit)
       if (kind === 'tokens') return t('units.tokens', { value: text })
       if (kind === 'cost') return usd(value)
       return kind === 'requests'
@@ -75,7 +77,7 @@ export function useMetricText(kind: MetricKind) {
     }
     const sentence = (date: string, value: number): string =>
       kind === 'tokens'
-        ? t('trend.label', { date, tokens: count(value) })
+        ? t('trend.label', { date, tokens: tokens(value, tokenUnit) })
         : kind === 'cost'
           ? t('trend.labelCost', { date, cost: usd(value) })
           : t('trend.labelCount', { date, value: unit(value) })
@@ -88,13 +90,13 @@ export function useMetricText(kind: MetricKind) {
             : 'trend.agentCount',
         {
           agent: usageAgentName(agent),
-          tokens: count(value),
+          tokens: tokens(value, tokenUnit),
           cost: usd(value),
           value: unit(value),
         },
       )
     return { short, sentence, part }
-  }, [kind, t])
+  }, [kind, t, tokenUnit])
 }
 
 /** A share as a whole percentage: "21%". */

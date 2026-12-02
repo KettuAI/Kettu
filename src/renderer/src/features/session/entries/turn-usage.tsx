@@ -11,6 +11,7 @@ import {
 } from '@shared/turn-usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { exactCount, exactTurnCost, percent, tokens, turnCost } from '@renderer/lib/format'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 
@@ -53,6 +54,7 @@ export function TurnUsageTrigger({
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation('session')
+  const tokenUnit = useTokenUnit()
   const subscription = useTurnSubscription(usage, agentId, hostId)
   const totals = summarizeTurnUsage(usage)
   if (usage.models.length === 0 || totals.totalTokens <= 0) return null
@@ -60,7 +62,7 @@ export function TurnUsageTrigger({
   const hasCost = usage.costUsd !== null
   const triggerText = hasCost
     ? formatDisplayedCost(usage.costUsd!, subscription)
-    : t('turnUsage.tokensShort', { tokens: tokens(totals.totalTokens) })
+    : t('turnUsage.tokensShort', { tokens: tokens(totals.totalTokens, tokenUnit) })
   const triggerTitle = hasCost
     ? subscription
       ? `${formatDisplayedCost(usage.costUsd!, true, true)} · ${t('turnUsage.subscriptionNote')}`
@@ -103,6 +105,7 @@ export function TurnUsageBreakdown({
   subscription: boolean
 }) {
   const { t } = useTranslation('session')
+  const tokenUnit = useTokenUnit()
   const totals = summarizeTurnUsage(usage)
   const hasCost = usage.costUsd !== null
   const multiModel = usage.models.length > 1
@@ -133,7 +136,7 @@ export function TurnUsageBreakdown({
               className="ks-turn-usage__stat-value tabular"
               title={exactCount(totals.totalTokens)}
             >
-              {tokens(totals.totalTokens)}
+              {tokens(totals.totalTokens, tokenUnit)}
             </span>
           </div>
           <div className="ks-turn-usage__stat">
@@ -234,10 +237,11 @@ function ModelBreakdownSection({
 }
 
 function TokenRow({ label, value }: { label: string; value: number }) {
+  const tokenUnit = useTokenUnit()
   return (
     <div className="ks-turn-usage__row">
       <dt>{label}</dt>
-      <dd title={exactCount(value)}>{tokens(value)}</dd>
+      <dd title={exactCount(value)}>{tokens(value, tokenUnit)}</dd>
     </div>
   )
 }

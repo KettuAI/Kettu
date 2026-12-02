@@ -14,6 +14,7 @@ import {
   CODE_SIZES,
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
+  TOKEN_UNITS,
 } from '@shared/settings'
 import { CATALOG } from '@shared/settings-catalog'
 import { SettingsStore } from './settings'
@@ -2148,6 +2149,7 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       fromComputer: true,
       sidebar: 'today',
       limits: 'used',
+      tokenUnit: 'locale',
     })
     expect('antigravityLimitsOff' in loaded.get().usage).toBe(false)
     expect('antigravityLimitsOff' in hostSettings(loaded.get(), 'en').usage).toBe(false)
@@ -2159,7 +2161,12 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       usage: { fromComputer: true, antigravityLimitsOff: ['antigravity'] },
     } as Parameters<typeof withHostSettings>[1]
     const merged = withHostSettings(DEFAULT_SETTINGS, legacyPart)
-    expect(merged.usage).toEqual({ fromComputer: true, sidebar: 'today', limits: 'used' })
+    expect(merged.usage).toEqual({
+      fromComputer: true,
+      sidebar: 'today',
+      limits: 'used',
+      tokenUnit: 'locale',
+    })
     expect('antigravityLimitsOff' in merged.usage).toBe(false)
   })
 })
@@ -2405,6 +2412,63 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
           },
         }),
       ).toThrow()
+    }
+  })
+})
+
+describe('usage.tokenUnit setting (#3482)', () => {
+  it('defaults to locale for fresh and legacy files, loads valid values, and sanitizes invalid ones', async () => {
+    expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe('locale')
+
+    // Legacy files without tokenUnit fall back cleanly to locale.
+    await save({ version: 1, usage: { fromComputer: true, sidebar: 'cost' } })
+    const legacy = (await SettingsStore.load(dir)).get().usage
+    expect(legacy).toEqual({
+      fromComputer: true,
+      sidebar: 'cost',
+      limits: 'used',
+      tokenUnit: 'locale',
+    })
+
+    for (const unit of TOKEN_UNITS) {
+      await save({ version: 1, usage: { tokenUnit: unit } })
+      expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe(unit)
+    }
+
+    for (const bad of ['auto', 'metric', 'si', '', 1, null, {}]) {
+      await save({ version: 1, usage: { tokenUnit: bad } })
+      expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe('locale')
+    }
+  })
+
+  it('validates patches, persists updates, and keeps tokenUnit client-scoped during host sync', async () => {
+    const patch = validateSettingsPatch({ usage: { tokenUnit: 'kmb' } })
+    expect(patch).toEqual({ usage: { tokenUnit: 'kmb' } })
+    expect(mergeSettings(DEFAULT_SETTINGS, patch).usage.tokenUnit).toBe('kmb')
+
+    const store = await SettingsStore.load(dir)
+    store.update({ usage: { tokenUnit: 'kmb' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe('kmb')
+
+    // Client-scoped preference: stays out of hostSettingsPart and survives host sync.
+    expect('tokenUnit' in hostSettingsPart(store.get()).usage).toBe(false)
+    expect(splitSettingsPatch({ usage: { fromComputer: true, tokenUnit: 'kmb' } })).toEqual({
+      host: { usage: { fromComputer: true } },
+      client: { usage: { tokenUnit: 'kmb' } },
+    })
+
+    const hostWithLogs = mergeSettings(DEFAULT_SETTINGS, { usage: { fromComputer: true } })
+    const synced = withHostSettings(store.get(), hostSettingsPart(hostWithLogs))
+    expect(synced.usage).toEqual({
+      fromComputer: true,
+      sidebar: 'today',
+      limits: 'used',
+      tokenUnit: 'kmb',
+    })
+
+    for (const bad of ['auto', 'metric', '', 1, null, []]) {
+      expect(() => validateSettingsPatch({ usage: { tokenUnit: bad } })).toThrow()
     }
   })
 })

@@ -3,7 +3,9 @@ import { fileURLToPath } from 'node:url'
 import { PaintBoardIcon } from '@hugeicons/core-free-icons'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import enSettings from '@shared/locales/en/settings.json'
+import enUsage from '@shared/locales/en/usage.json'
 import zhSettings from '@shared/locales/zh-CN/settings.json'
+import zhUsage from '@shared/locales/zh-CN/usage.json'
 import { CODE_SIZES, DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import {
   hostSettingsPart,
@@ -874,5 +876,76 @@ describe('general.defaultAgent host routing in WebSettings (#3028)', () => {
     }
     expect(persisted.general?.language).toBe('zh-CN')
     expect(persisted.general?.defaultAgent).toBeUndefined()
+  })
+})
+
+describe('usage.tokenUnit WebSettings persistence, visibility and copy (#3482)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('defaults to locale, persists kmb in browser storage, survives host sync, and sanitizes invalid values', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 20)
+    expect(first.current().usage.tokenUnit).toBe('locale')
+
+    const updated = await first.update({ usage: { tokenUnit: 'kmb' } })
+    expect(updated.usage.tokenUnit).toBe('kmb')
+
+    const reloaded = new WebSettings(storage, 20)
+    expect(reloaded.current().usage.tokenUnit).toBe('kmb')
+
+    // Host sync updates fromComputer while preserving the browser's own tokenUnit preference.
+    const hostFile = structuredClone(DEFAULT_SETTINGS)
+    hostFile.usage.fromComputer = true
+    reloaded.takeHost(hostSettingsPart(hostFile))
+    expect(reloaded.current().usage.fromComputer).toBe(true)
+    expect(reloaded.current().usage.tokenUnit).toBe('kmb')
+
+    for (const bad of ['auto', 'metric', '', 1, null, {}]) {
+      const corrupt = memoryStorage({
+        'kettu.settings': JSON.stringify({ usage: { tokenUnit: bad } }),
+      })
+      expect(new WebSettings(corrupt, 20).current().usage.tokenUnit).toBe('locale')
+    }
+  })
+
+  it('keeps usage.token-unit visible in the web client settings', async () => {
+    vi.doMock('@renderer/lib/platform', () => ({
+      isHosted: false,
+      isWeb: true,
+    }))
+    const { webClusters } = await import('@renderer/features/settings/web-sections')
+    const usageSection: SectionDef = {
+      id: 'usage',
+      title: 'Usage',
+      description: 'Usage display',
+      icon: PaintBoardIcon,
+      rows: [
+        { id: 'from-computer', setting: 'usage.from-computer', render: () => null },
+        { id: 'sidebar', setting: 'usage.sidebar', render: () => null },
+        { id: 'token-unit', setting: 'usage.token-unit', render: () => null },
+      ],
+    }
+    const filtered = webClusters([[usageSection]])
+    expect(filtered[0]?.[0]?.rows.map((row) => row.id)).toEqual([
+      'from-computer',
+      'sidebar',
+      'token-unit',
+    ])
+  })
+
+  it('has complete English and Chinese copy for Usage display and token unit', () => {
+    expect(enUsage.settings.groups.display).toBe('Display')
+    expect(enUsage.settings.tokenUnit.name).toBe('Token unit')
+    expect(enUsage.settings.tokenUnit.locale).toBe('Follow language')
+    expect(enUsage.settings.tokenUnit.kmb).toBe('K / M / B')
+
+    expect(zhUsage.settings.groups.display).toBe('显示')
+    expect(zhUsage.settings.tokenUnit.name).toBe('Token 计量单位')
+    expect(zhUsage.settings.tokenUnit.locale).toBe('跟随语言')
+    expect(zhUsage.settings.tokenUnit.kmb).toBe('K / M / B')
   })
 })
