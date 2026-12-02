@@ -20,7 +20,7 @@ import {
 import type { ProxySettings } from '@shared/settings'
 import { version } from '../../package.json'
 import { AccountApi, accountBaseUrl, clientInfo } from '../main/account/service'
-import { accountFile, readAccount } from '../main/account/store'
+import { accountFile, loadAccountDeviceId, readAccount } from '../main/account/store'
 import { readJsonFile } from '../main/json-file'
 import { parseSettingsFile } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
@@ -601,15 +601,24 @@ async function account(kind: 'login' | 'logout', data: string): Promise<number> 
       ),
       file,
       cipher: NO_SYSTEM_ENCRYPTION,
-      clientInfo: async () =>
-        clientInfo({
+      clientInfo: async () => {
+        const [osRelease, deviceId] = await Promise.all([
+          nodeSystemReleaseForRun(),
+          loadAccountDeviceId(
+            data,
+            (message) => void process.stderr.write(`kettu: ${message}\n`),
+          ).catch(() => undefined),
+        ])
+        return clientInfo({
           kind: 'daemon',
           name: settings.remote.name ?? os.hostname(),
-          os: await nodeSystemReleaseForRun(),
+          os: osRelease,
           arch: process.arch,
           version,
           user: systemUser(),
-        }),
+          ...(deviceId ? { device_id: deviceId } : {}),
+        })
+      },
       write: out,
       error: (message: string) => void process.stderr.write(`kettu: ${message}\n`),
       signal: stop.signal,

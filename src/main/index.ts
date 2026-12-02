@@ -44,7 +44,7 @@ import {
   clientInfo,
   DEVICE_LIMIT,
 } from './account/service'
-import { accountFile } from './account/store'
+import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
@@ -822,18 +822,29 @@ async function start(): Promise<void> {
   } catch (error) {
     log.error(`Using the push gateway at ${PUSH_URL} instead`, error)
   }
+  const accountLog = createLogger('account')
+  const accountDeviceId = (): Promise<string | undefined> =>
+    loadAccountDeviceId(userDataPath, (message) => accountLog.warn(message)).catch(
+      (error: unknown) => {
+        accountLog.warn(`Could not load account device id: ${(error as Error).message}`)
+        return undefined
+      },
+    )
   const account = await Account.load({
     file: accountFile(userDataPath),
     api: new AccountApi(accountBase, accountFetch),
     cipher: identityCipher,
-    clientInfo: async () =>
-      clientInfo({
+    clientInfo: async () => {
+      const [osRelease, deviceId] = await Promise.all([systemReleaseForRun(), accountDeviceId()])
+      return clientInfo({
         kind: 'desktop',
         name: hostName(),
-        os: await systemReleaseForRun(),
+        os: osRelease,
         arch: process.arch,
         version: app.getVersion(),
-      }),
+        ...(deviceId ? { device_id: deviceId } : {}),
+      })
+    },
     deviceName: hostName,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
@@ -853,7 +864,7 @@ async function start(): Promise<void> {
       accountChanged()
       agentHost.pushMarketAccount(marketAccount())
     },
-    log: createLogger('account'),
+    log: accountLog,
   })
   const signedIn = (): boolean => account.status().state === 'signed-in'
   /** The active Kettu account id scoping artifact ownership and isolation, or null. */

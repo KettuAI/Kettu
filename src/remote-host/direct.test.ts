@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { connect, type Server, type Socket } from 'node:net'
+import { connect, createServer, type Server, type Socket } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -241,7 +241,10 @@ describe('DirectListener cleartext LAN HTTP web toggle', () => {
   function makeWebRoot(): string {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-direct-web-'))
     mkdirSync(path.join(dir, 'assets'), { recursive: true })
-    writeFileSync(path.join(dir, 'index.html'), '<!doctype html><html><body>kettu-lan</body></html>')
+    writeFileSync(
+      path.join(dir, 'index.html'),
+      '<!doctype html><html><body>kettu-lan</body></html>',
+    )
     return dir
   }
 
@@ -320,6 +323,98 @@ describe('DirectListener cleartext LAN HTTP web toggle', () => {
       expect(Array.from(receivedOnNoise[1]!)).toEqual([0xcc, 0xdd])
     } finally {
       rmSync(webRoot, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('DirectListener EADDRINUSE recovery after restart', () => {
+  it('automatically retries binding when the direct port is briefly held by a restarting process', async () => {
+    const blocker = createServer()
+    await new Promise<void>((resolve) => blocker.listen({ port: 0, host: '127.0.0.1' }, resolve))
+    const addr = blocker.address()
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP port')
+    const port = addr.port
+
+    const reportedAddresses: unknown[] = []
+    const direct = new DirectListener({
+      server: {
+        accept: () => {},
+        refusedOne: () => {},
+        setAddresses: (addresses) => reportedAddresses.push(addresses),
+        frameFile: async () => null,
+      },
+      changed: () => {},
+      log: () => {},
+      host: '127.0.0.1',
+      interfaces: () => ({
+        en0: [
+          {
+            address: '192.168.1.25',
+            netmask: '255.255.255.0',
+            family: 'IPv4',
+            mac: '00:00:00:00:00:00',
+            internal: false,
+            cidr: '192.168.1.25/24',
+          },
+        ],
+      }),
+      retryDelaysMs: [20, 40, 80],
+    })
+
+    try {
+      await direct.apply({ enabled: true, web: false, port, addresses: [] })
+      expect(direct.status).toEqual({ state: 'failed', port, reason: 'port_in_use' })
+
+      // Release the occupied port as the previous app instance finishes exiting.
+      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+
+      await expect.poll(() => direct.status.state, { timeout: 2_000 }).toBe('listening')
+      expect(direct.status).toEqual({
+        state: 'listening',
+        port,
+        addresses: [{ host: '192.168.1.25', port }],
+      })
+      expect(reportedAddresses[reportedAddresses.length - 1]).toEqual([
+        { host: '192.168.1.25', port },
+      ])
+    } finally {
+      direct.stop()
+      blocker.close()
+    }
+  })
+
+  it('re-attempts binding on checkAddresses after transient retries are exhausted', async () => {
+    const blocker = createServer()
+    await new Promise<void>((resolve) => blocker.listen({ port: 0, host: '127.0.0.1' }, resolve))
+    const addr = blocker.address()
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP port')
+    const port = addr.port
+
+    const direct = new DirectListener({
+      server: {
+        accept: () => {},
+        refusedOne: () => {},
+        setAddresses: () => {},
+        frameFile: async () => null,
+      },
+      changed: () => {},
+      log: () => {},
+      host: '127.0.0.1',
+      interfaces: () => ({}),
+      retryDelaysMs: [],
+    })
+
+    try {
+      await direct.apply({ enabled: true, web: false, port, addresses: [] })
+      expect(direct.status).toEqual({ state: 'failed', port, reason: 'port_in_use' })
+
+      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+      direct.checkAddresses()
+
+      await expect.poll(() => direct.status.state, { timeout: 2_000 }).toBe('listening')
+    } finally {
+      direct.stop()
+      blocker.close()
     }
   })
 })

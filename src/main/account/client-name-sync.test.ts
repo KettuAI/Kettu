@@ -6,7 +6,14 @@ import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { Account } from './index'
 import { AccountApi, type AccountFetch } from './service'
-import { accountFile, readAccount, writeAccount } from './store'
+import {
+  accountDeviceIdFile,
+  accountFile,
+  loadAccountDeviceId,
+  readAccount,
+  removeAccount,
+  writeAccount,
+} from './store'
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -139,7 +146,12 @@ describe('Account client display name sync', () => {
       {
         authorization: 'Bearer access-1',
         contentType: 'application/json',
-        body: { name: 'company-windows' },
+        body: {
+          name: 'company-windows',
+          version: '0.1.42',
+          os: 'Windows 11',
+          arch: 'x64',
+        },
       },
     ])
 
@@ -153,18 +165,29 @@ describe('Account client display name sync', () => {
     deviceName = 'home-workstation'
     await account.syncClientName()
     expect(patches).toHaveLength(2)
-    expect(patches[1]?.body).toEqual({ name: 'home-workstation' })
+    expect(patches[1]?.body).toEqual({
+      name: 'home-workstation',
+      version: '0.1.42',
+      os: 'Windows 11',
+      arch: 'x64',
+    })
 
     // Reverting back to default hostname sends another PATCH.
     deviceName = 'DESKTOP-0N667TT'
     await account.syncClientName()
     expect(patches).toHaveLength(3)
-    expect(patches[2]?.body).toEqual({ name: 'DESKTOP-0N667TT' })
+    expect(patches[2]?.body).toEqual({
+      name: 'DESKTOP-0N667TT',
+      version: '0.1.42',
+      os: 'Windows 11',
+      arch: 'x64',
+    })
   })
 
-  it('skips redundant PATCH when GET /api/v1/me/clients already reports the same current client name', async () => {
+  it('skips redundant PATCH when GET /api/v1/me/clients already matches name, version, and os, and patches when version changed after upgrade', async () => {
     const patches: unknown[] = []
     let currentServerName = 'company-windows'
+    let currentServerVersion = '0.1.42'
 
     const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
       const path = new URL(url).pathname
@@ -179,6 +202,7 @@ describe('Account client display name sync', () => {
               kind: 'desktop',
               name: currentServerName,
               os: 'Windows 11',
+              version: currentServerVersion,
               lastUsedAt: new Date(now).toISOString(),
               current: true,
             },
@@ -197,11 +221,32 @@ describe('Account client display name sync', () => {
     await account.syncClientName()
     expect(patches).toEqual([])
 
-    // If the server still reports an older name, syncClientName patches it once.
-    currentServerName = 'DESKTOP-0N667TT'
+    // If the server still reports an older version (e.g. 0.1.35 -> 0.1.42 upgrade), sync patches in place.
+    currentServerVersion = '0.1.35'
     await account.clients()
     await account.syncClientName()
-    expect(patches).toEqual([{ name: 'company-windows' }])
+    expect(patches).toEqual([
+      {
+        name: 'company-windows',
+        version: '0.1.42',
+        os: 'Windows 11',
+        arch: 'x64',
+      },
+    ])
+
+    // If the server still reports an older name on a fresh check, sync patches it again.
+    currentServerName = 'DESKTOP-0N667TT'
+    currentServerVersion = '0.1.42'
+    const upgraded = await loadAccount(fetchMock, { deviceName: () => 'company-windows' })
+    await upgraded.clients()
+    await upgraded.syncClientName()
+    expect(patches).toHaveLength(2)
+    expect(patches[1]).toEqual({
+      name: 'company-windows',
+      version: '0.1.42',
+      os: 'Windows 11',
+      arch: 'x64',
+    })
   })
 
   it('coalesces concurrent renames in order and converges to the latest name', async () => {
@@ -402,5 +447,76 @@ describe('Account client display name sync', () => {
     const account = await loadAccount(fetchMock, { deviceName: () => 'company-windows' })
     await account.syncClientName()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('persists a stable installation deviceId across sign-out and sends it in sign-in and metadata sync', async () => {
+    const deviceId = await loadAccountDeviceId(dir)
+    expect(deviceId).toMatch(/^[A-Za-z0-9_-]{16,64}$/)
+    expect(accountDeviceIdFile(dir)).toContain('device-id.json')
+
+    // Removing account.json (as after sign-out or keychain reset) preserves the same deviceId.
+    await removeAccount(file)
+    expect(await loadAccountDeviceId(dir)).toBe(deviceId)
+
+    const patches: unknown[] = []
+    let browserUrl = ''
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        return json({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 3600 })
+      }
+      if (path === '/api/v1/me') {
+        return json({
+          account: { id: 'acct-1', email: 'acct-1@example.com', name: 'Me', avatarUrl: null },
+          subscription: { status: 'active' },
+        })
+      }
+      if (path === '/api/v1/me/clients/current' && init.method === 'PATCH') {
+        patches.push(JSON.parse(String(init.body)))
+        return json({ ok: true })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock, {
+      deviceName: () => 'MacBook-Pro.local',
+      clientInfo: async () => ({
+        kind: 'desktop',
+        name: 'MacBook-Pro.local',
+        os: 'macOS 27.0.0',
+        arch: 'arm64',
+        version: '0.1.39',
+        device_id: await loadAccountDeviceId(dir),
+      }),
+      openBrowser: async (url) => {
+        browserUrl = url
+      },
+    })
+
+    await account.signIn()
+    const authUrl = new URL(browserUrl)
+    expect(JSON.parse(authUrl.searchParams.get('client_info')!)).toMatchObject({
+      kind: 'desktop',
+      name: 'MacBook-Pro.local',
+      version: '0.1.39',
+      device_id: deviceId,
+    })
+
+    const redirectUri = authUrl.searchParams.get('redirect_uri')!
+    const state = authUrl.searchParams.get('state')!
+    const callback = await fetch(`${redirectUri}?code=auth-code-2&state=${state}`, {
+      redirect: 'manual',
+    })
+    expect(callback.status).toBe(302)
+    await vi.waitFor(() => {
+      expect(patches).toHaveLength(1)
+    })
+    expect(patches[0]).toEqual({
+      name: 'MacBook-Pro.local',
+      version: '0.1.39',
+      os: 'macOS 27.0.0',
+      arch: 'arm64',
+      deviceId,
+    })
   })
 })

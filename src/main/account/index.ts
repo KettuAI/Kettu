@@ -24,7 +24,9 @@ import {
   isTransientRefreshError,
   newPkce,
   newState,
+  normalizeClientField,
   normalizeClientName,
+  normalizeDeviceId,
   REFRESH_FAILURE_COOLDOWN_MS,
   retryRefresh,
   signedOutReason,
@@ -87,6 +89,24 @@ class SignedOut extends Error {}
 /** The refresh token could not be decrypted, as in a data folder copied from another computer. */
 class TokenUnreadable extends Error {}
 
+interface ClientMetadataTarget {
+  generation: number
+  accountId: string
+  name: string
+  version: string | null
+  os: string | null
+  arch: string | null
+  deviceId: string | null
+}
+
+interface ReportedClientState {
+  generation: number
+  accountId: string
+  name: string
+  version: string | null
+  os: string | null
+}
+
 /** A call that needs the Kettu account found the client signed out, or the service ended it. */
 export class NotSignedIn extends Error {
   constructor() {
@@ -122,13 +142,15 @@ export class Account {
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
   private stopped = false
-  /** Last display name confirmed for the active sign-in generation (from PATCH or GET clients). */
-  private syncedClientName: { generation: number; accountId: string; name: string } | null = null
-  private desiredClientName: { generation: number; accountId: string; name: string } | null = null
-  private inFlightClientName: { generation: number; accountId: string; name: string } | null = null
-  private syncingClientName: Promise<void> | null = null
-  private clientNameSyncUnsupportedGeneration: number | null = null
-  private clientNameSyncVersion = 0
+  /** Last client metadata confirmed by PATCH for the active sign-in generation. */
+  private syncedClientMetadata: ClientMetadataTarget | null = null
+  /** Last current client metadata observed from `GET /api/v1/me/clients`. */
+  private reportedClientState: ReportedClientState | null = null
+  private desiredClientMetadata: ClientMetadataTarget | null = null
+  private inFlightClientMetadata: ClientMetadataTarget | null = null
+  private syncingClientMetadata: Promise<void> | null = null
+  private clientMetadataSyncUnsupportedGeneration: number | null = null
+  private clientMetadataSyncVersion = 0
   private readonly now: () => number
   private readonly client: string
 
@@ -414,7 +436,7 @@ export class Account {
   async clients(): Promise<AccountClient[]> {
     const generation = this.generation
     const accountId = this.stored?.profile.id ?? null
-    const syncVersion = this.clientNameSyncVersion
+    const syncVersion = this.clientMetadataSyncVersion
     const list = await this.withAccessToken(
       (token) => this.options.api.clients(token),
       (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
@@ -422,52 +444,67 @@ export class Account {
     if (
       accountId &&
       generation === this.generation &&
-      syncVersion === this.clientNameSyncVersion &&
+      syncVersion === this.clientMetadataSyncVersion &&
       this.stored?.profile.id === accountId
     ) {
       const current = list.find((client) => client.current)
-      const reported = current ? normalizeClientName(current.name) : null
-      if (reported) {
-        this.syncedClientName = { generation, accountId, name: reported }
+      const reportedName = current ? normalizeClientName(current.name) : null
+      if (current && reportedName) {
+        this.reportedClientState = {
+          generation,
+          accountId,
+          name: reportedName,
+          version: normalizeClientField(current.version),
+          os: normalizeClientField(current.os),
+        }
       }
     }
     return list
   }
 
   /**
-   * Syncs this computer's effective display name to the account service
-   * (`PATCH /api/v1/me/clients/current`), deduplicating identical `(accountId, name)` pairs and
-   * degrading quietly when the service is older or unreachable.
+   * Syncs this computer's effective display name, app version, OS, arch, and installation deviceId
+   * to the account service (`PATCH /api/v1/me/clients/current`), deduplicating identical metadata
+   * snapshots and degrading quietly when the service is older or unreachable.
    */
   async syncClientName(name?: string): Promise<void> {
     if (this.stopped || !this.stored || this.signingIn || !this.options.cloud()) return
-    const raw = name ?? this.options.deviceName?.()
-    const normalized = raw ? normalizeClientName(raw) : null
-    if (!normalized) return
     const generation = this.generation
     const accountId = this.stored.profile.id
-    if (this.clientNameSyncUnsupportedGeneration === generation) return
-    const target = { generation, accountId, name: normalized }
-    if (this.sameClientName(this.syncedClientName, target)) return
+    if (this.clientMetadataSyncUnsupportedGeneration === generation) return
+    const target = await this.resolveClientMetadata(generation, accountId, name)
+    if (!target) return
     if (
-      this.syncingClientName &&
-      this.desiredClientName === null &&
-      this.sameClientName(this.inFlightClientName, target)
+      this.stopped ||
+      !this.stored ||
+      this.signingIn ||
+      !this.options.cloud() ||
+      this.generation !== generation ||
+      this.stored.profile.id !== accountId ||
+      this.clientMetadataSyncUnsupportedGeneration === generation
     ) {
-      await this.syncingClientName
       return
     }
-    this.desiredClientName = target
-    if (this.syncingClientName) {
-      await this.syncingClientName
+    if (this.isClientMetadataSynced(target)) return
+    if (
+      this.syncingClientMetadata &&
+      this.desiredClientMetadata === null &&
+      this.sameClientMetadata(this.inFlightClientMetadata, target)
+    ) {
+      await this.syncingClientMetadata
       return
     }
-    const run = this.drainClientNameSync()
-    this.syncingClientName = run
+    this.desiredClientMetadata = target
+    if (this.syncingClientMetadata) {
+      await this.syncingClientMetadata
+      return
+    }
+    const run = this.drainClientMetadataSync()
+    this.syncingClientMetadata = run
     try {
       await run
     } finally {
-      if (this.syncingClientName === run) this.syncingClientName = null
+      if (this.syncingClientMetadata === run) this.syncingClientMetadata = null
     }
   }
 
@@ -836,29 +873,78 @@ export class Account {
   }
 
   private resetClientNameSync(): void {
-    this.syncedClientName = null
-    this.desiredClientName = null
-    this.inFlightClientName = null
-    this.clientNameSyncUnsupportedGeneration = null
-    this.clientNameSyncVersion++
+    this.syncedClientMetadata = null
+    this.reportedClientState = null
+    this.desiredClientMetadata = null
+    this.inFlightClientMetadata = null
+    this.clientMetadataSyncUnsupportedGeneration = null
+    this.clientMetadataSyncVersion++
   }
 
-  private sameClientName(
-    a: { generation: number; accountId: string; name: string } | null,
-    b: { generation: number; accountId: string; name: string },
-  ): boolean {
+  private async resolveClientMetadata(
+    generation: number,
+    accountId: string,
+    nameOverride?: string,
+  ): Promise<ClientMetadataTarget | null> {
+    let info: ClientInfo | null = null
+    try {
+      info = await this.options.clientInfo()
+    } catch {
+      // Ignore clientInfo lookup errors and fall back to deviceName.
+    }
+    const rawName = nameOverride ?? this.options.deviceName?.() ?? info?.name
+    const name = rawName ? normalizeClientName(rawName) : null
+    if (!name) return null
+    return {
+      generation,
+      accountId,
+      name,
+      version: normalizeClientField(info?.version),
+      os: normalizeClientField(info?.os),
+      arch: normalizeClientField(info?.arch),
+      deviceId: normalizeDeviceId(info?.device_id),
+    }
+  }
+
+  private sameClientMetadata(a: ClientMetadataTarget | null, b: ClientMetadataTarget): boolean {
     return (
       a !== null &&
       a.generation === b.generation &&
       a.accountId === b.accountId &&
-      a.name === b.name
+      a.name === b.name &&
+      a.version === b.version &&
+      a.os === b.os &&
+      a.arch === b.arch &&
+      a.deviceId === b.deviceId
     )
   }
 
-  private async drainClientNameSync(): Promise<void> {
-    while (this.desiredClientName) {
-      const target = this.desiredClientName
-      this.desiredClientName = null
+  private isClientMetadataSynced(target: ClientMetadataTarget): boolean {
+    if (this.sameClientMetadata(this.syncedClientMetadata, target)) return true
+    const reported = this.reportedClientState
+    if (!reported) return false
+    // When an installation deviceId needs to be bound on the server, always send one PATCH per
+    // sign-in generation because `GET /api/v1/me/clients` does not expose `deviceId`.
+    if (target.deviceId !== null) return false
+    if (reported.generation !== target.generation || reported.accountId !== target.accountId) {
+      return false
+    }
+    if (reported.name !== target.name) return false
+    if (reported.os !== null && target.os !== null && reported.os !== target.os) return false
+    if (
+      reported.version !== null &&
+      target.version !== null &&
+      reported.version !== target.version
+    ) {
+      return false
+    }
+    return true
+  }
+
+  private async drainClientMetadataSync(): Promise<void> {
+    while (this.desiredClientMetadata) {
+      const target = this.desiredClientMetadata
+      this.desiredClientMetadata = null
       if (
         this.stopped ||
         !this.stored ||
@@ -866,20 +952,34 @@ export class Account {
         !this.options.cloud() ||
         this.generation !== target.generation ||
         this.stored.profile.id !== target.accountId ||
-        this.clientNameSyncUnsupportedGeneration === target.generation
+        this.clientMetadataSyncUnsupportedGeneration === target.generation
       ) {
         return
       }
-      if (this.sameClientName(this.syncedClientName, target)) continue
-      this.inFlightClientName = target
-      this.clientNameSyncVersion++
+      if (this.isClientMetadataSynced(target)) continue
+      this.inFlightClientMetadata = target
+      this.clientMetadataSyncVersion++
       try {
         await this.withAccessToken(
-          (token) => this.options.api.updateCurrentClientName(token, target.name),
+          (token) =>
+            this.options.api.updateCurrentClient(token, {
+              name: target.name,
+              ...(target.version ? { version: target.version } : {}),
+              ...(target.os ? { os: target.os } : {}),
+              ...(target.arch ? { arch: target.arch } : {}),
+              ...(target.deviceId ? { deviceId: target.deviceId } : {}),
+            }),
           (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
         )
         if (this.generation === target.generation && this.stored?.profile.id === target.accountId) {
-          this.syncedClientName = target
+          this.syncedClientMetadata = target
+          this.reportedClientState = {
+            generation: target.generation,
+            accountId: target.accountId,
+            name: target.name,
+            version: target.version,
+            os: target.os,
+          }
         }
       } catch (error) {
         if (error instanceof NotSignedIn || error instanceof SignedOut) return
@@ -888,16 +988,16 @@ export class Account {
           (error.status === 404 || error.status === 405)
         ) {
           if (this.generation === target.generation) {
-            this.clientNameSyncUnsupportedGeneration = target.generation
+            this.clientMetadataSyncUnsupportedGeneration = target.generation
           }
           this.options.log.debug(
-            `Account service does not support client name sync (${error.status})`,
+            `Account service does not support client metadata sync (${error.status})`,
           )
           return
         }
-        this.options.log.warn(`Could not sync client display name: ${(error as Error).message}`)
+        this.options.log.warn(`Could not sync client metadata: ${(error as Error).message}`)
       } finally {
-        if (this.inFlightClientName === target) this.inFlightClientName = null
+        if (this.inFlightClientMetadata === target) this.inFlightClientMetadata = null
       }
     }
   }

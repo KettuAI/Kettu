@@ -40,6 +40,7 @@ const UPLOAD_TIMEOUT_MS = 5 * 60_000
 const EXPIRY_MARGIN_MS = 60_000
 const MAX_NAME = 100
 const MAX_FIELD = 40
+const DEVICE_ID = /^[A-Za-z0-9_-]{16,64}$/
 
 export type AccountFetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -52,6 +53,17 @@ export interface ClientInfo {
   version: string | null
   /** The system user signing in, which the daemon's confirm page names. */
   user?: string
+  /** Optional stable installation identifier used to deduplicate re-sign-ins from this device. */
+  device_id?: string
+}
+
+/** Optional metadata fields sent to `PATCH /api/v1/me/clients/current`. */
+export interface CurrentClientPatch {
+  name?: string
+  version?: string | null
+  os?: string | null
+  arch?: string | null
+  deviceId?: string | null
 }
 
 /**
@@ -70,9 +82,31 @@ export function normalizeClientName(name: string): string | null {
   return kept || null
 }
 
+/** Trims and strips control characters from a short client metadata field (version, os, arch). */
+export function normalizeClientField(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  let kept = ''
+  for (const char of value.trim()) {
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue
+    if (kept.length + char.length > MAX_FIELD) break
+    kept += char
+  }
+  kept = kept.trim()
+  return kept || null
+}
+
+/** Returns a valid installation device identifier, or null when absent or malformed. */
+export function normalizeDeviceId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return DEVICE_ID.test(trimmed) ? trimmed : null
+}
+
 /** Cuts each field to what the service takes. */
 export function clientInfo(info: ClientInfo): ClientInfo {
   const cut = (text: string, max: number): string => text.trim().slice(0, max) || 'unknown'
+  const deviceId = normalizeDeviceId(info.device_id)
   return {
     kind: info.kind,
     name: cut(info.name, MAX_NAME),
@@ -80,6 +114,7 @@ export function clientInfo(info: ClientInfo): ClientInfo {
     arch: cut(info.arch, MAX_FIELD),
     version: info.version ? info.version.slice(0, MAX_FIELD) : null,
     ...(info.user?.trim() ? { user: cut(info.user, MAX_FIELD) } : {}),
+    ...(deviceId ? { device_id: deviceId } : {}),
   }
 }
 
@@ -108,6 +143,8 @@ export interface AccountClient {
   name: string
   /** The system it said it runs, as "macOS 26.1". */
   os: string
+  /** The Kettu version it last reported, or null when unreported. */
+  version?: string | null
   /** When it last used its sign-in, in Unix milliseconds. */
   lastUsedAt: number
   /** It is the client that asked. */
@@ -138,6 +175,10 @@ function clientOf(value: unknown): AccountClient | null {
   if (!client || !isText(client.id) || !CLIENT_KINDS.includes(client.kind as string)) return null
   const name = typeof client.name === 'string' ? client.name.slice(0, MAX_NAME) : ''
   const os = typeof client.os === 'string' ? client.os.slice(0, MAX_FIELD) : ''
+  const version =
+    typeof client.version === 'string' && client.version.trim().length > 0
+      ? client.version.trim().slice(0, MAX_FIELD)
+      : null
   const lastUsedAt = typeof client.lastUsedAt === 'string' ? Date.parse(client.lastUsedAt) : NaN
   if (!Number.isFinite(lastUsedAt)) return null
   return {
@@ -145,6 +186,7 @@ function clientOf(value: unknown): AccountClient | null {
     kind: client.kind as AccountClient['kind'],
     name,
     os,
+    ...(version !== null ? { version } : {}),
     lastUsedAt,
     current: client.current === true,
   }
@@ -373,18 +415,33 @@ export class AccountApi {
       .filter((client): client is AccountClient => client !== null)
   }
 
-  /** Updates this signed-in client's display name at the account service. */
-  async updateCurrentClientName(accessToken: string, name: string): Promise<void> {
-    const normalized = normalizeClientName(name)
-    if (!normalized) return
+  /** Updates this signed-in client's metadata (name, version, os, arch, deviceId) at the account service. */
+  async updateCurrentClient(accessToken: string, patch: CurrentClientPatch): Promise<void> {
+    const payload: Record<string, string> = {}
+    const name = patch.name !== undefined ? normalizeClientName(patch.name) : null
+    if (name) payload.name = name
+    const version = normalizeClientField(patch.version)
+    if (version) payload.version = version
+    const os = normalizeClientField(patch.os)
+    if (os) payload.os = os
+    const arch = normalizeClientField(patch.arch)
+    if (arch) payload.arch = arch
+    const deviceId = normalizeDeviceId(patch.deviceId)
+    if (deviceId) payload.deviceId = deviceId
+    if (Object.keys(payload).length === 0) return
     await this.request('/api/v1/me/clients/current', {
       method: 'PATCH',
       headers: {
         authorization: `Bearer ${accessToken}`,
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ name: normalized }),
+      body: JSON.stringify(payload),
     })
+  }
+
+  /** Updates this signed-in client's display name at the account service. */
+  async updateCurrentClientName(accessToken: string, name: string): Promise<void> {
+    await this.updateCurrentClient(accessToken, { name })
   }
 
   /** 以当前已登录客户端的身份为一台 daemon 代签发独立的 `kettu-daemon` 凭证。 */
