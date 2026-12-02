@@ -135,6 +135,11 @@ export interface ConnectionHooks {
   ignored(sessionId: string | null, what: string): void
   /** The agent refused its signed-in account as one its vendor moved to another harness. */
   accountRefused?(): void
+  /**
+   * Whether the agent's account currently has busy sessions that make spawning auxiliary CLI
+   * probes (e.g. `agy -p /skills`) unsafe.
+   */
+  isBusy?(): boolean
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 

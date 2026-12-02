@@ -2036,6 +2036,7 @@ export class SessionManager {
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
+      busySessions: (agentId) => this.busyCount(agentId),
       agentExited: (agentId, info) => this.agentExited(agentId, info),
       signedIn: (agentId) => this.agentSignedIn(agentId),
       accountChanged: (agentId) => this.accountChanged(agentId),
@@ -2239,6 +2240,54 @@ export class SessionManager {
     for (const live of this.live.values()) {
       if (!includePrepared && live.prepared) continue
       if (live.record.agentId === agentId && CONNECTED.has(live.thread.session.status)) count++
+    }
+    return count
+  }
+
+  /**
+   * Whether `live` currently has active work (a running turn, pending user prompt/approval,
+   * background command/timer, or running/waiting subagent).
+   */
+  private isSessionBusy(live: Live): boolean {
+    if (live.closing && !live.connection && !live.turn && !live.agentTurn) return false
+    if (
+      live.prepared &&
+      !live.turn &&
+      !live.agentTurn &&
+      !live.background &&
+      live.scheduled === 0 &&
+      waitingCount(live) === 0
+    ) {
+      return false
+    }
+    const { status, waitingBackground, background } = live.thread.session
+    if (WORKING_STATUSES.has(status)) return true
+    if (live.turn !== null || live.agentTurn) return true
+    if (live.opening || live.attaching || live.rewinding) return true
+    if (waitingCount(live) > 0) return true
+    if (live.background || live.scheduled > 0 || waitingBackground === true) return true
+    if ((background ?? []).some((task) => task.status === 'running')) return true
+    if (this.sideRuns.has(live.id)) return true
+    if (live.record.origin === 'subagent') {
+      return live.childRunning
+    }
+    if (this.workingSubagents(live).length > 0) return true
+    for (const record of this.descendants(live.id, 'subagent')) {
+      const child = this.live.get(record.id)
+      if (child && waitingCount(child) > 0) return true
+    }
+    return false
+  }
+
+  private busyCount(agentId: AgentId): number {
+    let count = 0
+    for (const live of this.live.values()) {
+      if (live.record.agentId !== agentId) continue
+      // Subagents attached to a live root are evaluated via `workingSubagents(root)` so the
+      // parent's authoritative `backgroundListed` list prevents stale subagent state from pinning
+      // busy forever; only evaluate orphaned subagents on their own.
+      if (live.record.origin === 'subagent' && this.rootOf(live) !== null) continue
+      if (this.isSessionBusy(live)) count++
     }
     return count
   }
@@ -5909,6 +5958,9 @@ export class SessionManager {
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
     if ('status' in next) this.refreshRelease(live)
+    else if ('background' in next || 'waitingBackground' in next) {
+      this.deps.agents.sessionActivityChanged?.(live.record.agentId)
+    }
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next)) this.touch(live.id)
   }
@@ -11494,6 +11546,7 @@ export class SessionManager {
 
   /** Arms the release of the session `from` belongs to, from when it became idle and hidden. */
   private refreshRelease(from: Live): void {
+    this.deps.agents.sessionActivityChanged?.(from.record.agentId)
     const live = this.rootOf(from)
     if (!live) return
     this.showStillRunning(live)
@@ -14935,6 +14988,7 @@ export class SessionManager {
     if (live.thread.session.waitingBackground) this.update(live, { waitingBackground: false })
     live.activity.clear()
     this.clearPermissions(live, 'cancelled', true)
+    this.deps.agents.sessionActivityChanged?.(live.record.agentId)
     const byAgent = live.archiveAfterTurn
     if (byAgent !== null) {
       live.archiveAfterTurn = null
@@ -16631,6 +16685,7 @@ export class SessionManager {
       })
     }
     this.showStillRunning(live)
+    this.deps.agents.sessionActivityChanged?.(live.record.agentId)
   }
 
   /** Ephemeral extension UI belongs to the live agent process and clears on teardown. */

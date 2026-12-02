@@ -198,6 +198,65 @@ describe('agy-context', () => {
     expect(result.mcpServers).toEqual([])
   })
 
+  it('skips spawning agy -p /skills while busy, falls back to disk scan, and probes CLI once idle', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'agy-ctx-busy-'))
+    tempDirs.push(root)
+    const home = path.join(root, 'home')
+    const cwd = path.join(root, 'repo')
+    await mkdir(path.join(home, '.agents', 'skills', 'disk-skill'), { recursive: true })
+    await writeFile(
+      path.join(home, '.agents', 'skills', 'disk-skill', 'SKILL.md'),
+      '---\nname: disk-skill\ndescription: Scanned from disk while busy\n---\nBody',
+    )
+
+    let busy = true
+    const run = vi.fn(async () =>
+      finished(
+        JSON.stringify({
+          status: 'SUCCESS',
+          command: {
+            name: 'skills',
+            data: {
+              skills: [
+                {
+                  name: 'cli-skill',
+                  description: 'Returned by agy -p /skills once idle',
+                  path: '/home/.agents/skills/cli-skill/SKILL.md',
+                  model_invocable: true,
+                },
+              ],
+            },
+          },
+        }),
+      ),
+    )
+
+    const estimator = new AgyContextEstimator({
+      program: 'agy',
+      home,
+      run,
+      now: () => 10_000,
+      canSpawnCli: () => !busy,
+    })
+
+    // While busy, skip spawning `agy -p /skills` and fall back to scanning disk.
+    const duringBusy = await estimator.read(cwd, [])
+    expect(run).not.toHaveBeenCalled()
+    expect(duringBusy.skills).toEqual([{ name: 'disk-skill', tokens: expect.any(Number) }])
+
+    // Once idle, the uncached fallback lets the next read query the CLI and cache it.
+    busy = false
+    const afterIdle = await estimator.read(cwd, [])
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(afterIdle.skills).toEqual([{ name: 'cli-skill', tokens: expect.any(Number) }])
+
+    // Subsequent reads while busy reuse the cached CLI result without spawning `agy`.
+    busy = true
+    const cachedBusy = await estimator.read(cwd, [])
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(cachedBusy.skills).toEqual([{ name: 'cli-skill', tokens: expect.any(Number) }])
+  })
+
   it('将本地 gen_metadata 的 10 类上下文构成映射为 Kettu ContextBreakdown 并拆分 MCP 工具', () => {
     const breakdown = mapAgyContextBreakdown(
       {
