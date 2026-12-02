@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { Kbd } from '@renderer/components/ui/kbd'
+import { FILL, Turning } from '@renderer/components/ui/turning'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/utils'
 
@@ -9,11 +10,30 @@ export function PaneIcon({
   icon,
   size = 15,
   className,
+  spin,
 }: {
   icon: IconSvgElement
   size?: number
   className?: string
+  /** A class whose animation turns the glyph. */
+  spin?: string
 }) {
+  if (spin) {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden
+        className={cn('shrink-0', className)}
+      >
+        <Turning spin={spin}>
+          <HugeiconsIcon icon={icon} strokeWidth={1.9} style={FILL} />
+        </Turning>
+      </svg>
+    )
+  }
   return (
     <HugeiconsIcon
       icon={icon}

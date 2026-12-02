@@ -440,10 +440,6 @@
   pointer-events: none;
   user-select: none;
 }
-/* Written, the hidden dots stop instead of looping on; their loop is set inline. */
-.ks-answer .ui-ansc:is([data-phase='done'], [data-phase='stopped']) [data-turn-dots] > span {
-  animation: none !important;
-}
 .ks-answer .ui-ansc__answer {
   font-size: inherit;
   line-height: inherit;
@@ -3400,11 +3396,11 @@
   opacity: 0;
   transform: scale(0.8);
 }
+/* The waiting beat stops while pointed at and holds still out of view at the thread's end, as the
+   phase loops do in jump-to-latest.tsx. */
 .ks-jump:is(:hover, :focus-visible) circle[data-cell] {
   animation: none !important;
 }
-/* Out of view at the thread's end, the button's dots hold still instead of animating unseen; the
-   inline animation sets its own play state, so this one must outrank it. */
 .ks-jump[data-active='false'] circle[data-cell] {
   animation-play-state: paused !important;
 }

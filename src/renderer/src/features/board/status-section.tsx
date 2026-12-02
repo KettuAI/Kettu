@@ -359,7 +359,7 @@ export function BoardStatusRow({
           <PaneIcon
             icon={classified.icon}
             size={13}
-            className={cn(classified.spin && 'kb-icon-spin')}
+            spin={classified.spin ? 'kb-icon-spin' : undefined}
           />
         }
         iconTone={markTone}

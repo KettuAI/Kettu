@@ -386,7 +386,7 @@ export function BoardContent({
                 <PaneIcon
                   icon={RefreshIcon}
                   size={13}
-                  className={fetching ? 'kb-icon-spin' : undefined}
+                  spin={fetching ? 'kb-icon-spin' : undefined}
                 />
               </button>
             ) : undefined

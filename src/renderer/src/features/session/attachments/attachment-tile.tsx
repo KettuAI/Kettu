@@ -96,7 +96,7 @@ export function AttachmentTile({
               {failed ? (
                 <Glyph icon={Alert02Icon} className="size-4" />
               ) : adding ? (
-                <Spinner className="size-4 animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)" />
+                <Spinner className="size-4" />
               ) : view.kind === 'text' ? (
                 <Glyph icon={File02Icon} className="size-4" />
               ) : (
