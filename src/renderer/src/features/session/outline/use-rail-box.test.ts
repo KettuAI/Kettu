@@ -533,6 +533,7 @@ describe('MessageOutline column resize visibility', () => {
       root.render(
         createElement(MessageOutline, {
           sessionId: 's-1',
+          working: false,
           viewport,
           content,
           jumps: { reveal: vi.fn().mockResolvedValue(undefined), hold: vi.fn() },
