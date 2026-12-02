@@ -837,7 +837,9 @@ export class SessionRouter {
   private killChild(child: Child): void {
     if (child.exited || !child.proc.pid) return
     if (process.platform === 'win32') {
-      const killer = spawn('taskkill', ['/PID', String(child.proc.pid), '/T', '/F'], {
+      const root = process.env.SystemRoot
+      const taskkill = root ? path.win32.join(root, 'System32', 'taskkill.exe') : 'taskkill'
+      const killer = spawn(taskkill, ['/PID', String(child.proc.pid), '/T', '/F'], {
         stdio: 'ignore',
         windowsHide: true,
       })

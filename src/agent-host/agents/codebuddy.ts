@@ -11,6 +11,11 @@ export const CODEBUDDY: AgentDefinition = {
     package: '@tencent-ai/codebuddy-code',
     command: 'codebuddy',
     args: ['--acp'],
+    // CodeBuddy Code's ACP server keeps a single active session, admission slot, and prompt loop
+    // per connection: concurrent session/new or session/load overwrites its admission deferred and
+    // times out after 120 s, and opening a second session mid-turn disrupts the running prompt.
+    // Run each session in its own process via the session router (staying in the home directory).
+    perSession: true,
   },
   install: {
     hint: 'detect.hint.node',

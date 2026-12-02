@@ -173,6 +173,7 @@ import {
   type AgyAutoAllow,
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
+import { fromCodebuddy } from './codebuddy-tools'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import {
   DELETE_AGAIN_MS,
@@ -1038,6 +1039,10 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId === 'goose'
   }
 
+  private get codebuddy(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'codebuddy'
+  }
+
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
       if (this.agy && update.sessionUpdate === 'available_commands_update') {
@@ -1070,9 +1075,11 @@ export class AcpConnection implements AgentConnection {
     }
     const shaped = this.agy
       ? fromAgy(throughGateway(update))
-      : this.naming === 'code'
-        ? fromCodeMode(update)
-        : update
+      : this.codebuddy
+        ? fromCodebuddy(update, ctx)
+        : this.naming === 'code'
+          ? fromCodeMode(update)
+          : update
     const call = ownCall(shaped, this.naming, ctx)
     return call ? mapSessionUpdate(call, ctx) : { patches: [], effects: [] }
   }

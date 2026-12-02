@@ -7,6 +7,7 @@ import type { Platform } from '@shared/platform'
 import type { InstalledAdapter } from './adapter-install'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
+import { CODEBUDDY } from './agents/codebuddy'
 import { DEEPAGENTS } from './agents/deepagents'
 import { DEEPSEEK } from './agents/deepseek'
 import { KIMI } from './agents/kimi'
@@ -44,6 +45,7 @@ interface Options {
   env?: Env
   files?: Partial<CliFiles>
   versions?: VersionChoice
+  sessionRouterPath?: string | null
 }
 
 /** A detection context over `programs`; `asked` notes every `--version` run, as its words. */
@@ -69,6 +71,9 @@ function context(
     adaptersDir: KETTU,
     versions: options.versions ?? { wanted: '0.2.2-rc.2', floor: true },
     manifestRule: options.manifest ?? null,
+    ...(options.sessionRouterPath !== undefined
+      ? { sessionRouterPath: options.sessionRouterPath }
+      : {}),
     isExecutable: async (file) => file in programs,
     installed: async (agentId) =>
       agentId === def.id ? (options.installs ?? []) : Promise.resolve([]),
@@ -343,6 +348,115 @@ describe('the user program on Windows', () => {
       state: 'available',
       spec: null,
       unused: { installed: { path: wrapper }, why: { kind: 'unusable' } },
+    })
+  })
+})
+
+describe('a per-session package harness (CodeBuddy Code)', () => {
+  it('routes the user PATH binary through the session router without --folder-per-session', async () => {
+    const found = await detectAgent(
+      CODEBUDDY,
+      context(CODEBUDDY, {
+        programs: { '/usr/local/bin/codebuddy': '2.188.0' },
+        node: NO_NODE,
+        sessionRouterPath: '/kettu/router.js',
+      }),
+    )
+    expect(found).toMatchObject({
+      state: 'available',
+      spec: {
+        command: '/kettu/electron',
+        args: ['/kettu/router.js', '/usr/local/bin/codebuddy', '--acp'],
+        shell: false,
+        display: { command: '/usr/local/bin/codebuddy', args: ['--acp'] },
+        program: '/usr/local/bin/codebuddy',
+      },
+      adapter: null,
+      cli: { path: '/usr/local/bin/codebuddy', version: '2.188.0', problem: null },
+    })
+    expect(found.state === 'available' && found.spec?.args).not.toContain('--folder-per-session')
+  })
+
+  it('routes a chosen binary in Settings through the session router', async () => {
+    const chosen = '/opt/codebuddy/bin/codebuddy'
+    const found = await detectAgent(
+      CODEBUDDY,
+      context(CODEBUDDY, {
+        programs: { [chosen]: '2.188.0' },
+        chosen,
+        node: NO_NODE,
+        sessionRouterPath: '/kettu/router.js',
+      }),
+    )
+    expect(found).toMatchObject({
+      state: 'available',
+      spec: {
+        command: '/kettu/electron',
+        args: ['/kettu/router.js', chosen, '--acp'],
+        shell: false,
+        display: { command: chosen, args: ['--acp'] },
+        program: chosen,
+      },
+      cli: { path: chosen, version: '2.188.0' },
+    })
+  })
+
+  it('routes a Windows npm-shimmed codebuddy through the session router using node.exe', async () => {
+    const npm = 'C:\\Users\\me\\AppData\\Roaming\\npm'
+    const shim = path.win32.join(npm, 'codebuddy.cmd')
+    const script = path.win32.join(
+      npm,
+      'node_modules',
+      '@tencent-ai',
+      'codebuddy-code',
+      'bin',
+      'codebuddy',
+    )
+    const shimText = [
+      '@ECHO off',
+      'SET dp0=%~dp0',
+      `"%_prog%" "%dp0%\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy" %*`,
+    ].join('\r\n')
+    const found = await detectAgent(
+      CODEBUDDY,
+      context(CODEBUDDY, {
+        platform: 'win32',
+        env: { Path: npm, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+        node: {
+          nodePath: 'C:\\node\\node.exe',
+          nodeVersion: '24.11.0',
+          npmPath: 'C:\\node\\npm.cmd',
+        },
+        programs: { [shim]: '2.188.0', [script]: '2.188.0' },
+        files: { readText: async (file) => (file === shim ? shimText : '') },
+        sessionRouterPath: 'C:\\kettu\\router.js',
+      }),
+    )
+    expect(found).toMatchObject({
+      state: 'available',
+      spec: {
+        command: '/kettu/electron',
+        args: ['C:\\kettu\\router.js', 'C:\\node\\node.exe', script, '--acp'],
+        shell: false,
+        display: { command: 'C:\\node\\node.exe', args: [script, '--acp'] },
+        program: script,
+      },
+    })
+  })
+
+  it('refuses to run without a session router path', async () => {
+    const found = await detectAgent(
+      CODEBUDDY,
+      context(CODEBUDDY, {
+        programs: { '/usr/local/bin/codebuddy': '2.188.0' },
+        node: NO_NODE,
+        sessionRouterPath: null,
+      }),
+    )
+    expect(found).toMatchObject({
+      state: 'not-installed',
+      reason: { kind: 'cannot-run' },
+      cli: { path: '/usr/local/bin/codebuddy', version: '2.188.0' },
     })
   })
 })
