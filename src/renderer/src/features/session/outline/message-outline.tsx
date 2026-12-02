@@ -9,28 +9,33 @@ import {
   useSyncExternalStore,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type RefObject,
 } from 'react'
 import { Copy01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { onAppEvent } from '@renderer/app/events'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { HoverCard, HoverCardContent } from '@renderer/components/ui/hover-card'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
+import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { askFindMatch, useFindStore } from '@renderer/stores/find'
 import type { ThreadJumps } from '../thread'
+import { BackgroundDots, TurnDots } from '../turn-dots'
 import {
   copyOutlinePrompt,
   hasCopyablePrompt,
   loadedPromptText,
   resolvePromptText,
 } from './copy-prompt'
+import { filterOutline, queryWords, rowTime } from './filter'
+import { markFound } from './found'
+import { CARD_CHROME, OutlineCard, type CardAnchor } from './outline-card'
 import {
   dashCount,
   dashOf,
@@ -43,9 +48,6 @@ import {
 import { useJumpToMessage } from './use-jump'
 import { useOutline, type OutlineRow } from './use-outline'
 import { useRailBox } from './use-rail-box'
-
-// A first row focused this soon after opening was focused by the keyboard opening.
-const KEYBOARD_FOCUS_MS = 500
 
 // How long the pointer stays on the rail before the list opens, so passing over it opens nothing.
 const LIST_AFTER_MS = 150
@@ -67,6 +69,9 @@ const FOUND_LENGTHS = [10, 14, 20]
 const QUIET_LENGTH = 5
 // The keyboard's focus ring reaches this far around the rail at rest.
 const KEYS_INSET = 6
+// The card keeps this far inside the thread's top edge, and its left edge when the rail is hidden.
+const CARD_INSET = 8
+const CARD_GAP = 4
 
 function dashLength(
   open: boolean,
@@ -123,16 +128,19 @@ interface PromptMenuState {
 /**
  * The message outline: a rail of dashes at the thread's left edge, one per user message with the
  * reading position marked. It spreads when the pointer comes onto it and opens the list of them
- * beside the pointed dash; a click on a dash or a row jumps there. The keyboard opens the list as
- * a menu.
+ * beside the pointed dash; a click on a dash or a row jumps there. Mod+Shift+J and the keyboard
+ * open the list as a card with a filter field, which also opens when the rail has no room.
  */
 export const MessageOutline = memo(function MessageOutline({
   sessionId,
+  working,
   viewport,
   content,
   jumps,
 }: {
   sessionId: string
+  /** Whether the session's latest turn runs, which its row shows. */
+  working: boolean
   viewport: RefObject<HTMLDivElement | null>
   content: RefObject<HTMLDivElement | null>
   jumps: ThreadJumps
@@ -141,6 +149,7 @@ export const MessageOutline = memo(function MessageOutline({
   const { rows, opened } = useOutline(sessionId)
   const { height, room } = useRailBox(viewport, content)
   const { jumpTo, waiting } = useJumpToMessage(sessionId, viewport, content, jumps)
+  const focused = usePaneFocused()
 
   const [tracker] = useState(() => new ReadingTracker())
   useEffect(() => {
@@ -167,7 +176,28 @@ export const MessageOutline = memo(function MessageOutline({
   // The list marks the reader's row, or while a find is open the row of its current match.
   const listReading = finds ? finds.current : readingIndex
 
-  const [open, setOpen] = useState(false)
+  // The card: the list with a filter field. Its place is set when it opens and kept while the
+  // filter shortens it.
+  const [cardOpen, setCardOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [cardAt, setCardAt] = useState<string | null>(null)
+  const [cardAnchor, setCardAnchor] = useState<CardAnchor | null>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
+  const onCard = useRef(false)
+  const words = useMemo(() => queryWords(query), [query])
+  const matches = useMemo(
+    () => (cardOpen && words.length > 0 ? filterOutline(rows, words) : null),
+    [cardOpen, rows, words],
+  )
+  // While the filter holds words the rail maps what it kept, as it maps a find's matches.
+  const railMap = useMemo(() => {
+    if (!matches) return finds
+    const counts = rows.map(() => 0)
+    for (const match of matches) counts[match.index] = 1
+    const at = cardAt === null ? -1 : rows.findIndex((row) => row.entryId === cardAt)
+    return { counts, current: at >= 0 && counts[at] ? at : -1 }
+  }, [matches, finds, rows, cardAt])
+
   const [promptMenuOpen, setPromptMenuOpen] = useState(false)
   const [promptMenu, setPromptMenu] = useState<PromptMenuState | null>(null)
   const [trackedSessionId, setTrackedSessionId] = useState(sessionId)
@@ -181,6 +211,8 @@ export const MessageOutline = memo(function MessageOutline({
     setTrackedSessionId(sessionId)
     if (promptMenuOpen) setPromptMenuOpen(false)
     if (promptMenu !== null) setPromptMenu(null)
+    if (cardOpen) setCardOpen(false)
+    if (query !== '') setQuery('')
   }
 
   useEffect(
@@ -191,42 +223,6 @@ export const MessageOutline = memo(function MessageOutline({
     },
     [sessionId],
   )
-
-  const onOpenChange = (next: boolean, details?: { cancel?: () => void }): void => {
-    if (!next && menuOpen.current) {
-      details?.cancel?.()
-      return
-    }
-    setOpen(next)
-    if (next) opened()
-  }
-
-  // The list opens scrolled to the reading position. A keyboard opening highlights its first row,
-  // which is moved to the reading position; a pointer that comes in later highlights what it is on.
-  const popup = useRef<HTMLDivElement | null>(null)
-  useLayoutEffect(() => {
-    if (!open) return
-    const openedAt = performance.now()
-    const reading = (): HTMLElement | null =>
-      popup.current?.querySelector<HTMLElement>('[data-reading]') ?? null
-    const frame = requestAnimationFrame(() => {
-      const list = popup.current
-      const row = reading()
-      if (list && row) list.scrollTop = row.offsetTop - (list.clientHeight - row.offsetHeight) / 2
-    })
-    const onFocus = (event: FocusEvent): void => {
-      const first = popup.current?.querySelector('[role=menuitem]')
-      const row = reading()
-      if (event.target !== first || !row || row === first) return
-      if (performance.now() - openedAt > KEYBOARD_FOCUS_MS) return
-      row.focus({ preventScroll: true })
-    }
-    document.addEventListener('focusin', onFocus)
-    return () => {
-      cancelAnimationFrame(frame)
-      document.removeEventListener('focusin', onFocus)
-    }
-  }, [open])
 
   // The pointer on the rail: the dash it spread around and the message it points at.
   const rail = useRef<HTMLDivElement | null>(null)
@@ -344,10 +340,8 @@ export const MessageOutline = memo(function MessageOutline({
     menuSeq.current++
     setPromptMenuOpen(false)
     if (details?.reason === 'outside-press') {
-      if (!onList.current && !onRail.current) {
-        closeList()
-        setOpen(false)
-      }
+      if (!onList.current && !onRail.current) closeList()
+      if (!onCard.current) closeCard()
       return
     }
     if (listOpen && !onList.current && !onRail.current) {
@@ -360,11 +354,13 @@ export const MessageOutline = memo(function MessageOutline({
       { entryId: row.entryId, pos: row.pos },
       {
         onRevealed: () => {
-          setOpen(false)
+          closeCard()
           closeList()
         },
       },
-    )
+    ).then((arrived) => {
+      if (arrived && content.current) markFound(content.current, row.entryId)
+    })
   }
 
   // A turn with matches goes to its first one through the find bar, which then follows it.
@@ -372,38 +368,109 @@ export const MessageOutline = memo(function MessageOutline({
     const match = finds?.first[index]
     if (!match) return jump(rows[index]!)
     askFindMatch(sessionId, match)
-    setOpen(false)
+    closeCard()
     closeList()
   }
 
   const visible = rows.length >= 2 && room && height > 0
-  if (!visible && promptMenuOpen) {
+  const maxList = Math.round(height * 0.6)
+
+  function closeCard(): void {
+    setCardOpen(false)
+    setQuery('')
+    setCardAt(null)
+    onCard.current = false
+  }
+  // Beside the rail and centered on it at its full height, or inside the thread's top left
+  // corner when the rail has no room.
+  const placeCard = (): CardAnchor => {
+    const view = viewport.current?.getBoundingClientRect()
+    const top = (view?.top ?? 0) + CARD_INSET
+    const box = visible ? rail.current?.getBoundingClientRect() : undefined
+    if (!box) return pointAnchor((view?.left ?? 0) + CARD_INSET - CARD_GAP, top)
+    const cardHeight = Math.min(maxList, CARD_CHROME + rows.length * LIST_ROW)
+    return pointAnchor(box.right, Math.max(top, box.top - cardHeight / 2))
+  }
+  const openCard = (): void => {
+    if (rows.length < 2 || height <= 0) return
+    const active = document.activeElement
+    returnFocus.current = active instanceof HTMLElement ? active : null
+    clearTimeout(listTimer.current)
+    if (listOpen) closeList()
+    setCardAnchor(placeCard())
+    setQuery('')
+    setCardOpen(true)
+    opened()
+  }
+  const onCardOpenChange = (next: boolean, details: { cancel: () => void }): void => {
+    if (next) return
+    if (menuOpen.current) return details.cancel()
+    closeCard()
+  }
+  // Mod+Shift+J in the pane that has focus opens the card or closes it.
+  const toggleCard = useRef<() => void>(() => {})
+  useEffect(() => {
+    toggleCard.current = () => (cardOpen ? closeCard() : openCard())
+  })
+  useEffect(
+    () =>
+      onAppEvent((event) => {
+        if (event.kind === 'toggle-outline' && focused) toggleCard.current()
+      }),
+    [focused],
+  )
+
+  // What a row ends with: its loading, its find matches, the running turn or when it was sent.
+  const rowEnd = (row: OutlineRow, index: number): ReactNode => {
+    const hits = finds?.counts[index] ?? 0
+    if (waiting === row.entryId) {
+      return (
+        <span role="img" aria-label={t('thread.outline.loading')} className="ks-outline__state">
+          <BackgroundDots />
+        </span>
+      )
+    }
+    if (hits > 0) {
+      return (
+        <span className="ks-outline__hits">{t('thread.outline.matches', { count: hits })}</span>
+      )
+    }
+    if (working && index === rows.length - 1) {
+      return (
+        <span role="img" aria-label={t('thread.outline.running')} className="ks-outline__state">
+          <TurnDots phase="working" />
+        </span>
+      )
+    }
+    return row.at !== null ? <span className="ks-outline__time">{rowTime(row.at)}</span> : null
+  }
+
+  if (!visible && !cardOpen && promptMenuOpen) {
     setPromptMenuOpen(false)
   }
   useEffect(() => {
-    if (!visible) {
+    if (!visible && !cardOpen) {
       menuOpen.current = false
       menuFetch.current = null
       menuSeq.current++
     }
-  }, [visible])
+  }, [visible, cardOpen])
 
-  if (!visible) return null
   const dashes = dashCount(rows.length, height)
-  // While a find is open the current match stands for where the reader is.
-  const readingDash = finds ? -1 : dashOf(readingIndex, rows.length, dashes)
-  const dashHits = finds ? Array.from({ length: dashes }, () => 0) : null
-  if (finds && dashHits) {
-    finds.counts.forEach((count, i) => {
+  // While a find or the filter is open its current match stands for where the reader is.
+  const readingDash = railMap ? -1 : dashOf(readingIndex, rows.length, dashes)
+  const dashHits = railMap ? Array.from({ length: dashes }, () => 0) : null
+  if (railMap && dashHits) {
+    railMap.counts.forEach((count, i) => {
       dashHits[dashOf(i, rows.length, dashes)]! += count
     })
   }
-  const foundDash = finds && finds.current >= 0 ? dashOf(finds.current, rows.length, dashes) : null
+  const foundDash =
+    railMap && railMap.current >= 0 ? dashOf(railMap.current, rows.length, dashes) : null
   const pointedDash = at === null ? null : dashOf(at, rows.length, dashes)
   const spread = anchor !== null
   const restHeight = dashOffset(dashes - 1, dashes, null) - dashOffset(0, dashes, null)
 
-  const maxList = Math.round(height * 0.6)
   // Opens the list with the row of `index` level with its dash, scrolled as little as that needs.
   const openList = (index: number): void => {
     const dash = document.getElementById(`${ids}-${dashOf(index, rows.length, dashes)}`)
@@ -420,6 +487,8 @@ export const MessageOutline = memo(function MessageOutline({
   const below = (clientY: number): number =>
     clientY - (rail.current?.getBoundingClientRect().top ?? 0)
   const onPointerEnter = (event: ReactPointerEvent): void => {
+    // The card holds the same list; the rail stays still under it.
+    if (cardOpen) return
     onRail.current = true
     clearTimeout(foldTimer.current)
     clearTimeout(closeTimer.current)
@@ -434,7 +503,8 @@ export const MessageOutline = memo(function MessageOutline({
     }
   }
   const onPointerMove = (event: ReactPointerEvent): void => {
-    if (anchor !== null) point(messageAt(below(event.clientY), rows.length, dashes, anchor))
+    if (anchor !== null && !cardOpen)
+      point(messageAt(below(event.clientY), rows.length, dashes, anchor))
   }
   const onPointerLeave = (): void => {
     onRail.current = false
@@ -445,134 +515,142 @@ export const MessageOutline = memo(function MessageOutline({
 
   return (
     <>
-      <div
-        ref={rail}
-        data-open={spread || undefined}
-        className="ks-outline absolute top-1/2 left-0 z-10"
-        onPointerEnter={onPointerEnter}
-        onPointerMove={onPointerMove}
-        onPointerLeave={onPointerLeave}
-        onClick={() => {
-          if (at !== null) choose(at)
-        }}
-      >
-        {Array.from({ length: dashes }, (_, i) => {
-          const distance = pointedDash === null ? null : Math.abs(i - pointedDash)
-          const hits = dashHits?.[i] ?? null
-          return (
-            <span
-              key={i}
-              id={`${ids}-${i}`}
-              aria-hidden
-              data-current={i === readingDash || undefined}
-              data-pointed={distance === 0 || undefined}
-              data-near={distance === 1 || undefined}
-              data-hits={hits ? Math.min(hits, FOUND_LENGTHS.length) : undefined}
-              data-quiet={hits === 0 || undefined}
-              data-found={i === foundDash || undefined}
-              className="ks-outline__row"
-              style={{ transform: `translateY(${dashOffset(i, dashes, anchor)}px)` }}
-            >
+      {visible && (
+        <div
+          ref={rail}
+          data-open={spread || undefined}
+          className="ks-outline absolute top-1/2 left-0 z-10"
+          onPointerEnter={onPointerEnter}
+          onPointerMove={onPointerMove}
+          onPointerLeave={onPointerLeave}
+          onClick={() => {
+            if (at !== null) choose(at)
+          }}
+        >
+          {Array.from({ length: dashes }, (_, i) => {
+            const distance = pointedDash === null ? null : Math.abs(i - pointedDash)
+            const hits = dashHits?.[i] ?? null
+            return (
               <span
-                className="ks-outline__dash"
-                style={{
-                  transform: `scaleX(${dashLength(spread, distance, i === readingDash, hits) / LONGEST})`,
-                }}
-              />
-            </span>
-          )
-        })}
-        <DropdownMenu open={open} onOpenChange={onOpenChange} modal={false}>
-          <DropdownMenuTrigger
+                key={i}
+                id={`${ids}-${i}`}
+                aria-hidden
+                data-current={i === readingDash || undefined}
+                data-pointed={distance === 0 || undefined}
+                data-near={distance === 1 || undefined}
+                data-hits={hits ? Math.min(hits, FOUND_LENGTHS.length) : undefined}
+                data-quiet={hits === 0 || undefined}
+                data-found={i === foundDash || undefined}
+                className="ks-outline__row"
+                style={{ transform: `translateY(${dashOffset(i, dashes, anchor)}px)` }}
+              >
+                <span
+                  className="ks-outline__dash"
+                  style={{
+                    transform: `scaleX(${dashLength(spread, distance, i === readingDash, hits) / LONGEST})`,
+                  }}
+                />
+              </span>
+            )
+          })}
+          <button
+            type="button"
             aria-label={t('thread.outline.label', { count: rows.length })}
+            aria-haspopup="dialog"
+            aria-expanded={cardOpen}
             className="ks-outline__keys focus-ring"
             style={{
               top: dashOffset(0, dashes, null) - KEYS_INSET,
               height: restHeight + 2 * KEYS_INSET,
             }}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (cardOpen) closeCard()
+              else openCard()
+            }}
           />
-          <DropdownMenuContent
-            ref={popup}
-            anchor={rail}
-            side="right"
-            align="center"
-            sideOffset={28}
-            className="w-70"
-            style={{ maxHeight: maxList }}
-          >
-            {rows.map((row, i) => (
-              <OutlineItem
-                key={row.entryId}
-                label={row.label}
-                reading={i === listReading}
-                waiting={waiting === row.entryId}
-                hits={finds?.counts[i] ?? null}
-                onJump={() => choose(i)}
-                onContextMenu={(event) => openPromptMenu(event, row, i)}
-              />
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-      <HoverCard
-        open={listOpen}
-        onOpenChange={(next, details) => {
-          if (!next && menuOpen.current) {
-            details?.cancel?.()
-            return
-          }
-          if (!next) closeList()
-        }}
-      >
-        <HoverCardContent
-          ref={list}
-          anchor={place?.dash}
-          side="right"
-          align="start"
-          alignOffset={place?.offset ?? 0}
-          sideOffset={4}
-          className="relative w-70 overflow-y-auto p-1.25"
-          style={{ maxHeight: maxList }}
-          onPointerEnter={() => {
-            onList.current = true
-            clearTimeout(closeTimer.current)
-          }}
-          onPointerLeave={() => {
-            onList.current = false
-            if (!menuOpen.current) leaveList()
+        </div>
+      )}
+      {visible && (
+        <HoverCard
+          open={listOpen}
+          onOpenChange={(next, details) => {
+            if (!next && menuOpen.current) {
+              details?.cancel?.()
+              return
+            }
+            if (!next) closeList()
           }}
         >
-          <GlideHighlight />
-          {rows.map((row, i) => (
-            <button
-              key={row.entryId}
-              type="button"
-              tabIndex={-1}
-              data-highlighted={i === at || undefined}
-              data-reading={i === listReading || undefined}
-              data-hits={finds && finds.counts[i]! > 0 ? '' : undefined}
-              data-quiet={finds?.counts[i] === 0 || undefined}
-              className="ks-outline__item relative flex h-8 w-full cursor-default items-center gap-2.5 rounded-lg text-left outline-hidden select-none"
-              onPointerEnter={() => {
-                if (!menuOpen.current) point(i)
-              }}
-              onClick={() => choose(i)}
-              onContextMenu={(event) => openPromptMenu(event, row, i)}
-            >
-              <span className="min-w-0 flex-1 truncate">
-                {row.label || t('thread.outline.noText')}
-              </span>
-              {waiting === row.entryId ? (
-                <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
-              ) : finds && finds.counts[i]! > 0 ? (
-                <span className="ks-outline__hits">
-                  {t('thread.outline.matches', { count: finds.counts[i] })}
+          <HoverCardContent
+            ref={list}
+            anchor={place?.dash}
+            side="right"
+            align="start"
+            alignOffset={place?.offset ?? 0}
+            sideOffset={4}
+            className="relative w-70 overflow-y-auto p-1.25"
+            style={{ maxHeight: maxList }}
+            onPointerEnter={() => {
+              onList.current = true
+              clearTimeout(closeTimer.current)
+            }}
+            onPointerLeave={() => {
+              onList.current = false
+              if (!menuOpen.current) leaveList()
+            }}
+          >
+            <GlideHighlight />
+            {rows.map((row, i) => (
+              <button
+                key={row.entryId}
+                type="button"
+                tabIndex={-1}
+                data-highlighted={i === at || undefined}
+                data-reading={i === listReading || undefined}
+                data-hits={finds && finds.counts[i]! > 0 ? '' : undefined}
+                data-quiet={finds?.counts[i] === 0 || undefined}
+                className="ks-outline__item relative flex h-8 w-full cursor-default items-center gap-2.5 rounded-lg text-left outline-hidden select-none"
+                onPointerEnter={() => {
+                  if (!menuOpen.current) point(i)
+                }}
+                onClick={() => choose(i)}
+                onContextMenu={(event) => openPromptMenu(event, row, i)}
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  {row.label || t('thread.outline.noText')}
                 </span>
-              ) : null}
-            </button>
-          ))}
-        </HoverCardContent>
-      </HoverCard>
+                {rowEnd(row, i)}
+              </button>
+            ))}
+          </HoverCardContent>
+        </HoverCard>
+      )}
+      {(cardOpen || rows.length >= 2) && (
+        <OutlineCard
+          open={cardOpen}
+          onOpenChange={onCardOpenChange}
+          anchor={cardAnchor}
+          rows={rows}
+          matches={matches}
+          words={words}
+          query={query}
+          onQueryChange={setQuery}
+          readingId={rows[readingIndex]?.entryId ?? null}
+          maxHeight={maxList}
+          rowEnd={rowEnd}
+          onChoose={choose}
+          onHighlight={setCardAt}
+          onRowContextMenu={openPromptMenu}
+          onPointerInside={(inside) => {
+            onCard.current = inside
+          }}
+          finalFocus={() => {
+            const back = returnFocus.current
+            return back?.isConnected ? back : true
+          }}
+        />
+      )}
       <DropdownMenu open={promptMenuOpen} onOpenChange={onPromptMenuOpenChange}>
         <DropdownMenuContent
           anchor={promptMenu?.anchor}
@@ -608,40 +686,3 @@ export const MessageOutline = memo(function MessageOutline({
     </>
   )
 })
-
-function OutlineItem({
-  label,
-  reading,
-  waiting,
-  hits,
-  onJump,
-  onContextMenu,
-}: {
-  label: string
-  reading: boolean
-  waiting: boolean
-  /** How many matches of an open find the turn holds; null without one. */
-  hits: number | null
-  onJump: () => void
-  onContextMenu: (event: ReactMouseEvent) => void
-}) {
-  const { t } = useTranslation('session')
-  return (
-    <DropdownMenuItem
-      closeOnClick={false}
-      onClick={onJump}
-      onContextMenu={onContextMenu}
-      data-reading={reading || undefined}
-      data-hits={hits ? '' : undefined}
-      data-quiet={hits === 0 || undefined}
-      className="ks-outline__item"
-    >
-      <span className="min-w-0 flex-1 truncate">{label || t('thread.outline.noText')}</span>
-      {waiting ? (
-        <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
-      ) : hits ? (
-        <span className="ks-outline__hits">{t('thread.outline.matches', { count: hits })}</span>
-      ) : null}
-    </DropdownMenuItem>
-  )
-}

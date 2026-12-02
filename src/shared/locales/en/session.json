@@ -1390,25 +1390,12 @@
       "matches_one": "{{count}} match",
       "matches_other": "{{count}} matches",
       "copyPrompt": "Copy prompt",
-      "copiedPrompt": "Prompt copied"
-    },
-    "promptJump": {
-      "title": "Jump to prompt",
-      "railLabel_one": "Prompt jump directory, {{count}} turn",
-      "railLabel_other": "Prompt jump directory, {{count}} turns",
-      "tickLabel": "Jump to turn #{{index}}: {{preview}}",
-      "filterPlaceholder": "Filter prompts...",
-      "filterLabel": "Filter prompts",
-      "clearFilter": "Clear filter",
-      "close": "Close",
-      "turnCount_one": "{{count}} turn",
-      "turnCount_other": "{{count}} turns",
-      "filteredCount": "{{matched}} / {{total}}",
-      "empty": "No matching prompts",
+      "copiedPrompt": "Prompt copied",
+      "filter": "Filter messages",
+      "filterCount": "{{matched}}/{{total}}",
+      "noMatch": "No messages match “{{query}}”",
       "running": "Running",
-      "attachmentOnly_one": "{{count}} attachment",
-      "attachmentOnly_other": "{{count}} attachments",
-      "noText": "Untitled prompt"
+      "loading": "Loading"
     },
     "jump": {
       "label": "Jump to latest",

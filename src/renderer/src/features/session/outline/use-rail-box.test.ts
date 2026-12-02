@@ -54,6 +54,17 @@ vi.mock('@renderer/stores/find', () => ({
     selector({ shown: {} }),
 }))
 
+vi.mock('@renderer/lib/format', () => ({
+  clockTime: () => '9:41 AM',
+  monthDay: () => 'Dec 1',
+  daysBefore: () => 0,
+}))
+
+vi.mock('./outline-card', () => ({
+  CARD_CHROME: 50,
+  OutlineCard: () => null,
+}))
+
 vi.mock('./use-jump', () => ({
   useJumpToMessage: () => ({ jumpTo: vi.fn(), waiting: null }),
 }))

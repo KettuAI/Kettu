@@ -43,7 +43,7 @@
     "answerPermission": "Answer a request",
     "cancelTurn": "Stop",
     "findInSession": "Find in the session",
-    "jumpToPrompt": "Jump to prompt",
+    "jumpToMessage": "Jump to message",
     "send": "Send",
     "sendNow": "Send now while running",
     "queue": "Queue while running",

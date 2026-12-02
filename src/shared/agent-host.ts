@@ -400,6 +400,10 @@ export interface OutlineEntry {
   entryId: string
   text: string
   title: string | null
+  /** The message's text as far as the outline reads it, which its filter matches; older hosts leave it out. */
+  body?: string
+  /** When it was sent; absent for messages stored without a time and from older hosts. */
+  at?: number
 }
 
 export interface OutlineTitle {

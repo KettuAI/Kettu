@@ -314,8 +314,8 @@ describe('useOutline', () => {
     await flushMicrotasks()
     expect(hostMock).toHaveBeenCalledTimes(1)
     expect(first.current.rows).toEqual([
-      { entryId: 'u1', pos: 0, label: 'First title', titled: true },
-      { entryId: 'u2', pos: 10, label: 'second', titled: false },
+      { entryId: 'u1', pos: 0, label: 'First title', titled: true, text: 'first', at: null },
+      { entryId: 'u2', pos: 10, label: 'second', titled: false, text: 'second', at: null },
     ])
 
     // Switch to s2, then back to s1.
@@ -330,8 +330,8 @@ describe('useOutline', () => {
     await flushMicrotasks()
     expect(hostMock).toHaveBeenCalledTimes(2)
     expect(backToS1.current.rows).toEqual([
-      { entryId: 'u1', pos: 0, label: 'First title', titled: true },
-      { entryId: 'u2', pos: 10, label: 'second', titled: false },
+      { entryId: 'u1', pos: 0, label: 'First title', titled: true, text: 'first', at: null },
+      { entryId: 'u2', pos: 10, label: 'second', titled: false, text: 'second', at: null },
     ])
     backToS1.unmount()
   })
@@ -360,8 +360,8 @@ describe('useOutline', () => {
     const hook = mountHook(() => useOutline('s1'))
     // Immediately shows cached u1 + unlisted replica u2 while background refresh is in flight.
     expect(hook.current.rows).toEqual([
-      { entryId: 'u1', pos: 0, label: 'first', titled: false },
-      { entryId: 'u2', pos: null, label: 'brand new', titled: false },
+      { entryId: 'u1', pos: 0, label: 'first', titled: false, text: 'first', at: null },
+      { entryId: 'u2', pos: null, label: 'brand new', titled: false, text: 'brand new', at: null },
     ])
     expect(hostMock).toHaveBeenCalledWith('sessions.outline', { sessionId: 's1' })
 
@@ -371,8 +371,8 @@ describe('useOutline', () => {
     await flushMicrotasks()
 
     expect(hook.current.rows).toEqual([
-      { entryId: 'u1', pos: 0, label: 'first', titled: false },
-      { entryId: 'u2', pos: 5, label: 'brand new', titled: false },
+      { entryId: 'u1', pos: 0, label: 'first', titled: false, text: 'first', at: null },
+      { entryId: 'u2', pos: 5, label: 'brand new', titled: false, text: 'brand new', at: null },
     ])
     hook.unmount()
   })
@@ -394,7 +394,9 @@ describe('useOutline', () => {
     await flushMicrotasks()
 
     expect(hostMock).toHaveBeenCalledWith('sessions.outline', { sessionId: 's1' })
-    expect(hook.current.rows).toEqual([{ entryId: 'u1', pos: 0, label: 'first', titled: false }])
+    expect(hook.current.rows).toEqual([
+      { entryId: 'u1', pos: 0, label: 'first', titled: false, text: 'first', at: null },
+    ])
     hook.unmount()
   })
 
@@ -428,7 +430,7 @@ describe('useOutline', () => {
     expect(hostMock).toHaveBeenCalledWith('sessions.outline', { sessionId: 's1' })
     expect(hostMock).toHaveBeenCalledWith('sessions.outlineTitles', { sessionId: 's1' })
     expect(hook.current.rows).toEqual([
-      { entryId: 'u1', pos: 0, label: 'Summary title', titled: true },
+      { entryId: 'u1', pos: 0, label: 'Summary title', titled: true, text: 'first line', at: null },
     ])
 
     // Unmount and remount: cached title persists immediately without re-fetching outline or titles.
@@ -438,7 +440,7 @@ describe('useOutline', () => {
     await flushMicrotasks()
     expect(hostMock).not.toHaveBeenCalled()
     expect(remounted.current.rows).toEqual([
-      { entryId: 'u1', pos: 0, label: 'Summary title', titled: true },
+      { entryId: 'u1', pos: 0, label: 'Summary title', titled: true, text: 'first line', at: null },
     ])
 
     // Opening again refreshes outline, but skips outlineTitles since all rows are titled.
@@ -468,7 +470,9 @@ describe('useOutline', () => {
 
     expect(hostMock).toHaveBeenCalledTimes(1)
     expect(hostMock).toHaveBeenCalledWith('sessions.outline', { sessionId: 's1' })
-    expect(hook.current.rows).toEqual([{ entryId: 'u1', pos: 0, label: 'reloaded', titled: false }])
+    expect(hook.current.rows).toEqual([
+      { entryId: 'u1', pos: 0, label: 'reloaded', titled: false, text: 'reloaded', at: null },
+    ])
     hook.unmount()
   })
 })

@@ -26,7 +26,7 @@ export type ShortcutAction =
   | 'answerPermission'
   | 'cancelTurn'
   | 'findInSession'
-  | 'jumpToPrompt'
+  | 'jumpToMessage'
   | 'send'
   | 'sendNow'
   | 'queue'
@@ -71,7 +71,7 @@ export function shortcutList(
     { group: 'sessions', action: 'answerPermission', keys: '1-9' },
     { group: 'sessions', action: 'cancelTurn', keys: 'Esc' },
     { group: 'sessions', action: 'findInSession', keys: 'Mod+F' },
-    { group: 'sessions', action: 'jumpToPrompt', keys: 'Mod+Shift+J' },
+    { group: 'sessions', action: 'jumpToMessage', keys: 'Mod+Shift+J' },
     { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
     {
       group: 'composer',

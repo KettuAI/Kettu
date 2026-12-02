@@ -204,6 +204,8 @@ export interface OutlineRow {
   /** As `outlineText` reads it. */
   text: string
   title: string | null
+  /** When the message was sent, if it was stored with a time. */
+  at?: number
 }
 
 export interface StoredOutline {

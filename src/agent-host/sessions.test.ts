@@ -5998,8 +5998,14 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
 
     const storedOutline = await sessions.outline('bot-legacy-session')
     expect(storedOutline.entries).toEqual([
-      { pos: 0, entryId: 'e:1', text: 'Check mobile history', title: null },
-      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null },
+      {
+        pos: 0,
+        entryId: 'e:1',
+        text: 'Check mobile history',
+        title: null,
+        body: 'Check mobile history',
+      },
+      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null, body: 'notes.md' },
     ])
 
     // Live-revived session also serves sanitized entries and outline.
@@ -6010,8 +6016,14 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     ])
     const liveOutline = await sessions.outline('bot-legacy-session')
     expect(liveOutline.entries).toEqual([
-      { pos: 0, entryId: 'e:1', text: 'Check mobile history', title: null },
-      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null },
+      {
+        pos: 0,
+        entryId: 'e:1',
+        text: 'Check mobile history',
+        title: null,
+        body: 'Check mobile history',
+      },
+      { pos: 2, entryId: 'e:3', text: 'notes.md', title: null, body: 'notes.md' },
     ])
 
     // Even when a custom/mock ThreadStore returns raw unsanitized legacy entries, SessionManager strips them.
@@ -6064,7 +6076,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     ])
     const rawOutline = await rawSessions.outline('bot-legacy-session')
     expect(rawOutline.entries).toEqual([
-      { pos: 0, entryId: 'e:1', text: 'From raw store', title: null },
+      { pos: 0, entryId: 'e:1', text: 'From raw store', title: null, body: 'From raw store' },
     ])
 
     db.close()
