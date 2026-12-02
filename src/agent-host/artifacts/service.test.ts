@@ -118,12 +118,8 @@ describe('the servers a session attaches with', () => {
       'switch_mcp_servers',
       // Every change of a Bot asks the user in Kettu's own card, in every mode.
       'list_bots',
-      'list_bot_targets',
       'request_bot_target_access',
-      'dispatch_bot_session',
       'read_bot_work',
-      'send_to_bot_session',
-      'archive_bot_session',
       'handoff_to_bot',
       'create_bot',
       'update_bot',
@@ -949,7 +945,10 @@ describe('structuredContent text fallback through call_kettu_tool', () => {
 
 describe('MCP tool exposure by session role', () => {
   it('crops SESSION_TOOLS and BOT_TOOLS cleanly for normal, bot_main, and derived child sessions', async () => {
-    const infoById: Record<string, { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null }> = {
+    const infoById: Record<
+      string,
+      { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null }
+    > = {
       'user-top': { origin: 'user', startedBy: null },
       'bot-main': { origin: 'bot_main', startedBy: null },
       'derived-child': { origin: 'user', startedBy: 'user-top' },
@@ -1018,10 +1017,9 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('start_session')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
-    expect(userTop.listed).not.toContain('dispatch_bot_session')
     expect(userTop.listed).not.toContain('read_bot_work')
-    expect(userTop.listed).not.toContain('send_to_bot_session')
-    const denied = await userTop.call('dispatch_bot_session')
+    expect(userTop.listed).not.toContain('request_bot_target_access')
+    const denied = await userTop.call('read_bot_work')
     expect(denied.result.isError).toBe(true)
     expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
 
@@ -1031,7 +1029,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('start_session')
     expect(botMain.listed).toContain('read_bot_work')
     expect(botMain.listed).toContain('list_bots')
-    expect(botMain.listed).not.toContain('dispatch_bot_session')
+    expect(botMain.listed).toContain('request_bot_target_access')
     expect(botMain.listed).not.toContain('handoff_to_bot')
 
     // 派生子会话（叶子节点）：仅受控自管理会话工具，禁止再开子会话或调用任何 Bot 工具

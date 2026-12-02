@@ -679,6 +679,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
       '`read_session_history`, `send_message`, `stop_session`, `archive_session`) plus `read_bot_work` ' +
       'for the Bot ledger and offline pending queue.\n' +
+      '- A Bot touches only what it is granted: projects, folders or whole computers at ' +
+      'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
+      'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
+      'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
+      'user with a card (Deny, Just this once, Add to grants).\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +
       'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
       'card in every permission mode (Full access included), one at a time, and nothing changes ' +

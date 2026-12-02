@@ -70,6 +70,8 @@ export interface BotChannelBinding {
   replyMode?: BotChannelReplyMode
   /** Optional routing scopes matched by the channel (e.g. `owner/repo` on GitHub). */
   scope?: string[]
+  /** Highest level work from this channel may run at; read-only when absent, never full access. */
+  maxLevel?: Exclude<BotGrantLevel, 'full'>
 }
 
 /** Per-Bot channel bindings keyed by `plugin:<pluginId>:<channelId>` (zero plaintext secrets). */
@@ -210,6 +212,8 @@ export interface BotTemporaryGrant {
   hostId: string | null
   projectMode: BotHostProjectMode
   projectPaths: string[]
+  /** Level the user allowed; absent means read-only. */
+  level?: BotGrantLevel
 }
 
 /** User decision submitted to settle a Just-In-Time Bot target authorization card. */
@@ -221,8 +225,35 @@ export type BotTargetAccessOutcome =
       decision: 'allow_once' | 'allow_permanent'
       projectMode: BotHostProjectMode
       projectPaths: string[]
+      level?: BotGrantLevel
     }
   | { decision: 'decline' | 'expired' | 'ended' }
+
+/** How far a Bot may go in a granted project, folder or computer, lowest first. */
+export const BOT_GRANT_LEVELS = ['read', 'write', 'commands', 'full'] as const
+export type BotGrantLevel = (typeof BOT_GRANT_LEVELS)[number]
+
+/** How far a Bot may go on a granted Kettu-managed SSH server. */
+export const BOT_SSH_GRANT_LEVELS = ['read', 'exec'] as const
+export type BotSshGrantLevel = (typeof BOT_SSH_GRANT_LEVELS)[number]
+
+export const BOT_MAX_GRANTS = 200
+
+/**
+ * One resource a Bot may touch. A computer grant covers every project on it, including ones
+ * added later; hostId null is the Bot's home computer.
+ */
+export type BotGrant =
+  | {
+      kind: 'project' | 'folder'
+      hostId: string | null
+      hostName?: string
+      path: string
+      name?: string
+      level: BotGrantLevel
+    }
+  | { kind: 'computer'; hostId: string | null; hostName?: string; level: BotGrantLevel }
+  | { kind: 'ssh'; serverId: string; name?: string; level: BotSshGrantLevel }
 
 /** Single managed project target; hostId === null refers to the local Home Host. */
 export interface BotTargetRef {
@@ -294,24 +325,8 @@ export interface Bot {
   agentId: AgentId
   model: string | null
   effort: string | null
-  /** Explicit computer + project allowlist (source of truth for target authorization). */
-  authorizedHosts: BotAuthorizedHost[]
-  /** Policy when targeting an unauthorized computer or project (default: 'ask'). */
-  unassignedTargetPolicy: BotUnassignedTargetPolicy
-  /** Internal one-time migration marker for legacy targetMode='all' records awaiting host discovery. */
-  legacyExpandAllPending?: boolean
-  /** Legacy target scope mode kept derived and synced for backward compatibility. */
-  targetMode: BotTargetMode
-  /** Legacy allowlist of (hostId, projectPath) targets kept derived and synced for backward compatibility. */
-  targets: BotTargetRef[]
-  /** Maximum permission ceiling for dispatched work sessions. */
-  scope: PermissionScope
-  /**
-   * Optional permission ceiling applied only to work sessions dispatched directly by the owner's
-   * main conversation (`bot_main`). External channel threads and routines always stay capped to
-   * `scope` and never inherit Full access.
-   */
-  ownerPermissionMode?: WorkflowPermissionMode | null
+  /** What the Bot may touch: projects, folders, whole computers and SSH servers, each at a level. */
+  grants: BotGrant[]
   limits: BotLimits
   /** External channels attached to this Bot (Telegram, Feishu, GitHub). */
   channels?: BotChannelsConfig
@@ -327,6 +342,16 @@ export interface Bot {
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
   roleMarkdown: string
+  /** Computers and projects derived from `grants` for clients that still read the host list. */
+  authorizedHosts: BotAuthorizedHost[]
+  /** Always 'ask': a missing grant shows a card. */
+  unassignedTargetPolicy: BotUnassignedTargetPolicy
+  targetMode: BotTargetMode
+  targets: BotTargetRef[]
+  /** Highest project-level grant as a scope, for clients that still show one. */
+  scope: PermissionScope
+  /** 'full-access' when any project, folder or computer grant is at full access. */
+  ownerPermissionMode?: WorkflowPermissionMode | null
   status: BotStatus
   /** Whether this Bot has unseen completed work (main reply or dispatched task) since last opened. */
   unread: boolean
@@ -352,6 +377,8 @@ export interface BotDraft {
   agentId: AgentId
   model?: string | null
   effort?: string | null
+  grants?: BotGrant[]
+  /** @deprecated Converted to grants at the scope level when `grants` is absent. */
   authorizedHosts?: BotAuthorizedHost[]
   unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
@@ -372,6 +399,8 @@ export interface BotChanges {
   agentId?: AgentId
   model?: string | null
   effort?: string | null
+  grants?: BotGrant[]
+  /** @deprecated Converted to grants at the scope level when `grants` is absent. */
   authorizedHosts?: BotAuthorizedHost[]
   unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
@@ -466,6 +495,10 @@ export interface BotRequest {
   scope: PermissionScope
   /** Effective permission tier granted for owner-initiated dispatches (null for scope-gated). */
   permissionMode?: WorkflowPermissionMode | null
+  /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
+  level?: BotGrantLevel
+  /** True when the user allowed this target just this once from a card. */
+  once?: true
   /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */
   requestedMode?: string | null
   /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
@@ -557,6 +590,7 @@ export interface BotCardFields {
   agentId: AgentId
   model: string | null
   effort: string | null
+  grants?: BotGrant[]
   authorizedHosts?: BotAuthorizedHost[]
   unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
@@ -817,10 +851,57 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
       isBotHostProjectMode(o.projectMode) &&
       Array.isArray(o.projectPaths) &&
       o.projectPaths.length <= BOT_MAX_TARGETS &&
-      o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0)
+      o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
+      (o.level === undefined || isBotGrantLevel(o.level))
     )
   }
   return false
+}
+
+export function isBotGrantLevel(value: unknown): value is BotGrantLevel {
+  return (BOT_GRANT_LEVELS as readonly unknown[]).includes(value)
+}
+
+export function isBotSshGrantLevel(value: unknown): value is BotSshGrantLevel {
+  return (BOT_SSH_GRANT_LEVELS as readonly unknown[]).includes(value)
+}
+
+const GRANT_KEYS: Record<BotGrant['kind'], ReadonlySet<string>> = {
+  project: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
+  folder: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
+  computer: new Set(['kind', 'hostId', 'hostName', 'level']),
+  ssh: new Set(['kind', 'serverId', 'name', 'level']),
+}
+
+/** Whether a value is a well-formed grant with no unknown keys. */
+export function isBotGrant(value: unknown): value is BotGrant {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.kind !== 'project' && o.kind !== 'folder' && o.kind !== 'computer' && o.kind !== 'ssh') {
+    return false
+  }
+  if (!Object.keys(o).every((key) => GRANT_KEYS[o.kind as BotGrant['kind']].has(key))) return false
+  const optionalText = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 200)
+  if (o.kind === 'ssh') {
+    return (
+      typeof o.serverId === 'string' &&
+      o.serverId.trim().length > 0 &&
+      o.serverId.length <= 200 &&
+      optionalText(o.name) &&
+      isBotSshGrantLevel(o.level)
+    )
+  }
+  const hostOk =
+    o.hostId === null ||
+    (typeof o.hostId === 'string' && o.hostId.trim().length > 0 && o.hostId.length <= 200)
+  if (!hostOk || !optionalText(o.hostName) || !isBotGrantLevel(o.level)) return false
+  if (o.kind === 'computer') return true
+  return (
+    typeof o.path === 'string' &&
+    o.path.trim().length > 0 &&
+    o.path.length <= 4096 &&
+    optionalText(o.name)
+  )
 }
 
 /** Default authorized host list for a brand new Bot: local Home Host only (all registered projects). */
@@ -1004,9 +1085,7 @@ export function deriveLegacyTargetsFromAuthorizedHosts(
 }
 
 /** Returns a Bot's effective explicit authorizedHosts list, falling back to legacy fields if absent. */
-export function effectiveAuthorizedHosts(
-  bot: Partial<Pick<Bot, 'authorizedHosts' | 'targetMode' | 'targets'>>,
-): BotAuthorizedHost[] {
+export function effectiveAuthorizedHosts(bot: BotTargetPolicy): BotAuthorizedHost[] {
   if (Array.isArray(bot.authorizedHosts)) {
     return normalizeAuthorizedHosts(bot.authorizedHosts)
   }
@@ -1725,9 +1804,12 @@ export type AuthorizedBotTargetResult =
     }
 
 /** Minimal Bot target authorization fields accepted by target filtering and resolution helpers. */
-export type BotTargetPolicy = Partial<
-  Pick<Bot, 'authorizedHosts' | 'targetMode' | 'targets' | 'legacyExpandAllPending'>
->
+export interface BotTargetPolicy {
+  authorizedHosts?: BotAuthorizedHost[]
+  targetMode?: BotTargetMode
+  targets?: BotTargetRef[]
+  legacyExpandAllPending?: boolean
+}
 
 interface EffectiveHostRule {
   allProjects: boolean
@@ -2127,6 +2209,9 @@ export function normalizeBotChannels(raw: unknown): BotChannelsConfig {
     if (isBotChannelReplyMode(o.replyMode)) binding.replyMode = o.replyMode
     const scope = cleanStringList(o.scope, 200)
     if (scope.length > 0) binding.scope = scope
+    if (o.maxLevel === 'read' || o.maxLevel === 'write' || o.maxLevel === 'commands') {
+      binding.maxLevel = o.maxLevel
+    }
     result[key] = binding
   }
   return result

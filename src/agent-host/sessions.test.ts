@@ -5443,11 +5443,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
         agentId: 'claude-code',
         model: null,
         effort: null,
-        authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
-        unassignedTargetPolicy: 'ask',
-        targetMode: 'local',
-        targets: [],
-        scope: { level: 'edit', web: true },
+        grants: [{ kind: 'computer', hostId: null, level: 'write' }],
         limits: {
           maxConcurrent: 3,
           maxDaily: 50,
@@ -5539,6 +5535,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     )
     await expect(asked!.answer).resolves.toEqual({
       decision: 'allow_permanent',
+      level: 'read',
       projectMode: 'selected_projects',
       projectPaths: ['/srv/api'],
     })
@@ -5695,11 +5692,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
       avatar: { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const },
       model: null,
       effort: null,
-      authorizedHosts: [{ hostId: null, projectMode: 'all_projects' as const, projects: [] }],
-      unassignedTargetPolicy: 'ask' as const,
-      targetMode: 'local' as const,
-      targets: [],
-      scope: { level: 'edit' as const, web: true },
+      grants: [{ kind: 'computer' as const, hostId: null, level: 'write' as const }],
       limits: {
         maxConcurrent: 3,
         maxDaily: 50,
@@ -9505,7 +9498,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
     db.close()
   })
 
-  it('grants ownerPermissionMode to main-origin bot_work (and its local child) while locking external channel bot_work to scope', async () => {
+  it('runs main-origin bot_work at a full grant (and its local child) while capping external channel bot_work below full', async () => {
     const repo = path.join(dir, 'repo-bot-perm')
     await mkdir(repo, { recursive: true })
     const { sessions, optionsStore, db } = await createMultiHarnessFixture()
@@ -9516,8 +9509,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       model: null,
       prompt: 'owner bot dispatch',
       title: 'Owner Work',
-      scope: { level: 'edit', web: false },
-      permissionMode: 'full-access',
+      level: 'full',
       mode: 'bypassPermissions',
       worktree: false,
       bot: {
@@ -9544,15 +9536,14 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       expect((await sessions.toolMode(ownerChild))?.id).toBe('agent-full-access'),
     )
 
-    // External channel bot_work must ignore permissionMode & mode and stay locked to scope.
+    // External channel bot_work never reaches full access and ignores the requested mode.
     const externalWork = await sessions.createBotWorkSession({
       projectPath: repo,
       agentId: 'claude-code',
       model: null,
       prompt: 'external channel dispatch',
       title: 'Channel Work',
-      scope: { level: 'read', web: false },
-      permissionMode: 'full-access',
+      level: 'full',
       mode: 'bypassPermissions',
       worktree: false,
       bot: {
@@ -10769,7 +10760,7 @@ describe('registerProject: false for Bot extra folders (#3472)', () => {
       model: null,
       prompt: 'Summarize notes',
       title: 'Notes summary',
-      scope: { level: 'read', web: false },
+      level: 'read',
       worktree: false,
       registerProject: false,
       bot: {

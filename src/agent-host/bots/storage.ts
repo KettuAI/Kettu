@@ -21,18 +21,16 @@ import {
   BOT_ROLE_CHARS,
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
-  DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
   authorizedHostsFromLegacy,
   checkBotExtraFolderSafety,
-  deriveLegacyTargetsFromAuthorizedHosts,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
   isBotAvatar,
   isBotFolderAccess,
+  isBotGrantLevel,
   isBotHandle,
   isBotLimits,
   isBotTargetRef,
-  isBotUnassignedTargetPolicy,
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
@@ -40,11 +38,18 @@ import {
   type Bot,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
+  type BotGrant,
+  type BotGrantLevel,
   type BotRequest,
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
+import {
+  grantLevelOfScope,
+  grantsFromAuthorizedHosts,
+  normalizeBotGrants,
+} from '@shared/bot-grants'
 import { isAgentId } from '@shared/agents'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -88,6 +93,8 @@ export interface BotHandoffRecord {
   phase: BotHandoffPhase
   /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
   requestIds: string[]
+  /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
+  callerLevel?: BotGrantLevel
   createdAt: number
   updatedAt: number
 }
@@ -264,6 +271,35 @@ async function readText(file: string): Promise<string | null> {
   }
 }
 
+/**
+ * Grants for a Bot saved before grants existed: each selected project, every project of a whole
+ * computer and each extra folder at the old scope (read-only extra folders stay read-only).
+ */
+function isSafeFolder(path: string): boolean {
+  return checkBotExtraFolderSafety(path, inferBotFolderPlatform(path)).ok
+}
+
+/** Drops folder grants a hand-edited file points at a dangerous path. */
+function safeGrants(grants: BotGrant[]): BotGrant[] {
+  return grants.filter((grant) => grant.kind !== 'folder' || isSafeFolder(grant.path))
+}
+
+function legacyGrants(o: Record<string, unknown>): BotGrant[] {
+  const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  let hosts: BotAuthorizedHost[]
+  if (Array.isArray(o.authorizedHosts)) {
+    hosts = normalizeAuthorizedHosts(o.authorizedHosts.filter(isBotAuthorizedHost)).map((host) => {
+      if (!host.extraFolders || host.extraFolders.length === 0) return host
+      return { ...host, extraFolders: host.extraFolders.filter((f) => isSafeFolder(f.path)) }
+    })
+  } else {
+    const targets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
+    const mode = migrateLegacyBotTargetMode(o.targetMode, targets)
+    hosts = authorizedHostsFromLegacy(mode, targets).authorizedHosts
+  }
+  return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
+}
+
 function parseBotJson(raw: unknown): Bot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -283,36 +319,9 @@ function parseBotJson(raw: unknown): Bot | null {
   const avatar = isBotAvatar(o.avatar)
     ? o.avatar
     : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
-  const legacyTargets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
-  let authorizedHosts: BotAuthorizedHost[]
-  let legacyExpandAllPending: boolean
-  if (Array.isArray(o.authorizedHosts)) {
-    const rawHosts = normalizeAuthorizedHosts(o.authorizedHosts.filter(isBotAuthorizedHost))
-    authorizedHosts = rawHosts.map((host) => {
-      if (!host.extraFolders || host.extraFolders.length === 0) return host
-      const safeFolders = host.extraFolders.filter(
-        (folder) => checkBotExtraFolderSafety(folder.path, inferBotFolderPlatform(folder.path)).ok,
-      )
-      if (safeFolders.length === host.extraFolders.length) return host
-      if (safeFolders.length === 0) {
-        const copy = { ...host }
-        delete copy.extraFolders
-        return copy
-      }
-      return { ...host, extraFolders: safeFolders }
-    })
-    legacyExpandAllPending = o.legacyExpandAllPending === true
-  } else {
-    const legacyMode = migrateLegacyBotTargetMode(o.targetMode, legacyTargets)
-    const migrated = authorizedHostsFromLegacy(legacyMode, legacyTargets)
-    authorizedHosts = migrated.authorizedHosts
-    legacyExpandAllPending = migrated.legacyExpandAllPending === true
-  }
-  const derived = deriveLegacyTargetsFromAuthorizedHosts(authorizedHosts, legacyExpandAllPending)
-  const unassignedTargetPolicy = isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)
-    ? o.unassignedTargetPolicy
-    : DEFAULT_BOT_UNASSIGNED_TARGET_POLICY
-  const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  const grants = safeGrants(
+    Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
+  )
   const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const createdAt =
@@ -328,15 +337,7 @@ function parseBotJson(raw: unknown): Bot | null {
     agentId: o.agentId,
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
-    authorizedHosts,
-    unassignedTargetPolicy,
-    ...(legacyExpandAllPending ? { legacyExpandAllPending: true } : {}),
-    targetMode: derived.targetMode,
-    targets: derived.targets,
-    scope,
-    ...(isWorkflowPermissionMode(o.ownerPermissionMode)
-      ? { ownerPermissionMode: o.ownerPermissionMode }
-      : {}),
+    grants,
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     paused: o.paused === true,
@@ -345,6 +346,23 @@ function parseBotJson(raw: unknown): Bot | null {
     createdAt,
     updatedAt,
   }
+}
+
+const LEGACY_BOT_KEYS = [
+  'authorizedHosts',
+  'unassignedTargetPolicy',
+  'legacyExpandAllPending',
+  'targetMode',
+  'targets',
+  'scope',
+  'ownerPermissionMode',
+] as const
+
+/** A Bot as written to bot.json, without the fields grants replaced. */
+function storedBot(bot: Bot): Bot {
+  const copy = { ...bot } as Bot & Partial<Record<(typeof LEGACY_BOT_KEYS)[number], unknown>>
+  for (const key of LEGACY_BOT_KEYS) delete copy[key]
+  return copy
 }
 
 function parseRequest(raw: unknown): BotRequest | null {
@@ -389,6 +407,8 @@ function parseRequest(raw: unknown): BotRequest | null {
     model: typeof o.model === 'string' ? o.model : null,
     scope,
     ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
+    ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
+    ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
       ? { requestedMode: o.requestedMode }
       : {}),
@@ -450,6 +470,8 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     prompt: typeof o.prompt === 'string' ? o.prompt : '',
     phase: o.phase,
     requestIds,
+    // A hand-off saved before levels existed stays read-only rather than reaching the grant.
+    callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
     createdAt,
     updatedAt,
   }
@@ -756,7 +778,10 @@ export class BotStorage {
   async saveBot(bot: Bot, roleMarkdown: string): Promise<void> {
     const dir = this.botDir(bot.id)
     await mkdir(this.workspaceDir(bot.id), { recursive: true })
-    await writeFileAtomic(path.join(dir, 'bot.json'), `${JSON.stringify(bot, null, 2)}\n`)
+    await writeFileAtomic(
+      path.join(dir, 'bot.json'),
+      `${JSON.stringify(storedBot(bot), null, 2)}\n`,
+    )
     await writeFileAtomic(path.join(dir, 'ROLE.md'), roleMarkdown)
   }
 

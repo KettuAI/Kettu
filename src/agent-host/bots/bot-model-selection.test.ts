@@ -28,11 +28,7 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
     agentId: 'deepseek',
     model: 'magpie/Responses/deepseek-v4.1-flash-1017',
     effort: null,
-    authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
-    unassignedTargetPolicy: 'ask',
-    targetMode: 'local',
-    targets: [],
-    scope: { level: 'edit', web: true },
+    grants: [{ kind: 'computer', hostId: null, level: 'write' }],
     limits: {
       maxConcurrent: 3,
       maxDaily: 50,
@@ -354,7 +350,7 @@ describe('Bot model and effort selection (#3587)', () => {
       model: 'Responses/deepseek-v4.1-flash-1017',
       prompt: 'Investigate webhook payload',
       title: 'Plugin task',
-      scope: { level: 'edit', web: true },
+      level: 'write',
       worktree: false,
       bot: {
         botId: legacyBot.id,
@@ -476,7 +472,7 @@ describe('Bot model and effort selection (#3587)', () => {
       model: 'magpie/Responses/deepseek-v4.1-flash-1017',
       prompt: 'Check build',
       title: 'Check build',
-      scope: { level: 'edit', web: true },
+      level: 'write',
       worktree: false,
       bot: {
         botId: bot.id,

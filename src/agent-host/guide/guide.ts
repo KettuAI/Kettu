@@ -236,9 +236,9 @@ export function serviceInstructions(flags: GuideFlags, plan = true): string {
     "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP " +
       'library; add_mcp_server and switch_mcp_servers change it only when the user asks, each ' +
       "waiting for the user's card in every mode. Topic mcp.",
-    'Bots: list_bots, list_bot_targets, request_bot_target_access, dispatch_bot_session, ' +
-      'read_bot_work, send_to_bot_session, archive_bot_session and handoff_to_bot coordinate ' +
-      'long-lived cross-computer Bots; create_bot, update_bot and delete_bot act only when the ' +
+    'Bots: list_bots, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
+      'long-lived cross-computer Bots, whose main conversation hands work out with the session ' +
+      'tools; create_bot, update_bot and delete_bot act only when the ' +
       "user asks and ALWAYS wait for the user's confirmation card in every mode. Topic bots.",
     ...(flags.ssh
       ? [

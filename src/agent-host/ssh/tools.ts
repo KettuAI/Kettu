@@ -34,11 +34,7 @@ import type {
   SshExecOutcome,
 } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
-import {
-  SshClientPool,
-  SshHostKeyMismatchError,
-  SshUnverifiedHostError,
-} from './client-pool'
+import { SshClientPool, SshHostKeyMismatchError, SshUnverifiedHostError } from './client-pool'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
 
 export const SSH_LIST_SERVERS = 'ssh_list_servers'
@@ -131,8 +127,18 @@ export const SSH_TOOLS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        server: { type: 'string', minLength: 1, maxLength: 64, description: 'Target server alias.' },
-        path: { type: 'string', minLength: 1, maxLength: 512, description: 'Absolute remote path.' },
+        server: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          description: 'Target server alias.',
+        },
+        path: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 512,
+          description: 'Absolute remote path.',
+        },
         tailLines: {
           type: 'integer',
           minimum: 1,
@@ -214,7 +220,15 @@ export type SshAccessAnswer =
 
 export type SshExecAskDraft = Omit<
   SshExecEntry,
-  'kind' | 'id' | 'expiresAt' | 'phase' | 'outcome' | 'device' | 'after' | 'canaryResult' | 'progress'
+  | 'kind'
+  | 'id'
+  | 'expiresAt'
+  | 'phase'
+  | 'outcome'
+  | 'device'
+  | 'after'
+  | 'canaryResult'
+  | 'progress'
 >
 
 export type SshExecAnswer =
@@ -251,16 +265,25 @@ export interface SshToolsDeps {
   updateExec(
     sessionId: string,
     entryId: string,
-    changes: Partial<Pick<SshExecEntry, 'phase' | 'canaryResult' | 'progress' | 'expiresAt' | 'outcome' | 'device'>>,
+    changes: Partial<
+      Pick<SshExecEntry, 'phase' | 'canaryResult' | 'progress' | 'expiresAt' | 'outcome' | 'device'>
+    >,
   ): void
-  askRollout(
-    sessionId: string,
-    entryId: string,
-  ): Promise<SshRolloutAnswer>
+  askRollout(sessionId: string, entryId: string): Promise<SshRolloutAnswer>
   recordAlert(sessionId: string, draft: SshAlertDraft): void
   audit(record: SshAuditRecord): void
   onLeasesChanged?(leases: ReturnType<SshLeaseManager['listActive']>): void
+  /**
+   * For a Bot's session, the Bot's name and the SSH servers it is granted at the level this
+   * session may use them; null for any other session.
+   */
+  botGrants?(sessionId: string): { botName: string; servers: BotSshGrant[] } | null
   waitMs?: number
+}
+
+export interface BotSshGrant {
+  serverId: string
+  level: SshAccessLevel
 }
 
 interface PendingJob {
@@ -304,6 +327,8 @@ function toEntryTargets(
 function deviceLabel(device?: FromDevice, fallbackHost = 'This computer'): string {
   return device?.name || fallbackHost
 }
+
+type BotSshContext = { botName: string; servers: BotSshGrant[] } | null
 
 export class SshTools {
   readonly pool = new SshClientPool()
@@ -367,6 +392,15 @@ export class SshTools {
     this.pool.disconnectSession(sessionId)
   }
 
+  /** The session's mode and agent; a Bot's session is named after its Bot in the audit log. */
+  private sessionInfoOf(
+    sessionId: string,
+    bot: BotSshContext,
+  ): ReturnType<SshToolsDeps['sessionMode']> {
+    const info = this.deps.sessionMode(sessionId)
+    return bot ? { ...info, agentName: `Bot ${bot.botName} (${info.agentName})` } : info
+  }
+
   /** Called when a session is archived or deleted to revoke leases and close connections. */
   cleanupSession(sessionId: string): void {
     this.abortSession(sessionId)
@@ -374,7 +408,7 @@ export class SshTools {
   }
 
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
-    const snap = this.deps.vault()
+    let snap = this.deps.vault()
     if (!snap.enabled) {
       return failed('Managed SSH servers are currently disabled on this host.')
     }
@@ -383,15 +417,26 @@ export class SshTools {
         ? (rawArgs as Record<string, unknown>)
         : {}
 
+    const bot = this.deps.botGrants?.(caller.sessionId) ?? null
+    if (bot) {
+      // A Bot sees only its granted servers, at its grant's level, with no lease card.
+      const granted = new Set(bot.servers.map((g) => g.serverId))
+      snap = { ...snap, servers: snap.servers.filter((s) => granted.has(s.id)) }
+      if (name === SSH_REQUEST_ACCESS) {
+        return failed(
+          "A Bot uses the SSH servers in its grants without a lease. Ask the user to add a server to the Bot's grants.",
+        )
+      }
+    }
     switch (name) {
       case SSH_LIST_SERVERS:
-        return this.handleList(args, caller, snap)
+        return this.handleList(args, caller, snap, bot)
       case SSH_REQUEST_ACCESS:
         return this.handleRequestAccess(args, caller, snap)
       case SSH_READ_FILE:
-        return this.handleReadFile(args, caller, snap)
+        return this.handleReadFile(args, caller, snap, bot)
       case SSH_EXEC:
-        return this.handleExec(args, caller, snap)
+        return this.handleExec(args, caller, snap, bot)
       default:
         return failed(`Unknown SSH tool: ${name}`)
     }
@@ -401,10 +446,10 @@ export class SshTools {
     args: Record<string, unknown>,
     caller: Caller,
     snap: SshVaultSnapshot,
+    bot: BotSshContext,
   ): CallToolResult {
     const groupFilter = typeof args.group === 'string' ? args.group.trim().toLowerCase() : ''
-    const tierFilter =
-      args.tier === 'standard' || args.tier === 'production' ? args.tier : null
+    const tierFilter = args.tier === 'standard' || args.tier === 'production' ? args.tier : null
     const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
 
     const filtered = snap.servers.filter((s) => {
@@ -418,7 +463,10 @@ export class SshTools {
     })
 
     const items = filtered.map((s) => {
-      const lease = this.leases.leaseFor(caller.sessionId, s.id)
+      const granted = bot?.servers.find((g) => g.serverId === s.id)
+      const lease = granted
+        ? { id: 'bot-grant', level: granted.level, expiresAt: null }
+        : this.leases.leaseFor(caller.sessionId, s.id)
       return {
         alias: s.alias,
         groups: s.groups,
@@ -461,15 +509,21 @@ export class SshTools {
 
     const sessionInfo = this.deps.sessionMode(caller.sessionId)
     if (sessionInfo.unattended) {
-      return failed('Unattended sessions (Routines and external Bots) cannot request SSH leases in MVP.')
+      return failed(
+        'Unattended sessions (Routines and external Bots) cannot request SSH leases in MVP.',
+      )
     }
     if (sessionInfo.mode === 'plan' && requestedLevel === 'exec') {
-      return failed('Cannot request "exec" SSH access in Plan or Read-only mode. Request "read" instead.')
+      return failed(
+        'Cannot request "exec" SSH access in Plan or Read-only mode. Request "read" instead.',
+      )
     }
 
     const { matched, missing, groupLabels } = resolveSshTargets(snap.servers, selectors)
     if (missing.length > 0) {
-      return failed(`Unknown managed SSH targets: ${missing.join(', ')}. Call ssh_list_servers first.`)
+      return failed(
+        `Unknown managed SSH targets: ${missing.join(', ')}. Call ssh_list_servers first.`,
+      )
     }
     if (matched.length === 0) return failed('No matching servers found.')
 
@@ -491,7 +545,10 @@ export class SshTools {
       )
     }
 
-    const jobKey = `access:${caller.sessionId}:${requestedLevel}:${matched.map((s) => s.id).sort().join(',')}:${reason}`
+    const jobKey = `access:${caller.sessionId}:${requestedLevel}:${matched
+      .map((s) => s.id)
+      .sort()
+      .join(',')}:${reason}`
     return this.runSegmentedJob(jobKey, async () => {
       const asked = this.deps.askAccess(caller.sessionId, {
         targets: toEntryTargets(matched, snap.servers),
@@ -552,11 +609,7 @@ export class SshTools {
       }
 
       const kind =
-        answer.decision === 'expired'
-          ? 'expired'
-          : answer.decision === 'ended'
-            ? 'ended'
-            : 'denied'
+        answer.decision === 'expired' ? 'expired' : answer.decision === 'ended' ? 'ended' : 'denied'
       this.deps.settleAccess(caller.sessionId, asked.entryId, { kind }, answer.device)
       return failed(
         kind === 'expired'
@@ -573,6 +626,7 @@ export class SshTools {
     args: Record<string, unknown>,
     caller: Caller,
     snap: SshVaultSnapshot,
+    bot: BotSshContext,
   ): Promise<CallToolResult> {
     const alias = typeof args.server === 'string' ? args.server.trim() : ''
     const remotePath = typeof args.path === 'string' ? args.path.trim() : ''
@@ -581,11 +635,11 @@ export class SshTools {
     const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
     if (!server) return failed(`Unknown managed SSH server "${alias}".`)
 
-    const sessionInfo = this.deps.sessionMode(caller.sessionId)
+    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
     if (sessionInfo.unattended) {
       return failed('Unattended sessions cannot read files over managed SSH in MVP.')
     }
-    if (!this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
+    if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
       return failed(
         `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
       )
@@ -650,6 +704,7 @@ export class SshTools {
     args: Record<string, unknown>,
     caller: Caller,
     snap: SshVaultSnapshot,
+    bot: BotSshContext,
   ): Promise<CallToolResult> {
     const selectors = Array.isArray(args.servers)
       ? args.servers.filter((v): v is string => typeof v === 'string')
@@ -671,9 +726,20 @@ export class SshTools {
     }
     if (matched.length === 0) return failed('No matching servers found.')
 
-    const sessionInfo = this.deps.sessionMode(caller.sessionId)
+    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
+    if (bot) {
+      const readOnly = matched.filter(
+        (s) => bot.servers.find((g) => g.serverId === s.id)?.level !== 'exec',
+      )
+      if (readOnly.length > 0) {
+        return failed(
+          `This Bot may only read on ${readOnly.map((s) => s.alias).join(', ')}; running commands there needs an exec grant.`,
+        )
+      }
+    }
     const policy = evaluateSshExecPolicy({
-      mode: sessionInfo.mode,
+      // An exec grant stands in for the session's mode; production and risky commands still ask.
+      mode: bot ? 'auto' : sessionInfo.mode,
       unattended: sessionInfo.unattended,
       servers: matched,
       command,
@@ -682,7 +748,14 @@ export class SshTools {
       return failed(policy.reason ?? 'SSH execution is not allowed in this session mode.')
     }
 
-    if (!this.leases.hasAccess(caller.sessionId, matched.map((s) => s.id), 'exec')) {
+    if (
+      !bot &&
+      !this.leases.hasAccess(
+        caller.sessionId,
+        matched.map((s) => s.id),
+        'exec',
+      )
+    ) {
       return failed(
         `No active "exec" SSH lease covering ${matched.map((s) => s.alias).join(', ')}. ` +
           'Call ssh_request_access with level "exec" first.',
@@ -735,7 +808,10 @@ export class SshTools {
       })
     }
 
-    const jobKey = `exec:${caller.sessionId}:${matched.map((s) => s.id).sort().join(',')}:${cwd ?? ''}:${command}`
+    const jobKey = `exec:${caller.sessionId}:${matched
+      .map((s) => s.id)
+      .sort()
+      .join(',')}:${cwd ?? ''}:${command}`
     return this.runSegmentedJob(jobKey, async () => {
       const asked = this.deps.askExec(caller.sessionId, draft)
       if (!asked) return failed('This session cannot display an SSH execution approval card.')
@@ -781,8 +857,7 @@ export class SshTools {
       }
 
       // Stage 1: run canary on one chosen node.
-      const canaryServer =
-        matched.find((s) => s.alias === answer.canaryAlias) ?? matched[0]!
+      const canaryServer = matched.find((s) => s.alias === answer.canaryAlias) ?? matched[0]!
       const remaining = matched.filter((s) => s.id !== canaryServer.id)
       const startedAt = Date.now()
       this.deps.updateExec(caller.sessionId, asked.entryId, {
@@ -944,7 +1019,9 @@ export class SshTools {
     )
     const allNodes = [...prior, ...finalBatch]
     const succeeded = allNodes.filter((n) => n.status === 'ok').length
-    const failedCount = allNodes.filter((n) => n.status === 'failed' || n.status === 'timeout').length
+    const failedCount = allNodes.filter(
+      (n) => n.status === 'failed' || n.status === 'timeout',
+    ).length
     const skippedCount = allNodes.filter((n) => n.status === 'skipped').length
     const durationMs = Date.now() - startedAt
 

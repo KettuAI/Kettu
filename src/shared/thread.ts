@@ -4,10 +4,12 @@
 import { isAgentId, type AgentId } from './agents'
 import {
   isBotCardFields,
+  isBotGrantLevel,
   isBotTargetAccessOutcome,
   type BotCardFields,
   type BotChangeAction,
   type BotChangeOutcome,
+  type BotGrantLevel,
   type BotRequestStatus,
   type BotSessionRef,
   type BotTargetAccessOutcome,
@@ -1504,6 +1506,8 @@ export interface BotTargetAccessEntry {
   /** Project paths already authorized on this computer prior to this request. */
   existingProjects: string[]
   reason: string
+  /** Level the work asks for; the user may allow it or a lower one. Read-only when absent. */
+  level?: BotGrantLevel
   expiresAt: number
   outcome: BotTargetAccessOutcome | null
   device?: FromDevice
@@ -2894,6 +2898,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         Array.isArray(value.existingProjects) &&
         value.existingProjects.every((item) => typeof item === 'string') &&
         typeof value.reason === 'string' &&
+        (value.level === undefined || isBotGrantLevel(value.level)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isBotTargetAccessOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')

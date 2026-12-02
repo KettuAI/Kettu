@@ -38,6 +38,7 @@ import type {
   BotChanges,
   BotCheckFolderResult,
   BotDraft,
+  BotGrantLevel,
   BotHostProjectMode,
   BotHostTarget,
   BotList,
@@ -3034,6 +3035,8 @@ export interface HostContract {
       decision: BotTargetAccessDecision
       projectMode?: BotHostProjectMode
       projectPaths?: string[]
+      /** A lower level than the card asked for; the card's level when absent. */
+      level?: BotGrantLevel
     }
     result: void
   }

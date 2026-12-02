@@ -12,37 +12,29 @@ import { harnessOf, type AgentId } from '@shared/agents'
 import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
-  BOT_MAX_TARGETS,
+  BOT_MAX_GRANTS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
   BOT_WORKING_STATUSES,
   DEFAULT_BOT_GLOBAL_SETTINGS,
-  DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
-  authorizedHostsFromLegacy,
   botProjectBasename,
   checkBotExtraFolderSafety,
   computeBotStatus,
   defaultBotAuthorizedHosts,
   deriveLegacyTargetsFromAuthorizedHosts,
-  effectiveAuthorizedHosts,
   filterAuthorizedTargets,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
   isBotAvatar,
+  isBotGrant,
   isBotHandle,
-  isBotTargetMode,
-  isBotTargetRef,
-  isBotUnassignedTargetPolicy,
   isHomeRelativeBotFolderPath,
   listUnassignedHosts,
-  mergeBotHostAuthorization,
-  normalizeAuthorizedHosts,
   normalizeBotChannels,
   normalizeBotLimits,
   normalizeBotProjectPath,
   resolveAuthorizedTarget,
-  resolveInitialBotTargetMode,
   slugifyBotHandle,
   type AuthorizedBotTargetResult,
   type Bot,
@@ -55,6 +47,8 @@ import {
   type BotCheckFolderResult,
   type BotDraft,
   type BotFolderAccess,
+  type BotGrant,
+  type BotGrantLevel,
   type BotHostProjectMode,
   type BotHostTarget,
   type BotList,
@@ -65,14 +59,35 @@ import {
   type BotRequest,
   type BotRequestSource,
   type BotSessionRef,
+  type BotSshGrantLevel,
+  type BotTargetPolicy,
   type BotTemporaryGrant,
   type BotUnassignedHostIndex,
   type BotView,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
+import {
+  BOT_WORKSPACE_LEVEL,
+  authorizedHostsFromGrants,
+  callerLevelOfRank,
+  entryCeiling,
+  grantLevelForTarget,
+  grantLevelOfScope,
+  grantLevelRank,
+  grantsFromAuthorizedHosts,
+  highestGrantLevel,
+  isOwnerBotSource,
+  minGrantLevel,
+  normalizeBotGrants,
+  scopeLevelOf,
+  scopeOfLevel,
+  sshGrantsAt,
+  type BotEntry,
+  type BotGrantTarget,
+} from '@shared/bot-grants'
 import type { BotChannelReplyMode } from '@shared/plugin-bot-channels'
-import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
+import type { ModeRank } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import {
   isPermissionScope,
@@ -98,6 +113,10 @@ import { BotStorage, type BotHandoffRecord } from './storage'
 /** 支持按工具调用细粒度拦截，并将 Bot 主会话自动放行权限限定在专属 workspace 内的 Harness。 */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
 
+/** How long a grant card waits for the owner's own work, and for work from someone else. */
+const OWNER_ACCESS_WAIT_MS = 10 * 60_000
+const EXTERNAL_ACCESS_WAIT_MS = 24 * 60 * 60_000
+
 /** Debounce window (ms) for coalescing concurrent work reports into one main wakeup. */
 const REPORT_DEBOUNCE_MS = 1_500
 
@@ -117,8 +136,8 @@ export interface BotSessionBridge {
     model: string | null
     prompt: string
     title: string
-    scope: PermissionScope
-    permissionMode?: WorkflowPermissionMode | null
+    /** Level the session runs at: the lower of its grant and its entry's ceiling. */
+    level: BotGrantLevel
     mode?: string | null
     options?: Record<string, string | boolean>
     worktree: boolean
@@ -138,6 +157,8 @@ export interface BotSessionBridge {
   cancelSession?(sessionId: string): Promise<void>
   /** Marks a Bot main session so its next turn injects refreshed Bot context without altering thread display. */
   markBotContextDirty?(sessionId: string): void
+  /** How far a session goes without asking, for the ceiling of work it hands to a Bot. */
+  starterRank?(sessionId: string): ModeRank | null
   /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */
   syncBotModelOptions?(
     sessionId: string,
@@ -242,7 +263,10 @@ export interface DispatchParams {
   model?: string | null
   mode?: string
   serviceTier?: string
-  scope?: PermissionScope
+  /** A lower level than the grant and entry allow, asked for by the caller. */
+  level?: BotGrantLevel
+  /** Level the user allowed for this one target from a "Just this once" card. */
+  once?: BotGrantLevel
   worktree?: boolean
   dedupKey?: string | null
   source?: BotRequestSource
@@ -275,6 +299,7 @@ export type BotTargetAccessCardDraft = Pick<
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
+  | 'level'
 >
 
 type MainTurnSlot =
@@ -301,12 +326,64 @@ function sameLocalDay(a: number, b: number): boolean {
   )
 }
 
-/** Clamps a requested scope against a Bot's ceiling so child sessions never escalate privileges. */
-function clampScope(requested: PermissionScope | undefined, max: PermissionScope): PermissionScope {
-  const order = { read: 0, edit: 1, commands: 2 } as const
-  if (!requested) return { ...max }
-  const level = order[requested.level] <= order[max.level] ? requested.level : max.level
-  return { level, web: requested.web && max.web }
+/** The grants' highest level as a Routines-style scope, for clients that still show one. */
+function legacyScopeOf(grants: readonly BotGrant[]): PermissionScope | null {
+  const high = highestGrantLevel(grants)
+  if (high === null) return null
+  return scopeOfLevel(high === 'full' ? 'commands' : high)
+}
+
+/** What a client that predates grants reads off a Bot: its grants as hosts, scope and mode. */
+export function legacyView(
+  bot: Bot,
+): Pick<
+  BotView,
+  | 'authorizedHosts'
+  | 'unassignedTargetPolicy'
+  | 'targetMode'
+  | 'targets'
+  | 'scope'
+  | 'ownerPermissionMode'
+> {
+  const authorizedHosts = authorizedHostsFromGrants(bot.grants)
+  const derived = deriveLegacyTargetsFromAuthorizedHosts(authorizedHosts)
+  return {
+    authorizedHosts,
+    unassignedTargetPolicy: 'ask',
+    targetMode: derived.targetMode,
+    targets: derived.targets,
+    scope: legacyScopeOf(bot.grants) ?? { level: 'read', web: true },
+    ownerPermissionMode: highestGrantLevel(bot.grants) === 'full' ? 'full-access' : null,
+  }
+}
+
+const LEVEL_TEXT: Record<BotGrantLevel, string> = {
+  read: 'read-only',
+  write: 'read-write files',
+  commands: 'read-write + commands',
+  full: 'full access',
+}
+
+/** One line per grant for the main conversation's context. */
+function describeGrants(grants: readonly BotGrant[]): string {
+  return grants
+    .map((grant) => {
+      if (grant.kind === 'ssh') {
+        return `- SSH server ${grant.name ?? grant.serverId} [${grant.serverId}]: ${grant.level === 'exec' ? 'exec' : 'read-only'}`
+      }
+      const host = grant.hostId === null ? 'this computer' : (grant.hostName ?? grant.hostId)
+      const what =
+        grant.kind === 'computer'
+          ? `every project on ${host}`
+          : `${grant.kind} ${grant.name ?? grant.path} [${grant.path}] on ${host}`
+      return `- ${what}: ${LEVEL_TEXT[grant.level]}`
+    })
+    .join('\n')
+}
+
+/** The allowlist of computers, projects and folders the Bot's grants name. */
+function targetPolicy(bot: Bot): BotTargetPolicy {
+  return { authorizedHosts: authorizedHostsFromGrants(bot.grants) }
 }
 
 /** Checks whether a local agent's subscription quota reached the 90% unattended safeguard. */
@@ -620,7 +697,33 @@ export class BotManager {
     if (!bot) return null
     const resolvedAgent = agentId ?? bot.agentId
     if (!WORKSPACE_SCOPED_HARNESSES.has(harnessOf(resolvedAgent))) return null
-    return { level: 'edit', web: bot.scope.web }
+    return scopeOfLevel(BOT_WORKSPACE_LEVEL as Exclude<BotGrantLevel, 'full'>)
+  }
+
+  /**
+   * Folders on this computer a Bot session may read outside its own folder: every granted local
+   * project and folder, and what the user allowed once in that session.
+   */
+  readRoots(botId: string, sessionId: string): string[] {
+    const bot = this.bots.get(botId)
+    if (!bot) return []
+    const roots: string[] = []
+    const localProjects = () =>
+      this.deps
+        .projects()
+        .filter((p) => !p.missing)
+        .map((p) => p.path)
+    for (const grant of bot.grants) {
+      if (grant.kind === 'ssh' || grant.hostId !== null) continue
+      if (grant.kind === 'computer') roots.push(...localProjects())
+      else roots.push(grant.path)
+    }
+    for (const once of this.getTemporaryGrants(botId, sessionId)) {
+      if (once.hostId !== null) continue
+      if (once.projectMode === 'all_projects') roots.push(...localProjects())
+      else roots.push(...once.projectPaths)
+    }
+    return [...new Set(roots)]
   }
 
   /** 列出 Bot 专属工作域（workspace/）中的目录与文件。 */
@@ -693,6 +796,7 @@ export class BotManager {
     const memoryCount = this.deps.memoryCount ? await this.deps.memoryCount(bot.id) : 0
     return {
       ...bot,
+      ...legacyView(bot),
       roleMarkdown: this.roles.get(bot.id) ?? '',
       status: computeBotStatus(bot, { needsYouCount, activeCount, mainRunning }),
       unread: bot.unread === true,
@@ -797,6 +901,51 @@ export class BotManager {
     return Math.max(localWorkCount, localWorkRequests) + remoteWorkRequests + localMainCount
   }
 
+  /**
+   * The grants a draft or change asks for, or null when it names none. Without `grants`, an
+   * allowlist of computers from an older client becomes grants at its scope (full access when it
+   * asked for it), keeping the SSH grants it cannot show.
+   */
+  private grantsOfInput(
+    input: BotDraft | BotChanges,
+    current: readonly BotGrant[] = [],
+  ): BotGrant[] | null {
+    let grants: BotGrant[]
+    if (input.grants !== undefined) {
+      if (
+        !Array.isArray(input.grants) ||
+        input.grants.length > BOT_MAX_GRANTS ||
+        !input.grants.every(isBotGrant)
+      ) {
+        throw invalidParams('Invalid Bot grants list.')
+      }
+      grants = normalizeBotGrants(input.grants)
+    } else if (input.authorizedHosts !== undefined || input.scope !== undefined) {
+      const hosts = input.authorizedHosts ?? authorizedHostsFromGrants(current)
+      if (
+        !Array.isArray(hosts) ||
+        hosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
+        !hosts.every(isBotAuthorizedHost)
+      ) {
+        throw invalidParams('Invalid Bot authorizedHosts list.')
+      }
+      if (input.scope !== undefined && !isPermissionScope(input.scope)) {
+        throw invalidParams('Invalid Bot scope.')
+      }
+      const scopeLevel = input.scope?.level ?? legacyScopeOf(current)?.level ?? ('edit' as const)
+      const level: BotGrantLevel =
+        input.ownerPermissionMode === 'full-access' ? 'full' : grantLevelOfScope(scopeLevel)
+      grants = normalizeBotGrants([
+        ...grantsFromAuthorizedHosts(hosts, level),
+        ...current.filter((grant) => grant.kind === 'ssh'),
+      ])
+    } else {
+      return null
+    }
+    this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
+    return grants
+  }
+
   /** Creates a new Bot. */
   async create(draft: BotDraft): Promise<BotView> {
     await this.load()
@@ -818,54 +967,9 @@ export class BotManager {
       draft.avatar && isBotAvatar(draft.avatar)
         ? draft.avatar
         : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
-    const legacyTargets = (draft.targets ?? []).filter(isBotTargetRef).slice(0, BOT_MAX_TARGETS)
-    if (draft.targetMode !== undefined && !isBotTargetMode(draft.targetMode)) {
-      throw invalidParams('Invalid Bot targetMode.')
-    }
-    if (
-      draft.unassignedTargetPolicy !== undefined &&
-      !isBotUnassignedTargetPolicy(draft.unassignedTargetPolicy)
-    ) {
-      throw invalidParams('Invalid Bot unassignedTargetPolicy.')
-    }
-    let authorizedHosts: BotAuthorizedHost[]
-    let legacyExpandAllPending = false
-    if (draft.authorizedHosts !== undefined) {
-      if (
-        !Array.isArray(draft.authorizedHosts) ||
-        draft.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
-        !draft.authorizedHosts.every(isBotAuthorizedHost)
-      ) {
-        throw invalidParams('Invalid Bot authorizedHosts list.')
-      }
-      authorizedHosts = normalizeAuthorizedHosts(draft.authorizedHosts)
-      this.assertSafeAuthorizedHostFolders(authorizedHosts)
-    } else if (draft.targetMode !== undefined || legacyTargets.length > 0) {
-      const legacyMode = resolveInitialBotTargetMode(draft.targetMode, legacyTargets)
-      const migrated = authorizedHostsFromLegacy(legacyMode, legacyTargets)
-      authorizedHosts = migrated.authorizedHosts
-      legacyExpandAllPending = migrated.legacyExpandAllPending === true
-    } else {
-      authorizedHosts = defaultBotAuthorizedHosts()
-    }
-    const derivedTargets = deriveLegacyTargetsFromAuthorizedHosts(
-      authorizedHosts,
-      legacyExpandAllPending,
-    )
-    const unassignedTargetPolicy =
-      draft.unassignedTargetPolicy ?? DEFAULT_BOT_UNASSIGNED_TARGET_POLICY
-    const scope =
-      draft.scope && isPermissionScope(draft.scope)
-        ? draft.scope
-        : { level: 'edit' as const, web: true }
-    if (
-      draft.ownerPermissionMode !== undefined &&
-      draft.ownerPermissionMode !== null &&
-      !isWorkflowPermissionMode(draft.ownerPermissionMode)
-    ) {
-      throw invalidParams('Invalid Bot ownerPermissionMode.')
-    }
-    const ownerPermissionMode = draft.ownerPermissionMode ?? null
+    // Without grants a new Bot gets what it always had: every project here, read-write files.
+    const fallback = grantsFromAuthorizedHosts(defaultBotAuthorizedHosts(), 'write')
+    const grants = this.grantsOfInput(draft, fallback) ?? fallback
     const limits = normalizeBotLimits(draft.limits)
     const channels = draft.channels ? normalizeBotChannels(draft.channels) : undefined
     const roleMarkdown = (draft.roleMarkdown ?? '').slice(0, BOT_ROLE_CHARS)
@@ -879,13 +983,7 @@ export class BotManager {
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
-      authorizedHosts,
-      unassignedTargetPolicy,
-      ...(legacyExpandAllPending ? { legacyExpandAllPending: true } : {}),
-      targetMode: derivedTargets.targetMode,
-      targets: derivedTargets.targets,
-      scope,
-      ...(ownerPermissionMode ? { ownerPermissionMode } : {}),
+      grants,
       limits,
       ...(channels && Object.keys(channels).length > 0 ? { channels } : {}),
       paused: false,
@@ -949,77 +1047,8 @@ export class BotManager {
     if (changes.effort !== undefined) next.effort = changes.effort
     const modelChanged = changes.model !== undefined && next.model !== current.model
     const effortChanged = changes.effort !== undefined && next.effort !== current.effort
-    if (changes.authorizedHosts !== undefined) {
-      if (
-        !Array.isArray(changes.authorizedHosts) ||
-        changes.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
-        !changes.authorizedHosts.every(isBotAuthorizedHost)
-      ) {
-        throw invalidParams('Invalid Bot authorizedHosts list.')
-      }
-      next.authorizedHosts = normalizeAuthorizedHosts(changes.authorizedHosts)
-      this.assertSafeAuthorizedHostFolders(next.authorizedHosts)
-      delete next.legacyExpandAllPending
-      const derived = deriveLegacyTargetsFromAuthorizedHosts(next.authorizedHosts)
-      next.targetMode = derived.targetMode
-      next.targets = derived.targets
-    } else if (changes.targetMode !== undefined || changes.targets !== undefined) {
-      let nextMode = current.targetMode
-      let nextTargets = current.targets
-      if (changes.targetMode !== undefined) {
-        if (!isBotTargetMode(changes.targetMode)) {
-          throw invalidParams('Invalid Bot targetMode.')
-        }
-        nextMode = changes.targetMode
-      }
-      if (changes.targets !== undefined) {
-        if (!Array.isArray(changes.targets) || changes.targets.length > BOT_MAX_TARGETS) {
-          throw invalidParams('Invalid Bot targets list.')
-        }
-        nextTargets = changes.targets.filter(isBotTargetRef)
-        // Backward compatibility: callers that explicitly supply non-empty targets without targetMode
-        // switch into 'selected' mode so those targets take effect.
-        if (
-          changes.targetMode === undefined &&
-          nextTargets.length > 0 &&
-          current.targetMode !== 'selected'
-        ) {
-          nextMode = 'selected'
-        }
-      }
-      const migrated = authorizedHostsFromLegacy(nextMode, nextTargets)
-      next.authorizedHosts = migrated.authorizedHosts
-      if (migrated.legacyExpandAllPending) {
-        next.legacyExpandAllPending = true
-      } else {
-        delete next.legacyExpandAllPending
-      }
-      const derived = deriveLegacyTargetsFromAuthorizedHosts(
-        next.authorizedHosts,
-        next.legacyExpandAllPending,
-      )
-      next.targetMode = derived.targetMode
-      next.targets = derived.targets
-    }
-    if (changes.unassignedTargetPolicy !== undefined) {
-      if (!isBotUnassignedTargetPolicy(changes.unassignedTargetPolicy)) {
-        throw invalidParams('Invalid Bot unassignedTargetPolicy.')
-      }
-      next.unassignedTargetPolicy = changes.unassignedTargetPolicy
-    }
-    if (changes.scope !== undefined) {
-      if (!isPermissionScope(changes.scope)) throw invalidParams('Invalid Bot scope.')
-      next.scope = changes.scope
-    }
-    if (changes.ownerPermissionMode !== undefined) {
-      if (changes.ownerPermissionMode === null) {
-        delete next.ownerPermissionMode
-      } else if (isWorkflowPermissionMode(changes.ownerPermissionMode)) {
-        next.ownerPermissionMode = changes.ownerPermissionMode
-      } else {
-        throw invalidParams('Invalid Bot ownerPermissionMode.')
-      }
-    }
+    const nextGrants = this.grantsOfInput(changes, current.grants)
+    if (nextGrants !== null) next.grants = nextGrants
     if (changes.limits !== undefined) {
       next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
     }
@@ -1041,14 +1070,7 @@ export class BotManager {
     if (retiredMain) {
       await this.handleMainSessionResetForHandoffs(botId)
     }
-    if (
-      (changes.roleMarkdown !== undefined ||
-        changes.authorizedHosts !== undefined ||
-        changes.unassignedTargetPolicy !== undefined ||
-        changes.targetMode !== undefined ||
-        changes.targets !== undefined) &&
-      next.mainSessionId
-    ) {
+    if ((changes.roleMarkdown !== undefined || nextGrants !== null) && next.mainSessionId) {
       this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
     }
     if (!retiredMain && next.mainSessionId && (modelChanged || effortChanged)) {
@@ -1277,7 +1299,7 @@ export class BotManager {
     }
   }
 
-  /** Discovers all local + paired remote hosts and performs one-time legacy targetMode='all' expansion. */
+  /** Discovers the local Home Host and every paired remote host. */
   private async discoverAllTargets(): Promise<BotHostTarget[]> {
     await this.load()
     // Count all listed active sessions on this host so local and remote `load.workingSessions`
@@ -1322,41 +1344,7 @@ export class BotManager {
       return remote
     })
     this.remoteTargetsCache = remotes
-    const allTargets = [selfTarget, ...remotes]
-    if (remoteRes.ok) {
-      await this.expandPendingLegacyAllBots(allTargets)
-    }
-    return allTargets
-  }
-
-  /**
-   * Migrates legacy `targetMode === 'all'` Bots once upon first successful host discovery by
-   * expanding them to explicit `all_projects` entries for currently known paired hosts so that
-   * future newly paired computers are never auto-authorized.
-   */
-  private async expandPendingLegacyAllBots(allTargets: readonly BotHostTarget[]): Promise<void> {
-    const pending = [...this.bots.values()].filter((bot) => bot.legacyExpandAllPending)
-    if (pending.length === 0) return
-    const expandedHosts: BotAuthorizedHost[] = allTargets.map((host) => ({
-      hostId: host.hostId,
-      hostName: host.name,
-      projectMode: 'all_projects',
-      projects: [],
-    }))
-    const derived = deriveLegacyTargetsFromAuthorizedHosts(expandedHosts, false)
-    for (const bot of pending) {
-      const next: Bot = {
-        ...bot,
-        authorizedHosts: expandedHosts,
-        targetMode: derived.targetMode,
-        targets: derived.targets,
-        updatedAt: this.now(),
-      }
-      delete next.legacyExpandAllPending
-      await this.storage.saveBot(next, this.roles.get(bot.id) ?? '')
-      this.bots.set(bot.id, next)
-      await this.emitBotChanged(next)
-    }
+    return [selfTarget, ...remotes]
   }
 
   /**
@@ -1368,7 +1356,11 @@ export class BotManager {
     if (botId === undefined) return allTargets
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return filterAuthorizedTargets(bot, allTargets, this.getTemporaryGrants(bot.id, sessionId))
+    return filterAuthorizedTargets(
+      targetPolicy(bot),
+      allTargets,
+      this.getTemporaryGrants(bot.id, sessionId),
+    )
   }
 
   /**
@@ -1391,9 +1383,9 @@ export class BotManager {
     const grants = this.getTemporaryGrants(bot.id, sessionId)
     return {
       bot,
-      authorized: filterAuthorizedTargets(bot, allTargets, grants),
-      authorizedHosts: effectiveAuthorizedHosts(bot),
-      unassignedHosts: listUnassignedHosts(bot, allTargets, grants),
+      authorized: filterAuthorizedTargets(targetPolicy(bot), allTargets, grants),
+      authorizedHosts: authorizedHostsFromGrants(bot.grants),
+      unassignedHosts: listUnassignedHosts(targetPolicy(bot), allTargets, grants),
       temporaryGrants: grants,
     }
   }
@@ -1410,7 +1402,7 @@ export class BotManager {
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const grants = this.getTemporaryGrants(bot.id, params.sessionId)
     const verdict = resolveAuthorizedTarget(
-      bot,
+      targetPolicy(bot),
       params.targetHostId,
       params.projectPath,
       allTargets,
@@ -1426,6 +1418,8 @@ export class BotManager {
     hostId: string | null
     projectPath?: string | null
     reason: string
+    /** Level the work needs; read-only when absent. */
+    level?: BotGrantLevel
   }): Promise<
     | { kind: 'denied'; reason: string }
     | {
@@ -1438,12 +1432,7 @@ export class BotManager {
     const allTargets = await this.discoverAllTargets()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    if (bot.unassignedTargetPolicy === 'deny') {
-      return {
-        kind: 'denied',
-        reason: `Bot "${bot.name}" is configured to deny access to unauthorized computers and projects. Update the Bot's target settings to grant access.`,
-      }
-    }
+    const wanted = params.level ?? 'read'
     const host = allTargets.find((item) => item.hostId === params.hostId)
     if (!host) {
       return {
@@ -1456,12 +1445,28 @@ export class BotManager {
     }
 
     const grants = this.getTemporaryGrants(bot.id, params.sessionId)
-    const authorizedList = filterAuthorizedTargets(bot, [host], grants)
+    const authorizedList = filterAuthorizedTargets(targetPolicy(bot), [host], grants)
     const existingAuthorizedHost = authorizedList[0]
-    const permanentEntry = effectiveAuthorizedHosts(bot).find((h) => h.hostId === host.hostId)
+    const permanentEntry = authorizedHostsFromGrants(bot.grants).find(
+      (h) => h.hostId === host.hostId,
+    )
+    const levelFor = (projectPath: string) =>
+      grantLevelForTarget(
+        bot.grants,
+        grants,
+        { hostId: host.hostId, path: projectPath, source: 'project' },
+        host.platform,
+      )
+    const enough = (level: BotGrantLevel | null) =>
+      level !== null && grantLevelRank(level) >= grantLevelRank(wanted)
     const hasAllProjects =
-      permanentEntry?.projectMode === 'all_projects' ||
-      grants.some((g) => g.hostId === host.hostId && g.projectMode === 'all_projects')
+      bot.grants.some(
+        (g) => g.kind === 'computer' && g.hostId === host.hostId && enough(g.level),
+      ) ||
+      grants.some(
+        (g) =>
+          g.hostId === host.hostId && g.projectMode === 'all_projects' && enough(g.level ?? 'read'),
+      )
 
     const cleanReq = params.projectPath?.trim() || null
     let matchedRequested: { path: string; name: string } | null = null
@@ -1488,11 +1493,7 @@ export class BotManager {
     }
 
     if (matchedRequested && existingAuthorizedHost) {
-      const wantKey = normalizeBotProjectPath(matchedRequested.path, host.platform)
-      const alreadyAllowed = existingAuthorizedHost.projects.some(
-        (p) => normalizeBotProjectPath(p.path, host.platform) === wantKey,
-      )
-      if (alreadyAllowed) {
+      if (enough(levelFor(matchedRequested.path))) {
         return {
           kind: 'already_authorized',
           host: existingAuthorizedHost,
@@ -1521,6 +1522,7 @@ export class BotManager {
         availableProjects: host.projects.map((p) => ({ path: p.path, name: p.name })),
         existingProjects,
         reason: params.reason.trim().slice(0, 500),
+        level: wanted,
       },
     }
   }
@@ -1533,11 +1535,17 @@ export class BotManager {
     decision: 'allow_once' | 'allow_permanent'
     projectMode: BotHostProjectMode
     projectPaths: string[]
+    /** Level the user allowed; read-only when absent. */
+    level?: BotGrantLevel
+    /** "Just this once" for one dispatch the caller makes next, so nothing is kept. */
+    oneDispatch?: boolean
   }): Promise<{
     host: BotHostTarget
     projectMode: BotHostProjectMode
     unlockedProjects: { path: string; name: string }[]
+    level: BotGrantLevel
   }> {
+    const level = params.level ?? 'read'
     const allTargets = await this.discoverAllTargets()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
@@ -1568,29 +1576,45 @@ export class BotManager {
     }
 
     if (params.decision === 'allow_permanent') {
-      const nextAuthorized = mergeBotHostAuthorization(effectiveAuthorizedHosts(bot), {
-        hostId: host.hostId,
-        hostName: host.name,
-        platform: host.platform,
-        projectMode: params.projectMode,
-        projects: unlockedProjects.map((p) => ({ path: p.path, name: p.name })),
+      const added: BotGrant[] =
+        params.projectMode === 'all_projects'
+          ? [{ kind: 'computer', hostId: host.hostId, hostName: host.name, level }]
+          : unlockedProjects.map((p) => ({
+              kind: 'project' as const,
+              hostId: host.hostId,
+              hostName: host.name,
+              path: p.path,
+              name: p.name,
+              level,
+            }))
+      // Adding a grant never lowers one the Bot already has for the same resource.
+      const raised = added.map((grant) => {
+        const had = bot.grants.find(
+          (g) =>
+            g.kind !== 'ssh' &&
+            g.kind === grant.kind &&
+            g.hostId === host.hostId &&
+            (grant.kind !== 'project' ||
+              (g.kind === 'project' &&
+                normalizeBotProjectPath(g.path, host.platform) ===
+                  normalizeBotProjectPath(grant.path, host.platform))),
+        )
+        return had && had.kind !== 'ssh' && grantLevelRank(had.level) > grantLevelRank(level)
+          ? { ...grant, level: had.level }
+          : grant
       })
-      const derived = deriveLegacyTargetsFromAuthorizedHosts(nextAuthorized, false)
       const next: Bot = {
         ...bot,
-        authorizedHosts: nextAuthorized,
-        targetMode: derived.targetMode,
-        targets: derived.targets,
+        grants: normalizeBotGrants([...bot.grants, ...raised]),
         updatedAt: this.now(),
       }
-      delete next.legacyExpandAllPending
       await this.storage.saveBot(next, this.roles.get(bot.id) ?? '')
       this.bots.set(bot.id, next)
       if (next.mainSessionId) {
         this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
       }
       await this.emitBotChanged(next)
-    } else {
+    } else if (!params.oneDispatch) {
       const key = this.temporaryGrantKey(bot.id, params.sessionId)
       const prev = this.temporaryGrants.get(key) ?? []
       this.temporaryGrants.set(key, [
@@ -1600,6 +1624,7 @@ export class BotManager {
           projectMode: params.projectMode,
           projectPaths:
             params.projectMode === 'all_projects' ? [] : unlockedProjects.map((p) => p.path),
+          level,
         },
       ])
     }
@@ -1608,6 +1633,7 @@ export class BotManager {
       host,
       projectMode: params.projectMode,
       unlockedProjects,
+      level,
     }
   }
 
@@ -1798,7 +1824,13 @@ export class BotManager {
     source: 'project' | 'extra_folder'
     folderAccess?: BotFolderAccess
   } {
-    const verdict = resolveAuthorizedTarget(bot, targetHostId, projectPath, allTargets, grants)
+    const verdict = resolveAuthorizedTarget(
+      targetPolicy(bot),
+      targetHostId,
+      projectPath,
+      allTargets,
+      grants,
+    )
     if (!verdict.ok) {
       throw new HostError('forbidden', verdict.reason)
     }
@@ -1932,14 +1964,17 @@ export class BotManager {
     return [
       '<kettu-bot-context>',
       `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
-      'Your current working directory is this Bot’s dedicated scratch workspace. You may freely read, write, and organize temporary notes, drafts, summary reports, and attachments inside this workspace.',
-      'Do NOT modify business project code directly from this main conversation. Use the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work to dispatch and coordinate real sessions across this computer and paired remote computers, then report clearly to the user.',
-      'Extra folders listed under a computer are authorized non-project directories (never added to the sidebar); pass their path to start_session and strictly respect each folder’s read-only or read-write boundary.',
-      'When a target computer is offline, start_session from a Bot main conversation saves a local pending item on Home Host until the user confirms once it returns online.',
+      'Your current working directory is this Bot’s own folder: read, write and run commands there freely for notes, drafts, scripts and downloads.',
+      'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
+      'Do NOT modify project code from this main conversation. To change a project, run long or parallel work, or use another agent, start a work session there with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
+      "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
+      'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
+      'When a target computer is offline, start_session saves the work on this computer and starts it once that computer is back.',
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
       memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
       `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
+      `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
       '</kettu-bot-context>',
     ]
@@ -2036,6 +2071,7 @@ export class BotManager {
       prompt: params.text,
       phase: 'awaiting_main',
       requestIds: [],
+      callerLevel: callerLevelOfRank(this.deps.sessions.starterRank?.(params.sessionId) ?? null),
       createdAt: now,
       updatedAt: now,
     }
@@ -2065,6 +2101,52 @@ export class BotManager {
       throw error
     }
     return { botSessionId, entryId }
+  }
+
+  /**
+   * The SSH servers a Bot session may use and at what level: its Bot's SSH grants, read-only
+   * when the session runs below read-write + commands. A Bot this host does not keep grants none.
+   */
+  sshGrantsFor(ref: BotSessionRef): {
+    botName: string
+    servers: { serverId: string; level: BotSshGrantLevel }[]
+  } {
+    const bot = this.bots.get(ref.botId)
+    if (!bot) return { botName: ref.botName ?? ref.botId, servers: [] }
+    const request = ref.requestId ? this.requests.get(ref.requestId) : undefined
+    const level: BotGrantLevel =
+      ref.role === 'main'
+        ? BOT_WORKSPACE_LEVEL
+        : (request?.level ?? (request ? grantLevelOfScope(request.scope.level) : 'read'))
+    return { botName: bot.name, servers: sshGrantsAt(bot.grants, level) }
+  }
+
+  /** The level a grant card from the main conversation asks for: at most read-write + commands. */
+  mainDispatchLevel(botId: string): BotGrantLevel {
+    const bot = this.bots.get(botId)
+    if (!bot) return 'read'
+    return minGrantLevel('commands', entryCeiling(this.entryOf(bot, undefined, true)))
+  }
+
+  /** How long a grant card waits: work from someone else waits a day, the owner's ten minutes. */
+  accessWaitMs(ref: BotSessionRef | null): number {
+    const external =
+      ref?.role === 'work' && ref.sourceKind !== undefined && !isOwnerBotSource(ref.sourceKind)
+    return external ? EXTERNAL_ACCESS_WAIT_MS : OWNER_ACCESS_WAIT_MS
+  }
+
+  /** Who a dispatch comes from, for its ceiling; a main turn answering a hand-off is that hand-off. */
+  private entryOf(bot: Bot, source: BotRequestSource | undefined, fromMain: boolean): BotEntry {
+    if (fromMain) {
+      const slot = this.activeMainTurn(bot.id)
+      const handoff = slot && slot.kind !== 'other' ? this.handoffs.get(slot.handoffId) : undefined
+      if (handoff?.callerLevel) return { kind: 'handoff', callerLevel: handoff.callerLevel }
+      return { kind: 'owner' }
+    }
+    if (!source || isOwnerBotSource(source.kind)) return { kind: 'owner' }
+    if (source.kind === 'handoff') return { kind: 'handoff', callerLevel: 'read' }
+    const binding = source.channelKey ? bot.channels?.[source.channelKey] : undefined
+    return { kind: 'external', ...(binding?.maxLevel ? { maxLevel: binding.maxLevel } : {}) }
   }
 
   /**
@@ -2105,18 +2187,31 @@ export class BotManager {
       }
     }
 
-    // Step 3: enforce target authorization against registered projects or extra folders and clamp scope.
-    const baseScope = clampScope(params.scope, bot.scope)
+    // Step 3: the target must be granted; the session runs at the lower of its grant and the
+    // entry's ceiling, or lower when the caller asked for less.
     const targetHostId = params.targetHostId ?? null
     const allTargets = await this.discoverAllTargets()
     const freshBot = this.bots.get(bot.id) ?? bot
     const callerSessionId = params.source?.sessionId ?? freshBot.mainSessionId
+    const temporary = [
+      ...this.getTemporaryGrants(freshBot.id, callerSessionId),
+      ...(params.once
+        ? [
+            {
+              hostId: targetHostId,
+              projectMode: 'selected_projects' as const,
+              projectPaths: [params.projectPath],
+              level: params.once,
+            },
+          ]
+        : []),
+    ]
     const authorized = this.assertAuthorizedTarget(
       freshBot,
       targetHostId,
       params.projectPath,
       allTargets,
-      this.getTemporaryGrants(freshBot.id, callerSessionId),
+      temporary,
     )
     const isExtraFolder = authorized.source === 'extra_folder'
     const folderAccess: BotFolderAccess | undefined = isExtraFolder
@@ -2132,12 +2227,19 @@ export class BotManager {
     const projectName = authorized.project.name
     const agentId = params.agentId ?? bot.agentId
     const model = params.model !== undefined ? params.model : bot.model
-
-    // Read-only extra folders strictly lock the dispatched session to `read` scope and block owner escalation.
-    const isReadOnlyExtraFolder = isExtraFolder && folderAccess === 'read'
-    const scope: PermissionScope = isReadOnlyExtraFolder
-      ? { level: 'read', web: baseScope.web }
-      : baseScope
+    const granted =
+      grantLevelForTarget(
+        freshBot.grants,
+        temporary,
+        { hostId: targetHostId, path: authorized.project.path, source: authorized.source },
+        targetPlatform,
+      ) ?? 'read'
+    const level = minGrantLevel(
+      granted,
+      entryCeiling(this.entryOf(freshBot, params.source, fromMain)),
+      params.level,
+    )
+    const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
     // Step 4: daily limit and 90% plan-quota safeguards.
     const now = this.now()
@@ -2161,15 +2263,9 @@ export class BotManager {
       }
     }
 
-    // Only owner-initiated dispatches from `bot_main` may use `ownerPermissionMode` or an
-    // explicit `mode` argument; external channels, routines, and read-only extra folders stay locked to `scope`.
-    const effectivePermissionMode =
-      fromMain && !isReadOnlyExtraFolder ? (freshBot.ownerPermissionMode ?? null) : null
+    // Only the main conversation may narrow its session further with an explicit mode.
     const requestedMode =
-      fromMain &&
-      !isReadOnlyExtraFolder &&
-      typeof params.mode === 'string' &&
-      params.mode.trim() !== ''
+      fromMain && typeof params.mode === 'string' && params.mode.trim() !== ''
         ? params.mode.trim()
         : null
     const requestedServiceTier =
@@ -2192,7 +2288,8 @@ export class BotManager {
       agentId,
       model,
       scope,
-      ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+      level,
+      ...(params.once ? { once: true as const } : {}),
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
       worktree: params.worktree === true,
@@ -2251,6 +2348,42 @@ export class BotManager {
     return launched
   }
 
+  /** The one-time grants a held request may still use when it starts later. */
+  private requestTemporaryGrants(bot: Bot, request: BotRequest): BotTemporaryGrant[] {
+    return [
+      ...this.getTemporaryGrants(bot.id, request.source.sessionId ?? bot.mainSessionId),
+      ...(request.once
+        ? [
+            {
+              hostId: request.targetHostId,
+              projectMode: 'selected_projects' as const,
+              projectPaths: [request.projectPath],
+              level: request.level ?? 'read',
+            },
+          ]
+        : []),
+    ]
+  }
+
+  /** Lowers a held request's level to what its grant allows now, in case it was lowered. */
+  private capRequestLevel(
+    bot: Bot,
+    request: BotRequest,
+    target: { host: BotHostTarget; project: { path: string }; source: BotGrantTarget['source'] },
+    temporary: readonly BotTemporaryGrant[],
+  ): void {
+    const granted =
+      grantLevelForTarget(
+        bot.grants,
+        temporary,
+        { hostId: request.targetHostId, path: target.project.path, source: target.source },
+        target.host.platform,
+      ) ?? 'read'
+    const level = minGrantLevel(request.level ?? grantLevelOfScope(request.scope.level), granted)
+    request.level = level
+    request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
+  }
+
   private hasConcurrencySlot(bot: Bot): boolean {
     let botRunning = 0
     let globalRunning = 0
@@ -2279,13 +2412,10 @@ export class BotManager {
       botHandle: bot.handle,
       sourceKind: request.source.kind,
     }
-    const readOnlyExtra = request.extraFolder === true && request.folderAccess !== 'write'
-    const ownerOnly = request.source.kind === 'main' && !readOnlyExtra
-    const launchScope: PermissionScope = readOnlyExtra
-      ? { level: 'read', web: request.scope.web }
-      : request.scope
-    const launchPermissionMode = ownerOnly ? (request.permissionMode ?? null) : null
-    const launchRequestedMode = ownerOnly ? (request.requestedMode ?? null) : null
+    const level = request.level ?? grantLevelOfScope(request.scope.level)
+    const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
+    const launchRequestedMode =
+      request.source.kind === 'main' ? (request.requestedMode ?? null) : null
     try {
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
@@ -2307,8 +2437,7 @@ export class BotManager {
           model: request.model,
           prompt: request.prompt,
           title: request.title,
-          scope: launchScope,
-          ...(launchPermissionMode ? { permissionMode: launchPermissionMode } : {}),
+          level,
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
           worktree: request.worktree,
@@ -2331,7 +2460,7 @@ export class BotManager {
           prompt: request.prompt,
           title: request.title,
           scope: launchScope,
-          ...(launchPermissionMode ? { permissionMode: launchPermissionMode } : {}),
+          ...(level === 'full' ? { permissionMode: 'full-access' as const } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
           worktree: request.worktree,
@@ -2393,12 +2522,13 @@ export class BotManager {
     }
     const allTargets = await this.discoverAllTargets()
     const freshBot = this.bots.get(bot.id) ?? bot
+    const temporary = this.requestTemporaryGrants(freshBot, request)
     const authorized = this.assertAuthorizedTarget(
       freshBot,
       request.targetHostId,
       request.projectPath,
       allTargets,
-      this.getTemporaryGrants(freshBot.id, request.source.sessionId ?? freshBot.mainSessionId),
+      temporary,
     )
     if (request.targetHostId !== null && !authorized.host.online) {
       throw new HostError('conflict', `${request.targetHostName} is still offline.`)
@@ -2413,15 +2543,11 @@ export class BotManager {
     if (authorized.source === 'extra_folder') {
       request.extraFolder = true
       request.folderAccess = authorized.folderAccess ?? 'read'
-      if (request.folderAccess === 'read') {
-        request.scope = { level: 'read', web: request.scope.web }
-        delete request.permissionMode
-        delete request.requestedMode
-      }
     } else {
       delete request.extraFolder
       delete request.folderAccess
     }
+    this.capRequestLevel(freshBot, request, authorized, temporary)
     if (!this.hasConcurrencySlot(bot)) {
       request.status = 'queued'
       request.updatedAt = this.now()
@@ -2598,7 +2724,40 @@ export class BotManager {
     if (!bot) return { ok: false, reason: `Assigned Bot (${botId}) no longer exists.` }
     if (bot.paused) return { ok: false, reason: `Assigned Bot "${bot.name}" is paused.` }
 
-    const scope = clampScope(routine.scope, bot.scope)
+    // A run in the routine's own scratch folder touches nothing granted; a project needs a grant.
+    let granted: BotGrantLevel = BOT_WORKSPACE_LEVEL
+    if (routine.projectPath !== null) {
+      const level = grantLevelForTarget(
+        bot.grants,
+        [],
+        { hostId: null, path: routine.projectPath, source: 'project' },
+        this.deps.platform,
+      )
+      const folder = grantLevelForTarget(
+        bot.grants,
+        [],
+        { hostId: null, path: routine.projectPath, source: 'extra_folder' },
+        this.deps.platform,
+      )
+      const best =
+        level && folder
+          ? grantLevelRank(level) >= grantLevelRank(folder)
+            ? level
+            : folder
+          : (level ?? folder)
+      if (best === null) {
+        return {
+          ok: false,
+          reason: `Bot "${bot.name}" has no grant for ${routine.projectPath}.`,
+        }
+      }
+      granted = best
+    }
+    const capped = minGrantLevel(granted, grantLevelOfScope(routine.scope.level))
+    const scope: PermissionScope = {
+      level: scopeLevelOf(capped === 'full' ? 'commands' : capped),
+      web: routine.scope.web,
+    }
     const role = (this.roles.get(bot.id) ?? '').trim()
     const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id) : ''
     const header = [
@@ -2982,7 +3141,7 @@ export class BotManager {
     }
 
     // 2. Respect explicit host authorization order (preferring online hosts first).
-    const configuredOrder = effectiveAuthorizedHosts(bot)
+    const configuredOrder = authorizedHostsFromGrants(bot.grants)
     const orderedHosts: BotHostTarget[] = []
     for (const entry of configuredOrder) {
       const host = authorizedTargets.find((h) => h.hostId === entry.hostId)
@@ -3488,12 +3647,13 @@ export class BotManager {
     const freshBot = this.bots.get(botId) ?? bot
     for (const next of queued) {
       if (!this.hasConcurrencySlot(freshBot)) break
+      const temporary = this.requestTemporaryGrants(freshBot, next)
       const verdict = resolveAuthorizedTarget(
-        freshBot,
+        targetPolicy(freshBot),
         next.targetHostId,
         next.projectPath,
         allTargets,
-        this.getTemporaryGrants(freshBot.id, next.source.sessionId ?? freshBot.mainSessionId),
+        temporary,
       )
       if (!verdict.ok) {
         next.status = 'failed'
@@ -3528,16 +3688,12 @@ export class BotManager {
         }
         next.extraFolder = true
         next.folderAccess = verdict.folderAccess ?? 'read'
-        if (next.folderAccess === 'read') {
-          next.scope = { level: 'read', web: next.scope.web }
-          delete next.permissionMode
-          delete next.requestedMode
-        }
       } else {
         next.projectPath = verdict.project.path
         delete next.extraFolder
         delete next.folderAccess
       }
+      this.capRequestLevel(freshBot, next, verdict, temporary)
       next.projectName = verdict.project.name
       await this.launchRequest(bot, next)
     }

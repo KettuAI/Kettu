@@ -60,11 +60,7 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
     agentId: 'claude-code',
     model: null,
     effort: null,
-    authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
-    unassignedTargetPolicy: 'ask',
-    targetMode: 'local',
-    targets: [],
-    scope: { level: 'commands', web: true },
+    grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
     limits: {
       maxConcurrent: 3,
       maxDaily: 50,
@@ -176,10 +172,10 @@ describe('bot_main 会话工作域权限边界', () => {
     return { sessions, getTarget: () => target }
   }
 
-  it('自动放行 workspaceDir 内的编辑与读取，绝不自动放行域外路径或 shell 执行', async () => {
+  it('allows reads, edits and commands inside workspaceDir and never outside it', async () => {
     const { sessions, getTarget } = createHarness()
     await sessions.load()
-    const bot = makeBot({ scope: { level: 'commands', web: true } })
+    const bot = makeBot()
     const { sessionId } = await sessions.createBotMainSession({
       bot,
       workspaceDir,
@@ -251,30 +247,18 @@ describe('bot_main 会话工作域权限边界', () => {
     traverseAbort.abort(new Error('test cleanup'))
     await traversePromise
 
-    // 5. shell 命令执行（toolKind === 'execute'）即使在 workspaceDir 内也绝不自动放行
-    const execAbort = new AbortController()
-    let execSettled = false
-    const execPromise = target
-      .requestPermission(
-        makeToolPermissionRequest('tool-exec', 'execute', [workspaceDir]),
-        execAbort.signal,
-      )
-      .then((res) => {
-        execSettled = true
-        return res
-      })
-      .catch(() => 'aborted')
-
-    await new Promise((r) => setTimeout(r, 15))
-    expect(execSettled).toBe(false)
-    execAbort.abort(new Error('test cleanup'))
-    await execPromise
+    // 5. The Bot's own folder runs at read-write + commands, so a command there is allowed.
+    const exec = await target.requestPermission(
+      makeToolPermissionRequest('tool-exec', 'execute', [workspaceDir]),
+      new AbortController().signal,
+    )
+    expect(exec).toEqual({ optionId: 'allow-once' })
   })
 
   it('重启恢复持久化 bot_main 会话后依然通过 botMainScope 严格维持工作域边界', async () => {
     const first = createHarness()
     await first.sessions.load()
-    const bot = makeBot({ scope: { level: 'commands', web: false } })
+    const bot = makeBot()
     const { sessionId } = await first.sessions.createBotMainSession({
       bot,
       workspaceDir,

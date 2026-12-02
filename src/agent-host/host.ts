@@ -53,7 +53,7 @@ import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
-import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import type { BotGrantLevel, BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
 import type {
   HostBridgeAnswer,
   HostBridgeCall,
@@ -231,7 +231,7 @@ import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
-import { BotManager } from './bots/manager'
+import { BotManager, legacyView } from './bots/manager'
 import { BotTools } from './bots/tools'
 import {
   SETTINGS_WAIT_MS,
@@ -1234,6 +1234,10 @@ export class AgentHost {
       recordAlert: (sessionId, draft) => this.sessions.sshAlertRecorded(sessionId, draft),
       audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
+      botGrants: (sessionId) => {
+        const ref = this.sessions.botRefOf(sessionId)
+        return ref ? this.bots.sshGrantsFor(ref) : null
+      },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
@@ -1306,6 +1310,7 @@ export class AgentHost {
         return found
           ? {
               ...found,
+              ...legacyView(found),
               roleMarkdown: this.bots.roleOf(found.id),
               status: 'idle',
               unread: found.unread === true,
@@ -1321,16 +1326,11 @@ export class AgentHost {
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
       delete: (botId, keepSessions) => this.bots.delete(botId, keepSessions),
-      listTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
-      listTargetsForBot: (botId, sessionId) => this.bots.listTargetsForBot(botId, sessionId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
-      checkDispatchTarget: (params) => this.bots.checkDispatchTarget(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
-      dispatch: (params) => this.bots.dispatch(params),
+      accessWaitMs: (sessionId) => this.bots.accessWaitMs(this.sessions.botRefOf(sessionId)),
       workOf: (botId) => this.bots.workOf(botId),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
-      sendToWorkSession: (requestId, text) => this.bots.sendToWorkSession(requestId, text),
-      archiveRequest: (requestId) => this.bots.archiveRequest(requestId),
       handoff: (params) => this.bots.handoff(params),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
@@ -1909,6 +1909,43 @@ export class AgentHost {
         botIdOfSession: (sessionId) => this.bots.botIdOfMainSession(sessionId),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
+          // An ungranted target asks the user with a grant card before anything starts.
+          let once: BotGrantLevel | undefined
+          const checked = await this.bots.checkDispatchTarget({
+            botId: params.botId,
+            sessionId: params.sourceSessionId,
+            targetHostId: params.hostId,
+            projectPath: params.projectPath,
+          })
+          if (
+            !checked.verdict.ok &&
+            (checked.verdict.code === 'host_unauthorized' ||
+              checked.verdict.code === 'project_unauthorized')
+          ) {
+            const answer = await this.botTools.requestForDispatch(
+              { sessionId: params.sourceSessionId, project: '' },
+              {
+                hostId: params.hostId,
+                projectPath: params.projectPath,
+                level: this.bots.mainDispatchLevel(params.botId),
+                reason: `Start "${params.title}"`,
+              },
+            )
+            if (answer.kind === 'not_granted') {
+              return {
+                requestId: '',
+                sessionId: null,
+                status: 'failed' as const,
+                targetHostName: checked.verdict.host?.name ?? '',
+                projectName: params.projectPath,
+                branch: null,
+                error: answer.waiting
+                  ? `${answer.message} Call start_session again with the same arguments to keep waiting.`
+                  : answer.message,
+              }
+            }
+            if (answer.once) once = answer.level
+          }
           const req = await this.bots.dispatch({
             botId: params.botId,
             targetHostId: params.hostId,
@@ -1919,6 +1956,7 @@ export class AgentHost {
             ...(params.model !== undefined ? { model: params.model } : {}),
             ...(params.mode !== undefined ? { mode: params.mode } : {}),
             ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
+            ...(once ? { once } : {}),
             worktree: params.worktree === true,
             source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null },
           })
@@ -2477,6 +2515,7 @@ export class AgentHost {
         ),
       routine: routineHooks,
       botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
+      botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
@@ -2670,6 +2709,7 @@ export class AgentHost {
           await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
+        starterRank: (sessionId) => this.sessions.starterRank(sessionId),
         syncBotModelOptions: (sessionId, changes) =>
           this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
@@ -7197,7 +7237,7 @@ export class AgentHost {
       'sessions.answerMemory': ({ sessionId, entryId, decision }, { device }) =>
         memoryCall(() => sessions.answerMemory(sessionId, entryId, decision, fromDevice(device))),
       'sessions.answerBotTargetAccess': (
-        { sessionId, entryId, decision, projectMode, projectPaths },
+        { sessionId, entryId, decision, projectMode, projectPaths, level },
         { device },
       ) =>
         sessions.answerBotTargetAccess(
@@ -7207,6 +7247,7 @@ export class AgentHost {
           projectMode,
           projectPaths,
           fromDevice(device),
+          level,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) =>
         memoryCall(() => sessions.undoMemory(sessionId, entryId)),

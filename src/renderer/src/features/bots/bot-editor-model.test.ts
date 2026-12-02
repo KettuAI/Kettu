@@ -465,6 +465,7 @@ function makeBotView(overrides: Partial<BotView> = {}): BotView {
     agentId: 'deepseek',
     model: null,
     effort: null,
+    grants: [],
     authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
     unassignedTargetPolicy: 'ask',
     targetMode: 'local',
