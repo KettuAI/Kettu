@@ -850,11 +850,15 @@
     "proxy": {
       "name": "代理",
       "description": "用于智能体、npx 和更新。",
-      "keywords": "代理 网络 proxy http https network",
+      "keywords": "代理 网络 浏览器 内置浏览器 proxy http https network browser",
       "useEnvironment": "使用环境变量",
       "custom": "自定义",
       "url": "URL",
       "noProxyFor": "不使用代理的地址",
+      "applyToBrowser": {
+        "name": "应用到内置浏览器",
+        "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。"
+      },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
       "environmentNote": "在填入 URL 之前，仍使用环境变量中的代理。"
     },

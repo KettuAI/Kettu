@@ -8,7 +8,14 @@ import {
   splitSettingsPatch,
   withHostSettings,
 } from '@shared/remote/host-admin'
-import { APP_ICONS, CODE_SIZES, CONVERSATION_WIDTHS, DEFAULT_SETTINGS } from '@shared/settings'
+import {
+  appliesCustomProxyToBrowser,
+  APP_ICONS,
+  CODE_SIZES,
+  CONVERSATION_WIDTHS,
+  DEFAULT_SETTINGS,
+} from '@shared/settings'
+import { CATALOG } from '@shared/settings-catalog'
 import { SettingsStore } from './settings'
 import {
   effectiveDirect,
@@ -2255,6 +2262,149 @@ describe('remote.preventSleep setting (#3040)', () => {
 
     for (const bad of ['battery', true, 0, null, []]) {
       expect(() => validateSettingsPatch({ remote: { preventSleep: bad } })).toThrow()
+    }
+  })
+})
+
+describe('proxy.applyToBrowser setting (#3546)', () => {
+  it('defaults to off and stays backward-compatible with existing custom proxy files', async () => {
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().proxy).toEqual({ mode: 'environment' })
+    expect(appliesCustomProxyToBrowser(fresh.get().proxy)).toBe(false)
+
+    // Historical settings.json without applyToBrowser loads cleanly with default false.
+    await save({
+      version: 1,
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost, .internal' },
+    })
+    const legacy = await SettingsStore.load(dir)
+    expect(legacy.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: 'localhost, .internal',
+    })
+    expect(appliesCustomProxyToBrowser(legacy.get().proxy)).toBe(false)
+
+    // Stored applyToBrowser: true persists and loads cleanly; false normalizes to default off.
+    await save({
+      version: 1,
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '',
+        applyToBrowser: true,
+      },
+    })
+    const enabled = await SettingsStore.load(dir)
+    expect(enabled.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '',
+      applyToBrowser: true,
+    })
+    expect(appliesCustomProxyToBrowser(enabled.get().proxy)).toBe(true)
+
+    await save({
+      version: 1,
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '',
+        applyToBrowser: false,
+      },
+    })
+    const disabled = await SettingsStore.load(dir)
+    expect(disabled.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '',
+    })
+    expect(appliesCustomProxyToBrowser(disabled.get().proxy)).toBe(false)
+
+    // Invalid stored applyToBrowser falls back to the default proxy setting.
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({
+        version: 1,
+        proxy: {
+          mode: 'custom',
+          url: 'http://127.0.0.1:7890',
+          noProxy: '',
+          applyToBrowser: bad,
+        },
+      })
+      expect((await SettingsStore.load(dir)).get().proxy).toEqual({ mode: 'environment' })
+    }
+  })
+
+  it('validates, persists, toggles off, and preserves applyToBrowser in catalog URL patches', async () => {
+    const enablePatch = validateSettingsPatch({
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: ' .internal ',
+        applyToBrowser: true,
+      },
+    })
+    const mergedOn = mergeSettings(DEFAULT_SETTINGS, enablePatch)
+    expect(mergedOn.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.internal',
+      applyToBrowser: true,
+    })
+
+    // Updating the proxy URL via settings catalog preserves applyToBrowser: true.
+    expect(CATALOG['advanced.proxy'].patch?.('http://127.0.0.1:7891', mergedOn, null)).toEqual({
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7891',
+        noProxy: '.internal',
+        applyToBrowser: true,
+      },
+    })
+    expect(CATALOG['advanced.proxy'].patch?.('', mergedOn, null)).toEqual({
+      proxy: { mode: 'environment' },
+    })
+
+    const store = await SettingsStore.load(dir)
+    store.update(enablePatch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.internal',
+      applyToBrowser: true,
+    })
+
+    store.update({
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '.internal',
+        applyToBrowser: false,
+      },
+    })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.internal',
+    })
+
+    expect(() =>
+      validateSettingsPatch({ proxy: { mode: 'environment', applyToBrowser: true } }),
+    ).toThrow()
+    for (const bad of ['true', 1, null, []]) {
+      expect(() =>
+        validateSettingsPatch({
+          proxy: {
+            mode: 'custom',
+            url: 'http://127.0.0.1:7890',
+            noProxy: '',
+            applyToBrowser: bad,
+          },
+        }),
+      ).toThrow()
     }
   })
 })

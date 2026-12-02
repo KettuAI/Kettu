@@ -2172,7 +2172,15 @@ const ENTRIES = {
       const url = typeof value === 'string' ? value.trim() : ''
       if (url === '') return { proxy: { mode: 'environment' } }
       const noProxy = file.proxy.mode === 'custom' ? file.proxy.noProxy : ''
-      return { proxy: { mode: 'custom', url, noProxy } }
+      const applyToBrowser = file.proxy.mode === 'custom' && file.proxy.applyToBrowser === true
+      return {
+        proxy: {
+          mode: 'custom',
+          url,
+          noProxy,
+          ...(applyToBrowser ? { applyToBrowser: true } : {}),
+        },
+      }
     },
   },
   'advanced.report': {

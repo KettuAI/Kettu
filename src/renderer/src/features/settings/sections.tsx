@@ -21,6 +21,7 @@ import { originLabel } from '@shared/browser'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
+  appliesCustomProxyToBrowser,
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   CODE_SIZES,
@@ -1542,36 +1543,78 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 
 export function Proxy({ label }: { label: ReactNode }) {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const showBrowserToggle = !isWeb && hostId === null
   const proxy = useSettings().proxy
   const [apply, error] = useApply()
+  const [prevProxy, setPrevProxy] = useState(proxy)
   const [url, setUrl] = useState(proxy.mode === 'custom' ? proxy.url : '')
   const [noProxy, setNoProxy] = useState(proxy.mode === 'custom' ? proxy.noProxy : '')
+  const [applyToBrowser, setApplyToBrowser] = useState(appliesCustomProxyToBrowser(proxy))
   const [invalid, setInvalid] = useState(false)
   // Custom shows its fields before any URL is saved; the setting changes once a valid URL is in.
   const [choosing, setChoosing] = useState(false)
+  if (proxy !== prevProxy) {
+    setPrevProxy(proxy)
+    if (proxy.mode === 'custom') {
+      setUrl(proxy.url)
+      setNoProxy(proxy.noProxy)
+      setApplyToBrowser(appliesCustomProxyToBrowser(proxy))
+    } else {
+      setChoosing(false)
+      setApplyToBrowser(false)
+    }
+  }
   const custom = proxy.mode === 'custom' || choosing
   const inUse = proxy.mode === 'custom'
   const urlInput = useRef<HTMLInputElement>(null)
   const noteId = useId()
 
-  const save = () => {
+  const save = (nextApplyToBrowser = applyToBrowser): boolean => {
     const trimmed = url.trim()
-    if (!/^(https?|socks[45]?):\/\/[^\s]+$/i.test(trimmed)) {
+    const parsed = URL.parse(trimmed)
+    if (!/^(https?|socks[45]?):\/\/[^\s]+$/i.test(trimmed) || !parsed || !parsed.hostname) {
       setInvalid(true)
-      return
+      return false
     }
     setInvalid(false)
-    if (proxy.mode === 'custom' && proxy.url === trimmed && proxy.noProxy === noProxy.trim()) return
-    apply({ proxy: { mode: 'custom', url: trimmed, noProxy: noProxy.trim() } })
+    const trimmedNoProxy = noProxy.trim()
+    const currentBrowser = appliesCustomProxyToBrowser(proxy)
+    if (
+      proxy.mode === 'custom' &&
+      proxy.url === trimmed &&
+      proxy.noProxy === trimmedNoProxy &&
+      currentBrowser === nextApplyToBrowser
+    ) {
+      return true
+    }
+    apply({
+      proxy: {
+        mode: 'custom',
+        url: trimmed,
+        noProxy: trimmedNoProxy,
+        ...(nextApplyToBrowser ? { applyToBrowser: true } : {}),
+      },
+    })
+    return true
+  }
+
+  const toggleBrowser = (checked: boolean) => {
+    setApplyToBrowser(checked)
+    if (url.trim() || proxy.mode === 'custom') {
+      save(checked)
+    }
   }
 
   const choose = (mode: 'environment' | 'custom') => {
     if (mode === 'environment') {
       setChoosing(false)
       setInvalid(false)
+      setApplyToBrowser(false)
       if (proxy.mode !== 'environment') apply({ proxy: { mode: 'environment' } })
-    } else if (url.trim()) save()
-    else {
+    } else if (url.trim()) {
+      if (!save()) setChoosing(true)
+    } else {
       setChoosing(true)
       requestAnimationFrame(() => urlInput.current?.focus())
     }
@@ -1624,6 +1667,19 @@ export function Proxy({ label }: { label: ReactNode }) {
               className="k-input--wide"
             />
           </label>
+          {showBrowserToggle && (
+            <div className="k-subrow">
+              <span className="ui-sg-label">
+                <b>{t('advanced.proxy.applyToBrowser.name')}</b>
+                <small>{t('advanced.proxy.applyToBrowser.description')}</small>
+              </span>
+              <SettingSwitch
+                label={t('advanced.proxy.applyToBrowser.name')}
+                checked={applyToBrowser}
+                onChange={toggleBrowser}
+              />
+            </div>
+          )}
           {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
           <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
             {note && t(note)}
