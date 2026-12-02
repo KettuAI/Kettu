@@ -79,7 +79,7 @@ import {
   PanelButton,
 } from '@renderer/features/shell/panel-button'
 import { SHEET } from '@renderer/features/shell/sheet'
-import { SourceKindBadge } from '@renderer/features/sidebar/bot-group'
+import { SourceKindBadge } from '@renderer/features/bots/source-kind-badge'
 import { bytes, shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'

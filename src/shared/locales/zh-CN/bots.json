@@ -24,7 +24,7 @@
     "handoff": "交接"
   },
   "sidebar": {
-    "section": "Bots",
+    "section": "Bot",
     "add": "新建 Bot",
     "empty": "创建一个常驻 Bot，统一承接 Telegram、飞书、GitHub 与定时任务，并按需跨项目或跨电脑调度工作会话。",
     "pendingHost": "{{count}} 条离线待办",
@@ -32,7 +32,9 @@
     "subReady": "常驻就绪",
     "subNeedsYou": "{{count}} 项等你拍板",
     "subWorking": "{{count}} 个会话处理中",
-    "unread": "未读"
+    "unread": "未读",
+    "newOn": "新建 Bot…",
+    "assign": "交代给 {{name}}"
   },
   "status": {
     "needs_you": "等你拍板",

@@ -804,6 +804,30 @@ export function liveTree(byId: Record<string, SessionSummary>): SessionNode[] {
   )
 }
 
+const botTrees = new WeakMap<Record<string, SessionSummary>, Map<string, SessionNode[]>>()
+
+/**
+ * Each Bot's work sessions on any host as trees, the latest first, by the Bot's id; they hang
+ * under the Bot in the sidebar instead of under a project.
+ */
+export function botWorkTrees(byId: Record<string, SessionSummary>): Map<string, SessionNode[]> {
+  let cached = botTrees.get(byId)
+  if (cached) return cached
+  cached = new Map()
+  const nodes = buildTree(
+    byId,
+    Object.values(byId),
+    (s) => s.origin === 'bot_work' || s.origin === 'subagent' || listedOrigin(s),
+    (s) => s.origin === 'bot_work' && !!s.bot,
+  ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
+  for (const node of nodes) {
+    const botId = node.summary.bot!.botId
+    cached.set(botId, [...(cached.get(botId) ?? []), node])
+  }
+  botTrees.set(byId, cached)
+  return cached
+}
+
 /** Whether the session is a pinned top-level session not archived, or one of its sub-sessions. */
 export function inPinnedTree(byId: Record<string, SessionSummary>, s: SessionSummary): boolean {
   let root = s

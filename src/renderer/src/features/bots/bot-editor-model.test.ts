@@ -40,6 +40,7 @@ const mockAgentOptionsById: Record<string, AgentOptions> = {}
 
 const mockBotsState = {
   byId: {} as Record<string, BotView>,
+  homes: {} as Record<string, string | null>,
   requestsById: {},
   channels: [],
   targets: [] as BotHostTarget[],

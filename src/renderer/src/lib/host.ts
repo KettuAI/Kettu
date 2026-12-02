@@ -67,6 +67,15 @@ const ownRoutines = new Set<string>()
 /** The other host a task runs on, learned from that host's lists and events. */
 const taskHosts = new Map<string, string>()
 
+/** The other host a Bot lives on, learned from that host's lists and events. */
+const botHosts = new Map<string, string>()
+
+/** The Bots this computer keeps, which no other host may claim. */
+const ownBots = new Set<string>()
+
+/** The other host a Bot's work request is kept on: its Bot's. */
+const botRequestHosts = new Map<string, string>()
+
 /** The other hosts that last heard which of their sessions the window shows. */
 let showing = new Set<string>()
 
@@ -107,6 +116,8 @@ export function forgetHostSessions(hostId: string): void {
   }
   for (const [id, on] of routineHosts) if (on === hostId) routineHosts.delete(id)
   for (const [id, on] of taskHosts) if (on === hostId) taskHosts.delete(id)
+  for (const [id, on] of botHosts) if (on === hostId) botHosts.delete(id)
+  for (const [id, on] of botRequestHosts) if (on === hostId) botRequestHosts.delete(id)
   showing.delete(hostId)
 }
 
@@ -165,6 +176,32 @@ export function learnTaskHost(id: string, hostId: string | null): void {
   else taskHosts.set(id, hostId)
 }
 
+/** The other host a Bot lives on, or null for this computer's and the unknown. */
+export function botHost(id: string): string | null {
+  return botHosts.get(id) ?? null
+}
+
+/**
+ * Remembers where a Bot lives: on this computer when `hostId` is null. False when another host
+ * claims one of this computer's, whose claim is ignored so its requests stay here.
+ */
+export function learnBotHost(id: string, hostId: string | null): boolean {
+  if (hostId === null) {
+    ownBots.add(id)
+    botHosts.delete(id)
+    return true
+  }
+  if (ownBots.has(id)) return false
+  botHosts.set(id, hostId)
+  return true
+}
+
+/** Remembers the host a Bot's work request is kept on: its Bot's. */
+function learnBotRequestHost(id: string, hostId: string | null): void {
+  if (hostId === null) botRequestHosts.delete(id)
+  else botRequestHosts.set(id, hostId)
+}
+
 /** How main names the artifact: its id, with its host before it when another host keeps it. */
 export function artifactRefOf(id: string): string {
   return artifactRef(artifactHost(id), id)
@@ -186,6 +223,11 @@ export function routeOf(method: string, params: unknown): string | null {
   }
   if (method.startsWith('tasks.') && typeof fields.taskId === 'string') {
     return taskHost(fields.taskId)
+  }
+  // Everything of a Bot is kept on its home host, even a request naming a session elsewhere.
+  if (method.startsWith('bots.')) {
+    if (typeof fields.botId === 'string') return botHost(fields.botId)
+    if (typeof fields.requestId === 'string') return botRequestHosts.get(fields.requestId) ?? null
   }
   if (typeof fields.sessionId === 'string') return sessionHost(fields.sessionId)
   if (method.startsWith('attachments.') && typeof fields.id === 'string') {
@@ -286,6 +328,12 @@ function isProjectCall(method: string): boolean {
 
 /** A host's result as the window names folders, with the sessions it lists learned. */
 export function fromHost(hostId: string, method: string, result: unknown): unknown {
+  // A Bot's folders stay as its home host writes them, since its grants and requests name them
+  // with the hosts as that host knows them; the Bots store reads them so.
+  if (method.startsWith('bots.')) {
+    learnBots(hostId, result)
+    return result
+  }
   if (
     method === 'projects.list' ||
     method === 'projects.add' ||
@@ -353,6 +401,10 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
     }
     return event
   }
+  if (event.type.startsWith('bot.')) {
+    learnBots(hostId, event)
+    return event
+  }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
   if (
     event.type === 'projects.deepScanProgress' &&
@@ -368,6 +420,34 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
   }
   qualify(hostId, event, 0)
   return event
+}
+
+/** The Bots, requests and Bot sessions a host's result or event names, learned as that host's. */
+function learnBots(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const record = value as {
+    bot?: unknown
+    bots?: unknown
+    request?: unknown
+    requests?: unknown
+    sessionId?: unknown
+    botSessionId?: unknown
+  }
+  const bots = Array.isArray(record.bots) ? record.bots : [record.bot ?? value]
+  for (const bot of bots) {
+    const item = bot as { id?: unknown; handle?: unknown; mainSessionId?: unknown } | null
+    if (typeof item?.id !== 'string' || typeof item.handle !== 'string') continue
+    learnBotHost(item.id, hostId)
+    if (typeof item.mainSessionId === 'string') sessionHosts.set(item.mainSessionId, hostId)
+  }
+  const requests = Array.isArray(record.requests) ? record.requests : [record.request ?? value]
+  for (const request of requests) {
+    const item = request as { id?: unknown; botId?: unknown; prompt?: unknown } | null
+    if (typeof item?.id !== 'string' || typeof item.botId !== 'string') continue
+    if (typeof item.prompt === 'string') learnBotRequestHost(item.id, hostId)
+  }
+  if (typeof record.botSessionId === 'string') sessionHosts.set(record.botSessionId, hostId)
+  if (typeof record.sessionId === 'string' && record.bot) sessionHosts.set(record.sessionId, hostId)
 }
 
 /** A host's artifacts as the window names their projects, each learned as that host's. */

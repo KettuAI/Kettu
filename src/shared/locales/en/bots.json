@@ -32,7 +32,9 @@
     "subReady": "Ready",
     "subNeedsYou": "{{count}} waiting for you",
     "subWorking": "{{count}} working",
-    "unread": "Unread"
+    "unread": "Unread",
+    "newOn": "New Bot…",
+    "assign": "Give {{name}} a job"
   },
   "status": {
     "needs_you": "Needs you",

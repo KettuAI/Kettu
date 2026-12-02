@@ -70,6 +70,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
+import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import {
   openSettings,
   PINNED_GROUP,
@@ -80,10 +81,10 @@ import {
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
-import { AddProjectButton } from './add-project'
+import { AddProjectButton, HostAddButton } from './add-project'
 import { ArchiveProjectDialog } from './archive-project'
 import { EditProjectDialog } from './edit-project'
-import { BotsGroup } from './bot-group'
+import { BotsGroup, HostBots } from './bot-group'
 import { HostEmpty, HostHeading, NeedsYouGroup } from './host-groups'
 import { useHostLabel } from './host-label'
 import { ImportSessionsDialog } from './import-sessions'
@@ -203,7 +204,11 @@ export function SidebarList() {
         ) : hosts ? (
           <>
             <NeedsYouGroup hosts={hosts} away={away} />
-            <BotsGroup />
+            {/* With one host shown its Bots have a group of their own; with several, each host
+                lists its own. */}
+            {hosts.length === 1 && (
+              <BotsGroup hostId={hosts[0]} away={hosts[0] !== null && away.includes(hosts[0])} />
+            )}
             <PinnedGroup
               projects={visibleProjects}
               allProjects={projects}
@@ -226,6 +231,7 @@ export function SidebarList() {
                   hostId={hostId}
                   index={index}
                   movable={hosts.length > 1}
+                  withBots={hosts.length > 1}
                   projects={visibleProjects}
                   stop={stop}
                   onEdit={editProject}
@@ -386,6 +392,7 @@ function HostSection({
   hostId,
   index,
   movable,
+  withBots,
   projects,
   stop,
   onEdit,
@@ -396,6 +403,8 @@ function HostSection({
   hostId: string | null
   index: number
   movable: boolean
+  /** Every host is shown, so the host lists its Bots over its projects. */
+  withBots: boolean
   projects: readonly Project[]
   stop: SidebarTabStop | null
   onEdit: (project: Project) => void
@@ -410,6 +419,7 @@ function HostSection({
   const key = hostGroup(hostId)
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const label = useHostLabel(hostId)
+  const hasBots = useBotsStore((s) => withBots && botsOn(s.byId, s.homes, hostId).length > 0)
   return (
     <SortableGroup
       id={key}
@@ -429,10 +439,16 @@ function HostSection({
               onToggle={() => toggleGroup(key)}
               handleRef={handleRef}
             />
-            {!away && <AddProjectButton hostId={hostId} />}
+            {!away &&
+              (withBots ? (
+                <HostAddButton hostId={hostId} hostName={label} />
+              ) : (
+                <AddProjectButton hostId={hostId} />
+              ))}
           </div>
           {open && (
             <>
+              {withBots && <HostBots hostId={hostId} away={away} />}
               {!pinned && (
                 <ProjectGroup
                   project={null}
@@ -455,7 +471,7 @@ function HostSection({
                 hostId={hostId}
                 away={away}
               />
-              {own.length === 0 && !scratch && <HostEmpty />}
+              {own.length === 0 && !scratch && !hasBots && <HostEmpty />}
             </>
           )}
         </>

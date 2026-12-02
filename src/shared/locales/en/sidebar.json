@@ -591,7 +591,8 @@
     "all": "All hosts",
     "thisComputer": "This computer",
     "unknown": "Another host",
-    "empty": "No sessions on this host yet."
+    "empty": "No sessions on this host yet.",
+    "addOn": "Add on {{host}}"
   },
   "account": {
     "menuLabel": "Account and hosts",

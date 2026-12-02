@@ -77,7 +77,7 @@ import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { isMod } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
@@ -173,7 +173,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }
 
   useEffect(() => {
-    void refreshTargets()
+    void refreshTargets(botHost(botId))
     void refreshChannels()
   }, [botId, refreshTargets, refreshChannels])
 
@@ -184,7 +184,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     const prev = lastTargetLoadSignal.current
     lastTargetLoadSignal.current = { botId, signal: targetLoadSignal }
     if (!prev || prev.botId !== botId || prev.signal === targetLoadSignal) return
-    void refreshTargets()
+    void refreshTargets(botHost(botId))
   }, [botId, targetLoadSignal, refreshTargets])
 
   const layout = useDefaultLayout({

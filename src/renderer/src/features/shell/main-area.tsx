@@ -181,9 +181,10 @@ export function MainArea() {
       <PageSheet>
         <Suspense fallback={null}>
           <BotEditorPage
-            key={main.botId ?? `new:${main.example ?? ''}`}
+            key={main.botId ?? `new:${main.example ?? ''}:${main.hostId ?? ''}`}
             botId={main.botId}
             example={main.example ?? null}
+            hostId={main.hostId ?? null}
           />
         </Suspense>
       </PageSheet>

@@ -31,7 +31,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { toast } from '@renderer/components/ui/toast'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBotEditor } from '@renderer/stores/view'
@@ -45,9 +45,9 @@ export function BotProjectsChip({ bot, className }: { bot: BotView; className?: 
 
   useEffect(() => {
     if (open) {
-      void refreshTargets()
+      void refreshTargets(botHost(bot.id))
     }
-  }, [open, refreshTargets])
+  }, [open, refreshTargets, bot.id])
 
   const authorizedHosts = useMemo(() => effectiveAuthorizedHosts(bot), [bot])
   const targetsByHostId = useMemo(() => {
