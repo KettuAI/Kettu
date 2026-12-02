@@ -51,7 +51,11 @@ import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
-import { canStart, startValues } from '@renderer/features/session/new-session/start-options'
+import {
+  readHostDefaultAgent,
+  resolveHostDefaultAgent,
+} from '@renderer/features/session/new-session/default-agent'
+import { startValues } from '@renderer/features/session/new-session/start-options'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
@@ -65,12 +69,12 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
-import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
+import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { loadRoutinePage, routinesRead, useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { openRoutine, openRoutines, useViewStore } from '@renderer/stores/view'
 import { useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
 import { openActiveRun } from './actions'
@@ -464,7 +468,6 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
 function NewRoutine({ example }: { example: RoutineExampleId | null }) {
   const { t } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
-  const defaultAgent = useSettingsStore((s) => s.settings.general.defaultAgent)
   const windowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
   // host shown, the chosen project's.
@@ -476,6 +479,7 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const promptField = useRef<HTMLTextAreaElement>(null)
+  const userPickedAgentRef = useRef(false)
   const [projectPath, setProjectPath] = useState<string | null>(() => {
     const view = useViewStore.getState()
     const shown =
@@ -493,14 +497,19 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
   const hostOf = (path: string | null): string | null =>
     fixedHost !== undefined ? fixedHost : path === null ? null : hostOfPath(path)
   const hostId = hostOf(projectPath)
-  const startAgent = (on: string | null): AgentId | null => {
-    const status = defaultAgent
-      ? agentsOn(useAgentsStore.getState(), on).byId[defaultAgent]
-      : undefined
-    return defaultAgent && status && canStart(status) ? defaultAgent : null
-  }
-  const [agentId, setAgentId] = useState<AgentId | null>(() => startAgent(hostId))
+  const hostDefault = useHostDefaultAgent(hostId)
+  const resolvedDefaultAgent = useAgentsStore((s) =>
+    resolveHostDefaultAgent(hostId, s, hostDefault),
+  )
+  const [agentId, setAgentId] = useState<AgentId | null>(() =>
+    readHostDefaultAgent(hostId, useAgentsStore.getState()),
+  )
   const [values, setValues] = useState<OptionValues>(() => initialValues(agentId, hostId))
+  useEffect(() => {
+    if (userPickedAgentRef.current || agentId !== null || resolvedDefaultAgent === null) return
+    setAgentId(resolvedDefaultAgent)
+    setValues(initialValues(resolvedDefaultAgent, hostId))
+  }, [agentId, hostId, resolvedDefaultAgent])
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(DEFAULT_TIME_LIMIT)
   const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
   const [scope, setScope] = useState<PermissionScope>(seed?.scope ?? DEFAULT_SCOPE)
@@ -628,7 +637,8 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
               const on = hostOf(path)
               // Another host's agents are its own: the choice starts again from its default.
               if (on !== hostId) {
-                const start = startAgent(on)
+                userPickedAgentRef.current = false
+                const start = readHostDefaultAgent(on, useAgentsStore.getState())
                 setAgentId(start)
                 setValues(initialValues(start, on))
               }
@@ -637,6 +647,7 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
             agentId={agentId}
             values={values}
             onChoose={(id, model) => {
+              userPickedAgentRef.current = true
               setAgentId(id)
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
               const next = { ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}) }

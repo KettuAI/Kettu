@@ -74,6 +74,7 @@ import {
 } from '@renderer/stores/agents'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
   activeProjects,
@@ -149,10 +150,10 @@ import { pickupSessions, pickupState } from './new-session/picker'
 import { RecentArtifacts } from './new-session/recent-artifacts'
 import { AgentGuide } from './new-session/agent-guide'
 import { useGuideStatuses } from './new-session/guide-statuses'
+import { resolveHostDefaultAgent } from './new-session/default-agent'
 import {
   agentNeed,
   canStart,
-  menuAgents,
   noAgentCanStart,
   startValues,
   type NoAgentReason,
@@ -409,30 +410,16 @@ function DraftComposer({
   const status = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
   const readings = usePlanReadings()
   const limits = status ? newestLimits(readings, status) : undefined
-  // A default agent that became usable after this page opened, such as the first start's, is what
-  // the page starts with; without one, the only agent the host can start is.
-  const defaultAgent = useSettingsStore((s) => s.settings.general.defaultAgent)
-  const defaultOff = useSettingsStore(
-    (s) => !!defaultAgent && s.settings.disabledAgents.includes(defaultAgent),
+  // Resolve the initial agent from the target host's own defaultAgent setting, safely falling back
+  // to the host's first startable agent when its default is unavailable (or its sole agent when unset).
+  const hostDefault = useHostDefaultAgent(hostId)
+  const resolvedDefaultAgent = useAgentsStore((s) =>
+    resolveHostDefaultAgent(hostId, s, hostDefault),
   )
-  const defaultUsable = useAgentsStore((s) => {
-    // Until this computer's agents are read after launch, the settings say whether it is off.
-    if (!s.loaded) return !!defaultAgent && !defaultOff
-    const candidate = defaultAgent ? s.byId[defaultAgent] : undefined
-    return !!candidate && canStart(candidate)
-  })
-  const onlyAgent = useAgentsStore((s) => {
-    if (hostId === null ? !s.loaded : !(hostId in s.hosts)) return null
-    const { order, byId } = agentsOn(s, hostId)
-    const startable = menuAgents(usableAgents(order, byId))
-    return startable.length === 1 ? startable[0]!.id : null
-  })
   useEffect(() => {
     if (!paneId || agentId || parent) return
-    // The default agent is this computer's setting, so another host starts on its only agent.
-    const starts = hostId === null && defaultAgent && defaultUsable ? defaultAgent : onlyAgent
-    if (starts) choosePaneAgent(paneId, starts)
-  }, [paneId, agentId, parent, hostId, defaultAgent, defaultUsable, onlyAgent])
+    if (resolvedDefaultAgent) choosePaneAgent(paneId, resolvedDefaultAgent)
+  }, [paneId, agentId, parent, resolvedDefaultAgent])
   // The agents that are on, once they are read.
   const onAgents = useAgentsStore(
     useShallow((s) => {

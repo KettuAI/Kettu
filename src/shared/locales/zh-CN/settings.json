@@ -967,7 +967,8 @@
     },
     "groups": {
       "list": "这台电脑上的",
-      "list_web": "{{host}} 上的"
+      "list_web": "{{host}} 上的",
+      "sessions": "会话与运行"
     },
     "plan": "套餐",
     "loginMethod": "登录方式",

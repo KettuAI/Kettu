@@ -49,9 +49,9 @@ import { errorMessage, hostAt } from '@renderer/lib/host'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { goBack, openNewSession, openWorkflowEditor } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 
@@ -278,7 +278,7 @@ export default function WorkflowEditorPage({
   const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
   const projects = useProjectsStore((s) => s.projects)
-  const defaultAgent = useSettingsStore((s) => s.settings.general.defaultAgent)
+  const { defaultAgent } = useHostDefaultAgent(hostId)
 
   const [viewMode, setViewMode] = useState<'visual' | 'yaml'>('visual')
   const [draft, setDraft] = useState<EditorDraft>(() => defaultDraft())

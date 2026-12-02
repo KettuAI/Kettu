@@ -5,6 +5,7 @@
 
 import { createContext, useContext } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import type { HostEvent } from '@shared/agent-host'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
@@ -33,7 +34,7 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
-import type { HarnessId } from '@shared/thread'
+import type { AgentId, HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
 import { host, hostAt, type HostRequest } from '@renderer/lib/host'
@@ -236,6 +237,43 @@ export function hostScope(hostId: string): HostScope {
 export function useHostCloudOff(hostId: string | null): boolean {
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   return scope.useSettingsStore((s) => !s.settings.cloud.enabled)
+}
+
+/**
+ * Reads a host's currently cached settings without creating a new remote scope on demand.
+ * Returns `loaded: false` when a remote host's scope has not been initialized yet.
+ */
+export function cachedHostSettingsStateOf(hostId: string | null): {
+  settings: SettingsFile
+  loaded: boolean
+} {
+  if (hostId === null) {
+    const state = LOCAL_SCOPE.useSettingsStore.getState()
+    return { settings: state.settings, loaded: state.loaded }
+  }
+  const other = scopes.get(hostId)
+  if (!other) return { settings: DEFAULT_SETTINGS, loaded: false }
+  const state = other.scope.useSettingsStore.getState()
+  return { settings: state.settings, loaded: state.loaded }
+}
+
+/** Reactive read of a target host's configured `defaultAgent` and whether it is disabled. */
+export function useHostDefaultAgent(hostId: string | null): {
+  defaultAgent: AgentId | null
+  loaded: boolean
+  disabled: boolean
+} {
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  return scope.useSettingsStore(
+    useShallow((s) => {
+      const defaultAgent = s.settings.general.defaultAgent
+      return {
+        defaultAgent,
+        loaded: s.loaded,
+        disabled: defaultAgent !== null && s.settings.disabledAgents.includes(defaultAgent),
+      }
+    }),
+  )
 }
 
 /** One of another host's events, for its scope, if Settings has shown it. */

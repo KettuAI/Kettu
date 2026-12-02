@@ -11,6 +11,7 @@ import {
   type HostSettingsPart,
 } from '@shared/remote/host-admin'
 import type { LinkState } from '@shared/remote/link'
+import type { AgentId } from '@shared/thread'
 import type { SectionDef } from '@renderer/features/settings/model'
 import { WebSettings, type SettingsLink } from '@renderer/web/settings'
 import { applyAppearance, applyCodeSize, applyUserFonts } from './settings'
@@ -798,5 +799,78 @@ describe('web link previews persistence in WebSettings', () => {
       20,
     )
     expect(corrupted.current().thread.webLinkPreviews).toBe(true)
+  })
+})
+
+describe('general.defaultAgent host routing in WebSettings (#3028)', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let currentPart = structuredClone(initialPart)
+    let stateListener: ((state: LinkState) => void) | null = null
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'settings.get') return structuredClone(currentPart)
+      if (method === 'settings.update') {
+        const patch = (params as { patch?: { general?: { defaultAgent?: AgentId | null } } })?.patch
+        if (patch?.general && 'defaultAgent' in patch.general) {
+          currentPart = {
+            ...currentPart,
+            general: { ...currentPart.general, defaultAgent: patch.general.defaultAgent },
+          }
+        }
+        return structuredClone(currentPart)
+      }
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: () => () => {},
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected() {
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >)
+      },
+    }
+  }
+
+  it('reads defaultAgent from the host and writes updates to the host without storing in browser storage', async () => {
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({ general: { defaultAgent: 'claude-code' } }),
+    })
+    const web = new WebSettings(storage, 20)
+    // Browser storage must not override the host-scoped defaultAgent.
+    expect(web.current().general.defaultAgent).toBeNull()
+
+    const hostFile = structuredClone(DEFAULT_SETTINGS)
+    hostFile.general.defaultAgent = 'grok'
+    const fake = fakeLink(hostSettingsPart(hostFile))
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.general.defaultAgent).toBe('grok')
+
+    const updated = await web.update({ general: { defaultAgent: 'codex' } })
+    expect(updated.general.defaultAgent).toBe('codex')
+    expect(fake.request).toHaveBeenLastCalledWith('settings.update', {
+      patch: { general: { defaultAgent: 'codex' } },
+    })
+
+    // Writing a client-only general setting does not persist defaultAgent in browser storage.
+    await web.update({ general: { language: 'zh-CN' } })
+    const persisted = JSON.parse(storage.getItem('kettu.settings') ?? '{}') as {
+      general?: Record<string, unknown>
+    }
+    expect(persisted.general?.language).toBe('zh-CN')
+    expect(persisted.general?.defaultAgent).toBeUndefined()
   })
 })
