@@ -9578,7 +9578,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
 })
 
 describe('stop_session cascade teardown (#3505)', () => {
-  async function setupStopHarness(name: string) {
+  async function setupStopHarness(name: string, settings?: Record<string, unknown>) {
     const repo = path.join(dir, name)
     await mkdir(repo, { recursive: true })
 
@@ -9681,6 +9681,7 @@ describe('stop_session cascade teardown (#3505)', () => {
           sessionsChanged: () => {},
           restoreConfig: (_agentId: string, config: unknown) => config,
         },
+        ...(settings ? { settings } : {}),
       },
     )
     await sessions.load()
@@ -10054,6 +10055,114 @@ describe('stop_session cascade teardown (#3505)', () => {
     })
     const secondText = second.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
     expect(secondText).toContain('was already idle')
+  })
+
+  describe("a Bot work session's work is done only once what it started stopped (#3692)", () => {
+    const botRef = {
+      botId: 'bot-1',
+      role: 'work' as const,
+      requestId: 'req-1',
+      homeHostId: null,
+      botName: 'Ops',
+      botHandle: 'ops',
+      sourceKind: 'main' as const,
+    }
+
+    it('stays pending while its started session runs, until that session reported back', async () => {
+      const fx = await setupStopHarness('repo-bot-done-rule', {
+        startedSessions: { working: 3, daily: 10, reports: 10 },
+      })
+      const work = await fx.sessions.createBotWorkSession({
+        projectPath: fx.repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Ship the feature',
+        title: 'Bot work',
+        level: 'full',
+        worktree: false,
+        bot: botRef,
+      })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      const workAcp = [...fx.activePrompts.keys()][0]!
+
+      const childId = await fx.sessions.startFromTool(work.sessionId, {
+        prompt: 'Write the tests',
+        options: {},
+        report: true,
+      })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(2))
+      const childAcp = [...fx.activePrompts.keys()].find((id) => id !== workAcp)!
+
+      // The work session's own turn ends while the session it started still runs.
+      fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(workAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(fx.sessions.summary(work.sessionId).workPending).toBe(true)
+
+      // The started session ends: its report wakes the work session, which is not done meanwhile.
+      fx.activePrompts.get(childAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(childAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(childId).status).toBe('ready'))
+      await vi.waitFor(() => expect(fx.activePrompts.has(workAcp)).toBe(true))
+      const woken = fx.sessions.summary(work.sessionId)
+      expect(woken.status === 'running' || woken.workPending === true).toBe(true)
+
+      fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(workAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined()
+    })
+
+    it('stays pending while its subagents run', async () => {
+      const fx = await setupStopHarness('repo-bot-done-subagents')
+      const work = await fx.sessions.createBotWorkSession({
+        projectPath: fx.repo,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Review the change',
+        title: 'Bot review',
+        level: 'full',
+        worktree: false,
+        bot: botRef,
+      })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      const workAcp = [...fx.activePrompts.keys()][0]!
+      const target = fx.targets.get(workAcp)!
+      const subagent = (state: unknown) =>
+        target.apply({
+          patches: [],
+          effects: [
+            {
+              kind: 'subagent',
+              sessionId: 'review-sub',
+              title: 'Reviewer',
+              description: 'Reads the diff',
+              canCancel: true,
+              state,
+            } as never,
+          ],
+        })
+      subagent({ kind: 'running' })
+
+      fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
+      fx.activePrompts.delete(workAcp)
+      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      expect(fx.sessions.summary(work.sessionId).workPending).toBe(true)
+
+      subagent({ kind: 'idle', stopReason: 'end_turn', error: null, tokens: null })
+      await vi.waitFor(() =>
+        expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined(),
+      )
+    })
+
+    it('never marks a session outside a Bot', async () => {
+      const fx = await setupStopHarness('repo-bot-done-plain')
+      const plain = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
+      await fx.sessions.open(plain.id)
+      await fx.sessions.startFromTool(plain.id, { prompt: 'Side task', options: {}, report: false })
+      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      expect(fx.sessions.summary(plain.id).workPending).toBeUndefined()
+    })
   })
 })
 

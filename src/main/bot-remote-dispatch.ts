@@ -122,6 +122,7 @@ export async function dispatchRemoteBotSession(params: {
 
   const options: Record<string, string | boolean> = {}
   if (call.model) options.model = call.model
+  if (call.effort) options.thought_level = call.effort
   if (call.bot.sourceKind === 'main' && call.mode) options.mode = call.mode
   if (call.serviceTier) options.service_tier = call.serviceTier
 

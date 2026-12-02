@@ -228,6 +228,7 @@ export interface SessionToolsDeps {
     prompt: string
     agentId?: AgentId
     model?: string | null
+    effort?: string | null
     mode?: string
     serviceTier?: string
     worktree?: boolean
@@ -2206,6 +2207,7 @@ export class SessionTools {
         title: value,
         agentId: asked,
         model: pick.model ?? null,
+        effort: pick.effort ?? null,
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
@@ -2374,6 +2376,7 @@ export class SessionTools {
       title?: string
       agentId?: AgentId
       model: string | null
+      effort: string | null
       mode?: string
       serviceTier?: string
       worktree: boolean
@@ -2442,6 +2445,7 @@ export class SessionTools {
       prompt: params.prompt,
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.model ? { model: params.model } : {}),
+      ...(params.effort ? { effort: params.effort } : {}),
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       worktree: params.worktree,

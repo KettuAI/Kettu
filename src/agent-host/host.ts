@@ -53,7 +53,13 @@ import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
-import type { BotGrantLevel, BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import {
+  lastTurnError,
+  type BotGrantLevel,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+  type BotRemoteEvent,
+} from '@shared/bots'
 import type {
   HostBridgeAnswer,
   HostBridgeCall,
@@ -1954,6 +1960,7 @@ export class AgentHost {
             prompt: params.prompt,
             ...(params.agentId ? { agentId: params.agentId } : {}),
             ...(params.model !== undefined ? { model: params.model } : {}),
+            ...(params.effort !== undefined ? { effort: params.effort } : {}),
             ...(params.mode !== undefined ? { mode: params.mode } : {}),
             ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
             ...(once ? { once } : {}),
@@ -2568,8 +2575,10 @@ export class AgentHost {
             sessionId: summary.id,
             status: summary.status,
             permissionCount: summary.permissionCount,
+            error: lastTurnError(summary.lastTurn),
             branch: summary.branch,
             archivedAt: summary.archivedAt,
+            workPending: summary.workPending === true,
           })
         },
         removed: (sessionId, portIds, rev) => {
@@ -2727,6 +2736,11 @@ export class AgentHost {
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         deleteSession: (sessionId) => this.sessions.delete(sessionId),
         cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+        stopSession: async (sessionId) => {
+          await this.sessions.stopFromTool(sessionId)
+        },
+        deliverReport: (sessionId, text, from) =>
+          this.sessions.deliverBotReport(sessionId, text, from),
         detachBotSessions: (botId) => this.sessions.detachBotSessions(botId),
         deleteBotSessions: (botId) => this.sessions.deleteBotSessions(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),

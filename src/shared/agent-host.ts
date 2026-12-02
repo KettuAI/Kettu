@@ -1183,6 +1183,9 @@ export interface SessionSummary {
   // What runs on after its turn ended; null while a turn runs or nothing does; absent from older
   // hosts
   stillRunning?: StillRunning | null
+  // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
+  // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
+  workPending?: true
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null

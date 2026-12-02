@@ -490,8 +490,12 @@ export interface BotRequest {
   extraFolder?: boolean
   /** Access level of the extra folder when `extraFolder` is true. */
   folderAccess?: BotFolderAccess
+  /** True when the work runs in the Bot's own folder on its home computer, not in a project. */
+  workspace?: true
   agentId: AgentId
   model: string | null
+  /** Reasoning effort the work session starts with; absent to keep the agent's own. */
+  effort?: string | null
   scope: PermissionScope
   /** Effective permission tier granted for owner-initiated dispatches (null for scope-gated). */
   permissionMode?: WorkflowPermissionMode | null
@@ -518,6 +522,8 @@ export interface BotRequest {
   startedAt: number | null
   endedAt: number | null
   archivedAt: number | null
+  /** Time the work session spent working, for the time limit; waits for the user or a computer do not count. */
+  workedMs?: number
 }
 
 /** Live snapshot of a target host's online state, projects, agents and load. */
@@ -632,7 +638,7 @@ export interface BotWorkspaceEntry {
 /** `bots.workspaceList` 返回的目录条目与空间占用概览。 */
 export interface BotWorkspaceList {
   botId: string
-  /** 展示路径，例如 `bots/<handle>/workspace`。 */
+  /** The folder's real absolute path on the Bot's home computer. */
   displayPath: string
   /** 当前所在相对路径，根目录为 `""`。 */
   currentPath: string
@@ -664,6 +670,7 @@ export type BotRemoteCall =
       projectPath: string
       agentId: AgentId
       model?: string | null
+      effort?: string | null
       prompt: string
       title: string
       scope: PermissionScope
@@ -681,6 +688,7 @@ export type BotRemoteCall =
   | { kind: 'check_folder'; hostId: string; path: string }
   | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
   | { kind: 'archive_session'; hostId: string; sessionId: string }
+  | { kind: 'stop_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
 
 /** Result returned by the main/remote-host bridge. */
@@ -702,7 +710,20 @@ export type BotRemoteEvent =
       title?: string | null
       branch?: string | null
       archivedAt?: number | null
+      /** Its own turn ended but its sub-sessions, subagents or reports owed to it still run. */
+      workPending?: boolean
     }
+
+/**
+ * The error a session's last turn ended with, or null when it did not end in an error. A turn's
+ * failure leaves the session ready, so its status alone does not say it.
+ */
+export function lastTurnError(
+  lastTurn: { reason: string; error?: string } | null | undefined,
+): string | null {
+  if (!lastTurn || (lastTurn.reason !== 'failed' && lastTurn.reason !== 'limit')) return null
+  return lastTurn.error ?? (lastTurn.reason === 'limit' ? 'Plan limit reached.' : 'Turn failed.')
+}
 
 /** Three starter Bot template IDs. */
 export const BOT_EXAMPLE_IDS = ['dev-manager', 'pr-reviewer', 'ci-oncall'] as const

@@ -1,14 +1,12 @@
 // Lightweight inline row inside a regular session for @Bot handoffs and Bot reply summaries.
 
-import { memo, useState } from 'react'
-import { ArrowRight01Icon, MailSend01Icon } from '@hugeicons/core-free-icons'
+import { memo } from 'react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BotRequestStatus } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
-import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage, host } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -43,7 +41,6 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
   const entry = useEntry(sessionId, entryId, 'bot_handoff')
   const animation = useEntryAnimation(sessionId, entryId)
   const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
-  const [sending, setSending] = useState(false)
 
   if (!entry) return null
 
@@ -58,26 +55,6 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
           : dispatches.length === 1
             ? t('handoff.dispatched', { name: entry.botName })
             : t('handoff.sent', { name: entry.botName, handle: entry.botHandle })
-
-  const forwardSummary = async () => {
-    if (entry.status !== 'completed' || !entry.summary || sending) return
-    setSending(true)
-    try {
-      await host('sessions.queue', {
-        sessionId,
-        content: [
-          {
-            type: 'text',
-            text: `[Report from Bot ${entry.botName} (@${entry.botHandle})]\n${entry.summary}`,
-          },
-        ],
-      })
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setSending(false)
-    }
-  }
 
   return (
     <div
@@ -138,23 +115,9 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
         </div>
       )}
       {entry.status === 'completed' && entry.summary && (
-        <div className="flex flex-col gap-1.5 rounded-lg border border-(--border-subtle) bg-(--bg-surface) p-2">
-          <p className="line-clamp-4 whitespace-pre-wrap text-caption leading-relaxed text-secondary">
-            {entry.summary}
-          </p>
-          <div>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={sending}
-              onClick={() => void forwardSummary()}
-            >
-              <Glyph icon={MailSend01Icon} size={12} />
-              {t('handoff.sendToAgent')}
-            </Button>
-          </div>
-        </div>
+        <p className="line-clamp-4 whitespace-pre-wrap rounded-lg border border-(--border-subtle) bg-(--bg-surface) p-2 text-caption leading-relaxed text-secondary">
+          {entry.summary}
+        </p>
       )}
       {entry.status === 'failed' && entry.summary && (
         <p className="line-clamp-4 whitespace-pre-wrap rounded-lg bg-(--danger-tint) px-2.5 py-1.5 text-caption leading-relaxed text-danger">

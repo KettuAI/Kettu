@@ -86,7 +86,7 @@ import { broadcast, sendCommand } from './events'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
-import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
 import type { SessionSnapshot } from '@shared/thread'
@@ -1094,9 +1094,11 @@ async function start(): Promise<void> {
             sessionId: s.id,
             status: s.status,
             permissionCount: s.permissionCount,
+            error: lastTurnError(s.lastTurn),
             title: s.title,
             branch: s.branch,
             archivedAt: s.archivedAt,
+            workPending: s.workPending === true,
           })
         }
         if (wantsBridge) {
@@ -1180,6 +1182,10 @@ async function start(): Promise<void> {
           sessionId: call.sessionId,
           content: [{ type: 'text', text: call.text }],
         })
+        return { ok: true, data: null }
+      }
+      if (call.kind === 'stop_session') {
+        await hostSessions.call(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })
         return { ok: true, data: null }
       }
       if (call.kind === 'archive_session') {

@@ -41,6 +41,7 @@ import {
   type BotGrant,
   type BotGrantLevel,
   type BotRequest,
+  type BotTemporaryGrant,
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
@@ -51,6 +52,7 @@ import {
   normalizeBotGrants,
 } from '@shared/bot-grants'
 import { isAgentId } from '@shared/agents'
+import { isBotChannelReplyMode, type BotChannelReplyMode } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope } from '@shared/routines'
@@ -97,6 +99,129 @@ export interface BotHandoffRecord {
   callerLevel?: BotGrantLevel
   createdAt: number
   updatedAt: number
+}
+
+/** Which turn of a Bot's main conversation answers which hand-off, in the order they run. */
+export type BotMainTurnSlot =
+  | { kind: 'handoff_initial'; handoffId: string }
+  | { kind: 'handoff_summary'; handoffId: string }
+  | { kind: 'other' }
+
+/** An owner's direct message waiting for the main conversation's turn to end. */
+export interface BotPendingMainReply {
+  channelKey: string
+  chatId: string
+  threadId: string | null
+  messageId: string | null
+  deliveryId: string | null
+  replyMode: BotChannelReplyMode
+  at: number
+  notifiedWaiting?: boolean
+}
+
+/** What the coordinator holds between turns, kept so a restart loses none of it. */
+export interface BotRuntimeState {
+  /** Finished request IDs not yet reported to each Bot's main conversation. */
+  pendingReports: Record<string, string[]>
+  unattendedRounds: Record<string, number>
+  unattendedLimitNoticed: string[]
+  pendingMainReplies: Record<string, BotPendingMainReply[]>
+  /** One-time grants keyed by `${botId}::${sessionId}`. */
+  temporaryGrants: Record<string, BotTemporaryGrant[]>
+  mainTurnQueues: Record<string, BotMainTurnSlot[]>
+  mainTurnArmed: string[]
+}
+
+export function emptyBotRuntimeState(): BotRuntimeState {
+  return {
+    pendingReports: {},
+    unattendedRounds: {},
+    unattendedLimitNoticed: [],
+    pendingMainReplies: {},
+    temporaryGrants: {},
+    mainTurnQueues: {},
+    mainTurnArmed: [],
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+function botKeyed<T>(value: unknown, parse: (item: unknown) => T | null): Record<string, T> {
+  const out: Record<string, T> = {}
+  if (!isRecord(value)) return out
+  for (const [key, item] of Object.entries(value)) {
+    if (!BOT_ID_RE.test(key.split('::')[0] ?? '')) continue
+    const parsed = parse(item)
+    if (parsed !== null) out[key] = parsed
+  }
+  return out
+}
+
+function parseSlot(raw: unknown): BotMainTurnSlot | null {
+  if (!isRecord(raw)) return null
+  if (raw.kind === 'other') return { kind: 'other' }
+  if (
+    (raw.kind === 'handoff_initial' || raw.kind === 'handoff_summary') &&
+    typeof raw.handoffId === 'string'
+  ) {
+    return { kind: raw.kind, handoffId: raw.handoffId }
+  }
+  return null
+}
+
+function parsePendingReply(raw: unknown): BotPendingMainReply | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.channelKey !== 'string' || typeof raw.chatId !== 'string') return null
+  if (!isBotChannelReplyMode(raw.replyMode)) return null
+  const nullable = (v: unknown) => (typeof v === 'string' ? v : null)
+  return {
+    channelKey: raw.channelKey,
+    chatId: raw.chatId,
+    threadId: nullable(raw.threadId),
+    messageId: nullable(raw.messageId),
+    deliveryId: nullable(raw.deliveryId),
+    replyMode: raw.replyMode,
+    at: typeof raw.at === 'number' ? raw.at : 0,
+    ...(raw.notifiedWaiting === true ? { notifiedWaiting: true } : {}),
+  }
+}
+
+function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
+  if (!isRecord(raw)) return null
+  if (raw.projectMode !== 'all_projects' && raw.projectMode !== 'selected_projects') return null
+  return {
+    hostId: typeof raw.hostId === 'string' ? raw.hostId : null,
+    projectMode: raw.projectMode,
+    projectPaths: stringList(raw.projectPaths),
+    ...(isBotGrantLevel(raw.level) ? { level: raw.level } : {}),
+  }
+}
+
+function parseRuntime(raw: unknown): BotRuntimeState {
+  const state = emptyBotRuntimeState()
+  if (!isRecord(raw)) return state
+  const list =
+    <T>(parse: (item: unknown) => T | null) =>
+    (value: unknown): T[] | null =>
+      Array.isArray(value) ? value.map(parse).filter((item): item is T => item !== null) : null
+  state.pendingReports = botKeyed(raw.pendingReports, (v) =>
+    Array.isArray(v) ? stringList(v) : null,
+  )
+  state.unattendedRounds = botKeyed(raw.unattendedRounds, (v) =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null,
+  )
+  state.unattendedLimitNoticed = stringList(raw.unattendedLimitNoticed)
+  state.pendingMainReplies = botKeyed(raw.pendingMainReplies, list(parsePendingReply))
+  state.temporaryGrants = botKeyed(raw.temporaryGrants, list(parseTemporaryGrant))
+  state.mainTurnQueues = botKeyed(raw.mainTurnQueues, list(parseSlot))
+  state.mainTurnArmed = stringList(raw.mainTurnArmed)
+  return state
 }
 
 /** On-disk dispatch ledger envelope. */
@@ -403,8 +528,10 @@ function parseRequest(raw: unknown): BotRequest | null {
     projectName: o.projectName,
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
+    ...(o.workspace === true ? { workspace: true as const } : {}),
     agentId: o.agentId,
     model: typeof o.model === 'string' ? o.model : null,
+    ...(typeof o.effort === 'string' && o.effort.length > 0 ? { effort: o.effort } : {}),
     scope,
     ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
@@ -426,6 +553,9 @@ function parseRequest(raw: unknown): BotRequest | null {
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
     startedAt: typeof o.startedAt === 'number' ? o.startedAt : null,
     endedAt: typeof o.endedAt === 'number' ? o.endedAt : null,
+    ...(typeof o.workedMs === 'number' && Number.isFinite(o.workedMs) && o.workedMs > 0
+      ? { workedMs: o.workedMs }
+      : {}),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
   }
 }
@@ -482,6 +612,7 @@ export class BotStorage {
   readonly botsRoot: string
   readonly requestsFile: string
   readonly handoffsFile: string
+  readonly runtimeFile: string
 
   constructor(
     userDataPath: string,
@@ -490,6 +621,7 @@ export class BotStorage {
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
+    this.runtimeFile = path.join(userDataPath, 'state', 'bots-runtime.json')
   }
 
   /** Directory holding a single Bot's files. */
@@ -547,7 +679,6 @@ export class BotStorage {
   /** 列出 Bot 专属工作域下指定相对目录的条目并统计整个工作域的总大小。 */
   async listWorkspace(
     botId: string,
-    handle: string,
     relPath: string | undefined,
     platform: Platform,
   ): Promise<BotWorkspaceList> {
@@ -610,7 +741,7 @@ export class BotStorage {
     entries.sort(compareWorkspaceEntries)
     return {
       botId,
-      displayPath: `bots/${handle}/workspace`,
+      displayPath: rootReal,
       currentPath: relPosix,
       totalBytes,
       entries,
@@ -894,5 +1025,24 @@ export class BotStorage {
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
     const payload: HandoffsEnvelope = { version: 1, handoffs: ordered }
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload, null, 2)}\n`)
+  }
+
+  /** Loads what the coordinator held between turns before the host stopped. */
+  async loadRuntime(): Promise<BotRuntimeState> {
+    const text = await readText(this.runtimeFile)
+    if (!text) return emptyBotRuntimeState()
+    try {
+      return parseRuntime(JSON.parse(text))
+    } catch (error) {
+      this.log('warn', `Could not read bot runtime state: ${(error as Error).message}`)
+      return emptyBotRuntimeState()
+    }
+  }
+
+  async saveRuntime(state: BotRuntimeState): Promise<void> {
+    await writeFileAtomic(
+      this.runtimeFile,
+      `${JSON.stringify({ version: 1, ...state }, null, 2)}\n`,
+    )
   }
 }

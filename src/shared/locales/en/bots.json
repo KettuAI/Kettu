@@ -574,8 +574,7 @@
     "dispatchedMultiple": "{{name}} dispatched {{count}} work sessions",
     "completed": "{{name}} replied",
     "failed": "{{name}} could not complete the handoff",
-    "openBot": "Open Bot",
-    "sendToAgent": "Send summary to current Agent"
+    "openBot": "Open Bot"
   },
   "settings": {
     "heading": "Bots",
