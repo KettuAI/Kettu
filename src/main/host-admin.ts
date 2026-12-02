@@ -10,7 +10,12 @@ import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { DeviceActivity } from '@shared/remote/activity'
-import { DEVICE_ID, normalizeDeviceName } from '@shared/remote/device'
+import {
+  DEVICE_ID,
+  isMobileApprovalDevice,
+  normalizeDeviceName,
+  type PairedDevice,
+} from '@shared/remote/device'
 import {
   parseReverseHost,
   type DiscoveryRequestEvent,
@@ -293,6 +298,8 @@ export class HostAdmin {
   private sentSettings: string
   private sentRemote: string | null = null
   private sentDiagnostics: string | null = null
+  /** Paired devices currently connected, tracked so newly connected mobile clients catch pending discovery requests. */
+  private online = new Set<string>()
   /** Themes a device's install showed, which its answer tells it to show. */
   private readonly shown = new Set<string>()
   private readonly showOnDevice: ThemeSelect = (id) => void this.shown.add(id)
@@ -337,8 +344,22 @@ export class HostAdmin {
     this.deps.send({ type: 'settings.changed', settings: part }, null)
   }
 
-  /** Remote access changed: devices hear its status when it is not what they last heard. */
+  /**
+   * Remote access changed: devices hear its status when it is not what they last heard, and any
+   * native mobile client that just came online receives a pending discovery request immediately.
+   */
   remoteChanged(status: RemoteStatus): void {
+    const pending = this.deps.remote.pendingDiscovery()
+    if (pending) {
+      for (const deviceId of status.online) {
+        if (this.online.has(deviceId)) continue
+        const device = status.devices.find((entry) => entry.id === deviceId)
+        if (isMobileApprovalDevice(device)) {
+          this.deps.send({ type: 'remote.discovery', event: pending }, deviceId)
+        }
+      }
+    }
+    this.online = new Set(status.online)
     const pendingConfirmation = this.deps.updates?.getStatus().confirmation
     if (
       pendingConfirmation?.initiator.kind === 'remote' &&
@@ -354,11 +375,18 @@ export class HostAdmin {
   }
 
   /**
-   * Discovery approval is restricted to the host itself, so pending discovery requests are not
-   * broadcast to paired devices.
+   * A same-account discovery request started, updated, or closed: deliver it only to currently
+   * online paired native mobile clients (`ios`, `android`, `harmonyos`). Web and desktop clients
+   * never receive discovery approval prompts.
    */
   discoveryChanged(event: DiscoveryRequestEvent): void {
-    void event
+    const status = this.deps.remoteStatus()
+    const onlineSet = new Set(status.online)
+    for (const device of status.devices) {
+      if (!onlineSet.has(device.id)) continue
+      if (!isMobileApprovalDevice(device)) continue
+      this.deps.send({ type: 'remote.discovery', event }, device.id)
+    }
   }
 
   /** A device joined: every other device hears it. */
@@ -451,10 +479,19 @@ export class HostAdmin {
     return part
   }
 
+  /** The paired device record for `deviceId`, if currently paired on this host. */
+  private deviceOf(deviceId: string): PairedDevice | undefined {
+    return this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
+  }
+
+  /** Whether `deviceId` is a paired native mobile client allowed to approve discovery requests. */
+  private canApproveDiscovery(deviceId: string): boolean {
+    return isMobileApprovalDevice(this.deviceOf(deviceId))
+  }
+
   /** A paired device's name, for where an answer came from. */
   private deviceNamed(deviceId: string): string {
-    const device = this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
-    return device?.name ?? deviceId.slice(0, 8)
+    return this.deviceOf(deviceId)?.name ?? deviceId.slice(0, 8)
   }
 
   private sharing(): AdminSharing {
@@ -589,9 +626,22 @@ export class HostAdmin {
       case 'remote.answerPairing':
         throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
       case 'remote.pendingDiscovery':
-        return remote.pendingDiscovery()
-      case 'remote.answerDiscovery':
-        throw new AdminError('forbidden', t('hostAdmin.discoveryHostOnly'))
+        return this.canApproveDiscovery(deviceId) ? remote.pendingDiscovery() : null
+      case 'remote.answerDiscovery': {
+        if (!this.canApproveDiscovery(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.discoveryHostOnly'))
+        }
+        const { requestId, add, name } = fields(params)
+        if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
+        const by = this.deviceNamed(deviceId)
+        const counted = await remote.answerDiscovery(
+          pairingCode(requestId),
+          add,
+          add ? deviceName(name) : '',
+          by,
+        )
+        return counted ? null : 'gone'
+      }
       case 'remote.addReverseHost': {
         const host = parseReverseHost(params)
         if (!host) throw invalid("params must be the calling computer's own host")

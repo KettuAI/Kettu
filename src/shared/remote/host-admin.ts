@@ -632,9 +632,15 @@ export interface HostAdminContract {
   'remote.closePairing': { params: { codeId: number }; result: null }
   /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
-  /** The request of a device of the account that waits now, if any. */
+  /**
+   * The request of a device of the account that waits now, if any; returned only to paired native
+   * mobile clients permitted to approve discovery requests, and null to other device kinds.
+   */
   'remote.pendingDiscovery': { params: undefined; result: DiscoveryRequestEvent | null }
-  /** Host-only: forbidden for paired devices over host-admin RPC. */
+  /**
+   * Answers a pending same-account discovery request from a paired native mobile client
+   * (`ios`, `android`, or `harmonyos`); web and desktop clients receive `forbidden`.
+   */
   'remote.answerDiscovery': {
     params: { requestId: number; add: boolean; name: string }
     result: 'gone' | null

@@ -2250,7 +2250,7 @@
       "group": "Computers on your account",
       "description": "Your other computers signed in to the same Kettu account, to connect to with one click.",
       "keywords": "account discover find computers connect pair code relay",
-      "note": "Connecting shows a code on both computers. Once you check that it matches, add this computer on the other one.",
+      "note": "Connecting shows a code on both screens. Once you check that it matches, approve this computer on the target computer or on a paired phone.",
       "connect": "Connect",
       "connectTo": "Connect to {{name}}",
       "computer": {
@@ -2279,10 +2279,10 @@
         "title": "Connect to {{name}}",
         "connecting": "Connecting…",
         "waiting": "Waiting for {{name}}…",
-        "intro": "A code shows here and on {{name}} in a moment.",
-        "check": "Check that {{name}} shows the same code.",
+        "intro": "A code shows here and on {{name}} (or a paired phone) in a moment.",
+        "check": "Check that {{name}} or a paired phone shows the same code.",
         "differs": "If it differs, cancel: another computer may be answering.",
-        "matched": "Codes match. Add this computer on {{name}}, or on another device of yours that uses it.",
+        "matched": "Codes match. Approve this computer on {{name}} or on a paired phone.",
         "match": "Codes match"
       },
       "failed": {
@@ -2299,9 +2299,9 @@
       "pairAll": {
         "title": "Connect to {{count}} computers",
         "intro": "A code shows here and on each computer in a moment.",
-        "check": "Check that every computer, or another device of yours that uses them, shows this code.",
+        "check": "Check that every computer, or a paired phone that uses them, shows this code.",
         "each": "Or check each computer on its own",
-        "matched": "Codes match. Add this computer on each of them, or on another device of yours that uses them.",
+        "matched": "Codes match. Approve this computer on each of them, or on a paired phone that uses them.",
         "added_one": "Connected to {{count}} computer",
         "added_other": "Connected to {{count}} computers",
         "partial": "Connected to {{added}} of {{count}} computers",

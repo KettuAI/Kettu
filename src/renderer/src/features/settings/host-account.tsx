@@ -4,7 +4,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { currentLocale } from '@renderer/lib/i18n'
 import {
   groupCodeOf,
   newPairGroup,
@@ -13,21 +12,14 @@ import {
   type DiscoveredHosts,
   type PairTranscript,
 } from '@shared/remote/discovery'
-import type {
-  HostPairingFailure,
-  HostPairingState,
-  HostStatus,
-  ReverseOutcome,
-} from '@shared/remote/hosts'
+import type { HostPairingFailure, HostPairingState, HostStatus } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { signIn } from '@renderer/stores/account'
 import { connectTo, loadDiscovered, useHostsStore } from '@renderer/stores/hosts'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { IconAction, Pill, SetButton, Skel, Spin } from './controls'
 import { Added } from './host-added'
 import { platformName } from './host-text'
@@ -322,7 +314,7 @@ type AccountPairFailure = Exclude<HostPairingFailure, `ssh_${string}`> | 'unavai
 type AccountPairStep =
   | { kind: 'connecting' }
   | { kind: 'compare'; code: string; matched: boolean }
-  | { kind: 'added'; host: HostStatus; reverse?: ReverseOutcome }
+  | { kind: 'added'; host: HostStatus }
   | { kind: 'failed'; reason: AccountPairFailure }
 
 /** Failures worth trying again at once, rather than after something changes. */
@@ -359,8 +351,6 @@ export function AccountPairFlow({
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const [step, setStep] = useState<AccountPairStep>({ kind: 'connecting' })
-  const offerReverse = useReverseOffered()
-  const [reverse, setReverse] = useState(false)
   const pairing = useRef<number | null>(null)
   const attempt = useRef(0)
   // Progress of a pairing main has not named yet, as an event may beat the answer to the call.
@@ -372,11 +362,7 @@ export function AccountPairFlow({
     if (state.state === 'compare') {
       setStep({ kind: 'compare', code: state.code, matched: state.matched })
     } else if (state.state === 'added') {
-      setStep({
-        kind: 'added',
-        host: state.host,
-        ...(state.reverse ? { reverse: state.reverse } : {}),
-      })
+      setStep({ kind: 'added', host: state.host })
     } else if (state.state === 'failed') {
       const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
       setStep({ kind: 'failed', reason: reason as AccountPairFailure })
@@ -454,7 +440,8 @@ export function AccountPairFlow({
     const pairId = pairing.current
     if (pairId === null || step.kind !== 'compare') return
     setStep({ ...step, matched: true })
-    window.kettu.hosts.matchPairing(pairId, true, offerReverse && reverse).catch(() => {
+    // Pairing requests are strictly one-way; bidirectional access requires an explicit request from each computer.
+    window.kettu.hosts.matchPairing(pairId, true, false).catch(() => {
       if (pairing.current === pairId) setStep({ kind: 'failed', reason: 'unreachable' })
     })
   }
@@ -472,7 +459,6 @@ export function AccountPairFlow({
       <Added
         host={step.host}
         title={t('hosts.account.pair.title', { name })}
-        note={step.reverse && <ReverseNote outcome={step.reverse} name={name} />}
         onDone={() => onDone(step.host)}
       />
     )
@@ -517,14 +503,6 @@ export function AccountPairFlow({
                 </>
               )}
             </div>
-            {offerReverse && (
-              <ReverseOption
-                label={t('hosts.account.reverse', { name })}
-                checked={reverse}
-                disabled={matched}
-                onChange={setReverse}
-              />
-            )}
           </>
         )}
       </SettingsDialogBody>
@@ -566,57 +544,6 @@ export function AccountPairFlow({
   )
 }
 
-/**
- * 判断连接对话框是否展示「也让目标主机使用这台电脑」双向配对选项：
- * 只要本机开启了远程访问即可提供（桌面端与新版 daemon 均支持反向主机配对，旧版 daemon 由握手能力位自动回退提示）。
- */
-function useReverseOffered(): boolean {
-  return useSettingsStore((s) => s.settings.remote.enabled)
-}
-
-/** The choice to let the hosts connected to use this computer in turn. */
-function ReverseOption({
-  label,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string
-  checked: boolean
-  disabled: boolean
-  onChange: (on: boolean) => void
-}) {
-  return (
-    <label className="flex items-center gap-2.5 self-center text-ui text-primary">
-      <Checkbox
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={(value) => onChange(value === true)}
-      />
-      {label}
-    </label>
-  )
-}
-
-/** Whether the host added may now use this computer too, or why not. */
-function ReverseNote({ outcome, name }: { outcome: ReverseOutcome; name: string }) {
-  const { t } = useTranslation('settings')
-  const text =
-    outcome === 'added'
-      ? t('hosts.account.reverseAdded', { name })
-      : outcome === 'unsupported'
-        ? t('hosts.account.reverseUnsupported', { name })
-        : t('hosts.account.reverseFailed', { name })
-  return (
-    <p
-      role={outcome === 'failed' ? 'alert' : undefined}
-      className={outcome === 'failed' ? 'kettu-sd__error' : 'kettu-sd__hint'}
-    >
-      {text}
-    </p>
-  )
-}
-
 /** One computer of a batch connected to under one code. */
 interface BatchHost {
   host: DiscoveredHost
@@ -649,8 +576,6 @@ export function AccountPairAllFlow({
     hosts.map((host) => ({ host, pairId: null, step: { kind: 'connecting' }, transcript: null })),
   )
   const [group] = useState(() => newPairGroup(hosts.map((host) => host.relayId)))
-  const offerReverse = useReverseOffered()
-  const [reverse, setReverse] = useState(false)
   const [code, setCode] = useState<string | null>(null)
   const early = useRef(new Map<number, HostPairingState[]>())
   const pairIds = useRef(new Map<number, string>())
@@ -667,12 +592,7 @@ export function AccountPairAllFlow({
           }
         }
         if (state.state === 'added') {
-          const added: AccountPairStep = {
-            kind: 'added',
-            host: state.host,
-            ...(state.reverse ? { reverse: state.reverse } : {}),
-          }
-          return { ...entry, pairId: null, step: added }
+          return { ...entry, pairId: null, step: { kind: 'added', host: state.host } }
         }
         if (state.state === 'failed') {
           const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
@@ -765,9 +685,8 @@ export function AccountPairAllFlow({
     const { pairId, step } = entry
     if (pairId === null || step.kind !== 'compare' || step.matched) return
     update(entry.host.relayId, { state: 'compare', code: step.code, matched: true })
-    // 桌面端与新版 daemon 均支持双向配对；若目标为旧版主机则由服务端握手能力位返回 unsupported。
-    const asked = offerReverse && reverse
-    window.kettu.hosts.matchPairing(pairId, true, asked).catch(() => {
+    // Pairing requests are strictly one-way; bidirectional access requires an explicit request from each computer.
+    window.kettu.hosts.matchPairing(pairId, true, false).catch(() => {
       update(entry.host.relayId, { state: 'failed', reason: 'unreachable' })
     })
   }
@@ -783,9 +702,6 @@ export function AccountPairAllFlow({
   }
 
   const added = batch.filter((entry) => entry.step.kind === 'added').length
-  const matchedAny = batch.some(
-    (entry) => entry.step.kind === 'added' || (entry.step.kind === 'compare' && entry.step.matched),
-  )
   const status = batch.some((entry) => entry.step.kind === 'connecting')
     ? t('hosts.account.pair.connecting')
     : null
@@ -829,18 +745,6 @@ export function AccountPairAllFlow({
             ))}
           </ul>
         </section>
-        {offerReverse && active && (
-          <ReverseOption
-            label={t('hosts.account.reverse', {
-              name: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
-                hosts.filter((host) => host.kind !== 'daemon').map((host) => host.name),
-              ),
-            })}
-            checked={reverse}
-            disabled={matchedAny}
-            onChange={setReverse}
-          />
-        )}
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
@@ -886,7 +790,7 @@ function BatchRow({ entry, onMatch }: { entry: BatchHost; onMatch: () => void })
     step.kind === 'compare'
       ? `${step.code.slice(0, 3)} ${step.code.slice(3)}`
       : step.kind === 'added'
-        ? step.reverse && reverseLine(t, step.reverse, host.name)
+        ? null
         : step.kind === 'failed'
           ? t(
               `hosts.account.pairAll.failed.${OWN_TEXT.has(step.reason) ? (step.reason as 'void') : 'other'}`,
@@ -921,16 +825,6 @@ function BatchRow({ entry, onMatch }: { entry: BatchHost; onMatch: () => void })
       )}
     </li>
   )
-}
-
-function reverseLine(
-  t: ReturnType<typeof useTranslation<'settings'>>['t'],
-  outcome: ReverseOutcome,
-  name: string,
-): string {
-  if (outcome === 'added') return t('hosts.account.reverseAdded', { name })
-  if (outcome === 'unsupported') return t('hosts.account.reverseUnsupported', { name })
-  return t('hosts.account.reverseFailed', { name })
 }
 
 /** The six-digit code both screens show, in two groups of three; a spinner until it is known. */
