@@ -16,6 +16,7 @@ import {
   resolvePlanRingCard,
   ringCard,
   ringCardRef,
+  systemName,
 } from './model'
 
 const NOW = 1_764_000_000_000
@@ -549,5 +550,17 @@ describe('planCards model-group and single-pool window ordering (#3556)', () => 
     const hosts: HostAgentList[] = [{ hostId: null, agents: [codex] }]
     const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
     expect(card!.windows.map((w) => w.id)).toEqual(['monthly', 'seven_day', 'five_hour'])
+  })
+})
+
+describe('account systemName formatting', () => {
+  it('strips trailing parenthetical details and normalizes legacy Windows 10.0 strings', () => {
+    expect(systemName('macOS 26.1 (arm64)')).toBe('macOS 26.1')
+    expect(systemName('Windows 11 (26300, x64)')).toBe('Windows 11')
+    expect(systemName('Windows 10.0.26300 (x64)')).toBe('Windows 11')
+    expect(systemName('Windows 10.0.19045 (x64)')).toBe('Windows 10')
+    expect(systemName('Debian GNU/Linux 12 (bookworm) (x64)')).toBe(
+      'Debian GNU/Linux 12 (bookworm)',
+    )
   })
 })

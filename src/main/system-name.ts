@@ -19,7 +19,7 @@ export function systemRelease(
 ): string {
   const trimmed = version.trim()
   if (platform === 'darwin') return trimmed ? `macOS ${trimmed}` : 'macOS'
-  if (platform === 'win32') return trimmed ? `Windows ${trimmed}` : 'Windows'
+  if (platform === 'win32') return platformName(trimmed ? `Windows ${trimmed}` : 'Windows')
   const release = platform === 'linux' && osRelease ? prettyName(osRelease) : null
   // A distribution's name carries its version; the kernel stands in when there is none.
   if (release) return release
@@ -48,7 +48,15 @@ export function systemName(
   arch: string,
   osRelease: string | null,
 ): string {
-  return `${systemRelease(platform, version, osRelease)} (${arch})`
+  const release = systemRelease(platform, version, osRelease)
+  const trimmedArch = arch.trim()
+  if (!trimmedArch) return release
+  // Merge arch into a trailing "(<build>)" group for Windows 10/11 releases, e.g.
+  // "Windows 11 (26300, x64)", matching `platformName("Windows 10.0.26300 (x64)")`.
+  if (platform === 'win32' && /\([^()]+\)$/.test(release)) {
+    return `${release.slice(0, -1)}, ${trimmedArch})`
+  }
+  return `${release} (${trimmedArch})`
 }
 
 let osReleaseForRun: Promise<string | null> | null = null
