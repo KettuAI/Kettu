@@ -943,6 +943,7 @@
     "approval": {
       "allowOnce": "Allow once",
       "allowSession": "Allow for this session",
+      "allowAlways": "Always allow",
       "allowTurn": "Allow for this turn",
       "allowPrefix": "Always allow `{{command}}`",
       "allowHost": "Always allow {{host}}",
@@ -958,6 +959,7 @@
       "write": "Write {{path}}",
       "permissionsTitle": "More permissions",
       "elicitationTitle": "{{server}} asks to continue",
+      "mcpToolTitle": "{{server}}: {{tool}}",
       "allowEdit": "Allow this edit"
     },
     "tool": {

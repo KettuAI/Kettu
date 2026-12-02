@@ -59,6 +59,7 @@ import {
   commandApproval,
   elicitationApproval,
   fileChangeApproval,
+  isMcpToolCallApproval,
   permissionsApproval,
   refusal,
   userInputApproval,
@@ -2072,12 +2073,16 @@ export class CodexConnection implements AgentConnection {
       this.hooks.ignored(threadId, `${method} that Kettu cannot ask`)
       return refusal(method)
     }
-    // 运行中回合开始时可能快照了旧的只读/询问策略；当用户已切到完全访问时，对工具审批自动放行，
-    // 提问（requestUserInput）与 MCP 交互请求（elicitation）仍始终交由用户处理。
+    // Running turns may still hold a previously snapshotted approval policy; when the thread is in
+    // Full access, auto-approve tool approvals (including Codex's mcp_tool_call elicitation
+    // envelope) while always routing interactive questions and form/URL elicitations to the user.
+    const isMcpToolApproval =
+      method === 'mcpServer/elicitation/request' && isMcpToolCallApproval(params as never)
     const isToolApproval =
       method === 'item/commandExecution/requestApproval' ||
       method === 'item/fileChange/requestApproval' ||
-      method === 'item/permissions/requestApproval'
+      method === 'item/permissions/requestApproval' ||
+      isMcpToolApproval
     if (isToolApproval && this.effectiveMode(threadId) === 'agent-full-access') {
       const autoOption =
         method === 'item/permissions/requestApproval'
@@ -2085,18 +2090,24 @@ export class CodexConnection implements AgentConnection {
             approval.request.options.find(
               (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
             ))
-          : (approval.request.options.find((o) => o.id === 'allow_once') ??
-            approval.request.options.find(
-              (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
-            ))
+          : isMcpToolApproval
+            ? (approval.request.options.find((o) => o.id === 'allow_session') ??
+              approval.request.options.find((o) => o.id === 'allow_once') ??
+              approval.request.options.find(
+                (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+              ))
+            : (approval.request.options.find((o) => o.id === 'allow_once') ??
+              approval.request.options.find(
+                (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+              ))
       if (autoOption) {
-        // 遵守 PLUG-7：自动放行前必须先经已安装插件的权限预检（插件可拒绝、不能批准）。
+        // Respect PLUG-7: permission plugins may deny an approval before auto-allowing it.
         if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
           const denied = await target.checkPermissionPlugin(approval.request, signal)
           if (denied !== null) return approval.respond(optionAnswer(denied))
         }
         target.apply(approval.request.output)
-        if (method === 'item/permissions/requestApproval') {
+        if (method === 'item/permissions/requestApproval' || isMcpToolApproval) {
           const settledOut: MapperOutput = { patches: [], effects: [] }
           record.mapper.tool(target.context(), settledOut, approval.request.toolCallId, {
             status: 'completed',
