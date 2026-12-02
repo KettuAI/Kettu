@@ -1740,6 +1740,19 @@ li[data-row-exit='dust'] > * {
   height: 24px;
   border-radius: 7px;
 }
+/* Icon + compact counter variant of .kp-tool (overrides the fixed 28px grid cell). */
+.kp-tool--count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
 .kp-tool:hover {
   background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
   color: var(--text-primary);
