@@ -1,5 +1,6 @@
 import { cn } from 'cn'
 import { useTranslation } from 'react-i18next'
+import { FILL, Turning } from './turning'
 
 // AffectUI's own spinner, a faint ring with a quarter arc turning on it: Hugeicons has none.
 function Spinner({ className, ...props }: React.ComponentProps<'svg'>) {
@@ -16,11 +17,15 @@ function Spinner({ className, ...props }: React.ComponentProps<'svg'>) {
       stroke="currentColor"
       strokeWidth={1.9}
       strokeLinecap="round"
-      className={cn('size-4 animate-spin', className)}
+      className={cn('size-4', className)}
       {...props}
     >
-      <circle cx="12" cy="12" r="9" opacity={0.2} />
-      <path d="M12 3a9 9 0 0 1 9 9" />
+      <Turning>
+        <svg viewBox="0 0 24 24" style={FILL}>
+          <circle cx="12" cy="12" r="9" opacity={0.2} />
+          <path d="M12 3a9 9 0 0 1 9 9" />
+        </svg>
+      </Turning>
     </svg>
   )
 }

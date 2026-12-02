@@ -515,7 +515,7 @@ export default function BranchGraphPane({
                   <PaneIcon
                     icon={ArrowReloadHorizontalIcon}
                     size={14}
-                    className={cn(activeGraph.loading && 'animate-spin')}
+                    spin={activeGraph.loading ? 'animate-spin' : undefined}
                   />
                 </PanelButton>
               }

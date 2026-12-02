@@ -1,36 +1,40 @@
+import { useMemo, useRef } from 'react'
 import { cn } from 'cn'
-import { BY_PHASE, CELLS, turnDotStyles, type RunningPhase } from './turn-dot-patterns'
+import { useDotLoops } from './dot-loops'
+import {
+  BY_PHASE,
+  CELLS,
+  turnDotAnimations,
+  type DotPattern,
+  type RunningPhase,
+} from './turn-dot-patterns'
 
 /**
  * The running turn's mark: nine dots in the fox's orange acting out the phase. Each dot only
  * changes its opacity, on its own delay into the phase's loop; reduced motion holds the frame the
- * loop starts on. Rendered as a 3x3 CSS Grid of HTML spans with `contain: strict` so opacity
- * keyframes stay on the compositor thread instead of triggering main-thread SVG repaints.
+ * loop starts on. Rendered as a 3x3 CSS Grid of HTML spans with `contain: strict`.
  */
 export function TurnDots({
   phase,
   className,
   slower = 1,
+  still = false,
 }: {
   phase: RunningPhase
   className?: string
   slower?: number
+  /** Stops the loop and leaves every dot at rest, as for a mark that is no longer shown. */
+  still?: boolean
 }) {
-  const styles = turnDotStyles(phase, slower)
+  const pattern = BY_PHASE[phase]
   return (
-    <span
-      key={BY_PHASE[phase]}
-      data-turn-dots
-      aria-hidden
-      className={cn(
-        'inline-grid size-3 shrink-0 grid-cols-3 grid-rows-3 place-items-center align-middle animate-in text-(--thread-fox) animation-duration-(--duration-base) fade-in',
-        className,
-      )}
-    >
-      {CELLS.map(([x, y], i) => (
-        <span key={`${x}${y}`} style={styles[i]} />
-      ))}
-    </span>
+    <DotGrid
+      key={pattern}
+      pattern={pattern}
+      slower={slower}
+      still={still}
+      className={cn('text-(--thread-fox)', className)}
+    />
   )
 }
 
@@ -39,18 +43,49 @@ export function TurnDots({
  * secondary text color, so it never reads as a running turn.
  */
 export function BackgroundDots({ className }: { className?: string }) {
-  const styles = turnDotStyles('working', 2)
+  return (
+    <DotGrid
+      pattern={BY_PHASE.working}
+      slower={2}
+      still={false}
+      className={cn('text-secondary', className)}
+    />
+  )
+}
+
+function DotGrid({
+  pattern,
+  slower,
+  still,
+  className,
+}: {
+  pattern: DotPattern
+  slower: number
+  still: boolean
+  className: string
+}) {
+  const cells = useRef<(HTMLSpanElement | null)[]>([])
+  const dots = useMemo(
+    () => (still ? null : turnDotAnimations(pattern, slower)),
+    [pattern, slower, still],
+  )
+  useDotLoops(cells, dots)
   return (
     <span
       data-turn-dots
       aria-hidden
       className={cn(
-        'inline-grid size-3 shrink-0 grid-cols-3 grid-rows-3 place-items-center align-middle animate-in text-secondary animation-duration-(--duration-base) fade-in',
+        'inline-grid size-3 shrink-0 grid-cols-3 grid-rows-3 place-items-center align-middle animate-in animation-duration-(--duration-base) fade-in',
         className,
       )}
     >
       {CELLS.map(([x, y], i) => (
-        <span key={`${x}${y}`} style={styles[i]} />
+        <span
+          key={`${x}${y}`}
+          ref={(cell) => {
+            cells.current[i] = cell
+          }}
+        />
       ))}
     </span>
   )
