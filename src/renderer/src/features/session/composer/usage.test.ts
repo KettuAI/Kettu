@@ -24,6 +24,7 @@ let mockMcpServers: SessionMcpServer[] = []
 let mockContextReports: Record<string, ContextReport | undefined> = {}
 let mockContextEstimates: ContextEstimates | null = null
 let mockLimitView: 'left' | 'used' = 'used'
+let mockNow = 1_700_000_000_000
 let mockReduceMotion: 'system' | 'always' = 'system'
 let capturedPopoverContentProps: Record<string, unknown> | null = null
 let capturedReviewDialogProps: {
@@ -248,7 +249,7 @@ vi.mock('@renderer/hooks/use-limit-view', () => ({
 }))
 
 vi.mock('@renderer/lib/use-now', () => ({
-  useNow: () => 1_700_000_000_000,
+  useNow: () => mockNow,
 }))
 
 vi.mock('@renderer/lib/platform', () => ({
@@ -663,6 +664,7 @@ describe('ContextButton popover', () => {
     mockContextReports = {}
     mockContextEstimates = null
     mockLimitView = 'used'
+    mockNow = 1_700_000_000_000
     mockReduceMotion = 'system'
     capturedPopoverContentProps = null
     capturedReviewDialogProps = null
@@ -1846,5 +1848,126 @@ describe('ContextButton popover', () => {
       setUnit('locale')
       await i18n.changeLanguage('en')
     }
+  })
+
+  it('zeros out expired plan limit windows and resets tier to safe in PlanLimitGroups to match rings (#3629)', async () => {
+    const { cardRings } = await import('@renderer/features/usage/plan-cards')
+    const { shownPercent } = await import('@renderer/lib/plan-limit')
+
+    const resetAt = 1_700_000_060_000
+    const limits: PlanLimit[] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 95,
+        resetsAt: resetAt,
+        state: 'reached',
+        observedAt: 1_700_000_000_000,
+      },
+      {
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 76,
+        resetsAt: resetAt + 5 * 24 * 60 * 60 * 1000,
+        state: 'warning',
+        observedAt: 1_700_000_000_000,
+      },
+      {
+        window: 'seven_day_opus',
+        label: 'Weekly · Opus',
+        usedPercent: null,
+        resetsAt: resetAt,
+        state: 'ok',
+        observedAt: 1_700_000_000_000,
+      },
+    ]
+
+    const cardByLabel = (root: FakeDomNode, name: string) =>
+      root
+        .findAll((el) => el.hasClass('kettu-limit'))
+        .find((card) => card.find((el) => el.hasClass('kettu-limit__label'))?.textContent === name)!
+    const valueOf = (card: FakeDomNode) => card.find((el) => el.hasClass('kettu-limit__value'))!
+
+    // Before reset (now < resetsAt): shows live percentage, crit/warn tiers, and countdown reset.
+    mockReduceMotion = 'always'
+    mockNow = resetAt - 30_000
+    mockLimitView = 'used'
+    const root = await mountContextButton({ account: ACCOUNT_WITH_PLAN, limits })
+    const beforeFive = cardByLabel(root, '5-hour')
+    const beforeWeek = cardByLabel(root, 'Weekly')
+    expect(valueOf(beforeFive).textContent).toBe('95%')
+    expect(beforeFive.getAttribute('aria-valuenow')).toBe('95')
+    expect(beforeFive.getAttribute('data-tier')).toBe('crit')
+    expect(beforeFive.getAttribute('data-zero')).toBeNull()
+    expect(beforeFive.findAll((el) => el.hasClass('kettu-limit__reset'))).toHaveLength(2)
+    expect(valueOf(beforeWeek).textContent).toBe('76%')
+    expect(beforeWeek.getAttribute('data-tier')).toBe('warn')
+
+    // Exactly at reset (now === resetsAt) in Used view: 5-hour drops to 0% and safe tier, matching cardRings.
+    mockNow = resetAt
+    await act(async () => {
+      mountedRoot!.render(
+        createElement(ContextButton, baseProps({ account: ACCOUNT_WITH_PLAN, limits })),
+      )
+      await Promise.resolve()
+    })
+    const ringsAtReset = cardRings(limits, mockNow)
+    const fiveRing = ringsAtReset.find((ring) => ring.limit.window === 'five_hour')!
+    const weekRing = ringsAtReset.find((ring) => ring.limit.window === 'seven_day')!
+    expect(fiveRing.percent).toBe(0)
+    expect(fiveRing.level).toBe('ok')
+    expect(weekRing.percent).toBe(76)
+
+    const expiredFiveUsed = cardByLabel(root, '5-hour')
+    const activeWeekUsed = cardByLabel(root, 'Weekly')
+    const expiredNullUsed = cardByLabel(root, 'Opus')
+    expect(valueOf(expiredFiveUsed).textContent).toBe(`${shownPercent(fiveRing.percent, 'used')}%`)
+    expect(expiredFiveUsed.getAttribute('aria-valuenow')).toBe('0')
+    expect(expiredFiveUsed.getAttribute('data-tier')).toBe('safe')
+    expect(expiredFiveUsed.getAttribute('data-zero')).toBe('')
+    expect(expiredFiveUsed.getAttribute('data-full')).toBeNull()
+    const expiredResets = expiredFiveUsed.findAll((el) => el.hasClass('kettu-limit__reset'))
+    expect(expiredResets).toHaveLength(1)
+    expect(expiredResets[0]!.textContent).toBe('\u00a0')
+    expect(valueOf(activeWeekUsed).textContent).toBe('76%')
+    expect(activeWeekUsed.getAttribute('data-tier')).toBe('warn')
+    expect(activeWeekUsed.findAll((el) => el.hasClass('kettu-limit__reset'))).toHaveLength(2)
+    expect(valueOf(expiredNullUsed).textContent).toBe('\u2014')
+    expect(expiredNullUsed.getAttribute('aria-valuenow')).toBe('0')
+
+    // After reset (now > resetsAt) in Left view: 5-hour shows 100% left and safe tier in both ContextButton and PlanPart.
+    mockNow = resetAt + 60_000
+    mockLimitView = 'left'
+    await act(async () => {
+      mountedRoot!.render(
+        createElement(ContextButton, baseProps({ account: ACCOUNT_WITH_PLAN, limits })),
+      )
+      await Promise.resolve()
+    })
+    const expiredFiveLeft = cardByLabel(root, '5-hour')
+    const activeWeekLeft = cardByLabel(root, 'Weekly')
+    expect(valueOf(expiredFiveLeft).textContent).toBe(`${shownPercent(fiveRing.percent, 'left')}%`)
+    expect(expiredFiveLeft.getAttribute('aria-valuenow')).toBe('100')
+    expect(expiredFiveLeft.getAttribute('data-tier')).toBe('safe')
+    expect(expiredFiveLeft.getAttribute('data-zero')).toBeNull()
+    expect(expiredFiveLeft.getAttribute('data-full')).toBe('')
+    expect(valueOf(activeWeekLeft).textContent).toBe('24%')
+    expect(activeWeekLeft.getAttribute('data-tier')).toBe('warn')
+
+    // Sidebar account hover card (`PlanPart`) shares `PlanLimitGroups` and stays consistent.
+    const planPartHtml = renderToStaticMarkup(
+      createElement(PlanPart, {
+        limits: [limits[0]!],
+        account: ACCOUNT_WITH_PLAN,
+        showHeader: false,
+      }),
+    )
+    expect(planPartHtml).toContain('aria-valuenow="100"')
+    expect(planPartHtml).toContain('data-tier="safe"')
+    expect(planPartHtml).toContain('data-compact=""')
+    expect(planPartHtml).toContain('data-full=""')
+    expect(planPartHtml).toContain('>100%<')
+    expect(planPartHtml).not.toContain('data-tier="crit"')
+    expect(planPartHtml).not.toContain('kettu-limit__meta')
   })
 })

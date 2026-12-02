@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanLimit } from '@shared/agent-host'
-import { groupPlanLimits, planWaveTier } from './plan-limit-groups'
+import { groupPlanLimits, isPlanLimitStale, planWaveTier } from './plan-limit-groups'
 
 const NOW = Date.UTC(2026, 10, 24, 19, 36)
 
@@ -159,5 +159,29 @@ describe('planWaveTier', () => {
     expect(planWaveTier({ usedPercent: 89.5, state: 'warning' })).toBe('crit')
     expect(planWaveTier({ usedPercent: 100, state: 'reached' })).toBe('crit')
     expect(planWaveTier({ usedPercent: 20, state: 'reached' })).toBe('crit')
+  })
+
+  it('drops expired windows back to safe once resetsAt <= now while keeping active and untimed windows unchanged', () => {
+    expect(isPlanLimitStale({ resetsAt: NOW - 1 }, NOW)).toBe(true)
+    expect(isPlanLimitStale({ resetsAt: NOW }, NOW)).toBe(true)
+    expect(isPlanLimitStale({ resetsAt: NOW + 1 }, NOW)).toBe(false)
+    expect(isPlanLimitStale({ resetsAt: null }, NOW)).toBe(false)
+
+    // Before reset: preserves warn/crit tier.
+    expect(planWaveTier({ usedPercent: 85, state: 'warning', resetsAt: NOW + 60_000 }, NOW)).toBe(
+      'warn',
+    )
+    expect(planWaveTier({ usedPercent: 100, state: 'reached', resetsAt: NOW + 1 }, NOW)).toBe(
+      'crit',
+    )
+
+    // At or after reset: drops back to safe even if prior state was warning or reached.
+    expect(planWaveTier({ usedPercent: 85, state: 'warning', resetsAt: NOW }, NOW)).toBe('safe')
+    expect(planWaveTier({ usedPercent: 100, state: 'reached', resetsAt: NOW - 60_000 }, NOW)).toBe(
+      'safe',
+    )
+
+    // Untimed windows never expire.
+    expect(planWaveTier({ usedPercent: 95, state: 'warning', resetsAt: null }, NOW)).toBe('crit')
   })
 })

@@ -101,6 +101,7 @@ import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   groupPlanLimits,
+  isPlanLimitStale,
   planWaveTier,
   type PlanLimitGroup,
   type PlanLimitItem,
@@ -1785,7 +1786,9 @@ function PlanLimitGroups({
         // 组内预先计算各条目的重置时间与附加额度，使同组胶囊保持统一高度；全组均无元信息时走紧凑布局
         const prepared = group.items.map((item) => {
           const { limit } = item
-          const reset = limit.resetsAt ? planResetShort(limit.resetsAt, now) : null
+          const stale = isPlanLimitStale(limit, now)
+          const reset =
+            !stale && limit.resetsAt !== null ? planResetShort(limit.resetsAt, now) : null
           const unit =
             limit.amount?.unit === 'credits'
               ? t('usage:limits.units.credits')
@@ -1800,7 +1803,7 @@ function PlanLimitGroups({
                 unit ?? limit.amount.unit,
               )
             : null
-          return { item, reset, amountText }
+          return { item, stale, reset, amountText }
         })
         const groupHasMeta = prepared.some(({ reset, amountText }) => Boolean(reset || amountText))
 
@@ -1841,11 +1844,13 @@ function PlanLimitGroups({
               </div>
             )}
             <div className="kettu-plan-group__grid" data-single={single ? '' : undefined}>
-              {prepared.map(({ item, reset, amountText }, index) => {
+              {prepared.map(({ item, stale, reset, amountText }, index) => {
                 const { limit } = item
-                const shown = shownPercent(Math.round(limit.usedPercent ?? 0), view)
-                const fill = limit.usedPercent === null ? 0 : Math.min(100, Math.max(0, shown))
-                const tier = planWaveTier(limit)
+                const used =
+                  limit.usedPercent === null ? null : stale ? 0 : Math.round(limit.usedPercent)
+                const shown = used === null ? null : shownPercent(used, view)
+                const fill = shown === null ? 0 : Math.min(100, Math.max(0, shown))
+                const tier = planWaveTier(limit, now)
                 const isFullWidth =
                   single || (index === prepared.length - 1 && prepared.length % 2 === 1)
                 return (
@@ -1869,12 +1874,12 @@ function PlanLimitGroups({
                       <span className="kettu-limit__label" title={limitLabel(limit)}>
                         {itemLabel(item)}
                       </span>
-                      <AnimatedPercent value={limit.usedPercent === null ? null : shown} />
+                      <AnimatedPercent value={shown} />
                     </div>
                     {groupHasMeta && (
                       <div className="kettu-limit__meta">
                         <span className="kettu-limit__reset tabular">
-                          {reset && limit.resetsAt ? (
+                          {reset && limit.resetsAt !== null ? (
                             <Tooltip>
                               <TooltipTrigger render={<span className="kettu-limit__reset" />}>
                                 <Glyph icon={RefreshIcon} size={10} />
