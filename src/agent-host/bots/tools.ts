@@ -15,6 +15,10 @@ import {
   BOT_FOLDER_ACCESS_LEVELS,
   BOT_HOST_PROJECT_MODES,
   BOT_MAX_AUTHORIZED_HOSTS,
+  BOT_MAX_CONCURRENT_MAX,
+  BOT_MAX_CONCURRENT_MIN,
+  BOT_MAX_DAILY_MAX,
+  BOT_MAX_DAILY_MIN,
   BOT_MAX_EXTRA_FOLDERS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
@@ -44,6 +48,7 @@ import {
   type BotDraft,
   type BotHostProjectMode,
   type BotHostTarget,
+  type BotLimits,
   type BotList,
   type BotRequest,
   type BotTargetAccessOutcome,
@@ -54,7 +59,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { CONTROL_WAIT_MS } from '@shared/control'
-import { TIME_LIMITS, type PermissionScope } from '@shared/routines'
+import { isTimeLimit, TIME_LIMITS, type PermissionScope } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
@@ -310,28 +315,34 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     type: 'string',
     enum: ['read', 'edit', 'commands'],
     description:
-      'Maximum permission level for work sessions dispatched by this Bot: read, edit or commands.',
+      'Maximum permission level for work sessions dispatched by this Bot: flat string "read", ' +
+      '"edit", or "commands" (do not pass an object; configure web access separately with "web").',
   },
   web: {
     type: 'boolean',
-    description: 'Whether work sessions dispatched by this Bot may access the web.',
+    description:
+      'Whether work sessions dispatched by this Bot may access the web (top-level boolean).',
   },
   maxConcurrent: {
     type: 'integer',
-    minimum: 1,
-    maximum: 20,
-    description: 'Max concurrent work sessions for this Bot.',
+    minimum: BOT_MAX_CONCURRENT_MIN,
+    maximum: BOT_MAX_CONCURRENT_MAX,
+    description:
+      'Max concurrent work sessions for this Bot (flat top-level integer 1-20; do not nest under limits).',
   },
   maxDaily: {
     type: 'integer',
-    minimum: 1,
-    maximum: 500,
-    description: 'Max daily dispatches for this Bot.',
+    minimum: BOT_MAX_DAILY_MIN,
+    maximum: BOT_MAX_DAILY_MAX,
+    description:
+      'Max daily dispatches for this Bot (flat top-level integer 1-500; do not nest under limits).',
   },
   timeLimitMinutes: {
     type: 'integer',
     enum: [...TIME_LIMITS],
-    description: 'Per-session time limit in minutes.',
+    description:
+      `Per-session time limit in minutes (flat top-level integer: ${TIME_LIMITS.join(', ')}; ` +
+      'do not nest under limits).',
   },
   roleMarkdown: {
     type: 'string',
@@ -558,7 +569,12 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: CREATE_BOT,
     title: 'Create a Bot',
-    description: `Proposes creating a new Kettu Bot on this Home Host when the user asks. ${WAITS}`,
+    description:
+      'Proposes creating a new Kettu Bot on this Home Host when the user asks. ' +
+      'Pass permission and limit fields as flat top-level arguments: scope ("read"|"edit"|"commands"), ' +
+      'web (boolean), maxConcurrent, maxDaily, and timeLimitMinutes (not nested objects). ' +
+      'Unknown keys and invalid field types are refused. ownerPermissionMode is intentionally not ' +
+      `exposed to MCP tools and can only be configured in the Bot editor. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: BOT_FIELDS_SCHEMA,
@@ -570,7 +586,13 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: UPDATE_BOT,
     title: 'Update a Bot',
-    description: `Proposes updating an existing Bot's configuration or ROLE.md when the user asks. ${WAITS}`,
+    description:
+      "Proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
+      'Pass permission and limit fields as flat top-level arguments: scope ("read"|"edit"|"commands"), ' +
+      'web (boolean), maxConcurrent, maxDaily, and timeLimitMinutes (not nested objects). ' +
+      'Unknown keys, invalid field types, and no-op updates with no effective changes are refused. ' +
+      'ownerPermissionMode is intentionally not exposed to MCP tools and can only be configured in ' +
+      `the Bot editor. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -775,26 +797,280 @@ function toCardFields(view: BotView, keepSessions?: boolean): BotCardFields {
   }
 }
 
+const SCOPE_LEVELS = ['read', 'edit', 'commands'] as const
+const AUTHORIZED_HOST_KEYS: ReadonlySet<string> = new Set([
+  'hostId',
+  'hostName',
+  'projectMode',
+  'projects',
+  'extraFolders',
+])
+const AUTHORIZED_PROJECT_KEYS: ReadonlySet<string> = new Set(['path', 'name'])
+const AUTHORIZED_FOLDER_KEYS: ReadonlySet<string> = new Set(['path', 'name', 'access'])
+const TARGET_REF_KEYS: ReadonlySet<string> = new Set(['hostId', 'projectPath', 'projectName'])
+
+const TOOL_ALLOWED_KEYS: ReadonlyMap<string, readonly string[]> = new Map(
+  BOT_TOOLS.map((tool) => {
+    const props = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}
+    return [tool.name, Object.keys(props)]
+  }),
+)
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (typeof value === 'object' && value !== null) {
+    const o = value as Record<string, unknown>
+    return `{${Object.keys(o)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(o[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function hasOnlyKeys(value: unknown, allowed: ReadonlySet<string>): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return Object.keys(value as Record<string, unknown>).every((key) => allowed.has(key))
+}
+
+function parseToolArgs(name: string, input: unknown): Record<string, unknown> {
+  if (input === undefined) return {}
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new Refusal(`Arguments for ${name} must be a JSON object.`)
+  }
+  const o = input as Record<string, unknown>
+  const allowed = TOOL_ALLOWED_KEYS.get(name) ?? []
+  const allowedSet = new Set(allowed)
+  const unknown = Object.keys(o).filter((key) => !allowedSet.has(key))
+  if (unknown.length > 0) {
+    const hints: string[] = []
+    if (unknown.includes('limits') && (name === CREATE_BOT || name === UPDATE_BOT)) {
+      hints.push(
+        'Pass limit fields as flat top-level arguments (maxConcurrent, maxDaily, timeLimitMinutes) instead of a nested "limits" object.',
+      )
+    }
+    if (unknown.includes('ownerPermissionMode')) {
+      hints.push(
+        'ownerPermissionMode is intentionally not exposed to MCP tools and can only be configured by the user in the Bot editor.',
+      )
+    }
+    if (unknown.includes('avatar') && (name === CREATE_BOT || name === UPDATE_BOT)) {
+      hints.push(
+        'Pass flat "avatarPreset" and "avatarPalette" arguments instead of a nested "avatar" object.',
+      )
+    }
+    if (unknown.includes('agentId') && allowedSet.has('agent')) {
+      hints.push('Use "agent" instead of "agentId".')
+    }
+    const accepted = allowed.length > 0 ? allowed.join(', ') : '(none)'
+    const suffix = hints.length > 0 ? ` ${hints.join(' ')}` : ''
+    throw new Refusal(
+      `Unknown argument(s) for ${name}: ${unknown.join(', ')}. Accepted fields: ${accepted}.${suffix}`,
+    )
+  }
+  return o
+}
+
+function isScopeLevel(value: unknown): value is PermissionScope['level'] {
+  return value === 'read' || value === 'edit' || value === 'commands'
+}
+
 function parseScopeArg(o: Record<string, unknown>, fallback: PermissionScope): PermissionScope {
-  const level =
-    o.scope === 'read' || o.scope === 'edit' || o.scope === 'commands' ? o.scope : fallback.level
-  const web = typeof o.web === 'boolean' ? o.web : fallback.web
+  let level = fallback.level
+  if (o.scope !== undefined) {
+    if (!isScopeLevel(o.scope)) {
+      if (typeof o.scope === 'object' && o.scope !== null && !Array.isArray(o.scope)) {
+        throw new Refusal(
+          'scope must be a flat string ("read", "edit", or "commands"), not an object. ' +
+            'Pass web access separately via the top-level boolean field "web".',
+        )
+      }
+      throw new Refusal(
+        `scope must be one of: ${SCOPE_LEVELS.join(', ')} (flat string; pass "web" separately as a boolean).`,
+      )
+    }
+    level = o.scope
+  }
+  let web = fallback.web
+  if (o.web !== undefined) {
+    if (typeof o.web !== 'boolean') {
+      throw new Refusal('web must be a boolean (true or false).')
+    }
+    web = o.web
+  }
   return { level, web }
 }
 
 function parseAvatarArg(o: Record<string, unknown>, fallback: BotAvatar): BotAvatar {
   if (o.avatarPreset === undefined && o.avatarPalette === undefined) return fallback
-  const preset = isBotAvatarPreset(o.avatarPreset)
-    ? o.avatarPreset
-    : fallback.kind === 'preset'
-      ? fallback.preset
-      : 'architect'
-  const palette = isBotAvatarPalette(o.avatarPalette)
-    ? o.avatarPalette
-    : fallback.kind !== 'image'
-      ? fallback.palette
-      : 'fox'
+  if (o.avatarPreset !== undefined && !isBotAvatarPreset(o.avatarPreset)) {
+    throw new Refusal(`avatarPreset must be one of: ${BOT_AVATAR_PRESETS.join(', ')}.`)
+  }
+  if (o.avatarPalette !== undefined && !isBotAvatarPalette(o.avatarPalette)) {
+    throw new Refusal(`avatarPalette must be one of: ${BOT_AVATAR_PALETTES.join(', ')}.`)
+  }
+  const preset =
+    o.avatarPreset !== undefined
+      ? o.avatarPreset
+      : fallback.kind === 'preset'
+        ? fallback.preset
+        : 'architect'
+  const palette =
+    o.avatarPalette !== undefined
+      ? o.avatarPalette
+      : fallback.kind !== 'image'
+        ? fallback.palette
+        : 'fox'
   return { kind: 'preset', preset, palette }
+}
+
+function parseNameArg(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Refusal(`name must be a non-empty string (1-${BOT_NAME_CHARS} characters).`)
+  }
+  const trimmed = value.trim()
+  if (trimmed.length > BOT_NAME_CHARS) {
+    throw new Refusal(`name must be at most ${BOT_NAME_CHARS} characters.`)
+  }
+  return trimmed
+}
+
+function parseHandleArg(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Refusal(
+      'handle must be a string starting with a-z/0-9 and containing only a-z, 0-9, -, _.',
+    )
+  }
+  const normalized = value.trim().toLowerCase()
+  if (!isBotHandle(normalized)) {
+    throw new Refusal('handle must start with a letter/digit and contain only a-z, 0-9, -, _.')
+  }
+  return normalized
+}
+
+function parseDescriptionArg(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Refusal('description must be a string.')
+  }
+  const trimmed = value.trim()
+  if (trimmed.length > BOT_DESCRIPTION_CHARS) {
+    throw new Refusal(`description must be at most ${BOT_DESCRIPTION_CHARS} characters.`)
+  }
+  return trimmed
+}
+
+function parseAgentArg(value: unknown): AgentId {
+  if (typeof value !== 'string' || !isAgentId(value)) {
+    throw new Refusal('agent must be a valid agent id string from list_agents.')
+  }
+  return value
+}
+
+function parseNullableStringArg(value: unknown, field: string): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string') {
+    throw new Refusal(`${field} must be a string or null.`)
+  }
+  return value
+}
+
+function parseRoleMarkdownArg(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Refusal('roleMarkdown must be a string.')
+  }
+  if (value.length > BOT_ROLE_CHARS) {
+    throw new Refusal(`roleMarkdown must be at most ${BOT_ROLE_CHARS} characters.`)
+  }
+  return value
+}
+
+function isStrictAuthorizedHost(value: unknown): value is BotAuthorizedHost {
+  if (!isBotAuthorizedHost(value) || !hasOnlyKeys(value, AUTHORIZED_HOST_KEYS)) return false
+  if (!value.projects.every((p) => hasOnlyKeys(p, AUTHORIZED_PROJECT_KEYS))) return false
+  if (
+    value.extraFolders &&
+    !value.extraFolders.every((f) => hasOnlyKeys(f, AUTHORIZED_FOLDER_KEYS))
+  ) {
+    return false
+  }
+  return true
+}
+
+function parseAuthorizedHostsArg(value: unknown): BotAuthorizedHost[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > BOT_MAX_AUTHORIZED_HOSTS ||
+    !value.every(isStrictAuthorizedHost)
+  ) {
+    throw new Refusal(
+      `authorizedHosts must be an array (at most ${BOT_MAX_AUTHORIZED_HOSTS} entries) of valid computer/project permission objects.`,
+    )
+  }
+  return normalizeAuthorizedHosts(value)
+}
+
+function parseTargetsArg(value: unknown): BotTargetRef[] {
+  if (!Array.isArray(value)) {
+    throw new Refusal(
+      'targets must be an array of { hostId: string | null, projectPath: string, projectName?: string } objects.',
+    )
+  }
+  if (value.length > BOT_MAX_TARGETS) {
+    throw new Refusal(`targets may contain at most ${BOT_MAX_TARGETS} entries.`)
+  }
+  for (const item of value) {
+    if (!isBotTargetRef(item) || !item.projectPath.trim() || !hasOnlyKeys(item, TARGET_REF_KEYS)) {
+      throw new Refusal(
+        'Each entry in targets must be an object with hostId (string or null), non-empty projectPath (string), and optional projectName (string).',
+      )
+    }
+  }
+  return value as BotTargetRef[]
+}
+
+function parseLimitsOverrideArgs(o: Record<string, unknown>): Partial<BotLimits> {
+  const out: Partial<BotLimits> = {}
+  if (o.maxConcurrent !== undefined) {
+    if (
+      typeof o.maxConcurrent !== 'number' ||
+      !Number.isInteger(o.maxConcurrent) ||
+      o.maxConcurrent < BOT_MAX_CONCURRENT_MIN ||
+      o.maxConcurrent > BOT_MAX_CONCURRENT_MAX
+    ) {
+      throw new Refusal(
+        `maxConcurrent must be an integer from ${BOT_MAX_CONCURRENT_MIN} to ${BOT_MAX_CONCURRENT_MAX}.`,
+      )
+    }
+    out.maxConcurrent = o.maxConcurrent
+  }
+  if (o.maxDaily !== undefined) {
+    if (
+      typeof o.maxDaily !== 'number' ||
+      !Number.isInteger(o.maxDaily) ||
+      o.maxDaily < BOT_MAX_DAILY_MIN ||
+      o.maxDaily > BOT_MAX_DAILY_MAX
+    ) {
+      throw new Refusal(
+        `maxDaily must be an integer from ${BOT_MAX_DAILY_MIN} to ${BOT_MAX_DAILY_MAX}.`,
+      )
+    }
+    out.maxDaily = o.maxDaily
+  }
+  if (o.timeLimitMinutes !== undefined) {
+    if (!isTimeLimit(o.timeLimitMinutes)) {
+      throw new Refusal(`timeLimitMinutes must be one of: ${TIME_LIMITS.join(', ')}.`)
+    }
+    out.timeLimitMinutes = o.timeLimitMinutes
+  }
+  return out
+}
+
+function parseOptionalHostIdArg(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Refusal('hostId must be a non-empty string or null (for this computer).')
+  }
+  return value.trim()
 }
 
 export class BotTools {
@@ -805,11 +1081,8 @@ export class BotTools {
 
   async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
     if (!isBotToolName(name)) throw new Error(`Unknown Bot tool ${name}`)
-    const o =
-      typeof input === 'object' && input !== null && !Array.isArray(input)
-        ? (input as Record<string, unknown>)
-        : {}
     try {
+      const o = parseToolArgs(name, input)
       switch (name) {
         case LIST_BOTS:
           return await this.listBots()
@@ -852,7 +1125,10 @@ export class BotTools {
 
   private resolveCallerBotId(caller: Caller, explicit: unknown): string {
     const own = this.deps.botIdOfSession(caller.sessionId)
-    if (typeof explicit === 'string' && explicit.trim()) {
+    if (explicit !== undefined) {
+      if (typeof explicit !== 'string' || !explicit.trim()) {
+        throw new Refusal('botId must be a non-empty string.')
+      }
       const requested = explicit.trim()
       if (own && requested !== own) {
         throw new Refusal('A Bot session cannot act on behalf of another Bot.')
@@ -876,7 +1152,10 @@ export class BotTools {
   private async listTargets(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     const ownBotId = this.deps.botIdOfSession(caller.sessionId)
     let scopedBotId: string | undefined = ownBotId ?? undefined
-    if (typeof o.botId === 'string' && o.botId.trim()) {
+    if (o.botId !== undefined) {
+      if (typeof o.botId !== 'string' || !o.botId.trim()) {
+        throw new Refusal('botId must be a non-empty string.')
+      }
       const resolved = await this.resolveBot(o.botId)
       if (ownBotId && resolved.id !== ownBotId) {
         throw new Refusal('A Bot session may only inspect its own authorized targets.')
@@ -963,9 +1242,17 @@ export class BotTools {
       throw new Refusal('reason is required when requesting target access.')
     }
     const reason = o.reason.trim().slice(0, 500)
-    const hostId = typeof o.hostId === 'string' && o.hostId.trim() ? o.hostId.trim() : null
-    const projectPath =
-      typeof o.projectPath === 'string' && o.projectPath.trim() ? o.projectPath.trim() : null
+    if (o.hostId === undefined) {
+      throw new Refusal('hostId is required (target computer hostId or null for this computer).')
+    }
+    const hostId = parseOptionalHostIdArg(o.hostId)
+    if (
+      o.projectPath !== undefined &&
+      (typeof o.projectPath !== 'string' || !o.projectPath.trim())
+    ) {
+      throw new Refusal('projectPath must be a non-empty string when provided.')
+    }
+    const projectPath = typeof o.projectPath === 'string' ? o.projectPath.trim() : null
 
     if (
       !this.deps.inspectTargetAccess ||
@@ -1049,16 +1336,22 @@ export class BotTools {
     }
     if (typeof o.title !== 'string' || !o.title.trim()) throw new Refusal('title is required.')
     if (typeof o.prompt !== 'string' || !o.prompt.trim()) throw new Refusal('prompt is required.')
-    const hostId = typeof o.hostId === 'string' && o.hostId.trim() ? o.hostId.trim() : null
+    const hostId = parseOptionalHostIdArg(o.hostId)
     const projectPath = o.projectPath.trim()
     const title = o.title.trim()
     const prompt = o.prompt.trim()
-    const agentId = typeof o.agent === 'string' && isAgentId(o.agent) ? o.agent : undefined
-    const model = typeof o.model === 'string' ? o.model : o.model === null ? null : undefined
+    const agentId = o.agent !== undefined ? parseAgentArg(o.agent) : undefined
+    const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : undefined
     const scope =
       o.scope !== undefined || o.web !== undefined
         ? parseScopeArg(o, { level: 'edit', web: true })
         : undefined
+    if (o.worktree !== undefined && typeof o.worktree !== 'boolean') {
+      throw new Refusal('worktree must be a boolean (true or false).')
+    }
+    if (o.dedupKey !== undefined && typeof o.dedupKey !== 'string') {
+      throw new Refusal('dedupKey must be a string.')
+    }
 
     const dispatchInput = {
       botId,
@@ -1290,6 +1583,9 @@ export class BotTools {
     }
     const target = await this.resolveBot(o.bot)
     if (typeof o.text !== 'string' || !o.text.trim()) throw new Refusal('text is required.')
+    if (o.contextSummary !== undefined && typeof o.contextSummary !== 'string') {
+      throw new Refusal('contextSummary must be a string.')
+    }
     const res = await this.deps.handoff({
       botId: target.id,
       sessionId: caller.sessionId,
@@ -1303,31 +1599,21 @@ export class BotTools {
   }
 
   private async proposeCreate(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
-    if (typeof o.name !== 'string' || !o.name.trim()) throw new Refusal('name is required.')
-    const name = o.name.trim().slice(0, BOT_NAME_CHARS)
-    const handle =
-      typeof o.handle === 'string' && o.handle.trim()
-        ? o.handle.trim().toLowerCase()
-        : slugifyBotHandle(name)
+    const name = parseNameArg(o.name)
+    const handle = o.handle !== undefined ? parseHandleArg(o.handle) : slugifyBotHandle(name)
     if (!isBotHandle(handle)) {
       throw new Refusal('handle must start with a letter/digit and contain only a-z, 0-9, -, _.')
     }
     const callerAgent = this.deps.sessionAgent(caller.sessionId)
     const fallbackAgent = callerAgent ?? this.deps.agents().find((a) => !a.disabled)?.id
-    const agentId = typeof o.agent === 'string' && isAgentId(o.agent) ? o.agent : fallbackAgent
+    const agentId = o.agent !== undefined ? parseAgentArg(o.agent) : fallbackAgent
     if (!agentId) throw new Refusal('No enabled agent is available for this Bot.')
 
-    let authorizedHosts: BotAuthorizedHost[] | undefined
-    if (o.authorizedHosts !== undefined) {
-      if (
-        !Array.isArray(o.authorizedHosts) ||
-        o.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
-        !o.authorizedHosts.every(isBotAuthorizedHost)
-      ) {
-        throw new Refusal('authorizedHosts must be a valid list of computer/project permissions.')
-      }
-      authorizedHosts = normalizeAuthorizedHosts(o.authorizedHosts)
-    }
+    const description = o.description !== undefined ? parseDescriptionArg(o.description) : ''
+    const model = o.model !== undefined ? parseNullableStringArg(o.model, 'model') : null
+    const effort = o.effort !== undefined ? parseNullableStringArg(o.effort, 'effort') : null
+    const authorizedHosts =
+      o.authorizedHosts !== undefined ? parseAuthorizedHostsArg(o.authorizedHosts) : undefined
     let unassignedTargetPolicy: BotUnassignedTargetPolicy | undefined
     if (o.unassignedTargetPolicy !== undefined) {
       if (!isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) {
@@ -1335,9 +1621,7 @@ export class BotTools {
       }
       unassignedTargetPolicy = o.unassignedTargetPolicy
     }
-    const targets: BotTargetRef[] = Array.isArray(o.targets)
-      ? (o.targets.filter(isBotTargetRef) as BotTargetRef[]).slice(0, BOT_MAX_TARGETS)
-      : []
+    const targets: BotTargetRef[] = o.targets !== undefined ? parseTargetsArg(o.targets) : []
     if (o.targetMode !== undefined && !isBotTargetMode(o.targetMode)) {
       throw new Refusal('targetMode must be one of: local, selected, all.')
     }
@@ -1346,34 +1630,24 @@ export class BotTools {
       targets,
     )
     const scope = parseScopeArg(o, { level: 'edit', web: true })
-    const limits = normalizeBotLimits({
-      maxConcurrent: typeof o.maxConcurrent === 'number' ? o.maxConcurrent : undefined,
-      maxDaily: typeof o.maxDaily === 'number' ? o.maxDaily : undefined,
-      timeLimitMinutes:
-        typeof o.timeLimitMinutes === 'number'
-          ? (o.timeLimitMinutes as (typeof TIME_LIMITS)[number])
-          : undefined,
-    })
+    const limits = normalizeBotLimits(parseLimitsOverrideArgs(o))
     const avatar = parseAvatarArg(o, { kind: 'preset', preset: 'architect', palette: 'fox' })
+    const roleMarkdown = o.roleMarkdown !== undefined ? parseRoleMarkdownArg(o.roleMarkdown) : ''
     const draft: BotDraft = {
       name,
       handle,
-      description:
-        typeof o.description === 'string'
-          ? o.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
-          : '',
+      description,
       avatar,
       agentId,
-      model: typeof o.model === 'string' ? o.model : null,
-      effort: typeof o.effort === 'string' ? o.effort : null,
+      model,
+      effort,
       ...(authorizedHosts !== undefined ? { authorizedHosts } : {}),
       ...(unassignedTargetPolicy !== undefined ? { unassignedTargetPolicy } : {}),
       targetMode,
       targets,
       scope,
       limits,
-      roleMarkdown:
-        typeof o.roleMarkdown === 'string' ? o.roleMarkdown.slice(0, BOT_ROLE_CHARS) : '',
+      roleMarkdown,
     }
     const cardFields: BotCardFields = {
       name: draft.name,
@@ -1408,70 +1682,110 @@ export class BotTools {
     const existing = await this.resolveBot(o.bot)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
-    if (typeof o.name === 'string' && o.name.trim()) changes.name = o.name.trim()
-    if (typeof o.handle === 'string' && o.handle.trim())
-      changes.handle = o.handle.trim().toLowerCase()
-    if (typeof o.description === 'string') changes.description = o.description.trim()
-    if (typeof o.agent === 'string' && isAgentId(o.agent)) changes.agentId = o.agent
-    if (typeof o.model === 'string' || o.model === null) changes.model = o.model
-    if (typeof o.effort === 'string' || o.effort === null) changes.effort = o.effort
+    if (o.name !== undefined) {
+      const name = parseNameArg(o.name)
+      if (name !== existing.name) changes.name = name
+    }
+    if (o.handle !== undefined) {
+      const handle = parseHandleArg(o.handle)
+      if (handle !== existing.handle) changes.handle = handle
+    }
+    if (o.description !== undefined) {
+      const description = parseDescriptionArg(o.description)
+      if (description !== existing.description) changes.description = description
+    }
+    if (o.agent !== undefined) {
+      const agentId = parseAgentArg(o.agent)
+      if (agentId !== existing.agentId) changes.agentId = agentId
+    }
+    if (o.model !== undefined) {
+      const model = parseNullableStringArg(o.model, 'model')
+      // Preserve explicit model when switching agent so BotManager.update does not reset it to null.
+      if (changes.agentId !== undefined || model !== existing.model) changes.model = model
+    }
+    if (o.effort !== undefined) {
+      const effort = parseNullableStringArg(o.effort, 'effort')
+      if (changes.agentId !== undefined || effort !== existing.effort) changes.effort = effort
+    }
     if (o.avatarPreset !== undefined || o.avatarPalette !== undefined) {
-      changes.avatar = parseAvatarArg(o, existing.avatar)
+      const avatar = parseAvatarArg(o, existing.avatar)
+      if (stableJson(avatar) !== stableJson(existing.avatar)) changes.avatar = avatar
     }
-    if (o.authorizedHosts !== undefined) {
-      if (
-        !Array.isArray(o.authorizedHosts) ||
-        o.authorizedHosts.length > BOT_MAX_AUTHORIZED_HOSTS ||
-        !o.authorizedHosts.every(isBotAuthorizedHost)
-      ) {
-        throw new Refusal('authorizedHosts must be a valid list of computer/project permissions.')
-      }
-      changes.authorizedHosts = normalizeAuthorizedHosts(o.authorizedHosts)
-    }
+    const parsedAuthorizedHosts =
+      o.authorizedHosts !== undefined ? parseAuthorizedHostsArg(o.authorizedHosts) : undefined
     if (o.unassignedTargetPolicy !== undefined) {
       if (!isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) {
         throw new Refusal('unassignedTargetPolicy must be one of: ask, deny.')
       }
-      changes.unassignedTargetPolicy = o.unassignedTargetPolicy
+      if (o.unassignedTargetPolicy !== existing.unassignedTargetPolicy) {
+        changes.unassignedTargetPolicy = o.unassignedTargetPolicy
+      }
     }
+    let parsedTargetMode: BotTargetMode | undefined
     if (o.targetMode !== undefined) {
       if (!isBotTargetMode(o.targetMode)) {
         throw new Refusal('targetMode must be one of: local, selected, all.')
       }
-      changes.targetMode = o.targetMode
+      parsedTargetMode = o.targetMode
     }
-    if (Array.isArray(o.targets)) {
-      changes.targets = (o.targets.filter(isBotTargetRef) as BotTargetRef[]).slice(
-        0,
-        BOT_MAX_TARGETS,
-      )
+    const parsedTargets = o.targets !== undefined ? parseTargetsArg(o.targets) : undefined
+
+    if (parsedAuthorizedHosts !== undefined) {
       if (
-        changes.targetMode === undefined &&
-        changes.targets.length > 0 &&
+        stableJson(parsedAuthorizedHosts) !==
+        stableJson(normalizeAuthorizedHosts(existing.authorizedHosts))
+      ) {
+        changes.authorizedHosts = parsedAuthorizedHosts
+      }
+    } else if (parsedTargetMode !== undefined || parsedTargets !== undefined) {
+      let nextMode = parsedTargetMode ?? existing.targetMode
+      if (
+        parsedTargetMode === undefined &&
+        parsedTargets !== undefined &&
+        parsedTargets.length > 0 &&
         existing.targetMode !== 'selected'
       ) {
-        changes.targetMode = 'selected'
+        nextMode = 'selected'
+      }
+      if (nextMode !== existing.targetMode) changes.targetMode = nextMode
+      if (
+        parsedTargets !== undefined &&
+        stableJson(parsedTargets) !== stableJson(existing.targets)
+      ) {
+        changes.targets = parsedTargets
       }
     }
+
     if (o.scope !== undefined || o.web !== undefined) {
-      changes.scope = parseScopeArg(o, existing.scope)
+      const nextScope = parseScopeArg(o, existing.scope)
+      if (nextScope.level !== existing.scope.level || nextScope.web !== existing.scope.web) {
+        changes.scope = nextScope
+      }
     }
     if (
       o.maxConcurrent !== undefined ||
       o.maxDaily !== undefined ||
       o.timeLimitMinutes !== undefined
     ) {
-      changes.limits = normalizeBotLimits({
-        ...existing.limits,
-        ...(typeof o.maxConcurrent === 'number' ? { maxConcurrent: o.maxConcurrent } : {}),
-        ...(typeof o.maxDaily === 'number' ? { maxDaily: o.maxDaily } : {}),
-        ...(typeof o.timeLimitMinutes === 'number'
-          ? { timeLimitMinutes: o.timeLimitMinutes as (typeof TIME_LIMITS)[number] }
-          : {}),
-      })
+      const overrides = parseLimitsOverrideArgs(o)
+      const nextLimits = normalizeBotLimits({ ...existing.limits, ...overrides })
+      if (
+        nextLimits.maxConcurrent !== existing.limits.maxConcurrent ||
+        nextLimits.maxDaily !== existing.limits.maxDaily ||
+        nextLimits.timeLimitMinutes !== existing.limits.timeLimitMinutes
+      ) {
+        changes.limits = nextLimits
+      }
     }
-    if (typeof o.roleMarkdown === 'string') {
-      changes.roleMarkdown = o.roleMarkdown.slice(0, BOT_ROLE_CHARS)
+    if (o.roleMarkdown !== undefined) {
+      const roleMarkdown = parseRoleMarkdownArg(o.roleMarkdown)
+      if (roleMarkdown !== existing.roleMarkdown) changes.roleMarkdown = roleMarkdown
+    }
+    if (Object.keys(changes).length === 0) {
+      throw new Refusal(
+        `No effective changes to apply for Bot "${existing.name}" (@${existing.handle}): ` +
+          'all provided fields already match its current configuration (or no updatable fields were given).',
+      )
     }
     const onlyRoleEdit = Object.keys(changes).length === 1 && changes.roleMarkdown !== undefined
     const nextFields: BotCardFields = {
@@ -1513,6 +1827,9 @@ export class BotTools {
 
   private async proposeDelete(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     const existing = await this.resolveBot(o.bot)
+    if (o.keepSessions !== undefined && typeof o.keepSessions !== 'boolean') {
+      throw new Refusal('keepSessions must be a boolean (true or false).')
+    }
     const keepSessions = o.keepSessions !== false
     const sessions = this.deps.countSessions(existing.id)
     const fields = toCardFields(existing, keepSessions)
