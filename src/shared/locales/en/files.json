@@ -19,7 +19,7 @@
   },
   "workspace": {
     "emptyTitle": "Select a file to inspect or edit",
-    "emptyDescription": "Open a file from the list on the right, or press ⌘P to find one. Drag line numbers to leave inline review comments."
+    "emptyDescription": "Open a file from the list on the right, or press {{shortcut}} to find one. Drag line numbers to leave inline review comments."
   },
   "rail": {
     "show": "Show file list",
