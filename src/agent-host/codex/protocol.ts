@@ -88,6 +88,8 @@ export interface Thread {
   ephemeral: boolean
   /** `legacy` threads give their history only with `thread/read` and `includeTurns`. */
   historyMode?: 'legacy' | 'paginated' | (string & {})
+  /** Path to the thread's rollout JSONL on disk, when reported by app-server. */
+  path?: string | null
   model: string | null
   reasoningEffort: ReasoningEffort | null
   /** Unix seconds. */

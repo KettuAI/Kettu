@@ -2,7 +2,9 @@
 // each turn carries, streaming into the thread, approvals, steering, forks, hidden sessions,
 // limits and sign-in.
 
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import type { MarketServer } from '@shared/marketplace'
@@ -3668,5 +3670,137 @@ describe('inter-session notifications', () => {
         .session.config.find((o) => o.id === 'service-tier')
         ?.choices?.map((c) => c.value),
     ).toEqual(['default', 'priority', 'ultrafast'])
+  })
+
+  it('calibrates session context usage from the rollout for historical reasoning and unreported tool outputs (#3315)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-conn-ctx-'))
+    const rolloutFile = path.join(dir, 'rollout-test.jsonl')
+    try {
+      const { server, connection } = await connect()
+      const base = threadResponse('thread-ctx-1')
+      server.on('thread/start', () => ({
+        ...base,
+        thread: { ...base.thread, path: rolloutFile },
+      }))
+
+      // Rollout holds Turn 1's encrypted reasoning (8000 chars -> 1338 tokens) before Turn 2's user boundary,
+      // and reports last_token_usage without last_usage_includes_reasoning: true.
+      await writeFile(
+        rolloutFile,
+        [
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              role: 'user',
+              content: [{ type: 'input_text', text: 'Turn 1' }],
+            },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: { type: 'reasoning', summary: [], encrypted_content: 'a'.repeat(8_000) },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'Done 1' }],
+            },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              role: 'user',
+              content: [{ type: 'input_text', text: 'Turn 2' }],
+            },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'custom_tool_call',
+              name: 'exec_command',
+              call_id: 'call_1',
+              input: '{"cmd":"ls"}',
+            },
+          }),
+          JSON.stringify({
+            type: 'event_msg',
+            payload: {
+              type: 'token_count',
+              info: {
+                model_context_window: 475_000,
+                total_token_usage: {
+                  input_tokens: 300_000,
+                  cached_input_tokens: 0,
+                  output_tokens: 2_000,
+                  reasoning_output_tokens: 500,
+                  total_tokens: 302_000,
+                },
+                last_token_usage: {
+                  input_tokens: 300_000,
+                  cached_input_tokens: 0,
+                  output_tokens: 2_000,
+                  reasoning_output_tokens: 500,
+                  total_tokens: 302_000,
+                },
+              },
+            },
+          }),
+        ].join('\n') + '\n',
+      )
+
+      const opened = await connection.newSession('/project')
+      const t = threadTarget()
+      connection.register(opened.sessionId, t.target)
+
+      server.notify('thread/tokenUsage/updated', {
+        threadId: opened.sessionId,
+        turnId: 'turn-2',
+        tokenUsage: {
+          total: usage(302_000, 300_000, 0, 2_000),
+          last: usage(302_000, 300_000, 0, 2_000),
+          modelContextWindow: 475_000,
+        },
+      })
+
+      // Calibrates to include Turn 1's historical encrypted reasoning (1338 tokens).
+      await until(() => t.thread().session.usage?.used === 302_000 + 1338)
+      expect(t.thread().session.usage).toMatchObject({ used: 303_338, size: 475_000 })
+
+      // Append a large tool result (120,000 bytes -> ceil((120000 + 6)/4) = 30002 tokens) and emit item/completed.
+      await appendFile(
+        rolloutFile,
+        JSON.stringify({
+          type: 'response_item',
+          payload: {
+            type: 'custom_tool_call_output',
+            call_id: 'call_1',
+            output: 'z'.repeat(120_000),
+          },
+        }) + '\n',
+      )
+      server.notify('item/completed', {
+        threadId: opened.sessionId,
+        turnId: 'turn-2',
+        item: {
+          type: 'commandExecution',
+          id: 'cmd-1',
+          command: 'ls',
+          cwd: '/project',
+          status: 'completed',
+          commandActions: [],
+          aggregatedOutput: 'z'.repeat(100),
+          exitCode: 0,
+        },
+      })
+
+      const expectedAfterTool = 302_000 + 1338 + Math.ceil((120_000 + 'call_1'.length) / 4)
+      await until(() => t.thread().session.usage?.used === expectedAfterTool)
+      expect(t.thread().session.usage).toMatchObject({ used: expectedAfterTool, size: 475_000 })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
