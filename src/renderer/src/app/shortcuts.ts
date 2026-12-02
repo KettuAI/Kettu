@@ -201,7 +201,7 @@ export function useKeyboardShortcuts(): void {
           return run(event, () => toggleSideChatFocus(sessionId, inside))
         }
       }
-      // Prompt jump directory for the session in focus (Mod+J is reserved for side chat).
+      // The message outline's list with its filter, for the session in focus.
       if (
         key === 'j' &&
         event.shiftKey &&
@@ -210,9 +210,9 @@ export function useKeyboardShortcuts(): void {
         view.main.kind === 'session' &&
         !view.settings.open &&
         !usedPane() &&
-        (!layerOpen() || shown('[data-prompt-jump-popover]'))
+        (!layerOpen() || shown('[data-outline-card]'))
       ) {
-        return run(event, () => emitAppEvent({ kind: 'toggle-prompt-jump' }))
+        return run(event, () => emitAppEvent({ kind: 'toggle-outline' }))
       }
       if (
         event.shiftKey &&

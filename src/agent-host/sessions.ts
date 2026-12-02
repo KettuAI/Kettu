@@ -6580,10 +6580,10 @@ export class SessionManager {
 
   // The message outline.
 
-  /** The session's user messages, oldest first, each with its first line and stored title. */
+  /** The session's user messages, oldest first: first line, the text a filter reads, time and title. */
   async outline(sessionId: string): Promise<{ entries: OutlineEntry[] }> {
     const { rows } = await this.outlineRows(sessionId)
-    return { entries: rows.map((row) => ({ ...row, text: firstLine(row.text) })) }
+    return { entries: rows.map((row) => ({ ...row, text: firstLine(row.text), body: row.text })) }
   }
 
   /**
@@ -6689,6 +6689,7 @@ export class SessionManager {
         entryId: id,
         text: outlineText(entry.content),
         title: titles.get(pos) ?? null,
+        ...(entry.at !== undefined && { at: entry.at }),
       })
     }
     return { rows, model: modelOf(current.thread.session.config) }

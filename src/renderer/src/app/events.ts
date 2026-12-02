@@ -24,7 +24,7 @@ export type AppEvent =
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
   | { kind: 'find-in-session' } // Mod+F: the find bar of the session in focus
   | { kind: 'focus-files-search'; panel: string } // Mod+P: expand and focus search in the active Files workspace
-  | { kind: 'toggle-prompt-jump' } // Mod+Shift+J: the prompt jump directory of the session in focus
+  | { kind: 'toggle-outline' } // Mod+Shift+J: the message outline's list of the session in focus
   | { kind: 'drop-attachments'; draft: string; files: File[] } // a session's id, or New session's draft
   // To the side panel `panel` names, a session's or New session's, once it shows.
   | { kind: 'run-in-terminal'; panel: string; command: string }

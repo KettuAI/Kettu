@@ -507,6 +507,32 @@ describe('the thread database', () => {
     again.close()
   })
 
+  it('reads when each outline message was sent, and leaves it out when it was stored without one', () => {
+    const file = tempFile()
+    const db = open(file)
+    const entries: ThreadEntry[] = [
+      {
+        kind: 'user',
+        id: 'timed',
+        content: [{ type: 'text', text: 'Check the clock' }],
+        at: 1764600000000,
+      },
+      agent('a0'),
+      user('untimed'),
+    ]
+    db.write('s1', { head, entries: entries.map((entry, pos) => ({ pos, entry })) })
+    const expected = [
+      { pos: 0, entryId: 'timed', text: 'Check the clock', title: null, at: 1764600000000 },
+      { pos: 2, entryId: 'untimed', text: 'untimed', title: null },
+    ]
+    expect(db.outline('s1')!.entries).toStrictEqual(expected)
+    db.close()
+
+    const again = open(file)
+    expect(again.outline('s1')!.entries).toStrictEqual(expected)
+    again.close()
+  })
+
   it('keeps who sent each marked message through a whole write, a reopen, until the session goes', () => {
     const file = tempFile()
     const db = open(file)

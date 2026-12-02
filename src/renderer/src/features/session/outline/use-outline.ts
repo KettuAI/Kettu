@@ -20,6 +20,10 @@ export interface OutlineRow {
   /** The title, or the first line until it has one. */
   label: string
   titled: boolean
+  /** The message's text as far as the outline reads it, which the filter matches. */
+  text: string
+  /** When it was sent, when known. */
+  at: number | null
 }
 
 /**
@@ -85,6 +89,8 @@ export function useOutline(sessionId: string): {
       pos: entry.pos,
       label: entry.title ?? entry.text,
       titled: entry.title !== null,
+      text: entry.body ?? entry.text,
+      at: entry.at ?? null,
     }))
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
     for (const id of userIds) {
@@ -92,11 +98,14 @@ export function useOutline(sessionId: string): {
       if (known.has(id) || entry?.kind !== 'user' || entry.from || entry.approval || entry.kettu) {
         continue
       }
+      const text = outlineText(entry.content)
       out.push({
         entryId: id,
         pos: null,
-        label: firstLine(outlineText(entry.content)),
+        label: firstLine(text),
         titled: false,
+        text,
+        at: entry.at ?? null,
       })
     }
     return out
