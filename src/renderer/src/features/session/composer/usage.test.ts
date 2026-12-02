@@ -3,8 +3,11 @@ import path from 'node:path'
 import {
   act,
   cloneElement,
+  createContext,
   createElement,
   isValidElement,
+  useContext,
+  useState,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -149,15 +152,65 @@ vi.mock('@renderer/components/ui/tooltip', () => ({
   TooltipContent: () => null,
 }))
 
+const CollapsibleMockContext = createContext<{ open: boolean; toggle: () => void }>({
+  open: false,
+  toggle: () => {},
+})
+
 vi.mock('@renderer/components/ui/collapsible', () => ({
-  Collapsible: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  CollapsibleTrigger: ({
+  Collapsible: ({
+    open,
+    defaultOpen = false,
+    onOpenChange,
     children,
     ...props
-  }: { children?: ReactNode } & Record<string, unknown>) =>
-    createElement('button', { type: 'button', ...props }, children),
-  CollapsibleContent: ({ children }: { children?: ReactNode }) =>
-    createElement('div', null, children),
+  }: {
+    open?: boolean
+    defaultOpen?: boolean
+    onOpenChange?: (next: boolean) => void
+    children?: ReactNode
+  } & Record<string, unknown>) => {
+    const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
+    const isOpen = open ?? uncontrolledOpen
+    const toggle = () => {
+      const next = !isOpen
+      if (open === undefined) setUncontrolledOpen(next)
+      onOpenChange?.(next)
+    }
+    return createElement(
+      CollapsibleMockContext.Provider,
+      { value: { open: isOpen, toggle } },
+      createElement('div', { 'data-collapsible': isOpen ? 'open' : 'closed', ...props }, children),
+    )
+  },
+  CollapsibleTrigger: ({
+    children,
+    onClick,
+    ...props
+  }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+    const ctx = useContext(CollapsibleMockContext)
+    return createElement(
+      'button',
+      {
+        type: 'button',
+        onClick: () => {
+          ctx.toggle()
+          onClick?.()
+        },
+        ...props,
+      },
+      children,
+    )
+  },
+  CollapsibleContent: ({
+    children,
+    keepMounted = false,
+    ...props
+  }: { children?: ReactNode; keepMounted?: boolean } & Record<string, unknown>) => {
+    const ctx = useContext(CollapsibleMockContext)
+    if (!ctx.open && !keepMounted) return null
+    return createElement('div', { 'data-slot': 'collapsible-content', ...props }, children)
+  },
 }))
 
 vi.mock('@renderer/components/ui/button', () => ({
@@ -1969,5 +2022,103 @@ describe('ContextButton popover', () => {
     expect(planPartHtml).toContain('>100%<')
     expect(planPartHtml).not.toContain('data-tier="crit"')
     expect(planPartHtml).not.toContain('kettu-limit__meta')
+  })
+
+  it('animates collapsible context details, nested sub-lists, and MCP servers with bottom-anchored positioning and reduced-motion support', async () => {
+    mockMcpServers = [makeServer()]
+    const breakdownReport: ContextReport = {
+      key: '198800/512000',
+      loading: false,
+      error: null,
+      breakdown: {
+        model: 'Gemini 4 Neon',
+        used: 198_800,
+        size: 512_000,
+        observedAt: 1_700_000_000_000,
+        categories: [
+          { name: 'Messages', tokens: 169_300, share: 33.1 },
+          { name: 'Memory files', tokens: 29_500, share: 5.8 },
+          { name: 'Free space', tokens: 313_200, share: 61.1 },
+        ],
+        lists: [
+          {
+            name: 'Memory files',
+            items: [{ name: '/Users/dev/project/CLAUDE.md', detail: null, tokens: '29.5k' }],
+          },
+        ],
+      },
+    }
+    const root = await mountContextButton({
+      usage: { ...BASE_USAGE, used: 198_800, size: 512_000 },
+      context: breakdownReport,
+    })
+
+    // Bottom-anchored top positioner keeps the popover's lower edge fixed during height transitions.
+    expect(capturedPopoverContentProps?.positionerClassName).toBe('kettu-ctx__pos')
+
+    // Expanding Details renders an animated collapsible panel with an inner motion wrapper.
+    const detailsToggle = root.find((el) => el.hasClass('kettu-ctx__details-toggle'))!
+    await act(async () => {
+      detailsToggle.click()
+    })
+    const details = root.find((el) => el.hasClass('kettu-ctx__details'))!
+    expect(details.hasClass('kettu-ctx__collapse')).toBe(true)
+    expect(details.find((el) => el.hasClass('kettu-ctx__collapse-inner'))).not.toBeNull()
+
+    // Expanding a nested category list wraps its sub-items in the same collapsible transition shell.
+    const memoryBtn = root.find(
+      (el) => el.tagName === 'BUTTON' && el.hasClass('kettu-ctx__part-row'),
+    )!
+    await act(async () => {
+      memoryBtn.click()
+    })
+    const partPanels = details.findAll((el) => el.hasClass('kettu-ctx__collapse'))
+    expect(partPanels.length).toBeGreaterThanOrEqual(2)
+    expect(root.find((el) => el.hasClass('kettu-ctx__part-items'))).not.toBeNull()
+
+    // Expanding MCP servers wraps the server list in an animated collapsible panel outside the negative margin.
+    const mcpToggle = root.find((el) => el.hasClass('kettu-ctx__mcp-toggle'))!
+    await act(async () => {
+      mcpToggle.click()
+    })
+    const mcpPanel = root.find((el) => el.hasClass('kettu-ctx__mcp-panel'))
+    expect(mcpPanel).not.toBeNull()
+    expect(mcpPanel!.find((el) => el.hasClass('kettu-ctx__collapse'))).not.toBeNull()
+    expect(mcpPanel!.find((el) => el.hasClass('kettu-ctx__collapse-inner'))).not.toBeNull()
+
+    const css = readFileSync(
+      path.resolve(import.meta.dirname, '../../../styles/affect.css'),
+      'utf8',
+    )
+    const posBlock = /\.kettu-ctx__pos\[data-side='top'\]\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(posBlock).toContain('justify-content: flex-end;')
+    expect(posBlock).toContain('pointer-events: none;')
+
+    const collapseBlock = /\.kettu-ctx__collapse\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(collapseBlock).toContain('height: var(--collapsible-panel-height);')
+    expect(collapseBlock).toContain('overflow: hidden;')
+    expect(collapseBlock).toContain('transition:')
+
+    const endingBlocks = Array.from(
+      css.matchAll(/\.kettu-ctx__collapse\[data-ending-style\]\s*\{[^}]*\}/g),
+      (m) => m[0],
+    ).join('\n')
+    expect(endingBlocks).toContain('height: 0;')
+    expect(endingBlocks).toContain('opacity: 0;')
+    expect(endingBlocks).toContain('pointer-events: none;')
+
+    const reducedMedia = Array.from(
+      css.matchAll(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g),
+      (m) => m[0],
+    ).join('\n')
+    expect(reducedMedia).toContain('.kettu-ctx__collapse')
+    expect(reducedMedia).toContain('.kettu-ctx__collapse-inner')
+    expect(reducedMedia).toContain('.kettu-ctx__details-chevron')
+
+    const reducedAttr =
+      /:root\[data-reduce-motion='always'\]\s*:is\([\s\S]*?\.kettu-ctx__collapse[\s\S]*?\)\s*\{[^}]*\}/.exec(
+        css,
+      )?.[0] ?? ''
+    expect(reducedAttr).toContain('transition: none;')
   })
 })
