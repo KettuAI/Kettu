@@ -2,10 +2,10 @@
 // requirement through it, each agent step in a session of its own. Shared by the agent host and
 // its clients.
 
-import { isAgentId } from './agents'
+import { harnessOf, isAgentId } from './agents'
 import type { CatalogServer, SkillSource } from './marketplace'
 import type { TaskPermissionPolicy, WorkflowPermissionMode } from './permission-modes'
-import type { AgentId } from './thread'
+import type { AgentId, HarnessId } from './thread'
 
 export const WORKFLOW_FORMAT = 1
 export const WORKFLOW_FILE_BYTES = 256 * 1024
@@ -20,6 +20,29 @@ export const MAX_TASK_STEPS = 3
 export const WORKING_STEP_LIMITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const
 export type WorkingStepLimit = (typeof WORKING_STEP_LIMITS)[number]
 export const DEFAULT_WORKING_STEPS: WorkingStepLimit = 6
+
+/** Harnesses whose permissions Kettu holds, so they can run workflow steps. */
+export const WORKFLOW_STEP_HARNESSES = [
+  'claude-code',
+  'codex',
+  'pi',
+] as const satisfies readonly HarnessId[]
+
+/** Whether an agent's harness can execute workflow steps. */
+export function canRunWorkflowSteps(agentId: AgentId): boolean {
+  return (WORKFLOW_STEP_HARNESSES as readonly HarnessId[]).includes(harnessOf(agentId))
+}
+
+/**
+ * Host-level default agent strategy for workflow steps without an explicit pin or role:
+ * - `auto`: let the preceding agent pick from the allowed Auto agent list.
+ * - `session`: follow the originating session's agent, model and reasoning effort.
+ * - `pinned`: always run unpinned steps with one dedicated agent and model.
+ */
+export type WorkflowDefaultStepAgent =
+  { mode: 'auto' } | { mode: 'session' } | { mode: 'pinned'; agentId: AgentId; model: string }
+
+export const DEFAULT_WORKFLOW_STEP_AGENT: WorkflowDefaultStepAgent = { mode: 'auto' }
 export const WORKFLOW_NAME_CHARS = 80
 export const WORKFLOW_DESCRIPTION_CHARS = 2_000
 export const STEP_PROMPT_CHARS = 20_000
@@ -276,6 +299,8 @@ export type PickedBy =
   | { kind: 'first' } // New session's tray or the suggestion card
   | { kind: 'task_pin' }
   | { kind: 'workflow_pin' }
+  | { kind: 'default_session' } // Host default setting: follow the starting session
+  | { kind: 'default_pinned' } // Host default setting: pinned agent and model
   | { kind: 'agent'; stepId: string; roundId: string; agentId: AgentId } // the step that handed off
   | { kind: 'previous'; roundId: string } // a step sent back keeps its person
   | { kind: 'person' } // a person's step
@@ -763,6 +788,8 @@ const PICKED_KINDS: ReadonlySet<string> = new Set([
   'first',
   'task_pin',
   'workflow_pin',
+  'default_session',
+  'default_pinned',
   'agent',
   'previous',
   'person',

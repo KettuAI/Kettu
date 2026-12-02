@@ -10,6 +10,7 @@ import { changedAgents } from './workflow-data'
 import {
   AgentsLoading,
   AutoPickRow,
+  DefaultStepAgentChoice,
   ReadFailed,
   ResetAuto,
   StepLimitSelect,
@@ -46,6 +47,12 @@ export function useWorkflowRows(): RowDef[] {
       setting: 'agents.workflow-steps',
       group: workflowGroup,
       render: () => <StepLimitSelect label={t('agents.workflow.steps.name')} />,
+    },
+    {
+      id: 'workflow-default-step-agent',
+      setting: 'agents.workflow-default-step-agent',
+      group: workflowGroup,
+      render: () => <DefaultStepAgentChoice label={t('agents.workflow.defaultStepAgent.name')} />,
     },
   ]
   if (!settings) {

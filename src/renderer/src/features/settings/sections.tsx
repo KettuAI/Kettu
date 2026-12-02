@@ -36,7 +36,7 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
@@ -112,6 +112,7 @@ import {
 } from './controls'
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
+import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { BlockLine, FlashMark, GroupNote, ItemLine, Notice, Thing } from './rows'
 import { useApply } from './use-apply'
 
@@ -236,33 +237,6 @@ export function GeneralSwitch({
     </>
   )
 }
-
-/** An agent's models as last read, each listed once, in the agent's groups. */
-function modelGroups(
-  options: AgentOptions | undefined,
-): { group: string | null; models: ModelChoice[] }[] {
-  const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
-  const choices = (option?.choices ?? []).filter((choice) => choice.shownAs === undefined)
-  const groups: { group: string | null; models: ModelChoice[] }[] = []
-  for (const choice of choices) {
-    const group = choice.group ?? null
-    const last = groups.at(-1)
-    if (last && last.group === group) last.models.push(choice)
-    else groups.push({ group, models: [choice] })
-  }
-  return groups
-}
-
-type ModelChoice = NonNullable<ConfigOption['choices']>[number]
-
-/** The name the agent lists a model by, as last read. */
-function modelName(options: AgentOptions | undefined, model: string): string | null {
-  const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
-  return option?.choices?.find((choice) => choice.value === model)?.name ?? null
-}
-
-/** A pinned choice as one radio value: the agent and the model, which no model id holds. */
-const pinnedValue = (agentId: AgentId, model: string) => `${agentId}\0${model}`
 
 /** Installed, enabled agents on this host that `agents.lightAgents` leaves out. */
 function hiddenLightAgents(
