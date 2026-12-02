@@ -2,39 +2,49 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from 'react'
 import type { AgentId, ComputerUseView, SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { QueueStack } from './queue-stack'
 import { SessionLiveDock } from './session-live-dock'
+import { TrayStateContext } from './tray-state-context'
 
-type TrayKind = 'live' | 'queue'
+type TrayKind = 'state' | 'live' | 'queue'
+
+type TrayProps = {
+  /** The session's state row, the tray's topmost. */
+  state?: ReactNode
+} & (
+  | {
+      /** Only the state row, standing above a bar where the session takes no message. */
+      alone: true
+    }
+  | {
+      alone?: false
+      session: SessionView
+      agentId: AgentId
+      hostId: string | null
+      computerView: ComputerUseView | null
+      /** Whether background work still running after the turn may show. */
+      showBackground: boolean
+    }
+)
 
 /**
  * The rows in the composer's tray above the input, from the bottom up: the queue, then who is
- * operating or the background work. One kind opens at a time; the tray then grows upward over the
- * thread at the height it had at rest, so the input never moves. Collapse, Esc or a click outside
- * closes it.
+ * operating or the background work, then the session's state. One kind opens at a time; the tray
+ * then grows upward over the thread at the height it had at rest, so the input never moves.
+ * Collapse, Esc or a click outside closes it.
  */
-export function ComposerTray({
-  session,
-  agentId,
-  hostId,
-  computerView,
-  showBackground,
-}: {
-  session: SessionView
-  agentId: AgentId
-  hostId: string | null
-  computerView: ComputerUseView | null
-  /** Whether background work still running after the turn may show. */
-  showBackground: boolean
-}) {
-  const sessionId = session.id
+export function ComposerTray(props: TrayProps) {
+  const { state } = props
+  const session = props.alone ? null : props.session
   const root = useRef<HTMLDivElement>(null)
   const stack = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState<TrayKind | null>(null)
@@ -43,8 +53,8 @@ export function ComposerTray({
   const [listMax, setListMax] = useState<number | null>(null)
   const [liveError, setLiveError] = useState<string | null>(null)
   const [queueError, setQueueError] = useState<string | null>(null)
-  const hasQueue = session.queue.length > 0
-  if (open === 'queue' && !hasQueue) {
+  const hasQueue = (session?.queue.length ?? 0) > 0
+  if ((open === 'queue' && !hasQueue) || (open === 'state' && !state)) {
     setOpen(null)
     setRestHeight(null)
   }
@@ -66,6 +76,14 @@ export function ComposerTray({
   const onQueueOpen = useCallback(
     (next: boolean) => (next ? show('queue') : close()),
     [show, close],
+  )
+  const onStateOpen = useCallback(
+    (next: boolean) => (next ? show('state') : close()),
+    [show, close],
+  )
+  const stateTray = useMemo(
+    () => ({ open: open === 'state', onOpenChange: onStateOpen }),
+    [open, onStateOpen],
   )
 
   useBackLayer(open !== null, close)
@@ -119,29 +137,33 @@ export function ComposerTray({
     return () => observer.disconnect()
   }, [open, restHeight])
 
-  return (
+  const tray = (
     <div
       ref={root}
-      className="ks-tray"
+      className={props.alone ? 'ks-tray ui-ccc__body' : 'ks-tray'}
       data-open={open ? '' : undefined}
+      data-alone={props.alone ? '' : undefined}
       style={
         open && restHeight !== null ? ({ height: restHeight } satisfies CSSProperties) : undefined
       }
     >
       <div ref={stack} className="ks-tray__stack">
-        <SessionLiveDock
-          sessionId={sessionId}
-          agentId={agentId}
-          hostId={hostId}
-          computerView={computerView}
-          showSurfaces
-          showBackground={showBackground}
-          open={open === 'live'}
-          onOpenChange={onLiveOpen}
-          error={liveError}
-          onError={setLiveError}
-        />
-        {hasQueue && (
+        {state && <TrayStateContext value={stateTray}>{state}</TrayStateContext>}
+        {!props.alone && (
+          <SessionLiveDock
+            sessionId={props.session.id}
+            agentId={props.agentId}
+            hostId={props.hostId}
+            computerView={props.computerView}
+            showSurfaces
+            showBackground={props.showBackground}
+            open={open === 'live'}
+            onOpenChange={onLiveOpen}
+            error={liveError}
+            onError={setLiveError}
+          />
+        )}
+        {session && hasQueue && (
           <QueueStack
             session={session}
             open={open === 'queue'}
@@ -154,4 +176,6 @@ export function ComposerTray({
       </div>
     </div>
   )
+  // Alone, it takes the composer's own tray, so its colors follow the composer's in every theme.
+  return props.alone ? <div className="ui-ccc ks-tray-alone">{tray}</div> : tray
 }

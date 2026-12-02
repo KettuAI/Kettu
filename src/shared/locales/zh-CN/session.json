@@ -1228,14 +1228,11 @@
     "stopped": "{{agent}} 已停止",
     "couldNotContinue": "{{agent}} 无法继续此会话。",
     "signInToContinue": "登录 {{agent}} 以继续",
-    "historyStays": "历史记录会保留在这里，会话会从中断的地方继续。",
     "accountMoved": "{{agent}} 用不了这个账号",
     "openHarness": "打开 {{name}}",
     "signIn": "登录…",
     "agentRemoved": "{{agent}} 已移除",
-    "agentRemovedBody": "历史仍留在这里。可以在输入框里选另一个智能体接着做，或重新添加这个智能体。",
     "agentTurnedOff": "{{agent}} 已停用",
-    "agentTurnedOffBody": "历史仍留在这里。到设置里启用这个智能体，或在输入框里选另一个智能体接着做。",
     "openAgent": "打开智能体",
     "archivedComposer": "这个会话已归档，不能再发消息。",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
@@ -1249,8 +1246,8 @@
       "titleUpdate": "应用更新重启时已中断",
       "titleRestart": "应用重启时已中断",
       "titleCrash": "Kettu 异常退出时已中断",
-      "body": "该会话在 Kettu 退出前仍在运行。确认当前进度后，可点击继续执行。",
-      "bodyWaiting": "该会话在 Kettu 退出前正在等待你的确认或输入。检查上下文后可继续执行或直接回复。",
+      "note": "确认进度后再继续执行",
+      "noteWaiting": "退出前在等你确认或输入",
       "continue": "继续执行",
       "continuing": "正在继续…",
       "dismiss": "忽略"
@@ -1707,8 +1704,9 @@
     "failedWaits": "第一条消息会等工作树准备好再发给智能体。",
     "retry": "重试",
     "skip": "跳过并继续",
-    "missing": "工作树的文件夹在 Kettu 之外被删掉了。发下一条消息时会按分支 <branch/> 重建。",
-    "removed": "工作树的文件夹已删除。发下一条消息时会按分支 <branch/> 重建。",
+    "missingTitle": "工作树的文件夹在 Kettu 之外被删掉了",
+    "removedTitle": "工作树的文件夹已删除",
+    "recreate": "下一条消息会按分支 <branch/> 重建",
     "gone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "agentWorktree": "在自己的工作树 <branch/> 里工作过",
     "agentWorktreeUnnamed": "在自己的工作树里工作过",
@@ -2428,5 +2426,13 @@
       "unverifiedBody": "请先在「设置 › SSH 服务器」中测试并信任 {{host}} 的主机指纹，智能体才能发起连接。",
       "openSettings": "打开设置"
     }
+  },
+  "stateRow": {
+    "details": "详情",
+    "hide": "收起",
+    "signInNote": "历史记录会保留",
+    "removedNote": "换一个智能体接着做，或重新添加它",
+    "offNote": "启用它，或换一个智能体接着做",
+    "actionFailed": "操作没有完成"
   }
 }

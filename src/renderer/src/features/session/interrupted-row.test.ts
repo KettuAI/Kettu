@@ -48,8 +48,9 @@ vi.mock('@hugeicons/react', () => ({
   HugeiconsIcon: () => createElement('svg', { 'data-icon': 'hugeicon' }),
 }))
 
-vi.mock('@renderer/components/ui/button', () => ({
-  Button: ({
+vi.mock('./tray-state', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./tray-state')>()),
+  TrayButton: ({
     children,
     onClick,
     ...rest
@@ -74,7 +75,7 @@ vi.mock('@renderer/stores/sessions', () => ({
 
 import { SessionIndicator } from '@renderer/features/sidebar/session-indicator'
 import type { RowStatus } from '@renderer/features/sidebar/row-status'
-import { InterruptedBanner } from './interrupted-banner'
+import { InterruptedRow } from './interrupted-row'
 
 beforeEach(() => {
   mockLocale = 'en'
@@ -83,17 +84,17 @@ beforeEach(() => {
   dismissMock.mockReset().mockResolvedValue(undefined)
 })
 
-describe('InterruptedBanner (#3452)', () => {
+describe('InterruptedRow (#3452, #3703)', () => {
   it.each([
     ['update', enSession.view.interrupted.titleUpdate, zhSession.view.interrupted.titleUpdate],
     ['restart', enSession.view.interrupted.titleRestart, zhSession.view.interrupted.titleRestart],
     ['crash', enSession.view.interrupted.titleCrash, zhSession.view.interrupted.titleCrash],
   ] as const)(
-    'renders localized title and body copy for %s interruptions',
+    'renders localized title and note copy for %s interruptions',
     (reason, enTitle, zhTitle) => {
       const interrupted: SessionInterrupted = { at: 1_764_200_000_000, reason }
       const enHtml = renderToStaticMarkup(
-        createElement(InterruptedBanner, {
+        createElement(InterruptedRow, {
           sessionId: 's-1',
           interrupted,
           canResume: true,
@@ -102,21 +103,21 @@ describe('InterruptedBanner (#3452)', () => {
       expect(enHtml).toContain('data-interrupted-banner=""')
       expect(enHtml).toContain(`data-interrupted-reason="${reason}"`)
       expect(enHtml).toContain(enTitle)
-      expect(enHtml).toContain(enSession.view.interrupted.body)
+      expect(enHtml).toContain(enSession.view.interrupted.note)
       expect(enHtml).toContain('data-interrupted-continue=""')
       expect(enHtml).toContain('data-interrupted-dismiss=""')
       expect(enHtml).not.toContain('animate-spin')
 
       mockLocale = 'zh-CN'
       const zhHtml = renderToStaticMarkup(
-        createElement(InterruptedBanner, {
+        createElement(InterruptedRow, {
           sessionId: 's-1',
           interrupted: { ...interrupted, waitingForUser: true },
           canResume: true,
         }),
       )
       expect(zhHtml).toContain(zhTitle)
-      expect(zhHtml).toContain(zhSession.view.interrupted.bodyWaiting)
+      expect(zhHtml).toContain(zhSession.view.interrupted.noteWaiting)
       expect(zhHtml).toContain(zhSession.view.interrupted.continue)
       expect(zhHtml).toContain(zhSession.view.interrupted.dismiss)
     },
@@ -124,7 +125,7 @@ describe('InterruptedBanner (#3452)', () => {
 
   it('invokes resumeInterruptedSession and dismissInterruptedSession on explicit clicks', () => {
     renderToStaticMarkup(
-      createElement(InterruptedBanner, {
+      createElement(InterruptedRow, {
         sessionId: 's-click',
         interrupted: { at: 1_000, reason: 'restart' },
         canResume: true,
@@ -147,7 +148,7 @@ describe('InterruptedBanner (#3452)', () => {
 
   it('hides Continue while preserving Dismiss when the session cannot resume immediately', () => {
     const html = renderToStaticMarkup(
-      createElement(InterruptedBanner, {
+      createElement(InterruptedRow, {
         sessionId: 's-blocked',
         interrupted: { at: 1_000, reason: 'crash' },
         canResume: false,
