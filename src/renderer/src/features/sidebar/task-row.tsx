@@ -1,8 +1,10 @@
-import { memo, useMemo, useRef, useState, type ReactElement } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   BubbleChatIcon,
+  Copy01Icon,
+  LinkSquare02Icon,
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
@@ -22,10 +24,12 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { toast } from '@renderer/components/ui/toast'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import {
   latestRound,
   openStepSession,
@@ -45,10 +49,12 @@ import {
 import { updateTask } from '@renderer/features/tasks/actions'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
+import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
-import { useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
+import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { RenameHints } from './rename-hints'
@@ -57,11 +63,15 @@ import { isReturning, rowVariants } from './row-exit'
 import { SessionCard } from './session-card'
 import { useSessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
+import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
+import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
 import { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine } from './session-row'
 import { PullRequestsBadge } from './pr-badge'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
+
+const NOOP = () => {}
 
 /** Ring segments grow in this long after a task starts, as its row takes its session's place. */
 const FRESH_MS = 2_000
@@ -116,11 +126,15 @@ export const TaskRow = memo(function TaskRow({
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
-  const sessionIds = steps.flatMap((row) =>
-    !row.step.hostId && row.step.sessionId ? [row.step.sessionId] : [],
-  )
+  const sessionIds = steps.flatMap((row) => (row.step.sessionId ? [row.step.sessionId] : []))
   const sessions = useSessionsStore(useShallow((s) => sessionIds.map((id) => s.byId[id])))
-  const missing = sessionIds.filter((_, i) => !sessions[i]).join(',')
+  const missing = steps
+    .flatMap((row) => {
+      if (row.step.hostId || !row.step.sessionId) return []
+      const idx = sessionIds.indexOf(row.step.sessionId)
+      return idx >= 0 && sessions[idx] ? [] : [row.step.sessionId]
+    })
+    .join(',')
   useTaskSessions(task.id, missing, !away)
   const [cardOpen, setCardOpen] = useState(false)
   const [cardMounted, setCardMounted] = useState(false)
@@ -430,7 +444,7 @@ function withOrigin(own: RowStatus, origin: RowStatus | null): RowStatus {
 
 /**
  * The conversation a task started from, under the task as Started here: a speech mark, the
- * session's own status and its hover card; it opens the conversation, which goes on beside it.
+ * session's own status, hover card, and row management menu; it opens the conversation beside it.
  */
 function OriginRowItem({
   node,
@@ -454,24 +468,9 @@ function OriginRowItem({
   )
   const variants = useMemo(() => rowVariants(summary.id), [summary.id])
   const status = rowStatus(node, true)
-  const button = (
-    <button
-      type="button"
-      className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
-      data-sidebar-row=""
-      data-session-id={summary.id}
-      tabIndex={tabStopId === summary.id ? 0 : -1}
-      aria-current={current ? 'page' : undefined}
-      onClick={() => openSession(summary.id, summary.projectPath)}
-      style={{ paddingLeft: base + NESTED_STEP }}
-    >
-      <span className="ui-as-chat-row__logo relative text-(--faint)">
-        <Glyph icon={BubbleChatIcon} size={14} />
-      </span>
-      <span className="ui-as-side__text text-(--muted)">{t('row.startedHere')}</span>
-      {!away && <SessionIndicator status={status} expiring={null} className="kettu-row-end" />}
-    </button>
-  )
+  const hasEndContent = !away && hasSessionIndicator(status, null)
+  const open = () => openSession(summary.id, summary.projectPath)
+
   return (
     <motion.li
       className="flex flex-col"
@@ -480,10 +479,48 @@ function OriginRowItem({
       animate="shown"
       exit="exit"
     >
-      <div className="ui-as-chat-row" data-indent={indent || undefined}>
-        <TreeLine last={last} left={base + 7} />
-        <StepHover summary={summary} status={status} button={button} />
-      </div>
+      <NestedSessionRow
+        summary={summary}
+        sessionId={summary.id}
+        status={status}
+        label={sessionTitle(summary)}
+        subagents={away ? undefined : node.subagents}
+        onOpen={open}
+        base={base}
+        indent={indent}
+        last={last}
+        renderButton={({ onOpenMenu, onBeforeClick }) => (
+          <button
+            type="button"
+            className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
+            data-sidebar-row=""
+            data-session-id={summary.id}
+            tabIndex={tabStopId === summary.id ? 0 : -1}
+            aria-current={current ? 'page' : undefined}
+            onClick={() => {
+              onBeforeClick()
+              open()
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault()
+                onOpenMenu()
+              }
+            }}
+            style={{ paddingLeft: base + NESTED_STEP }}
+          >
+            <RowBody>
+              <span className="ui-as-chat-row__logo relative text-(--faint)">
+                <Glyph icon={BubbleChatIcon} size={14} />
+              </span>
+              <span className="ui-as-side__text text-(--muted)">{t('row.startedHere')}</span>
+              <RowEnd empty={!hasEndContent}>
+                {!away && <SessionIndicator status={status} expiring={null} />}
+              </RowEnd>
+            </RowBody>
+          </button>
+        )}
+      />
     </motion.li>
   )
 }
@@ -508,9 +545,9 @@ function pullRequestsOf(sessions: readonly (SessionSummary | undefined)[]): {
 }
 
 /**
- * A started step under its task, as a sub-session under its parent: its agent's mark and its
- * name, and its own session's status. It opens its session; a person's step, which has none, opens
- * the task.
+ * A started step under its task, as a sub-session under its parent: its agent's mark, its name,
+ * its own session's status, hover card, and row management menu. It opens its session; a person's
+ * step, which has none, opens the task.
  */
 function StepRowItem({
   task,
@@ -536,52 +573,25 @@ function StepRowItem({
   const { t } = useTranslation('tasks')
   const { step } = row
   const hostId = step.hostId ?? hostOfPath(task.projectPath)
+  const sessionId = summary?.id ?? step.sessionId ?? null
   const current = useViewStore(
     (s) =>
       !s.settings.open &&
       s.main.kind === 'session' &&
-      Boolean(step.sessionId) &&
-      s.main.sessionId === step.sessionId,
+      Boolean(sessionId) &&
+      s.main.sessionId === sessionId,
   )
   const variants = useMemo(() => rowVariants(row.id), [row.id])
   const status = stepRowStatus(step, summary, latestRound(view, step.id))
   const name = stepTitle(view?.workflow, step.id, step.name)
+  const hasEndContent = Boolean(step.hostName) || (!away && hasSessionIndicator(status, null))
   const open = () =>
     summary
       ? openSession(summary.id, summary.projectPath)
       : step.sessionId && step.hostId
         ? openStepSession(step.sessionId, task.projectPath, step.hostId, step.projectPath)
         : openTask(task.id)
-  const button = (
-    <button
-      type="button"
-      className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
-      data-sidebar-row=""
-      data-session-id={step.sessionId ?? summary?.id}
-      tabIndex={tabStopId === row.id ? 0 : -1}
-      aria-current={current ? 'page' : undefined}
-      aria-label={t('row.step', { step: name, task: task.title })}
-      onClick={open}
-      style={{ paddingLeft: base + NESTED_STEP }}
-    >
-      <span className="ui-as-chat-row__logo relative">
-        {step.agentId ? (
-          <AgentMark agent={step.agentId} size={14} hostId={hostId} />
-        ) : (
-          <Glyph icon={UserIcon} size={14} />
-        )}
-      </span>
-      <span className="ui-as-side__text" dir="auto">
-        {name}
-      </span>
-      {step.hostName && (
-        <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
-          {step.hostName}
-        </span>
-      )}
-      {!away && <SessionIndicator status={status} expiring={null} className="kettu-row-end" />}
-    </button>
-  )
+
   return (
     <motion.li
       className="flex flex-col"
@@ -590,11 +600,249 @@ function StepRowItem({
       animate="shown"
       exit="exit"
     >
+      <NestedSessionRow
+        summary={summary}
+        sessionId={sessionId}
+        status={status}
+        label={name}
+        onOpen={open}
+        base={base}
+        indent={indent}
+        last={last}
+        renderButton={({ onOpenMenu, onBeforeClick }) => (
+          <button
+            type="button"
+            className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
+            data-sidebar-row=""
+            data-session-id={sessionId ?? undefined}
+            tabIndex={tabStopId === row.id ? 0 : -1}
+            aria-current={current ? 'page' : undefined}
+            aria-label={t('row.step', { step: name, task: task.title })}
+            onClick={() => {
+              onBeforeClick()
+              open()
+            }}
+            onKeyDown={(event) => {
+              if (!sessionId) return
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault()
+                onOpenMenu()
+              }
+            }}
+            style={{ paddingLeft: base + NESTED_STEP }}
+          >
+            <RowBody>
+              <span className="ui-as-chat-row__logo relative">
+                {step.agentId ? (
+                  <AgentMark agent={step.agentId} size={14} hostId={hostId} />
+                ) : (
+                  <Glyph icon={UserIcon} size={14} />
+                )}
+              </span>
+              <span className="ui-as-side__text" dir="auto">
+                {name}
+              </span>
+              <RowEnd empty={!hasEndContent}>
+                {step.hostName && (
+                  <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
+                    {step.hostName}
+                  </span>
+                )}
+                {!away && <SessionIndicator status={status} expiring={null} />}
+              </RowEnd>
+            </RowBody>
+          </button>
+        )}
+      />
+    </motion.li>
+  )
+}
+
+/**
+ * Shared row chrome for a workflow task's nested rows (origin session and step sessions): adds the
+ * context menu, hover More menu, hover session card (when loaded), and delete dialog so workflow
+ * child sessions expose the same row management actions as delegated sub-sessions.
+ */
+function NestedSessionRow({
+  summary,
+  sessionId,
+  status,
+  label,
+  subagents,
+  onOpen,
+  base,
+  indent,
+  last,
+  renderButton,
+}: {
+  summary: SessionSummary | undefined
+  sessionId: string | null
+  status: RowStatus
+  label: string
+  subagents?: readonly SessionSummary[]
+  onOpen: () => void
+  base: number
+  indent: boolean
+  last: boolean
+  renderButton: (controls: { onOpenMenu: () => void; onBeforeClick: () => void }) => ReactElement
+}) {
+  const { t } = useTranslation('sidebar')
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [moreMounted, setMoreMounted] = useState(false)
+  if (moreOpen && !moreMounted) setMoreMounted(true)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(false)
+  if (menuOpen && !menuMounted) setMenuMounted(true)
+  const [cardOpen, setCardOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  useEffect(() => {
+    if (!menuOpen && !moreOpen) return
+    return useViewStore.subscribe((state, previous) => {
+      if ((!state.sidebarDrawer && previous.sidebarDrawer) || state.main !== previous.main) {
+        setMenuOpen(false)
+        setMoreOpen(false)
+        setCardOpen(false)
+      }
+    })
+  }, [menuOpen, moreOpen])
+
+  const button = renderButton({
+    onOpenMenu: () => setMoreOpen(true),
+    onBeforeClick: () => {
+      setMenuOpen(false)
+      setMoreOpen(false)
+      setCardOpen(false)
+    },
+  })
+
+  if (!sessionId) {
+    return (
       <div className="ui-as-chat-row" data-indent={indent || undefined}>
         <TreeLine last={last} left={base + 7} />
-        {summary ? <StepHover summary={summary} status={status} button={button} /> : button}
+        {button}
       </div>
-    </motion.li>
+    )
+  }
+
+  const menuItems =
+    menuMounted || moreMounted ? (
+      summary ? (
+        <SessionMenuItems
+          summary={summary}
+          onNewSubSession={NOOP}
+          onDelete={() => setDeleting(true)}
+          subagents={subagents}
+        />
+      ) : (
+        <RemoteStepMenuItems sessionId={sessionId} onOpen={onOpen} />
+      )
+    ) : null
+
+  const onMenuKeyDown = summary
+    ? (event: Parameters<typeof runSessionMenuAccelerator>[0]) =>
+        runSessionMenuAccelerator(event, isMac)
+    : undefined
+
+  return (
+    <>
+      <div
+        className="ui-as-chat-row"
+        data-indent={indent || undefined}
+        data-menu={menuOpen || moreOpen || undefined}
+        data-has-tools=""
+      >
+        <TreeLine last={last} left={base + 7} />
+        <ContextMenu
+          open={menuOpen}
+          onOpenChange={(open) => {
+            if (open) setCardOpen(false)
+            setMenuOpen(open)
+          }}
+          onOpenChangeComplete={(open) => {
+            if (!open) setMenuMounted(false)
+          }}
+        >
+          {summary ? (
+            <StepHover
+              summary={summary}
+              status={status}
+              open={cardOpen}
+              onOpenChange={setCardOpen}
+              trigger={<ContextMenuTrigger render={button} />}
+            />
+          ) : (
+            <ContextMenuTrigger render={button} />
+          )}
+          {menuMounted && (
+            <ContextMenuContent onKeyDown={onMenuKeyDown}>{menuItems}</ContextMenuContent>
+          )}
+        </ContextMenu>
+        <span className="ui-as-chat-row__tools">
+          <DropdownMenu
+            open={moreOpen}
+            onOpenChange={(open) => {
+              if (open) setCardOpen(false)
+              setMoreOpen(open)
+            }}
+            onOpenChangeComplete={(open) => {
+              if (!open) setMoreMounted(false)
+            }}
+          >
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('row.moreFor', { title: label })}
+                  title={t('row.more')}
+                  className="ui-as-chat-row__tool"
+                />
+              }
+            >
+              <Glyph icon={MoreHorizontalIcon} size={15} />
+            </DropdownMenuTrigger>
+            {moreMounted && (
+              <DropdownMenuContent align="start" onKeyDown={onMenuKeyDown}>
+                {menuItems}
+              </DropdownMenuContent>
+            )}
+          </DropdownMenu>
+        </span>
+      </div>
+      {summary && (
+        <DeleteSessionDialog
+          sessionId={summary.id}
+          title={sessionTitle(summary)}
+          open={deleting}
+          onOpenChange={setDeleting}
+        />
+      )}
+    </>
+  )
+}
+
+/** Fallback menu for a step session whose summary has not yet loaded locally (e.g. remote host). */
+function RemoteStepMenuItems({ sessionId, onOpen }: { sessionId: string; onOpen: () => void }) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <>
+      <DropdownMenuItem onClick={onOpen}>
+        <MenuGlyph icon={LinkSquare02Icon} />
+        {t('row.open')}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        onClick={() => {
+          void navigator.clipboard.writeText(sessionId).then(
+            () => toast(t('row.copiedSessionId')),
+            (error: unknown) => toast(errorMessage(error)),
+          )
+        }}
+      >
+        <MenuGlyph icon={Copy01Icon} />
+        {t('row.copySessionId')}
+      </DropdownMenuItem>
+    </>
   )
 }
 
@@ -602,14 +850,17 @@ function StepRowItem({
 function StepHover({
   summary,
   status,
-  button,
+  open,
+  onOpenChange,
+  trigger,
 }: {
   summary: SessionSummary
   status: RowStatus
-  button: ReactElement
+  open: boolean
+  onOpenChange: (next: boolean) => void
+  trigger: ReactElement
 }) {
   const cache = useSessionCache(summary)
-  const [open, setOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
   if (open && !mounted) setMounted(true)
   const outputsPrefetch = useHoverOutputsPrefetch(summary)
@@ -618,7 +869,7 @@ function StepHover({
       open={open}
       onOpenChange={(next) => {
         if (next) outputsPrefetch.cancel()
-        setOpen(next)
+        onOpenChange(next)
       }}
       onOpenChangeComplete={(next) => {
         if (!next) setMounted(false)
@@ -629,7 +880,7 @@ function StepHover({
         closeDelay={150}
         onPointerEnter={outputsPrefetch.onPointerEnter}
         onPointerLeave={outputsPrefetch.onPointerLeave}
-        render={button}
+        render={trigger}
       />
       {mounted && (
         <HoverCardContent
@@ -643,7 +894,7 @@ function StepHover({
             summary={summary}
             cache={cache}
             status={status}
-            onOpen={() => setOpen(false)}
+            onOpen={() => onOpenChange(false)}
           />
         </HoverCardContent>
       )}

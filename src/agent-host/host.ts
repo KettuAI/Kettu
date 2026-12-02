@@ -342,6 +342,13 @@ import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-ag
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { publishWorkflowPrompt } from './workflow/prompts'
+import {
+  finalStepDisplayName,
+  formatWorkflowCompletionReport,
+  selectFinalTaskRounds,
+  workflowCompletionFromSession,
+  type FinalStepOutcome,
+} from './workflow/completion-report'
 import { deliveryOf } from './workflow/views'
 import type { RoutineSessionHooksRef } from './routines/hooks'
 import type { RoutineClock } from './routines/scheduler'
@@ -3318,6 +3325,49 @@ export class AgentHost {
       await this.sessions.taskDelivered(from.sessionId, deliveryOf(view, writtenBy, Date.now()))
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
+    }
+    if (view.status !== 'done' && view.status !== 'dropped') return
+    try {
+      const finalRounds = selectFinalTaskRounds(view)
+      const finalSteps: FinalStepOutcome[] = await Promise.all(
+        finalRounds.map(async (round) => {
+          let latestReply: string | null = null
+          if (round.sessionId) {
+            if (round.hostId) {
+              try {
+                const inspected = await this.dispatcher.inspectRemoteSession(
+                  round.hostId,
+                  round.sessionId,
+                )
+                latestReply = inspected.lastReply
+              } catch (error) {
+                this.diagnostics.log(
+                  'warn',
+                  `Could not inspect remote workflow step ${round.hostId}:${round.sessionId}: ${(error as Error).message}`,
+                )
+              }
+            } else if (this.sessions.has(round.sessionId)) {
+              await this.sessions.waitForTurnIdle(round.sessionId, 15_000).catch(() => {})
+              latestReply = await this.sessions.lastReply(round.sessionId).catch(() => null)
+            }
+          }
+          const agentName = round.by ? this.agents.name(round.by.agentId) || round.by.agentId : null
+          return {
+            round,
+            stepName: finalStepDisplayName(view, round),
+            agentName,
+            latestReply,
+          }
+        }),
+      )
+      const reportText = formatWorkflowCompletionReport(view, finalSteps)
+      const reportFrom = workflowCompletionFromSession(view, finalSteps, Date.now())
+      await this.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
+    } catch (error) {
+      this.diagnostics.log(
+        'warn',
+        `Could not report workflow completion for task ${view.id}: ${(error as Error).message}`,
+      )
     }
   }
 

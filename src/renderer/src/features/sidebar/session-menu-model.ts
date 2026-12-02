@@ -142,7 +142,7 @@ export function sessionMenuGroups(
       running ? ['stop'] : [],
     ].filter((group) => group.length > 0) as SessionMenuItem[][]
   }
-  const topLevel = summary.parentId === null
+  const topLevel = summary.parentId === null && summary.origin !== 'task'
   const { status } = summary
   const forks: SessionMenuItem[] =
     topLevel && canFork ? (worktree ? ['fork', 'forkSame'] : ['fork']) : []
