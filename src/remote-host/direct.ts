@@ -20,6 +20,12 @@ import { WebServer } from './web'
 /** How often the interfaces are read again, as when the computer joins another network. */
 export const CHECK_ADDRESSES_MS = 30_000
 
+/**
+ * Short bounded retry delays when binding the direct port hits `EADDRINUSE` during an update
+ * restart while the previous process finishes closing its listening socket.
+ */
+export const PORT_IN_USE_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000, 4000, 8000]
+
 /** TCP keepalive, so the session of a device that left the network without a word ends. */
 const KEEPALIVE_MS = 30_000
 
@@ -46,6 +52,8 @@ export interface DirectListenerOptions {
   /** The folder of the web client's built files, for browsers; null in a build without one. */
   webRoot?: string | null
   firstBytesTimeoutMs?: number
+  /** Backoff delays (ms) for retrying transient `EADDRINUSE` binds; defaults to `PORT_IN_USE_RETRY_DELAYS_MS`. */
+  retryDelaysMs?: readonly number[]
 }
 
 /** The listener for direct connections, which follows its settings. */
@@ -56,6 +64,7 @@ export class DirectListener {
   private boundPort = 0
   private own: unknown[] = []
   private webEnabled = false
+  private lastSettings: DirectSettings | undefined
   private failure: Extract<DirectStatus, { state: 'failed' }> | null = null
   private current: DirectStatus = { state: 'off' }
   private readonly sockets = new Set<Socket>()
@@ -65,6 +74,9 @@ export class DirectListener {
   private readonly limits: HandshakeLimits
   private readonly web: WebServer
   private timer: ReturnType<typeof setInterval> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryAttempt = 0
+  private retryGeneration = 0
   private changes: Promise<void> = Promise.resolve()
   private stopped = false
 
@@ -84,13 +96,27 @@ export class DirectListener {
 
   /** Listens, stops or takes new addresses as the settings say; changes apply in order. */
   apply(settings: DirectSettings | undefined): Promise<void> {
-    this.changes = this.changes.then(() => this.applyNow(settings))
+    this.retryGeneration++
+    this.clearRetryTimer()
+    this.retryAttempt = 0
+    this.lastSettings = settings
+    this.changes = this.changes.then(() => this.applyNow(settings, this.retryGeneration))
     return this.changes
   }
 
-  /** Reads the interfaces again and tells devices when the addresses changed. */
+  /** Reads the interfaces again and tells devices when the addresses changed; retries failed binds. */
   checkAddresses(): void {
-    if (!this.stopped) this.refresh()
+    if (this.stopped) return
+    if (
+      this.listener === null &&
+      this.lastSettings?.enabled === true &&
+      this.failure !== null &&
+      this.failure.reason !== 'not_permitted'
+    ) {
+      void this.apply(this.lastSettings)
+      return
+    }
+    this.refresh()
   }
 
   /**
@@ -99,15 +125,38 @@ export class DirectListener {
    */
   stop(): void {
     this.stopped = true
+    this.retryGeneration++
+    this.clearRetryTimer()
     this.closeListener()
     this.endUnclaimed()
   }
 
-  private async applyNow(settings: DirectSettings | undefined): Promise<void> {
-    if (this.stopped) return
+  private clearRetryTimer(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+  }
+
+  private schedulePortRetry(settings: DirectSettings, generation: number): void {
+    const delays = this.options.retryDelaysMs ?? PORT_IN_USE_RETRY_DELAYS_MS
+    if (this.stopped || generation !== this.retryGeneration || this.retryAttempt >= delays.length) {
+      return
+    }
+    const delay = delays[this.retryAttempt++]!
+    this.clearRetryTimer()
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      if (this.stopped || generation !== this.retryGeneration) return
+      this.changes = this.changes.then(() => this.applyNow(settings, generation))
+    }, delay)
+    this.retryTimer.unref?.()
+  }
+
+  private async applyNow(settings: DirectSettings | undefined, generation: number): Promise<void> {
+    if (this.stopped || generation !== this.retryGeneration) return
     const port = settings?.enabled === true ? settings.port : null
     if (!settings || port === null || !Number.isSafeInteger(port) || port < 0 || port > 65535) {
       this.webEnabled = false
+      this.clearRetryTimer()
       this.closeListener()
       this.endUnclaimed()
       this.port = null
@@ -122,6 +171,7 @@ export class DirectListener {
     this.webEnabled = nextWeb
     if (webTurnedOff) this.web.endAll()
     if (this.listener && this.port === port) return this.refresh()
+    this.clearRetryTimer()
     this.closeListener()
     this.endUnclaimed()
     this.port = port
@@ -130,6 +180,7 @@ export class DirectListener {
     try {
       listener = await this.listen(port)
     } catch (error) {
+      if (this.stopped || generation !== this.retryGeneration) return
       const code = (error as NodeJS.ErrnoException).code
       this.options.log('warn', `Direct connections cannot listen on port ${port}: ${code}`)
       const reason =
@@ -139,15 +190,20 @@ export class DirectListener {
             ? 'not_permitted'
             : 'other'
       this.failure = { state: 'failed', port, reason }
-      return this.refresh()
+      this.refresh()
+      if (reason === 'port_in_use') {
+        this.schedulePortRetry(settings, generation)
+      }
+      return
     }
-    if (this.stopped) {
+    if (this.stopped || generation !== this.retryGeneration) {
       listener.close()
       return
     }
     const address = listener.address()
     this.listener = listener
     this.boundPort = typeof address === 'object' && address ? address.port : port
+    this.retryAttempt = 0
     this.timer = setInterval(() => this.checkAddresses(), CHECK_ADDRESSES_MS)
     this.refresh()
   }

@@ -2,14 +2,19 @@
 // host's private key and kept the same way: encrypted by the system where it can, and in a file
 // only the user can read either way. The access token is never written down.
 
+import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { normalizeDeviceId } from '@shared/account-api'
 import type { IdentityCipher } from '../remote-identity'
 import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 
 const VERSION = 1
+const DEVICE_ID_VERSION = 1
 const FILE_MODE = 0o600
 const MAX_STORED_CHARS = 8192
+
+const deviceIdLoads = new Map<string, Promise<string>>()
 
 export interface StoredProfile {
   id: string
@@ -30,6 +35,56 @@ export interface StoredAccount {
 
 export function accountFile(dataPath: string): string {
   return join(dataPath, 'remote', 'account.json')
+}
+
+/** Path of the unencrypted stable installation identifier shared across sign-ins on this machine. */
+export function accountDeviceIdFile(dataPath: string): string {
+  return join(dataPath, 'remote', 'device-id.json')
+}
+
+function parseDeviceIdFile(raw: unknown): string | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const { version, deviceId } = raw as Record<string, unknown>
+  if (version !== DEVICE_ID_VERSION) return null
+  return normalizeDeviceId(deviceId)
+}
+
+/**
+ * Reads or creates the stable installation identifier stored beside `account.json` without system
+ * keychain encryption so upgrades, sign-outs, or keychain resets keep the same device identity.
+ */
+export function loadAccountDeviceId(
+  dataPath: string,
+  warn: (message: string) => void = () => {},
+): Promise<string> {
+  const path = accountDeviceIdFile(dataPath)
+  const pending = deviceIdLoads.get(path)
+  if (pending) return pending
+  const load = (async (): Promise<string> => {
+    const read = await readJsonFile(path)
+    if (read.kind === 'ok') {
+      const parsed = parseDeviceIdFile(read.value)
+      if (parsed) return parsed
+    }
+    if (read.kind !== 'missing') {
+      warn(
+        `${path} is invalid${read.kind === 'unreadable' ? `: ${read.reason}` : ''}; generating a new device id`,
+      )
+      await quarantineFile(path).catch(() => undefined)
+    }
+    const created = randomUUID()
+    await writeFileAtomic(
+      path,
+      `${JSON.stringify({ version: DEVICE_ID_VERSION, deviceId: created }, null, 2)}\n`,
+      FILE_MODE,
+    )
+    return created
+  })().catch((error: unknown) => {
+    deviceIdLoads.delete(path)
+    throw error
+  })
+  deviceIdLoads.set(path, load)
+  return load
 }
 
 const isText = (value: unknown, max = 1024): value is string =>

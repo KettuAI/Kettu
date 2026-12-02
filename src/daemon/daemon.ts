@@ -39,7 +39,7 @@ import { checkRelayHere } from '../remote-host/relay-net'
 import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
-import { accountFile } from '../main/account/store'
+import { accountFile, loadAccountDeviceId } from '../main/account/store'
 import { MarketUnauthorized, runMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
@@ -475,6 +475,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let account: Account | null = null
   let relayToken: RelayToken | null = null
   if (accountBase) {
+    const accountLog = createLogger('account')
+    const daemonDeviceId = (): Promise<string | undefined> =>
+      loadAccountDeviceId(options.dataPath, (message) => accountLog.warn(message)).catch(
+        (error: unknown) => {
+          accountLog.warn(`Could not load account device id: ${(error as Error).message}`)
+          return undefined
+        },
+      )
     account = await Account.load({
       file: accountFile(options.dataPath),
       api: new AccountApi(
@@ -483,14 +491,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       ),
       client: DAEMON_CLIENT,
       cipher: NO_SYSTEM_ENCRYPTION,
-      clientInfo: async () =>
-        clientInfo({
+      clientInfo: async () => {
+        const [osRelease, deviceId] = await Promise.all([
+          nodeSystemReleaseForRun(),
+          daemonDeviceId(),
+        ])
+        return clientInfo({
           kind: 'daemon',
           name: hostName(),
-          os: await nodeSystemReleaseForRun(),
+          os: osRelease,
           arch: process.arch,
           version: options.version,
-        }),
+          ...(deviceId ? { device_id: deviceId } : {}),
+        })
+      },
       deviceName: hostName,
       locale: currentLocale,
       openBrowser: () => Promise.reject(new Error('The daemon signs in with kettu login')),
@@ -505,7 +519,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         hosts?.settingsChanged(new Set(['remote']))
         hosts?.marketAccountChanged()
       },
-      log: createLogger('account'),
+      log: accountLog,
     })
   }
   const signedIn = (): boolean => account?.status().state === 'signed-in'
