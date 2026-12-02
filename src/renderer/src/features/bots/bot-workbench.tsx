@@ -337,14 +337,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                       type="button"
                       aria-label={t('workbench.mainHistory')}
                       className={cn(
-                        'kp-tool app-region-no-drag gap-1 px-1.5',
+                        'kp-tool kp-tool--count app-region-no-drag',
                         activeHistory && 'bg-(--bg-selected) text-primary',
                       )}
                     />
                   }
                 >
                   <PaneIcon icon={Clock01Icon} size={14} />
-                  <span className="text-[11px] tabular-nums">{archivedMainThreads.length}</span>
+                  <span>{archivedMainThreads.length}</span>
                 </TooltipTrigger>
                 <TooltipContent>{t('workbench.mainHistory')}</TooltipContent>
               </Tooltip>
