@@ -12,7 +12,8 @@ import { Trans, useTranslation } from 'react-i18next'
 import type { UsageScope } from '@shared/usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { clockTime, count, percent, usd } from '@renderer/lib/format'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { clockTime, percent, tokens, usd } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
 import { ChartTip, TipRow } from './chart'
 import { Count } from './count'
@@ -64,6 +65,8 @@ export function FigureCards({
   scope: UsageScope
 }) {
   const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
+  const formatCount = (value: number) => tokens(value, tokenUnit)
   const rangeText = useRangeText()
   const { range, compare } = page
   const requestKind = metricKind('requests', scope) as 'requests' | 'turns'
@@ -158,7 +161,11 @@ export function FigureCards({
         caption={caption}
         value={used ? <Count value={facts.tokens} /> : null}
         side={
-          <MiniBars values={periods.tokens.map((p) => p.total)} labels={labels} format={count} />
+          <MiniBars
+            values={periods.tokens.map((p) => p.total)}
+            labels={labels}
+            format={formatCount}
+          />
         }
         change={tokenChange}
         second={
@@ -169,7 +176,7 @@ export function FigureCards({
               t={t}
               i18nKey={`figures.tokensPer.${per}`}
               values={{
-                value: count(average),
+                value: formatCount(average),
                 active: span.activeDays,
                 count: span.days,
               }}
@@ -184,7 +191,11 @@ export function FigureCards({
         caption={caption}
         value={used ? <Count value={requests} /> : null}
         side={
-          <MiniBars values={periods.requests.map((p) => p.total)} labels={labels} format={count} />
+          <MiniBars
+            values={periods.requests.map((p) => p.total)}
+            labels={labels}
+            format={formatCount}
+          />
         }
         change={requestChange}
         second={
@@ -195,8 +206,8 @@ export function FigureCards({
               t={t}
               i18nKey={`figures.requestsPer.${requestKind}.${per}`}
               values={{
-                value: count(requestAverage),
-                tokens: count(facts.tokens / requests),
+                value: formatCount(requestAverage),
+                tokens: formatCount(facts.tokens / requests),
               }}
               components={{ b: <b /> }}
             />
@@ -232,10 +243,10 @@ export function FigureCards({
                   {requests > 0 && ' · '}
                   <Tooltip>
                     <TooltipTrigger render={<span className="k-u-fig__hint" />}>
-                      {t('figures.unpricedShort', { tokens: count(unpriced) })}
+                      {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
                     </TooltipTrigger>
                     <TooltipContent className="max-w-72">
-                      {t('figures.unpriced', { tokens: count(unpriced) })}
+                      {t('figures.unpriced', { tokens: formatCount(unpriced) })}
                     </TooltipContent>
                   </Tooltip>
                 </>
@@ -270,8 +281,8 @@ export function FigureCards({
               t={t}
               i18nKey="figures.cacheParts"
               values={{
-                read: count(facts.parts.cacheRead),
-                written: count(facts.parts.cacheWrite),
+                read: formatCount(facts.parts.cacheRead),
+                written: formatCount(facts.parts.cacheWrite),
               }}
               components={{ b: <b /> }}
             />
@@ -407,6 +418,7 @@ function MiniBars({
 /** What the tokens are made of, as one bar of its kinds, each telling its share on hover. */
 function Composition({ parts }: { parts: Parameters<typeof tokenParts>[0] }) {
   const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
   const [tip, setTip] = useState<{ part: TokenPart; at: DOMRect } | null>(null)
   const total = COMPOSITION.reduce((sum, part) => sum + parts[part], 0)
   if (total <= 0) return <span className="k-u-mix" />
@@ -430,7 +442,7 @@ function Composition({ parts }: { parts: Parameters<typeof tokenParts>[0] }) {
           <TipRow
             color={PART_COLOR[tip.part]}
             label={t(`parts.${tip.part}`)}
-            value={`${count(parts[tip.part])} · ${sharePercent(parts[tip.part] / total)}`}
+            value={`${tokens(parts[tip.part], tokenUnit)} · ${sharePercent(parts[tip.part] / total)}`}
           />
         )}
       </ChartTip>

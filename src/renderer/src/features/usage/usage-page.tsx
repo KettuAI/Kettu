@@ -31,6 +31,7 @@ import { Notice } from '@renderer/features/routines/kit'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { bytes, longAgo, tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -961,6 +962,7 @@ function Footnote({
   unpriced: number
 }) {
   const { t, i18n } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
   const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
   const bySource = new Map<UsageSource, AgentId[]>()
   for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
@@ -979,7 +981,7 @@ function Footnote({
       <Icon icon={InformationCircleIcon} size={13} />
       <span>
         {t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
-        {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced) })}`}
+        {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
       </span>
       <span className="k-u-note__end" title={zone}>
         {[...sources, t('foot.zone', { zone: zoneName(i18n.language, page.today) })].join(' · ')}

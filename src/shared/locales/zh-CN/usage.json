@@ -325,11 +325,11 @@
   },
   "settings": {
     "title": "用量",
-    "description": "「用量」页统计哪些用量，以及侧边栏显示什么。",
+    "description": "「用量」页统计哪些用量，以及界面中如何显示。",
     "groups": {
       "sources": "统计来源",
       "logs": "日志",
-      "display": "侧边栏",
+      "display": "显示",
       "danger": "危险操作"
     },
     "fromComputer": {
@@ -357,6 +357,13 @@
       "cost": "今日估算费用",
       "limit": "最紧的套餐限额",
       "off": "不显示"
+    },
+    "tokenUnit": {
+      "name": "Token 计量单位",
+      "description": "用量页、侧边栏和会话中紧凑数字的缩写方式。跟随语言时中文默认按「万 / 亿」显示，悬停保留完整精确值。",
+      "keywords": "token 单位 计量 万 亿 K M B 百万 十亿 缩写 格式 unit compact",
+      "locale": "跟随语言",
+      "kmb": "K / M / B"
     },
     "clear": {
       "name": "清除 Kettu 的记录",

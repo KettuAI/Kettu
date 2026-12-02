@@ -190,7 +190,14 @@ import {
 import { useAllowedSites } from './allowed-sites'
 import { SidebarCard } from './sidebar-pages'
 import { ThemeTiles } from './theme-section'
-import { ClearRecord, FromComputer, LogRow, SidebarEnd, SyncLogs } from './usage-section'
+import {
+  ClearRecord,
+  FromComputer,
+  LogRow,
+  SidebarEnd,
+  SyncLogs,
+  TokenUnitChoice,
+} from './usage-section'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
@@ -745,12 +752,19 @@ export function useUsageSection(): SectionDef {
       })),
     )
   }
+  const display = group('display', t('settings.groups.display'))
   rows.push(
     {
       id: 'sidebar',
       setting: 'usage.sidebar',
-      group: group('display', t('settings.groups.display')),
+      group: display,
       render: () => <SidebarEnd />,
+    },
+    {
+      id: 'token-unit',
+      setting: 'usage.token-unit',
+      group: display,
+      render: () => <TokenUnitChoice />,
     },
     {
       id: 'clear-record',

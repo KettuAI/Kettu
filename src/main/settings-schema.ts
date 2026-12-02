@@ -29,6 +29,7 @@ import {
   RUNNING_SENDS,
   SIDEBAR_PAGES,
   THOUGHT_EXPAND_MODES,
+  TOKEN_UNITS,
   type AddedAgent,
   type HostSettings,
   type ListEdit,
@@ -353,6 +354,7 @@ const SECTION_FIELDS = {
     fromComputer: isBoolean,
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
+    tokenUnit: oneOf(...TOKEN_UNITS),
   },
   idleSessions: {
     release: oneOf(...IDLE_RELEASE_MODES),

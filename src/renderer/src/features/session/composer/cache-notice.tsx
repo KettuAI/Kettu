@@ -3,6 +3,7 @@ import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { CACHE_NOTICE_MIN_TOKENS, type PromptCacheDrop } from '@shared/prompt-cache'
 import { Button } from '@renderer/components/ui/button'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens, usd } from '@renderer/lib/format'
 import { fadeExit, glide } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -25,6 +26,7 @@ export function CacheNotice({
   onDismiss: () => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
+  const tokenUnit = useTokenUnit()
   return (
     <motion.div
       role="status"
@@ -39,7 +41,7 @@ export function CacheNotice({
         <b>{t(estimate ? 'usage.cache.noticeLikely' : 'usage.cache.notice')}</b>
         <p>
           {t(estimate ? 'usage.cache.ifExpired' : 'usage.cache.costExpired', {
-            tokens: tokens(used),
+            tokens: tokens(used, tokenUnit),
           })}
         </p>
       </div>
@@ -68,6 +70,7 @@ export function CacheDropNotice({
   onDismiss: () => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
+  const tokenUnit = useTokenUnit()
   const before = Math.round(drop.baselineShare * 100)
   const after = Math.round(drop.currentShare * 100)
   const details: string[] = []
@@ -96,8 +99,8 @@ export function CacheDropNotice({
           {t('usage.cache.dropNotice.change', {
             before,
             after,
-            cached: tokens(drop.currentCacheRead),
-            total: tokens(drop.currentTotalInput),
+            cached: tokens(drop.currentCacheRead, tokenUnit),
+            total: tokens(drop.currentTotalInput, tokenUnit),
           })}
         </p>
         {details.length > 0 && <p className="mt-0.5 tabular">{details.join(' · ')}</p>}

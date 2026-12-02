@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { SettingsFile } from '@shared/settings'
+import { TOKEN_UNITS, type SettingsFile } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -29,6 +29,7 @@ import {
   CONFIRM,
   ControlError,
   DangerButton,
+  Segmented,
   SetButton,
   SettingSelect,
   SettingSwitch,
@@ -214,6 +215,27 @@ export function SidebarEnd() {
         value={value}
         options={options}
         onChange={(sidebar) => apply({ usage: { sidebar } })}
+      />
+    </>
+  )
+}
+
+export function TokenUnitChoice() {
+  const { useSettingsStore } = useHostScope()
+  const { t } = useTranslation('usage')
+  const value = useSettingsStore((s) => s.settings.usage.tokenUnit)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={t('settings.tokenUnit.name')}
+        value={value}
+        options={TOKEN_UNITS.map((unit) => ({
+          value: unit,
+          label: t(`settings.tokenUnit.${unit}`),
+        }))}
+        onChange={(tokenUnit) => apply({ usage: { tokenUnit } })}
       />
     </>
   )
