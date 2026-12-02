@@ -4558,9 +4558,11 @@ li[data-row-exit='dust'] > * {
 }
 
 /* Rows: the hairline between them is drawn by each row after the first, since each row is wrapped
-   to carry the light a search result leaves on it */
+   to carry the light a search result leaves on it. flow-root establishes a BFC so bottom margins on
+   inset previews (.k-term, .k-inset, .k-notice) stay inside the card without clipping focus rings. */
 :is(.kettu-settings, .kettu-sd) .k-row {
   position: relative;
+  display: flow-root;
 }
 :is(.kettu-settings, .kettu-sd) .ui-sg-card > * + .k-row {
   box-shadow: inset 0 0.5px 0 var(--line);
