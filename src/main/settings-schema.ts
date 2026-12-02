@@ -85,7 +85,7 @@ import {
 } from '@shared/remote/relay-regions'
 import { isStartedLimit, STARTED_LIMIT_MAX, STARTED_LIMIT_MIN } from '@shared/started-sessions'
 import { THEME_ID } from '@shared/themes'
-import { WORKING_STEP_LIMITS } from '@shared/workflow'
+import { canRunWorkflowSteps, WORKING_STEP_LIMITS } from '@shared/workflow'
 import { isAbsolutePath } from '../agent-host/paths'
 import {
   AUTO_AGENT_HARNESSES,
@@ -166,6 +166,29 @@ const isThinkingTranslationModel: Check = (value, path) => {
   const keys = Object.keys(value)
   if (value.mode === 'follow') return keys.length === 1 ? null : problem
   if (value.mode !== 'pinned' || keys.length !== 3 || !isAgentId(value.agentId)) return problem
+  const { model } = value
+  return typeof model === 'string' &&
+    model.trim() !== '' &&
+    model.length <= LIGHT_MODEL_CHARS &&
+    !model.includes('\0')
+    ? null
+    : problem
+}
+
+/** Auto, follow the originating session, or a pinned step-capable agent and model. */
+const isWorkflowDefaultStepAgent: Check = (value, path) => {
+  const problem = `"${path}" must be {"mode":"auto"}, {"mode":"session"} or a pinned step-capable agent and model`
+  if (!isRecord(value)) return problem
+  const keys = Object.keys(value)
+  if (value.mode === 'auto' || value.mode === 'session') return keys.length === 1 ? null : problem
+  if (
+    value.mode !== 'pinned' ||
+    keys.length !== 3 ||
+    !isAgentId(value.agentId) ||
+    !canRunWorkflowSteps(value.agentId)
+  ) {
+    return problem
+  }
   const { model } = value
   return typeof model === 'string' &&
     model.trim() !== '' &&
@@ -362,7 +385,10 @@ const SECTION_FIELDS = {
     inView: oneOf(...IN_VIEW_MINUTES),
     limit: oneOf(...IDLE_LIMITS),
   },
-  workflow: { maxWorkingSteps: oneOf(...WORKING_STEP_LIMITS) },
+  workflow: {
+    maxWorkingSteps: oneOf(...WORKING_STEP_LIMITS),
+    defaultStepAgent: isWorkflowDefaultStepAgent,
+  },
   startedSessions: {
     working: isStartedLimitValue,
     daily: isStartedLimitValue,
@@ -1814,6 +1840,12 @@ export function withMovedAgent(
   ) {
     next.general.thinkingTranslationModel = { mode: 'follow' }
   }
+  if (
+    next.workflow.defaultStepAgent.mode === 'pinned' &&
+    next.workflow.defaultStepAgent.agentId === agentId
+  ) {
+    next.workflow.defaultStepAgent = { mode: 'auto' }
+  }
   return next
 }
 
@@ -2211,7 +2243,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     marketplace: structuredClone(settings.marketplace),
     startModes: { ...settings.startModes },
     idleSessions: { ...settings.idleSessions },
-    workflow: { ...settings.workflow },
+    workflow: structuredClone(settings.workflow),
     startedSessions: { ...settings.startedSessions },
     bots: { ...(settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS) },
     usage: {

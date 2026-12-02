@@ -8,7 +8,14 @@ import type { DirectAddress } from './remote/protocol'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID } from './themes'
 import type { AgentId, HarnessId } from './thread'
-import { DEFAULT_WORKING_STEPS, type WorkingStepLimit } from './workflow'
+import {
+  DEFAULT_WORKING_STEPS,
+  DEFAULT_WORKFLOW_STEP_AGENT,
+  type WorkingStepLimit,
+  type WorkflowDefaultStepAgent,
+} from './workflow'
+
+export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
 
 /** Whether a host's first start has run, so it runs once. */
 export interface InitialSetup {
@@ -165,8 +172,11 @@ export interface SettingsFile {
   startModes: Partial<Record<AgentId, string>>
   // When idle Claude Code sessions let their agent go; outOfView and inView in minutes.
   idleSessions: IdleSessionsSettings
-  // How many workflow step sessions work at once across every task.
-  workflow: { maxWorkingSteps: WorkingStepLimit }
+  // Host-level workflow limits and default agent strategy for unpinned steps.
+  workflow: {
+    maxWorkingSteps: WorkingStepLimit
+    defaultStepAgent: WorkflowDefaultStepAgent // replaced whole
+  }
   // How far a session's agent may go starting sessions through Kettu's session tools.
   startedSessions: StartedSessionLimits
   // Host-wide Bot concurrency cap and agent handoff toggle.
@@ -502,7 +512,10 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   marketplace: { mcp: [], skills: [] },
   startModes: {},
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
-  workflow: { maxWorkingSteps: DEFAULT_WORKING_STEPS },
+  workflow: {
+    maxWorkingSteps: DEFAULT_WORKING_STEPS,
+    defaultStepAgent: DEFAULT_WORKFLOW_STEP_AGENT,
+  },
   startedSessions: { ...DEFAULT_STARTED_LIMITS },
   bots: { ...DEFAULT_BOT_GLOBAL_SETTINGS },
   updates: { automatic: 'download', source: 'auto' },

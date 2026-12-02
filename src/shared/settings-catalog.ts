@@ -1596,6 +1596,16 @@ const ENTRIES = {
       WORKING_STEP_LIMITS.map((n) => ({ value: n, label: { text: String(n) } })),
     ),
   },
+  'agents.workflow-default-step-agent': {
+    section: 'agents',
+    row: 'workflow-default-step-agent',
+    group: 'agents.workflow.group',
+    name: 'agents.workflow.defaultStepAgent.name',
+    description: 'agents.workflow.defaultStepAgent.description',
+    keywords: 'agents.workflow.defaultStepAgent.keywords',
+    part: 'host',
+    kind: 'info',
+  },
   'agents.bots-manage': {
     section: 'agents',
     row: 'bots-manage',

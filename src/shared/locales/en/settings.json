@@ -1500,6 +1500,19 @@
         "name": "Steps working at once",
         "description": "Across every task on this computer. One task runs at most 3 steps at once, and the rest wait their turn. Your own sessions don’t count."
       },
+      "defaultStepAgent": {
+        "name": "Default step agent",
+        "description": "Applies to workflow steps without an explicit pin or role. Steps with a pinned agent or role still follow their own configuration.",
+        "keywords": "workflow step default agent model auto follow starting session pinned inherit",
+        "auto": "Auto",
+        "autoHint": "Pick automatically from the allowed list below",
+        "session": "Follow starting session",
+        "sessionHint": "Use the starting session’s agent, model and reasoning effort",
+        "pinned": "A specific model",
+        "noStepAgents": "No Claude Code, Codex or Pi agent available",
+        "unavailableAgent": "{{agent}} is unavailable — falls back to Auto",
+        "unavailableModel": "{{model}} is unavailable on {{agent}} — falls back to Auto"
+      },
       "auto": {
         "group": "Agents Auto can pick",
         "note": "When a step is Auto, the agent handing off to it picks one of these, with its model and effort. You can still pin any of them to a step on the workflow’s page in the Marketplace.",

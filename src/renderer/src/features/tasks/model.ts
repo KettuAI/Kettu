@@ -187,6 +187,10 @@ export function pickedByText(pickedBy: PickedBy, view: TaskView): string {
       return t('picked.taskPin')
     case 'workflow_pin':
       return t('picked.workflowPin')
+    case 'default_session':
+      return t('picked.defaultSession')
+    case 'default_pinned':
+      return t('picked.defaultPinned')
     case 'agent':
       return t('picked.agent', { step: stepTitle(view.workflow, pickedBy.stepId) })
     case 'previous': {

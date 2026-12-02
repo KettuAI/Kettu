@@ -125,7 +125,10 @@ export interface HostSettingsPart {
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
   idleSessions: SettingsFile['idleSessions']
-  workflow: SettingsFile['workflow']
+  workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
+    /** Default agent strategy for unpinned workflow steps; absent from older hosts, which use auto. */
+    defaultStepAgent?: SettingsFile['workflow']['defaultStepAgent']
+  }
   startedSessions: SettingsFile['startedSessions']
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
@@ -324,13 +327,13 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
       if (
-        section === 'git' &&
+        (section === 'git' || section === 'workflow') &&
         typeof value === 'object' &&
         value !== null &&
         !Array.isArray(value)
       ) {
         next[section] = {
-          ...(fallback as unknown as Record<string, unknown>),
+          ...(structuredClone(fallback) as unknown as Record<string, unknown>),
           ...structuredClone(value as Record<string, unknown>),
         }
       } else {

@@ -413,6 +413,128 @@ describe('the dedicated model for thinking translations (#3485)', () => {
   })
 })
 
+describe('workflow default step agent (#3466)', () => {
+  const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5' } as const
+  const pinnedAdded = {
+    mode: 'pinned',
+    agentId: 'claude-code~work',
+    model: 'claude-sonnet-4-6',
+  } as const
+
+  it('defaults to auto and preserves valid choices on load', async () => {
+    expect(DEFAULT_SETTINGS.workflow.defaultStepAgent).toEqual({ mode: 'auto' })
+    expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
+      mode: 'auto',
+    })
+    for (const choice of [{ mode: 'auto' }, { mode: 'session' }, pinned, pinnedAdded]) {
+      await save({ version: 1, workflow: { defaultStepAgent: choice } })
+      expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual(choice)
+    }
+  })
+
+  const bad = [
+    'auto',
+    null,
+    { mode: 'small' },
+    { mode: 'follow' },
+    { mode: 'auto', agentId: 'codex' },
+    { mode: 'session', model: 'gpt-5.5' },
+    { mode: 'pinned', agentId: 'codex' },
+    { mode: 'pinned', agentId: 'not an agent', model: 'm' },
+    // Harnesses that cannot execute workflow steps are rejected.
+    { mode: 'pinned', agentId: 'opencode', model: 'deepseek-r1' },
+    { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5-pro' },
+    { mode: 'pinned', agentId: 'codex', model: '' },
+    { mode: 'pinned', agentId: 'codex', model: '   ' },
+    { mode: 'pinned', agentId: 'codex', model: 'm\0' },
+    { mode: 'pinned', agentId: 'codex', model: 'm'.repeat(201) },
+    { ...pinned, extra: true },
+  ]
+
+  it('drops invalid values on load and rejects them in patches', async () => {
+    for (const choice of bad) {
+      await save({ version: 1, workflow: { defaultStepAgent: choice } })
+      expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
+        mode: 'auto',
+      })
+      expect(() => validateSettingsPatch({ workflow: { defaultStepAgent: choice } })).toThrow()
+    }
+  })
+
+  it('replaces whole in patches, syncs to hostSettings and falls back for older hosts', () => {
+    const withLimit = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ workflow: { maxWorkingSteps: 4 } }),
+    )
+    const next = mergeSettings(
+      withLimit,
+      validateSettingsPatch({ workflow: { defaultStepAgent: pinned } }),
+    )
+    expect(next.workflow).toEqual({ maxWorkingSteps: 4, defaultStepAgent: pinned })
+    expect(splitSettingsPatch({ workflow: { defaultStepAgent: { mode: 'session' } } })).toEqual({
+      host: { workflow: { defaultStepAgent: { mode: 'session' } } },
+      client: null,
+    })
+    expect(hostSettings(next, 'en').workflow).toEqual({
+      maxWorkingSteps: 4,
+      defaultStepAgent: pinned,
+    })
+
+    const part = hostSettingsPart(next)
+    expect(part.workflow.defaultStepAgent).toEqual(pinned)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).workflow).toEqual({
+      maxWorkingSteps: 4,
+      defaultStepAgent: pinned,
+    })
+
+    // Older hosts that omit workflow.defaultStepAgent fall back cleanly to auto.
+    const olderPart = hostSettingsPart(withLimit)
+    delete olderPart.workflow.defaultStepAgent
+    expect(withHostSettings(next, olderPart).workflow).toEqual({
+      maxWorkingSteps: 4,
+      defaultStepAgent: { mode: 'auto' },
+    })
+
+    const back = mergeSettings(
+      next,
+      validateSettingsPatch({ workflow: { defaultStepAgent: { mode: 'session' } } }),
+    )
+    expect(back.workflow.defaultStepAgent).toEqual({ mode: 'session' })
+  })
+
+  it('resets back to auto when the pinned step agent is removed', () => {
+    const withDefaultPinned = mergeSettings(
+      mergeSettings(DEFAULT_SETTINGS, { agents: { codex: { enabled: true } } }),
+      { workflow: { defaultStepAgent: pinned } },
+    )
+    expect(withoutAgent(withDefaultPinned, 'codex').workflow.defaultStepAgent).toEqual({
+      mode: 'auto',
+    })
+
+    const withAdded = withAddedAgent(DEFAULT_SETTINGS, {
+      id: 'claude-code~work',
+      name: 'Work Claude',
+      configDir: '/tmp/claude-work',
+      created: true,
+    })
+    const withAddedPinned = mergeSettings(withAdded, {
+      workflow: { defaultStepAgent: pinnedAdded },
+    })
+    expect(withoutAgent(withAddedPinned, 'claude-code~work').workflow.defaultStepAgent).toEqual({
+      mode: 'auto',
+    })
+
+    // Removing an unrelated agent preserves the pinned workflow default.
+    const withOther = withAddedAgent(withAddedPinned, {
+      id: 'codex~alt',
+      name: 'Alt Codex',
+      configDir: '/tmp/codex-alt',
+      created: true,
+    })
+    expect(withoutAgent(withOther, 'codex~alt').workflow.defaultStepAgent).toEqual(pinnedAdded)
+  })
+})
+
 describe('letting agents type passwords', () => {
   it('is off until the user turns it on', () => {
     expect(DEFAULT_SETTINGS.general.agentPasswords).toBe(false)
