@@ -4556,6 +4556,11 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-group > .k-plain {
   margin-top: 12px;
 }
+/* Lift a group or card with an open popover above later cards in the DOM */
+:is(.kettu-settings, .kettu-sd) :is(.k-group, .ui-sg-card):has(.ui-as-popover) {
+  position: relative;
+  z-index: 10;
+}
 
 /* Rows: the hairline between them is drawn by each row after the first, since each row is wrapped
    to carry the light a search result leaves on it. flow-root establishes a BFC so bottom margins on
