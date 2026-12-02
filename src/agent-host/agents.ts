@@ -218,7 +218,12 @@ import {
   userProgramFound,
   type LaunchSpec,
 } from './catalog'
-import { mapAuthStatus, OAUTH_ACCOUNT_LABEL } from './claude/reports'
+import {
+  configuredClaudeAccount,
+  hasClaudeAuthToken,
+  mapAuthStatus,
+  OAUTH_ACCOUNT_LABEL,
+} from './claude/reports'
 import {
   AgentRequestError,
   type AgentConnection,
@@ -302,6 +307,7 @@ import {
   mergeReadLimits,
   planWindow,
 } from './session-updates'
+import { readSettings } from './settings-file'
 import { withHome, type EnvironmentService } from './shell-env'
 import type {
   AgentsFile,
@@ -629,6 +635,8 @@ class Slot {
   limitsUnsupported = false
   signInEndRun: Promise<void> | null = null
   signInEndReadAt = 0
+  /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
+  signInEndReportSignedOut = false
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
   /** Codex's reset credits as last read; null while it holds none or none were read. */
@@ -1254,6 +1262,11 @@ export class AgentManager {
         if (this.has(slot.id)) await this.readSignInMethod(slot)
       }
     }
+    if (h.def.id === 'claude-code' && effective.state === 'available') {
+      for (const slot of this.agentsOf(h)) {
+        if (this.has(slot.id)) await this.syncClaudeConfiguredAccount(slot)
+      }
+    }
     this.emit(this.home(h))
     if (program) h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
   }
@@ -1408,6 +1421,7 @@ export class AgentManager {
       else if (!before && after) {
         const home = this.home(h)
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
+        if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
         this.emit(home)
       }
     }
@@ -1419,14 +1433,19 @@ export class AgentManager {
       }),
     )
     for (const agentId of removed) this.deps.removed?.(agentId)
-    // Refresh file-backed token state for newly added or reconfigured Antigravity accounts.
+    // Refresh file-backed token state for newly added or reconfigured accounts.
     for (const added of next.addedAgents) {
       const slot = this.slots.get(added.id)
-      if (!slot || slot.def.id !== 'antigravity') continue
+      if (!slot) continue
       const prev = previous.addedAgents.find((item) => item.id === added.id)
-      if (!prev || prev.configDir !== added.configDir || prev.sharedConfig !== added.sharedConfig) {
+      if (
+        slot.def.id === 'antigravity' &&
+        (!prev || prev.configDir !== added.configDir || prev.sharedConfig !== added.sharedConfig)
+      ) {
         void this.readSignInMethod(slot)
         this.emit(slot)
+      } else if (slot.def.id === 'claude-code' && (!prev || prev.configDir !== added.configDir)) {
+        await this.syncClaudeConfiguredAccount(slot)
       }
     }
     // Turning an agent off stops its process and deletes nothing.
@@ -4543,7 +4562,10 @@ export class AgentManager {
       slot.account = { ...slot.account, signInEnds: ends }
     }
     // A gateway has no plan: windows kept from a sign-in before it would show as its limits.
-    if (throughGateway(slot)) slot.limits.clear()
+    if (throughGateway(slot)) {
+      slot.limits.clear()
+      slot.limitsError = null
+    }
     slot.signIn = named.kind === 'none' ? 'required' : 'signed-in'
     if (
       before?.kind !== slot.account?.kind ||
@@ -4606,18 +4628,72 @@ export class AgentManager {
     this.emit(slot)
   }
 
+  private claudeSettingsPath(slot: Slot, env: Env): string {
+    const { platform } = this.deps
+    const home =
+      getEnv(env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform)?.trim() || os.homedir()
+    return (
+      configLocations(
+        slot.def.id,
+        (name) => getEnv(env, name, platform),
+        home,
+        platform,
+        this.chosenFolder(slot),
+      ).find((location) => location.id === 'settings')?.candidates[0] ?? this.settingsFile(slot)
+    )
+  }
+
+  private async readClaudeUserSettings(slot: Slot, env: Env): Promise<Record<string, unknown>> {
+    try {
+      return await readSettings(this.claudeSettingsPath(slot, env))
+    } catch {
+      return {}
+    }
+  }
+
   /**
-   * Asks Claude Code's own `auth status` when its stored sign-in ends, at most once a minute
-   * unless forced. Besides the end it only names an account none was reported for: whether the
-   * agent is signed in stays with its sessions and account reads. Never rejects.
+   * Detects a Claude Code account configured directly via env or user `settings.json`
+   * (such as a custom model gateway using `ANTHROPIC_AUTH_TOKEN`, an API key, or a cloud provider)
+   * without requiring the SDK package to be installed or launching a Claude Code subprocess.
    */
-  private readSignInEnd(slot: Slot, force = false): Promise<void> {
+  private async syncClaudeConfiguredAccount(slot: Slot): Promise<AgentAccount | null> {
+    if (slot.def.id !== 'claude-code' || slot.h.detection?.state !== 'available') return null
+    const env = this.startEnv(slot)
+    const settings = await this.readClaudeUserSettings(slot, env)
+    const configured = configuredClaudeAccount(env, settings, this.deps.platform)
+    if (!configured) return null
+    const current = slot.account
+    const unchanged =
+      current?.kind === configured.kind &&
+      current.label === configured.label &&
+      current.email === configured.email &&
+      slot.signIn === 'signed-in' &&
+      (!throughGateway(slot) || (slot.limits.size === 0 && slot.limitsError === null))
+    if (!unchanged) this.setAccount(slot, configured)
+    return configured
+  }
+
+  /**
+   * Asks Claude Code's own `auth status` for its account and when a stored sign-in ends, at most
+   * once a minute unless forced. Non-subscription sign-ins (gateway, API key, external provider)
+   * update the slot whenever they differ; signed-out (`none`) is only applied when
+   * `reportSignedOut` is set (e.g. from Settings refreshAccount) so background polling never
+   * prompts sign-in for unused agents. Never rejects.
+   */
+  private readSignInEnd(
+    slot: Slot,
+    options?: { force?: boolean; reportSignedOut?: boolean },
+  ): Promise<void> {
     if (slot.def.id !== 'claude-code' || !this.has(slot.id) || this.isDisabled(slot.id)) {
       return Promise.resolve()
     }
+    const force = options?.force === true
+    if (options?.reportSignedOut) slot.signInEndReportSignedOut = true
     if (slot.signInEndRun) return slot.signInEndRun
-    if (!force && Date.now() - slot.signInEndReadAt < this.timings.limitsMs)
+    if (!force && Date.now() - slot.signInEndReadAt < this.timings.limitsMs) {
+      slot.signInEndReportSignedOut = false
       return Promise.resolve()
+    }
     slot.signInEndRun = this.signInEndRead(slot)
       .catch((error: unknown) => {
         const message = (error as Error).message
@@ -4625,6 +4701,7 @@ export class AgentManager {
       })
       .finally(() => {
         slot.signInEndRun = null
+        slot.signInEndReportSignedOut = false
       })
     return slot.signInEndRun
   }
@@ -4632,11 +4709,13 @@ export class AgentManager {
   private async signInEndRead(slot: Slot): Promise<void> {
     const found = await this.harnessProgram(slot.id)
     if (!found) return
+    const env = this.startEnv(slot)
+    const settings = await this.readClaudeUserSettings(slot, env)
     const run = await (this.deps.runProgram ?? runProgram)({
       program: found.program,
       args: ['auth', 'status', '--json'],
       cwd: os.homedir(),
-      env: this.startEnv(slot),
+      env,
       platform: this.deps.platform,
       timeoutMs: SIGN_IN_STATUS_MS,
     })
@@ -4645,19 +4724,37 @@ export class AgentManager {
       throw new Error(run.error ?? `claude auth status ${run.timedOut ? 'timed out' : 'stopped'}`)
     }
     // Signed out, it exits with 1 and still writes its status.
-    const status = mapAuthStatus(run.stdout)
+    const status = mapAuthStatus(run.stdout, {
+      authToken: hasClaudeAuthToken(env, settings, this.deps.platform),
+    })
     if (!status) return
     const account = slot.account
-    if (status.kind !== 'account') {
+    if (status.kind === 'none') {
       this.setSignInEnds(slot, null)
-    } else if (
+      if (slot.signInEndReportSignedOut) this.setAccount(slot, status)
+      return
+    }
+    if (status.kind !== 'account') {
+      if (
+        account === null ||
+        account.kind !== status.kind ||
+        (status.kind === 'external' && account.label !== status.label)
+      ) {
+        this.setAccount(slot, status)
+      } else {
+        this.setSignInEnds(slot, null)
+      }
+      return
+    }
+    if (
       (account === null && slot.signIn !== 'required') ||
+      (account !== null && account.kind !== 'account') ||
       (account?.kind === 'account' &&
         account.email !== null &&
         status.email !== null &&
         account.email !== status.email)
     ) {
-      // No account was reported yet, or the stored sign-in is another one than was reported.
+      // No account was reported yet, the auth kind changed, or the stored sign-in is another one.
       this.setAccount(slot, status)
     } else {
       this.setSignInEnds(slot, status.signInEnds ?? null)
@@ -4880,6 +4977,20 @@ export class AgentManager {
     const stored = storedSignInReader(slot.def.id)
     if (stored) return this.readWithStoredSignIn(slot, stored)
     if (slot.def.id === 'antigravity') return this.readAntigravityLimits(slot)
+    if (slot.def.id === 'claude-code') {
+      const configured = await this.syncClaudeConfiguredAccount(slot)
+      if (configured?.kind === 'gateway') {
+        const now = Date.now()
+        slot.limitsReadAt = now
+        slot.limitsError = null
+        slot.limits.clear()
+        this.emit(slot)
+        return
+      }
+      if (force && !configured && throughGateway(slot)) {
+        await this.readSignInEnd(slot, { force: true, reportSignedOut: true })
+      }
+    }
     const runtime = await this.ensureReady(slot.id)
     const { connection } = runtime
     if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force)
@@ -5990,9 +6101,34 @@ export class AgentManager {
         await this.readModelProviders(slot)
       return
     }
-    // Beside the account's read, which can start the agent, since it needs neither.
-    const ends = this.readSignInEnd(slot, force)
     await this.detectAll()
+    if (slot.def.id === 'claude-code') {
+      const configured = await this.syncClaudeConfiguredAccount(slot)
+      if (configured) {
+        this.limitsReadEnded(slot, null)
+        return
+      }
+      const wasNonSubscription = slot.account !== null && slot.account.kind !== 'account'
+      const probeAuth = force || slot.account === null || wasNonSubscription
+      const ends = this.readSignInEnd(slot, { force: probeAuth, reportSignedOut: true })
+      // If a cached gateway, API key, or external account is no longer configured, resolve the
+      // current CLI auth status before checking `throughGateway` inside `refreshLimits`.
+      if (wasNonSubscription) await ends
+      try {
+        if (!force && slot.signIn === 'required') return
+        if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
+          return
+        if (this.hasLimits(agentId)) await this.refreshLimits(agentId, { force })
+        else await this.ensureReady(agentId)
+      } catch (error) {
+        // Still signed out: the notice stays, and opening the page is not an error.
+        if (force && error instanceof HostError && error.code === 'auth_required') return
+        throw error
+      } finally {
+        await ends
+      }
+      return
+    }
     try {
       if (!force && slot.signIn === 'required') return
       if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec))
@@ -6003,8 +6139,6 @@ export class AgentManager {
       // Still signed out: the notice stays, and opening the page is not an error.
       if (force && error instanceof HostError && error.code === 'auth_required') return
       throw error
-    } finally {
-      await ends
     }
   }
 
@@ -6749,6 +6883,7 @@ export class AgentManager {
     slot.apiKey = true
     await this.credentialsChanged(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
+    if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
   }
 
   /** Removes what `setApiKey` handed over: the variables it wrote, Codex's login, or GLM's key. */
@@ -6765,6 +6900,7 @@ export class AgentManager {
     slot.apiKey = false
     await this.credentialsChanged(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot)
+    if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
   }
 
   async agentEnvChanged(agentId: AgentId): Promise<void> {
@@ -6778,6 +6914,7 @@ export class AgentManager {
     if (slot.def.id === 'antigravity') this.decideSignIn(slot)
     await this.credentialsChanged(slot)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
+    if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
   }
 
   private glmCredentialsPath(slot: Slot): string {

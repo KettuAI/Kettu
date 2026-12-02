@@ -96,10 +96,17 @@ import {
   QUESTIONS_SKIPPED,
 } from './permissions'
 import { findClaudeTranscript } from '../prompt-cache'
+import { readSettings } from '../settings-file'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
-import { mapAccount, mapAuthStatus, mapContextUsage, mapUsageLimits } from './reports'
+import {
+  hasClaudeAuthToken,
+  mapAccount,
+  mapAuthStatus,
+  mapContextUsage,
+  mapUsageLimits,
+} from './reports'
 import { forkedUuids, rewindCut, RewindPointMissing, transcriptRecords } from './rewind'
 import { TerminalCommands } from './terminal-commands'
 import { askedQuestions } from './tools'
@@ -2637,7 +2644,8 @@ export class ClaudeConnection implements AgentConnection {
     }
     const query = open?.query ?? temporary?.query
     try {
-      if (query) await this.readAccount(query)
+      const account = query ? await this.readAccount(query) : null
+      if (account && account.kind !== 'account') return []
       if (!query?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET) return []
       const answer = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
         skipBehaviors: true,
@@ -2655,7 +2663,7 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /** The account a query runs under; Claude Code's own status tells when it is signed out. */
-  private async readAccount(query: Query): Promise<void> {
+  private async readAccount(query: Query): Promise<AgentAccount | null> {
     let info: AccountInfo | undefined
     try {
       info = await query.accountInfo()
@@ -2664,14 +2672,19 @@ export class ClaudeConnection implements AgentConnection {
     }
     const account = mapAccount(info) ?? (await this.authStatus())
     if (account) this.report(account)
+    return account
   }
 
   private async authStatus(): Promise<AgentAccount | null> {
     if (!this.cli) return null
+    const env = this.env
+    const settings = await readSettings(path.join(this.configFolder(), 'settings.json')).catch(
+      () => ({}),
+    )
     const child = this.context.spawn({
       command: this.cli,
       args: ['auth', 'status', '--json'],
-      env: this.env,
+      env,
       signal: AbortSignal.timeout(AUTH_STATUS_MS),
     })
     let stdout = ''
@@ -2687,7 +2700,9 @@ export class ClaudeConnection implements AgentConnection {
       this.context.hooks.log('warn', `claude auth status failed: ${errorText(error)}`)
       return null
     }
-    return mapAuthStatus(stdout)
+    return mapAuthStatus(stdout, {
+      authToken: hasClaudeAuthToken(env, settings, process.platform),
+    })
   }
 
   async readContext(
