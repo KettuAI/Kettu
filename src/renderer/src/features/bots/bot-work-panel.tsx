@@ -42,6 +42,7 @@ import {
   effectiveAuthorizedHosts,
   filterAuthorizedTargets,
   formatChannelHowToAsk,
+  groupBotAttempts,
   isWorkingSessionStatus,
   type BotChannelView,
   type BotHostTarget,
@@ -291,7 +292,12 @@ function WorkTab({
     [bot],
   )
 
-  const all = useMemo(() => requestsOfBot(requestsById, bot.id), [requestsById, bot.id])
+  // Retries of one task show as its latest attempt, with the attempts it superseded under it.
+  const { rows: all, earlier } = useMemo(
+    () =>
+      groupBotAttempts(requestsOfBot(requestsById, bot.id).filter((r) => r.archivedAt === null)),
+    [requestsById, bot.id],
+  )
   const active = all.filter(
     (r) =>
       r.archivedAt === null &&
@@ -569,6 +575,7 @@ function WorkTab({
                     <WorkRow
                       key={req.id}
                       request={req}
+                      earlier={earlier.get(req.id)}
                       busy={busyId === req.id}
                       moveTargets={visibleTargets.filter(
                         (target) => target.online && target.hostId !== req.targetHostId,
@@ -589,6 +596,7 @@ function WorkTab({
                     <WorkRow
                       key={req.id}
                       request={req}
+                      earlier={earlier.get(req.id)}
                       busy={busyId === req.id}
                       onCancel={() => void handleCancel(req.id)}
                       onDetach={
@@ -624,6 +632,7 @@ function WorkTab({
                     <WorkRow
                       key={req.id}
                       request={req}
+                      earlier={earlier.get(req.id)}
                       busy={busyId === req.id}
                       onRetry={req.status === 'failed' ? () => void handleRetry(req.id) : undefined}
                       onDetach={
@@ -669,6 +678,7 @@ function hostLineKey(request: BotRequest): string | null {
 
 function WorkRow({
   request,
+  earlier,
   busy,
   onRetry,
   onCancel,
@@ -677,6 +687,8 @@ function WorkRow({
   onMove,
 }: {
   request: BotRequest
+  /** Attempts of the same task this one superseded, newest first. */
+  earlier?: BotRequest[]
   busy: boolean
   onRetry?: () => void
   onCancel?: () => void
@@ -719,6 +731,12 @@ function WorkRow({
         >
           <div className="truncate text-[13px] font-medium text-primary">{request.title}</div>
           <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-tertiary">
+            {request.attempt && (
+              <span className="shrink-0">
+                {t('work.attempt', { count: request.attempt })}
+                <span aria-hidden> ·</span>
+              </span>
+            )}
             {request.targetHostId === null ? (
               <Glyph
                 icon={request.targetPlatform === 'darwin' ? LaptopIcon : ComputerIcon}
@@ -754,6 +772,31 @@ function WorkRow({
         </p>
       )}
       {request.error && <p className="text-[11.5px] text-danger">{request.error}</p>}
+
+      {earlier && earlier.length > 0 && (
+        <div className="flex flex-col border-l border-(--border-subtle) pl-2">
+          {earlier.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              disabled={!item.sessionId}
+              onClick={() => {
+                if (item.sessionId) {
+                  openSession(item.sessionId, onHost(item.targetHostId, item.projectPath))
+                }
+              }}
+              className="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-[12px] text-tertiary transition-colors hover:text-secondary disabled:cursor-default"
+            >
+              <span className="shrink-0 tabular-nums">
+                {t('work.attempt', { count: item.attempt ?? 1 })}
+              </span>
+              <span aria-hidden>·</span>
+              <span className="min-w-0 truncate">{item.title}</span>
+              <span className="ml-auto shrink-0">{t('work.superseded')}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {(request.sessionId || onDetach || onRetry || onCancel || onMove) && (
         <div className="flex flex-wrap items-center gap-1 pt-0.5">

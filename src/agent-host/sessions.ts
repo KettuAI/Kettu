@@ -1614,6 +1614,22 @@ function sanitizedTitle(title: string | null): string | null {
   return cleaned === '' ? null : cleaned
 }
 
+/**
+ * Asks a Bot work session to save what it learned in the turn that finishes its work, so it costs
+ * no extra turn. Outside work read other people's text, so its write waits for the user's card.
+ */
+function botMemoryOnFinish(external: boolean): string {
+  return (
+    'When this work is done, in the same last turn, save what you learned that will help this ' +
+    "Bot's later work (where things are, what worked, what to avoid) with `remember` at layer " +
+    'bot, or update the entry that already covers it; skip it when nothing new was learned, and ' +
+    'never save secrets or the details of this one job. ' +
+    (external
+      ? 'This work came from outside, so each write is shown to the user as a card and saved only once they accept.'
+      : 'The write is saved at once; the user sees it in the thread and can undo it.')
+  )
+}
+
 /** Strips legacy `<kettu-bot-context>` preambles from user entries, keeping the input array when unchanged. */
 /** Strips legacy `<kettu-bot-context>` preambles and any stray reply-tail suggestion markers. */
 function sanitizeEntry(entry: ThreadEntry): ThreadEntry {
@@ -7254,6 +7270,7 @@ export class SessionManager {
         `<kettu-bot-memory bot="${name}">`,
         `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
         own,
+        ...(bot.role === 'work' ? [botMemoryOnFinish(this.isExternalBotSession(sessionId))] : []),
         '</kettu-bot-memory>',
       ].join('\n')
       return { text: `${block}\n${text}` }

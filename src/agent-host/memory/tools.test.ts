@@ -232,6 +232,44 @@ describe('MemoryTools', () => {
     expect(text(result)).toContain('only after they answer')
   })
 
+  it("writes the owner's Bot work into its Bot's memory at once, and asks for outside work", async () => {
+    const botTools = new MemoryTools({
+      service,
+      projectOf: () => null,
+      botOf: (caller) => (caller.sessionId.startsWith('bot-') ? 'bot-dev' : null),
+      requiresConfirmation: (caller) => caller.sessionId === 'bot-outside',
+      written: (sessionId, write) => written.push({ sessionId, write }),
+      proposed: (sessionId, proposal) => {
+        proposed.push({ sessionId, proposal })
+        return 'added'
+      },
+      agentOf: () => 'codex' as AgentId,
+    })
+    const own = { sessionId: 'bot-own', project: '/scratch' } as Caller
+    const outside = { sessionId: 'bot-outside', project: '/scratch' } as Caller
+
+    const saved = await botTools.call(own, REMEMBER_TOOL, { ...FACT, layer: 'bot' })
+    expect(saved.isError).toBeUndefined()
+    expect(await service.list({ layer: 'bot', botId: 'bot-dev' })).toHaveLength(1)
+    expect(written).toMatchObject([
+      { sessionId: 'bot-own', write: { layer: 'bot', action: 'remember' } },
+    ])
+    expect(written[0]?.write.undo).toBeTruthy()
+
+    const asked = await botTools.call(outside, REMEMBER_TOOL, {
+      title: 'Labels',
+      description: 'Triage labels',
+      body: 'Use the triage labels.',
+      layer: 'bot',
+    })
+    expect(asked.isError).toBeUndefined()
+    expect(proposed).toMatchObject([
+      { sessionId: 'bot-outside', proposal: { layer: 'bot', action: 'remember', title: 'Labels' } },
+    ])
+    expect(await service.list({ layer: 'bot', botId: 'bot-dev' })).toHaveLength(1)
+    expect(written).toHaveLength(1)
+  })
+
   it('gives a session without a project global memory only', async () => {
     const result = await tools.call(loose, REMEMBER_TOOL, FACT)
     expect(result.isError).toBe(true)

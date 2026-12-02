@@ -277,6 +277,8 @@ export interface SessionToolsDeps {
     sourceSessionId: string
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
+    /** An earlier request this work redoes. */
+    retryOf?: string
   }): Promise<BotDispatchBridgeResult>
   now?(): number
 }
@@ -588,6 +590,14 @@ const ROLE: Schema = {
 }
 const MODE_INFO = object({ id: { type: 'string' }, name: { type: 'string' } }, ['id', 'name'])
 const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
+const RETRY_OF: Schema = {
+  type: 'string',
+  minLength: 1,
+  maxLength: ID_CHARS,
+  description:
+    'Bot work only: request id of earlier work this redoes (a retry or another review round). ' +
+    'Earlier attempts are marked superseded; only this one counts as the result.',
+}
 const REPORT: Schema = {
   type: 'boolean',
   default: true,
@@ -877,6 +887,7 @@ export const SESSION_TOOLS: Tool[] = [
         mode: MODE,
         role: ROLE,
         report: REPORT,
+        retry_of: RETRY_OF,
       },
       ['prompt'],
     ),
@@ -1206,6 +1217,15 @@ function option(o: Args, key: 'model' | 'effort' | 'service_tier'): string | und
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'string' || value.length === 0 || longer(value, OPTION_CHARS)) {
     throw invalid(`${key} must be an id, as list_agents gives it.`)
+  }
+  return value
+}
+
+function retryOfArg(o: Args): string | undefined {
+  const value = o.retry_of
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || value.length === 0 || longer(value, ID_CHARS)) {
+    throw invalid('retry_of must be a request id, as read_bot_work gives it.')
   }
   return value
 }
@@ -2395,6 +2415,7 @@ export class SessionTools {
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
     const useWorktree = worktreeArg(o)
+    const retryOf = retryOfArg(o)
 
     const callerInfo = this.deps.info(caller.sessionId)
     if (!callerInfo) throw notFound(caller.sessionId)
@@ -2443,7 +2464,11 @@ export class SessionTools {
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
+        ...(retryOf ? { retryOf } : {}),
       })
+    }
+    if (retryOf) {
+      throw new SessionToolError('invalid', 'retry_of applies only to work a Bot starts.')
     }
 
     // 防跨机环路套娃底线：派生子会话禁止再开下一跳；Bot 工作会话仅允许同机同项目开本地子会话。
@@ -2613,6 +2638,7 @@ export class SessionTools {
       serviceTier?: string
       worktree: boolean
       fromFolderWork?: true
+      retryOf?: string
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
@@ -2684,6 +2710,7 @@ export class SessionTools {
       worktree: params.worktree,
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
+      ...(params.retryOf ? { retryOf: params.retryOf } : {}),
     })
     if (outcome.status === 'failed') {
       throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')

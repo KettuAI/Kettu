@@ -534,6 +534,46 @@ export interface BotRequest {
   reconnectedAt?: number
   /** How many times its computer cut it off; it resumes on its own only after the first. */
   interruptions?: number
+  /** The first attempt's request id when this redoes earlier work (a retry or another review round). */
+  taskId?: string
+  /** Which attempt of its task this is, from 2; absent for a first attempt. */
+  attempt?: number
+  /** The later attempt that replaced this one; only the latest attempt counts as the result. */
+  supersededBy?: string
+}
+
+/** The task a request belongs to: its first attempt's id. */
+export function botTaskIdOf(request: Pick<BotRequest, 'id' | 'taskId'>): string {
+  return request.taskId ?? request.id
+}
+
+/**
+ * Splits requests into the rows a work record shows: each task's latest attempt, with the attempts
+ * it superseded under it, newest first.
+ */
+export function groupBotAttempts<T extends BotRequest>(
+  requests: readonly T[],
+): { rows: T[]; earlier: Map<string, T[]> } {
+  const byTask = new Map<string, T[]>()
+  for (const request of requests) {
+    const key = botTaskIdOf(request)
+    const list = byTask.get(key)
+    if (list) list.push(request)
+    else byTask.set(key, [request])
+  }
+  const rows: T[] = []
+  const earlier = new Map<string, T[]>()
+  for (const request of requests) {
+    const group = byTask.get(botTaskIdOf(request))!
+    const latest = group.find((item) => !item.supersededBy) ?? group[group.length - 1]!
+    if (latest.id !== request.id) continue
+    rows.push(request)
+    const rest = group
+      .filter((item) => item.id !== latest.id)
+      .sort((a, b) => (b.attempt ?? 1) - (a.attempt ?? 1))
+    if (rest.length > 0) earlier.set(request.id, rest)
+  }
+  return { rows, earlier }
 }
 
 /** Live snapshot of a target host's online state, projects, agents and load. */

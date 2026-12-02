@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  BubbleChatAddIcon,
   Clock01Icon,
   Delete02Icon,
   MoreHorizontalIcon,
@@ -13,7 +14,6 @@ import {
   PencilEdit02Icon,
   PlayIcon,
   PlugSocketIcon,
-  RefreshIcon,
   SentIcon,
   SidebarRightIcon,
   SparklesIcon,
@@ -328,6 +328,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         </NoDrag>
 
         <NoDrag className="shrink-0 gap-0.5">
+          <PanelButton
+            label={t('resetMain')}
+            disabled={resetting || !bot.mainSessionId}
+            onClick={() => void handleResetMain()}
+          >
+            <PaneIcon icon={BubbleChatAddIcon} size={15} />
+          </PanelButton>
           {archivedMainThreads.length > 0 && (
             <DropdownMenu>
               <Tooltip>
@@ -428,10 +435,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
               <DropdownMenuItem onClick={() => openBotEditor(bot.id)}>
                 <Glyph icon={PencilEdit02Icon} size={14} />
                 <span>{t('editBot')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void handleResetMain()}>
-                <Glyph icon={RefreshIcon} size={14} />
-                <span>{t('resetMain')}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem

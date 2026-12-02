@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import {
   BOT_WORKSPACE_READ_MAX_BYTES,
+  DEFAULT_BOT_LIMITS,
+  groupBotAttempts,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -4348,5 +4350,128 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     } finally {
       await rm(otherDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Bot topics and grouped retries (#3696)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let manager: BotManager
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3696-'))
+    sessions = makeFakeSessionBridge()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> =>
+        call.kind === 'list_targets' ? { ok: true, data: [] } : { ok: true, data: null },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+  })
+
+  afterEach(async () => {
+    await manager.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function makeBot() {
+    return manager.create({
+      name: 'Review Bot',
+      handle: 'rev',
+      agentId: 'claude-code',
+      roleMarkdown: 'Review pull requests.',
+      grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 5 },
+    })
+  }
+
+  function work(title: string, retryOf?: string) {
+    return {
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title,
+      prompt: title,
+      ...(retryOf ? { retryOf } : {}),
+    }
+  }
+
+  it('starts a new topic that keeps the role and the work record', async () => {
+    const bot = await makeBot()
+    const first = await manager.sendMain({ botId: bot.id, text: 'Review the open pull requests' })
+    const req = await manager.dispatch({ botId: bot.id, ...work('Review #12') })
+
+    const reset = await manager.resetMain(bot.id)
+    expect(reset.mainSessionId).toBeNull()
+    expect(sessions.archived).toContain(first.sessionId)
+    expect(reset.roleMarkdown).toContain('Review pull requests.')
+    expect((await manager.workOf(bot.id)).map((r) => r.id)).toEqual([req.id])
+
+    const second = await manager.sendMain({ botId: bot.id, text: 'Anything new?' })
+    expect(second.sessionId).not.toBe(first.sessionId)
+    expect((await manager.get(bot.id)).mainSessionId).toBe(second.sessionId)
+  })
+
+  it('groups retries under one task and marks the earlier attempts superseded', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Review #12' })
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Review #12') })
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Review #12 again', r1.id) })
+    const r3 = await manager.dispatch({ botId: bot.id, ...work('Review #12 once more', r2.id) })
+
+    const all = await manager.workOf(bot.id)
+    const byId = new Map(all.map((r) => [r.id, r]))
+    expect(byId.get(r1.id)).toMatchObject({ supersededBy: r2.id })
+    expect(byId.get(r1.id)?.attempt).toBeUndefined()
+    expect(byId.get(r2.id)).toMatchObject({ taskId: r1.id, attempt: 2, supersededBy: r3.id })
+    expect(byId.get(r3.id)).toMatchObject({ taskId: r1.id, attempt: 3 })
+    expect(byId.get(r3.id)?.supersededBy).toBeUndefined()
+
+    const { rows, earlier } = groupBotAttempts(all)
+    expect(rows.map((r) => r.id)).toEqual([r3.id])
+    expect(earlier.get(r3.id)?.map((r) => r.id)).toEqual([r2.id, r1.id])
+
+    // A late result of a superseded attempt is reported as not the result.
+    await manager.onLocalSessionUpdate({
+      sessionId: r1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const report = sessions.sent.find((s) => s.kettu && s.text.includes(r1.id))
+    expect(report?.text).toContain(`superseded by ${r2.id}; not the result`)
+
+    // The task survives a restart.
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+    })
+    await manager.load()
+    const reloaded = new Map((await manager.workOf(bot.id)).map((r) => [r.id, r]))
+    expect(reloaded.get(r2.id)).toMatchObject({ taskId: r1.id, attempt: 2, supersededBy: r3.id })
+  })
+
+  it("refuses a retry of work that is not this Bot's", async () => {
+    const bot = await makeBot()
+    await expect(
+      manager.dispatch({ botId: bot.id, ...work('Review', 'req-unknown') }),
+    ).rejects.toThrow(/retry_of/)
   })
 })
