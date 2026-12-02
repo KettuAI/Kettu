@@ -23,6 +23,7 @@ import type {
   CommandExecutionApprovalDecision,
   CommandExecutionRequestApprovalParams,
   FileChangeRequestApprovalParams,
+  JsonValue,
   McpServerElicitationRequestParams,
   PermissionsRequestApprovalParams,
   RequestId,
@@ -452,6 +453,47 @@ function elicitationStatus(answer: PermissionAnswer): ToolEntry['status'] {
   return answer === 'cancelled' ? 'cancelled' : 'completed'
 }
 
+const APPROVAL_KIND_KEY = 'codex_approval_kind'
+const APPROVAL_KIND_MCP_TOOL_CALL = 'mcp_tool_call'
+const REQUIRES_USER_INPUT_KEY = 'codex_requires_user_input'
+const PERSIST_KEY = 'persist'
+const PERSIST_SESSION = 'session'
+const PERSIST_ALWAYS = 'always'
+const TOOL_NAME_KEY = 'tool_name'
+const TOOL_TITLE_KEY = 'tool_title'
+const CANCELLATION_REASON_KEY = 'codex_approval_cancellation_reason'
+
+function elicitationMetaObject(
+  meta: JsonValue | null | undefined,
+): Record<string, JsonValue> | null {
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return null
+  return meta as Record<string, JsonValue>
+}
+
+function supportsPersistMode(
+  meta: Record<string, JsonValue> | null,
+  expected: typeof PERSIST_SESSION | typeof PERSIST_ALWAYS,
+): boolean {
+  const persist = meta?.[PERSIST_KEY]
+  if (typeof persist === 'string') return persist === expected
+  if (Array.isArray(persist)) return persist.some((value) => value === expected)
+  return false
+}
+
+/**
+ * Whether an `mcpServer/elicitation/request` is Codex's MCP tool-call approval envelope
+ * (`_meta.codex_approval_kind === 'mcp_tool_call'` with an empty form schema and no explicit
+ * user-input requirement), rather than an interactive MCP form or OAuth URL elicitation.
+ */
+export function isMcpToolCallApproval(params: McpServerElicitationRequestParams): boolean {
+  if (params.mode === 'url' || params.mode === 'openai/userVerification') return false
+  if (!isEmptySchema(params.requestedSchema)) return false
+  const meta = elicitationMetaObject(params._meta)
+  if (!meta) return false
+  if (meta[APPROVAL_KIND_KEY] !== APPROVAL_KIND_MCP_TOOL_CALL) return false
+  return meta[REQUIRES_USER_INPUT_KEY] !== true
+}
+
 /**
  * An MCP server's request: a form to fill in, a page to open, or a message to confirm. Null for a
  * form Kettu cannot show, and for a page that is not a web page, which are declined unasked.
@@ -530,25 +572,81 @@ export function elicitationApproval(
     }
   }
   const message = params.mode === 'openai/userVerification' ? params.description : params.message
+  const meta = elicitationMetaObject(params._meta)
+  const mcpToolApproval = isMcpToolCallApproval(params)
+  const toolName =
+    typeof meta?.[TOOL_NAME_KEY] === 'string' && meta[TOOL_NAME_KEY].trim() !== ''
+      ? meta[TOOL_NAME_KEY].trim()
+      : typeof meta?.[TOOL_TITLE_KEY] === 'string' && meta[TOOL_TITLE_KEY].trim() !== ''
+        ? meta[TOOL_TITLE_KEY].trim()
+        : null
+  const allowSession = supportsPersistMode(meta, PERSIST_SESSION)
+  const allowAlways = supportsPersistMode(meta, PERSIST_ALWAYS)
   const out = output()
   const entryId = mapper.tool(ctx, out, toolCallId, {
-    title: t('codex.approval.elicitationTitle', { server }),
+    title:
+      mcpToolApproval && toolName
+        ? t('codex.approval.mcpToolTitle', { server, tool: toolName })
+        : t('codex.approval.elicitationTitle', { server }),
     toolKind: 'other',
     status: 'pending',
     content: message ? [{ type: 'markdown', markdown: message }] : [],
   })
   // An MCP cancel dismisses the request without stopping the turn, so it is not ranked as a stop.
   const options: Option[] = ordered([
-    { id: 'allow_once', name: t('codex.approval.accept'), kind: 'allow_once' },
+    {
+      id: 'allow_once',
+      name: mcpToolApproval ? t('codex.approval.allowOnce') : t('codex.approval.accept'),
+      kind: 'allow_once',
+    },
+    ...(allowSession
+      ? [
+          {
+            id: 'allow_session',
+            name: t('codex.approval.allowSession'),
+            kind: 'allow_always' as const,
+          },
+        ]
+      : []),
+    ...(allowAlways
+      ? [
+          {
+            id: 'allow_always',
+            name: t('codex.approval.allowAlways'),
+            kind: 'allow_always' as const,
+          },
+        ]
+      : []),
     { id: 'decline', name: t('codex.approval.decline'), kind: 'reject_once' },
     { id: 'dismiss', name: t('codex.approval.dismiss'), kind: 'reject_once' },
   ])
   return {
     request: { toolCallId, toolEntryId: entryId, output: out, options },
     respond: (answer) => {
-      const id = answer === 'cancelled' ? 'dismiss' : answer.optionId
-      const action = id === 'allow_once' ? 'accept' : id === 'decline' ? 'decline' : 'cancel'
-      return { action, content: action === 'accept' ? {} : null, _meta: null }
+      if (answer === 'cancelled') {
+        return {
+          action: 'cancel',
+          content: null,
+          _meta: mcpToolApproval ? { [CANCELLATION_REASON_KEY]: 'interrupted' } : null,
+        }
+      }
+      if (answer.optionId === 'allow_once') {
+        return { action: 'accept', content: {}, _meta: null }
+      }
+      if (answer.optionId === 'allow_session') {
+        return { action: 'accept', content: {}, _meta: { [PERSIST_KEY]: PERSIST_SESSION } }
+      }
+      if (answer.optionId === 'allow_always') {
+        return { action: 'accept', content: {}, _meta: { [PERSIST_KEY]: PERSIST_ALWAYS } }
+      }
+      if (answer.optionId === 'decline') {
+        return { action: 'decline', content: null, _meta: null }
+      }
+      return {
+        action: 'cancel',
+        content: null,
+        _meta: mcpToolApproval ? { [CANCELLATION_REASON_KEY]: 'user' } : null,
+      }
     },
     settled: elicitationStatus,
   }

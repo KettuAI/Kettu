@@ -2069,6 +2069,141 @@ describe("an MCP server's request", () => {
     ).toEqual({ action: 'decline', content: null, _meta: null })
     expect(t.requests).toHaveLength(1)
   })
+
+  it('exposes session and always persist options for MCP tool call approvals and forwards _meta (#3328)', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    let reply: PermissionAnswer = { optionId: 'allow_session' }
+    const t = threadTarget(() => reply)
+    connection.register('thread-1', t.target)
+
+    const mcpToolApproval = {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      serverName: 'kettu',
+      mode: 'form',
+      message: 'Allow the kettu MCP server to run tool "terminal_run"?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'terminal_run',
+        tool_title: 'Run in a terminal',
+      },
+    }
+
+    const first = server.request('mcpServer/elicitation/request', mcpToolApproval)
+    expect(await first.answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'session' },
+    })
+    expect(t.requests[0]!.request.options.map((o) => [o.id, o.kind])).toEqual([
+      ['allow_once', 'allow_once'],
+      ['allow_session', 'allow_always'],
+      ['allow_always', 'allow_always'],
+      ['decline', 'reject_once'],
+      ['dismiss', 'reject_once'],
+    ])
+    expect(t.entry(`t:elicitation:${first.id}`)).toMatchObject({
+      title: 'kettu: terminal_run',
+      status: 'completed',
+    })
+
+    reply = { optionId: 'allow_always' }
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'always' },
+    })
+
+    reply = { optionId: 'dismiss' }
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'cancel',
+      content: null,
+      _meta: { codex_approval_cancellation_reason: 'user' },
+    })
+
+    reply = 'cancelled'
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'cancel',
+      content: null,
+      _meta: { codex_approval_cancellation_reason: 'interrupted' },
+    })
+  })
+
+  it('auto-approves MCP tool call approvals with session persistence in Full access while keeping interactive elicitations user-driven (#3328)', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
+    let denyPlugin = false
+    const t = threadTarget(() => ({ values: { team: 'eng', notify: false } }))
+    const target = {
+      ...t.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => (denyPlugin ? { optionId: 'decline' } : null),
+    }
+    connection.register('thread-1', target)
+
+    const mcpToolApproval = {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      serverName: 'kettu',
+      mode: 'form',
+      message: 'Allow kettu to run browser_click?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'browser_click',
+      },
+    }
+
+    const autoApproved = server.request('mcpServer/elicitation/request', mcpToolApproval)
+    expect(await autoApproved.answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'session' },
+    })
+    expect(t.requests).toHaveLength(0)
+    expect(t.entry(`t:elicitation:${autoApproved.id}`)).toMatchObject({
+      title: 'kettu: browser_click',
+      status: 'completed',
+      permission: null,
+      permissionResult: { optionId: 'allow_session', kind: 'allow_always' },
+    })
+
+    // PLUG-7: a permission plugin denying the MCP tool approval overrides Full access auto-allow.
+    denyPlugin = true
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'decline',
+      content: null,
+      _meta: null,
+    })
+    denyPlugin = false
+
+    // Real form elicitations and requests marked codex_requires_user_input still go to the user.
+    expect(await server.request('mcpServer/elicitation/request', form).answer).toEqual({
+      action: 'accept',
+      content: { team: 'eng', notify: false },
+      _meta: null,
+    })
+    expect(t.requests).toHaveLength(1)
+
+    const tUserInput = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', tUserInput.target)
+    expect(
+      await server.request('mcpServer/elicitation/request', {
+        ...mcpToolApproval,
+        _meta: { ...mcpToolApproval._meta, codex_requires_user_input: true },
+      }).answer,
+    ).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: null,
+    })
+    expect(tUserInput.requests).toHaveLength(1)
+  })
 })
 
 describe('forks', () => {

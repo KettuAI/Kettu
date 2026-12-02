@@ -935,6 +935,7 @@
     "approval": {
       "allowOnce": "允许一次",
       "allowSession": "本会话内都允许",
+      "allowAlways": "始终允许",
       "allowTurn": "这一轮内都允许",
       "allowPrefix": "始终允许 `{{command}}`",
       "allowHost": "始终允许 {{host}}",
@@ -950,6 +951,7 @@
       "write": "写入 {{path}}",
       "permissionsTitle": "更多权限",
       "elicitationTitle": "{{server}} 请求继续",
+      "mcpToolTitle": "{{server}}：{{tool}}",
       "allowEdit": "允许这次修改"
     },
     "tool": {
