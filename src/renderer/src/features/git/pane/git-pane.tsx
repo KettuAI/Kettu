@@ -1,20 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert02Icon, GitCompareIcon, Layers01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  Cancel01Icon,
+  FolderAddIcon,
+  GitCompareIcon,
+  Layers01Icon,
+  RefreshIcon,
+  Search01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { toast } from '@renderer/components/ui/toast'
+import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneContext, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import {
+  addProjectRepository,
+  cancelProjectDeepScan,
+  deepScanProjectRepositories,
   ghStateOf,
   loadProjectRepositories,
   refreshGitProject,
@@ -51,6 +63,7 @@ import { CommitsPage } from './commits-page'
 import { Note } from './pane-ui'
 import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-top'
 import { PullRequestPage } from './pr-page'
+import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 
 /**
  * The side panel's Git pane: the repository & branch switcher, where the branch stands against its
@@ -228,7 +241,8 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
       projectPath: ownerProject.path,
       activeRepoRoot,
       items: repoItems,
-      interactive: repoItems.length > 1,
+      interactive: true,
+      canDiscover: true,
     }
   }, [
     taskWorktree,
@@ -251,6 +265,13 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const running = useSessionView(sessionId ?? '')?.status === 'running'
   const textarea = useRef<HTMLTextAreaElement>(null)
   const [rescanning, setRescanning] = useState(false)
+  const [deepScanPending, setDeepScanPending] = useState(false)
+  const [cancellingDeepScan, setCancellingDeepScan] = useState(false)
+  const [pickingFolder, setPickingFolder] = useState(false)
+  const [browsingRemote, setBrowsingRemote] = useState(false)
+  const deepScanProgress = useGitStore((s) => (ownerPath ? (s.deepScan[ownerPath] ?? null) : null))
+  const isDeepScanning = deepScanPending || deepScanProgress !== null
+  const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
   const repo = !!status?.repo
   const changes = useChanges(activeRepoRoot ?? projectPath, repo)
 
@@ -275,7 +296,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const tickable = files ? committable(files).length : 0
 
   const handleEmptyRescan = async (): Promise<void> => {
-    if (!ownerPath || rescanning) return
+    if (!ownerPath || rescanning || isDeepScanning) return
     setRescanning(true)
     try {
       await rescanProjectRepositories(ownerPath)
@@ -286,11 +307,78 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
     }
   }
 
+  const handleEmptyDeepScan = async (): Promise<void> => {
+    if (!ownerPath || isDeepScanning) return
+    setDeepScanPending(true)
+    setCancellingDeepScan(false)
+    try {
+      const result = await deepScanProjectRepositories(ownerPath)
+      notifyDeepScanResult(t, result)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setDeepScanPending(false)
+      setCancellingDeepScan(false)
+    }
+  }
+
+  const handleEmptyCancelDeepScan = async (): Promise<void> => {
+    if (!ownerPath || !isDeepScanning || cancellingDeepScan) return
+    setCancellingDeepScan(true)
+    try {
+      await cancelProjectDeepScan(ownerPath)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+      setCancellingDeepScan(false)
+    }
+  }
+
+  const addEmptyChosenFolder = async (folderPath: string): Promise<void> => {
+    if (!ownerPath) return
+    setPickingFolder(true)
+    try {
+      const result = await addProjectRepository(ownerPath, folderPath)
+      if (!result.alreadyPresent) {
+        toast(
+          t('repos.folderAdded', { name: repoPathBasename(result.repositoryPath) }),
+          undefined,
+          { tone: 'success' },
+        )
+      }
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setPickingFolder(false)
+    }
+  }
+
+  const handleEmptyChooseFolder = async (): Promise<void> => {
+    if (!ownerPath || pickingFolder) return
+    if (ownerRemoteHostId !== null) {
+      setBrowsingRemote(true)
+      return
+    }
+    setPickingFolder(true)
+    try {
+      const picked = await window.kettu.dialogs.chooseRepository(hostPath(ownerPath))
+      if (!picked) return
+      await addEmptyChosenFolder(picked)
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setPickingFolder(false)
+    }
+  }
+
   const activeRepoName =
     repoContext && activeRepoRoot
       ? (repoItems.find((item) => sameRepoPath(item.root, activeRepoRoot))?.name ??
         repoPathBasename(activeRepoRoot))
       : null
+
+  const emptyProgressText = deepScanProgress
+    ? formatDeepScanProgress(t, deepScanProgress)
+    : t('repos.deepSearching', { scanned: 0, max: 500 })
 
   const body =
     activeRepoRoot === null ? (
@@ -304,22 +392,70 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
             name: ownerProject?.name ?? repoPathBasename(projectPath),
           })}
         >
-          {ownerPath && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={rescanning}
-              onClick={() => void handleEmptyRescan()}
-              className="mt-3 gap-1.5"
-            >
-              {rescanning ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                <Glyph icon={RefreshIcon} size={13} />
-              )}
-              {t('repos.rescan')}
-            </Button>
-          )}
+          {ownerPath &&
+            (isDeepScanning ? (
+              <div className="mt-3 flex flex-col items-center gap-2">
+                <div className="flex items-center gap-2 text-small text-secondary tabular">
+                  <TurnDots phase="working" className="size-3.5" />
+                  <span>{emptyProgressText}</span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-empty-cancel-deep-scan=""
+                  disabled={cancellingDeepScan}
+                  onClick={() => void handleEmptyCancelDeepScan()}
+                  className="gap-1.5"
+                >
+                  <Glyph icon={Cancel01Icon} size={13} />
+                  {t('repos.cancelSearch')}
+                </Button>
+              </div>
+            ) : (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-empty-deep-scan=""
+                  disabled={rescanning || pickingFolder}
+                  onClick={() => void handleEmptyDeepScan()}
+                  className="gap-1.5"
+                >
+                  <Glyph icon={Search01Icon} size={13} />
+                  {t('repos.deepSearch')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-empty-choose-folder=""
+                  disabled={rescanning || pickingFolder}
+                  onClick={() => void handleEmptyChooseFolder()}
+                  className="gap-1.5"
+                >
+                  {pickingFolder ? (
+                    <TurnDots phase="working" className="size-3.5" />
+                  ) : (
+                    <Glyph icon={FolderAddIcon} size={13} />
+                  )}
+                  {t('repos.chooseFolder')}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-empty-rescan=""
+                  disabled={rescanning || pickingFolder}
+                  onClick={() => void handleEmptyRescan()}
+                  className="gap-1.5"
+                >
+                  {rescanning ? (
+                    <TurnDots phase="working" className="size-3.5" />
+                  ) : (
+                    <Glyph icon={RefreshIcon} size={13} />
+                  )}
+                  {t('repos.rescan')}
+                </Button>
+              </div>
+            ))}
         </PaneEmpty>
       )
     ) : !status ? (
@@ -407,6 +543,19 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
           </Tabs>
         )}
       </PaneBody>
+      {ownerRemoteHostId !== null && ownerPath && (
+        <HostFolderDialog
+          hostId={ownerRemoteHostId}
+          initialFolder={hostPath(ownerPath)}
+          open={browsingRemote}
+          onOpenChange={setBrowsingRemote}
+          pickOnly
+          onOpened={(openedPath) => {
+            setBrowsingRemote(false)
+            void addEmptyChosenFolder(openedPath)
+          }}
+        />
+      )}
     </LinkSessionContext>
   )
 }

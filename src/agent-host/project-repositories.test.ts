@@ -4,14 +4,18 @@ import { describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { createExec } from './git/exec'
 import {
+  DEEP_DISCOVERY_MAX_DEPTH,
+  DEEP_DISCOVERY_MAX_DIRS,
+  deepDiscoverRepositories,
   discoverCodeWorkspaceSuggestions,
   discoverRepositories,
   MAX_DISCOVERED_REPOSITORIES,
   normalizeRepositoryPath,
+  type DeepDiscoverProgress,
   type WatchFolder,
 } from './project-repositories'
 import { Projects } from './projects'
-import type { JsonFile, ProjectsFile } from './storage'
+import { parseProjectsFile, type JsonFile, type ProjectsFile } from './storage'
 import { tempFolder } from './testing/temp'
 
 const PLATFORM: Platform = process.platform === 'win32' ? 'win32' : 'darwin'
@@ -342,6 +346,295 @@ describe('.code-workspace suggestions', () => {
     expect(updated.suggestedFolders?.map((item) => item.path)).toEqual([externalDocs, alreadyAdded])
     expect((await projects.matchOpen(externalApi)).path).toBe(projectDir)
     expect(projects.terminalPaths()).toContain(externalApi)
+    projects.dispose()
+  })
+})
+
+describe('deepDiscoverRepositories (#3434)', () => {
+  it('discovers nested repos up to depth 6 while skipping depth 7, artifact dirs, dot dirs, symlinks, git files, and repos inside repos', async () => {
+    expect(DEEP_DISCOVERY_MAX_DEPTH).toBe(6)
+    expect(DEEP_DISCOVERY_MAX_DIRS).toBe(500)
+
+    const base = await realpath(await tempFolder('kettu-deep-discover-'))
+    const project = path.join(base, 'workspace')
+    const external = path.join(base, 'external-repo')
+    await mkdir(project, { recursive: true })
+    await makeRepo(external)
+
+    // Depth 1, 2, 3, and 6 should be discovered.
+    await makeRepo(path.join(project, 'api'))
+    await makeRepo(path.join(project, 'packages', 'web'))
+    await makeRepo(path.join(project, 'packages', 'nested', 'too-deep'))
+    await makeRepo(path.join(project, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6-repo'))
+    // Depth 7 exceeds the depth 6 ceiling.
+    await makeRepo(path.join(project, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6-plain', 'd7-repo'))
+    // Nested repo inside an already discovered repo must not be descended into.
+    await makeRepo(path.join(project, 'api', 'fixtures', 'nested-in-repo'))
+    // Ignored artifact/dependency directories, dot directories, symlinks, and .git files.
+    await makeRepo(path.join(project, 'node_modules', 'dep-repo'))
+    await makeRepo(path.join(project, 'dist', 'bundle-repo'))
+    await makeRepo(path.join(project, 'build', 'artifact-repo'))
+    await makeRepo(path.join(project, 'target', 'rust-repo'))
+    await makeRepo(path.join(project, 'vendor', 'lib-repo'))
+    await makeRepo(path.join(project, 'coverage', 'cov-repo'))
+    await makeRepo(path.join(project, '__pycache__', 'py-repo'))
+    await makeRepo(path.join(project, 'Pods', 'ios-pod'))
+    await makeRepo(path.join(project, 'DerivedData', 'xcode-repo'))
+    await makeRepo(path.join(project, '.hidden', 'secret-repo'))
+    await makeGitFileRepo(path.join(project, 'packages', 'nested', 'linked-wt'))
+    await symlink(external, path.join(project, 'packages', 'nested', 'symlink-repo'))
+
+    const progress: DeepDiscoverProgress[] = []
+    const result = await deepDiscoverRepositories(project, {
+      platform: PLATFORM,
+      onProgress: (p) => progress.push(p),
+    })
+
+    expect(result.cancelled).toBe(false)
+    expect(result.truncated).toBe(false)
+    expect(result.repositories).toEqual([
+      'api',
+      'd1/d2/d3/d4/d5/d6-repo',
+      'packages/nested/too-deep',
+      'packages/web',
+    ])
+    expect(progress.length).toBeGreaterThanOrEqual(2)
+    expect(progress[0]?.scannedDirs).toBe(0)
+    expect(progress.at(-1)?.foundCount).toBe(4)
+  })
+
+  it('enforces maxDirs cap using breadth-first traversal and reports truncation', async () => {
+    const base = await realpath(await tempFolder('kettu-deep-cap-'))
+    const project = path.join(base, 'workspace')
+    await mkdir(project, { recursive: true })
+    // Create 12 first-level directories plus a deeper nested repo; maxDirs = 5 caps traversal.
+    for (let i = 1; i <= 12; i++) {
+      await mkdir(path.join(project, `dir-${String(i).padStart(2, '0')}`), { recursive: true })
+    }
+    await makeRepo(path.join(project, 'dir-01', 'nested', 'deep-repo'))
+
+    const result = await deepDiscoverRepositories(project, {
+      platform: PLATFORM,
+      maxDirs: 5,
+    })
+
+    expect(result.cancelled).toBe(false)
+    expect(result.scannedDirs).toBe(5)
+    expect(result.maxDirs).toBe(5)
+    expect(result.truncated).toBe(true)
+  })
+
+  it('stops promptly when cancelled via AbortSignal', async () => {
+    const base = await realpath(await tempFolder('kettu-deep-cancel-'))
+    const project = path.join(base, 'workspace')
+    await mkdir(project, { recursive: true })
+    for (let i = 0; i < 30; i++) {
+      await makeRepo(path.join(project, `g-${String(i).padStart(2, '0')}`, 'sub', 'repo'))
+    }
+
+    const controller = new AbortController()
+    const result = await deepDiscoverRepositories(project, {
+      platform: PLATFORM,
+      signal: controller.signal,
+      onProgress: (p) => {
+        if (p.scannedDirs > 0) controller.abort()
+      },
+    })
+
+    expect(result.cancelled).toBe(true)
+    expect(result.repositories).toEqual([])
+    expect(result.scannedDirs).toBeLessThan(90)
+  })
+})
+
+describe('Projects deep scan, manual repository selection, persistence and boundaries (#3434)', () => {
+  it('persists deep-discovered and manually added repositories across reloads without slowing default shallow scans', async () => {
+    const base = await realpath(await tempFolder('kettu-deep-persist-'))
+    const projectDir = path.join(base, 'workspace')
+    const addedFolder = path.join(base, 'sibling-workspace')
+    const outsideRepo = path.join(base, 'outside-repo')
+    await mkdir(projectDir, { recursive: true })
+    await mkdir(addedFolder, { recursive: true })
+    await makeRepo(outsideRepo)
+
+    const shallowRepo = path.join(projectDir, 'api')
+    const deepRepo = path.join(projectDir, 'packages', 'nested', 'too-deep')
+    const deepRepoSub = path.join(deepRepo, 'src')
+    const veryDeepRepo = path.join(
+      projectDir,
+      'l1',
+      'l2',
+      'l3',
+      'l4',
+      'l5',
+      'l6',
+      'l7',
+      'manual-only',
+    )
+    const plainDir = path.join(projectDir, 'packages', 'nested', 'plain')
+    const symlinkEscape = path.join(projectDir, 'packages', 'escape')
+    const addedDeepRepo = path.join(addedFolder, 'courses', '2026', 'lab-1')
+
+    await makeRepo(shallowRepo)
+    await makeRepo(deepRepo)
+    await mkdir(deepRepoSub, { recursive: true })
+    await makeRepo(veryDeepRepo)
+    await mkdir(plainDir, { recursive: true })
+    await symlink(outsideRepo, symlinkEscape)
+    await makeRepo(addedDeepRepo)
+
+    const store = memoryFile()
+    const makeProjects = () =>
+      new Projects({
+        file: store.file,
+        platform: PLATFORM,
+        watchFolder: () => ({ close() {} }),
+      })
+
+    const projects = makeProjects()
+    await projects.load()
+    const created = await projects.add(projectDir)
+    // Default shallow scan only finds the top 2 levels.
+    expect(created.repositories?.map((r) => r.path)).toEqual([projectDir, shallowRepo])
+    await expect(projects.matchOpen(deepRepo)).rejects.toMatchObject({ code: 'not_found' })
+
+    // Run on-demand deep scan: discovers depth 3 (but not depth 8) and persists it.
+    const progressEvents: number[] = []
+    const deepResult = await projects.deepScan(projects.matchPrimary(projectDir), {
+      scanId: 'scan-1',
+      onProgress: (p) => progressEvents.push(p.scannedDirs),
+    })
+    expect(deepResult.cancelled).toBe(false)
+    expect(deepResult.added).toEqual([deepRepo])
+    expect(progressEvents.length).toBeGreaterThanOrEqual(2)
+    expect(deepResult.project.repositories?.map((r) => r.path)).toContain(deepRepo)
+    expect(deepResult.project.repositories?.map((r) => r.path)).not.toContain(veryDeepRepo)
+    expect(store.current().projects[0]?.rememberedRepositories).toEqual([
+      'packages/nested/too-deep',
+    ])
+
+    // Security boundaries allow the remembered deep repo root, never its subfolder or unremembered repos.
+    expect((await projects.matchOpen(deepRepo)).path).toBe(projectDir)
+    await expect(projects.matchOpen(deepRepoSub)).rejects.toMatchObject({ code: 'not_found' })
+    await expect(projects.matchOpen(veryDeepRepo)).rejects.toMatchObject({ code: 'not_found' })
+    expect(projects.terminalPaths()).toContain(deepRepo)
+    expect(projects.terminalPaths()).not.toContain(veryDeepRepo)
+
+    // Manually choose the depth-8 repo inside the project.
+    const manual = await projects.addRepository(projects.matchPrimary(projectDir), veryDeepRepo)
+    expect(manual.alreadyPresent).toBe(false)
+    expect(manual.repositoryPath).toBe(veryDeepRepo)
+    expect(manual.project.repositories?.map((r) => r.path)).toContain(veryDeepRepo)
+    expect((await projects.matchOpen(veryDeepRepo)).path).toBe(projectDir)
+
+    // Re-selecting an existing repo succeeds cleanly with alreadyPresent: true.
+    const repeat = await projects.addRepository(projects.matchPrimary(projectDir), veryDeepRepo)
+    expect(repeat.alreadyPresent).toBe(true)
+
+    // Reject repos outside the project, symlink escapes, plain non-git folders, and repo subfolders.
+    await expect(
+      projects.addRepository(projects.matchPrimary(projectDir), outsideRepo),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      projects.addRepository(projects.matchPrimary(projectDir), symlinkEscape),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      projects.addRepository(projects.matchPrimary(projectDir), plainDir),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      projects.addRepository(projects.matchPrimary(projectDir), deepRepoSub),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    // Attach an additional source folder and manually add a deep repo inside it.
+    await projects.update(projects.matchPrimary(projectDir), {
+      folders: [projectDir, addedFolder],
+    })
+    const inAdded = await projects.addRepository(projects.matchPrimary(projectDir), addedDeepRepo)
+    expect(inAdded.alreadyPresent).toBe(false)
+    expect(inAdded.repositoryPath).toBe(addedDeepRepo)
+    expect(inAdded.project.repositories).toContainEqual({
+      path: addedDeepRepo,
+      name: 'lab-1',
+      source: 'added',
+      git: true,
+    })
+    expect((await projects.matchOpen(addedDeepRepo)).path).toBe(projectDir)
+    expect(projects.terminalPaths()).toContain(addedDeepRepo)
+
+    // Round-trip through parseProjectsFile and reload a fresh Projects instance.
+    const parsed = parseProjectsFile(
+      JSON.parse(JSON.stringify(store.current())) as Record<string, unknown>,
+    )
+    expect(typeof parsed).not.toBe('string')
+    const persistedStore = memoryFile(parsed as ProjectsFile)
+    const reloaded = new Projects({
+      file: persistedStore.file,
+      platform: PLATFORM,
+      watchFolder: () => ({ close() {} }),
+    })
+    await reloaded.load()
+    const listed = await reloaded.listScanned()
+    expect(listed[0]?.repositories?.map((r) => r.path)).toEqual(
+      expect.arrayContaining([projectDir, shallowRepo, deepRepo, veryDeepRepo, addedDeepRepo]),
+    )
+    expect((await reloaded.matchOpen(deepRepo)).path).toBe(projectDir)
+    expect((await reloaded.matchOpen(veryDeepRepo)).path).toBe(projectDir)
+    expect((await reloaded.matchOpen(addedDeepRepo)).path).toBe(projectDir)
+
+    // Ignoring a remembered repo hides it and removes open authorization; re-selecting restores it.
+    await reloaded.update(reloaded.matchPrimary(projectDir), {
+      ignoreRepositories: ['packages/nested/too-deep'],
+    })
+    await expect(reloaded.matchOpen(deepRepo)).rejects.toMatchObject({ code: 'not_found' })
+    const restored = await reloaded.addRepository(reloaded.matchPrimary(projectDir), deepRepo)
+    expect(restored.project.ignoreRepositories).toBeUndefined()
+    expect((await reloaded.matchOpen(deepRepo)).path).toBe(projectDir)
+
+    // Removing the added folder immediately drops remembered repos scoped under that folder.
+    await reloaded.update(reloaded.matchPrimary(projectDir), { folders: [projectDir] })
+    await expect(reloaded.matchOpen(addedDeepRepo)).rejects.toMatchObject({ code: 'not_found' })
+    expect(persistedStore.current().projects[0]?.rememberedRepositories).not.toContain(
+      addedDeepRepo,
+    )
+
+    projects.dispose()
+    reloaded.dispose()
+  })
+
+  it('supports cancelling an active project deepScan without mutating remembered repositories', async () => {
+    const base = await realpath(await tempFolder('kettu-projects-cancel-'))
+    const projectDir = path.join(base, 'workspace')
+    await mkdir(projectDir, { recursive: true })
+    for (let i = 0; i < 25; i++) {
+      await makeRepo(path.join(projectDir, `group-${String(i).padStart(2, '0')}`, 'nested', 'repo'))
+    }
+
+    const store = memoryFile()
+    const projects = new Projects({
+      file: store.file,
+      platform: PLATFORM,
+      watchFolder: () => ({ close() {} }),
+    })
+    await projects.load()
+    await projects.add(projectDir)
+
+    const record = projects.matchPrimary(projectDir)
+    let triggeredCancel = false
+    const result = await projects.deepScan(record, {
+      scanId: 'cancel-me',
+      onProgress: (p) => {
+        if (!p.done && !triggeredCancel && p.scannedDirs > 0) {
+          triggeredCancel = true
+          expect(projects.cancelDeepScan(record, 'wrong-id')).toEqual({ cancelled: false })
+          expect(projects.cancelDeepScan(record, 'cancel-me')).toEqual({ cancelled: true })
+        }
+      },
+    })
+
+    expect(triggeredCancel).toBe(true)
+    expect(result.cancelled).toBe(true)
+    expect(result.added).toEqual([])
+    expect(store.current().projects[0]?.rememberedRepositories).toBeUndefined()
     projects.dispose()
   })
 })

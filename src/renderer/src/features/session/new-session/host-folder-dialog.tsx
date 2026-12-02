@@ -91,6 +91,7 @@ export function HostFolderDialog({
   onOpened,
   onNoProject,
   pickOnly = false,
+  initialFolder,
 }: {
   hostId: string | null
   open: boolean
@@ -101,6 +102,8 @@ export function HostFolderDialog({
   onNoProject?: () => void
   /** When true, returns the selected folder without registering it as a separate project. */
   pickOnly?: boolean
+  /** Optional starting directory path on the remote host instead of the home folder. */
+  initialFolder?: string
 }) {
   // The dialog opens on the folder list, so the arrows work at once.
   const list = useRef<HTMLDivElement>(null)
@@ -114,12 +117,13 @@ export function HostFolderDialog({
         {hostId && (
           <HostScopeContext.Provider value={hostScope(hostId)}>
             <Browser
-              key={hostId}
+              key={`${hostId}:${initialFolder ?? ''}`}
               hostId={hostId}
               list={list}
               onOpened={onOpened}
               onNoProject={onNoProject}
               pickOnly={pickOnly}
+              initialFolder={initialFolder}
             />
           </HostScopeContext.Provider>
         )}
@@ -134,12 +138,14 @@ function Browser({
   onOpened,
   onNoProject,
   pickOnly,
+  initialFolder,
 }: {
   hostId: string
   list: RefObject<HTMLDivElement | null>
   onOpened: (path: string) => void
   onNoProject?: () => void
   pickOnly: boolean
+  initialFolder?: string
 }) {
   const { t } = useTranslation(['session', 'common'])
   const host = useOtherHost(hostId)
@@ -151,7 +157,7 @@ function Browser({
   const supportsMkdir = useHostHas('mkdir') !== false
   const listId = useId()
   // The home folder, as `~` until the host's answer says where it is.
-  const [folder, setFolder] = useState(() => homeStart(platform))
+  const [folder, setFolder] = useState(() => initialFolder || homeStart(platform))
   const [read, setRead] = useState<Read | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState<string | null>(null)

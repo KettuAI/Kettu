@@ -2022,7 +2022,10 @@
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
     "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
-    "nameTooLong": "项目名称最多 {{max}} 个字符"
+    "nameTooLong": "项目名称最多 {{max}} 个字符",
+    "repositoryOutsideProject": "请选择当前项目内的文件夹",
+    "repositoryNotGit": "{{path}} 不是 Git 仓库",
+    "tooManyRepositories": "单个项目最多记住 {{max}} 个深层子仓库"
   },
   "paths": {
     "alreadyExists": "这里已经存在名为“{{name}}”的文件夹或文件",
