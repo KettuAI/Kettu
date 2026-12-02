@@ -971,7 +971,8 @@
     },
     "groups": {
       "list": "On this computer",
-      "list_web": "On {{host}}"
+      "list_web": "On {{host}}",
+      "sessions": "Sessions & runtime"
     },
     "plan": "Plan",
     "loginMethod": "Login method",

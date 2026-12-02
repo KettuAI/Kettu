@@ -78,13 +78,7 @@ import { formatShortcut, hostPlatform, isMac, isWeb, isWindows } from '@renderer
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import {
-  agentName,
-  isInstalled,
-  menuAgents,
-  usableAgents,
-  useAgentsStore,
-} from '@renderer/stores/agents'
+import { agentName, isInstalled, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
@@ -157,9 +151,10 @@ export function Language() {
 
 export function DefaultAgent() {
   const { t } = useTranslation('settings')
+  const { hostId, useAgentsStore: useScopedAgentsStore } = useHostScope()
   const value = useSettings().general.defaultAgent
   // The fake agent is a development tool, not a choice for everyday use.
-  const agents = useAgentsStore(
+  const agents = useScopedAgentsStore(
     useShallow((s) => usableAgents(s.order, s.byId).filter((a) => a.id !== 'fake-agent')),
   )
   const [apply, error] = useApply()
@@ -171,7 +166,7 @@ export function DefaultAgent() {
       return {
         value: agent.id as string,
         label: agent.name,
-        icon: <AgentMark agent={agent.id} className="size-4" />,
+        icon: <AgentMark agent={agent.id} hostId={hostId} className="size-4" />,
         disabled: !!reason || off,
         hint: reason ? shortLabel(reason) : off ? t('agents.turnedOff') : undefined,
       }

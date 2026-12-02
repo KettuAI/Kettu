@@ -58,6 +58,7 @@ import type { RemoteStatus } from './status'
  */
 export const HOST_SETTING_KEYS = {
   general: [
+    'defaultAgent',
     'sessionTitles',
     'promptSuggestions',
     'continueAfterLimit',
@@ -99,6 +100,8 @@ export interface HostSettingsPart {
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
   > & {
+    /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
+    defaultAgent?: SettingsFile['general']['defaultAgent']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
   }
@@ -325,6 +328,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.general = {
         ...own,
         ...hostGeneral,
+        defaultAgent:
+          hostGeneral.defaultAgent !== undefined
+            ? hostGeneral.defaultAgent
+            : DEFAULT_SETTINGS.general.defaultAgent,
         lightModel: hostGeneral.lightModel
           ? structuredClone(hostGeneral.lightModel)
           : structuredClone(DEFAULT_SETTINGS.general.lightModel),

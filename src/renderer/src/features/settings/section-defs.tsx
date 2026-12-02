@@ -250,12 +250,6 @@ export function useGeneralSection(): SectionDef {
         render: () => <RunningSend />,
       },
       {
-        id: 'default-agent',
-        setting: 'general.default-agent',
-        group: sessions,
-        render: () => <DefaultAgent />,
-      },
-      {
         id: 'new-session-list',
         setting: 'general.new-session-list',
         group: sessions,
@@ -275,52 +269,6 @@ export function useGeneralSection(): SectionDef {
         group: sessions,
         render: () => (
           <GeneralSwitch field="confirmQuitWhileRunning" label={t('general.confirmQuit.name')} />
-        ),
-      },
-      {
-        id: 'session-titles',
-        setting: 'general.session-titles',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />
-        ),
-      },
-      {
-        id: 'continue-after-limit',
-        setting: 'general.continue-after-limit',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="continueAfterLimit" label={t('general.continueAfterLimit.name')} />
-        ),
-      },
-      {
-        id: 'prompt-suggestions',
-        setting: 'general.prompt-suggestions',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
-        ),
-      },
-      {
-        id: 'agent-passwords',
-        setting: 'general.agent-passwords',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
-        ),
-      },
-      {
-        id: 'light-model',
-        setting: 'general.light-model',
-        group: sessions,
-        render: () => <LightModelChoice label={t('general.lightModel.name')} />,
-      },
-      {
-        id: 'thinking-translation-model',
-        setting: 'general.thinking-translation-model',
-        group: sessions,
-        render: () => (
-          <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
         ),
       },
       {
@@ -825,6 +773,59 @@ export function useAgentsSection(): SectionDef {
   const onHost = useHostContext()
   const { useAgentsStore } = useHostScope()
   const agents = useAgentsStore(useShallow((s) => usableAgents(s.order, s.byId)))
+  const sessions = group('sessions', t('agents.groups.sessions'))
+  const sessionRows: RowDef[] = [
+    {
+      id: 'default-agent',
+      setting: 'general.default-agent',
+      group: sessions,
+      render: () => <DefaultAgent />,
+    },
+    {
+      id: 'session-titles',
+      setting: 'general.session-titles',
+      group: sessions,
+      render: () => <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />,
+    },
+    {
+      id: 'continue-after-limit',
+      setting: 'general.continue-after-limit',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="continueAfterLimit" label={t('general.continueAfterLimit.name')} />
+      ),
+    },
+    {
+      id: 'prompt-suggestions',
+      setting: 'general.prompt-suggestions',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
+      ),
+    },
+    {
+      id: 'agent-passwords',
+      setting: 'general.agent-passwords',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
+      ),
+    },
+    {
+      id: 'light-model',
+      setting: 'general.light-model',
+      group: sessions,
+      render: () => <LightModelChoice label={t('general.lightModel.name')} />,
+    },
+    {
+      id: 'thinking-translation-model',
+      setting: 'general.thinking-translation-model',
+      group: sessions,
+      render: () => (
+        <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+      ),
+    },
+  ]
   const idleRows = useIdleSessionRows()
   const startedRows = useStartedSessionRows()
   const workflowRows = useWorkflowRows()
@@ -890,6 +891,7 @@ export function useAgentsSection(): SectionDef {
               render: () => null,
             },
           ] satisfies RowDef[])),
+      ...sessionRows,
       ...idleRows,
       ...startedRows,
       ...workflowRows,
