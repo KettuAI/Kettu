@@ -45,6 +45,7 @@ vi.mock('@renderer/features/session/composer/attachments', () => ({
 vi.mock('@renderer/features/split/layout', () => ({ allPanes: () => [] }))
 vi.mock('@renderer/features/marketplace/plugin-landing', () => ({ openCatalogRow: vi.fn() }))
 vi.mock('@renderer/lib/host', () => ({
+  botHost: () => null,
   errorMessage: String,
   forgetSessionHost: vi.fn(),
   host: vi.fn(() => Promise.resolve()),
@@ -164,6 +165,9 @@ vi.mock('@renderer/stores/projects', () => ({
   },
 }))
 vi.mock('@renderer/stores/bots', () => ({
+  botsHostClosed: vi.fn(),
+  botsHostOpened: vi.fn(),
+  followBotHosts: vi.fn(),
   useBotsStore: {
     getState: () => ({
       byId: {},
@@ -225,6 +229,7 @@ vi.mock('@renderer/stores/host-scope', () => ({
 vi.mock('@renderer/stores/hosts', () => ({
   initHosts: vi.fn(),
   loadHosts: vi.fn(() => Promise.resolve()),
+  otherHosts: () => [],
   useHostsStore: { getState: () => ({ status: null }), subscribe: vi.fn() },
 }))
 vi.mock('@renderer/stores/remote', () => ({ initRemote: vi.fn(() => Promise.resolve()) }))

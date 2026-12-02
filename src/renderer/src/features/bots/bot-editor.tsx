@@ -162,12 +162,17 @@ function LimitStepper({
 export default function BotEditorPage({
   botId,
   example,
+  hostId: newBotHost = null,
 }: {
   botId: string | null
   example?: BotExampleId | null
+  /** The host a new Bot is made on, null being this computer. */
+  hostId?: string | null
 }) {
   const { t } = useTranslation('bots')
   const existing = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
+  // Everything of a Bot is read from and kept on its home host.
+  const home = useBotsStore((s) => (botId ? (s.homes[botId] ?? null) : newBotHost))
   const targets = useBotsStore((s) => s.targets)
   const requestsById = useBotsStore((s) => s.requestsById)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
@@ -269,8 +274,8 @@ export default function BotEditorPage({
   const showCustomModelInput = customModelMode || (Boolean(model) && !selectedModelChoice)
 
   useEffect(() => {
-    void refreshTargets()
-  }, [refreshTargets])
+    void refreshTargets(home)
+  }, [refreshTargets, home])
 
   const leaveEditor = () => {
     if (existing) openBot(existing.id)
@@ -421,7 +426,7 @@ export default function BotEditorPage({
       return next
     })
     try {
-      const checked = await checkFolder(hostId, trimmed)
+      const checked = await checkFolder(hostId, trimmed, home)
       if (!checked.ok) {
         setFolderErrors((prev) => ({
           ...prev,
@@ -555,20 +560,23 @@ export default function BotEditorPage({
             limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
             roleMarkdown,
           })
-        : await createBot({
-            name: name.trim(),
-            handle: finalHandle,
-            description: description.trim(),
-            avatar: payloadAvatar,
-            agentId,
-            model: submittedModel || null,
-            authorizedHosts,
-            unassignedTargetPolicy,
-            scope,
-            ...(ownerPermissionMode !== null ? { ownerPermissionMode } : {}),
-            limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
-            roleMarkdown,
-          })
+        : await createBot(
+            {
+              name: name.trim(),
+              handle: finalHandle,
+              description: description.trim(),
+              avatar: payloadAvatar,
+              agentId,
+              model: submittedModel || null,
+              authorizedHosts,
+              unassignedTargetPolicy,
+              scope,
+              ...(ownerPermissionMode !== null ? { ownerPermissionMode } : {}),
+              limits: { maxConcurrent, maxDaily, timeLimitMinutes, maxUnattendedRounds },
+              roleMarkdown,
+            },
+            home,
+          )
       if (pendingUpload) {
         savedBot = await uploadAvatar(savedBot.id, pendingUpload.mimeType, pendingUpload.dataBase64)
       }

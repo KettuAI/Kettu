@@ -62,7 +62,13 @@ type PageView =
   | { kind: 'routine'; routineId: string | null; example?: RoutineExampleId }
   // Bot workbench and create/edit configuration screens.
   | { kind: 'bot'; botId: string }
-  | { kind: 'bot-edit'; botId: string | null; example?: BotExampleId }
+  | {
+      kind: 'bot-edit'
+      botId: string | null
+      example?: BotExampleId
+      /** The host a new Bot is made on, null being this computer. */
+      hostId?: string | null
+    }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
   // The Marketplace, opened from the sidebar: its directory on a tab, or with `item`, the listing
@@ -313,6 +319,11 @@ interface ViewStore {
    * then. It is this window's, since each computer connects to hosts of its own.
    */
   hostOrder: string[]
+  /**
+   * The order the user dragged each host's Bots into, by the host's id or `THIS_COMPUTER`; kept on
+   * this device, like the hosts' order.
+   */
+  botOrder: Record<string, string[]>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
   expandedParents: Record<string, boolean>
   /** Groups whose every row shows, past the first few; by the group's key. Not persisted. */
@@ -371,6 +382,7 @@ interface Persisted {
   collapsedProjects: Record<string, true>
   hostFilter?: string | null
   hostOrder?: string[]
+  botOrder?: Record<string, string[]>
   expandedParents: Record<string, boolean>
   showFinishedSubagents?: boolean
   /** Per panel; the per-project `sidePane` of earlier versions is not read. */
@@ -423,6 +435,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   hostOrder: Array.isArray(saved.hostOrder)
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
     : [],
+  botOrder: savedBotOrder(saved.botOrder),
   expandedParents: saved.expandedParents ?? {},
   allRowsShown: {},
   showFinishedSubagents: saved.showFinishedSubagents === true,
@@ -642,6 +655,16 @@ function savedArrange(saved: Persisted['artifactsDisplay']): ArtifactArrange {
   return saved?.sort === 'name' ? 'name' : 'recent'
 }
 
+function savedBotOrder(value: unknown): Record<string, string[]> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).map(([host, ids]) => [
+      host,
+      Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+    ]),
+  )
+}
+
 function remembered<T>(panels: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(panels).slice(-REMEMBERED_PANELS))
 }
@@ -657,6 +680,7 @@ useViewStore.subscribe((state) => {
       collapsedProjects: state.collapsedProjects,
       hostFilter: state.hostFilter,
       hostOrder: state.hostOrder,
+      botOrder: state.botOrder,
       expandedParents: state.expandedParents,
       showFinishedSubagents: state.showFinishedSubagents,
       sidePanes: remembered(state.sidePane),
@@ -1164,14 +1188,23 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
   else open()
 }
 
-/** Opens the Bot create/edit view (botId === null creates a new Bot). */
+/** Opens the Bot create/edit view (botId === null creates a new Bot, on `hostId` when given). */
 export function openBotEditor(
   botId: string | null,
-  { replace = false, example }: { replace?: boolean; example?: BotExampleId } = {},
+  {
+    replace = false,
+    example,
+    hostId = null,
+  }: { replace?: boolean; example?: BotExampleId; hostId?: string | null } = {},
 ): void {
   const open = () =>
     useViewStore.setState((s) => ({
-      main: example ? { kind: 'bot-edit', botId, example } : { kind: 'bot-edit', botId },
+      main: {
+        kind: 'bot-edit',
+        botId,
+        ...(example ? { example } : {}),
+        ...(botId === null && hostId !== null ? { hostId } : {}),
+      },
       settings: { ...s.settings, open: false },
     }))
   if (replace) inPlace(open)
@@ -2637,7 +2670,7 @@ export function viewKey(view: HistoryView): string {
     case 'bot':
       return `bot:${view.botId}`
     case 'bot-edit':
-      return `bot-edit:${view.botId ?? view.example ?? 'new'}`
+      return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}`
     case 'artifacts':
       return view.deleted ? 'artifacts:deleted' : 'artifacts'
     case 'marketplace': {

@@ -39,6 +39,7 @@ function lookup(
 
 const mockBotsState = {
   byId: {} as Record<string, BotView>,
+  homes: {} as Record<string, string | null>,
   requestsById: {},
   channels: [],
   targets: [] as BotHostTarget[],
@@ -620,7 +621,7 @@ describe('Bot extra folders UI interactions (#3472)', () => {
     })
     await vi.waitFor(() => {
       expect(openProjectMock).toHaveBeenCalledTimes(1)
-      expect(mockBotsState.checkFolder).toHaveBeenCalledWith(null, '/Users/dev/Archive')
+      expect(mockBotsState.checkFolder).toHaveBeenCalledWith(null, '/Users/dev/Archive', null)
       expect(container.textContent).toContain('/Users/dev/Archive')
     })
 
