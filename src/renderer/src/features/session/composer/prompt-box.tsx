@@ -716,7 +716,7 @@ export function PromptBox({
                     ? (hashListing.repos?.length ?? 0) > 1
                       ? 'w-[440px] max-w-(--available-width)'
                       : 'w-96 max-w-(--available-width)'
-                    : 'w-85 max-w-(--available-width)',
+                    : 'w-[540px] max-w-(--available-width)',
               )}
             >
               {hashListing ? (
