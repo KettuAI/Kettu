@@ -249,6 +249,13 @@ export interface ArtifactFrameFailedEvent {
   status: number
 }
 
+/** A frame the app's page holds on an artifact origin loaded another page, as a link in it led. */
+export interface ArtifactNavigatedEvent {
+  origin: string
+  /** The address the frame loaded. */
+  url: string
+}
+
 /** A page on an artifact origin the window opened reported a pick; the page's data, checked. */
 export interface ArtifactSelectedEvent {
   origin: string // as `artifact:open` gave it, without the path
@@ -697,6 +704,7 @@ export interface IpcEventContract {
   'artifact:blocked': ArtifactBlockedEvent
   'artifact:stopped': ArtifactStoppedEvent
   'artifact:frame-failed': ArtifactFrameFailedEvent
+  'artifact:navigated': ArtifactNavigatedEvent
   'artifact:selected': ArtifactSelectedEvent
   'artifact:page-error': ArtifactPageErrorEvent
   'account:changed': AccountStatus
@@ -858,6 +866,8 @@ export interface KettuApi {
     onBlocked(listener: (event: ArtifactBlockedEvent) => void): () => void
     onStopped(listener: (event: ArtifactStoppedEvent) => void): () => void
     onFrameFailed(listener: (event: ArtifactFrameFailedEvent) => void): () => void
+    /** A page the app's own frames loaded, as a link in an artifact's page led. */
+    onNavigated(listener: (event: ArtifactNavigatedEvent) => void): () => void
     /** A page's pick, from a frame of an origin this window opened. */
     onSelected(listener: (event: ArtifactSelectedEvent) => void): () => void
     /** The errors of the pages' own scripts in frames of the origins this window opened. */

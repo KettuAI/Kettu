@@ -39,6 +39,8 @@ export interface ViewerState {
   page: string | null
   /** The frame opened at reading size, by its id; for a canvas of one file, its page index. */
   opened: string | null
+  /** A web page's HTML file on screen, kept across reloads and new versions; null for its entry. */
+  file: string | null
   /** The frames selected on the canvas. */
   selection: readonly string[]
   pagesFilter: PagesFilter
@@ -53,6 +55,7 @@ export const VIEWER_DEFAULTS: ViewerState = {
   version: null,
   page: null,
   opened: null,
+  file: null,
   selection: [],
   pagesFilter: 'all',
   fit: 'auto',

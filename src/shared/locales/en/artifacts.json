@@ -319,7 +319,9 @@
     },
     "previousChange": "Previous change",
     "nextChange": "Next change",
-    "changeAt": "{{number}} / {{count}}"
+    "changeAt": "{{number}} / {{count}}",
+    "changedAgain": "Changed again in v{{version}}",
+    "seeThen": "See v{{version}} as it was"
   },
   "canvas": {
     "role": "Canvas",
@@ -435,7 +437,6 @@
       "failed": "Something went wrong. Try again."
     },
     "button": "Share",
-    "buttonShared": "Shared",
     "autoFollows": "Follows the latest version automatically.",
     "autoSkipped": "Not published automatically.",
     "autoNotice": {

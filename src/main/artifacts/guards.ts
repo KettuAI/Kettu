@@ -5,6 +5,7 @@ import type { Input, Session, WebContents, WebFrameMain } from 'electron'
 import type {
   ArtifactBlockedEvent,
   ArtifactFrameFailedEvent,
+  ArtifactNavigatedEvent,
   ArtifactStoppedEvent,
   ForwardedKey,
 } from '@shared/ipc'
@@ -112,6 +113,7 @@ export interface ArtifactFrameDeps {
   blocked(event: ArtifactBlockedEvent): void
   stopped(event: ArtifactStoppedEvent): void
   failed(event: ArtifactFrameFailedEvent): void
+  navigated(event: ArtifactNavigatedEvent): void
   shortcut(key: ForwardedKey): void
 }
 
@@ -180,6 +182,7 @@ export function guardArtifactFrames(contents: WebContents, deps: ArtifactFrameDe
     if (!host) return void shown.delete(frame.frameTreeNodeId)
     // A page the host could not give, as a version's file gone from its store.
     if (code >= 400) deps.failed({ origin: `${ARTIFACT_SCHEME}://${host}`, url, status: code })
+    else deps.navigated({ origin: `${ARTIFACT_SCHEME}://${host}`, url })
     shown.set(frame.frameTreeNodeId, `${ARTIFACT_SCHEME}://${host}`)
     poll ??= setInterval(check, STOPPED_POLL_MS)
   })

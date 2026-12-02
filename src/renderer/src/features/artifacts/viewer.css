@@ -593,17 +593,6 @@
 .k-share {
   flex: none;
 }
-.k-share__dot {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--tone-green);
-  box-shadow: 0 0 0 2px var(--bg-app);
-  pointer-events: none;
-}
 .ui-as-popover.k-share__pop {
   z-index: 40;
   display: grid;

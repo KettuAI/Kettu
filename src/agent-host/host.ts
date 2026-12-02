@@ -18,6 +18,7 @@ import {
   type TerminalCallErrorCode,
 } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
+import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
@@ -748,6 +749,8 @@ export class AgentHost {
   private readonly deviceTurns = new Set<string>()
   private nextDeviceCall = 1
   private readonly deviceAccess: DeviceAccessStore
+  /** Where each of the owner's devices last left each artifact. */
+  private readonly artifactPositions: ArtifactPositionStore
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
   /** The running turns that use each session's page, whose end ends the page's agent state. */
@@ -1155,6 +1158,7 @@ export class AgentHost {
         this.filesCall(folder, (root) => this.files.read(root, relative, true)),
     })
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
+    this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
@@ -5967,6 +5971,7 @@ export class AgentHost {
         this.publishDrafts.flush(),
         this.workflowLibrary.flush(),
         this.workflowSuggestions.flush(),
+        this.artifactPositions.flush(),
         this.threads?.close(),
         this.usage.close(),
       ])
@@ -7187,6 +7192,18 @@ export class AgentHost {
         artifacts.editElement({ id, baseVersion, path, offset, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),
       'artifacts.seen': async ({ id, version }) => ({ seen: await artifacts.see(id, version) }),
+      'artifacts.position': async ({ id }, { portId }) => {
+        await artifacts.reaches(id)
+        return this.artifactPositions.get(this.hub.deviceOf(portId)?.id ?? LOCAL_DEVICE, id)
+      },
+      'artifacts.keepPosition': async ({ id, position }, { portId }) => {
+        await artifacts.reaches(id)
+        await this.artifactPositions.keep(
+          this.hub.deviceOf(portId)?.id ?? LOCAL_DEVICE,
+          id,
+          position,
+        )
+      },
       'artifacts.setParams': ({ id, baseVersion, path, values }) =>
         artifacts.setParams({ id, baseVersion, path, values }),
       'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),

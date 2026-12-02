@@ -16,6 +16,8 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
+import { headingSlug } from '@shared/artifact-links'
+import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
@@ -40,6 +42,7 @@ import { longAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
+  savedCamera,
   setViewerState,
   useViewerState,
   viewerStateOf,
@@ -69,6 +72,8 @@ import { anchorOf, anchorsOfGroup } from './anchors'
 import { useArtifactHostConnected, useArtifactHostName, useArtifactShares } from './artifact-host'
 import { useArtifactWalk } from '@renderer/stores/artifact-walk'
 import { useChangeWalk } from './use-change-walk'
+import { landingPlace, type PlaceAsk } from './change-walk'
+import { keepPosition } from './positions'
 import { ChangePill } from './change-pill'
 import { atMaxZoom, atMinZoom } from './camera'
 import { CanvasEditor, type CanvasStates } from './canvas-editor'
@@ -252,7 +257,35 @@ export default function ArtifactViewer(place: ViewerPlace) {
     latest: !states.inTrash && (earlier === null || comparing),
   })
   const walk = changeWalk.walk
-  const walkAsk = changeWalk.ask
+  const doneAsk = changeWalk.done
+  // A request's place as each kind finds it: a slide by its title in this version, and the start
+  // of a deck or a document.
+  const asked = changeWalk.ask
+  const walkAsk = useMemo((): PlaceAsk | null => {
+    if (!asked) return null
+    if (asked.start && isDeck) return { ...asked, slide: 1 }
+    if (asked.start && isDocument) return { ...asked, at: 0 }
+    if (asked.slide === undefined || asked.slug === undefined) return asked
+    if (deck === undefined) return null
+    const slides = deck?.slides.map((s, i) => ({ number: i + 1, title: s.title })) ?? null
+    const place = landingPlace(
+      { kind: 'slide', number: asked.slide, slug: asked.slug },
+      slides ? { slides } : null,
+    )
+    return place.kind === 'slide' ? { ...asked, slide: place.number } : asked
+  }, [asked, isDeck, isDocument, deck])
+  // A canvas's page and a web page's file are the viewer's own to show.
+  const docShownNow = !!shown?.doc
+  useEffect(() => {
+    if (!walkAsk) return
+    if (docShownNow && (walkAsk.page !== undefined || walkAsk.start)) {
+      setViewerState(id, { page: walkAsk.page ?? null, opened: null, selection: [] })
+    } else if (webPage && (walkAsk.file !== undefined || walkAsk.start)) {
+      const file = walkAsk.file === ARTIFACT_ENTRY ? undefined : walkAsk.file
+      setViewerState(id, { file: file ?? null })
+    } else return
+    doneAsk(walkAsk.seq)
+  }, [walkAsk, docShownNow, webPage, id, doneAsk])
   const sheetWalk = useMemo(
     () =>
       walk
@@ -267,7 +300,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [walk],
   )
   const [docChangesShown, setDocChangesShown] = useState(false)
-  const doneAsk = changeWalk.done
   const askShown = useCallback(
     (seq: number) => {
       if (seq < 0) doneAsk(seq)
@@ -296,6 +328,55 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [latest, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
+  // Where this device is in it, kept on its host for the next time a list opens it: a canvas page
+  // with its camera or the frame open on it, a slide, a web page's file. Only once it landed, so the
+  // place it shows first is never kept over the one it lands on.
+  const landed = changeWalk.landed
+  const canvasPage =
+    docShown && doc
+      ? ((doc.canvases.find((c) => c.id === state.page) ?? doc.canvases[0])?.id ?? null)
+      : null
+  const slideTitle = isDeck ? (deck?.slides[deckSlide - 1]?.title ?? null) : null
+  const deckRead = !!deck
+  const here = useMemo((): ArtifactPosition['place'] | null => {
+    if (!latest || !landed) return null
+    if (canvasPage !== null) {
+      return state.opened ? { kind: 'frame', id: state.opened } : { kind: 'page', id: canvasPage }
+    }
+    if (isDeck && deckRead) {
+      return {
+        kind: 'slide',
+        number: deckSlide,
+        slug: (slideTitle && headingSlug(slideTitle)) || null,
+      }
+    }
+    if (webPage) return { kind: 'file', path: state.file ?? ARTIFACT_ENTRY }
+    return null
+  }, [
+    latest,
+    landed,
+    canvasPage,
+    state.opened,
+    isDeck,
+    deckRead,
+    deckSlide,
+    slideTitle,
+    webPage,
+    state.file,
+  ])
+  // The camera moves without a render: what it is when the place changes, zooms or the viewer
+  // closes is kept.
+  const zoom = canvasState.zoom
+  useEffect(() => {
+    if (!here) return
+    const keep = (): void =>
+      keepPosition(id, {
+        place: here,
+        camera: here.kind === 'page' ? savedCamera(id, here.id) : null,
+      })
+    keep()
+    return keep
+  }, [id, here, zoom])
   const [following, setFollowing] = useState<string | null>(null)
   const agents = usePresentAgents(artifact.presence, summary?.deletedAt != null)
   const writer = useWriter(artifact.presence, summary?.deletedAt != null)
@@ -696,6 +777,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             : undefined
         }
         onStep={(direction) => changeWalk.step(direction, state.opened !== null)}
+        onSeeThen={earlier === walk.range.to ? null : (version) => setViewerState(id, { version })}
       />
     ) : null
   const remoteHost = artifactHost(id)
@@ -1212,6 +1294,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
             agent={sheetAgent}
             writer={writer && latest && writerMark ? { name: writer.name, mark: writerMark } : null}
+            file={state.file}
+            onFile={(file) => setViewerState(id, { file })}
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}

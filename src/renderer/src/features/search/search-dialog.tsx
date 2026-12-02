@@ -3,12 +3,12 @@ import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
   Add01Icon,
   ArrowRight01Icon,
+  BrowserIcon,
   Clock01Icon,
   DashboardSquare02Icon,
   File01Icon,
   FlashIcon,
   FolderOpenIcon,
-  Globe02Icon,
   KanbanIcon,
   KeyboardIcon,
   PaintBoardIcon,
@@ -443,7 +443,7 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
 const KIND_ICON: Record<ArtifactKind, IconSvgElement> = {
   document: File01Icon,
   slides: Presentation01Icon,
-  web: Globe02Icon,
+  web: BrowserIcon,
   canvas: PaintBoardIcon,
 }
 

@@ -1,5 +1,6 @@
 // Artifacts, as the agent host serves them to the interface.
 
+import { artifactPathProblem, isHtmlPath } from './artifact-files'
 import type { ArtifactTypeInfo, ArtifactTypeName } from './artifact-types'
 
 /** `art_` and a ULID: 26 characters of Crockford's base32, the first ten the creation time. */
@@ -182,7 +183,12 @@ export const THUMBNAIL_PAGES = 500
  * One piece of a version with a thumbnail of its own, beside the version's: a canvas frame by its
  * id in the canvas document, a slide from 1, or a document drawn in the light or the dark theme.
  */
-export type ThumbnailPart = { frame: string } | { slide: number } | { theme: 'light' | 'dark' }
+export type ThumbnailPart =
+  | { frame: string }
+  | { slide: number }
+  | { theme: 'light' | 'dark' }
+  // A web page's HTML file, at the size its thumbnail draws the entry.
+  | { file: string }
 
 const FRAME_ID = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_SLIDE = 10_000
@@ -202,6 +208,9 @@ export function parseThumbnailPart(value: unknown): ThumbnailPart | null {
     return { slide: o.slide as number }
   }
   if (o.theme === 'light' || o.theme === 'dark') return { theme: o.theme }
+  if (typeof o.file === 'string' && artifactPathProblem(o.file) === null && isHtmlPath(o.file)) {
+    return { file: o.file }
+  }
   return null
 }
 

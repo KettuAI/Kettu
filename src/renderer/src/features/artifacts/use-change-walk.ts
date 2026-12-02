@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ArtifactChanges } from '@shared/artifact-changes'
-import type { ArtifactPlace } from '@shared/artifact-links'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import { changesOf, useChanges } from '@renderer/features/session/entries/artifact-changes'
 import {
@@ -8,19 +7,24 @@ import {
   setWalkAt,
   setWalkRange,
   useArtifactWalk,
-  type Landing,
+  type OpenRequest,
 } from '@renderer/stores/artifact-walk'
+import { saveCamera } from '@renderer/stores/artifact-viewer'
 import {
+  askedPlaceOf,
+  landingOf,
   markVersions,
-  startAt,
+  placeOf,
   stepFrom,
   walkPlaces,
   walkRange,
   walks,
+  type AskedPlace,
   type PlaceAsk,
   type WalkPlace,
   type WalkRange,
 } from './change-walk'
+import { useKeptPosition } from './positions'
 
 /** Above this many versions in a range, every change is marked with the newest. */
 const MARKED_STEPS = 8
@@ -39,34 +43,18 @@ export interface ChangeWalk {
   dismiss: () => void
 }
 
+// Below the page requests' numbers, so the two are told apart when the content says it is there.
 let asks = 0
 
-/** Where a place lies, as the kind that shows it is asked for it. */
-function askFor(place: WalkPlace | ArtifactPlace, open: boolean): PlaceAsk | null {
-  const ask = { seq: --asks, flash: true, open }
-  switch (place.kind) {
-    case 'frame':
-      return { ...ask, frame: place.id }
-    case 'slide':
-      return { ...ask, slide: place.number }
-    case 'passage':
-      return { ...ask, at: place.at }
-    case 'section':
-      return { ...ask, section: place.slug }
-    case 'file':
-      return null
-  }
-}
-
-/** The key a place the walk holds goes by, for a place a link or a card names. */
-function keyOf(place: ArtifactPlace): string {
-  return place.kind === 'frame' ? place.id : place.kind === 'slide' ? `${place.number}` : place.slug
+function askOf(place: AskedPlace, flash: boolean, open: boolean): PlaceAsk {
+  return { ...place, seq: --asks, flash, open }
 }
 
 /**
- * The viewer's walk through what changed, by the one rule `walkRange` keeps, and where it lands:
- * on what a card or a link asked for, else on the first change when versions came since the user
- * last saw it. A version that arrives while viewing shows the pill and moves nothing.
+ * The viewer's walk through what changed, by the one rule `walkRange` keeps, and where it lands, by
+ * the one rule `landingOf` keeps: on what a card or a link asked for, on the start of a creation,
+ * on the first change of an update card or of versions that came since the user last saw it, else
+ * where this device left it. A version that arrives while viewing shows the pill and moves nothing.
  */
 export function useChangeWalk({
   id,
@@ -92,6 +80,8 @@ export function useChangeWalk({
   walk: ChangeWalk | null
   /** The place the content is asked to bring into view, until `done`. */
   ask: PlaceAsk | null
+  /** Whether the viewer landed for this opening or request, so where it is now is the user's. */
+  landed: boolean
   done: (seq: number) => void
   step: (direction: 1 | -1, open: boolean) => void
 } {
@@ -123,7 +113,7 @@ export function useChangeWalk({
     const asked = s.landings[panel]
     return asked?.artifactId === id ? asked : null
   })
-  const [asked, setAsked] = useState<Landing | null>(null)
+  const [asked, setAsked] = useState<OpenRequest | null>(null)
   if (landing && landing.seq !== asked?.seq) {
     setAsked(landing)
     // A newer ask counts from its card, not from a version that arrived before it.
@@ -140,6 +130,7 @@ export function useChangeWalk({
         head,
         openedAt: openedNow?.head ?? null,
         seenAtOpen: openedNow?.seen,
+        source: askedNow?.source ?? null,
         asked: askedNow?.range ?? null,
         arrived: arrivedNow,
         // A version the user wrote, or one not yet known to be someone else's.
@@ -183,26 +174,50 @@ export function useChangeWalk({
 
   const [ask, setAsk] = useState<PlaceAsk | null>(null)
 
-  // Landing, once per opening and per ask: on the place asked for, else the first change. A range
-  // still being compared waits for what changed.
+  // Landing, once per opening and per request. A range still being compared waits for what
+  // changed, and an opening from a list for where this device left it.
   const [landedFor, setLandedFor] = useState<string | null>(null)
   const landKey = `${id}:${askedNow?.seq ?? 'open'}`
-  if (ready && landedFor !== landKey && !(range && changes === undefined && latest)) {
+  const source = askedNow?.source ?? null
+  const fromList = source === null || source === 'list'
+  const kept = useKeptPosition(id, fromList)
+  const waitsForKept = fromList && kept === undefined
+  if (
+    ready &&
+    landedFor !== landKey &&
+    !(range && changes === undefined && latest) &&
+    !waitsForKept
+  ) {
     setLandedFor(landKey)
-    const place = askedNow?.place ?? null
-    const index = place ? places.findIndex((p) => p.key === keyOf(place)) : -1
-    if (place) {
-      if (index >= 0) setAt({ key: rangeKey, at: index })
-      setRinged(askedNow?.open && index >= 0 ? rangeKey : null)
-      setAsk(askFor(place, askedNow?.open ?? false))
-    } else {
-      setRinged(null)
-      // A version that arrived, a place asked for elsewhere, or nothing changed: it lands nowhere.
-      if (range && !arrivedNow && !positioned && places.length > 0) {
-        const first = startAt(places, null)
-        setAt({ key: rangeKey, at: first })
-        setAsk(askFor(places[first]!, false))
+    // A page flipped to on a card says where it opens instead.
+    const target =
+      positioned && !askedNow
+        ? null
+        : landingOf({
+            source,
+            place: askedNow?.place ?? null,
+            places,
+            range,
+            arrived: arrivedNow !== null,
+            kept: kept?.place ?? null,
+          })
+    setRinged(null)
+    if (target?.kind === 'start') {
+      setAsk(askOf({ start: true }, false, false))
+    } else if (target?.kind === 'change') {
+      setAt({ key: rangeKey, at: target.index })
+      setAsk(askOf(placeOf(places[target.index]!, range?.later == null), true, false))
+    } else if (target?.kind === 'place') {
+      const own = askedNow?.place != null
+      // A frame this device left is kept only while it was open at reading size.
+      const open = own ? (askedNow?.open ?? false) : target.place.kind === 'frame'
+      if (target.index >= 0) setAt({ key: rangeKey, at: target.index })
+      if (own && open && target.index >= 0) setRinged(rangeKey)
+      // The camera this device left a canvas page at comes back with it.
+      if (!own && kept?.camera && target.place.kind === 'page') {
+        saveCamera(id, target.place.id, kept.camera)
       }
+      setAsk(askOf(askedPlaceOf(target.place), own, open))
     }
   }
 
@@ -240,12 +255,13 @@ export function useChangeWalk({
   return {
     walk,
     ask,
+    landed: landedFor === landKey,
     done: (seq) => setAsk((was) => (was?.seq === seq ? null : was)),
     step: (direction, open) => {
       if (!walk) return
       const next = stepFrom(atNow, places.length, direction)
       setAt({ key: rangeKey, at: next })
-      setAsk(askFor(places[next]!, open))
+      setAsk(askOf(placeOf(places[next]!, walk.range.later === null), true, open))
     },
   }
 }

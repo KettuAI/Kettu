@@ -12,6 +12,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import { Dropdown, Icon, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -89,6 +90,8 @@ export function PageSheet({
   compare,
   agent,
   writer,
+  file,
+  onFile,
 }: {
   id: string
   url: string
@@ -109,6 +112,9 @@ export function PageSheet({
   agent: SheetAgent | null
   /** The agent whose running turn writes the page, which holds it whole until the turn ends. */
   writer: { name: string; mark: ReactNode } | null
+  /** The HTML file on screen, null for the entry: asked for, or reached by a link in the page. */
+  file: string | null
+  onFile: (file: string | null) => void
 }) {
   const { t } = useTranslation('artifacts')
   const root = useRef<HTMLDivElement>(null)
@@ -130,9 +136,30 @@ export function PageSheet({
     return () => observer.disconnect()
   }, [])
 
+  // The file the frame loads: one asked for at once, and on a new version or a reload the one a
+  // link in the page led to, which the frame already shows until then. Each ask loads, even the
+  // file the frame was given last, since a link may have led it elsewhere since.
+  const [reached, setReached] = useState<string | null | undefined>(undefined)
+  const [load, setLoad] = useState({ file, seq: 0 })
+  const [was, setWas] = useState({ file, version: shown.version, reloads })
+  if (was.file !== file || was.version !== shown.version || was.reloads !== reloads) {
+    setWas({ file, version: shown.version, reloads })
+    if (was.file !== file && file !== reached) {
+      setLoad((l) => ({ file, seq: l.seq + 1 }))
+    } else if (was.version !== shown.version || was.reloads !== reloads) {
+      setLoad((l) => ({ file, seq: l.seq }))
+    }
+  }
+  const loads = load.file !== null && shown.paths.has(load.file) ? load.file : null
+  const src = framePageUrl(url, shown, loads ? { group: 0, index: 0, file: loads } : undefined)
+  const navigated = (path: string): void => {
+    if (!isHtmlPath(path) || !shown.paths.has(path)) return
+    const next = path === ARTIFACT_ENTRY ? null : path
+    setReached(next)
+    if (next !== file) onFile(next)
+  }
   // What the page reported belongs to the load it came from: another load starts with none.
-  const src = framePageUrl(url, shown)
-  useEffect(() => clearPageErrors(origin), [origin, src, reloads, stopped])
+  useEffect(() => clearPageErrors(origin), [origin, src, reloads, load.seq, stopped])
 
   const g = geometry(room || 1280, width, band)
   const fill = width === 'fill'
@@ -177,12 +204,13 @@ export function PageSheet({
                   url={url}
                   src={src}
                   title={title}
-                  reloads={reloads}
+                  reloads={reloads + load.seq}
                   since={since}
                   editor={editor}
                   scale={g.scale}
                   cover={false}
                   onReady={setReady}
+                  onNavigated={navigated}
                 />
               </div>
             )}
