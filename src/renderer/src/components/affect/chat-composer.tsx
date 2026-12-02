@@ -105,6 +105,8 @@ export type ChatComposerProps = {
   /** The approval mode to start with */
   approval?: string;
   onApprovalChange?: (mode: string) => void;
+  /** Called when Shift+Tab is pressed while the approval menu is open; return true to keep it open */
+  onApprovalCycle?: () => boolean;
   /** Your own approval modes in place of the three built-in ones */
   approvalModes?: ComposerMode[];
   /** Your own line on top of the approval menu */
@@ -221,6 +223,7 @@ export function ChatComposer({
   onAttach,
   approval: firstApproval = "ask",
   onApprovalChange,
+  onApprovalCycle,
   approvalModes: ownModes,
   approvalHead,
   approvalWidth = 468,
@@ -749,6 +752,7 @@ export function ChatComposer({
           anchor={approvalButton}
           container={body}
           onPick={(id) => pickApproval(id)}
+          onShiftTab={onApprovalCycle}
           onClose={closeMenu(approvalButton)}
         />
         )}
@@ -906,6 +910,7 @@ function PopMenu({
   inline = false,
   divided = false,
   onPick,
+  onShiftTab,
   onClose,
 }: {
   /** A hairline between the sections */
@@ -927,6 +932,8 @@ function PopMenu({
   /** Descriptions next to the names instead of under them */
   inline?: boolean;
   onPick: (id: string) => void;
+  /** Handles Shift+Tab while the menu is open; returning true keeps the menu open */
+  onShiftTab?: () => boolean;
   onClose: (refocus: boolean) => void;
 }) {
   const id = useId();
@@ -934,6 +941,12 @@ function PopMenu({
   const rows = useRef<(HTMLDivElement | null)[]>([]);
   const flat = sections.flatMap((section) => section.rows);
   const [active, setActive] = useState(0);
+  const checkedIndex = role === "listbox" ? flat.findIndex((row) => row.checked) : -1;
+  const [seenChecked, setSeenChecked] = useState(checkedIndex);
+  if (seenChecked !== checkedIndex) {
+    setSeenChecked(checkedIndex);
+    if (open && checkedIndex >= 0) setActive(checkedIndex);
+  }
   const [place, setPlace] = useState({ top: 0, left: 0, width, up: true, fromTop: 0, fromLeft: 0, fromRadius: 0 });
   const [fill, setFill] = useState({ y: 0, h: 0, glide: false });
   // The fill only shows while the pointer is over a row (or the keyboard moves through the list)
@@ -1081,6 +1094,11 @@ function PopMenu({
       event.stopPropagation();
       onClose(true);
     } else if (event.key === "Tab") {
+      if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && onShiftTab?.()) {
+        event.preventDefault();
+        setShown(true);
+        return;
+      }
       // Leaves from the menu's button, so Tab goes on to the control after it (Shift+Tab to the one before)
       anchor.current?.focus({ preventScroll: true });
       onClose(false);
