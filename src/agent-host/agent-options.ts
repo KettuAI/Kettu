@@ -6,10 +6,11 @@
 import path from 'node:path'
 import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
+import { carriedLevel } from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
 import type { HostSettings } from '@shared/settings'
 import { isAgentId, isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
-import { peerSpeedOptionId } from './codex/config'
+import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
 import { SYNTHETIC_MODE_ID } from './session-updates'
@@ -69,7 +70,9 @@ const START_ORDER: readonly ConfigOption['category'][] = [
 /** The ids of `wanted` in the order they should be set, by their option's category. */
 export function startOrder(config: readonly ConfigOption[], wanted: readonly string[]): string[] {
   const rank = (id: string) => {
-    const category = config.find((o) => o.id === id)?.category
+    const category =
+      config.find((o) => o.id === id)?.category ??
+      (id === 'model' || id === 'thought_level' ? id : undefined)
     const index = category ? START_ORDER.indexOf(category) : -1
     return index < 0 ? START_ORDER.length : index
   }
@@ -78,6 +81,96 @@ export function startOrder(config: readonly ConfigOption[], wanted: readonly str
 
 /** Whether `value` is one the option takes. */
 export const isValueOf = isConfigValue
+
+/**
+ * Resolves a requested model string against a select model option's choices:
+ * - exact `choice.value` match wins immediately;
+ * - otherwise falls back to a unique `choice.modelId` match (disambiguating `shownAs` aliases
+ *   such as Claude Code's `default` -> `opus`, while returning `null` when multiple distinct
+ *   routes/providers expose the same bare `modelId`).
+ */
+export function resolveModelChoiceValue(
+  option: Pick<ConfigOption, 'type' | 'choices'>,
+  wanted: string,
+): string | null {
+  if (option.type !== 'select' || !option.choices?.length) return null
+  if (option.choices.some((choice) => choice.value === wanted)) return wanted
+  const byModelId = option.choices.filter((choice) => choice.modelId === wanted)
+  if (byModelId.length === 1) return byModelId[0]!.value
+  if (byModelId.length > 1) {
+    const canonical = byModelId.filter((choice) => !choice.shownAs)
+    if (canonical.length === 1) return canonical[0]!.value
+  }
+  return null
+}
+
+export interface ResolvedStartOption {
+  option: ConfigOption
+  value: string | boolean
+  /** True when option id or value was resolved via cross-option/category/modelId fallback. */
+  mapped: boolean
+}
+
+/**
+ * Resolves a requested start option `(id, asked)` against the session's live `config`:
+ * - prefers exact option id;
+ * - falls back to Codex cross-speed mapping, then unique category match for logical category keys
+ *   `'model'` and `'thought_level'` (so harnesses using ids like `effort`, `reasoning_effort`, or
+ *   `thinking` apply Bot/start picks cleanly);
+ * - for `model` options, resolves legacy bare `modelId` values when uniquely matched;
+ * - for `thought_level` options, carries down to the nearest offered lower level when needed.
+ */
+export function resolveStartOption(
+  config: readonly ConfigOption[],
+  id: string,
+  asked: string | boolean,
+  { carryThoughtLevel = true }: { carryThoughtLevel?: boolean } = {},
+): ResolvedStartOption | null {
+  const direct = config.find((o) => o.id === id)
+  if (direct) {
+    if (direct.category === 'model' && typeof asked === 'string' && !isValueOf(direct, asked)) {
+      const resolvedModel = resolveModelChoiceValue(direct, asked)
+      if (resolvedModel !== null) {
+        return { option: direct, value: resolvedModel, mapped: true }
+      }
+    }
+    if (
+      carryThoughtLevel &&
+      direct.category === 'thought_level' &&
+      typeof asked === 'string' &&
+      !isValueOf(direct, asked)
+    ) {
+      return { option: direct, value: carriedLevel(direct, asked) ?? asked, mapped: false }
+    }
+    return { option: direct, value: asked, mapped: false }
+  }
+
+  const speedMapped = resolveCrossSpeedOption(config, id, asked)
+  if (speedMapped) {
+    return { option: speedMapped.option, value: speedMapped.value, mapped: true }
+  }
+
+  if (id === 'model' || id === 'thought_level') {
+    const matches = config.filter((o) => o.category === id)
+    if (matches.length === 1) {
+      const option = matches[0]!
+      let value = asked
+      if (option.category === 'model' && typeof asked === 'string' && !isValueOf(option, asked)) {
+        value = resolveModelChoiceValue(option, asked) ?? asked
+      } else if (
+        carryThoughtLevel &&
+        option.category === 'thought_level' &&
+        typeof asked === 'string' &&
+        !isValueOf(option, asked)
+      ) {
+        value = carriedLevel(option, asked) ?? asked
+      }
+      return { option, value, mapped: true }
+    }
+  }
+
+  return null
+}
 
 function levelsOf(config: readonly ConfigOption[]): [string, ConfigOption] | null {
   const model = config.find((o) => o.category === 'model' && o.type === 'select')

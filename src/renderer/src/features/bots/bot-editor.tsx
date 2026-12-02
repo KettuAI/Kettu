@@ -91,6 +91,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openBot, openNewSession } from '@renderer/stores/view'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
+import { buildBotModelChoices, resolveBotModelChoice } from './bot-model-choices'
 import './bot-editor.css'
 
 const FORM_ID = 'kettu-bot-editor-form'
@@ -259,24 +260,11 @@ export default function BotEditorPage({
   const [folderErrors, setFolderErrors] = useState<Record<string, string>>({})
 
   const agentOptions = useAgentOptionsStore((s) => s.byId[agentId])
-  const modelChoices = useMemo(() => {
-    const modelOption = agentOptions?.config.find((opt) => opt.category === 'model')
-    if (!modelOption?.choices) return []
-    const seen = new Set<string>()
-    const out: { value: string; name: string }[] = []
-    for (const choice of modelOption.choices) {
-      if (choice.older) continue
-      const val = choice.modelId ?? choice.value
-      if (!val || seen.has(val)) continue
-      seen.add(val)
-      out.push({ value: val, name: choice.name })
-    }
-    return out
-  }, [agentOptions])
+  const modelChoices = useMemo(() => buildBotModelChoices(agentOptions), [agentOptions])
 
   const selectedModelChoice = useMemo(
-    () => modelChoices.find((choice) => choice.value === model),
-    [modelChoices, model],
+    () => resolveBotModelChoice(agentOptions, modelChoices, model),
+    [agentOptions, modelChoices, model],
   )
   const showCustomModelInput = customModelMode || (Boolean(model) && !selectedModelChoice)
 
@@ -548,6 +536,8 @@ export default function BotEditorPage({
       avatar.kind === 'image' && pendingUpload
         ? { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
         : avatar
+    const submittedModel =
+      !customModelMode && selectedModelChoice ? selectedModelChoice.value : model.trim()
     setSaving(true)
     try {
       let savedBot = existing
@@ -557,7 +547,7 @@ export default function BotEditorPage({
             description: description.trim(),
             avatar: payloadAvatar,
             agentId,
-            model: model.trim() || null,
+            model: submittedModel || null,
             authorizedHosts,
             unassignedTargetPolicy,
             scope,
@@ -571,7 +561,7 @@ export default function BotEditorPage({
             description: description.trim(),
             avatar: payloadAvatar,
             agentId,
-            model: model.trim() || null,
+            model: submittedModel || null,
             authorizedHosts,
             unassignedTargetPolicy,
             scope,
@@ -1030,7 +1020,7 @@ export default function BotEditorPage({
                           </DropdownMenuItem>
                           {modelChoices.length > 0 && <DropdownMenuSeparator />}
                           {modelChoices.map((choice) => {
-                            const selected = model === choice.value
+                            const selected = selectedModelChoice?.value === choice.value
                             return (
                               <DropdownMenuItem
                                 key={choice.value}

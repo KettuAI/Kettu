@@ -138,6 +138,11 @@ export interface BotSessionBridge {
   cancelSession?(sessionId: string): Promise<void>
   /** Marks a Bot main session so its next turn injects refreshed Bot context without altering thread display. */
   markBotContextDirty?(sessionId: string): void
+  /** Applies updated Bot `model` / `effort` settings to an already-live idle main session. */
+  syncBotModelOptions?(
+    sessionId: string,
+    changes: { model?: string | null; effort?: string | null },
+  ): Promise<void>
   /** Appends a visible notice entry into a local session thread without starting its agent. */
   addNotice?(
     sessionId: string,
@@ -942,6 +947,8 @@ export class BotManager {
     }
     if (changes.model !== undefined) next.model = changes.model
     if (changes.effort !== undefined) next.effort = changes.effort
+    const modelChanged = changes.model !== undefined && next.model !== current.model
+    const effortChanged = changes.effort !== undefined && next.effort !== current.effort
     if (changes.authorizedHosts !== undefined) {
       if (
         !Array.isArray(changes.authorizedHosts) ||
@@ -1043,6 +1050,19 @@ export class BotManager {
       next.mainSessionId
     ) {
       this.deps.sessions.markBotContextDirty?.(next.mainSessionId)
+    }
+    if (!retiredMain && next.mainSessionId && (modelChanged || effortChanged)) {
+      await this.deps.sessions
+        .syncBotModelOptions?.(next.mainSessionId, {
+          ...(modelChanged && next.model ? { model: next.model } : {}),
+          ...(effortChanged && next.effort ? { effort: next.effort } : {}),
+        })
+        .catch((error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not sync Bot ${botId} model options to main session ${next.mainSessionId}: ${(error as Error).message}`,
+          )
+        })
     }
     await this.channels.syncAll()
     return this.emitBotChanged(next)

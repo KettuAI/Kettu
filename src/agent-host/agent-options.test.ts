@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentOptions } from '@shared/agent-host'
 import type { ConfigOption } from '@shared/thread'
-import { AgentOptionsStore, parseAgentOptionsFile, type AgentOptionsFile } from './agent-options'
+import {
+  AgentOptionsStore,
+  parseAgentOptionsFile,
+  resolveModelChoiceValue,
+  resolveStartOption,
+  startOrder,
+  type AgentOptionsFile,
+} from './agent-options'
 import type { JsonFile } from './storage'
 
 function modelOption(value: string): ConfigOption {
@@ -323,5 +330,119 @@ describe('parseAgentOptionsFile', () => {
     if (typeof parsed === 'string') throw new Error(parsed)
     expect(parsed.agents.codex).not.toHaveProperty('pinned')
     expect(parsed.agents.codex).not.toHaveProperty('recent')
+  })
+})
+
+describe('resolveModelChoiceValue and resolveStartOption', () => {
+  const dshModelOption: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'deepseek-flash',
+    choices: [
+      { value: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', modelId: 'deepseek-flash' },
+      {
+        value: 'magpie/Responses/deepseek-v4.1-flash-1017',
+        name: 'DeepSeek V4.1 Flash (Magpie)',
+        modelId: 'Responses/deepseek-v4.1-flash-1017',
+      },
+      {
+        value: 'magpie/deepseek-r1',
+        name: 'DeepSeek R1 (Magpie)',
+        modelId: 'deepseek-r1',
+      },
+      {
+        value: 'openrouter/deepseek-r1',
+        name: 'DeepSeek R1 (OpenRouter)',
+        modelId: 'deepseek-r1',
+      },
+    ],
+  }
+
+  const dshEffortOption: ConfigOption = {
+    id: 'effort',
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value: 'high',
+    choices: [
+      { value: 'off', name: 'Off' },
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+      { value: 'max', name: 'Max' },
+    ],
+  }
+
+  const clineThinkingOption: ConfigOption = {
+    id: 'thinking',
+    name: 'Thinking',
+    category: 'thought_level',
+    type: 'select',
+    value: 'off',
+    choices: [
+      { value: 'off', name: 'Off' },
+      { value: 'on', name: 'On' },
+    ],
+  }
+
+  it('matches exact choice.value directly including third-party provider prefixes', () => {
+    expect(
+      resolveModelChoiceValue(dshModelOption, 'magpie/Responses/deepseek-v4.1-flash-1017'),
+    ).toBe('magpie/Responses/deepseek-v4.1-flash-1017')
+  })
+
+  it('maps a legacy bare modelId to its real choice.value when uniquely matched', () => {
+    expect(resolveModelChoiceValue(dshModelOption, 'Responses/deepseek-v4.1-flash-1017')).toBe(
+      'magpie/Responses/deepseek-v4.1-flash-1017',
+    )
+  })
+
+  it('refuses to guess when multiple routes share the same bare modelId', () => {
+    expect(resolveModelChoiceValue(dshModelOption, 'deepseek-r1')).toBeNull()
+  })
+
+  it('disambiguates shownAs aliases such as Claude Code default -> opus when matching modelId', () => {
+    const claudeModel: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'default',
+      choices: [
+        {
+          value: 'default',
+          name: 'Default (recommended)',
+          modelId: 'claude-opus-4-6',
+          shownAs: 'opus',
+        },
+        { value: 'opus', name: 'Opus', modelId: 'claude-opus-4-6' },
+      ],
+    }
+    expect(resolveModelChoiceValue(claudeModel, 'claude-opus-4-6')).toBe('opus')
+  })
+
+  it('resolves thought_level to harness-specific option ids such as effort and thinking', () => {
+    const dshResolved = resolveStartOption(
+      [dshModelOption, dshEffortOption],
+      'thought_level',
+      'low',
+    )
+    expect(dshResolved).toEqual({ option: dshEffortOption, value: 'low', mapped: true })
+
+    const clineResolved = resolveStartOption(
+      [dshModelOption, clineThinkingOption],
+      'thought_level',
+      'on',
+    )
+    expect(clineResolved).toEqual({ option: clineThinkingOption, value: 'on', mapped: true })
+  })
+
+  it('orders logical model before thought_level even when harness option ids differ', () => {
+    const customModel: ConfigOption = { ...dshModelOption, id: 'custom_model' }
+    expect(startOrder([customModel, dshEffortOption], ['thought_level', 'model'])).toEqual([
+      'model',
+      'thought_level',
+    ])
   })
 })
