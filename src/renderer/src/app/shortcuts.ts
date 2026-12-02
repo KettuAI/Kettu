@@ -16,6 +16,7 @@ import {
   openTask,
   sessionsShown,
   shownPanel,
+  taskPanel,
   toggleSearch,
   toggleShortcuts,
   toggleSidebar,
@@ -63,9 +64,7 @@ export function useKeyboardShortcuts(): void {
         return
       }
       const view = useViewStore.getState()
-      const inTerminal = !!(document.activeElement as HTMLElement | null)?.closest(
-        '[data-terminal]',
-      )
+      const inTerminal = closestMatch(document.activeElement, '[data-terminal]')
 
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Backquote') {
         // A session's More menu opens its own session's terminal on this key.
@@ -115,6 +114,28 @@ export function useKeyboardShortcuts(): void {
       // A new tab in the browser the user used last; elsewhere the key is left alone.
       if (key === 't' && !event.shiftKey && usedPane()?.kind === 'browser' && !layerOpen()) {
         return run(event, () => emitAppEvent({ kind: 'new-browser-tab' }))
+      }
+      // Find a file in the active Files workspace, even when focus is outside the pane or on a
+      // non-editable preview (empty state, rendered Markdown, images, etc.).
+      if (
+        key === 'p' &&
+        !event.shiftKey &&
+        !inTerminal &&
+        !closestMatch(document.activeElement, '[data-bottom-terminal]') &&
+        !closestMatch(event.target, '[data-terminal], [data-bottom-terminal]') &&
+        !view.settings.open &&
+        !view.searchOpen &&
+        !view.shortcutsOpen &&
+        !layerOpen()
+      ) {
+        const panel = activeFilesPanel(
+          view,
+          useProjectsStore.getState().projects,
+          useTasksStore.getState().summaries,
+        )
+        if (panel) {
+          return run(event, () => emitAppEvent({ kind: 'focus-files-search', panel }))
+        }
       }
       // A terminal on Windows and Linux never reaches here: Ctrl+K deletes to the end of the line.
       if (key === 'k' && !event.shiftKey && !event.repeat) {
@@ -325,8 +346,39 @@ function zoomBy(step: ZoomStep): void {
   )
 }
 
+function closestMatch(target: EventTarget | null, selector: string): boolean {
+  const el = target as { closest?: (s: string) => unknown } | null
+  return typeof el?.closest === 'function' && Boolean(el.closest(selector))
+}
+
 function inCodeEditor(target: EventTarget | null): boolean {
-  return !!(target as HTMLElement | null)?.closest('[data-code-editor]')
+  return closestMatch(target, '[data-code-editor]')
+}
+
+/**
+ * The panel key of the Files workspace currently shown in the active side panel, or null when
+ * another page or side pane is shown.
+ */
+export function activeFilesPanel(
+  view: Pick<
+    ReturnType<typeof useViewStore.getState>,
+    'main' | 'layout' | 'projectPath' | 'sidePane'
+  >,
+  projects: ReturnType<typeof useProjectsStore.getState>['projects'],
+  tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
+): string | null {
+  let panel: string | null = null
+  if (view.main.kind === 'task') {
+    const task = tasks[view.main.taskId]
+    if (task && (task.worktreePath ?? task.projectPath)) {
+      panel = taskPanel(view.main.taskId)
+    }
+  } else if (sessionsShown(view.main)) {
+    panel = shownPanel(view as ReturnType<typeof useViewStore.getState>, projects)
+  }
+  if (!panel) return null
+  const pane = view.sidePane[panel]
+  return pane === 'files' || pane === 'file' ? panel : null
 }
 
 const MENU_OPENS_TERMINAL = '[role=menu] [data-accelerator="Ctrl+`"]:not([data-disabled])'

@@ -19,7 +19,7 @@
   },
   "workspace": {
     "emptyTitle": "选择一个文件开始查看或编辑",
-    "emptyDescription": "从右侧文件列表打开文件，或按 ⌘P 快速查找；拖拽左侧行号可直接发起代码评审。"
+    "emptyDescription": "从右侧文件列表打开文件，或按 {{shortcut}} 快速查找；拖拽左侧行号可直接发起代码评审。"
   },
   "rail": {
     "show": "展开文件列表",
