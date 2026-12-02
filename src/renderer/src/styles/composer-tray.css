@@ -668,6 +668,92 @@ button.ks-row:focus-visible {
   color: var(--ui-ccc-faint);
 }
 
+/* ---------- The session's state: the tray's top row, its whole error in Details ---------- */
+.ks-row[data-tone='danger'] {
+  background: var(--tone-red-fill);
+}
+.ks-row__mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ks-row__branch {
+  color: var(--ui-ccc-ink);
+}
+.ks-state__details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px;
+  border-radius: 12px;
+  background: var(--ui-ccc-card);
+  box-shadow:
+    0 0 0 var(--hairline) var(--composer-line-strong),
+    var(--elevation-card);
+}
+.ks-state__pre {
+  max-height: min(40vh, 280px);
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ui-ccc-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ks-state__pre:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.ks-state__note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ui-ccc-muted);
+}
+.ks-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Where the session takes no message, the state row stands above the bar in the composer's own
+   tray. */
+.ui-ccc.ks-tray-alone {
+  z-index: 10;
+  max-width: none;
+}
+/* Until a composer has put its styles on the page. */
+:where(.ks-tray-alone) {
+  --ui-ccc-card: var(--composer-card);
+  --ui-ccc-ink: var(--composer-ink);
+  --ui-ccc-text: var(--composer-text);
+  --ui-ccc-muted: var(--composer-muted);
+  --ui-ccc-faint: var(--composer-faint);
+  --ui-ccc-icon: var(--icon-default);
+  --ui-ccc-tray: var(--bg-subtle);
+  --ui-ccc-tray-hover: var(--bg-hover);
+  --ui-ccc-solid: var(--composer-ink);
+  --ui-ccc-on-solid: var(--composer-card);
+  position: relative;
+}
+:where(.ks-tray[data-alone]) {
+  border-radius: 16px;
+  background: var(--ui-ccc-tray);
+  box-shadow:
+    0 0 0 0.5px var(--border-subtle),
+    var(--elevation-card);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ui-ccc-text);
+}
+.ks-tray[data-alone][data-open] .ks-tray__stack {
+  border-radius: 16px;
+  clip-path: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ks-tray[data-open] .ks-tray__stack,
   .ks-tray__section {

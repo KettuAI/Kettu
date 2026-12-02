@@ -8,17 +8,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { AlertCircleIcon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
-import { Button } from '@renderer/components/ui/button'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
-import { HarnessPageButton } from '@renderer/features/agents/fix-button'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { FloatingBoardRail } from '@renderer/features/board/board-pane'
@@ -42,7 +37,6 @@ import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
-import { AccountMovedAlert } from '@renderer/features/agents/moved-accounts'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { ensureFiles, ensureFreshFiles } from '@renderer/stores/files'
@@ -72,10 +66,17 @@ import { useFileDrop } from './attachments/use-file-drop'
 import { Composer } from './composer/composer'
 import { readDraft } from './composer/drafts'
 import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
-import { InterruptedBanner } from './interrupted-banner'
+import { InterruptedRow } from './interrupted-row'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
 import { SessionHeader } from './session-header'
+import {
+  AccountMovedRow,
+  ActionErrorRow,
+  AgentGoneRow,
+  FailedRow,
+  SignInRow,
+} from './session-state-row'
 import { ComposerTray } from './composer-tray'
 import { isSessionOverlayOpen } from './session-overlay'
 import {
@@ -85,7 +86,6 @@ import {
   ComposerPlaceholder,
   FailedState,
   HostAway,
-  InstallCopyButton,
   StartingAgent,
   ThreadSkeleton,
 } from './session-states'
@@ -211,6 +211,69 @@ function SessionBody({
     session && !archived && !isSubagent ? sessionId : null,
     status === 'starting',
   )
+
+  // Where the session takes a message, its state is the composer tray's top row.
+  const takesMessages =
+    !away &&
+    !isSubagent &&
+    !sessionIsArchived &&
+    !archivedProject &&
+    summary.worktree?.state !== 'gone' &&
+    !!session
+  // One state at a time, the one that most stands in the way first.
+  const stateRow =
+    session && status === 'failed' && movedTo && agentStatus?.movedAccounts?.refused ? (
+      <AccountMovedRow
+        agent={name}
+        to={movedToName ?? movedTo}
+        message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
+        error={actionError}
+        onRetry={isSubagent || agentRemoved ? undefined : retry}
+        onOpen={() => {
+          openHostSettings(hostId)
+          openHarnessSettings(movedTo)
+        }}
+      />
+    ) : session && status === 'failed' ? (
+      <FailedRow
+        title={t('view.stopped', { agent: name })}
+        message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
+        detail={session.error?.detail}
+        error={actionError}
+        onRetry={isSubagent || agentRemoved ? undefined : retry}
+        missingCopy={missingCopy}
+        harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
+        report={{ hostId: otherHost?.id ?? null, sessionId, agentId: summary.agentId }}
+      />
+    ) : session && status === 'auth_required' && !empty && !agentRemoved ? (
+      <SignInRow
+        agent={name}
+        error={actionError}
+        onRetry={isSubagent ? undefined : retry}
+        onSignIn={() => openAgents(summary.agentId)}
+      />
+    ) : agentRemoved || agentOff ? (
+      <AgentGoneRow
+        agent={name}
+        removed={agentRemoved}
+        onOpen={() => openAgents(agentRemoved ? null : summary.agentId)}
+      />
+    ) : interrupted && !archived && !away && !isSubagent && !running && status !== 'starting' ? (
+      // The rows above win over this one, so only a gone worktree keeps it from continuing.
+      <InterruptedRow
+        sessionId={sessionId}
+        interrupted={interrupted}
+        canResume={summary.worktree?.state !== 'gone'}
+      />
+    ) : summary.worktree &&
+      !archived &&
+      !isSubagent &&
+      summary.worktree.state !== 'ready' &&
+      summary.worktree.state !== 'gone' ? (
+      <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
+    ) : actionError ? (
+      <ActionErrorRow error={actionError} onDismiss={() => setActionError(null)} />
+    ) : null
 
   let body
   if (!session && away) {
@@ -618,116 +681,8 @@ function SessionBody({
             >
               <div className="px-8 pb-6">
                 <div className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
-                  {session &&
-                  status === 'failed' &&
-                  movedTo &&
-                  agentStatus?.movedAccounts?.refused ? (
-                    <AccountMovedAlert
-                      agent={name}
-                      to={movedToName ?? movedTo}
-                      message={
-                        session.error?.message ?? t('view.couldNotContinue', { agent: name })
-                      }
-                      onRetry={isSubagent || agentRemoved ? undefined : retry}
-                      onOpen={() => {
-                        openHostSettings(hostId)
-                        openHarnessSettings(movedTo)
-                      }}
-                    />
-                  ) : session && status === 'failed' ? (
-                    <FailedState
-                      title={t('view.stopped', { agent: name })}
-                      message={
-                        session.error?.message ?? t('view.couldNotContinue', { agent: name })
-                      }
-                      detail={session.error?.detail}
-                      onRetry={isSubagent || agentRemoved ? undefined : retry}
-                      action={
-                        missingCopy ? (
-                          <InstallCopyButton missing={missingCopy} />
-                        ) : (
-                          harnessAtFault(agentStatus) && (
-                            <HarnessPageButton status={agentStatus} hostId={hostId} />
-                          )
-                        )
-                      }
-                      report={{
-                        hostId: otherHost?.id ?? null,
-                        sessionId,
-                        agentId: summary.agentId,
-                      }}
-                    />
-                  ) : null}
-                  {session && status === 'auth_required' && !empty && !agentRemoved && (
-                    <Alert variant="warning" className="has-data-[slot=alert-action]:pr-36">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-                      <AlertTitle>{t('view.signInToContinue', { agent: name })}</AlertTitle>
-                      <AlertDescription>{t('view.historyStays')}</AlertDescription>
-                      <AlertAction className="flex gap-1.5">
-                        {!isSubagent && (
-                          <Button size="xs" variant="outline" onClick={retry}>
-                            {t('common:actions.retry')}
-                          </Button>
-                        )}
-                        <Button size="xs" onClick={() => openAgents(summary.agentId)}>
-                          {t('view.signIn')}
-                        </Button>
-                      </AlertAction>
-                    </Alert>
-                  )}
-                  {agentRemoved && (
-                    <Alert variant="warning">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-                      <AlertTitle>{t('view.agentRemoved', { agent: name })}</AlertTitle>
-                      <AlertDescription>{t('view.agentRemovedBody')}</AlertDescription>
-                      <AlertAction>
-                        <Button size="xs" variant="outline" onClick={() => openAgents(null)}>
-                          {t('view.openAgents')}
-                        </Button>
-                      </AlertAction>
-                    </Alert>
-                  )}
-                  {agentOff && !agentRemoved && (
-                    <Alert variant="warning">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
-                      <AlertTitle>{t('view.agentTurnedOff', { agent: name })}</AlertTitle>
-                      <AlertDescription>{t('view.agentTurnedOffBody')}</AlertDescription>
-                      <AlertAction>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => openAgents(summary.agentId)}
-                        >
-                          {t('view.openAgent')}
-                        </Button>
-                      </AlertAction>
-                    </Alert>
-                  )}
-                  {summary.worktree && !archived && summary.origin !== 'subagent' && (
-                    <WorktreeState sessionId={sessionId} worktree={summary.worktree} />
-                  )}
-                  {interrupted &&
-                    !archived &&
-                    !away &&
-                    !isSubagent &&
-                    !running &&
-                    status !== 'starting' && (
-                      <InterruptedBanner
-                        sessionId={sessionId}
-                        interrupted={interrupted}
-                        canResume={
-                          !agentRemoved &&
-                          !agentOff &&
-                          summary.worktree?.state !== 'gone' &&
-                          status !== 'failed' &&
-                          status !== 'auth_required'
-                        }
-                      />
-                    )}
-                  {actionError && (
-                    <p role="alert" className="animate-in px-1 text-xs text-danger fade-in">
-                      {actionError}
-                    </p>
+                  {!takesMessages && stateRow && (
+                    <ComposerTray key={sessionId} alone state={stateRow} />
                   )}
                   <ExtensionWidgets
                     sessionId={sessionId}
@@ -763,6 +718,7 @@ function SessionBody({
                           top={
                             <ComposerTray
                               key={sessionId}
+                              state={stateRow}
                               session={session}
                               agentId={summary.agentId}
                               hostId={hostId}

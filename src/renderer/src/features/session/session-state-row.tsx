@@ -1,0 +1,220 @@
+import { AlertCircleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { AgentStatus } from '@shared/agent-host'
+import type { AgentId } from '@shared/thread'
+import { openHarnessPage } from '@renderer/features/agents/problem-fix'
+import { openInstall, type MissingCopy } from '@renderer/features/settings/harness-install'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { openReport } from '@renderer/stores/report'
+import { StateDetailText, StateRow, TrayButton } from './tray-state'
+
+const ALERT = <Glyph icon={AlertCircleIcon} size={15} />
+
+/**
+ * The session stopped on an error: its title and Kettu's one line, Retry and Report a problem;
+ * Details shows the whole error. A fix the error points at, installing the harness or its page,
+ * comes first.
+ */
+export function FailedRow({
+  title,
+  message,
+  detail,
+  error,
+  onRetry,
+  missingCopy,
+  harness,
+  report,
+}: {
+  title: string
+  message: string
+  detail?: string
+  error: string | null
+  onRetry?: () => void
+  missingCopy: MissingCopy | null
+  /** The agent's status when the failure came from its harness, whose page fixes it. */
+  harness: { status: AgentStatus; hostId: string | null } | null
+  report: { hostId: string | null; sessionId: string; agentId: AgentId }
+}) {
+  const { t } = useTranslation(['session', 'settings', 'common'])
+  const whole = detail ? `${message}\n\n${detail}` : message
+  const fix = missingCopy ? (
+    <TrayButton
+      variant="ink"
+      disabled={missingCopy.installing}
+      onClick={() => void openInstall(missingCopy.harness)}
+    >
+      {t(missingCopy.installing ? 'failed.installing' : 'failed.install')}
+    </TrayButton>
+  ) : harness ? (
+    <TrayButton variant="ink" onClick={() => openHarnessPage(harness.status, harness.hostId)}>
+      {t('settings:agents.openHarness', { harness: harness.status.harnessName })}
+    </TrayButton>
+  ) : null
+  return (
+    <StateRow
+      tone="danger"
+      data-state="failed"
+      mark={ALERT}
+      title={title}
+      note={message}
+      error={error}
+      hint={`${title} · ${error ?? message}`}
+      actions={
+        <>
+          {fix}
+          {onRetry && (
+            <TrayButton variant={fix ? 'quiet' : 'ink'} onClick={onRetry}>
+              {t('common:actions.retry')}
+            </TrayButton>
+          )}
+          <TrayButton
+            variant="ghost"
+            onClick={() =>
+              void openReport({
+                hostId: report.hostId,
+                origin: 'error',
+                context: { sessionId: report.sessionId, agentId: report.agentId, error: whole },
+              })
+            }
+          >
+            {t('failed.reportProblem')}
+          </TrayButton>
+        </>
+      }
+      details={<StateDetailText>{whole}</StateDetailText>}
+    />
+  )
+}
+
+/** The session stopped on an account the agent's vendor moved to another harness. */
+export function AccountMovedRow({
+  agent,
+  to,
+  message,
+  error,
+  onRetry,
+  onOpen,
+}: {
+  agent: string
+  /** The harness the accounts went to, by name. */
+  to: string
+  message: string
+  error: string | null
+  onRetry?: () => void
+  onOpen: () => void
+}) {
+  const { t } = useTranslation(['session', 'common'])
+  const title = t('view.accountMoved', { agent })
+  return (
+    <StateRow
+      tone="amber"
+      data-state="account-moved"
+      mark={ALERT}
+      title={title}
+      note={message}
+      error={error}
+      hint={`${title} · ${error ?? message}`}
+      actions={
+        <>
+          {onRetry && (
+            <TrayButton variant="ghost" onClick={onRetry}>
+              {t('common:actions.retry')}
+            </TrayButton>
+          )}
+          <TrayButton variant="amber" onClick={onOpen}>
+            {t('view.openHarness', { name: to })}
+          </TrayButton>
+        </>
+      }
+    />
+  )
+}
+
+/** The agent asks to be signed in again; the history stays. */
+export function SignInRow({
+  agent,
+  error,
+  onRetry,
+  onSignIn,
+}: {
+  agent: string
+  error: string | null
+  onRetry?: () => void
+  onSignIn: () => void
+}) {
+  const { t } = useTranslation(['session', 'common'])
+  return (
+    <StateRow
+      tone="amber"
+      data-state="sign-in"
+      mark={ALERT}
+      title={t('view.signInToContinue', { agent })}
+      note={t('stateRow.signInNote')}
+      error={error}
+      actions={
+        <>
+          {onRetry && (
+            <TrayButton variant="ghost" onClick={onRetry}>
+              {t('common:actions.retry')}
+            </TrayButton>
+          )}
+          <TrayButton variant="amber" onClick={onSignIn}>
+            {t('view.signIn')}
+          </TrayButton>
+        </>
+      }
+    />
+  )
+}
+
+/** The session's agent was removed or turned off; another agent can carry it on. */
+export function AgentGoneRow({
+  agent,
+  removed,
+  onOpen,
+}: {
+  agent: string
+  removed: boolean
+  onOpen: () => void
+}) {
+  const { t } = useTranslation('session')
+  return (
+    <StateRow
+      tone="amber"
+      data-state={removed ? 'agent-removed' : 'agent-off'}
+      mark={ALERT}
+      title={t(removed ? 'view.agentRemoved' : 'view.agentTurnedOff', { agent })}
+      note={t(removed ? 'stateRow.removedNote' : 'stateRow.offNote')}
+      actions={
+        <TrayButton variant="amber" onClick={onOpen}>
+          {t(removed ? 'view.openAgents' : 'view.openAgent')}
+        </TrayButton>
+      }
+    />
+  )
+}
+
+/** An action on the session failed while nothing else is shown. */
+export function ActionErrorRow({ error, onDismiss }: { error: string; onDismiss: () => void }) {
+  const { t } = useTranslation(['session', 'common'])
+  return (
+    <StateRow
+      tone="danger"
+      data-state="action-error"
+      mark={ALERT}
+      title={t('stateRow.actionFailed')}
+      error={error}
+      hint={error}
+      actions={
+        <button
+          type="button"
+          className="ks-ibtn"
+          aria-label={t('common:actions.dismiss')}
+          onClick={onDismiss}
+        >
+          <Glyph icon={Cancel01Icon} size={14} />
+        </button>
+      }
+    />
+  )
+}

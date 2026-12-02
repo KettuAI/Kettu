@@ -64,7 +64,6 @@ vi.mock('@renderer/components/ui/button', () => ({
 vi.mock('@renderer/features/files/file-refs', () => ({
   ProjectPathContext: ({ children }: { children?: ReactNode }) => children,
 }))
-vi.mock('@renderer/features/agents/fix-button', () => ({ HarnessPageButton: () => null }))
 vi.mock('@renderer/features/agents/problem-fix', () => ({ harnessAtFault: () => false }))
 vi.mock('@renderer/features/settings/host-sections', () => ({ openHostSettings: vi.fn() }))
 vi.mock('@renderer/features/board/board-pane', () => ({ FloatingBoardRail: () => null }))
@@ -90,7 +89,6 @@ vi.mock('@renderer/lib/host', () => ({
   host: (...args: unknown[]) => hostMock(...args),
 }))
 vi.mock('@renderer/lib/platform', () => ({ isMac: true, isWeb: true }))
-vi.mock('@renderer/features/agents/moved-accounts', () => ({ AccountMovedAlert: () => null }))
 vi.mock('@renderer/features/settings/harness-install', () => ({ useMissingCopy: () => null }))
 vi.mock('@renderer/stores/agents', () => ({
   agentName: () => 'Agent',
@@ -167,7 +165,6 @@ vi.mock('./session-states', () => ({
   ComposerPlaceholder: () => null,
   FailedState: () => null,
   HostAway: () => null,
-  InstallCopyButton: () => null,
   StartingAgent: () => null,
   ThreadSkeleton: () => null,
 }))
@@ -183,6 +180,14 @@ vi.mock('./worktree/worktree-state', () => ({
   WorktreeGoneComposer: () => null,
   WorktreeState: () => null,
 }))
+vi.mock('./session-state-row', () => ({
+  AccountMovedRow: () => null,
+  ActionErrorRow: () => null,
+  AgentGoneRow: () => null,
+  FailedRow: () => null,
+  SignInRow: () => null,
+}))
+vi.mock('./interrupted-row', () => ({ InterruptedRow: () => null }))
 
 interface FakeKeyEvent {
   type: 'keydown'

@@ -4,24 +4,22 @@ import {
   ArrowRight01Icon,
   FolderRemoveIcon,
   InformationCircleIcon,
-  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import type { SessionWorktree, WorktreeFailure } from '@shared/git'
-import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage, host } from '@renderer/lib/host'
-import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { StateDetailText, StateRow, TrayButton } from '../tray-state'
+import { TurnDots } from '../turn-dots'
 import { WORKTREE_ICON } from './worktree-icon'
 
 // How often the setup output is read while it runs and is shown.
 const POLL_MS = 2000
-// The failure's last lines the card shows; the rest is in Show output.
+// The failure's last lines Details shows; the rest is in Show output.
 const FAILURE_LINES = 6
 
 interface SetupLog {
@@ -68,7 +66,7 @@ function lastLines(text: string, count: number): string {
 }
 
 /**
- * Above the composer, where a session's worktree is not ready: being created or prepared, its
+ * The tray's row where a session's worktree is not ready: being created or prepared, its
  * preparation failed, or its folder is gone and the next message recreates it.
  */
 export function WorktreeState({
@@ -81,18 +79,18 @@ export function WorktreeState({
   switch (worktree.state) {
     case 'creating':
     case 'setup':
-      return <PreparingLine sessionId={sessionId} creating={worktree.state === 'creating'} />
+      return <PreparingRow sessionId={sessionId} creating={worktree.state === 'creating'} />
     case 'setup-failed':
-      return <SetupFailed sessionId={sessionId} failure={worktree.failure} />
+      return <SetupFailedRow sessionId={sessionId} failure={worktree.failure} />
     case 'missing':
     case 'removed':
-      return <MissingLine branch={worktree.branch} missing={worktree.state === 'missing'} />
+      return <MissingRow branch={worktree.branch} missing={worktree.state === 'missing'} />
     default:
       return null
   }
 }
 
-function PreparingLine({ sessionId, creating }: { sessionId: string; creating: boolean }) {
+function PreparingRow({ sessionId, creating }: { sessionId: string; creating: boolean }) {
   const { t } = useTranslation('session')
   const [open, setOpen] = useState(false)
   const { log, error } = useSetupLog(sessionId, !creating, !creating)
@@ -107,36 +105,34 @@ function PreparingLine({ sessionId, creating }: { sessionId: string; creating: b
       .catch((e: unknown) => setSkipError(errorMessage(e)))
       .finally(() => setSkipping(false))
   }
+  const title = t(creating ? 'worktree.creating' : 'worktree.preparing')
   return (
-    <div
-      role="status"
-      className="flex min-h-7 min-w-0 animate-in items-center gap-2 px-3 text-xs text-secondary fade-in animation-duration-(--duration-base)"
-    >
-      <Spinner className="size-3.5 shrink-0 text-icon" />
-      <span className="shrink-0">{t(creating ? 'worktree.creating' : 'worktree.preparing')}</span>
-      <span
-        className={cn(
-          'min-w-0 flex-1 truncate font-mono text-meta',
-          skipError ? 'text-danger' : 'text-tertiary',
-        )}
-        title={skipError ?? last}
-      >
-        {skipError ?? last}
-      </span>
-      {!creating && (
-        <Button variant="ghost" size="xs" className="shrink-0" disabled={skipping} onClick={skip}>
-          {skipping && <Spinner data-icon="inline-start" className="size-3" />}
-          {t('worktree.skip')}
-        </Button>
-      )}
-      {!creating && (
-        <Button variant="ghost" size="xs" className="shrink-0" onClick={() => setOpen(true)}>
-          {t('worktree.showOutput')}
-          <Glyph icon={ArrowRight01Icon} size={12} data-icon="inline-end" />
-        </Button>
-      )}
+    <>
+      <StateRow
+        tone="neutral"
+        live
+        data-state="worktree-preparing"
+        mark={<TurnDots phase="working" slower={1.5} className="ks-row__dots" />}
+        title={title}
+        note={last ? <span className="ks-row__mono">{last}</span> : undefined}
+        error={skipError}
+        hint={skipError ?? (last ? `${title} · ${last}` : title)}
+        actions={
+          !creating && (
+            <>
+              <TrayButton variant="ghost" disabled={skipping} onClick={skip}>
+                {t('worktree.skip')}
+              </TrayButton>
+              <TrayButton variant="quiet" onClick={() => setOpen(true)}>
+                {t('worktree.showOutput')}
+                <Glyph icon={ArrowRight01Icon} size={12} />
+              </TrayButton>
+            </>
+          )
+        }
+      />
       <OutputDialog open={open} onOpenChange={setOpen} log={log} error={error} />
-    </div>
+    </>
   )
 }
 
@@ -150,7 +146,7 @@ function failureText(
     : t('worktree.failedSetup', { code: failure.exitCode })
 }
 
-function SetupFailed({
+function SetupFailedRow({
   sessionId,
   failure,
 }: {
@@ -165,6 +161,8 @@ function SetupFailed({
   const [open, setOpen] = useState(false)
   const output = useSetupLog(sessionId, open, false)
   const detail = failure?.message ? lastLines(failure.message, FAILURE_LINES) : ''
+  const title = t('worktree.failedTitle')
+  const note = failure ? failureText(t, failure) : t('worktree.failedWaits')
 
   const run = (action: 'retry' | 'skip') => {
     setBusy(action)
@@ -177,80 +175,72 @@ function SetupFailed({
   }
 
   return (
-    <div
-      role="alert"
-      className="flex animate-in flex-col gap-2.5 rounded-xl bg-card px-3.5 py-3 shadow-card fade-in animation-duration-(--duration-base)"
-    >
-      <div className="flex items-start gap-2">
-        <Glyph icon={AlertCircleIcon} className="mt-px size-4 shrink-0 text-danger" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-ui font-medium">{t('worktree.failedTitle')}</span>
-          <span className="text-ui text-muted-foreground">
-            {failure ? `${failureText(t, failure)} ` : ''}
-            {t('worktree.failedWaits')}
-          </span>
-        </div>
-      </div>
-      {detail && (
-        <pre
-          data-selectable=""
-          className="ml-6 max-h-40 overflow-auto rounded-lg bg-code-block px-2.5 py-2 font-mono text-meta leading-relaxed whitespace-pre-wrap text-secondary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] [overflow-wrap:anywhere]"
-        >
-          {detail}
-        </pre>
-      )}
-      <div className="flex flex-wrap items-center gap-1.5 pl-6">
-        <Button size="compact" disabled={busy !== null} onClick={() => run('retry')}>
-          {busy === 'retry' ? (
-            <Spinner data-icon="inline-start" className="size-3.5" />
-          ) : (
-            <Glyph icon={RefreshIcon} data-icon="inline-start" />
-          )}
-          {t('worktree.retry')}
-        </Button>
-        <Button
-          variant="outline"
-          size="compact"
-          disabled={busy !== null}
-          onClick={() => run('skip')}
-        >
-          {busy === 'skip' && <Spinner data-icon="inline-start" className="size-3.5" />}
-          {t('worktree.skip')}
-        </Button>
-        <Button variant="ghost" size="compact" onClick={() => setOpen(true)}>
-          {t('worktree.showOutput')}
-        </Button>
-        {summary && (
-          <Button
-            variant="ghost"
-            size="compact"
-            disabled={busy !== null}
-            onClick={() => void askRemoveWorktree(summary)}
-          >
-            <Glyph icon={FolderRemoveIcon} data-icon="inline-start" />
-            {sidebar('worktree.menu')}
-          </Button>
-        )}
-      </div>
-      {error && <p className="pl-6 text-xs text-danger">{error}</p>}
+    <>
+      <StateRow
+        tone="danger"
+        data-state="worktree-failed"
+        mark={<Glyph icon={AlertCircleIcon} size={15} />}
+        title={title}
+        note={note}
+        error={error}
+        hint={`${title} · ${error ?? note}`}
+        actions={
+          <>
+            <TrayButton variant="ghost" disabled={busy !== null} onClick={() => run('skip')}>
+              {t('worktree.skip')}
+            </TrayButton>
+            <TrayButton variant="ink" disabled={busy !== null} onClick={() => run('retry')}>
+              {busy === 'retry' && <TurnDots phase="working" className="ks-row__dots" />}
+              {t('worktree.retry')}
+            </TrayButton>
+          </>
+        }
+        details={
+          <>
+            {detail && <StateDetailText>{detail}</StateDetailText>}
+            <p className="ks-state__note">{t('worktree.failedWaits')}</p>
+            <div className="ks-state__actions">
+              <TrayButton variant="quiet" onClick={() => setOpen(true)}>
+                {t('worktree.showOutput')}
+              </TrayButton>
+              {summary && (
+                <TrayButton
+                  variant="ghost"
+                  disabled={busy !== null}
+                  onClick={() => void askRemoveWorktree(summary)}
+                >
+                  <Glyph icon={FolderRemoveIcon} size={13} />
+                  {sidebar('worktree.menu')}
+                </TrayButton>
+              )}
+            </div>
+          </>
+        }
+      />
       <OutputDialog open={open} onOpenChange={setOpen} log={output.log} error={output.error} />
-    </div>
+    </>
   )
 }
 
-function MissingLine({ branch, missing }: { branch: string; missing: boolean }) {
+function MissingRow({ branch, missing }: { branch: string; missing: boolean }) {
   const { t } = useTranslation('session')
+  const title = t(missing ? 'worktree.missingTitle' : 'worktree.removedTitle')
   return (
-    <div className="flex min-h-7 min-w-0 animate-in items-start gap-2 px-3 py-1 text-xs text-secondary fade-in animation-duration-(--duration-base)">
-      <Glyph icon={InformationCircleIcon} size={14} className="mt-px shrink-0 text-info" />
-      <p className="min-w-0">
+    <StateRow
+      tone="neutral"
+      live
+      data-state="worktree-missing"
+      mark={<Glyph icon={InformationCircleIcon} size={15} />}
+      title={title}
+      note={
         <Trans
           t={t}
-          i18nKey={missing ? 'worktree.missing' : 'worktree.removed'}
-          components={{ branch: <b className="font-mono text-code font-normal">{branch}</b> }}
+          i18nKey="worktree.recreate"
+          components={{ branch: <span className="ks-row__mono ks-row__branch">{branch}</span> }}
         />
-      </p>
-    </div>
+      }
+      hint={`${title} · ${t('worktree.recreate', { branch }).replace('<branch/>', branch)}`}
+    />
   )
 }
 
