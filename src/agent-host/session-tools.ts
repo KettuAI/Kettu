@@ -233,6 +233,11 @@ export interface SessionToolsDeps {
   /** 返回 Bot 主对话或工作会话所属的 Bot ID，普通会话返回 null。 */
   botIdOfSession?(sessionId: string): string | null
   /**
+   * Whether a Bot work session works in the Bot's own folder rather than a project; such a session
+   * is the first hop of its work and may start work in a granted project like the main chat.
+   */
+  botFolderWork?(sessionId: string): boolean
+  /**
    * The level a Bot's session reaches the user's own sessions in a project at, from the Bot's
    * grants and where the caller's work came from; null when no grant covers the project.
    */
@@ -270,6 +275,8 @@ export interface SessionToolsDeps {
     serviceTier?: string
     worktree?: boolean
     sourceSessionId: string
+    /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
+    fromFolderWork?: true
   }): Promise<BotDispatchBridgeResult>
   now?(): number
 }
@@ -1003,10 +1010,6 @@ export function sessionToolsForRole(params: {
   if (origin === 'routine' && routineAllowSubsessions !== true) {
     return SESSION_TOOLS.filter((tool) => tool.name !== 'start_session')
   }
-  // Bot work sessions may start local same-project sub-sessions without cross-host discovery.
-  if (origin === 'bot_work') {
-    return SESSION_TOOLS.filter((tool) => tool.name !== LIST_TARGETS_TOOL)
-  }
   return SESSION_TOOLS
 }
 
@@ -1593,8 +1596,11 @@ export class SessionTools {
   /** Lists local and paired remote computers with projects (and extra folders for Bot main sessions). */
   private async listTargets(caller: Caller): Promise<CallToolResult> {
     const callerInfo = this.deps.info(caller.sessionId)
+    // A Bot's sessions see only the computers, projects and folders it is granted.
     const botMainId =
-      callerInfo?.origin === 'bot_main' && this.deps.botIdOfSession && this.deps.botTargets
+      (callerInfo?.origin === 'bot_main' || callerInfo?.origin === 'bot_work') &&
+      this.deps.botIdOfSession &&
+      this.deps.botTargets
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
     if (botMainId && this.deps.botTargets) {
@@ -2405,11 +2411,28 @@ export class SessionTools {
       callerInfo.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
-    const remoteHost = await this.resolveRemoteHost(hostArg(o), botMainId === null)
+    const botFolderId =
+      callerInfo.origin === 'bot_work' &&
+      this.deps.botDispatch &&
+      this.deps.botIdOfSession &&
+      this.deps.botFolderWork?.(caller.sessionId) === true
+        ? this.deps.botIdOfSession(caller.sessionId)
+        : null
+    const remoteHost = await this.resolveRemoteHost(
+      hostArg(o),
+      botMainId === null && botFolderId === null,
+    )
+    // Work in the Bot's own folder goes to a project through the same path as the main chat.
+    const botDispatchId =
+      botMainId ??
+      (botFolderId !== null && (remoteHost !== null || typeof projectParam === 'string')
+        ? botFolderId
+        : null)
 
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
-    if (botMainId && this.deps.botDispatch) {
-      return this.startForBotMain(caller, botMainId, {
+    if (botDispatchId && this.deps.botDispatch) {
+      return this.startForBotMain(caller, botDispatchId, {
+        ...(botMainId === null ? { fromFolderWork: true as const } : {}),
         remoteHost,
         projectParam,
         prompt,
@@ -2428,7 +2451,7 @@ export class SessionTools {
       if (remoteHost !== null || projectParam !== undefined) {
         throw new SessionToolError(
           'not_allowed',
-          'A Bot work session may only start a local sub-session inside its own project.',
+          "A Bot work session in a project may only start a local sub-session inside that project; only work in the Bot's own folder may start work in another project or computer.",
         )
       }
     } else if (callerInfo.startedBy !== null) {
@@ -2589,6 +2612,7 @@ export class SessionTools {
       mode?: string
       serviceTier?: string
       worktree: boolean
+      fromFolderWork?: true
     },
   ): Promise<CallToolResult> {
     let targetHost: HostBridgeTarget
@@ -2659,6 +2683,7 @@ export class SessionTools {
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       worktree: params.worktree,
       sourceSessionId: caller.sessionId,
+      ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
     })
     if (outcome.status === 'failed') {
       throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')

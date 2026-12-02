@@ -492,6 +492,8 @@ export interface BotRequest {
   folderAccess?: BotFolderAccess
   /** True when the work runs in the Bot's own folder on its home computer, not in a project. */
   workspace?: true
+  /** The work in the Bot's own folder that started this work; its outcome goes back there. */
+  parentRequestId?: string
   agentId: AgentId
   model: string | null
   /** Reasoning effort the work session starts with; absent to keep the agent's own. */

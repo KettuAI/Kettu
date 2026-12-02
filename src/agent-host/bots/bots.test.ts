@@ -3748,3 +3748,238 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     expect(sessions.sent.at(-1)?.text).toContain(req.id)
   })
 })
+
+describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let remoteCalls: BotRemoteCall[]
+  const managers: BotManager[] = []
+
+  function makeManager(): BotManager {
+    const remoteTargets: BotHostTarget[] = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects: [
+          { path: '/srv/api', name: 'api' },
+          { path: '/srv/other', name: 'other' },
+        ],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+    const made = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [
+        { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 },
+        { path: '/Users/dev/secret', name: 'secret', missing: false, lastOpenedAt: 1000 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'remote-sess-1', branch: 'main' } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    managers.push(made)
+    return made
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3711-'))
+    sessions = makeFakeSessionBridge()
+    remoteCalls = []
+  })
+
+  afterEach(async () => {
+    for (const made of managers.splice(0)) await made.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function setup() {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+        { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+      ],
+    })
+    // Handed over by a session that asks before every change: the folder work runs read-only.
+    const folder = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      title: 'Triage',
+      prompt: 'Look into the failing build',
+      workspace: true,
+      source: { kind: 'handoff', sessionId: 'user-sess', hostId: null },
+    })
+    return { manager, bot, folder }
+  }
+
+  it('starts work in granted projects here and on another computer, no wider than itself', async () => {
+    const { manager, bot, folder } = await setup()
+    expect(folder.workspace).toBe(true)
+    expect(folder.level).toBe('read')
+    expect(manager.isFolderWorkSession(folder.sessionId!)).toBe(true)
+    expect(manager.folderDispatchLevel(folder.sessionId!)).toBe('read')
+
+    const local = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix the build',
+      prompt: 'Fix it',
+      parentSessionId: folder.sessionId!,
+    })
+    expect(local).toMatchObject({ status: 'running', level: 'read', parentRequestId: folder.id })
+    expect(local.source).toMatchObject({ kind: 'handoff', sessionId: folder.sessionId })
+    expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      projectPath: '/Users/dev/app',
+      level: 'read',
+    })
+
+    const remote = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Check the API',
+      prompt: 'Check it',
+      parentSessionId: folder.sessionId!,
+    })
+    expect(remote).toMatchObject({ status: 'running', level: 'read', parentRequestId: folder.id })
+    expect(remoteCalls.find((c) => c.kind === 'dispatch_session')).toMatchObject({
+      hostId: 'host-linux',
+      projectPath: '/srv/api',
+      scope: { level: 'read' },
+    })
+  })
+
+  it('refuses ungranted projects and project work that is not in the Bot own folder', async () => {
+    const { manager, bot, folder } = await setup()
+    await expect(
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/secret',
+        title: 'Peek',
+        prompt: 'Peek',
+        parentSessionId: folder.sessionId!,
+      }),
+    ).rejects.toThrow()
+    await expect(
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/other',
+        title: 'Peek',
+        prompt: 'Peek',
+        parentSessionId: folder.sessionId!,
+      }),
+    ).rejects.toThrow()
+
+    const inProject = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Project work',
+      prompt: 'Work',
+    })
+    expect(manager.isFolderWorkSession(inProject.sessionId!)).toBe(false)
+    await expect(
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Hop',
+        prompt: 'Hop',
+        parentSessionId: inProject.sessionId!,
+      }),
+    ).rejects.toThrow("Only work in the Bot's own folder")
+  })
+
+  it('reports ended work back to the folder session, which is done only after', async () => {
+    const { manager, bot, folder } = await setup()
+    const local = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix the build',
+      prompt: 'Fix it',
+      parentSessionId: folder.sessionId!,
+    })
+    const remote = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Check the API',
+      prompt: 'Check it',
+      parentSessionId: folder.sessionId!,
+    })
+
+    // The folder's turn ends while the work it started still runs: not done.
+    await manager.onLocalSessionUpdate({
+      sessionId: folder.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    const workOf = async (id: string) => (await manager.workOf(bot.id)).find((r) => r.id === id)!
+    expect((await workOf(folder.id)).status).toBe('running')
+
+    sessions.repliesBySession.set(local.sessionId!, 'Build fixed.')
+    await manager.onLocalSessionUpdate({
+      sessionId: local.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await workOf(local.id)).status).toBe('delivered')
+    expect(sessions.reports).toHaveLength(1)
+    expect(sessions.reports[0]).toMatchObject({
+      sessionId: folder.sessionId,
+      from: { sessionId: local.sessionId, ended: { stopReason: 'end_turn' } },
+    })
+    expect(sessions.reports[0]!.text).toContain('Build fixed.')
+
+    await manager.onLocalSessionUpdate({
+      sessionId: folder.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await workOf(folder.id)).status).toBe('running')
+
+    await manager.cancelRequest(remote.id)
+    expect(sessions.reports).toHaveLength(2)
+    expect(sessions.reports[1]).toMatchObject({
+      sessionId: folder.sessionId,
+      from: { hostId: 'host-linux', ended: { stopReason: null } },
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId: folder.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await workOf(folder.id)).status).toBe('delivered')
+    // Ended work from the folder goes to the folder, never to the main chat.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sessions.sent.some((s) => s.text.includes(local.id))).toBe(false)
+    expect(sessions.reports).toHaveLength(2)
+  })
+})

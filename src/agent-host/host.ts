@@ -1914,6 +1914,7 @@ export class AgentHost {
         dispatcher: this.dispatcher,
         botIdOfSession: (sessionId) =>
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
+        botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
         botUserSessionLevel: (callerId, target) => {
           const botId =
             this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
@@ -1957,7 +1958,9 @@ export class AgentHost {
               {
                 hostId: params.hostId,
                 projectPath: params.projectPath,
-                level: this.bots.mainDispatchLevel(params.botId),
+                level: params.fromFolderWork
+                  ? this.bots.folderDispatchLevel(params.sourceSessionId)
+                  : this.bots.mainDispatchLevel(params.botId),
                 reason: `Start "${params.title}"`,
               },
             )
@@ -1989,7 +1992,9 @@ export class AgentHost {
             ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
             ...(once ? { once } : {}),
             worktree: params.worktree === true,
-            source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null },
+            ...(params.fromFolderWork
+              ? { parentSessionId: params.sourceSessionId }
+              : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
           })
           return {
             requestId: req.id,
