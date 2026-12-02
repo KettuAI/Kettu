@@ -409,4 +409,31 @@ describe("a browser's notifications", () => {
     expect(t.devices.push(t.browser.id)).toBeNull()
     t.notifications.stop()
   })
+
+  it('never sends discovery approval requests via web push', async () => {
+    const t = await setup()
+    const { subscription: given } = await subscription()
+    await t.notifications.update(t.browser.id, { web: given, choices: { device: true } })
+    t.notifications.discoveryChanged({
+      requestId: 12,
+      request: {
+        state: 'confirm',
+        code: '482917',
+        deviceConfirmed: true,
+        startedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        transcript: { hash: 'h', hostNonce: 'hn', deviceNonce: 'dn' },
+        device: {
+          name: 'Home MacBook',
+          kind: 'desktop',
+          platform: 'macOS',
+          model: 'MacBook Pro',
+          known: false,
+        },
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(t.requests).toEqual([])
+    t.notifications.stop()
+  })
 })

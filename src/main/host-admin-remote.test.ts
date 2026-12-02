@@ -13,6 +13,9 @@ import { SettingsStore } from './settings'
 
 const CALLER_ID = '0123456789abcdef0123456789abcdef'
 const OTHER_ID = 'fedcba9876543210fedcba9876543210'
+const ANDROID_ID = '11223344556677889900aabbccddeeff'
+const HARMONY_ID = 'ffeeddccbbaa00998877665544332211'
+const DESKTOP_ID = 'aa11bb22cc33dd44ee55ff6677889900'
 
 let dir: string
 
@@ -77,8 +80,41 @@ function createAdmin(settings: SettingsStore, remoteOverrides: Partial<AdminRemo
         lastConnectedAt: 1000,
         account: null,
       },
+      {
+        id: ANDROID_ID,
+        publicKey: 'pk-android',
+        name: 'Pixel',
+        kind: 'android',
+        platform: 'Android 16',
+        model: 'Pixel 10',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
+      {
+        id: HARMONY_ID,
+        publicKey: 'pk-harmony',
+        name: 'Mate',
+        kind: 'harmonyos',
+        platform: 'HarmonyOS 6',
+        model: 'Mate 80',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
+      {
+        id: DESKTOP_ID,
+        publicKey: 'pk-desktop',
+        name: 'Workstation',
+        kind: 'desktop',
+        platform: 'macOS 26.2',
+        model: 'Mac Studio',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
     ],
-    online: [CALLER_ID, OTHER_ID],
+    online: [CALLER_ID, OTHER_ID, DESKTOP_ID],
     plainTextKey: false,
     direct: { state: 'listening', port: 41234, addresses: [] },
     relay: { state: 'off' },
@@ -197,7 +233,7 @@ describe('HostAdmin remote trust boundary', () => {
     })
   })
 
-  it('does not broadcast discovery approval requests to paired devices', async () => {
+  it('delivers discovery requests only to online native mobile clients and rejects non-mobile approvals', async () => {
     const settings = await SettingsStore.load(dir)
     const pending: DiscoveryRequestEvent = {
       requestId: 7,
@@ -217,16 +253,88 @@ describe('HostAdmin remote trust boundary', () => {
         },
       },
     }
-    const { admin, events, status } = createAdmin(settings, {
+    const { admin, remote, events, status } = createAdmin(settings, {
       pendingDiscovery: () => pending,
     })
 
+    // Only currently online native mobile devices receive discovery events; web and desktop do not.
     admin.discoveryChanged(pending)
-    expect(events).toHaveLength(0)
+    expect(events).toEqual([
+      { event: { type: 'remote.discovery', event: pending }, deviceId: OTHER_ID },
+    ])
 
-    admin.remoteChanged(status)
-    expect(events).toHaveLength(1)
-    expect(events[0]?.event.type).toBe('remote.changed')
+    // Non-mobile clients see null for pendingDiscovery and are forbidden from answering.
+    expect(await admin.answer(CALLER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: null,
+    })
+    expect(await admin.answer(DESKTOP_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: null,
+    })
+    expect(
+      await admin.answer(DESKTOP_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'Laptop',
+      }),
+    ).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.discoveryHostOnly },
+    })
+
+    // Native mobile clients (iOS, Android, HarmonyOS) can read pendingDiscovery and answer it.
+    expect(await admin.answer(OTHER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: pending,
+    })
+    expect(
+      await admin.answer(OTHER_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'Home MacBook',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Home MacBook', 'Phone')
+
+    // Rejecting requires no non-empty name and forwards the mobile approver name.
+    expect(
+      await admin.answer(ANDROID_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: false,
+        name: '',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, false, '', 'Pixel')
+
+    // Returns 'gone' when the request was already answered elsewhere.
+    vi.mocked(remote.answerDiscovery).mockResolvedValueOnce(false)
+    expect(
+      await admin.answer(HARMONY_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'Laptop',
+      }),
+    ).toEqual({ result: 'gone' })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Laptop', 'Mate')
+
+    // Host-only lifecycle RPCs remain forbidden even for native mobile clients.
+    expect(await admin.answer(OTHER_ID, 'remote.pair', undefined)).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+    })
+    expect(await admin.answer(OTHER_ID, 'remote.reset', undefined)).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.resetHostOnly },
+    })
+
+    // When another native mobile client comes online while a request waits, it receives the pending request.
+    events.length = 0
+    admin.remoteChanged({
+      ...status,
+      online: [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DESKTOP_ID],
+    })
+    const discoveryDeliveries = events.filter((entry) => entry.event.type === 'remote.discovery')
+    expect(discoveryDeliveries.map((entry) => entry.deviceId)).toEqual([
+      OTHER_ID,
+      ANDROID_ID,
+      HARMONY_ID,
+    ])
+    expect(events.some((entry) => entry.event.type === 'remote.changed')).toBe(true)
   })
 
   it('exposes all remote settings via settings.get and settings.changed while allowing only name and relayRegions updates', async () => {

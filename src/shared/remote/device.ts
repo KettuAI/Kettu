@@ -47,6 +47,17 @@ export function otherAccount(device: Pick<PairedDevice, 'account'>, host: string
   return device.account !== null && host !== null && device.account !== host
 }
 
+/** Native mobile client kinds allowed to remotely approve same-account discovery requests. */
+const MOBILE_APPROVAL_KINDS: ReadonlySet<string> = new Set(['ios', 'android', 'harmonyos'])
+
+/**
+ * Whether a paired device is a native mobile client allowed to receive and answer same-account
+ * discovery approval requests for this host. Web clients and other computers stay excluded.
+ */
+export function isMobileApprovalDevice(device: Pick<PairedDevice, 'kind'> | undefined): boolean {
+  return device !== undefined && MOBILE_APPROVAL_KINDS.has(device.kind)
+}
+
 /** Main could not rename or remove a device, as when the device files could not be read. */
 export type DeviceChangeFailure = 'not_renamed' | 'not_removed'
 

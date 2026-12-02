@@ -225,7 +225,7 @@
     "noSubmit": "This host submits no reports",
     "noReverseHost": "This computer could not keep the other one as a host",
     "pairHostOnly": "Only the host computer can pair new devices",
-    "discoveryHostOnly": "Only the host computer can approve device connection requests",
+    "discoveryHostOnly": "Only the host computer or a paired phone can approve device connection requests",
     "resetHostOnly": "Only the host computer can reset remote access",
     "ownRelayHostOnly": "Only the host computer can configure its own relay",
     "removeOtherDeviceHostOnly": "A paired device can only remove itself; remove other devices on the host computer"
