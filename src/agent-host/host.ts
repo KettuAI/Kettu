@@ -2218,17 +2218,26 @@ export class AgentHost {
       attachments: this.attachments,
       mcp: {
         servers: (sessionId, record, connection, suggests, plan = true) => {
-          const gateway = this.agents.toolGateway(record.agentId)
+          const listing = this.agents.toolListing(record.agentId)
+          const skills = this.marketSkills.loadsSkills(record.agentId)
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
                 sessionId,
-                gateway,
+                listing,
                 suggests,
                 plan,
+                skills,
               )
-            : this.artifactService.servers(sessionId, record.projectPath, gateway, suggests, plan)
+            : this.artifactService.servers(
+                sessionId,
+                record.projectPath,
+                listing,
+                suggests,
+                plan,
+                skills,
+              )
         },
         library: async (sessionId, record, connection, transports, taken, project = []) => {
           const handed = new Map<string, McpHanded>()
@@ -2341,7 +2350,7 @@ export class AgentHost {
         guide: (agentId, suggests, plan = true) =>
           this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
-            this.agents.toolGateway(agentId),
+            this.agents.toolListing(agentId),
             suggests,
             plan,
           ),
