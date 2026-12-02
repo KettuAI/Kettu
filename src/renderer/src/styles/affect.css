@@ -1658,6 +1658,7 @@ li[data-row-exit='dust'] > * {
   flex: none;
   align-items: center;
   gap: 2px;
+  min-width: 0;
   height: 32px;
   padding: 0 6px 0 8px;
   border-bottom: var(--hairline) solid var(--border-subtle);
@@ -1717,6 +1718,7 @@ li[data-row-exit='dust'] > * {
   display: flex;
   flex: 1;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -3233,6 +3235,7 @@ li[data-row-exit='dust'] > * {
   outline: none;
 }
 .kp-doc__path > span {
+  min-width: 0;
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -3268,6 +3271,7 @@ li[data-row-exit='dust'] > * {
 .kp-doc__body {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
 }
 /* In the pane the diff lies on the document's card, as the editor does. */
@@ -3540,7 +3544,8 @@ li[data-row-exit='dust'] > * {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* Use clip instead of hidden so descendant scrollIntoView calls cannot scroll the workspace. */
+  overflow: clip;
 }
 .kp-files-ws__stage {
   display: flex;
@@ -3668,6 +3673,7 @@ li[data-row-exit='dust'] > * {
   flex: none;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   height: 34px;
   padding: 0 6px 0 6px;
   border-bottom: var(--hairline) solid var(--border-subtle);

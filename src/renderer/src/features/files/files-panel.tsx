@@ -374,7 +374,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
             orientation="horizontal"
             defaultLayout={railLayout.defaultLayout}
             onLayoutChanged={railLayout.onLayoutChanged}
-            className="h-full min-h-0 flex-1"
+            className="h-full min-h-0 min-w-0 flex-1"
           >
             <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
               {stage}
@@ -398,7 +398,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
             )}
           </ResizablePanelGroup>
         ) : (
-          <div className="relative flex min-h-0 flex-1">
+          <div className="relative flex min-h-0 min-w-0 flex-1">
             {stage}
             {drawerOpen && (
               <aside
@@ -747,7 +747,7 @@ function FilesRail({
             />
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <Browser
               projectPath={projectPath}
               roots={roots}

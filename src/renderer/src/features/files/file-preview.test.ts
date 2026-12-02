@@ -1,4 +1,4 @@
-import { act, createElement, type ReactNode } from 'react'
+import { act, cloneElement, createElement, type ReactElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -16,7 +16,7 @@ import type { OpenFile } from '@renderer/stores/files'
 
 type LocaleId = 'en' | 'zh-CN'
 
-const { localeRef, openInEditorMock, previewHtmlMock } = vi.hoisted(() => {
+const { localeRef, composerTargetRef, openInEditorMock, previewHtmlMock } = vi.hoisted(() => {
   if (typeof globalThis.document === 'undefined') {
     Object.assign(globalThis, {
       document: {
@@ -41,6 +41,7 @@ const { localeRef, openInEditorMock, previewHtmlMock } = vi.hoisted(() => {
   }
   return {
     localeRef: { current: 'en' as LocaleId },
+    composerTargetRef: { current: null as { draft: string } | null },
     openInEditorMock: vi.fn<(path: string) => Promise<void>>(async () => {}),
     previewHtmlMock: vi.fn<(sessionId: string, path: string) => Promise<void>>(async () => {}),
   }
@@ -111,25 +112,48 @@ vi.mock('@renderer/components/ui/toast', () => ({
   toast: vi.fn(),
 }))
 
+vi.mock('@renderer/components/affect/segmented-control', () => ({
+  SegmentedControl: ({
+    'aria-label': ariaLabel,
+    options,
+  }: {
+    'aria-label'?: string
+    options?: Array<{ value: string; label?: ReactNode }>
+  }) =>
+    createElement(
+      'div',
+      { role: 'radiogroup', 'aria-label': ariaLabel, 'data-mock-segmented-control': '' },
+      options?.map((option) =>
+        createElement('button', { key: option.value, type: 'button' }, option.label),
+      ),
+    ),
+}))
+
 vi.mock('@renderer/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
   DropdownMenuContent: ({ children }: { children?: ReactNode }) =>
     createElement('div', null, children),
   DropdownMenuItem: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) =>
     createElement('button', { type: 'button', onClick }, children),
-  DropdownMenuTrigger: ({ children }: { children?: ReactNode }) =>
-    createElement('span', null, children),
+  DropdownMenuTrigger: ({ render, children }: { render?: ReactElement; children?: ReactNode }) =>
+    render ? cloneElement(render, undefined, children) : createElement('span', null, children),
 }))
 
 vi.mock('@renderer/components/ui/tooltip', () => ({
   Tooltip: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
-  TooltipTrigger: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+  TooltipTrigger: ({ render, children }: { render?: ReactElement; children?: ReactNode }) =>
+    render ? cloneElement(render, undefined, children) : createElement('span', null, children),
   TooltipContent: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
 }))
 
 vi.mock('@renderer/features/shell/panel-button', () => ({
   PaneContext: ({ tools, children }: { tools?: ReactNode; children?: ReactNode }) =>
-    createElement('div', { 'data-pane-context': '' }, children, tools),
+    createElement(
+      'div',
+      { 'data-pane-context': '', className: 'kp-ctx' },
+      createElement('div', { className: 'kp-ctx__main' }, children),
+      tools ? createElement('div', { className: 'kp-ctx__tools' }, tools) : null,
+    ),
   PaneEmpty: ({
     title,
     text,
@@ -224,7 +248,7 @@ vi.mock('./html-preview', () => ({
 vi.mock('./mention-lines', () => ({
   mentionPaths: vi.fn(() => null),
   quoteInComposer: vi.fn(() => null),
-  useComposerTarget: () => null,
+  useComposerTarget: () => composerTargetRef.current,
 }))
 
 vi.mock('./operations', () => ({
@@ -508,6 +532,7 @@ describe('FilePreview HTML size thresholds and large-file banner', () => {
 
   beforeEach(() => {
     localeRef.current = 'en'
+    composerTargetRef.current = null
     openInEditorMock.mockClear()
     previewHtmlMock.mockClear()
     doc = new FakeDocument()
@@ -782,5 +807,65 @@ describe('FilePreview HTML size thresholds and large-file banner', () => {
         .replace('{{size}}', '12 MB')
         .replace('{{limit}}', '10 MB'),
     )
+  })
+
+  it('applies min-w-0 to the preview root and separates long path truncation from header tools', async () => {
+    const { FilePreview } = await import('./file-preview')
+    composerTargetRef.current = { draft: 'session-1' }
+
+    const longPath = 'docs/nested/very-long-example-document-filename-preview.md'
+    const markdownFile = makeOpenFile(longPath, {
+      kind: 'text',
+      path: longPath,
+      size: 256,
+      text: '# Long Filename\n\nRendered Markdown body content.',
+      version: 'v1',
+      editable: true,
+    })
+
+    root = createRoot(container as unknown as Element)
+    await act(async () => {
+      root!.render(
+        createElement(FilePreview, {
+          projectPath: '/workspace',
+          panel: 'session:session-1',
+          file: markdownFile,
+          change: 'modified',
+          onShowDiff: vi.fn(),
+        }),
+      )
+    })
+
+    const previewRoot = container.find((n) => n.hasAttribute('data-file-preview'))
+    expect(previewRoot).not.toBeNull()
+    const rootClasses = previewRoot!.className.split(/\s+/).filter(Boolean)
+    expect(rootClasses).toEqual(
+      expect.arrayContaining(['flex', 'min-h-0', 'min-w-0', 'flex-1', 'flex-col']),
+    )
+
+    // Left context section hosts the truncating path button and change badge.
+    const ctxMain = previewRoot!.find((n) => n.className.split(/\s+/).includes('kp-ctx__main'))
+    expect(ctxMain).not.toBeNull()
+    const pathBtn = ctxMain!.find((n) => n.className.split(/\s+/).includes('kp-doc__path'))
+    expect(pathBtn).not.toBeNull()
+    expect(pathBtn!.textContent).toContain(longPath)
+    expect(pathBtn!.find((n) => n.tagName === 'BDI')).not.toBeNull()
+    expect(ctxMain!.find((n) => n.className.split(/\s+/).includes('kp-badge'))).not.toBeNull()
+
+    // Right tools section keeps Preview/Edit toggle and every action button intact.
+    const ctxTools = previewRoot!.find((n) => n.className.split(/\s+/).includes('kp-ctx__tools'))
+    expect(ctxTools).not.toBeNull()
+    expect(ctxTools!.find((n) => n.hasAttribute('data-mock-segmented-control'))).not.toBeNull()
+    for (const label of [
+      enFiles.preview.showChanges,
+      enFiles.preview.reference,
+      enFiles.panel.openInEditor,
+      enFiles.panel.more,
+    ]) {
+      const btn = ctxTools!.find(
+        (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === label,
+      )
+      expect(btn, `Expected header button "${label}" inside .kp-ctx__tools`).not.toBeNull()
+    }
   })
 })

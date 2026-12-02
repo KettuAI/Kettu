@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -92,10 +94,17 @@ vi.mock('react-resizable-panels', () => ({
 }))
 
 vi.mock('@renderer/components/ui/resizable', () => ({
-  ResizablePanelGroup: ({ children }: { children?: ReactNode }) =>
-    createElement('div', { 'data-resizable-group': '' }, children),
-  ResizablePanel: ({ id, children }: { id?: string; children?: ReactNode }) =>
-    createElement('div', { 'data-resizable-panel': id ?? '' }, children),
+  ResizablePanelGroup: ({ className, children }: { className?: string; children?: ReactNode }) =>
+    createElement('div', { 'data-resizable-group': '', className }, children),
+  ResizablePanel: ({
+    id,
+    className,
+    children,
+  }: {
+    id?: string
+    className?: string
+    children?: ReactNode
+  }) => createElement('div', { 'data-resizable-panel': id ?? '', className }, children),
   ResizableHandle: () => createElement('div', { 'data-resizable-handle': '' }),
 }))
 
@@ -870,5 +879,132 @@ describe('FilesPanel empty-state shortcut copy and Mod+P search activation', () 
     const blocked = await mounted.dispatchKey(makeKeyEvent({ key: 'p', ctrlKey: true }))
     expect(blocked.defaultPrevented).toBe(false)
     expect(mounted.container.find((node) => node.tagName === 'INPUT')).toBeNull()
+  })
+})
+
+function classTokens(node: FakeDomNode | null | undefined): string[] {
+  return (node?.className ?? '').split(/\s+/).filter(Boolean)
+}
+
+function cssRuleBody(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`, 'm').exec(css)
+  expect(match, `Expected CSS rule for "${selector}"`).not.toBeNull()
+  return match![1]!
+}
+
+describe('FilesPanel narrow layout min-w-0 and overflow constraints', () => {
+  let mounted: MountedWorkspace | null = null
+
+  afterEach(async () => {
+    if (mounted) {
+      await mounted.cleanup()
+      mounted = null
+    }
+  })
+
+  it.each([360, 420, 599])(
+    'applies min-w-0 to the narrow workspace wrapper at width %ipx',
+    async (width) => {
+      const longMarkdown = makeOpenFile('docs/very-long-example-document-filename-preview.md', {
+        kind: 'text',
+        path: 'docs/very-long-example-document-filename-preview.md',
+        size: 128,
+        text: '# Narrow layout test\n\nBody copy should wrap inside the visible pane.',
+        version: 'v1',
+        editable: true,
+      })
+      mounted = await mountFilesWorkspace({
+        platform: 'linux',
+        width,
+        openFile: longMarkdown,
+      })
+
+      expect(mounted.container.find((node) => node.hasAttribute('data-resizable-group'))).toBeNull()
+
+      const workspace = mounted.container.find((node) => classTokens(node).includes('kp-files-ws'))
+      expect(workspace).not.toBeNull()
+
+      const stage = workspace!.find((node) => classTokens(node).includes('kp-files-ws__stage'))
+      expect(stage).not.toBeNull()
+
+      // The direct wrapper around {stage} inside .kp-files-ws must allow shrinking below min-content.
+      const narrowWrapper = stage!.parentNode
+      expect(narrowWrapper).not.toBeNull()
+      expect(narrowWrapper!.parentNode).toBe(workspace)
+      expect(classTokens(narrowWrapper)).toEqual(
+        expect.arrayContaining(['relative', 'flex', 'min-h-0', 'min-w-0', 'flex-1']),
+      )
+
+      // Opening the narrow drawer keeps min-w-0 on both the stage wrapper and the rail browser box.
+      const ctrlP = await mounted.dispatchKey(makeKeyEvent({ key: 'p', ctrlKey: true }))
+      expect(ctrlP.defaultPrevented).toBe(true)
+
+      const drawer = workspace!.find((node) => classTokens(node).includes('kp-rail--drawer'))
+      expect(drawer).not.toBeNull()
+      expect(drawer!.parentNode).toBe(narrowWrapper)
+
+      const treeNode = drawer!.find((node) => node.hasAttribute('data-mock-file-tree'))
+      expect(treeNode).not.toBeNull()
+      expect(classTokens(treeNode!.parentNode)).toEqual(
+        expect.arrayContaining(['flex', 'min-h-0', 'min-w-0', 'flex-1', 'flex-col']),
+      )
+    },
+  )
+
+  it('applies min-w-0 to wide ResizablePanelGroup and its stage/rail panels', async () => {
+    mounted = await mountFilesWorkspace({
+      platform: 'darwin',
+      width: 800,
+      railOpen: true,
+    })
+
+    const group = mounted.container.find((node) => node.hasAttribute('data-resizable-group'))
+    expect(group).not.toBeNull()
+    expect(classTokens(group)).toEqual(
+      expect.arrayContaining(['h-full', 'min-h-0', 'min-w-0', 'flex-1']),
+    )
+
+    const stagePanel = mounted.container.find(
+      (node) => node.getAttribute('data-resizable-panel') === 'files-stage',
+    )
+    const railPanel = mounted.container.find(
+      (node) => node.getAttribute('data-resizable-panel') === 'files-rail',
+    )
+    expect(classTokens(stagePanel)).toContain('min-w-0')
+    expect(classTokens(railPanel)).toContain('min-w-0')
+  })
+
+  it('keeps workspace overflow clipped and header/tab containers shrinkable in affect.css', () => {
+    const cssPath = resolve(process.cwd(), 'src/renderer/src/styles/affect.css')
+    const css = readFileSync(cssPath, 'utf8')
+
+    // .kp-files-ws must use overflow: clip so scrollIntoView on file tabs cannot scroll the pane.
+    const wsRule = cssRuleBody(css, '.kp-files-ws')
+    expect(wsRule).toMatch(/\bmin-width:\s*0\b/)
+    expect(wsRule).toMatch(/\boverflow:\s*clip\b/)
+    expect(wsRule).not.toMatch(/\boverflow:\s*hidden\b/)
+
+    // Every flex ancestor along the stage, tab bar, file header, and document body must shrink.
+    for (const selector of [
+      '.kp-files-ws__stage',
+      '.kp-files-ws__doc',
+      '.kp-ftabs',
+      '.kp-ftabs__strip',
+      '.kp-ctx',
+      '.kp-ctx__main',
+      '.kp-doc',
+      '.kp-doc__path',
+      '.kp-doc__path > span',
+      '.kp-doc__body',
+      '.kp-body',
+    ]) {
+      expect(cssRuleBody(css, selector)).toMatch(/\bmin-width:\s*0\b/)
+    }
+
+    // Tabs scroll horizontally inside the strip while right-aligned tool buttons never shrink away.
+    expect(cssRuleBody(css, '.kp-ftabs__strip')).toMatch(/\boverflow-x:\s*auto\b/)
+    expect(cssRuleBody(css, '.kp-ftabs__tools')).toMatch(/\bflex:\s*none\b/)
+    expect(cssRuleBody(css, '.kp-ctx__tools')).toMatch(/\bflex:\s*none\b/)
   })
 })
