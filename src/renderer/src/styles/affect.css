@@ -225,6 +225,39 @@
   background: var(--select);
   color: var(--ink);
 }
+/* The frame's column widths change on every sidebar toggle and drag. An inherited custom property
+   set on the frame restyles every element in the window (about 40 ms with a long thread open), so
+   these are registered as not inherited, and only the parts that read them take them over. */
+@property --side-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --side-col {
+  syntax: '*';
+  inherits: false;
+}
+@property --panel-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --panel-col {
+  syntax: '*';
+  inherits: false;
+}
+@property --corner-space {
+  syntax: '*';
+  inherits: false;
+}
+.ui-as-app > :is(.ui-as-side, .ui-as-resizer, .ui-as-panel),
+.ui-as-app::before {
+  --side-w: inherit;
+  --side-col: inherit;
+  --panel-w: inherit;
+  --panel-col: inherit;
+}
+.ui-as-app > .ui-as-side > * {
+  --side-w: inherit;
+}
 /* Keep the persistent sidebar capped on medium-width windows (>= 760 px) so a previously wide
    dragged sidebar never squeezes the main thread column below a comfortable reading width. */
 @container ui-as (min-width: 760px) {
@@ -1302,6 +1335,27 @@ li[data-row-exit='dust'] > * {
   .kp-pane {
     opacity: 0;
   }
+}
+/* The glide's sizes are set on the pane area, which holds the whole thread; not inherited, they
+   restyle only the parts that read them. */
+@property --kp-glide-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --kp-glide-open-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kp-glide-from-x {
+  syntax: '*';
+  inherits: false;
+}
+.kettu-pane-area > *,
+.kp-glide-wing-clip,
+.kp-glide-wing {
+  --kp-glide-w: inherit;
+  --kp-glide-open-x: inherit;
+  --kp-glide-from-x: inherit;
 }
 /* Opening or closing the side panel lays out both columns at their target width once and animates
    purely on compositor properties (transform, clip-path, opacity). During open, a lightweight wing

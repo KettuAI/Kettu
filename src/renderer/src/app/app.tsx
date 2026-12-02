@@ -278,7 +278,21 @@ function MainFrame() {
   const content = useRef<HTMLDivElement>(null)
   const wing = useRef<HTMLSpanElement>(null)
   const was = useRef(collapsed)
+  // The frame's width as last laid out. The frame does not change width on a toggle, so reading it
+  // here keeps the toggle from forcing a layout of the whole window inside the click.
+  const appWidth = useRef(0)
   useToastArea('main', content)
+
+  useLayoutEffect(() => {
+    const app = frame.current?.closest<HTMLElement>('.ui-as-app')
+    if (!app) return
+    const observer = new ResizeObserver(([entry]) => {
+      const size = entry?.borderBoxSize[0]?.inlineSize
+      if (size !== undefined) appWidth.current = Math.round(size)
+    })
+    observer.observe(app)
+    return () => observer.disconnect()
+  }, [])
 
   useLayoutEffect(() => {
     if (was.current === collapsed) return
@@ -289,13 +303,14 @@ function MainFrame() {
     const main = box?.parentElement
     // A narrow window's sidebar is a drawer over the page, which does not move.
     if (!box || !inner || !wing.current || !app || !main || prefersReducedMotion()) return
-    if (app.offsetWidth <= NARROW_FRAME) return
+    const appW = appWidth.current || app.clientWidth
+    if (appW <= NARROW_FRAME) return
     // The first column's width it glides to: the sidebar's, or the desk's gap once collapsed.
     const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
     const side = Number.isFinite(rawSide)
       ? rawSide
       : (app.querySelector<HTMLElement>(':scope > .ui-as-side')?.offsetWidth ?? 0)
-    const width = app.clientWidth - side - parseFloat(getComputedStyle(main).paddingRight)
+    const width = appW - side - parseFloat(getComputedStyle(main).paddingRight)
     inner.style.width = `${width}px`
     // Over the sheets' rounded left edge, so the two meet as one sheet.
     wing.current.style.right = `${width - parseFloat(getComputedStyle(box).borderTopLeftRadius)}px`
@@ -319,7 +334,7 @@ function MainFrame() {
   return (
     <div ref={frame} className="kettu-slide relative flex h-full justify-end rounded-card">
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
-        <MainArea />
+        {MAIN_AREA}
       </div>
       <span ref={wing} aria-hidden className="kettu-slide__wing" />
     </div>
@@ -329,4 +344,6 @@ function MainFrame() {
 // App Shell's own width for a narrow window (< 760px), where the sidebar becomes a drawer.
 const NARROW_FRAME = NARROW_WINDOW_MAX_WIDTH
 
+// Made once, so a toggle that renders the frame passes over the main area, which follows its stores.
+const MAIN_AREA = <MainArea />
 const MAIN_FRAME = <MainFrame />
