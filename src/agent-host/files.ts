@@ -108,6 +108,136 @@ function sortedUnique(paths: string[]): string[] {
   return paths.filter((value, index) => index === 0 || value !== paths[index - 1])
 }
 
+function pathDepth(relative: string): number {
+  let depth = 0
+  for (let i = 0; i < relative.length; i++) {
+    if (relative.charCodeAt(i) === 47) depth++
+  }
+  return depth
+}
+
+function byDepthThenCodeUnit(a: string, b: string): number {
+  const depthDiff = pathDepth(a) - pathDepth(b)
+  return depthDiff !== 0 ? depthDiff : byCodeUnit(a, b)
+}
+
+function topSegment(relative: string): string {
+  const slash = relative.indexOf('/')
+  return slash < 0 ? '' : relative.slice(0, slash)
+}
+
+function directoryGroupKey(directory: string): string {
+  if (directory === '') return ''
+  const slash = directory.indexOf('/')
+  return slash < 0 ? directory : directory.slice(0, slash)
+}
+
+function groupByTopSegment(paths: readonly string[]): string[][] {
+  const buckets = new Map<string, string[]>()
+  for (const file of paths) {
+    const key = topSegment(file)
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = []
+      buckets.set(key, bucket)
+    }
+    bucket.push(file)
+  }
+  return [...buckets.entries()].sort(([a], [b]) => byCodeUnit(a, b)).map(([, group]) => group)
+}
+
+/**
+ * Picks up to `limit` paths across groups with water-filling fairness: smaller groups keep all
+ * paths while oversized groups share the remaining budget equally, keeping shallowest paths first
+ * inside each group. Returns paths sorted by code unit.
+ */
+function selectFairPaths(
+  groups: readonly (readonly string[])[],
+  limit: number,
+): { paths: string[]; truncated: boolean } {
+  const nonEmpty: string[][] = []
+  let rawTotal = 0
+  for (const group of groups) {
+    if (group.length === 0) continue
+    const unique = sortedUnique([...group])
+    nonEmpty.push(unique)
+    rawTotal += unique.length
+  }
+  if (rawTotal === 0) return { paths: [], truncated: false }
+  if (rawTotal <= limit) {
+    const merged: string[] = []
+    for (const group of nonEmpty) {
+      for (const file of group) merged.push(file)
+    }
+    return { paths: sortedUnique(merged), truncated: false }
+  }
+  if (limit <= 0) return { paths: [], truncated: true }
+
+  const seen = new Set<string>()
+  const deduped: string[][] = []
+  let uniqueTotal = 0
+  for (const group of nonEmpty) {
+    const clean: string[] = []
+    for (const file of group) {
+      if (seen.has(file)) continue
+      seen.add(file)
+      clean.push(file)
+    }
+    if (clean.length > 0) {
+      deduped.push(clean)
+      uniqueTotal += clean.length
+    }
+  }
+  if (uniqueTotal <= limit) {
+    const merged: string[] = []
+    for (const group of deduped) {
+      for (const file of group) merged.push(file)
+    }
+    return { paths: sortedUnique(merged), truncated: false }
+  }
+
+  const ordered = deduped
+    .map((group) => ({ group, key: group[0]! }))
+    .sort((a, b) => a.group.length - b.group.length || byCodeUnit(a.key, b.key))
+
+  const quotas = new Array<number>(ordered.length)
+  let remainingBudget = limit
+  let remainingGroups = ordered.length
+  for (let i = 0; i < ordered.length; i++) {
+    const fairShare = Math.floor(remainingBudget / remainingGroups)
+    if (ordered[i]!.group.length <= fairShare) {
+      quotas[i] = ordered[i]!.group.length
+      remainingBudget -= ordered[i]!.group.length
+      remainingGroups--
+      continue
+    }
+    const base = Math.floor(remainingBudget / remainingGroups)
+    const extra = remainingBudget % remainingGroups
+    const rest = ordered
+      .slice(i)
+      .map((entry, offset) => ({ index: i + offset, key: entry.key }))
+      .sort((a, b) => byCodeUnit(a.key, b.key))
+    for (let j = 0; j < rest.length; j++) {
+      quotas[rest[j]!.index] = base + (j < extra ? 1 : 0)
+    }
+    break
+  }
+
+  const picked: string[] = []
+  for (let i = 0; i < ordered.length; i++) {
+    const group = ordered[i]!.group
+    const quota = quotas[i] ?? 0
+    if (quota <= 0) continue
+    if (quota >= group.length) {
+      for (const file of group) picked.push(file)
+    } else {
+      const shallowFirst = [...group].sort(byDepthThenCodeUnit)
+      for (let j = 0; j < quota; j++) picked.push(shallowFirst[j]!)
+    }
+  }
+  return { paths: sortedUnique(picked), truncated: true }
+}
+
 /**
  * The output of a git command that succeeded; null when git cannot answer here, because it
  * is not installed or the folder is not in a repository; any other failure throws.
@@ -322,15 +452,18 @@ export class FilesService {
       }
     }
 
-    const nestedPaths: string[] = []
+    const nestedGroups: string[][] = []
     const nestedFolders: string[] = []
     const nestedIgnoredFiles: string[] = []
     const nestedIgnoredFolders: string[] = []
     let nestedTruncated = false
 
-    if (nested.length > 0 && ownPaths.length <= limit && depth < MAX_NESTED_REPO_DEPTH) {
-      // Allow up to one extra entry beyond the remaining budget so truncation stays exact.
-      const subLimit = Math.max(1, limit - ownPaths.length + 1)
+    const ownGroups =
+      ownPaths.length > limit || nested.length > 0 ? groupByTopSegment(ownPaths) : []
+
+    if (nested.length > 0 && depth < MAX_NESTED_REPO_DEPTH) {
+      const ownOverflowCount = ownGroups.filter((group) => group.length > limit).length
+      const subLimit = Math.min(limit, Math.ceil(limit / (ownOverflowCount + 1)) + 1)
       const results = await mapLimit(nested, NESTED_REPO_CONCURRENCY, async (prefix) => {
         const subRoot = this.paths.join(root, ...prefix.split('/'))
         try {
@@ -348,7 +481,7 @@ export class FilesService {
         if (!item) continue
         const { prefix, sub } = item
         const withPrefix = (entry: string): string => `${prefix}/${entry}`
-        for (const p of sub.paths) nestedPaths.push(withPrefix(p))
+        if (sub.paths.length > 0) nestedGroups.push(sub.paths.map(withPrefix))
         for (const f of sub.folders) nestedFolders.push(withPrefix(f))
         for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
         for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
@@ -366,9 +499,12 @@ export class FilesService {
       nestedTruncated = true
     }
 
-    const allPaths = nestedPaths.length > 0 ? sortedUnique([...ownPaths, ...nestedPaths]) : ownPaths
-    const truncatedPaths = allPaths.length > limit || nestedTruncated
-    const kept = allPaths.length > limit ? allPaths.slice(0, limit) : allPaths
+    const selected =
+      ownPaths.length > limit || nestedGroups.length > 0
+        ? selectFairPaths([...ownGroups, ...nestedGroups], limit)
+        : { paths: ownPaths, truncated: false }
+    const truncatedPaths = selected.truncated || nestedTruncated
+    const kept = selected.paths
     const allFolders =
       nestedFolders.length > 0
         ? sortedUnique([...empty, ...nestedFolders]).slice(0, this.limits.folders)
@@ -939,9 +1075,10 @@ export class FilesService {
   }
 
   /**
-   * Breadth-first walk for folders outside git, keeping shallow files when truncated. Nested
-   * git repositories discovered along the walk are delegated to `listGit` so their `.gitignore`
-   * rules keep large build or dependency directories from exhausting the list budget.
+   * Breadth-first walk for folders outside git, keeping shallow files when truncated. Nested git
+   * repositories discovered at each level are listed via `listGit` at that level before descending
+   * further into plain folders, and the list budget is shared fairly across top-level branches and
+   * nested repositories so one oversized folder cannot starve sibling projects.
    */
   private async walk(
     root: string,
@@ -949,14 +1086,48 @@ export class FilesService {
     nestedDepth = 0,
     maxDepth = this.limits.depth,
   ): Promise<FileList> {
-    const paths: string[] = []
+    const dirGroups = new Map<string, string[]>()
+    const overflowDirGroups = new Set<string>()
+    const nestedGroups: string[][] = []
     const folders: string[] = []
-    const nestedRepos: string[] = []
+    const nestedFolders: string[] = []
+    const nestedIgnoredFiles: string[] = []
+    const nestedIgnoredFolders: string[] = []
     let truncated = false
+    let nestedTruncated = false
+    let overflowCount = 0
+    // Files in non-overflowed branches; once these alone exceed `limit`, deeper levels cannot fit.
+    let activeCount = 0
+
+    // With `k` groups already guaranteed to be capped in water-filling, no remaining group can win
+    // more than `ceil(limit / (k + 1))` slots, so stopping at +1 stays exact while bounding I/O.
+    const currentCap = (): number => Math.ceil(limit / (overflowCount + 1)) + 1
+
+    const markDirOverflow = (groupKey: string): void => {
+      if (overflowDirGroups.has(groupKey)) return
+      overflowDirGroups.add(groupKey)
+      truncated = true
+      const existing = dirGroups.get(groupKey)
+      if (existing) activeCount -= existing.length
+      overflowCount++
+    }
+
     let level = ['']
-    outer: for (let depth = 0; level.length > 0 && depth <= maxDepth; depth++) {
+    for (let depth = 0; level.length > 0 && depth <= maxDepth; depth++) {
+      level.sort(byCodeUnit)
       const next: string[] = []
+      const levelNestedRepos: string[] = []
+
       for (const directory of level) {
+        const groupKey = directoryGroupKey(directory)
+        if (directory !== '') {
+          if (overflowDirGroups.has(groupKey)) continue
+          if ((dirGroups.get(groupKey)?.length ?? 0) >= currentCap()) {
+            markDirOverflow(groupKey)
+            continue
+          }
+        }
+
         let entries
         try {
           entries = await readdir(this.paths.join(root, directory), { withFileTypes: true })
@@ -974,86 +1145,107 @@ export class FilesService {
           nestedDepth < MAX_NESTED_REPO_DEPTH &&
           entries.some((entry) => entry.name === '.git')
         ) {
-          nestedRepos.push(directory)
+          levelNestedRepos.push(directory)
           continue
         }
+
+        entries.sort((a, b) => byCodeUnit(a.name, b.name))
+        let bucket = dirGroups.get(groupKey)
+        const cap = currentCap()
+
         for (const entry of entries) {
           const relative = directory === '' ? entry.name : `${directory}/${entry.name}`
           if (entry.isDirectory()) {
-            if (!SKIPPED_DIRECTORIES.has(entry.name)) next.push(relative)
+            if (!SKIPPED_DIRECTORIES.has(entry.name)) {
+              // At depth 0 each child folder is its own branch (and may be a git repo), so keep
+              // queueing children even if root-level direct files overflowed.
+              if (directory === '' || !overflowDirGroups.has(groupKey)) {
+                next.push(relative)
+              }
+            }
             continue
+          }
+          if (overflowDirGroups.has(groupKey)) {
+            if (directory === '') continue
+            break
           }
           // A symbolic link to a folder is not followed; one to a file is a file.
           const isFile =
             entry.isFile() || (entry.isSymbolicLink() && (await this.linksToFile(root, relative)))
           if (!isFile) continue
-          if (paths.length >= limit) {
-            truncated = true
-            break outer
+          if (!bucket) {
+            bucket = []
+            dirGroups.set(groupKey, bucket)
           }
-          paths.push(relative)
+          if (bucket.length >= cap) {
+            markDirOverflow(groupKey)
+            if (directory === '') continue
+            break
+          }
+          bucket.push(relative)
+          activeCount++
         }
+      }
+
+      if (levelNestedRepos.length > 0) {
+        const subLimit = Math.min(limit, currentCap())
+        const sortedNested = sortedUnique(levelNestedRepos)
+        const results = await mapLimit(sortedNested, NESTED_REPO_CONCURRENCY, async (prefix) => {
+          const subRoot = this.paths.join(root, ...prefix.split('/'))
+          const prefixDepth = prefix.split('/').length
+          try {
+            const sub =
+              (await this.listGit(subRoot, subLimit, nestedDepth + 1)) ??
+              (await this.walk(
+                subRoot,
+                subLimit,
+                nestedDepth + 1,
+                Math.max(0, maxDepth - prefixDepth),
+              ))
+            return { prefix, sub }
+          } catch {
+            return null
+          }
+        })
+        for (const item of results) {
+          if (!item) continue
+          const { prefix, sub } = item
+          const withPrefix = (entry: string): string => `${prefix}/${entry}`
+          if (sub.paths.length > 0) {
+            const prefixed = sub.paths.map(withPrefix)
+            nestedGroups.push(prefixed)
+            if (sub.truncated || prefixed.length >= currentCap()) {
+              overflowCount++
+            } else {
+              activeCount += prefixed.length
+            }
+          }
+          for (const f of sub.folders) nestedFolders.push(withPrefix(f))
+          for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
+          for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+          if (
+            sub.paths.length === 0 &&
+            sub.folders.length === 0 &&
+            (sub.ignored?.length ?? 0) === 0 &&
+            (sub.ignoredFolders?.length ?? 0) === 0
+          ) {
+            nestedFolders.push(prefix)
+          }
+          if (sub.truncated) nestedTruncated = true
+        }
+      }
+
+      if (depth >= 1 && activeCount > limit) {
+        if (next.length > 0) truncated = true
+        break
       }
       level = next
     }
 
-    const ownPaths = sortedUnique(paths)
     const ownFolders = sortedUnique(folders)
-    if (nestedRepos.length === 0) {
-      return { paths: ownPaths, folders: ownFolders, truncated }
-    }
-
-    const nestedPaths: string[] = []
-    const nestedFolders: string[] = []
-    const nestedIgnoredFiles: string[] = []
-    const nestedIgnoredFolders: string[] = []
-    let nestedTruncated = false
-
-    const sortedNested = sortedUnique(nestedRepos)
-    if (!truncated && ownPaths.length <= limit) {
-      const subLimit = Math.max(1, limit - ownPaths.length + 1)
-      const results = await mapLimit(sortedNested, NESTED_REPO_CONCURRENCY, async (prefix) => {
-        const subRoot = this.paths.join(root, ...prefix.split('/'))
-        const prefixDepth = prefix.split('/').length
-        try {
-          const sub =
-            (await this.listGit(subRoot, subLimit, nestedDepth + 1)) ??
-            (await this.walk(
-              subRoot,
-              subLimit,
-              nestedDepth + 1,
-              Math.max(0, maxDepth - prefixDepth),
-            ))
-          return { prefix, sub }
-        } catch {
-          return null
-        }
-      })
-      for (const item of results) {
-        if (!item) continue
-        const { prefix, sub } = item
-        const withPrefix = (entry: string): string => `${prefix}/${entry}`
-        for (const p of sub.paths) nestedPaths.push(withPrefix(p))
-        for (const f of sub.folders) nestedFolders.push(withPrefix(f))
-        for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
-        for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
-        if (
-          sub.paths.length === 0 &&
-          sub.folders.length === 0 &&
-          (sub.ignored?.length ?? 0) === 0 &&
-          (sub.ignoredFolders?.length ?? 0) === 0
-        ) {
-          nestedFolders.push(prefix)
-        }
-        if (sub.truncated) nestedTruncated = true
-      }
-    } else if (ownPaths.length > limit) {
-      nestedTruncated = true
-    }
-
-    const allPaths = nestedPaths.length > 0 ? sortedUnique([...ownPaths, ...nestedPaths]) : ownPaths
-    const truncatedPaths = truncated || allPaths.length > limit || nestedTruncated
-    const kept = allPaths.length > limit ? allPaths.slice(0, limit) : allPaths
+    const selected = selectFairPaths([...dirGroups.values(), ...nestedGroups], limit)
+    const truncatedPaths = truncated || selected.truncated || nestedTruncated
+    const kept = selected.paths
     const allFolders =
       nestedFolders.length > 0
         ? sortedUnique([...ownFolders, ...nestedFolders]).slice(0, this.limits.folders)
