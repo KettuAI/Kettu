@@ -2670,6 +2670,8 @@ export class AgentHost {
           await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
+        syncBotModelOptions: (sessionId, changes) =>
+          this.sessions.syncBotModelOptions(sessionId, changes),
         addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),

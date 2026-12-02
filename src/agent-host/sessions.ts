@@ -68,7 +68,6 @@ import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
-import { carriedLevel } from '@shared/effort'
 import {
   canEditAt,
   hasAgentOutput,
@@ -264,6 +263,7 @@ import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { parseContextReport } from './acp/claude-reports'
 import {
   isValueOf,
+  resolveStartOption,
   startModeIn,
   startOrder,
   withFreshModels,
@@ -289,11 +289,7 @@ import {
   DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL,
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
-import {
-  MODE_ID as CODEX_MODE_ID,
-  peerSpeedOptionId,
-  resolveCrossSpeedOption,
-} from './codex/config'
+import { MODE_ID as CODEX_MODE_ID, peerSpeedOptionId } from './codex/config'
 import { CONFIG as DSH_CONFIG } from './dsh/options'
 import {
   carryMode,
@@ -1166,6 +1162,8 @@ interface Live {
   listedTitleTimer: ReturnType<typeof setTimeout> | null
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
   startValues: Record<string, string | boolean>
+  /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
+  explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
   skipRememberKeys?: Set<string>
   /** Mode option ids populated solely from remembered state, dropped silently if unoffered. */
@@ -1781,9 +1779,16 @@ function chosenConfig(
   config: readonly ConfigOption[],
   values: Record<string, string | boolean>,
 ): ConfigOption[] {
+  const byId = new Map<string, string | boolean>()
+  for (const [id, raw] of Object.entries(values)) {
+    const resolved = resolveStartOption(config, id, raw)
+    if (resolved && isValueOf(resolved.option, resolved.value)) {
+      byId.set(resolved.option.id, resolved.value)
+    }
+  }
   return config.map((option) => {
-    const value = values[option.id]
-    return value !== undefined && isValueOf(option, value) ? { ...option, value } : option
+    const value = byId.get(option.id)
+    return value !== undefined ? { ...option, value } : option
   })
 }
 
@@ -4997,11 +5002,17 @@ export class SessionManager {
     }
     this.touch(live.id)
     try {
-      const baseStart = this.scopedStartValues(params.bot.agentId, {
-        ...this.deps.options?.rememberedOf(params.bot.agentId),
-        ...(params.bot.model ? { model: params.bot.model } : {}),
-        ...(params.bot.effort ? { thought_level: params.bot.effort } : {}),
-      })
+      const built = this.buildBotStartOptions(
+        params.bot.agentId,
+        this.deps.options?.rememberedOf(params.bot.agentId) ?? {},
+        {
+          model: params.bot.model,
+          effort: params.bot.effort,
+        },
+      )
+      if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
+      if (built.explicitKeys.size > 0) live.skipRememberKeys = built.explicitKeys
+      const baseStart = this.scopedStartValues(params.bot.agentId, built.values)
       live.startValues = params.workspaceScoped
         ? baseStart
         : {
@@ -5095,11 +5106,16 @@ export class SessionManager {
     this.touch(live.id)
     if (newWorktree && worktree) this.prepareWorktree(projectPath, worktree)
     try {
-      const mergedOptions: Record<string, string | boolean> = {
-        ...this.deps.options?.rememberedOf(params.agentId),
-        ...extraOptions,
-        ...(params.model ? { model: params.model } : {}),
-      }
+      const built = this.buildBotStartOptions(
+        params.agentId,
+        {
+          ...this.deps.options?.rememberedOf(params.agentId),
+          ...extraOptions,
+        },
+        { model: params.model },
+      )
+      if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
+      const mergedOptions = built.values
       if (live.routineScope !== null || live.routineMode !== null) {
         live.startValues = this.scopedStartValues(params.agentId, mergedOptions)
       } else {
@@ -8605,10 +8621,28 @@ export class SessionManager {
       // sessions carry only their explicit options so stale remembered model_config values (such
       // as a removed Codex speed tier) never leak in and block auto-start.
       if (params.scope || params.bot) {
-        live.startValues = this.scopedStartValues(params.agentId, {
+        const base = {
           ...this.deps.options?.rememberedOf(params.agentId),
           ...options,
-        })
+        }
+        if (params.bot) {
+          const explicitModel =
+            typeof options.model === 'string' && options.model ? options.model : null
+          const explicitEffort =
+            typeof options.thought_level === 'string' && options.thought_level
+              ? options.thought_level
+              : null
+          const built = this.buildBotStartOptions(params.agentId, base, {
+            model: explicitModel,
+            effort: explicitEffort,
+          })
+          if (built.explicitCategories.size > 0) {
+            live.explicitStartCategories = built.explicitCategories
+          }
+          live.startValues = this.scopedStartValues(params.agentId, built.values)
+        } else {
+          live.startValues = this.scopedStartValues(params.agentId, base)
+        }
         const harness = harnessOf(params.agentId)
         if (!isRanked(harness) && rawRequestedMode !== null && ownerBotTier !== null) {
           const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
@@ -9502,9 +9536,12 @@ export class SessionManager {
         pathKey(live.record.projectPath, this.deps.platform),
       ) ?? []
     // A remembered value that a later change outside Kettu replaced is not set again.
-    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults.
+    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
+    // and Bot sessions preserve explicitly configured model/effort overrides against folder changes.
     if (live.record.origin !== 'task') {
+      const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
       for (const { option, wanted } of replaced) {
+        if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
         if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
       }
     }
@@ -9607,10 +9644,8 @@ export class SessionManager {
     // options (`thought_level` and `model_config`, such as Codex speed tiers) that the target
     // model/session does not expose at all are not treated as fatal missing options.
     const wanted = Object.entries(live.startValues).flatMap(([id, value]): ConfigOption[] => {
-      const direct = finalConfig.find((o) => o.id === id)
-      if (direct) return [{ ...direct, value }]
-      const mapped = resolveCrossSpeedOption(finalConfig, id, value)
-      if (mapped) return [{ ...mapped.option, value: mapped.value }]
+      const resolved = resolveStartOption(finalConfig, id, value)
+      if (resolved) return [{ ...resolved.option, value: resolved.value }]
       const fallback =
         own.find(
           (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
@@ -9774,18 +9809,11 @@ export class SessionManager {
       if (stop?.()) break
       const config = current()
       const asked = options[id]
-      const direct = config.find((o) => o.id === id)
-      const mapped =
-        !direct && asked !== undefined ? resolveCrossSpeedOption(config, id, asked) : null
-      const option = direct ?? mapped?.option
+      const resolved = asked !== undefined ? resolveStartOption(config, id, asked) : null
+      const option = resolved?.option
       const targetId = option?.id ?? id
-      const value = mapped
-        ? mapped.value
-        : option?.category === 'thought_level' &&
-            typeof asked === 'string' &&
-            !isValueOf(option, asked)
-          ? (carriedLevel(option, asked) ?? asked)
-          : asked
+      const value = resolved ? resolved.value : asked
+      const mapped = resolved?.mapped ?? false
       const offerMissing =
         restore &&
         option?.category === 'model' &&
@@ -10728,6 +10756,116 @@ export class SessionManager {
       delete filtered[optionId]
     }
     return filtered ?? values
+  }
+
+  /**
+   * Builds start option values for a Bot session by overlaying explicit Bot `model`/`effort`
+   * picks onto `base` (remembered/extra options). Clears any remembered option of the same
+   * category so stale harness-specific keys (such as `effort`, `reasoning_effort`, or `thinking`)
+   * never fight the explicit Bot setting, and prefers the cached real option id when available.
+   */
+  private buildBotStartOptions(
+    agentId: AgentId,
+    base: Readonly<Record<string, string | boolean>>,
+    overrides: { model?: string | null; effort?: string | null },
+  ): {
+    values: Record<string, string | boolean>
+    explicitCategories: Set<ConfigOption['category']>
+    explicitKeys: Set<string>
+  } {
+    const values: Record<string, string | boolean> = { ...base }
+    const explicitCategories = new Set<ConfigOption['category']>()
+    const explicitKeys = new Set<string>()
+    const cached = this.deps.options?.get(agentId)
+    const knownOptions: ConfigOption[] = [
+      ...(cached?.config ?? []),
+      ...Object.values(cached?.levels ?? {}),
+    ]
+
+    if (overrides.model) {
+      explicitCategories.add('model')
+      const modelOpt = cached?.config.find((o) => o.category === 'model')
+      for (const opt of knownOptions) {
+        if (opt.category === 'model') delete values[opt.id]
+      }
+      delete values.model
+      const key = modelOpt?.id ?? 'model'
+      values[key] = overrides.model
+      explicitKeys.add(key)
+    }
+
+    if (overrides.effort) {
+      explicitCategories.add('thought_level')
+      const effortOpt =
+        cached?.config.find((o) => o.category === 'thought_level') ??
+        knownOptions.find((o) => o.category === 'thought_level')
+      for (const opt of knownOptions) {
+        if (opt.category === 'thought_level') delete values[opt.id]
+      }
+      delete values.thought_level
+      delete values.effort
+      delete values.reasoning_effort
+      delete values.thinking
+      const key = effortOpt?.id ?? 'thought_level'
+      values[key] = overrides.effort
+      explicitKeys.add(key)
+    }
+
+    return { values, explicitCategories, explicitKeys }
+  }
+
+  /**
+   * Synchronizes updated Bot `model` / `effort` settings onto an already-live idle Bot main
+   * session without cold-starting closed agents, interrupting active turns, or overwriting the
+   * user's global remembered options.
+   */
+  async syncBotModelOptions(
+    sessionId: string,
+    changes: { model?: string | null; effort?: string | null },
+  ): Promise<void> {
+    if (!changes.model && !changes.effort) return
+    if (!this.has(sessionId)) return
+    const live = this.live.get(sessionId)
+    if (!live || !live.connection || live.thread.session.status !== 'ready' || live.turn !== null) {
+      return
+    }
+    if (changes.model) {
+      const resolved = resolveStartOption(live.thread.session.config, 'model', changes.model)
+      if (
+        resolved &&
+        isValueOf(resolved.option, resolved.value) &&
+        resolved.option.value !== resolved.value
+      ) {
+        await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
+          remember: false,
+        })
+      }
+    }
+    if (changes.effort) {
+      const latest = this.live.get(sessionId)
+      if (
+        !latest ||
+        !latest.connection ||
+        latest.thread.session.status !== 'ready' ||
+        latest.turn !== null
+      ) {
+        return
+      }
+      const resolved = resolveStartOption(
+        latest.thread.session.config,
+        'thought_level',
+        changes.effort,
+      )
+      if (
+        resolved &&
+        isValueOf(resolved.option, resolved.value) &&
+        resolved.option.value !== resolved.value
+      ) {
+        await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
+          remember: false,
+        })
+      }
+    }
   }
 
   /**
@@ -22515,35 +22653,31 @@ function unmetValues(
 ): StartNotice[] {
   const out: StartNotice[] = []
   for (const [id, value] of Object.entries(wanted)) {
-    const direct = config.find((o) => o.id === id)
-    if (direct?.value === value) continue
-    if (!direct) {
-      const mapped = resolveCrossSpeedOption(config, id, value)
-      if (mapped) {
-        if (mapped.option.value === mapped.value) continue
-        out.push({
-          reason: isValueOf(mapped.option, mapped.value) ? 'refused' : 'not_offered',
-          optionId: mapped.option.id,
-          category: mapped.option.category,
-          option: mapped.option.name,
-          type: mapped.option.type,
-          wanted: nameOf(mapped.option, mapped.value, cached),
-          actual: nameOf(mapped.option, mapped.option.value, cached),
-        })
-        continue
-      }
+    const resolved = resolveStartOption(config, id, value, { carryThoughtLevel: false })
+    if (resolved) {
+      if (resolved.option.value === resolved.value) continue
+      out.push({
+        reason: isValueOf(resolved.option, resolved.value) ? 'refused' : 'not_offered',
+        optionId: resolved.option.id,
+        category: resolved.option.category,
+        option: resolved.option.name,
+        type: resolved.option.type,
+        wanted: nameOf(resolved.option, resolved.value, cached),
+        actual: nameOf(resolved.option, resolved.option.value, cached),
+      })
+      continue
     }
-    const known = direct ?? own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
+    const known = own.find((o) => o.id === id) ?? cached.find((o) => o.id === id)
     if (!known) continue
-    if (!direct && isInactiveWhenMissing(known, value)) continue
+    if (isInactiveWhenMissing(known, value)) continue
     out.push({
-      reason: direct && isValueOf(direct, value) ? 'refused' : 'not_offered',
+      reason: 'not_offered',
       optionId: id,
       category: known.category,
       option: known.name,
       type: known.type,
       wanted: nameOf(known, value, cached),
-      actual: direct ? nameOf(direct, direct.value, cached) : null,
+      actual: null,
     })
   }
   return out
