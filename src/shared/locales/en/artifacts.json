@@ -844,6 +844,55 @@
       "refused": "This can’t be changed here",
       "retry": "Retry",
       "kept": "What you typed stays here until it saves."
+    },
+    "redo": "Redo",
+    "ask": "Ask",
+    "tools": "Writing tools",
+    "reading": "Reading tools",
+    "blockStyle": "Text style",
+    "lists": "Lists",
+    "more": "More",
+    "mode": {
+      "edit": "Editing",
+      "view": "Viewing",
+      "editNote": "Type straight into the document. Every pause saves a version you can undo.",
+      "viewNote": "Read without changing anything. Select text to comment or ask the agent."
+    },
+    "blocks": {
+      "paragraph": "Text",
+      "heading1": "Heading 1",
+      "heading2": "Heading 2",
+      "heading3": "Heading 3",
+      "quote": "Quote",
+      "codeBlock": "Code block",
+      "bulletList": "Bulleted list",
+      "orderedList": "Numbered list",
+      "taskList": "To-do list",
+      "table": "Table",
+      "rule": "Divider",
+      "callout": "Callout",
+      "math": "Formula",
+      "diagram": "Diagram"
+    },
+    "marks": {
+      "bold": "Bold",
+      "italic": "Italic",
+      "strike": "Strikethrough",
+      "code": "Inline code",
+      "link": "Link"
+    },
+    "byline": {
+      "you": "You"
+    },
+    "export": {
+      "button": "Export",
+      "title": "Export as",
+      "word": "Word document",
+      "pdf": "PDF",
+      "markdown": "Markdown",
+      "withPictures": ".md + images",
+      "copy": "Copy as Markdown",
+      "copied": "Copied as Markdown"
     }
   },
   "deck": {

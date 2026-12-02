@@ -38,7 +38,7 @@ import {
 import { useDark } from '@renderer/hooks/use-dark'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { longAgo } from '@renderer/lib/format'
+import { basename, longAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -83,6 +83,7 @@ import { canInlineDeckThread, canInlineDocThread } from './comment-threads'
 import type { PageActions } from './canvas-view'
 import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
+import { DocumentExport } from './document-export'
 import { DocumentSheet } from './document-sheet'
 import { ArtifactEditor, useEditorState, type EditorMode } from './editor'
 import { isEditable, modeKey } from './keys'
@@ -139,7 +140,7 @@ function editorMode(mode: ViewerMode): EditorMode {
  */
 export default function ArtifactViewer(place: ViewerPlace) {
   const { id } = place
-  const { t } = useTranslation(['artifacts', 'common'])
+  const { t, i18n } = useTranslation(['artifacts', 'common'])
   const panel = place.where === 'panel' ? place : null
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
@@ -314,11 +315,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
     : offline && state.mode === 'edit'
       ? 'comment'
       : state.mode
-  // Commenting on it or editing it keeps its tab, which a preview would give up to the next click.
+  // Commenting on it or editing it keeps its tab, which a preview would give up to the next click;
+  // a document opens ready to type in, so only what is typed in it keeps it.
   const besidePanel = panel?.panel ?? null
   useEffect(() => {
-    if (besidePanel && mode !== 'view') keepDoc(besidePanel, `artifact:${id}`)
-  }, [besidePanel, mode, id])
+    if (besidePanel && mode !== 'view' && !isDocument) keepDoc(besidePanel, `artifact:${id}`)
+  }, [besidePanel, mode, id, isDocument])
   // A canvas document: the latest is edited live on the host, an earlier one only shown.
   const docShown = shown?.doc ?? null
   const legacyCanvas = !!shown?.canvas && !docShown
@@ -966,6 +968,26 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // What a document or a deck marks while an agent writes it; a piece of another kind holds all.
   const writerName = writer && latest ? writer.name : null
   const writerPieces = writer?.pieces ?? null
+  // Under a document's title: who wrote the version shown, its project, its day and its number.
+  const shownEntry = shown ? versions?.find((v) => v.version === shown.version) : undefined
+  const authorSession = useSessionsStore((s) =>
+    shownEntry?.author ? (s.byId[shownEntry.author] ?? null) : null,
+  )
+  const docByline = useMemo(() => {
+    if (!isDocument || !shown || !summary) return []
+    const parts: string[] = []
+    if (shownEntry?.author === null) parts.push(t('doc.byline.you'))
+    else if (authorSession) {
+      parts.push(agentName(authorSession.agentId, hostOfPath(authorSession.projectPath)))
+    }
+    if (!summary.scratch) parts.push(basename(summary.project))
+    if (shownEntry) {
+      const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' })
+      parts.push(day.format(shownEntry.createdAt))
+    }
+    parts.push(t('viewer.version', { version: shown.version }))
+    return parts
+  }, [isDocument, shown, summary, shownEntry, authorSession, t, i18n.language])
   const docWriting = useMemo(() => {
     if (writerName === null) return null
     const section = writerPieces?.find((p) => p.kind === 'section')
@@ -1223,7 +1245,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             title={title}
             reloads={artifact.reloads}
             since={since}
-            band={pill !== null}
             latest={latest}
             mode={mode}
             onMode={setMode}
@@ -1233,7 +1254,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onChangesShown={setDocChangesShown}
             comments={{
               threads,
-              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              shown: latest,
               blocks: docBlocks,
               draft: tools.docDraft,
               thread: tools.docThread,
@@ -1245,6 +1266,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onHeadings={setDocHeadings}
             focusThread={docFocus}
             writing={docWriting}
+            byline={docByline}
+            onComments={() =>
+              setViewerState(id, (s) => ({ right: s.right === 'comments' ? null : 'comments' }))
+            }
+            onTyped={() => {
+              if (besidePanel) keepDoc(besidePanel, `artifact:${id}`)
+            }}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">
@@ -1299,10 +1327,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}
-        {/* A document's own dock asks its session's agent; without one, this asks. */}
-        {typed && latest && summary && !(isDocument && target) && (
-          <AskDock onAsk={() => tools.askWhole()} />
-        )}
+        {/* A document's own capsule asks, with or without a session beside it. */}
+        {typed && latest && summary && !isDocument && <AskDock onAsk={() => tools.askWhole()} />}
       </>
     )
   } else {
@@ -1536,6 +1562,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
         showing && shown && shares && !states.gone && !states.inTrash
           ? { id, title, shown: shown.version, head: head ?? shown.version }
           : null
+      }
+      modes={!isDocument}
+      action={
+        isDocument && showing && shown && summary && !summary.deletedAt ? (
+          <DocumentExport id={id} title={title} version={shown.version} files={shown.files} />
+        ) : null
       }
       menu={
         summary

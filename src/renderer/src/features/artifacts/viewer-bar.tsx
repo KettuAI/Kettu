@@ -64,6 +64,10 @@ export interface BarProps {
   onOpenMain: (() => void) | null
   share: { id: string; title: string; shown: number; head: number } | null
   menu: { target: MenuTarget; options: MenuOptions } | null
+  /** Whether the switch shows; a kind with modes of its own on its page leaves it out. */
+  modes?: boolean
+  /** A kind's own action, after Share. */
+  action?: ReactNode
 }
 
 /**
@@ -101,6 +105,8 @@ function BarRow({
   onOpenMain,
   share,
   menu,
+  modes: switchShown = true,
+  action = null,
 }: BarProps) {
   const { t } = useTranslation(['artifacts', 'common'])
   const shell = useShell()
@@ -180,7 +186,7 @@ function BarRow({
           </Tooltip>
         )}
       </NoDrag>
-      <NoDrag className="avs-bar__centre">{modes}</NoDrag>
+      <NoDrag className="avs-bar__centre">{switchShown && modes}</NoDrag>
       <NoDrag className="avs-bar__tools">
         {!folded && presence}
         {onChat && !tight && (
@@ -208,6 +214,7 @@ function BarRow({
             />
           </span>
         )}
+        {action}
         {onOpenMain && (
           <BarAction
             label={t('viewer.openInMain')}

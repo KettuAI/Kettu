@@ -1,30 +1,36 @@
 import {
-  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type ComponentProps,
-  type CSSProperties,
+  useSyncExternalStore,
 } from 'react'
+import { EditorContent, useEditor, type Editor } from '@tiptap/react'
+import { Placeholder } from '@tiptap/extensions'
+import { Extension } from '@tiptap/core'
+import { DOMSerializer, type DOMOutputSpec, type Node as PMNode } from '@tiptap/pm/model'
+import type { Transaction } from '@tiptap/pm/state'
 import {
-  cjkPlugin,
-  defaultRemarkPluginsNoSingleTilde,
-} from '@renderer/features/session/markdown/cjk-plugin'
-import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
+  Alert02Icon,
+  AlertDiamondIcon,
+  Idea01Icon,
+  InformationCircleIcon,
+  StarIcon,
+} from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { defaultRehypePlugins, Streamdown, type ExtraProps, type StreamdownProps } from 'streamdown'
 import { markdownBlocks } from '@shared/artifact-document'
 import { blockTag, blockWords, plainWords } from '@shared/artifact-document-anchors'
-import { documentSections, type ChangedPassage } from '@shared/artifact-changes'
+import { documentSections } from '@shared/artifact-changes'
 import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import {
   DOC_HEADINGS,
   DOC_KEPT_CHARS,
   DOC_PLACES,
   DOC_QUOTE_CHARS,
+  type DocAsk,
   type DocHeading,
   type DocKept,
   type DocPlace,
@@ -34,105 +40,197 @@ import {
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { cn } from '@renderer/lib/utils'
 import { markReady } from '../common/boot'
-import { useSource, type Loaded } from '../common/use-source'
-import { editedSource, mapSource, type SourceMap } from './edit-source'
+import { useSource } from '../common/use-source'
+import { caretBlock, caretMarks, runCommand, type CommandUi } from './commands'
+import {
+  codeHighlight,
+  DocMarks,
+  NO_MARKS,
+  pictures,
+  redrawPictures,
+  REMOTE,
+  setMarks,
+  type Highlight,
+  type Marks,
+} from './doc-plugins'
+import { blocksOf, DocumentCodec, mergeBlocks, type Base, type Written } from './markdown-doc'
+import { CALLOUT_KINDS, documentExtensions, type CalloutKind } from './schema'
+import { slashMenu, slashOpen, type BlockCommand } from './slash'
+import { SlashMenu } from './slash-menu'
+import { TableBar } from './table-bar'
 import { report, useDrive } from './use-drive'
-import { wordDiff } from './word-diff'
 
-const plugins = {
-  code: createCodePlugin({ themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')] }),
-  cjk: cjkPlugin,
-}
+// One codec for the page: its Markdown parser is set up once.
+const codec = new DocumentCodec()
 
-// Links leave the page through the app, which asks before it opens one.
-const linkSafety = { enabled: false }
-
-/** A link, opened in the whole frame, where Kettu catches it and offers the browser. */
-function Link({ href, title, children }: ComponentProps<'a'> & ExtraProps) {
-  return (
-    <a data-streamdown="link" href={href} title={title} target="_self" rel="noreferrer">
-      {children}
-    </a>
-  )
-}
-
-const components = { a: Link }
-
-// Pictures are the version's files, by paths relative to the page, which Streamdown lets through
-// only when it has a base to resolve them against.
-const rehypePlugins: StreamdownProps['rehypePlugins'] = Object.entries(defaultRehypePlugins).map(
-  ([name, plugin]) =>
-    name === 'harden' && Array.isArray(plugin)
-      ? [plugin[0], { ...(plugin[1] as object), defaultOrigin: location.href }]
-      : plugin,
-)
-
-/**
- * One block of the Markdown. Each renders apart, with the document's link definitions, so a block
- * that changes renders alone.
- */
-const Block = memo(function Block({ source }: { source: string }) {
-  return (
-    <Streamdown
-      mode="static"
-      skipHtml
-      plugins={plugins}
-      remarkPlugins={defaultRemarkPluginsNoSingleTilde}
-      components={components}
-      rehypePlugins={rehypePlugins}
-      linkSafety={linkSafety}
-      controls={false}
-      lineNumbers={false}
-    >
-      {source}
-    </Streamdown>
-  )
-})
-
-interface Part {
-  from: number
-  to: number
-  kind: string
-  /** The block's own text. */
-  raw: string
-  /** What renders it: its text with the link definitions it may use. */
-  source: string
-}
-
-/** The text's blocks with the link definitions each needs to render on its own. */
-function partsOf(text: string): Part[] {
-  const blocks = markdownBlocks(text)
-  const definitions = blocks
-    .filter((block) => block.kind === 'LinkReference')
-    .map((block) => text.slice(block.from, block.to))
-    .join('\n')
-  return blocks
-    .filter((block) => block.kind !== 'LinkReference')
-    .map((block) => {
-      const raw = text.slice(block.from, block.to)
-      return {
-        from: block.from,
-        to: block.to,
-        kind: block.kind,
-        raw,
-        source: definitions ? `${raw}\n\n${definitions}` : raw,
-      }
-    })
-}
-
-/** Blocks whose text can be typed in place: not a table, a rule or raw HTML. */
-const TYPED_IN_PLACE =
-  /^(?:Paragraph|(?:ATX|Setext)Heading\d|BulletList|OrderedList|FencedCode|CodeBlock|Blockquote)$/
+/** Blocks kept as written that are never drawn as what they say. */
+const RAW_HIDDEN = new Set([
+  'HTMLBlock',
+  'CommentBlock',
+  'ProcessingInstructionBlock',
+  'LinkReference',
+])
 
 /** How long typing rests before it is saved as a version. */
-const SAVE_AFTER_MS = 900
+const SAVE_AFTER_MS = 1200
 /** What a report may take of a message, leaving room for the message around it. */
 const REPORT_BYTES = MESSAGE_BYTES - 2_048
 
-function docBox(rect: DOMRect): { x: number; y: number; width: number; height: number } {
+const SVG = 'http://www.w3.org/2000/svg'
+
+/** A Hugeicons icon as the editor's DOM spec, for heads drawn outside React. */
+function iconSpec(icon: IconSvgElement): DOMOutputSpec {
+  const parts = (icon as unknown as [string, Record<string, string>][]).map(([tag, attrs]) => {
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === 'key') continue
+      out[key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] = String(value)
+    }
+    return [`${SVG} ${tag}`, out] as DOMOutputSpec
+  })
+  return [
+    `${SVG} svg`,
+    { viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', 'aria-hidden': 'true' },
+    ...parts,
+  ] as DOMOutputSpec
+}
+
+const CALLOUT_ICONS: Record<CalloutKind, IconSvgElement> = {
+  note: InformationCircleIcon,
+  tip: Idea01Icon,
+  important: StarIcon,
+  warning: Alert02Icon,
+  caution: AlertDiamondIcon,
+}
+
+const codePlugin = createCodePlugin({ themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')] })
+type Language = Parameters<typeof codePlugin.highlight>[0]['language']
+const highlight: Highlight = (code, language, done) =>
+  codePlugin.highlight(
+    {
+      code,
+      language: language as Language,
+      themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')],
+    },
+    () => done(),
+  ) as ReturnType<Highlight>
+
+// Diagrams being drawn, which a print waits for.
+let drawing = 0
+const drawn = new Set<() => void>()
+function drawDiagram(code: string, into: HTMLElement): void {
+  drawing += 1
+  into.dataset.state = 'drawing'
+  const settle = () => {
+    drawing -= 1
+    for (const notify of drawn) notify()
+  }
+  void import('@renderer/features/session/markdown/mermaid-render')
+    .then(async (mermaid) => {
+      const variables = mermaid.readMermaidThemeVariables()
+      const result = await mermaid.requestMermaidPicture({
+        code,
+        themeKey: mermaid.mermaidThemeKey(variables),
+        variables,
+      }).promise
+      if ('error' in result) {
+        into.dataset.state = 'failed'
+        return
+      }
+      const picture = document.createElement('img')
+      picture.src = result.url
+      picture.alt = ''
+      picture.style.maxWidth = `${result.width}px`
+      into.replaceChildren(picture)
+      into.dataset.state = 'drawn'
+    })
+    .catch(() => (into.dataset.state = 'failed'))
+    .finally(settle)
+}
+
+/** The document's text as the editor holds it, worked out once per document. */
+const writtenOf = new WeakMap<PMNode, Written>()
+function written(doc: PMNode, base: Base): Written {
+  let out = writtenOf.get(doc)
+  if (!out) {
+    out = codec.write(doc, base)
+    writtenOf.set(doc, out)
+  }
+  return out
+}
+
+/** The index of the top-level node the Markdown offset `at` lies in. */
+function indexAt(offsets: readonly number[], at: number): number {
+  let index = -1
+  for (let i = 0; i < offsets.length; i++) if (offsets[i]! <= at) index = i
+  return index
+}
+
+/** Where the top-level node at `index` starts in the editor. */
+function posOf(doc: PMNode, index: number): number {
+  let pos = 0
+  for (let i = 0; i < index && i < doc.childCount; i++) pos += doc.child(i).nodeSize
+  return pos
+}
+
+/** The editor's document made to say `text`, changing only the top-level nodes that differ. */
+function showText(editor: Editor, text: string): Base {
+  const read = codec.read(text)
+  const next = editor.schema.nodeFromJSON(read.content)
+  const now = editor.state.doc
+  let start = 0
+  while (
+    start < now.childCount &&
+    start < next.childCount &&
+    now.child(start).eq(next.child(start))
+  )
+    start++
+  let endNow = now.childCount
+  let endNext = next.childCount
+  while (endNow > start && endNext > start && now.child(endNow - 1).eq(next.child(endNext - 1))) {
+    endNow--
+    endNext--
+  }
+  if (start < endNow || start < endNext || now.childCount !== next.childCount) {
+    const nodes: PMNode[] = []
+    for (let i = start; i < endNext; i++) nodes.push(next.child(i))
+    const tr = editor.state.tr
+      .replaceWith(posOf(now, start), posOf(now, endNow), nodes)
+      .setMeta('addToHistory', false)
+      .setMeta(REMOTE, true)
+    editor.view.dispatch(tr)
+  }
+  return codec.base(read, editor.state.doc)
+}
+
+/** Each side's blocks merged over what both started from, joined as Markdown. */
+function mergeText(base: string, mine: string, theirs: string): string {
+  const { blocks } = mergeBlocks(blocksOf(base), blocksOf(mine), blocksOf(theirs))
+  return blocks.length ? `${blocks.join('\n\n')}\n` : ''
+}
+
+/** What was typed and did not save, as one span of the text, if it is small enough to keep. */
+function keptOf(was: string, now: string): DocKept | null {
+  let start = 0
+  while (start < was.length && start < now.length && was[start] === now[start]) start++
+  let end = 0
+  while (
+    end < was.length - start &&
+    end < now.length - start &&
+    was[was.length - 1 - end] === now[now.length - 1 - end]
+  )
+    end++
+  const before = was.slice(start, was.length - end)
+  const after = now.slice(start, now.length - end)
+  if (before.length > DOC_KEPT_CHARS || after.length > DOC_KEPT_CHARS) return null
+  return { at: start, was: before, now: after }
+}
+
+function docBox(rect: { left: number; top: number; width: number; height: number }) {
   return {
     x: rect.left + window.scrollX,
     y: rect.top + window.scrollY,
@@ -141,416 +239,540 @@ function docBox(rect: DOMRect): { x: number; y: number; width: number; height: n
   }
 }
 
-/** A block's words for a diff: its Markdown marks dropped, one line per list item. */
-function plainLines(raw: string): string[] {
-  return raw
-    .split('\n')
-    .map((line) => plainWords(line))
-    .filter((line) => line !== '')
+interface Field {
+  kind: 'link' | 'maths'
+  top: number
+  left: number
+  value: string
+  /** The formula's place, for maths. */
+  pos?: number
+  block?: boolean
 }
 
-function Diff({ before, after }: { before: string; after: string }) {
-  return (
-    <>
-      {wordDiff(before, after).map((part, i) =>
-        part.op === 'same' ? (
-          <span key={i}>{part.text}</span>
-        ) : part.op === 'removed' ? (
-          <del key={i} className="kd-del">
-            {part.text}
-          </del>
-        ) : (
-          <ins key={i} className="kd-ins">
-            {part.text}
-          </ins>
-        ),
-      )}
-    </>
-  )
+interface Run {
+  base: Base | null
+  /** The text as last saved or shown, which the next save writes over. */
+  saved: string | null
+  /** The version shown. */
+  version: number | null
+  timer: number
+  busy: boolean
+  again: boolean
+  state: DocSaveState | null
+  last: number | null
 }
 
-/** A changed block with its earlier words struck and its new ones marked, as plain text. */
-function ChangedWords({ kind, before, after }: { kind: string; before: string; after: string }) {
-  const heading = /Heading(\d)$/.exec(kind)
-  if (heading) {
-    const level = Number(heading[1])
-    const H = `h${Math.min(6, level)}` as 'h2'
-    return (
-      <H data-streamdown={`heading-${level}`}>
-        <Diff before={plainWords(before)} after={plainWords(after)} />
-      </H>
-    )
-  }
-  const was = plainLines(before)
-  const now = plainLines(after)
-  if ((kind === 'BulletList' || kind === 'OrderedList') && was.length === now.length) {
-    const List = kind === 'OrderedList' ? 'ol' : 'ul'
-    return (
-      <List data-streamdown={kind === 'OrderedList' ? 'ordered-list' : 'unordered-list'}>
-        {now.map((line, i) => (
-          <li key={i} data-streamdown="list-item">
-            <Diff before={was[i]!} after={line} />
-          </li>
-        ))}
-      </List>
-    )
-  }
-  return (
-    <p>
-      <Diff before={was.join(' ')} after={now.join(' ')} />
-    </p>
-  )
+// A frame shows one document, so its editor and what the editor's callbacks reach live here,
+// outside React, set by the viewer's effects.
+const live: {
+  editor: Editor | null
+  typable: boolean
+  base: Base | null
+  typed: () => void
+  save: () => void
+  field: (field: Field | null) => void
+} = {
+  editor: null,
+  typable: false,
+  base: null,
+  typed: () => {},
+  save: () => {},
+  field: () => {},
 }
 
-interface Editing {
-  /** The block's index among the parts, and where it starts. */
-  index: number
-  at: number
-  /** What it rendered when typing began, which stays on screen while it is typed. */
-  source: string
-  /** Its text as last saved, or as it was. */
-  saved: string
-  /** Where the click that began it landed, for the caret. */
-  point: { x: number; y: number } | null
-  /** Its text as typed in an earlier frame, which it shows from the start; else as saved. */
-  typed?: string
+// The editor's text written out, which the editor and each version shown update.
+let shown: Written | null = null
+const shownChanged = new Set<() => void>()
+function writeShown(editor: Editor): void {
+  shown = live.base ? written(editor.state.doc, live.base) : null
+  for (const notify of shownChanged) notify()
+}
+const subscribeShown = (notify: () => void): (() => void) => {
+  shownChanged.add(notify)
+  return () => shownChanged.delete(notify)
 }
 
-/** The document with a block replaced, found again nearest its place when a new version moved it. */
-function withBlock(
-  was: string,
-  at: number,
-  block: string,
-  base: string,
-): { text: string; at: number } | null {
-  let found = base.slice(at, at + was.length) === was ? at : -1
-  if (found < 0) {
-    for (let i = base.indexOf(was); i >= 0; i = base.indexOf(was, i + 1)) {
-      if (found < 0 || Math.abs(i - at) < Math.abs(found - at)) found = i
-    }
-  }
-  if (found < 0) return null
-  return { text: base.slice(0, found) + block + base.slice(found + was.length), at: found }
+const ui: CommandUi = {
+  link: () => {
+    const editor = live.editor
+    if (!editor) return
+    if (editor.isActive('link')) editor.chain().extendMarkRange('link').run()
+    const { from } = editor.state.selection
+    const at = editor.view.coordsAtPos(from)
+    live.field({
+      kind: 'link',
+      top: at.bottom + window.scrollY + 6,
+      left: at.left + window.scrollX,
+      value: String(editor.getAttributes('link').href ?? ''),
+    })
+  },
+  maths: (pos) => {
+    const editor = live.editor
+    const node = editor?.state.doc.nodeAt(pos)
+    if (!editor || !node) return
+    const dom = editor.view.nodeDOM(pos) as HTMLElement | null
+    const rect = dom?.getBoundingClientRect()
+    if (!rect) return
+    live.field({
+      kind: 'maths',
+      top: rect.bottom + window.scrollY + 6,
+      left: rect.left + window.scrollX,
+      value: String(node.attrs.latex ?? ''),
+      pos,
+      block: node.type.name === 'blockMath',
+    })
+  },
+}
+
+/** The text the editor started from, which what is shown is written against. */
+function setBase(r: Run, editor: Editor, base: Base): void {
+  r.base = base
+  live.base = base
+  writeShown(editor)
 }
 
 export function DocumentViewer({ config, view }: { config: ViewerConfig; view: ViewerView }) {
   const { t } = useTranslation('viewers')
-  const asks = useRef<(ask: 'undo' | 'retry') => void>(() => {})
+  const asks = useRef<(ask: DocAsk) => void>(() => {})
   const state = useDrive((ask) => asks.current(ask))
-  const doc = useSource(config, state?.version ?? null)
-  const text = doc.loaded?.text ?? null
-  const version = doc.loaded?.version ?? config.version
-  const parts = useMemo(() => (text === null ? [] : partsOf(text)), [text])
-  const sections = useMemo(() => (text === null ? [] : documentSections(text)), [text])
-  const article = useRef<HTMLElement>(null)
+  const source = useSource(config, state?.version ?? null)
+  const sourceRef = useRef(source)
+  useEffect(() => {
+    sourceRef.current = source
+  })
+  const loaded = source.loaded
   const mode = state?.mode ?? 'view'
   const embed = state?.embed ?? false
-
-  useLayoutEffect(() => {
-    if (text !== null) void markReady()
-  }, [text])
-
-  // The window's theme and the sheet it lays the document out on.
-  useLayoutEffect(() => {
-    if (state) document.documentElement.dataset.theme = state.theme
-  }, [state])
-  useLayoutEffect(() => {
-    document.documentElement.toggleAttribute('data-embed', embed)
-  }, [embed])
-
-  // What the shown version changed, and its earlier words while Changes is on.
-  const marks = state?.marks && state.marks.from < version ? state.marks : null
-  const [earlier, setEarlier] = useState<{ version: number; text: string } | null>(null)
-  const showChanges = !!marks && !!state?.changes && mode !== 'edit'
-  useEffect(() => {
-    if (!showChanges || !marks || earlier?.version === marks.from) return
-    let live = true
-    void doc.textOf(marks.from).then((old) => {
-      if (live && old !== null) setEarlier({ version: marks.from, text: old })
-    })
-    return () => {
-      live = false
-    }
-  }, [showChanges, marks, earlier?.version, doc])
-  const passages = useMemo(() => {
-    const changed = new Map<number, ChangedPassage>()
-    const removed = new Map<number, ChangedPassage[]>()
-    for (const passage of marks?.passages ?? []) {
-      if (passage.change === 'removed') {
-        removed.set(passage.from, [...(removed.get(passage.from) ?? []), passage])
-      } else changed.set(passage.from, passage)
-    }
-    return { changed, removed }
-  }, [marks])
-  const changedSlugs = useMemo(
-    () => new Set((marks?.passages ?? []).map((p) => p.section).filter((s) => s !== null)),
-    [marks],
-  )
-  const headingAt = useMemo(() => {
-    const out = new Map<number, string>()
-    for (const section of sections) if (section.slug !== null) out.set(section.from, section.slug)
-    return out
-  }, [sections])
-  const oldText = earlier && marks && earlier.version === marks.from ? earlier.text : null
-  // The blocks an agent is writing, by where they start; the first of them takes its tag.
-  const writing = state?.writing ?? null
-  const heldSpan = useMemo(() => {
-    if (!writing) return null
-    if (writing.section === null) return { from: 0, to: Infinity }
-    const section = sections.find((s) => s.slug === writing.section)
-    return section ? { from: section.from, to: section.to } : null
-  }, [writing, sections])
-  const heldAt = (from: number) => !!heldSpan && from >= heldSpan.from && from < heldSpan.to
-
-  // Typing in place.
-  const [editing, setEditing] = useState<Editing | null>(null)
-  const edit = useRef<{
-    map: SourceMap | null
-    timer: number
-    busy: boolean
-    again: boolean
-    /** The document before the first save of this run, which Undo writes back. */
-    before: Loaded | null
-    last: number | null
-    state: DocSaveState | null
-  }>({ map: null, timer: 0, busy: false, again: false, before: null, last: null, state: null })
-  const loaded = useRef(doc.loaded)
-  useEffect(() => {
-    loaded.current = doc.loaded
+  const latest = !!loaded && source.head !== null && loaded.version === source.head
+  const typable = !!state && mode === 'edit' && latest && view === 'normal'
+  const page = useRef<HTMLElement>(null)
+  const run = useRef<Run>({
+    base: null,
+    saved: null,
+    version: null,
+    timer: 0,
+    busy: false,
+    again: false,
+    state: null,
+    last: null,
   })
-  const editingRef = useRef(editing)
+  const [field, setField] = useState<Field | null>(null)
+  // A field open while typing goes when typing does.
+  const [typableWas, setTypableWas] = useState(typable)
+  if (typableWas !== typable) {
+    setTypableWas(typable)
+    if (!typable) setField(null)
+  }
+  // Bumped when the document changes, for what is worked out from it.
+  const [tick, setTick] = useState(0)
+
+  const label = useCallback((command: BlockCommand) => t(`document.blocks.${command}`), [t])
   useEffect(() => {
-    editingRef.current = editing
+    live.typable = typable
+  }, [typable])
+  useEffect(() => {
+    live.field = setField
+  }, [])
+  const extensions = useMemo(
+    () => [
+      ...documentExtensions({
+        heads: Object.fromEntries(
+          CALLOUT_KINDS.map((kind) => [
+            kind,
+            { label: t(`document.callout.${kind}`), icon: iconSpec(CALLOUT_ICONS[kind]) },
+          ]),
+        ),
+        onMaths: (_node, pos) => {
+          if (live.typable) ui.maths(pos)
+        },
+        drawRaw: (source, kind) => {
+          // Raw HTML is not shown; any other block the editor cannot write back is drawn as read.
+          if (RAW_HIDDEN.has(kind) || !live.editor) return null
+          try {
+            const schema = live.editor.schema
+            const doc = schema.nodeFromJSON({ type: 'doc', content: codec.nodesOf(source) })
+            const dom = document.createElement('div')
+            dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
+            return dom
+          } catch {
+            return null
+          }
+        },
+      }),
+      Placeholder.configure({
+        placeholder: ({ node }) =>
+          node.type.name === 'paragraph' ? t('document.placeholder') : '',
+      }),
+      DocMarks,
+      codeHighlight(highlight),
+      pictures(drawDiagram, () => document.documentElement.dataset.theme ?? 'light'),
+      slashMenu(ui, label),
+      Extension.create({
+        name: 'kdKeys',
+        addKeyboardShortcuts: () => ({
+          'Mod-k': () => {
+            if (!live.typable) return false
+            ui.link()
+            return true
+          },
+        }),
+      }),
+    ],
+    // The editor is made once; its words follow the page's language, which never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+
+  const editor = useEditor({
+    extensions,
+    editable: false,
+    immediatelyRender: true,
+    shouldRerenderOnTransaction: false,
+    editorProps: { attributes: { class: 'kd-prose', spellcheck: 'false' } },
+    onUpdate: ({ editor, transaction }) => {
+      setTick((n) => n + 1)
+      writeShown(editor)
+      if (!transaction.getMeta(REMOTE)) live.typed()
+    },
+  })
+  useEffect(() => {
+    live.editor = editor
   })
 
   /** `kept` is what did not save, for the window to keep; null once nothing waits. */
   const tell = useCallback(
-    (next: DocSaveState, saved: number | null = edit.current.last, kept?: DocKept | null) => {
-      edit.current.state = next
+    (next: DocSaveState, saved: number | null = run.current.last, kept?: DocKept | null) => {
+      run.current.state = next
       report({
         t: 'save',
         state: next,
         version: saved,
-        undo: edit.current.before !== null,
+        undo: !!live.editor?.can().undo(),
         ...(kept !== undefined && { kept }),
       })
     },
     [],
   )
 
-  const docRef = useRef(doc)
-  useEffect(() => {
-    docRef.current = doc
-  })
-  const blockElement = useCallback(
-    (index: number): HTMLElement | null =>
-      article.current?.querySelector<HTMLElement>(`[data-index="${index}"]`) ?? null,
-    [],
-  )
-
   const save = useCallback(async (): Promise<void> => {
-    const now = editingRef.current
-    const run = edit.current
-    const doc = docRef.current
-    const element = now ? blockElement(now.index) : null
-    if (!now || !element || !run.map) return
-    if (run.busy) {
-      run.again = true
+    const r = run.current
+    const editor = live.editor
+    clearTimeout(r.timer)
+    if (!editor || !r.base || r.saved === null) return
+    if (r.busy) {
+      r.again = true
       return
     }
-    const block = editedSource(element, run.map)
-    if (block === null) return tell('refused')
-    if (block === now.saved) {
-      // Typed back to what it was, nothing waits to save any more.
-      if (run.state === 'editing' || run.state === 'failed' || run.state === 'conflict') {
-        tell(run.last === null ? 'editing' : 'saved', undefined, null)
+    if (slashOpen()) {
+      r.timer = window.setTimeout(() => live.save(), SAVE_AFTER_MS)
+      return
+    }
+    const now = written(editor.state.doc, r.base)
+    if (now.text === r.saved) {
+      if (r.state === 'editing' || r.state === 'failed' || r.state === 'conflict') {
+        tell('saved', r.last, null)
       }
       return
     }
-    const kept =
-      block.length <= DOC_KEPT_CHARS && now.saved.length <= DOC_KEPT_CHARS
-        ? { at: now.at, was: now.saved, now: block }
-        : null
-    const base = loaded.current
-    if (!base || doc.head === null) return tell('failed', undefined, kept)
-    run.busy = true
+    const src = sourceRef.current
+    const kept = keptOf(r.saved, now.text)
+    if (src.head === null) return tell('failed', undefined, kept)
+    r.busy = true
     tell('saving')
-    let next = withBlock(now.saved, now.at, block, base.text)
-    let written = next === null ? null : await doc.write(doc.head, next.text)
-    if (written && !written.ok && written.code === 'conflict') {
-      // Another version came first: the same change on it, if its block is still there.
-      const latest = await docRef.current.latest()
-      next = latest ? withBlock(now.saved, now.at, block, latest.text) : null
-      written = latest && next !== null ? await doc.write(latest.version, next.text) : null
+    let text = now.text
+    let base = now.base
+    let result = await src.write(src.head, text)
+    if (!result.ok && result.code === 'conflict') {
+      // Another version came first: what each side changed, both kept where they differ.
+      const theirs = await src.latest()
+      if (theirs) {
+        const merged = mergeText(r.saved, text, theirs.text)
+        result = await src.write(theirs.version, merged)
+        if (result.ok) {
+          r.saved = merged
+          base = showText(editor, merged)
+          text = merged
+        }
+      }
     }
-    run.busy = false
-    if (!written || !written.ok || next === null) {
+    r.busy = false
+    if (!result.ok) {
       tell(
-        written?.ok === false && written.code === 'invalid'
-          ? 'refused'
-          : written
-            ? 'failed'
-            : 'conflict',
+        result.code === 'invalid' ? 'refused' : result.code === 'conflict' ? 'conflict' : 'failed',
         undefined,
         kept,
       )
     } else {
-      run.before ??= base
-      run.last = written.version
-      const typing = { ...now, at: next.at, saved: block }
-      editingRef.current = typing
-      setEditing(typing)
-      tell('saved', written.version, null)
+      setBase(r, editor, base)
+      r.saved = text
+      r.version = result.version
+      r.last = result.version
+      tell('saved', result.version, null)
     }
-    if (run.again) {
-      run.again = false
-      asks.current('retry')
+    if (r.again) {
+      r.again = false
+      live.save()
     }
-  }, [tell, blockElement])
-
-  const undo = useCallback(async (): Promise<void> => {
-    const run = edit.current
-    const doc = docRef.current
-    const before = run.before
-    if (!before || doc.head === null || run.busy) return
-    clearTimeout(run.timer)
-    run.busy = true
-    tell('saving')
-    const written = await doc.write(doc.head, before.text)
-    run.busy = false
-    if (!written.ok) return tell(written.code === 'conflict' ? 'conflict' : 'failed')
-    run.before = null
-    run.map = null
-    run.last = written.version
-    editingRef.current = null
-    setEditing(null)
-    tell('saved', written.version, null)
   }, [tell])
 
   useEffect(() => {
-    asks.current = (ask) => void (ask === 'undo' ? undo() : save())
-  }, [undo, save])
+    live.save = () => void save()
+    live.typed = () => {
+      const r = run.current
+      const editor = live.editor
+      clearTimeout(r.timer)
+      if (!editor || !r.base) return
+      // A change that writes the same Markdown, such as an empty line at the end, waits for none.
+      if (written(editor.state.doc, r.base).text === r.saved) {
+        if (r.state === 'editing') tell('saved', r.last, null)
+        return
+      }
+      if (r.state !== 'editing') tell('editing')
+      r.timer = window.setTimeout(() => void save(), SAVE_AFTER_MS)
+    }
+  }, [save, tell])
 
-  // Leaving Edit ends the typing once it is saved; what did not save stays where it was typed.
-  const finish = useCallback(async (): Promise<boolean> => {
-    const run = edit.current
-    clearTimeout(run.timer)
-    if (!editingRef.current) return true
-    await save()
-    if (run.state === 'failed' || run.state === 'conflict' || run.state === 'refused') return false
-    run.map = null
-    editingRef.current = null
-    setEditing(null)
-    return true
-  }, [save])
   useEffect(() => {
-    if (mode !== 'edit') {
-      void finish()
-      edit.current.before = null
+    asks.current = (ask) => {
+      const editor = live.editor
+      if (!editor) return
+      if (ask === 'retry') return void save()
+      if (!live.typable) return
+      if (ask === 'undo') editor.chain().focus().undo().run()
+      else if (ask === 'redo') editor.chain().focus().redo().run()
+      else runCommand(editor, ask, ui)
     }
-  }, [mode, finish])
+  }, [save])
 
-  // The block being typed in: its words found in its source, and the caret where it was clicked.
-  useLayoutEffect(() => {
-    if (!editing) return
-    const element = blockElement(editing.index)
-    if (!element || edit.current.map) return
-    const codeBlock = /Code/.test(parts[editing.index]?.kind ?? '')
-    edit.current.map = mapSource(element, editing.typed ?? editing.saved, codeBlock)
-    // A block shown again as typed takes the keyboard once it is clicked.
-    if (editing.typed === undefined) element.focus()
-    const point = editing.point
-    const range = point ? document.caretRangeFromPoint(point.x, point.y) : null
-    const selection = window.getSelection()
-    if (range && element.contains(range.startContainer)) {
-      selection?.removeAllRanges()
-      selection?.addRange(range)
-    }
-  }, [editing, blockElement, parts])
-
-  const startEditing = (index: number, point: { x: number; y: number } | null): void => {
-    const part = parts[index]
-    if (!part || !TYPED_IN_PLACE.test(part.kind) || doc.head === null || doc.head !== version)
+  // The version shown: the first as it loads, then each one the window asks for or an agent
+  // writes, changing only the blocks that differ, merged with what was typed and not saved yet.
+  const placed = useRef(false)
+  useEffect(() => {
+    if (!editor || !loaded) return
+    const r = run.current
+    if (r.base && r.version === loaded.version) return
+    if (r.base && loaded.text === r.saved) {
+      r.version = loaded.version
       return
-    if (editingRef.current?.at === part.from) return
-    void finish().then((done) => {
-      if (!done) return
-      const next = { index, at: part.from, source: part.source, saved: part.raw, point }
-      edit.current.map = null
-      editingRef.current = next
-      setEditing(next)
-      tell('editing')
-    })
-  }
+    }
+    if (!r.base || r.saved === null) {
+      setBase(r, editor, showText(editor, loaded.text))
+      r.saved = loaded.text
+      r.version = loaded.version
+      return
+    }
+    const mine = written(editor.state.doc, r.base).text
+    if (mine === r.saved) {
+      setBase(r, editor, showText(editor, loaded.text))
+      r.saved = loaded.text
+      r.version = loaded.version
+      return
+    }
+    const merged = mergeText(r.saved, mine, loaded.text)
+    setBase(r, editor, showText(editor, merged))
+    r.saved = loaded.text
+    r.version = loaded.version
+    void save()
+  }, [editor, loaded, save])
 
-  // What an earlier frame typed and could not save: its block shows it again, as it failed.
+  useLayoutEffect(() => {
+    if (loaded && view !== 'print') void markReady()
+  }, [loaded, view])
+
+  // A print waits for its fonts, pictures and diagrams.
+  useEffect(() => {
+    if (view !== 'print' || !loaded) return
+    let done = false
+    const check = () => {
+      if (done || drawing > 0) return
+      done = true
+      requestAnimationFrame(() => void markReady())
+    }
+    drawn.add(check)
+    const timer = setTimeout(check, 50)
+    return () => {
+      drawn.delete(check)
+      clearTimeout(timer)
+    }
+  }, [view, loaded])
+
+  // The window's theme and the sheet it lays the document out on.
+  const theme = state?.theme
+  useLayoutEffect(() => {
+    if (!theme) return
+    document.documentElement.dataset.theme = theme
+    if (editor) redrawPictures(editor.view)
+  }, [theme, editor])
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-embed', embed)
+  }, [embed])
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-print', view === 'print')
+  }, [view])
+
+  // Typing is on in Edit on the latest version; leaving it saves what waits.
+  useEffect(() => {
+    if (!editor) return
+    if (editor.isEditable !== typable) {
+      editor.setEditable(typable)
+      redrawPictures(editor.view)
+    }
+    if (!typable && run.current.state === 'editing') void save()
+  }, [editor, typable, save])
+
+  // Opened in Edit, the caret waits at the end of the first paragraph.
+  useEffect(() => {
+    if (!editor || !typable || placed.current || !run.current.base) return
+    placed.current = true
+    let at = -1
+    editor.state.doc.forEach((node, offset) => {
+      if (at < 0 && node.type.name === 'paragraph' && node.content.size > 0) {
+        at = offset + node.nodeSize - 1
+      }
+    })
+    if (at >= 0) editor.commands.setTextSelection(at)
+    editor.view.focus()
+  }, [editor, typable, tick, loaded])
+
+  // What an earlier frame typed and could not save: shown again as typed, still to save.
   const keptAsked = state?.kept ?? null
   const restored = useRef(false)
   useEffect(() => {
-    if (restored.current || !keptAsked || text === null || mode !== 'edit') return
-    if (doc.head === null || doc.head !== version) return
+    const r = run.current
+    if (restored.current || !keptAsked || !editor || !typable || !r.base || r.saved === null) return
     restored.current = true
-    if (editingRef.current) return
-    let index = -1
-    parts.forEach((part, i) => {
-      if (part.raw !== keptAsked.was || !TYPED_IN_PLACE.test(part.kind)) return
-      if (
-        index < 0 ||
-        Math.abs(part.from - keptAsked.at) < Math.abs(parts[index]!.from - keptAsked.at)
-      )
-        index = i
+    const { at, was, now } = keptAsked
+    if (r.saved.slice(at, at + was.length) !== was) return tell('conflict', undefined, keptAsked)
+    showText(editor, r.saved.slice(0, at) + now + r.saved.slice(at + was.length))
+    tell('failed', undefined, keptAsked)
+  }, [keptAsked, editor, typable, tell, tick])
+
+  // The text and where each node starts in it, for the window's marks and places.
+  const now = useSyncExternalStore(subscribeShown, () => shown)
+  const sections = useMemo(() => (now ? documentSections(now.text) : []), [now])
+  const blocks = useMemo(() => (now ? markdownBlocks(now.text) : []), [now])
+
+  // What the shown version changed, and its earlier words while Changes is on.
+  const version = loaded?.version ?? config.version
+  const asked = state?.marks && state.marks.from < version ? state.marks : null
+  const showChanges = !!asked && !!state?.changes && !typable
+  const [earlier, setEarlier] = useState<{ version: number; text: string } | null>(null)
+  useEffect(() => {
+    if (!showChanges || !asked || earlier?.version === asked.from) return
+    let live = true
+    void source.textOf(asked.from).then((old) => {
+      if (live && old !== null) setEarlier({ version: asked.from, text: old })
     })
-    const part = parts[index]
-    // A newer version changed the block: what was typed has no place to show.
-    if (!part) return tell('conflict', undefined, keptAsked)
-    const next = {
-      index,
-      at: part.from,
-      source: keptAsked.now + part.source.slice(part.raw.length),
-      saved: part.raw,
-      point: null,
-      typed: keptAsked.now,
+    return () => {
+      live = false
     }
-    edit.current.map = null
-    editingRef.current = next
-    // After this pass, as a click that starts typing does.
-    queueMicrotask(() => {
-      setEditing(next)
-      tell('failed', undefined, keptAsked)
-    })
-  }, [keptAsked, text, mode, doc.head, version, parts, tell])
+  }, [showChanges, asked, earlier?.version, source])
+  const oldText = earlier && asked && earlier.version === asked.from ? earlier.text : null
+
+  const marks = useMemo<Marks>(() => {
+    if (!state || !now) return NO_MARKS
+    const { offsets, text } = now
+    const at = (offset: number | null | undefined) =>
+      offset === null || offset === undefined ? null : indexAt(offsets, offset)
+    const changed = new Map<number, 'added' | 'changed'>()
+    const before = new Map<number, { was: string; now: string; level: number | null }>()
+    const removed: { index: number; words: string | null }[] = []
+    for (const passage of asked?.passages ?? []) {
+      if (passage.change === 'removed') {
+        const index = offsets.findIndex((o) => o >= passage.from)
+        const words =
+          showChanges && oldText !== null && passage.before
+            ? plainWords(oldText.slice(passage.before.from, passage.before.to))
+            : null
+        removed.push({ index: index < 0 ? offsets.length : index, words })
+        continue
+      }
+      const index = at(passage.from)
+      if (index === null || index < 0) continue
+      changed.set(index, passage.change)
+      if (showChanges && passage.change === 'changed' && passage.before && oldText !== null) {
+        const kind = blocks.find((b) => b.from === passage.from)?.kind ?? ''
+        const level = /Heading(\d)$/.exec(kind)
+        before.set(index, {
+          was: plainWords(oldText.slice(passage.before.from, passage.before.to)),
+          now: plainWords(text.slice(passage.from, passage.to)),
+          level: level ? Number(level[1]) : null,
+        })
+      }
+    }
+    const tags = new Map<number, string>()
+    const changedSlugs = new Set((asked?.passages ?? []).map((p) => p.section))
+    for (const section of sections) {
+      if (section.slug === null || !changedSlugs.has(section.slug)) continue
+      const index = offsets.indexOf(section.from)
+      if (index >= 0) tags.set(index, `v${asked?.sections?.[section.slug] ?? version}`)
+    }
+    let held: Marks['held'] = null
+    const writing = state.writing ?? null
+    if (writing && latest) {
+      if (writing.section === null) held = { from: 0, to: offsets.length, tag: writing.tag }
+      else {
+        const section = sections.find((s) => s.slug === writing.section)
+        if (section) {
+          const from = indexAt(offsets, section.from)
+          let to = offsets.findIndex((o) => o >= section.to)
+          if (to < 0) to = offsets.length
+          if (from >= 0) held = { from, to, tag: writing.tag }
+        }
+      }
+    }
+    const room = state.room ? at(state.room.at) : null
+    return {
+      changed,
+      tags,
+      removed,
+      before,
+      step: at(state.step),
+      focus: at(state.focus),
+      quote: state.quote ?? null,
+      held,
+      room:
+        room !== null && room >= 0 && state.room
+          ? { index: room, height: state.room.height }
+          : null,
+      byline: state.byline?.length ? state.byline : null,
+    }
+  }, [state, now, asked, showChanges, oldText, blocks, sections, version, latest])
+  useEffect(() => {
+    if (editor) setMarks(editor.view, marks)
+  }, [editor, marks])
 
   // The layout the window lays its pins, outline and scroll on.
   const lastLayout = useRef('')
   const measure = useCallback(() => {
-    if (!state || !article.current || text === null) return
-    const placeOf = (el: HTMLElement): { y: number; height: number } => {
-      const rect = el.getBoundingClientRect()
+    const doc = editor?.state.doc
+    if (!state || !editor || !doc || !page.current || !now) return
+    const placeOf = (index: number) => {
+      const dom = index >= 0 ? (editor.view.nodeDOM(posOf(doc, index)) as HTMLElement | null) : null
+      if (!dom || !(dom instanceof HTMLElement)) return null
+      const rect = dom.getBoundingClientRect()
       return { y: rect.top + window.scrollY, height: rect.height }
     }
     const headings: DocHeading[] = []
     for (const section of sections) {
       if (section.slug === null || section.heading === null) continue
-      const index = parts.findIndex((p) => p.from === section.from)
-      const el = index < 0 ? null : blockElement(index)
-      if (!el) continue
+      const place = placeOf(now.offsets.indexOf(section.from))
+      if (!place) continue
       headings.push({
         at: section.from,
         level: section.level,
         slug: section.slug,
         text: section.heading,
-        y: placeOf(el).y,
+        y: place.y,
       })
       if (headings.length === DOC_HEADINGS) break
     }
     const places: DocPlace[] = []
     for (const at of state.track.slice(0, DOC_PLACES)) {
-      let index = parts.findIndex((p) => at >= p.from && at < p.to)
-      if (index < 0) index = parts.findIndex((p) => p.from >= at)
-      const el = index < 0 ? null : blockElement(index)
-      if (el) places.push({ at, ...placeOf(el) })
+      const place = placeOf(indexAt(now.offsets, at))
+      if (place) places.push({ at, ...place })
     }
-    const height = Math.ceil(article.current.getBoundingClientRect().height)
+    const height = Math.ceil(page.current.getBoundingClientRect().height)
     const layout: DocReport = { t: 'layout', version, height, headings, places }
     let json = JSON.stringify(layout)
     // A long document's last headings go first, then its last places, to fit one message.
@@ -565,7 +787,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     if (json === lastLayout.current) return
     lastLayout.current = json
     report(layout)
-  }, [state, text, sections, parts, version, blockElement])
+  }, [state, editor, now, sections, version])
   const frame = useRef(0)
   const schedule = useCallback(() => {
     cancelAnimationFrame(frame.current)
@@ -575,7 +797,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     schedule()
   })
   useEffect(() => {
-    const el = article.current
+    const el = page.current
     if (!el) return
     const observer = new ResizeObserver(schedule)
     observer.observe(el)
@@ -585,54 +807,99 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       observer.disconnect()
       el.removeEventListener('load', schedule, true)
     }
-  }, [schedule, text])
+  }, [schedule])
 
-  // Words selected in View, for the window's small bar.
+  /** The block at the top-level node `index`: where it starts, its element and its first words. */
+  const blockAt = useCallback(
+    (index: number) => {
+      const offset = now?.offsets[index]
+      const block = offset === undefined ? undefined : blocks.find((b) => b.from === offset)
+      if (!now || !block) return null
+      const source = now.text.slice(block.from, block.to)
+      return { at: block.from, tag: blockTag(block.kind), text: blockWords(source) }
+    },
+    [now, blocks],
+  )
+  const topIndex = (editor: Editor, pos: number) =>
+    editor.state.doc.resolve(Math.min(pos, editor.state.doc.content.size)).index(0)
+
+  // Where the caret is, for the window's tools, and the words selected, for its bar.
+  const lastFormat = useRef('')
   const selected = useRef(false)
   const readSelection = useCallback(() => {
-    if (!state || mode !== 'view') return
-    const selection = window.getSelection()
-    const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
-    const start = range?.startContainer
-    const block =
-      start && (start instanceof Element ? start : start.parentElement)?.closest('[data-at]')
-    const quote = selection?.toString().replace(/\s+/g, ' ').trim() ?? ''
-    if (!range || selection?.isCollapsed || !block || !quote || !article.current?.contains(block)) {
+    if (!state || !editor) return
+    const { from, to, empty } = editor.state.selection
+    if (typable) {
+      const block = blockAt(topIndex(editor, from))
+      const coords = editor.view.coordsAtPos(editor.state.selection.head)
+      const format: DocReport = {
+        t: 'format',
+        block: caretBlock(editor),
+        marks: caretMarks(editor),
+        table: editor.isActive('table'),
+        undo: editor.can().undo(),
+        redo: editor.can().redo(),
+        caret: block
+          ? {
+              ...block,
+              box: docBox({
+                left: coords.left,
+                top: coords.top,
+                width: 1,
+                height: coords.bottom - coords.top,
+              }),
+            }
+          : null,
+      }
+      const json = JSON.stringify(format)
+      if (json !== lastFormat.current) {
+        lastFormat.current = json
+        report(format)
+      }
+    }
+    const quote = empty
+      ? ''
+      : editor.state.doc.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim()
+    const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
+    const block = quote ? blockAt(topIndex(editor, from)) : null
+    if (!quote || !range || !block) {
       if (selected.current) report({ t: 'select', at: null })
       selected.current = false
       return
     }
-    const at = Number((block as HTMLElement).dataset.at)
-    const part = parts.find((p) => p.from === at)
-    if (!part) return
     selected.current = true
     report({
       t: 'select',
-      at,
-      tag: blockTag(part.kind),
-      text: blockWords(part.raw),
+      ...block,
       quote: Array.from(quote).slice(0, DOC_QUOTE_CHARS).join(''),
       box: docBox(range.getBoundingClientRect()),
     })
-  }, [state, mode, parts])
+  }, [state, editor, typable, blockAt])
+  const readRef = useRef(readSelection)
   useEffect(() => {
-    const onUp = () => setTimeout(readSelection)
-    document.addEventListener('mouseup', onUp)
-    document.addEventListener('keyup', onUp)
+    readRef.current = readSelection
+  })
+  useEffect(() => {
+    if (!editor) return
+    let frame = 0
+    const later = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => readRef.current())
+    }
+    // Only what moves the words or the caret is read again: the window's marks change neither.
+    const changed = ({ transaction }: { transaction: Transaction }) => {
+      if (transaction.docChanged || transaction.selectionSet) later()
+    }
+    editor.on('transaction', changed)
+    document.addEventListener('mouseup', later)
     return () => {
-      document.removeEventListener('mouseup', onUp)
-      document.removeEventListener('keyup', onUp)
+      cancelAnimationFrame(frame)
+      editor.off('transaction', changed)
+      document.removeEventListener('mouseup', later)
     }
-  }, [readSelection])
-  useEffect(() => {
-    if (mode !== 'view' && selected.current) {
-      selected.current = false
-      window.getSelection()?.removeAllRanges()
-      report({ t: 'select', at: null })
-    }
-  }, [mode])
+  }, [editor])
 
-  if (doc.failed) {
+  if (source.failed) {
     return (
       <Empty className="h-full">
         <EmptyHeader>
@@ -642,154 +909,137 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     )
   }
 
+  // An older window still picks blocks to comment on.
   const onClick = (event: React.MouseEvent): void => {
-    if (!state || mode === 'view') return
+    if (!state || mode !== 'comment' || !editor) return
     const target = event.target as Element
-    const block = target.closest<HTMLElement>('[data-at]')
-    // A link or a button in the document does nothing while blocks are picked or typed in.
     if (target.closest('a')) event.preventDefault()
-    if (!block) return
-    const at = Number(block.dataset.at)
-    const index = parts.findIndex((p) => p.from === at)
-    const part = parts[index]
-    if (!part) return
-    if (mode === 'comment') {
-      report({
-        t: 'pick',
-        at,
-        tag: blockTag(part.kind),
-        text: blockWords(part.raw),
-        box: docBox(block.getBoundingClientRect()),
-      })
-    } else if (!heldAt(part.from)) {
-      // A section an agent is writing takes no typing until its turn ends.
-      startEditing(index, { x: event.clientX, y: event.clientY })
+    let index: number
+    try {
+      index = topIndex(editor, editor.view.posAtDOM(target, 0))
+    } catch {
+      return
     }
+    const block = blockAt(index)
+    const dom = editor.view.nodeDOM(posOf(editor.state.doc, index))
+    if (!block || !(dom instanceof HTMLElement)) return
+    report({ t: 'pick', ...block, box: docBox(dom.getBoundingClientRect()) })
   }
-
-  const onInput = (): void => {
-    const run = edit.current
-    clearTimeout(run.timer)
-    if (run.state !== 'editing') tell('editing')
-    run.timer = window.setTimeout(() => void save(), SAVE_AFTER_MS)
-  }
-
-  const onKeyDown = (event: React.KeyboardEvent): void => {
-    if (!editing) return
-    const code = /Code/.test(parts[editing.index]?.kind ?? '')
-    if (
-      event.key === 'Escape' ||
-      (event.key === 'Enter' && !code && !event.nativeEvent.isComposing)
-    ) {
-      event.preventDefault()
-      void finish().then(() => (document.activeElement as HTMLElement | null)?.blur())
-    }
-  }
-
-  const pad = state?.pad
-  const narrow = pad !== undefined && pad <= 24
-  const style = {
-    '--doc-scale': (state?.size ?? 100) / 100,
-    ...(pad !== undefined ? { '--doc-pad': `${pad}px` } : {}),
-  } as CSSProperties
-
-  const removedBlocks = (at: number) =>
-    (passages.removed.get(at) ?? []).map((passage, i) =>
-      showChanges && oldText !== null && passage.before ? (
-        <div key={`removed-${at}-${i}`} className="kd-block" data-removed="">
-          <Block source={oldText.slice(passage.before.from, passage.before.to)} />
-        </div>
-      ) : (
-        <span key={`removed-${at}-${i}`} className="kd-gone" aria-hidden />
-      ),
-    )
 
   return (
     <main
+      ref={page}
       className={cn('kd-page', view === 'thumbnail' && 'document-thumbnail')}
       data-driven={state ? '' : undefined}
     >
       <article
-        ref={article}
-        className="markdown kd-doc"
+        className="kd-doc"
         data-mode={state ? mode : 'view'}
-        data-narrow={narrow || undefined}
+        data-compact={state?.compact || undefined}
         data-changes={showChanges || undefined}
         data-still={state?.still || undefined}
-        aria-busy={text === null}
-        style={style}
+        aria-busy={!loaded}
+        style={{ '--doc-scale': (state?.size ?? 100) / 100 } as React.CSSProperties}
         onClick={onClick}
-        onInput={onInput}
-        onKeyDown={onKeyDown}
       >
-        {text === null ? (
+        {!loaded && (
           <div className="flex flex-col gap-3">
             <Skeleton className="h-8 w-2/3" />
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-5/6" />
           </div>
-        ) : (
-          <>
-            {parts.map((part, index) => {
-              const passage = passages.changed.get(part.from)
-              const typing = editing?.index === index
-              const slug = headingAt.get(part.from)
-              const tag =
-                slug && changedSlugs.has(slug)
-                  ? `"v${marks?.sections?.[slug] ?? version}"`
-                  : undefined
-              const held = heldAt(part.from)
-              // A section's tag sits after its heading; all of it being written, the pill says so.
-              const firstHeld =
-                held && writing?.section != null && !heldAt(parts[index - 1]?.from ?? -1)
-              const words =
-                showChanges && passage?.change === 'changed' && passage.before && oldText !== null
-                  ? oldText.slice(passage.before.from, passage.before.to)
-                  : null
-              return [
-                ...removedBlocks(part.from),
-                // A block typed in is a new element once typing ends, so what the browser changed in
-                // it never stays over what the document now says.
-                <div
-                  key={typing ? `typing-${index}` : index}
-                  className="kd-block"
-                  data-at={part.from}
-                  data-index={index}
-                  data-tag={blockTag(part.kind)}
-                  data-changed={passage?.change}
-                  data-step={state?.step === part.from || undefined}
-                  data-on={state?.focus === part.from || undefined}
-                  data-writing={held || undefined}
-                  data-editing={typing || undefined}
-                  data-fixed={TYPED_IN_PLACE.test(part.kind) ? undefined : ''}
-                  data-writer={firstHeld || undefined}
-                  style={
-                    tag || firstHeld
-                      ? ({
-                          ...(tag && { '--kd-tag': tag }),
-                          ...(firstHeld && { '--kd-writer': JSON.stringify(writing!.tag) }),
-                        } as CSSProperties)
-                      : undefined
-                  }
-                  contentEditable={typing && mode === 'edit' ? 'plaintext-only' : undefined}
-                  suppressContentEditableWarning
-                  spellCheck={typing ? false : undefined}
-                >
-                  {held && <span aria-hidden className="kd-writing" />}
-                  {typing ? (
-                    <Block source={editing.source} />
-                  ) : words !== null ? (
-                    <ChangedWords kind={part.kind} before={words} after={part.raw} />
-                  ) : (
-                    <Block source={part.source} />
-                  )}
-                </div>,
-              ]
-            })}
-            {removedBlocks(text.length)}
-          </>
         )}
+        <EditorContent editor={editor} hidden={!loaded} />
       </article>
+      {typable && <SlashMenu label={label} />}
+      {typable && editor && <TableBar editor={editor} />}
+      {field && editor && (
+        <FieldPop
+          field={field}
+          onClose={() => {
+            setField(null)
+            editor.view.focus()
+          }}
+          onApply={(value) => {
+            const chain = editor.chain().focus()
+            if (field.kind === 'maths' && field.pos !== undefined) {
+              if (field.block) chain.updateBlockMath({ pos: field.pos, latex: value || 'x' }).run()
+              else chain.updateInlineMath({ pos: field.pos, latex: value || 'x' }).run()
+            } else if (!value) chain.extendMarkRange('link').unsetLink().run()
+            else if (editor.state.selection.empty && !editor.isActive('link')) {
+              chain
+                .insertContent({
+                  type: 'text',
+                  text: value,
+                  marks: [{ type: 'link', attrs: { href: value } }],
+                })
+                .run()
+            } else chain.extendMarkRange('link').setLink({ href: value }).run()
+            setField(null)
+          }}
+        />
+      )}
     </main>
+  )
+}
+
+/** The small field under a link or a formula, to type its address or its LaTeX. */
+function FieldPop({
+  field,
+  onApply,
+  onClose,
+}: {
+  field: Field
+  onApply: (value: string) => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation('viewers')
+  const [value, setValue] = useState(field.value)
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    input.current?.focus()
+    input.current?.select()
+  }, [])
+  const width = 320
+  const left = Math.max(8, Math.min(field.left, document.documentElement.clientWidth - width - 8))
+  return (
+    <form
+      className="kd-pop kd-field"
+      style={{ top: field.top, left, width }}
+      onSubmit={(event) => {
+        event.preventDefault()
+        onApply(value.trim())
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          onClose()
+        }
+      }}
+    >
+      <input
+        ref={input}
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={(event) => {
+          if (!event.currentTarget.form?.contains(event.relatedTarget as Node | null)) onClose()
+        }}
+        aria-label={t(field.kind === 'link' ? 'document.link.label' : 'document.maths.label')}
+        placeholder={t(
+          field.kind === 'link' ? 'document.link.placeholder' : 'document.maths.placeholder',
+        )}
+        spellCheck={false}
+        className={cn('kd-field__input', field.kind === 'maths' && 'kd-field__input--mono')}
+      />
+      <button type="submit" className="kd-field__go">
+        {t('document.field.apply')}
+      </button>
+      {field.kind === 'link' && field.value && (
+        <button type="button" className="kd-field__go" onClick={() => onApply('')}>
+          {t('document.link.remove')}
+        </button>
+      )}
+    </form>
   )
 }

@@ -38,7 +38,7 @@ export const IMAGES_FOLDER = 'images/'
 export type ArtifactExportFormat = 'docx' | 'md' | 'pptx' | 'pdf'
 
 export const EXPORT_FORMATS: Readonly<Record<ArtifactTypeName, readonly ArtifactExportFormat[]>> = {
-  document: ['docx', 'md'],
+  document: ['docx', 'pdf', 'md'],
   slides: ['pptx', 'pdf'],
 }
 

@@ -810,6 +810,55 @@
       "refused": "这里不能直接改",
       "retry": "重试",
       "kept": "改的字留在这里，存上之前不会丢。"
+    },
+    "redo": "重做",
+    "ask": "提问",
+    "tools": "写作工具",
+    "reading": "阅读工具",
+    "blockStyle": "文字样式",
+    "lists": "列表",
+    "more": "更多",
+    "mode": {
+      "edit": "编辑中",
+      "view": "阅读中",
+      "editNote": "直接在文档里打字，每次停顿都会存成一个可以撤销的版本。",
+      "viewNote": "只读，不会改动内容。选中文字可以评论或问智能体。"
+    },
+    "blocks": {
+      "paragraph": "正文",
+      "heading1": "标题 1",
+      "heading2": "标题 2",
+      "heading3": "标题 3",
+      "quote": "引用",
+      "codeBlock": "代码块",
+      "bulletList": "无序列表",
+      "orderedList": "有序列表",
+      "taskList": "待办列表",
+      "table": "表格",
+      "rule": "分隔线",
+      "callout": "提示框",
+      "math": "公式",
+      "diagram": "图表"
+    },
+    "marks": {
+      "bold": "粗体",
+      "italic": "斜体",
+      "strike": "删除线",
+      "code": "行内代码",
+      "link": "链接"
+    },
+    "byline": {
+      "you": "你"
+    },
+    "export": {
+      "button": "导出",
+      "title": "导出为",
+      "word": "Word 文档",
+      "pdf": "PDF",
+      "markdown": "Markdown",
+      "withPictures": ".md + 图片",
+      "copy": "复制为 Markdown",
+      "copied": "已复制为 Markdown"
     }
   },
   "deck": {

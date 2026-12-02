@@ -28,7 +28,7 @@ import { useArtifactPublished } from './artifact-host'
 import { removeCard } from './card-dust'
 
 /** Whether this browser can save a folder, which exporting a version of several files needs. */
-function canSaveFolders(): boolean {
+export function canSaveFolders(): boolean {
   return (
     !isWeb ||
     typeof (window as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
