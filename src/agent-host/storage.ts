@@ -368,6 +368,11 @@ export interface ProjectRecord {
   folders?: string[]
   /** Found repositories to leave out, relative to `path` with `/` separators. */
   ignoreRepositories?: string[]
+  /**
+   * Deep-discovered or manually selected Git repositories persisted for this project:
+   * `/`-separated relative paths inside `path`, or canonical absolute paths inside `folders`.
+   */
+  rememberedRepositories?: string[]
   addedAt: number
   lastOpenedAt: number
   pinnedAt?: number
@@ -940,6 +945,24 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
           ),
         ]
       : []
+    const ignoreRepositories = Array.isArray(item.ignoreRepositories)
+      ? [
+          ...new Set(
+            item.ignoreRepositories.filter(
+              (entry): entry is string => isString(entry) && entry !== '',
+            ),
+          ),
+        ]
+      : []
+    const rememberedRepositories = Array.isArray(item.rememberedRepositories)
+      ? [
+          ...new Set(
+            item.rememberedRepositories.filter(
+              (entry): entry is string => isString(entry) && entry !== '',
+            ),
+          ),
+        ]
+      : []
     const icon = parseProjectIcon(item.icon)
     projects.push({
       path: item.path,
@@ -947,6 +970,8 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
       ...(folders.length > 0 ? { folders } : {}),
+      ...(ignoreRepositories.length > 0 ? { ignoreRepositories } : {}),
+      ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),
       addedAt: item.addedAt,
       lastOpenedAt: item.lastOpenedAt,
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),

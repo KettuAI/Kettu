@@ -6226,6 +6226,15 @@ export class AgentHost {
           ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
+      'projects.deepScan': ({ path, scanId }) =>
+        projects.deepScan(projects.matchPrimary(path), {
+          ...(scanId !== undefined ? { scanId } : {}),
+          onProgress: (progress) => this.broadcast({ type: 'projects.deepScanProgress', progress }),
+        }),
+      'projects.cancelDeepScan': ({ path, scanId }) =>
+        projects.cancelDeepScan(projects.matchPrimary(path), scanId),
+      'projects.addRepository': ({ path, repositoryPath }) =>
+        projects.addRepository(projects.matchPrimary(path), repositoryPath),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)

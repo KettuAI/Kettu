@@ -2750,6 +2750,31 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'projects.rescan': folder,
+    'projects.deepScan': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const scanId = optionalString(o, 'scanId', ID_CHARS)
+      return {
+        path,
+        ...(scanId !== undefined ? { scanId } : {}),
+      }
+    },
+    'projects.cancelDeepScan': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const scanId = optionalString(o, 'scanId', ID_CHARS)
+      return {
+        path,
+        ...(scanId !== undefined ? { scanId } : {}),
+      }
+    },
+    'projects.addRepository': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        repositoryPath: absolutePath(o, 'repositoryPath', platform),
+      }
+    },
     'projects.remove': folder,
     'projects.archive': folder,
     'projects.unarchive': folder,

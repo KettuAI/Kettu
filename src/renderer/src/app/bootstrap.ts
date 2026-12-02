@@ -67,6 +67,7 @@ import {
   receiveCurrentPr,
   receiveGitStatus,
   receiveGitTools,
+  receiveProjectDeepScanProgress,
   receiveReference,
   refreshShownProject,
   rewatchGit,
@@ -230,6 +231,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'projects.changed':
       useProjectsStore.getState().setAll(event.projects, hostId)
       if (event.noProject) useProjectsStore.getState().setNoProject(hostId, event.noProject)
+      return
+    case 'projects.deepScanProgress':
+      receiveProjectDeepScanProgress(event.progress)
       return
     case 'git.changed':
       receiveGitStatus(event.status)

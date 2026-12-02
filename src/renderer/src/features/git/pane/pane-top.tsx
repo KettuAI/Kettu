@@ -45,8 +45,10 @@ export interface PaneTopRepoContext {
   projectPath: string
   activeRepoRoot: string
   items: readonly MergedRepositoryItem[]
-  /** True for multi-repo dropdown; false for a single sub-repo static label. */
+  /** True for dropdown switcher; false for a static non-clickable label. */
   interactive: boolean
+  /** Enables on-demand deep search and manual folder selection inside the switcher. */
+  canDiscover?: boolean
   /** Project repositories not yet checked out into a running task-folder worktree. */
   addableRepos?: readonly AddableWorktreeRepo[]
   /** Adds a repository from `addableRepos` to the current session's task-folder worktree. */
@@ -112,6 +114,7 @@ export function PaneTop({
             activeRepoRoot={repo.activeRepoRoot}
             items={repo.items}
             interactive={repo.interactive}
+            canDiscover={repo.canDiscover}
             addableRepos={repo.addableRepos}
             onAddRepo={repo.onAddRepo}
             onRescan={repo.onRescan}

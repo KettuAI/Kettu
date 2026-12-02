@@ -797,6 +797,28 @@ describe('createValidators', () => {
     expect(posix['projects.rescan']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
     rejects(() => posix['projects.rescan']({ path: 'relative' }))
     rejects(() => windows['projects.rescan']({ path: '/posix' }))
+
+    expect(posix['projects.deepScan']({ path: '/a' })).toEqual({ path: '/a' })
+    expect(posix['projects.deepScan']({ path: '/a', scanId: 'scan-1', extra: true })).toEqual({
+      path: '/a',
+      scanId: 'scan-1',
+    })
+    rejects(() => posix['projects.deepScan']({ path: 'relative' }))
+    rejects(() => posix['projects.deepScan']({ path: '/a', scanId: '' }))
+    rejects(() => windows['projects.deepScan']({ path: '/posix' }))
+
+    expect(posix['projects.cancelDeepScan']({ path: '/a' })).toEqual({ path: '/a' })
+    expect(posix['projects.cancelDeepScan']({ path: '/a', scanId: 'scan-1' })).toEqual({
+      path: '/a',
+      scanId: 'scan-1',
+    })
+    rejects(() => posix['projects.cancelDeepScan']({ path: '/a', scanId: '' }))
+
+    expect(
+      posix['projects.addRepository']({ path: '/a', repositoryPath: '/a/packages/nested/repo' }),
+    ).toEqual({ path: '/a', repositoryPath: '/a/packages/nested/repo' })
+    rejects(() => posix['projects.addRepository']({ path: '/a', repositoryPath: 'relative' }))
+    rejects(() => windows['projects.addRepository']({ path: 'C:\\a', repositoryPath: '/posix' }))
   })
 
   it('keeps optional fields out when absent', () => {

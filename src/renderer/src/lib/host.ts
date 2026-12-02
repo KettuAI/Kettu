@@ -260,7 +260,8 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
       typeof value === 'string' &&
       (key === 'projectPath' ||
         ((key === 'path' || key === 'before') && isProjectCall(method)) ||
-        (key === 'repositoryPath' && method === 'worktrees.addRepository'))
+        (key === 'repositoryPath' &&
+          (method === 'worktrees.addRepository' || method === 'projects.addRepository')))
     ) {
       copy[key] = hostPath(value)
     } else if (
@@ -294,6 +295,22 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
     method === 'projects.unarchive'
   ) {
     qualifyProjects(hostId, result)
+  }
+  if (method === 'projects.deepScan' && result && typeof result === 'object') {
+    const deep = result as { project?: unknown; added?: unknown }
+    if (deep.project) qualifyProjects(hostId, deep.project)
+    if (Array.isArray(deep.added)) {
+      deep.added = deep.added.map((entry) =>
+        typeof entry === 'string' && hostOfPath(entry) === null ? onHost(hostId, entry) : entry,
+      )
+    }
+  }
+  if (method === 'projects.addRepository' && result && typeof result === 'object') {
+    const added = result as { project?: unknown; repositoryPath?: unknown }
+    if (added.project) qualifyProjects(hostId, added.project)
+    if (typeof added.repositoryPath === 'string' && hostOfPath(added.repositoryPath) === null) {
+      added.repositoryPath = onHost(hostId, added.repositoryPath)
+    }
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.list') qualifySessions(hostId, result)
@@ -337,6 +354,13 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
     return event
   }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
+  if (
+    event.type === 'projects.deepScanProgress' &&
+    typeof event.progress?.path === 'string' &&
+    hostOfPath(event.progress.path) === null
+  ) {
+    event.progress.path = onHost(hostId, event.progress.path)
+  }
   if (event.type.startsWith('artifacts.')) {
     const { id, artifactId } = event as { id?: unknown; artifactId?: unknown }
     const named = typeof id === 'string' ? id : artifactId

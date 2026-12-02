@@ -353,6 +353,107 @@ describe('project update and multi-folder host path qualification', () => {
     })
 
     const repoParams = { projectPath: onHost(HOST_A, '/work/app') }
+    const deepParams = { path: onHost(HOST_A, '/work/app'), scanId: 'deep-1' }
+    expect(routeOf('projects.deepScan', deepParams)).toBe(HOST_A)
+    expect(toHost('projects.deepScan', deepParams, 0)).toEqual({
+      path: '/work/app',
+      scanId: 'deep-1',
+    })
+    const deepRes = fromHost(HOST_A, 'projects.deepScan', {
+      project: {
+        path: '/work/app',
+        name: 'App',
+        missing: false,
+        lastOpenedAt: 1,
+        repositories: [
+          { path: '/work/app', name: 'app', source: 'root', git: false },
+          {
+            path: '/work/app/packages/nested/too-deep',
+            name: 'too-deep',
+            source: 'discovered',
+            git: true,
+          },
+        ],
+      },
+      scannedDirs: 12,
+      maxDirs: 500,
+      maxDepth: 6,
+      added: ['/work/app/packages/nested/too-deep'],
+      foundCount: 1,
+      truncated: false,
+      cancelled: false,
+    })
+    expect(deepRes).toEqual({
+      project: {
+        path: onHost(HOST_A, '/work/app'),
+        name: 'App',
+        missing: false,
+        lastOpenedAt: 1,
+        repositories: [
+          { path: onHost(HOST_A, '/work/app'), name: 'app', source: 'root', git: false },
+          {
+            path: onHost(HOST_A, '/work/app/packages/nested/too-deep'),
+            name: 'too-deep',
+            source: 'discovered',
+            git: true,
+          },
+        ],
+      },
+      scannedDirs: 12,
+      maxDirs: 500,
+      maxDepth: 6,
+      added: [onHost(HOST_A, '/work/app/packages/nested/too-deep')],
+      foundCount: 1,
+      truncated: false,
+      cancelled: false,
+    })
+
+    const addRepoParams = {
+      path: onHost(HOST_A, '/work/app'),
+      repositoryPath: onHost(HOST_A, '/work/app/packages/nested/too-deep'),
+    }
+    expect(routeOf('projects.addRepository', addRepoParams)).toBe(HOST_A)
+    expect(toHost('projects.addRepository', addRepoParams, 0)).toEqual({
+      path: '/work/app',
+      repositoryPath: '/work/app/packages/nested/too-deep',
+    })
+    expect(
+      fromHost(HOST_A, 'projects.addRepository', {
+        project: { path: '/work/app', name: 'App', missing: false, lastOpenedAt: 1 },
+        repositoryPath: '/work/app/packages/nested/too-deep',
+        alreadyPresent: false,
+      }),
+    ).toEqual({
+      project: { path: onHost(HOST_A, '/work/app'), name: 'App', missing: false, lastOpenedAt: 1 },
+      repositoryPath: onHost(HOST_A, '/work/app/packages/nested/too-deep'),
+      alreadyPresent: false,
+    })
+
+    expect(
+      fromHostEvent(HOST_A, {
+        type: 'projects.deepScanProgress',
+        progress: {
+          path: '/work/app',
+          scanId: 'deep-1',
+          scannedDirs: 50,
+          maxDirs: 500,
+          foundCount: 2,
+          currentDepth: 3,
+          maxDepth: 6,
+        },
+      }),
+    ).toEqual({
+      type: 'projects.deepScanProgress',
+      progress: {
+        path: onHost(HOST_A, '/work/app'),
+        scanId: 'deep-1',
+        scannedDirs: 50,
+        maxDirs: 500,
+        foundCount: 2,
+        currentDepth: 3,
+        maxDepth: 6,
+      },
+    })
     expect(routeOf('git.repositories', repoParams)).toBe(HOST_A)
     expect(toHost('git.repositories', repoParams, 0)).toEqual({ projectPath: '/work/app' })
     const summaries = fromHost(HOST_A, 'git.repositories', [

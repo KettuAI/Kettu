@@ -1,4 +1,9 @@
 import { create } from 'zustand'
+import type {
+  ProjectAddRepositoryResult,
+  ProjectDeepScanProgress,
+  ProjectDeepScanResult,
+} from '@shared/agent-host'
 import {
   GITHUB_LOGIN,
   type GitOperation,
@@ -197,6 +202,8 @@ export interface GitStore {
   repositoriesLoading: Record<string, boolean>
   /** By project primary path, why the last `git.repositories` request failed. */
   repositoriesError: Record<string, string | null>
+  /** By project primary path, active on-demand deep repository scan progress. */
+  deepScan: Record<string, ProjectDeepScanProgress>
   /** By project primary path, the repository root explicitly selected in the Git pane. */
   selectedRepo: Record<string, string>
   /** By panel, the repository root targeted by the Branch Graph tab. */
@@ -219,6 +226,7 @@ export const useGitStore = create<GitStore>()(() => ({
   repositories: {},
   repositoriesLoading: {},
   repositoriesError: {},
+  deepScan: {},
   selectedRepo: {},
   paneGraphRepo: {},
 }))
@@ -429,6 +437,7 @@ export function forgetHostGit(hostId: string): void {
     const repositories = dropHost(s.repositories)
     const repositoriesLoading = dropHost(s.repositoriesLoading)
     const repositoriesError = dropHost(s.repositoriesError)
+    const deepScan = dropHost(s.deepScan)
     const selectedRepo = dropHost(s.selectedRepo)
     const byHost = key in s.byHost ? without(s.byHost, key) : s.byHost
     if (
@@ -436,11 +445,12 @@ export function forgetHostGit(hostId: string): void {
       repositories === s.repositories &&
       repositoriesLoading === s.repositoriesLoading &&
       repositoriesError === s.repositoriesError &&
+      deepScan === s.deepScan &&
       selectedRepo === s.selectedRepo
     ) {
       return s
     }
-    return { byHost, repositories, repositoriesLoading, repositoriesError, selectedRepo }
+    return { byHost, repositories, repositoriesLoading, repositoriesError, deepScan, selectedRepo }
   })
 }
 
@@ -558,6 +568,87 @@ export async function rescanProjectRepositories(projectPath: string): Promise<Re
     refreshGitProject(selected)
   }
   return summaries
+}
+
+let deepScanSeq = 0
+const DEFAULT_DEEP_SCAN_MAX_DIRS = 500
+const DEFAULT_DEEP_SCAN_MAX_DEPTH = 6
+
+/** Applies a `projects.deepScanProgress` push event for an active on-demand deep scan. */
+export function receiveProjectDeepScanProgress(progress: ProjectDeepScanProgress): void {
+  useGitStore.setState((s) => {
+    const current = s.deepScan[progress.path]
+    if (progress.done) {
+      if (!current || current.scanId !== progress.scanId) return {}
+      return { deepScan: without(s.deepScan, progress.path) }
+    }
+    if (current && current.scanId !== progress.scanId) return {}
+    return { deepScan: { ...s.deepScan, [progress.path]: progress } }
+  })
+}
+
+/**
+ * Triggers an on-demand bounded deep repository scan for `projectPath`, tracks its live progress,
+ * and refreshes repository summaries when the scan completes without cancellation.
+ */
+export async function deepScanProjectRepositories(
+  projectPath: string,
+): Promise<ProjectDeepScanResult> {
+  const scanId = `deep-${Date.now()}-${++deepScanSeq}`
+  useGitStore.setState((s) => ({
+    deepScan: {
+      ...s.deepScan,
+      [projectPath]: {
+        path: projectPath,
+        scanId,
+        scannedDirs: 0,
+        maxDirs: DEFAULT_DEEP_SCAN_MAX_DIRS,
+        foundCount: 0,
+        currentDepth: 0,
+        maxDepth: DEFAULT_DEEP_SCAN_MAX_DEPTH,
+      },
+    },
+    repositoriesError: { ...s.repositoriesError, [projectPath]: null },
+  }))
+  try {
+    const result = await useProjectsStore.getState().deepScan(projectPath, scanId)
+    if (!result.cancelled) {
+      const summaries = await loadProjectRepositories(projectPath, { force: true })
+      const selected = useGitStore.getState().selectedRepo[projectPath]
+      if (selected && summaries.some((summary) => summary.root === selected && !summary.failed)) {
+        refreshGitProject(selected)
+      }
+    }
+    return result
+  } finally {
+    useGitStore.setState((s) =>
+      s.deepScan[projectPath]?.scanId === scanId
+        ? { deepScan: without(s.deepScan, projectPath) }
+        : {},
+    )
+  }
+}
+
+/** Cancels the currently active deep repository scan for `projectPath`, if any. */
+export async function cancelProjectDeepScan(projectPath: string): Promise<boolean> {
+  const active = useGitStore.getState().deepScan[projectPath]
+  if (!active) return false
+  const result = await useProjectsStore.getState().cancelDeepScan(projectPath, active.scanId)
+  return result.cancelled
+}
+
+/**
+ * Persists a manually chosen repository folder inside `projectPath`, refreshes repository
+ * summaries, and switches the active Git pane selection to the chosen repository.
+ */
+export async function addProjectRepository(
+  projectPath: string,
+  repositoryPath: string,
+): Promise<ProjectAddRepositoryResult> {
+  const result = await useProjectsStore.getState().addRepository(projectPath, repositoryPath)
+  await loadProjectRepositories(projectPath, { force: true })
+  selectProjectRepository(projectPath, result.repositoryPath)
+  return result
 }
 
 /** Records which repository root a panel's Branch Graph tab should display. */
