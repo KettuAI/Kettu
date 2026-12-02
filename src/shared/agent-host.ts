@@ -2485,6 +2485,11 @@ export interface HostContract {
     params: { sessionId: string; text: string; from?: FromSession; now?: boolean }
     result: RemoteToolDelivery
   }
+  // A Bot's message into one of the user's sessions, as a turn of its own at most at the Bot's level.
+  'sessions.botSend': {
+    params: { sessionId: string; text: string; from: FromSession }
+    result: RemoteToolDelivery
+  }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
   'sessions.toolStop': {
     params: { sessionId: string; cascade?: boolean }
@@ -3352,6 +3357,7 @@ export const HOST_METHODS = [
   'sessions.toolInspect',
   'sessions.toolHistory',
   'sessions.toolSend',
+  'sessions.botSend',
   'sessions.toolStop',
   'sessions.dispatchRemote',
   'sessions.context',

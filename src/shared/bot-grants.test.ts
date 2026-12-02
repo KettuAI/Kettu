@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  botTurnLevel,
   callerLevelOfRank,
   entryCeiling,
   grantLevelForTarget,
@@ -142,5 +143,23 @@ describe('Bot grant levels', () => {
       { serverId: 'a', level: 'read' },
       { serverId: 'b', level: 'read' },
     ])
+  })
+})
+
+describe("a Bot's turn in the user's session", () => {
+  it('runs at the lower of the grant and the session mode', () => {
+    // The session asks before any change: the Bot's wider grant changes nothing.
+    expect(botTurnLevel('full', 1)).toEqual({ level: 'read', lowers: false })
+    expect(botTurnLevel('commands', 3)).toEqual({ level: 'commands', lowers: false })
+    // The session goes further than the Bot may: Kettu lowers that turn.
+    expect(botTurnLevel('read', 4)).toEqual({ level: 'read', lowers: true })
+    expect(botTurnLevel('write', 2)).toEqual({ level: 'write', lowers: true })
+    expect(botTurnLevel('commands', 4)).toEqual({ level: 'commands', lowers: true })
+    expect(botTurnLevel('full', 4)).toEqual({ level: 'full', lowers: false })
+  })
+
+  it('lowers a mode Kettu cannot rank unless the grant is full access', () => {
+    expect(botTurnLevel('commands', null)).toEqual({ level: 'commands', lowers: true })
+    expect(botTurnLevel('full', null)).toEqual({ level: 'full', lowers: false })
   })
 })

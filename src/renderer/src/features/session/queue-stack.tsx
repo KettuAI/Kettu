@@ -583,7 +583,7 @@ function itemTags(item: QueuedPrompt, t: Translate): QueueTag[] {
     tags.push({
       key: 'session',
       icon: LinkSquare02Icon,
-      label: t('queue.fromSession', { title: item.from.title }),
+      label: t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
     })
   }
   if (item.kettu) tags.push({ key: 'kettu', label: t('queue.fromKettu'), short: 'Kettu' })
@@ -610,7 +610,7 @@ function QueueLine({ item }: { item: QueuedPrompt }) {
   const from = item.device
     ? t('queue.from', { device: item.device.name })
     : item.from
-      ? t('queue.fromSession', { title: item.from.title })
+      ? t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title })
       : item.kettu
         ? t('queue.fromKettu')
         : null

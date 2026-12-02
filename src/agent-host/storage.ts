@@ -435,6 +435,8 @@ export interface SessionRecord {
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
   /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
   sessionAlwaysAllow?: true
+  /** The user's mode a Bot's turn lowered, put back once that turn ends. */
+  botTurnRestore?: BotTurnRestore
   /**
    * Persisted task/routine/owner-bot permission policy ceiling so sub-sessions started from this
    * session inherit the right ceiling even after an idle release or host restart.
@@ -1005,7 +1007,7 @@ function queuedItemsOf(value: unknown): QueuedPrompt[] {
             ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
         ),
     )
-    .map(withFrom)
+    .flatMap(withFrom)
 }
 
 function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
@@ -1022,11 +1024,27 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * A queued prompt another session's agent sent keeps whose it is, for its label, and one built
  * from comments keeps their summary, for its row.
  */
-function withFrom(item: QueuedPrompt): QueuedPrompt {
+function withFrom(item: QueuedPrompt): QueuedPrompt[] {
   const { from, comments, ...kept } = item as QueuedPrompt & { from?: unknown; comments?: unknown }
   const rest = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedFrom = parseFromSession(from)
-  return parsedFrom ? { ...rest, from: parsedFrom } : rest
+  // A Bot's message that lost its level would run without it; it is dropped instead.
+  if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
+  return [parsedFrom ? { ...rest, from: parsedFrom } : rest]
+}
+
+/** The mode option a Bot's turn set (`applied`) and the user's value it replaced. */
+export interface BotTurnRestore {
+  optionId: string
+  value: string
+  applied: string
+}
+
+function botTurnRestoreOf(value: unknown): { botTurnRestore?: BotTurnRestore } {
+  if (!isRecord(value)) return {}
+  const { optionId, value: restored, applied } = value
+  if (!isString(optionId) || !isString(restored) || !isString(applied)) return {}
+  return { botTurnRestore: { optionId, value: restored, applied } }
 }
 
 function roleOf(value: unknown): { role?: SessionRole } {
@@ -1454,6 +1472,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...routineRefOf(item.routine),
       ...taskRefOf(item.task),
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
+      ...botTurnRestoreOf(item.botTurnRestore),
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }
         : {}),

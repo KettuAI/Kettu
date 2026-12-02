@@ -335,6 +335,25 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'send_session': {
+        if (call.from?.bot) {
+          // An older host would take the message at the session's own mode, past the Bot's level.
+          try {
+            const delivery = (await callHost(call.hostId, 'sessions.botSend', {
+              sessionId: call.sessionId,
+              text: call.text,
+              from: call.from,
+            })) as RemoteToolDelivery
+            return { ok: true, data: delivery }
+          } catch (error) {
+            if (!isUnsupportedMethodError(error)) throw error
+            return {
+              ok: false,
+              code: 'failed',
+              message:
+                "That computer runs a Kettu too old to hold a Bot's message to its level; update Kettu there first.",
+            }
+          }
+        }
         try {
           const delivery = (await callHost(call.hostId, 'sessions.toolSend', {
             sessionId: call.sessionId,

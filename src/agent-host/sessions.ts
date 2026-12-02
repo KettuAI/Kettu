@@ -124,6 +124,7 @@ import {
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
+  botTurnLevel,
   isOwnerBotSource,
   minGrantLevel,
   scopeLevelOf,
@@ -1211,6 +1212,8 @@ interface Live {
   routineScope: PermissionScope | null
   routineTurnStarted: boolean
   routineTurnEnded: boolean
+  /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
+  botTurn: boolean
   /** A session another session's agent or a workflow started: what its mode is held to. */
   startedMode: StartedModeHold | null
   /** Task-level permission policy handed to a workflow step session, if any. */
@@ -7093,6 +7096,7 @@ export class SessionManager {
           : null,
       routineTurnStarted: false,
       routineTurnEnded: false,
+      botTurn: false,
       startedMode: null,
       taskPermission: null,
       sessionAlwaysAllow: record.sessionAlwaysAllow === true,
@@ -15115,6 +15119,7 @@ export class SessionManager {
     if (live.thread.session.waitingBackground) this.update(live, { waitingBackground: false })
     live.activity.clear()
     this.clearPermissions(live, 'cancelled', true)
+    if (first) this.endBotTurn(live)
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
     const byAgent = live.archiveAfterTurn
     if (byAgent !== null) {
@@ -18830,7 +18835,10 @@ export class SessionManager {
       startedBy: record.startedBy ?? remoteStarter,
       archived: this.isArchived(record),
       projectPath: record.projectPath,
+      ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
+      ...(this.deps.scratch.contains(record.projectPath) ? { scratch: true } : {}),
       origin: record.origin,
+      botId: record.bot?.botId ?? null,
       ...(record.origin === 'routine'
         ? { routineAllowSubsessions: record.routineAllowSubsessions === true }
         : {}),
@@ -19893,7 +19901,24 @@ export class SessionManager {
     const batch = this.takeInterSessionBatch(live)
     if (batch.length === 0) return false
     const batchIds = new Set(batch.map((item) => item.id))
+    const bot = batch[0]!.from?.bot
+    const plan = bot ? this.botTurnPlan(live, bot.level) : null
+    if (bot && plan === null) {
+      // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
+      live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+      this.persist(live)
+      this.deps.diagnostics.log(
+        'warn',
+        `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
+      )
+      return this.drainInterSessionSync(live)
+    }
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+    if (plan && plan.mode !== null) {
+      this.persist(live)
+      void this.startBotTurn(live, batch[0]!, plan)
+      return true
+    }
     live.used = true
     live.userTurn = false
     const now = this.now()
@@ -20003,7 +20028,8 @@ export class SessionManager {
     if (this.drainInterSessionSync(live)) return
     if (!this.canSteerInterSession(live)) return
     const batch = this.takeInterSessionBatch(live)
-    if (batch.length === 0) return
+    // A Bot's message never joins the user's turn; it waits for a turn of its own.
+    if (batch.length === 0 || batch[0]!.from?.bot) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
     try {
@@ -20111,6 +20137,169 @@ export class SessionManager {
       this.deps.diagnostics.log('warn', `Could not send a session's message now: ${reason}`)
       return { delivered: 'queued', reason }
     }
+  }
+
+  /**
+   * A Bot's message to one of the user's own sessions. It never steers into or stops the user's
+   * turn: it starts a turn of its own once the session is idle, at the lower of the Bot's level
+   * and the session's mode, which Kettu holds by switching the session to an asking mode for that
+   * turn and putting the user's mode back after it.
+   */
+  async sendFromBot(sessionId: string, text: string, from: FromSession): Promise<ToolDelivery> {
+    const bot = from.bot
+    if (!bot) throw invalidParams('A Bot message needs its Bot.')
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) throw notFound(`Session ${sessionId} was not found.`)
+    if (record.bot || record.origin !== 'user') {
+      throw new HostError('restricted', "A Bot can write only into the user's own sessions.")
+    }
+    if (this.isArchived(record)) {
+      throw new HostError('restricted', 'A Bot cannot write into an archived session.')
+    }
+    const live = await this.revive(sessionId)
+    const { status } = live.thread.session
+    const working = status === 'running' || status === 'awaiting_permission'
+    if (!canSend(status) && !working) throw busyError(status)
+    if (this.botTurnPlan(live, bot.level) === null) {
+      throw new HostError(
+        'restricted',
+        `Kettu cannot hold ${this.deps.agents.name(record.agentId)} to this Bot's level in this session, since its mode goes further than the Bot may. The user can lower the session's mode or widen the Bot's grant.`,
+      )
+    }
+    const item: QueuedPrompt = {
+      id: randomUUID(),
+      content: [{ type: 'text', text }],
+      at: this.now(),
+      from,
+    }
+    this.enqueueInterSession(live, item)
+    if (this.drainInterSessionSync(live)) {
+      const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
+      return stillPending ? { delivered: 'queued' } : { delivered: 'sent' }
+    }
+    return { delivered: 'queued' }
+  }
+
+  /**
+   * How a Bot's turn at `level` runs in the session now: as it is, or in `mode` with Kettu
+   * answering inside `scope`; null when the agent has no mode narrow enough.
+   */
+  private botTurnPlan(
+    live: Live,
+    level: BotGrantLevel,
+  ): { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null } | null {
+    const config = live.thread.session.config
+    const restore = live.record.botTurnRestore
+    // While a Bot's lowered mode is still set, the user's own mode is the one to compare with.
+    const userConfig = restore
+      ? config.map((option) =>
+          option.id === restore.optionId ? { ...option, value: restore.value } : option,
+        )
+      : config
+    const turn = botTurnLevel(level, this.starterRankFromConfig(live.record.agentId, userConfig))
+    if (!turn.lowers || turn.level === 'full') return { mode: null }
+    const agentId = live.record.agentId
+    const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
+    const option = config.find(
+      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
+    )
+    if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
+      return null
+    }
+    return {
+      optionId: option.id,
+      mode: asking,
+      scope: BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(turn.level) : null,
+    }
+  }
+
+  /** Starts a Bot's queued message once its narrower mode is set; puts it back on a failure. */
+  private async startBotTurn(
+    live: Live,
+    item: QueuedPrompt,
+    plan: { optionId: string; mode: string; scope: PermissionScope | null },
+  ): Promise<void> {
+    const option = live.thread.session.config.find((candidate) => candidate.id === plan.optionId)
+    const userValue =
+      live.record.botTurnRestore?.value ?? (typeof option?.value === 'string' ? option.value : null)
+    live.deliveringInterSession = true
+    let ok = userValue !== null
+    try {
+      // A put-back still on its way is serialized before this, so it is set again after it.
+      if (ok && (option?.value !== plan.mode || live.record.botTurnRestore)) {
+        await this.setConfigOptionInternal(live.id, plan.optionId, plan.mode, { remember: false })
+      }
+    } catch (error) {
+      ok = false
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not lower session ${live.id} for a Bot's message: ${(error as Error).message}`,
+      )
+    } finally {
+      live.deliveringInterSession = false
+    }
+    if (this.live.get(live.id) !== live || live.closing || live.removing) return
+    if (ok && userValue !== null && userValue !== plan.mode) {
+      live.record.botTurnRestore = { optionId: plan.optionId, value: userValue, applied: plan.mode }
+    }
+    if (!ok || !canSend(live.thread.session.status)) {
+      // Something else took the session first; the message waits for its next idle moment.
+      this.enqueueInterSession(live, item, true)
+      if (!ok) {
+        this.restoreBotMode(live)
+        // The user's own queue is not held up by a Bot's message that could not start.
+        if (canSend(live.thread.session.status)) this.drainQueue(live)
+      }
+      return
+    }
+    live.routineScope = plan.scope
+    live.botTurn = true
+    live.used = true
+    live.userTurn = false
+    const now = this.now()
+    const entryId = this.addPrompt(live, item.content, now, item.from)
+    this.persist(live)
+    this.startTurn(live, item.content, now, entryId, null, true)
+  }
+
+  /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
+  private endBotTurn(live: Live): void {
+    if (live.botTurn) {
+      live.botTurn = false
+      live.routineScope = null
+    }
+    // After the caller marks the session idle; a closing session keeps it for its next turn's end.
+    if (live.record.botTurnRestore && !live.closing && !live.removing) {
+      queueMicrotask(() => {
+        if (this.live.get(live.id) === live && !live.closing) this.restoreBotMode(live)
+      })
+    }
+  }
+
+  /** Puts back the user's mode a Bot's turn lowered, unless the user changed it since. */
+  private restoreBotMode(live: Live): void {
+    const restore = live.record.botTurnRestore
+    // Another Bot turn is being set up or runs: its own end puts the mode back.
+    if (!restore || live.botTurn || live.deliveringInterSession) return
+    const forget = () => {
+      if (live.record.botTurnRestore !== restore) return
+      delete live.record.botTurnRestore
+      this.persist(live)
+    }
+    const option = live.thread.session.config.find((candidate) => candidate.id === restore.optionId)
+    if (option?.value !== restore.applied) {
+      forget()
+      return
+    }
+    void this.setConfigOptionInternal(live.id, restore.optionId, restore.value, { remember: false })
+      .then(forget)
+      .catch((error: unknown) => {
+        // Kept for the next turn's end; until then the session stays in the narrower mode.
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
+        )
+      })
   }
 
   /**

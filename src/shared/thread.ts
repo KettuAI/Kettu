@@ -3,9 +3,11 @@
 
 import { isAgentId, type AgentId } from './agents'
 import {
+  isBotAvatar,
   isBotCardFields,
   isBotGrantLevel,
   isBotTargetAccessOutcome,
+  type BotAvatar,
   type BotCardFields,
   type BotChangeAction,
   type BotChangeOutcome,
@@ -404,6 +406,29 @@ export interface FromSession {
    * queue draw the notification from these, not from the message text.
    */
   ended?: FromSessionEnded
+  /** Set when a Bot wrote into one of the user's own sessions: who it is, and the level it had. */
+  bot?: FromBot
+}
+
+/** The Bot a message came from, and the level the turn it starts may run at, at most. */
+export interface FromBot {
+  id: string
+  name: string
+  avatar?: BotAvatar
+  level: BotGrantLevel
+}
+
+function parseFromBot(value: unknown): FromBot | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (typeof raw.id !== 'string' || raw.id === '' || typeof raw.name !== 'string') return undefined
+  if (!isBotGrantLevel(raw.level)) return undefined
+  return {
+    id: raw.id,
+    name: raw.name,
+    ...(isBotAvatar(raw.avatar) ? { avatar: raw.avatar } : {}),
+    level: raw.level,
+  }
 }
 
 const STOP_REASONS: ReadonlySet<unknown> = new Set<StopReason>([
@@ -452,6 +477,9 @@ export function parseFromSession(value: unknown): FromSession | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   if (typeof raw.sessionId !== 'string' || typeof raw.title !== 'string') return undefined
+  // A Bot's message without its level could run wider than the Bot may; drop the whole origin.
+  const bot = raw.bot === undefined ? undefined : parseFromBot(raw.bot)
+  if (raw.bot !== undefined && bot === undefined) return undefined
   const ended = parseFromSessionEnded(raw.ended)
   const hostId =
     raw.hostId === null
@@ -468,6 +496,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(hostName !== undefined ? { hostName } : {}),
     ...(raw.report === false ? { report: false as const } : {}),
     ...(ended ? { ended } : {}),
+    ...(bot ? { bot } : {}),
   }
 }
 

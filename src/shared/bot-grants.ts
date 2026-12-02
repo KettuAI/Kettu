@@ -268,3 +268,24 @@ export function sshGrantsAt(
   }
   return out
 }
+
+/** The level a Bot's message runs at in one of the user's sessions, and whether Kettu must lower it. */
+export interface BotTurnLevel {
+  level: BotGrantLevel
+  /** True when the session's own mode goes further than `level`, so the turn needs a narrower one. */
+  lowers: boolean
+}
+
+/**
+ * The lower of the Bot's grant and the session's current mode. A mode Kettu cannot rank (null)
+ * may let the agent do anything, so only a full access grant leaves it as it is.
+ */
+export function botTurnLevel(grant: BotGrantLevel, sessionRank: ModeRank | null): BotTurnLevel {
+  if (sessionRank === null) {
+    return grant === 'full' ? { level: 'full', lowers: false } : { level: grant, lowers: true }
+  }
+  const session = callerLevelOfRank(sessionRank)
+  return RANK[grant] < RANK[session]
+    ? { level: grant, lowers: true }
+    : { level: session, lowers: false }
+}
