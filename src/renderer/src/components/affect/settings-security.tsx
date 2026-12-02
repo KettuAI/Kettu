@@ -515,6 +515,8 @@ export const css = /* css */ `
 .ui-ss-readonly:focus { box-shadow: 0 0 0 3px var(--accent-soft); }
 
 .ui-ss-rise { animation: ui-as-rise 260ms var(--ease) both; }
+/* The rise makes a block its own layer – lift it above later siblings while a menu is open inside it */
+.ui-ss-rise:has(.ui-as-popover) { position: relative; z-index: 10; }
 
 @container ui-as-main (max-width: 600px) {
   .ui-ss-head { flex-direction: column; align-items: flex-start; gap: 10px; }
