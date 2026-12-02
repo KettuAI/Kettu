@@ -763,6 +763,11 @@ export interface AgyContextDeps {
   run?: (options: ProgramOptions) => Promise<ProgramRun>
   fetch?: FetchFn
   now?: () => number
+  /**
+   * Whether spawning a short-lived `agy -p "/skills"` subprocess is currently safe.
+   * When false, `readSkills` falls back to scanning skill files on disk without spawning `agy`.
+   */
+  canSpawnCli?: () => boolean
 }
 
 /** 缓存每个工作目录的 skills 查询结果，避免用户重复开关弹窗时反复拉起 agy 进程。 */
@@ -789,18 +794,23 @@ export class AgyContextEstimator {
     const cached = this.skillsCache.get(cwd)
     if (cached && this.now() - cached.at < SKILLS_CACHE_MS) return cached.items
 
-    const viaCli = await this.readSkillsFromCli(cwd)
-    if (viaCli !== null) {
-      const items = estimateAgySkills(viaCli)
-      this.skillsCache.set(cwd, { at: this.now(), items })
-      return items
+    const cliAllowed = this.deps.canSpawnCli?.() ?? true
+    if (cliAllowed) {
+      const viaCli = await this.readSkillsFromCli(cwd)
+      if (viaCli !== null) {
+        const items = estimateAgySkills(viaCli)
+        this.skillsCache.set(cwd, { at: this.now(), items })
+        return items
+      }
     }
 
     const home = this.deps.home ?? os.homedir()
     const scanned = await scanAgySkillsOnDisk(cwd, home).catch(() => null)
     if (!scanned) return null
     const items = estimateAgySkills(scanned)
-    this.skillsCache.set(cwd, { at: this.now(), items })
+    // Leave the cache empty when CLI probing was skipped for busy sessions so the next idle read
+    // can query `agy -p "/skills"` instead of reusing the disk fallback.
+    if (cliAllowed) this.skillsCache.set(cwd, { at: this.now(), items })
     return items
   }
 
