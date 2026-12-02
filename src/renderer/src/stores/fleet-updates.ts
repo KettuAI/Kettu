@@ -1072,12 +1072,16 @@ export function restartLocalToFinish(): void {
   openUpdateDialog(true)
 }
 
-function runningSessionsByHost(
-  byId: Record<
-    string,
-    { projectPath: string; status: string; origin?: string; archivedAt: number | null }
-  >,
-): Map<string | null, number> {
+type BusySessions = Record<
+  string,
+  { projectPath: string; status: string; origin?: string; archivedAt: number | null }
+>
+
+const busyCounts = new WeakMap<BusySessions, Map<string | null, number>>()
+
+function runningSessionsByHost(byId: BusySessions): Map<string | null, number> {
+  const kept = busyCounts.get(byId)
+  if (kept) return kept
   const counts = new Map<string | null, number>()
   for (const session of Object.values(byId)) {
     if (session.archivedAt !== null || session.origin === 'subagent') continue
@@ -1085,7 +1089,15 @@ function runningSessionsByHost(
     const hostId = hostOfPath(session.projectPath)
     counts.set(hostId, (counts.get(hostId) ?? 0) + 1)
   }
+  busyCounts.set(byId, counts)
   return counts
+}
+
+/** The running sessions per host as one string, which changes only when a count does. */
+function busyKey(byId: BusySessions): string {
+  let key = ''
+  for (const [hostId, count] of runningSessionsByHost(byId)) key += `${hostId ?? ''}=${count};`
+  return key
 }
 
 /** Computes a complete fleet snapshot synchronously from current store states. */
@@ -1179,13 +1191,14 @@ export function useFleetSummary(): FleetSummary {
   const sshUpdates = useHostsStore((s) => s.sshUpdates)
   const localStatus = useUpdatesStore((s) => s.status)
   const fleet = useFleetUpdatesStore()
-  const sessionsById = useSessionsStore((s) => s.byId)
+  // The summary reads only how many sessions run on each host, so other session updates pass.
+  const busy = useSessionsStore((s) => busyKey(s.byId))
   const now = useNow()
 
   return useMemo(
     () => computeFleetSummary(now),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [hostsStatus, sshUpdates, localStatus, fleet, sessionsById, now],
+    [hostsStatus, sshUpdates, localStatus, fleet, busy, now],
   )
 }
 

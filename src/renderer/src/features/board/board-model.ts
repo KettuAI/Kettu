@@ -31,6 +31,33 @@ export function isBoardChild(
   )
 }
 
+const childIndexes = new WeakMap<
+  Readonly<Record<string, SessionSummary>>,
+  Map<string, SessionSummary[]>
+>()
+
+/**
+ * The sessions under each parent, made once for each version of the sessions: every pane's board
+ * button reads its children on every update, which scanned every session each time.
+ */
+function childrenOf(
+  byId: Readonly<Record<string, SessionSummary>>,
+  parentId: string,
+): readonly SessionSummary[] {
+  let index = childIndexes.get(byId)
+  if (!index) {
+    index = new Map()
+    for (const session of Object.values(byId)) {
+      if (!session.parentId) continue
+      const list = index.get(session.parentId)
+      if (list) list.push(session)
+      else index.set(session.parentId, [session])
+    }
+    childIndexes.set(byId, index)
+  }
+  return index.get(parentId) ?? []
+}
+
 /** Unarchived sub-agents and child sessions under `parentId`, deduplicated by id. */
 export function boardChildren(
   byId: Readonly<Record<string, SessionSummary>>,
@@ -38,7 +65,7 @@ export function boardChildren(
 ): SessionSummary[] {
   const seen = new Set<string>()
   const out: SessionSummary[] = []
-  for (const child of Object.values(byId)) {
+  for (const child of childrenOf(byId, parentId)) {
     if (!isBoardChild(child, parentId) || seen.has(child.id)) continue
     seen.add(child.id)
     out.push(child)
@@ -201,24 +228,35 @@ function extractGitHubReferences(text: string): string[] {
  * Canonical GitHub PR/issue/stack URLs mentioned in live thread replies and prompts, latest first.
  * Keeps the board's Status section responsive in real time without waiting on SQLite output polling.
  */
+// A board reads the references again on every update of any thread, and the thread on every
+// patch: the whole result is kept for its state, and each entry's links for the entry, which is
+// replaced, not changed, when it grows.
+const referenced = new WeakMap<
+  ThreadState['byId'],
+  { order: ThreadState['order']; references: string[] }
+>()
+const entryReferences = new WeakMap<object, string[]>()
+
 export function threadReferences({ order, byId }: Pick<ThreadState, 'order' | 'byId'>): string[] {
+  const kept = referenced.get(byId)
+  if (kept?.order === order) return kept.references
   const out: string[] = []
   const seen = new Set<string>()
   for (let i = order.length - 1; i >= 0; i--) {
     const entry = byId[order[i]!]
-    if (!entry) continue
-    let text: string
-    if (entry.kind === 'agent') {
-      text = entry.markdown
-    } else if (entry.kind === 'user') {
-      text = entry.content
-        .map((part) => (part.type === 'text' ? part.text : ''))
-        .filter(Boolean)
-        .join('\n')
-    } else {
-      continue
+    if (!entry || (entry.kind !== 'agent' && entry.kind !== 'user')) continue
+    let found = entryReferences.get(entry)
+    if (!found) {
+      found = extractGitHubReferences(
+        entry.kind === 'agent'
+          ? entry.markdown
+          : entry.content
+              .map((part) => (part.type === 'text' ? part.text : ''))
+              .filter(Boolean)
+              .join('\n'),
+      )
+      entryReferences.set(entry, found)
     }
-    const found = extractGitHubReferences(text)
     for (let j = found.length - 1; j >= 0; j--) {
       const url = found[j]!
       if (seen.has(url)) continue
@@ -226,6 +264,7 @@ export function threadReferences({ order, byId }: Pick<ThreadState, 'order' | 'b
       out.push(url)
     }
   }
+  referenced.set(byId, { order, references: out })
   return out
 }
 

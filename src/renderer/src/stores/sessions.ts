@@ -795,13 +795,21 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
 }
 
 /** Every top-level session on any host that is not archived, as trees, pinned ones included. */
-export function liveTree(byId: Record<string, SessionSummary>): SessionNode[] {
-  return buildTree(
-    byId,
-    Object.values(byId),
-    (s) => listedOrigin(s),
-    (s) => !s.archivedAt,
-  )
+const liveTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
+
+/** Built once for each version of the sessions, which several views read on every update. */
+export function liveTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
+  let tree = liveTrees.get(byId)
+  if (!tree) {
+    tree = buildTree(
+      byId,
+      Object.values(byId),
+      (s) => listedOrigin(s),
+      (s) => !s.archivedAt,
+    )
+    liveTrees.set(byId, tree)
+  }
+  return tree
 }
 
 const botTrees = new WeakMap<Record<string, SessionSummary>, Map<string, SessionNode[]>>()
