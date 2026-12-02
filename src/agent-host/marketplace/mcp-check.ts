@@ -14,6 +14,7 @@ import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
 import { isPublicHost, publicLookup } from '../plugin-runtime/network'
+import { isCuratedLocalServer } from './catalog'
 
 import { resolveMcpReference } from './servers'
 
@@ -148,8 +149,10 @@ export async function checkMcp(
           redirect: 'manual' as const,
           signal: init.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal,
         }
-        const response =
-          server.source === 'manual' ? await fetch(url, request) : await publicRequest(url, request)
+        const allowLocalFetch = server.source === 'manual' || isCuratedLocalServer(server)
+        const response = allowLocalFetch
+          ? await fetch(url, request)
+          : await publicRequest(url, request)
         httpStatus = response.ok ? undefined : response.status
         return response
       }

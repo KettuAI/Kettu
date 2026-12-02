@@ -1993,6 +1993,7 @@
     "serverStatus": "服务器返回了 {{status}}",
     "hostStatus": "{{host}} 返回了 {{status}}",
     "refused": "服务拒绝了这次登录：{{reason}}",
+    "registrationForbidden": "{{host}} 拒绝了 OAuth 客户端注册（HTTP 403），该服务器可能仅允许白名单内的客户端连接。",
     "noAuthServer": "服务器没有给出 Kettu 能读懂的授权服务器",
     "noPkce": "授权服务器不支持 S256 的 PKCE",
     "timedOut": "登录没有在五分钟内完成",

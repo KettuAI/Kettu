@@ -4,11 +4,14 @@
 
 import path from 'node:path'
 import {
+  FIGMA_LOCAL_MCP_URL,
+  FIGMA_MCP_ID,
   MARKET_KEPT_MS,
   type CatalogSection,
   type CatalogServer,
   type MarketCatalog,
   type MarketSearch,
+  type MarketServer,
 } from '@shared/marketplace'
 import { JsonFile, type LogFn } from '../storage'
 import { LocalizedError, logText } from '../localized-error'
@@ -40,7 +43,18 @@ export const LISTINGS: Readonly<Record<string, Listing>> = {
   'com.supabase/mcp': { official: true, brand: 'supabase' },
   'com.cloudflare.mcp/mcp': { official: true, brand: 'cloudflare', title: 'Cloudflare Docs' },
   'com.atlassian/atlassian-mcp-server': { official: true, brand: 'jira' },
-  'com.figma.mcp/mcp': { official: true, brand: 'figma' },
+  [FIGMA_MCP_ID]: {
+    official: true,
+    brand: 'figma',
+    description:
+      'Connects to Figma Desktop local MCP server (enable Dev Mode and turn on the desktop MCP server in Figma Desktop).',
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: FIGMA_LOCAL_MCP_URL,
+      headers: [],
+    },
+  },
   'com.vercel/vercel-mcp': { official: true, brand: 'vercel', title: 'Vercel' },
   'io.github.ChromeDevTools/chrome-devtools-mcp': { official: true, brand: 'chrome' },
   'com.gitlab/mcp': { official: true, brand: 'gitlab', title: 'GitLab' },
@@ -55,6 +69,19 @@ export const LISTINGS: Readonly<Record<string, Listing>> = {
   'com.canva.mcp/mcp': { official: true },
   'io.github.miroapp/mcp-server': { official: true, brand: 'miro' },
   'com.webflow/mcp': { official: true, brand: 'webflow', title: 'Webflow' },
+}
+
+/**
+ * Whether `server` is a curated registry entry whose spec Kettu explicitly routes to a fixed local
+ * HTTP endpoint (such as Figma Desktop's local MCP server). Only exact id/URL matches are trusted
+ * so untrusted registry entries still stay restricted to public HTTPS addresses.
+ */
+export function isCuratedLocalServer(
+  server: Pick<MarketServer, 'id' | 'source' | 'spec'>,
+): boolean {
+  if (server.source !== 'registry' || server.spec.type !== 'http') return false
+  const listing = Object.hasOwn(LISTINGS, server.id) ? LISTINGS[server.id] : undefined
+  return listing?.spec?.type === 'http' && listing.spec.url === server.spec.url
 }
 
 /** The catalog's sections, by the ids the app's copy titles them with, each in its order. */

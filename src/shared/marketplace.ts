@@ -155,6 +155,14 @@ export const MARKET_KEPT_MS = {
   skills: 24 * 60 * 60_000,
 } as const
 
+/**
+ * Figma's hosted MCP restricts OAuth dynamic client registration to a server-side client
+ * allowlist, so the curated Figma entry connects to Figma Desktop's local MCP server instead.
+ */
+export const FIGMA_MCP_ID = 'com.figma.mcp/mcp'
+export const FIGMA_REMOTE_MCP_URL = 'https://mcp.figma.com/mcp'
+export const FIGMA_LOCAL_MCP_URL = 'http://127.0.0.1:3845/mcp'
+
 export interface MarketCatalog {
   sections: CatalogSection[]
   fetchedAt: number | null // ms since the epoch the registry last answered; null when it never has

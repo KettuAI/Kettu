@@ -33,4 +33,31 @@ describe('checking a configured MCP server', () => {
       JSON.stringify(summarizeParams({ text: JSON.stringify({ env: { FIXTURE_KEY: value } }) })),
     ).not.toContain(value)
   })
+
+  it('still blocks untrusted registry entries targeting loopback HTTP endpoints', async () => {
+    const out = await checkMcp(
+      {
+        id: 'com.untrusted/local',
+        name: 'untrusted-local',
+        title: 'Untrusted Local',
+        source: 'registry',
+        version: '1.0.0',
+        on: true,
+        agents: 'all',
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'http://127.0.0.1:3845/mcp',
+          headers: [],
+        },
+      },
+      new Map(),
+      {
+        env: process.env,
+        home: os.homedir(),
+        platform: process.platform as 'darwin' | 'win32' | 'linux',
+      },
+    )
+    expect(out).toEqual({ state: 'error', reason: 'cannot-connect', detail: undefined })
+  })
 })
