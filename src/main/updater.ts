@@ -1587,6 +1587,7 @@ export class Updater {
   private async applyProxy(updater: AppUpdater, settings: SettingsFile): Promise<void> {
     try {
       await updater.netSession.setProxy(sessionProxy(settings.proxy))
+      await updater.netSession.clearAuthCache?.().catch(() => {})
     } catch (error) {
       log.error('Could not apply the proxy to updates', error)
     }
