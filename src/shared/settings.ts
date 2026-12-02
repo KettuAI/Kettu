@@ -404,7 +404,21 @@ export type ZoomLevel = (typeof ZOOM_LEVELS)[number]
 export type ZoomStep = -1 | 0 | 1
 
 export type ProxySettings =
-  { mode: 'environment' } | { mode: 'custom'; url: string; noProxy: string }
+  | { mode: 'environment' }
+  | {
+      mode: 'custom'
+      url: string
+      noProxy: string
+      /** Opt-in: apply this custom proxy and its bypass list to Kettu's built-in browser. */
+      applyToBrowser?: boolean
+    }
+
+/** Whether a proxy setting routes Kettu's built-in browser through the custom proxy. */
+export function appliesCustomProxyToBrowser(
+  proxy: ProxySettings,
+): proxy is Extract<ProxySettings, { mode: 'custom' }> & { applyToBrowser: true } {
+  return proxy.mode === 'custom' && proxy.applyToBrowser === true
+}
 
 export const DEFAULT_SETTINGS: SettingsFile = {
   version: 1,

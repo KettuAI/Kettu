@@ -109,7 +109,7 @@ import {
   RepeatedNotices,
 } from './notifications'
 import { IdleSleepBlocker } from './power-save'
-import { sessionProxy } from './proxy'
+import { BrowserProxySync, sessionProxy } from './proxy'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
 import { restrictPermissions } from './permissions'
@@ -397,8 +397,15 @@ async function start(): Promise<void> {
   // From the pages' own partition, with the cache they loaded the icon into. The file is read in
   // the background; the window asks for the icons and waits for it then.
   const browserSession = session.fromPartition(BROWSER_PARTITION)
+  const browserProxy = new BrowserProxySync(browserSession, {
+    onError: (error) => log.warn(`Failed to update built-in browser proxy: ${String(error)}`),
+  })
+  void browserProxy.sync(settings.get().proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
-    fetch: (url, init) => browserSession.fetch(url, init) as unknown as Promise<Response>,
+    fetch: async (url, init) => {
+      await browserProxy.ready()
+      return browserSession.fetch(url, init) as unknown as Promise<Response>
+    },
     changed: (event) => broadcast('browser:site-icon', event),
   })
   const signIns = await startSignIns(userDataPath, browserSession.cookies, (sites) =>
@@ -1689,6 +1696,7 @@ async function start(): Promise<void> {
       avatarsProxy = avatarsSession.setProxy(sessionProxy(next.proxy))
       releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(next.proxy))
       accountProxy = accountSession.setProxy(sessionProxy(next.proxy))
+      void browserProxy.sync(next.proxy)
     }
     updater.settingsChanged(next, changed)
   })

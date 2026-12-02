@@ -406,7 +406,9 @@ function checkProxy(value: unknown, path: string): string | null {
     return extra ? `Unknown setting "${path}.${extra}"` : null
   }
   if (value.mode !== 'custom') return `"${path}.mode" must be one of "environment", "custom"`
-  const extra = Object.keys(value).find((key) => !['mode', 'url', 'noProxy'].includes(key))
+  const extra = Object.keys(value).find(
+    (key) => !['mode', 'url', 'noProxy', 'applyToBrowser'].includes(key),
+  )
   if (extra) return `Unknown setting "${path}.${extra}"`
   if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
     return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
@@ -417,6 +419,9 @@ function checkProxy(value: unknown, path: string): string | null {
   }
   if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
     return `"${path}.noProxy" must be a string of at most ${MAX_NO_PROXY_LENGTH} characters`
+  }
+  if (value.applyToBrowser !== undefined && typeof value.applyToBrowser !== 'boolean') {
+    return `"${path}.applyToBrowser" must be a boolean`
   }
   return null
 }
@@ -1312,7 +1317,12 @@ function checkRemote(value: unknown, problems: string[]): void {
 
 function normalizeProxy(proxy: ProxySettings): ProxySettings {
   if (proxy.mode === 'environment') return { mode: 'environment' }
-  return { mode: 'custom', url: proxy.url.trim(), noProxy: proxy.noProxy.trim() }
+  return {
+    mode: 'custom',
+    url: proxy.url.trim(),
+    noProxy: proxy.noProxy.trim(),
+    ...(proxy.applyToBrowser ? { applyToBrowser: true } : {}),
+  }
 }
 
 /**
