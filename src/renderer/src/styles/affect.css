@@ -7597,6 +7597,18 @@ body[data-composer-menu-open] .kettu-toasts {
   text-align: right;
   color: var(--composer-ink);
 }
+/* Anchor the top-opening context popover's bottom edge to the tray so animated collapsible height
+   changes expand upward synchronously without 1-frame ResizeObserver jitter at the bottom edge. */
+.kettu-ctx__pos[data-side='top'] {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: max(0px, calc(var(--available-height) - 8px));
+  pointer-events: none;
+}
+.kettu-ctx__pos[data-side='top'] > [data-slot='popover-content'] {
+  pointer-events: auto;
+}
 .kettu-ctx {
   display: flex;
   flex: none;
@@ -7613,7 +7625,7 @@ body[data-composer-menu-open] .kettu-toasts {
   padding: 10px 14px;
 }
 .kettu-ctx__main[data-busy],
-.kettu-ctx__details[data-busy] {
+.kettu-ctx__details[data-busy] > .kettu-ctx__collapse-inner {
   opacity: 0.6;
 }
 .kettu-ctx__head {
@@ -7787,7 +7799,7 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 .kettu-ctx__details-chevron {
   flex: none;
-  transition: transform var(--duration-fast);
+  transition: transform var(--duration-slow) var(--ease-out-quint);
 }
 .kettu-ctx__free {
   min-width: 0;
@@ -7803,6 +7815,39 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-ctx__free[data-tone='full'] {
   color: var(--plan-bad-text);
 }
+/* Smooth height, opacity, and subtle vertical slide shared by collapsible context sections. */
+.kettu-ctx__collapse {
+  height: var(--collapsible-panel-height);
+  overflow: hidden;
+  opacity: 1;
+  transition:
+    height var(--duration-slow) var(--ease-out-quint),
+    opacity var(--duration-base) var(--ease-out-quint);
+}
+.kettu-ctx__collapse[data-starting-style],
+.kettu-ctx__collapse[data-ending-style] {
+  height: 0;
+  opacity: 0;
+}
+.kettu-ctx__collapse[data-ending-style] {
+  pointer-events: none;
+  transition:
+    height var(--duration-base) var(--ease-out-quint),
+    opacity var(--duration-fast) var(--ease-out-quint);
+}
+.kettu-ctx__collapse-inner {
+  display: flex;
+  flex-direction: column;
+  transform: translateY(0);
+  transition: transform var(--duration-slow) var(--ease-out-quint);
+}
+.kettu-ctx__collapse[data-starting-style] > .kettu-ctx__collapse-inner,
+.kettu-ctx__collapse[data-ending-style] > .kettu-ctx__collapse-inner {
+  transform: translateY(-4px);
+}
+.kettu-ctx__collapse[data-ending-style] > .kettu-ctx__collapse-inner {
+  transition: transform var(--duration-base) var(--ease-out-quint);
+}
 .kettu-ctx__details {
   display: flex;
   flex-direction: column;
@@ -7811,7 +7856,7 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-ctx__parts {
   display: flex;
   flex-direction: column;
-  margin: -2px 8px 0;
+  margin: 0 8px;
   padding: 6px 0 8px;
   border-top: 0.5px solid var(--composer-line);
   list-style: none;
@@ -7869,7 +7914,7 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-ctx__part-chevron {
   flex: none;
   color: var(--composer-muted);
-  transition: transform var(--duration-fast);
+  transition: transform var(--duration-slow) var(--ease-out-quint);
 }
 .kettu-ctx__part-share {
   flex: none;
@@ -7985,7 +8030,6 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-ctx__mcp {
   display: flex;
   flex-direction: column;
-  gap: 5px;
   padding: 10px 14px;
   border-top: 0.5px solid var(--composer-line);
 }
@@ -7993,7 +8037,7 @@ button.kettu-ctx__part-row:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 7px;
   padding: 7px 9px;
   border-radius: 8px;
   background: var(--primary-from);
@@ -8072,7 +8116,7 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-ctx__mcp-chevron {
   flex: none;
   color: var(--composer-muted);
-  transition: transform var(--duration-fast);
+  transition: transform var(--duration-slow) var(--ease-out-quint);
 }
 .kettu-ctx__mcp-manage {
   display: inline-flex;
@@ -8119,13 +8163,17 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-ctx__mcp-act[data-tone='warn']:hover {
   background: color-mix(in srgb, var(--tone-amber-dot) 16%, transparent);
 }
+/* Negative horizontal margin lives outside the overflow-clipped collapsible panel so row hover fills stay intact. */
+.kettu-ctx__mcp-panel {
+  margin: 0 -7px;
+}
 .kettu-ctx__mcp-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
   max-height: calc(5 * 44px + 8px);
-  margin: 0 -7px;
-  padding: 0 7px;
+  margin: 0;
+  padding: 5px 7px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   list-style: none;
@@ -8775,6 +8823,13 @@ button.kettu-ctx__part-row:focus-visible {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .kettu-ctx__collapse,
+  .kettu-ctx__collapse[data-ending-style],
+  .kettu-ctx__collapse-inner,
+  .kettu-ctx__collapse[data-ending-style] > .kettu-ctx__collapse-inner,
+  .kettu-ctx__details-chevron,
+  .kettu-ctx__part-chevron,
+  .kettu-ctx__mcp-chevron,
   .kettu-ctx__plan-thumb,
   .kettu-ctx__plan-opt,
   .kettu-limit__wave-level,
@@ -8788,6 +8843,13 @@ button.kettu-ctx__part-row:focus-visible {
 }
 :root[data-reduce-motion='always']
   :is(
+    .kettu-ctx__collapse,
+    .kettu-ctx__collapse[data-ending-style],
+    .kettu-ctx__collapse-inner,
+    .kettu-ctx__collapse[data-ending-style] > .kettu-ctx__collapse-inner,
+    .kettu-ctx__details-chevron,
+    .kettu-ctx__part-chevron,
+    .kettu-ctx__mcp-chevron,
     .kettu-ctx__plan-thumb,
     .kettu-ctx__plan-opt,
     .kettu-limit__wave-level,
