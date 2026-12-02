@@ -1120,7 +1120,7 @@
     "workflow": {
       "label": "工作流",
       "chat": "对话",
-      "chatHint": "和一个智能体对话，和普通会话一样",
+      "chatHint": "一个智能体，一段对话",
       "heading": "工作流",
       "unreadableHint": "文件读不出来",
       "blocked": {
@@ -1136,7 +1136,8 @@
       "stepAgents": "工作流的步骤只能由 Claude Code、Codex 和 Pi 的智能体来做：请选其中一个。",
       "previewFoot": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
       "previewFootAuto": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
-      "heroTitle": "用工作流推进一条完整需求",
+      "workflowHint": "智能体分步推进，关键处等你确认",
+      "needsProject": "工作流要在项目里运行，请先选一个项目",
       "modeSwitch": "发起方式",
       "promptPlaceholder": "描述你的需求，将按下方「{{name}}」流程图分步推进…",
       "aiPromptPlaceholder": "描述你的目标与约束，Agent 将优先匹配市场 Schema 或为你生成流程图…",
