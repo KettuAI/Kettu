@@ -292,6 +292,8 @@ interface ViewStore {
     /** A row to scroll to and flash once its page shows, as an agent's open_settings asks. */
     row?: string | null
   }
+  /** A Bot's Manage dialog and the page it shows, over whatever the window shows. Not persisted. */
+  botManage: { botId: string; page: BotManagePage } | null
   /** The shortcuts dialog, over whatever the window shows. Not persisted. */
   shortcutsOpen: boolean
   /** Search, over whatever the window shows. Not persisted. */
@@ -422,6 +424,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   layout: readLayout(saved.layout) ?? createLayout(),
   visiblePanes: [],
   settings: { open: false, section: null, item: null },
+  botManage: null,
   shortcutsOpen: false,
   searchOpen: false,
   searchInit: null,
@@ -1188,7 +1191,22 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
   else open()
 }
 
-/** Opens the Bot create/edit view (botId === null creates a new Bot, on `hostId` when given). */
+/** The pages of a Bot's Manage dialog. */
+export type BotManagePage = 'profile' | 'grants' | 'entries' | 'advanced'
+
+/** Opens a Bot's Manage dialog on `page`, Profile unless given. */
+export function openBotManage(botId: string, page: BotManagePage = 'profile'): void {
+  useViewStore.setState((s) => ({
+    botManage: { botId, page },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
+export function closeBotManage(): void {
+  useViewStore.setState({ botManage: null })
+}
+
+/** New Bot on `hostId` for a null botId, or the Manage dialog of an existing Bot. */
 export function openBotEditor(
   botId: string | null,
   {
@@ -1197,6 +1215,10 @@ export function openBotEditor(
     hostId = null,
   }: { replace?: boolean; example?: BotExampleId; hostId?: string | null } = {},
 ): void {
+  if (botId !== null) {
+    openBotManage(botId)
+    return
+  }
   const open = () =>
     useViewStore.setState((s) => ({
       main: {

@@ -2,8 +2,6 @@
 // and BotEditorPage (local native folder picker, remote path verification, inline
 // read/write toggle, one-click revoke, dangerous-path error feedback, and TurnDots loading).
 
-import { readFile } from 'node:fs/promises'
-import path from 'node:path'
 import { createElement, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
@@ -157,7 +155,6 @@ vi.mock('@renderer/components/ui/toast', () => ({
   toast: vi.fn(),
 }))
 
-import BotEditorPage from './bot-editor'
 import { BotProjectsChip } from './bot-projects-chip'
 
 // Minimal DOM harness so React 19 createRoot interaction tests run directly in Vitest's node environment.
@@ -496,13 +493,15 @@ describe('Bot extra folders UI interactions (#3472)', () => {
     vi.stubGlobal('cancelAnimationFrame', () => {})
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     if (root) {
       flushSync(() => {
         root?.unmount()
       })
       root = null
     }
+    // React's scheduler runs on a macrotask; let it finish before the fake window goes away.
+    await new Promise((resolve) => setImmediate(resolve))
     vi.unstubAllGlobals()
   })
 
@@ -577,112 +576,5 @@ describe('Bot extra folders UI interactions (#3472)', () => {
     const linuxEntry = updatedHosts.find((h) => h.hostId === 'host-linux')
     expect(linuxEntry).toBeDefined()
     expect('extraFolders' in linuxEntry!).toBe(false)
-  })
-
-  it('verifies local picked folder (defaulting to read-only), toggles read/write, revokes, and surfaces secret_directory error in BotEditorPage', async () => {
-    const bot = makeBotView({
-      authorizedHosts: [
-        {
-          hostId: null,
-          hostName: 'MacBook Pro',
-          projectMode: 'selected_projects',
-          projects: [{ path: '/Users/dev/app', name: 'app' }],
-        },
-        {
-          hostId: 'host-linux',
-          hostName: 'Linux Build Box',
-          projectMode: 'selected_projects',
-          projects: [{ path: '/srv/api', name: 'api' }],
-        },
-      ],
-    })
-    mockBotsState.byId = { [bot.id]: bot }
-    openProjectMock.mockResolvedValueOnce('/Users/dev/Archive')
-    mockBotsState.checkFolder.mockResolvedValueOnce({
-      ok: true,
-      path: '/Users/dev/Archive',
-      name: 'Archive',
-    })
-
-    root = createRoot(container as unknown as Element)
-    flushSync(() => {
-      root!.render(createElement(BotEditorPage, { botId: bot.id }))
-    })
-
-    // Click local "Choose folder…" button -> calls native openProject dialog + checkFolder, adds folder as read-only.
-    const chooseBtn = findNodes(
-      container,
-      (n) =>
-        n.tagName === 'BUTTON' && n.textContent.includes(enBots.editor.extraFoldersChooseLocal),
-    )[0]
-    expect(chooseBtn).toBeDefined()
-    flushSync(() => {
-      chooseBtn!.dispatchEvent({ type: 'click', bubbles: true })
-    })
-    await vi.waitFor(() => {
-      expect(openProjectMock).toHaveBeenCalledTimes(1)
-      expect(mockBotsState.checkFolder).toHaveBeenCalledWith(null, '/Users/dev/Archive', null)
-      expect(container.textContent).toContain('/Users/dev/Archive')
-    })
-
-    // Newly added folder defaults to Read only (aria-checked="true").
-    const readRadio = findNodes(
-      container,
-      (n) =>
-        n.tagName === 'BUTTON' &&
-        n.getAttribute('role') === 'radio' &&
-        n.textContent.trim() === enBots.editor.extraFoldersAccessRead,
-    )[0]
-    const writeRadio = findNodes(
-      container,
-      (n) =>
-        n.tagName === 'BUTTON' &&
-        n.getAttribute('role') === 'radio' &&
-        n.textContent.trim() === enBots.editor.extraFoldersAccessWrite,
-    )[0]
-    expect(readRadio?.getAttribute('aria-checked')).toBe('true')
-    expect(writeRadio?.getAttribute('aria-checked')).toBe('false')
-
-    // Switch inline to Read & write.
-    flushSync(() => {
-      writeRadio!.dispatchEvent({ type: 'click', bubbles: true })
-    })
-    expect(writeRadio?.getAttribute('aria-checked')).toBe('true')
-    expect(readRadio?.getAttribute('aria-checked')).toBe('false')
-
-    // Click revoke button to remove the folder from draft.
-    const revokeBtn = findNodes(
-      container,
-      (n) =>
-        n.tagName === 'BUTTON' &&
-        n.getAttribute('aria-label') === `${enBots.editor.extraFoldersRevoke} Archive`,
-    )[0]
-    expect(revokeBtn).toBeDefined()
-    flushSync(() => {
-      revokeBtn!.dispatchEvent({ type: 'click', bubbles: true })
-    })
-    expect(container.textContent).not.toContain('/Users/dev/Archive')
-
-    // Picking a secret credential directory shows inline alert error and does not add the folder.
-    openProjectMock.mockResolvedValueOnce('/Users/dev/.ssh')
-    mockBotsState.checkFolder.mockResolvedValueOnce({
-      ok: false,
-      code: 'secret_directory',
-      reason: 'Secret and credential directories cannot be authorized.',
-    })
-    flushSync(() => {
-      chooseBtn!.dispatchEvent({ type: 'click', bubbles: true })
-    })
-    await vi.waitFor(() => {
-      const alertNode = findNodes(container, (n) => n.getAttribute('role') === 'alert')[0]
-      expect(alertNode?.textContent).toContain(enBots.editor.extraFoldersErrors.secret_directory)
-    })
-    expect(container.textContent).not.toContain('/Users/dev/.ssh')
-  })
-
-  it('uses native TurnDots (never circular spinners) for folder verification loading states', async () => {
-    const source = await readFile(path.join(__dirname, 'bot-editor.tsx'), 'utf8')
-    expect(source).toContain('<TurnDots phase="working"')
-    expect(source).not.toMatch(/animate-spin|Loading03Icon|border-t-transparent/)
   })
 })

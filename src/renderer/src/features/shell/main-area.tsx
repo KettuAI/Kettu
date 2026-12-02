@@ -32,7 +32,7 @@ const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
 const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
 const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
-const BotEditorPage = lazy(() => import('@renderer/features/bots/bot-editor'))
+const NewBotPage = lazy(() => import('@renderer/features/bots/new-bot-page'))
 const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-page'))
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const MarketplacePage = lazy(() => import('@renderer/features/marketplace/marketplace-page'))
@@ -177,12 +177,19 @@ export function MainArea() {
     )
   }
   if (main.kind === 'bot-edit') {
+    // A Bot is managed in its dialog; an older history step naming one shows its page.
+    if (main.botId !== null) {
+      return (
+        <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+          <BotWorkbench key={main.botId} botId={main.botId} />
+        </Suspense>
+      )
+    }
     return (
       <PageSheet>
         <Suspense fallback={null}>
-          <BotEditorPage
-            key={main.botId ?? `new:${main.example ?? ''}:${main.hostId ?? ''}`}
-            botId={main.botId}
+          <NewBotPage
+            key={`new:${main.example ?? ''}:${main.hostId ?? ''}`}
             example={main.example ?? null}
             hostId={main.hostId ?? null}
           />
