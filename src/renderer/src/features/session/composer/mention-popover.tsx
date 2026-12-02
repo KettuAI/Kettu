@@ -225,7 +225,7 @@ export function MentionFooter({ list, more = 0 }: { list: MentionList; more?: nu
         {t('mentions.loading')}
       </span>
     )
-  } else if (files.error && files.paths.length === 0) {
+  } else if (files.error && files.paths.length === 0 && files.folders.length === 0) {
     line = <span className="text-danger">{files.error}</span>
   } else if (list.used) {
     line =

@@ -55,12 +55,21 @@ export function mentionAt(text: string, caret: number | null): Mention | null {
   return null
 }
 
-const folderCache = new WeakMap<readonly string[], string[]>()
+const NO_FOLDERS: readonly string[] = []
 
-/** Every folder that holds one of the files, with `/` after its path, once per list of files. */
-export function foldersOf(files: readonly string[]): string[] {
-  let folders = folderCache.get(files)
-  if (folders) return folders
+const folderCache = new WeakMap<readonly string[], WeakMap<readonly string[], string[]>>()
+
+/**
+ * Every folder that holds one of the files or appears in `emptyFolders` (including its ancestors),
+ * each ending with `/`, deduplicated and sorted, cached per `(files, emptyFolders)` pair.
+ */
+export function foldersOf(
+  files: readonly string[],
+  emptyFolders: readonly string[] = NO_FOLDERS,
+): string[] {
+  let byEmpty = folderCache.get(files)
+  const cached = byEmpty?.get(emptyFolders)
+  if (cached) return cached
   const seen = new Set<string>()
   for (const file of files) {
     let slash = file.lastIndexOf('/')
@@ -72,8 +81,23 @@ export function foldersOf(files: readonly string[]): string[] {
       slash = file.lastIndexOf('/', slash - 1)
     }
   }
-  folders = [...seen]
-  folderCache.set(files, folders)
+  for (const raw of emptyFolders) {
+    const normalized = raw.replace(/\/+/g, '/').replace(/^\/|\/$/g, '')
+    if (!normalized) continue
+    let end = normalized.length
+    while (end > 0) {
+      const folder = `${normalized.slice(0, end)}/`
+      if (seen.has(folder)) break
+      seen.add(folder)
+      end = normalized.lastIndexOf('/', end - 1)
+    }
+  }
+  const folders = [...seen].sort()
+  if (!byEmpty) {
+    byEmpty = new WeakMap()
+    folderCache.set(files, byEmpty)
+  }
+  byEmpty.set(emptyFolders, folders)
   return folders
 }
 

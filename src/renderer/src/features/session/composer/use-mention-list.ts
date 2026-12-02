@@ -111,7 +111,9 @@ export function useMentionList(
   const matched = useMemo(() => {
     if (!typed) return NO_ROWS
     if (!multiRoot) {
-      return files ? matchMentions(typed, files.paths, foldersOf(files.paths)) : NO_ROWS
+      return files
+        ? matchMentions(typed, files.paths, foldersOf(files.paths, files.folders))
+        : NO_ROWS
     }
     if (!byProject || !projectPath) return NO_ROWS
     const sources = roots.flatMap((root) => {
@@ -123,7 +125,7 @@ export function useMentionList(
           rootLabel: root.label,
           isCurrent: sameRepoPath(root.path, projectPath),
           files: entry.paths,
-          folders: foldersOf(entry.paths),
+          folders: foldersOf(entry.paths, entry.folders),
         },
       ]
     })

@@ -62,17 +62,32 @@ const NO_KEYS: ReadonlySet<string> = new Set()
 const POPUP =
   'origin-(--transform-origin) rounded-xl bg-popover text-popover-foreground shadow-menu outline-none animation-duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none'
 
+interface ProjectMentionSets {
+  files: ReadonlySet<string>
+  folders: ReadonlySet<string>
+}
+
+const NO_FOLDERS: readonly string[] = []
+
 /** A project's files and folders as sets, made once per listing. */
 const projectSets = new WeakMap<
   readonly string[],
-  { files: ReadonlySet<string>; folders: ReadonlySet<string> }
+  WeakMap<readonly string[], { known: ReadonlySet<string>; sets: ProjectMentionSets }>
 >()
-export function projectOf(paths: readonly string[], known: ReadonlySet<string>) {
-  let sets = projectSets.get(paths)
-  if (!sets) {
-    sets = { files: known, folders: new Set(foldersOf(paths)) }
-    projectSets.set(paths, sets)
+export function projectOf(
+  paths: readonly string[],
+  known: ReadonlySet<string>,
+  folders: readonly string[] = NO_FOLDERS,
+): ProjectMentionSets {
+  let byFolders = projectSets.get(paths)
+  const hit = byFolders?.get(folders)
+  if (hit && hit.known === known) return hit.sets
+  const sets: ProjectMentionSets = { files: known, folders: new Set(foldersOf(paths, folders)) }
+  if (!byFolders) {
+    byFolders = new WeakMap()
+    projectSets.set(paths, byFolders)
   }
+  byFolders.set(folders, { known, sets })
   return sets
 }
 
@@ -151,7 +166,7 @@ export function usePromptChips({
   useEffect(() => {
     if (projectPath && mentions) ensureFiles(projectPath)
   }, [projectPath, mentions])
-  const project = files ? projectOf(files.paths, files.known) : null
+  const project = files ? projectOf(files.paths, files.known, files.folders) : null
   const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
   const surfaces = useMentionSurfaces(panel)
   const plugins = useDraftMentions(draft)
