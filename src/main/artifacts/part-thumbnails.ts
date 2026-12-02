@@ -1,6 +1,6 @@
 // What a thumbnail of one part of a version shows and the name it is kept under: a canvas frame,
-// a slide, or a document in one theme. The name says what the image is drawn from, so a part a
-// new version leaves alone keeps its image.
+// a slide, a document in one theme, or a web page's file. The name says what the image is drawn
+// from, so a part a new version leaves alone keeps its image.
 
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -8,7 +8,7 @@ import path from 'node:path'
 import { isHtmlPath } from '@shared/artifact-files'
 import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import type { ThumbnailPart } from '@shared/artifacts'
+import { THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, type ThumbnailPart } from '@shared/artifacts'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import type { ArtifactContentFile, ArtifactContentResult } from '@shared/host-control'
 
@@ -62,17 +62,33 @@ export async function partPlan(
     const file = byPath.get(filePath)
     return file ? readFile(file.file, 'utf8') : null
   }
+  const sharedFiles = async (): Promise<string[]> => {
+    const shared: string[] = []
+    for (const file of found.files.toSorted((a, b) => (a.path < b.path ? -1 : 1))) {
+      if (isHtmlPath(file.path) || file.path === CANVAS_FILE) continue
+      shared.push(file.path, await contentKey(file))
+    }
+    return shared
+  }
+  if ('file' in part) {
+    // A web page alone: a canvas's frames and a type's content have parts of their own.
+    const own = byPath.get(part.file)
+    if (found.type || byPath.has(CANVAS_FILE) || !own || !isHtmlPath(part.file)) return null
+    const size = { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
+    return {
+      kind: 'frame',
+      file: part.file,
+      size,
+      name: digest(['file', part.file, await contentKey(own), ...(await sharedFiles())]),
+    }
+  }
   if ('frame' in part) {
     const json = await text(CANVAS_FILE)
     if (json === null) return null
     const page = parseCanvasDoc(json).pages.find((p) => p.id === part.frame)
     const own = page ? byPath.get(page.file) : undefined
     if (!page || !own) return null
-    const shared: string[] = []
-    for (const file of found.files.toSorted((a, b) => (a.path < b.path ? -1 : 1))) {
-      if (isHtmlPath(file.path) || file.path === CANVAS_FILE) continue
-      shared.push(file.path, await contentKey(file))
-    }
+    const shared = await sharedFiles()
     const size = { width: page.width, height: page.height }
     return {
       kind: 'frame',

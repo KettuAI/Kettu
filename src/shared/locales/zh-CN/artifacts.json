@@ -303,7 +303,9 @@
     },
     "previousChange": "上一处改动",
     "nextChange": "下一处改动",
-    "changeAt": "{{number}} / {{count}}"
+    "changeAt": "{{number}} / {{count}}",
+    "changedAgain": "之后在 v{{version}} 又改过",
+    "seeThen": "查看 v{{version}} 当时的样子"
   },
   "canvas": {
     "role": "画布",
@@ -417,7 +419,6 @@
       "failed": "出了点问题，请重试。"
     },
     "button": "分享",
-    "buttonShared": "已分享",
     "autoFollows": "自动跟着最新版本更新。",
     "autoSkipped": "没有自动发布。",
     "autoNotice": {

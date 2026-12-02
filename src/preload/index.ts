@@ -88,6 +88,7 @@ const onAttention = subscribe('app:attention')
 const onArtifactBlocked = subscribe('artifact:blocked')
 const onArtifactStopped = subscribe('artifact:stopped')
 const onArtifactFrameFailed = subscribe('artifact:frame-failed')
+const onArtifactNavigated = subscribe('artifact:navigated')
 const onArtifactSelected = subscribe('artifact:selected')
 const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
@@ -169,6 +170,7 @@ const api: KettuApi = {
     onBlocked: onArtifactBlocked,
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
+    onNavigated: onArtifactNavigated,
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),

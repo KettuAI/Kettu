@@ -47,6 +47,8 @@ import {
   type SidePane,
   type TerminalPlacement,
 } from '@renderer/stores/view'
+import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/model'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
@@ -82,6 +84,16 @@ const BrowserPane = lazy(() =>
 const MIN_WIDTH = 360
 // The panel keeps one width whatever tab it shows.
 const PANEL = { id: 'side-panel', defaultSize: '480px', minSize: MIN_WIDTH } as const
+// An artifact opens the panel at the width tier its kind reads at: the middle one for a canvas, a
+// deck or a web page, whose page list, slides and laid-out pages want the room; a document reads
+// narrow. Only while the content beside it keeps room to read.
+const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
+  canvas: 648,
+  slides: 648,
+  web: 648,
+  document: null,
+}
+const CONTENT_ROOM = 560
 
 /**
  * The pane the side panel holds and how it moves. Opening or closing glides the pane on the
@@ -160,6 +172,18 @@ export function SidePanelArea({
   const maximized = (useViewStore((s) => s.sidePaneMaximized) || compactPane) && !!pane
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
   const { held, glide, wasMaximized, cancelGlide } = usePaneGlide(panel, pane, placement, maximized)
+  const [areaWidth, setAreaWidth] = useState(0)
+  const artifactWidth = useArtifactsStore((s) => {
+    const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
+    return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
+  })
+  const fits = artifactWidth !== null && areaWidth - artifactWidth >= CONTENT_ROOM
+  const openSize = fits ? `${artifactWidth}px` : PANEL.defaultSize
+  // Taken once as the panel opens; what it shows next keeps the width it has.
+  const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
+  if (opensAt.open !== !!held) {
+    setOpensAt({ open: !!held, size: held ? openSize : opensAt.size })
+  }
   const layout = useDefaultLayout({
     id: 'side-panel',
     panelIds: held ? ['content', PANEL.id] : ['content'],
@@ -168,6 +192,15 @@ export function SidePanelArea({
   })
   const groupRef = useGroupRef()
   const areaRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const area = areaRef.current
+    if (!area) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setAreaWidth(Math.round(entry.contentRect.width))
+    })
+    observer.observe(area)
+    return () => observer.disconnect()
+  }, [])
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
   const sidePanelBox = useRef<HTMLDivElement>(null)
@@ -381,6 +414,7 @@ export function SidePanelArea({
             panelRef={paneRef}
             elementRef={sidePanelBox}
             {...PANEL}
+            defaultSize={opensAt.size}
             groupResizeBehavior="preserve-pixel-size"
             className="min-w-0"
             style={SHEET_PANEL}

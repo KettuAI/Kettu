@@ -283,9 +283,9 @@ export class Thumbnails {
   }
 
   /**
-   * `artifact:part-thumbnail`: one frame of a canvas at its own size, one slide of a deck, or a
-   * document in one theme, kept on disk under what it is drawn from, so a frame or slide that a new
-   * version leaves alone keeps its image. Null when the version has no such part or it cannot render.
+   * `artifact:part-thumbnail`: one frame of a canvas at its own size, one slide of a deck, a
+   * document in one theme, or one file of a web page, kept on disk under what it is drawn from, so
+   * a part that a new version leaves alone keeps its image. Null when the version has no such part or it cannot render.
    */
   part(id: string, version: number, part: ThumbnailPart): Promise<string | null> {
     const key = `${id}\0${version}\0${JSON.stringify(part)}`

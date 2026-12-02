@@ -1667,6 +1667,20 @@ describe('comment and direct edit requests', () => {
     rejects(() => posix['artifacts.changes']({ id, from: 2, to: 2 }))
   })
 
+  it('takes a kept position only as a place in an artifact', () => {
+    expect(posix['artifacts.position']({ id })).toEqual({ id })
+    rejects(() => posix['artifacts.position']({ id: 'art_x' }))
+    const position = { place: { kind: 'file', path: 'faq.html' }, camera: null }
+    expect(posix['artifacts.keepPosition']({ id, position })).toEqual({ id, position })
+    rejects(() =>
+      posix['artifacts.keepPosition']({
+        id,
+        position: { place: { kind: 'file', path: '../../etc/x.html' }, camera: null },
+      }),
+    )
+    rejects(() => posix['artifacts.keepPosition']({ id, position: { place: null, camera: null } }))
+  })
+
   it('takes a usage summary by hour of the day only over zones that cover it', () => {
     const base = { dayStarts: [0, 900_000], from: 0, to: 900_000, scope: 'computer' }
     expect(posix['usage.summary'](base)).toEqual(base)

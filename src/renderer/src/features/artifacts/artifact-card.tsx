@@ -7,7 +7,7 @@ import {
   RotateLeft01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ArtifactSummary } from '@shared/artifacts'
+import type { ArtifactSummary, ThumbnailPart } from '@shared/artifacts'
 import type { AgentId } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -36,7 +36,7 @@ import { artifactKind, daysLeft, matchAt, type ArtifactKind } from './model'
 import { CardFaces } from './presence-faces'
 import { ShareButton } from './share-popover'
 import { KindSketch } from './sketch'
-import { useThumbnail, type Thumbnail } from './thumbnails'
+import { usePartThumbnail, useThumbnail, type Thumbnail } from './thumbnails'
 import { useInView } from './use-in-view'
 import { useVisitors } from './use-present-agents'
 import { useWaitingReplies } from './waiting-replies'
@@ -67,6 +67,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   standing,
   form,
   still,
+  part = null,
   stacked = false,
   agent,
   agentHost,
@@ -89,6 +90,8 @@ export const ArtifactCard = memo(function ArtifactCard({
   form: CardForm
   /** The version the panel shows a picture of; null for none. */
   still: number | null
+  /** The part of it the picture shows, where its host draws parts; null for all of it. */
+  part?: ThumbnailPart | null
   /** An update: its page lies over a blank sheet. */
   stacked?: boolean
   /** The agent of the session that wrote it; none when imported or that session is gone. */
@@ -131,7 +134,13 @@ export const ArtifactCard = memo(function ArtifactCard({
   const shares = useArtifactShares(id)
   const writing = current && live && (summary?.editing.length ?? 0) > 0
   const visitors = useVisitors(id, current && live && access !== null && inView)
-  const thumbnail = useStill(id, summary, still, inView, standing === 'erased')
+  const parts = usePartThumbnails(id)
+  // The place the card opens on, drawn alone; all of it while that cannot be drawn.
+  const partWanted = parts && part !== null && still !== null && standing !== 'erased'
+  const own = usePartThumbnail(id, still ?? 0, part ?? { slide: 1 }, inView && partWanted)
+  const ownShown = partWanted && own.state !== 'failed'
+  const whole = useStill(id, summary, still, inView && !ownShown, standing === 'erased')
+  const thumbnail = ownShown ? own : whole
 
   // The page's card: what changed since the user last opened it, on a host that keeps that.
   const tile = form === 'tile' && live && summary !== null
@@ -142,7 +151,6 @@ export const ArtifactCard = memo(function ArtifactCard({
   const outlined =
     kind === 'slides' ? 'slides' : kind === 'canvas' && summary?.canvas ? 'canvas' : null
   const outline = useOutline(id, summary?.version ?? 0, tile ? outlined : null, inView)
-  const parts = usePartThumbnails(id)
   const dark = useDark()
   // A document follows the theme as its sheet does; the version's own picture is the light one.
   const preview = <Preview thumbnail={thumbnail} kind={kind} title={title} />

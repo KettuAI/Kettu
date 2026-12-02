@@ -1,4 +1,4 @@
-// What a version of an artifact holds that a link in a reply can name: a canvas's frames, a
+// What a version of an artifact holds that a link in a reply can name: a canvas's pages and frames, a
 // document's sections, a deck's slides. Read once a link is hovered, and kept, since a version
 // never changes.
 
@@ -40,7 +40,10 @@ async function outlineOf(
 ): Promise<ArtifactOutline> {
   if (kind === 'canvas') {
     const doc = parseCanvasDoc(await text(id, version, CANVAS_FILE))
-    return { frames: doc.pages.map((p) => ({ id: p.id, name: p.name })) }
+    return {
+      pages: doc.canvases.map((c) => ({ id: c.id, name: c.name })),
+      frames: doc.pages.map((p) => ({ id: p.id, name: p.name })),
+    }
   }
   if (kind === 'slides') {
     const [{ parseDeck }, { slideTitle }] = await Promise.all([

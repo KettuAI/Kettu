@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
+import { parseServed } from '@shared/artifact-page'
 import { RUNTIME_VERSION, type DriveMessage } from '@shared/artifact-runtime/page-messages'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
@@ -28,6 +29,7 @@ export function PageFrame({
   scale = 1,
   cover,
   onReady,
+  onNavigated,
 }: {
   /** The artifact's origin, as `artifact:open` gave it. */
   url: string
@@ -45,6 +47,8 @@ export function PageFrame({
   cover?: string | false
   /** Whether the page shows yet, for a cover drawn outside the frame. */
   onReady?: (ready: boolean) => void
+  /** The file of its version the frame loaded, as a link in the page led too. */
+  onNavigated?: (path: string) => void
 }) {
   const { t } = useTranslation('artifacts')
   const frame = useRef<HTMLIFrameElement>(null)
@@ -82,6 +86,21 @@ export function PageFrame({
     [origin],
   )
 
+  const navigatedNow = useRef(onNavigated)
+  useEffect(() => {
+    navigatedNow.current = onNavigated
+  })
+  const follows = !!onNavigated
+  useEffect(() => {
+    if (!follows) return
+    return window.kettu.artifacts.onNavigated((event) => {
+      if (event.origin !== origin) return
+      const at = URL.parse(event.url)
+      const path = at ? parseServed(at.pathname, at.searchParams)?.path : null
+      if (path) navigatedNow.current?.(path)
+    })
+  }, [origin, follows])
+
   const blockedHost = blocked ? URL.parse(blocked)?.host : null
 
   return (
@@ -96,6 +115,7 @@ export function PageFrame({
         title={title}
         onPortReady={() => driven.onLoad()}
         onLoad={() => setLoaded(true)}
+        onNavigate={onNavigated}
         className={cn(
           'absolute inset-0 size-full border-0 opacity-0 transition-opacity duration-(--duration-fast)',
           loaded && 'opacity-100',

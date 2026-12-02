@@ -1091,6 +1091,11 @@ export class ArtifactStore {
     ]
   }
 
+  /** Throws `not_found` unless the user reaches the artifact, as a viewer of it must. */
+  async reaches(id: string): Promise<void> {
+    await this.call('get', { id, version: null, project: null, accountId: this.currentAccountId })
+  }
+
   /** Counts a viewer of the artifact, which brings the port its new versions. */
   async watch(id: string, portId: string): Promise<void> {
     // Counted before the check, so a port that closes meanwhile takes its watch with it.

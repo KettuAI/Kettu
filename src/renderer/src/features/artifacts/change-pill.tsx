@@ -8,17 +8,21 @@ import { useShell } from './viewer-shell-context'
 /**
  * The pill at the top of the content that says what changed, for every kind alike: "4 frames
  * changed in v19", or "9 frames changed since v17" when versions came since the user last saw it,
- * "5 changed" where it is narrow. Its arrows walk the changes; a web page's files are only counted.
+ * "5 changed" where it is narrow. Its arrows walk the changes. A change newer versions followed
+ * says so under it, with a way to see the version it made.
  */
 export function ChangePill({
   walk,
   label,
   onStep,
+  onSeeThen,
 }: {
   walk: ChangeWalk
   /** Said in place of what changed, such as which version a document shows its changes from. */
   label?: string
   onStep: (direction: 1 | -1) => void
+  /** Shows the version the change made, as it was before the later ones; null while it shows. */
+  onSeeThen: ((version: number) => void) | null
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
@@ -39,47 +43,63 @@ export function ChangePill({
           ? t('sheet.changedSince', { changes: changed, version: range.from })
           : t('sheet.changedIn', { changes: changed, version: range.to })
       }
+      data-later={range.later !== null || undefined}
       className="avs-pill__in aps-pill"
     >
-      <span className="avs-pill__dot aps-pill__dot" aria-hidden />
-      <span className="avs-pill__text">
-        <b>{text}</b>
-      </span>
-      {walk.steps && (
-        <>
-          <span aria-hidden className="avs-dock__rule" />
-          <button
-            type="button"
-            aria-label={t('sheet.previousChange')}
-            title={t('sheet.previousChange')}
-            onClick={() => onStep(-1)}
-            className="avs-dock__btn"
-          >
-            <Icon icon={ArrowLeft01Icon} size={14} />
-          </button>
-          <span className="aps-pill__count">
-            {t('sheet.changeAt', { number: at + 1, count: places.length })}
-          </span>
-          <button
-            type="button"
-            aria-label={t('sheet.nextChange')}
-            title={t('sheet.nextChange')}
-            onClick={() => onStep(1)}
-            className="avs-dock__btn"
-          >
-            <Icon icon={ArrowRight01Icon} size={14} />
-          </button>
-        </>
+      <div className="aps-pill__row">
+        <span className="avs-pill__dot aps-pill__dot" aria-hidden />
+        <span className="avs-pill__text">
+          <b>{text}</b>
+        </span>
+        {walk.steps && (
+          <>
+            <span aria-hidden className="avs-dock__rule" />
+            <button
+              type="button"
+              aria-label={t('sheet.previousChange')}
+              title={t('sheet.previousChange')}
+              onClick={() => onStep(-1)}
+              className="avs-dock__btn"
+            >
+              <Icon icon={ArrowLeft01Icon} size={14} />
+            </button>
+            <span className="aps-pill__count">
+              {t('sheet.changeAt', { number: at + 1, count: places.length })}
+            </span>
+            <button
+              type="button"
+              aria-label={t('sheet.nextChange')}
+              title={t('sheet.nextChange')}
+              onClick={() => onStep(1)}
+              className="avs-dock__btn"
+            >
+              <Icon icon={ArrowRight01Icon} size={14} />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          aria-label={t('viewer.dismiss')}
+          title={t('viewer.dismiss')}
+          onClick={walk.dismiss}
+          className="avs-dock__btn"
+        >
+          <Icon icon={Cancel01Icon} size={14} />
+        </button>
+      </div>
+      {range.later !== null && (
+        <p className="aps-pill__later">
+          {t('sheet.changedAgain', { version: range.later })}
+          {onSeeThen && (
+            <>
+              {' · '}
+              <button type="button" onClick={() => onSeeThen(range.to)} className="aps-pill__then">
+                {t('sheet.seeThen', { version: range.to })}
+              </button>
+            </>
+          )}
+        </p>
       )}
-      <button
-        type="button"
-        aria-label={t('viewer.dismiss')}
-        title={t('viewer.dismiss')}
-        onClick={walk.dismiss}
-        className="avs-dock__btn"
-      >
-        <Icon icon={Cancel01Icon} size={14} />
-      </button>
     </div>
   )
 }

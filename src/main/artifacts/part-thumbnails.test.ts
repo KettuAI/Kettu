@@ -97,10 +97,34 @@ describe('the thumbnail of a part', () => {
     expect(await partPlan(one, { theme: 'dark' }, '1.0.0')).toBeNull()
   })
 
-  it('takes only a frame id, a slide number or a theme from a client', () => {
+  it("keeps a web page file's image while it and the files it shares stay the same", async () => {
+    const one = version({ 'index.html': 'I', 'docs/faq.html': 'F', 'app.css': 'x' })
+    const two = version({ 'index.html': 'I2', 'docs/faq.html': 'F', 'app.css': 'x' })
+    const three = version({ 'index.html': 'I2', 'docs/faq.html': 'F', 'app.css': 'y' })
+    const name = async (found: Found, file: string) =>
+      (await partPlan(found, { file }, '1.0.0'))?.name
+    expect(await name(one, 'docs/faq.html')).toBe(await name(two, 'docs/faq.html'))
+    expect(await name(one, 'index.html')).not.toBe(await name(two, 'index.html'))
+    expect(await name(two, 'docs/faq.html')).not.toBe(await name(three, 'docs/faq.html'))
+    expect(await partPlan(one, { file: 'docs/faq.html' }, '1.0.0')).toMatchObject({
+      kind: 'frame',
+      file: 'docs/faq.html',
+      size: { width: 1280, height: 800 },
+    })
+    expect(await partPlan(one, { file: 'gone.html' }, '1.0.0')).toBeNull()
+    expect(await partPlan(one, { file: 'app.css' }, '1.0.0')).toBeNull()
+    // A canvas's or a type's files are drawn by their own parts.
+    const board = version({ 'canvas.json': canvas, 'a.html': 'A', 'b.html': 'B' })
+    expect(await partPlan(board, { file: 'a.html' }, '1.0.0')).toBeNull()
+    const doc = version({ 'index.html': 'I' }, { name: 'document', format: 1 })
+    expect(await partPlan(doc, { file: 'index.html' }, '1.0.0')).toBeNull()
+  })
+
+  it('takes only a frame id, a slide number, a theme or an HTML file from a client', () => {
     expect(parseThumbnailPart({ frame: 'p_1' })).toEqual({ frame: 'p_1' })
     expect(parseThumbnailPart({ slide: 2 })).toEqual({ slide: 2 })
     expect(parseThumbnailPart({ theme: 'dark' })).toEqual({ theme: 'dark' })
+    expect(parseThumbnailPart({ file: 'docs/faq.html' })).toEqual({ file: 'docs/faq.html' })
     for (const bad of [
       null,
       [],
@@ -109,6 +133,10 @@ describe('the thumbnail of a part', () => {
       { slide: 0 },
       { slide: 1.5 },
       { theme: 'sepia' },
+      { file: '../secret.html' },
+      { file: 'app.css' },
+      { file: '/abs.html' },
+      { file: 'a//b.html' },
     ]) {
       expect(parseThumbnailPart(bad)).toBeNull()
     }

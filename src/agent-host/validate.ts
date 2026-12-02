@@ -22,6 +22,7 @@ import {
 import { ARTIFACT_ID, ARTIFACT_TITLE_CHARS, longer } from '@shared/artifacts'
 import { CanvasError, parseCanvasOps, type CanvasOp } from '@shared/canvas-doc'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
+import { parseArtifactPosition } from '@shared/artifact-positions'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -4487,6 +4488,15 @@ export function createValidators(platform: Platform): Validators {
     'artifacts.seen': (params) => {
       const o = fields(params)
       return { id: artifactId(o), version: version(o, 'version') }
+    },
+    'artifacts.position': (params) => ({ id: artifactId(fields(params)) }),
+    'artifacts.keepPosition': (params) => {
+      const o = fields(params)
+      const position = parseArtifactPosition(o.position)
+      if (!position) {
+        throw invalidParams('position must be a place in the artifact, with a canvas page camera')
+      }
+      return { id: artifactId(o), position }
     },
     'artifacts.setParams': (params) => {
       const o = fields(params)
