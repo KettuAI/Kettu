@@ -885,16 +885,33 @@ function fileSpecs(o: Args, update: boolean): FileSpec[] {
       const label = `files[${i}] (${path})`
       if (named.has(path)) throw invalid(`${label}: the path is named twice.`)
       named.add(path)
-      const given = keys.slice(1).filter((key) => entry[key] !== undefined && entry[key] !== null)
+      // Strict-schema tool callers often fill omitted optional file fields with empty strings or
+      // remove: false; ignore blank source, false remove, and blank content when paired with a
+      // valid source or remove: true, while keeping explicit empty-file writes ({ content: "" }).
+      const hasSource = !isBlankOptional(entry.source)
+      const hasRemove =
+        update && entry.remove !== undefined && entry.remove !== null && entry.remove !== false
+      const hasValidOther =
+        (typeof entry.source === 'string' && entry.source.trim() !== '') ||
+        (update && entry.remove === true)
+      const hasContent =
+        entry.content !== undefined &&
+        entry.content !== null &&
+        !(hasValidOther && typeof entry.content === 'string' && entry.content.trim() === '')
+      const given: ('content' | 'source' | 'remove')[] = []
+      if (hasContent) given.push('content')
+      if (hasSource) given.push('source')
+      if (hasRemove) given.push('remove')
       if (given.length !== 1) {
         throw invalid(
           `${label}: give exactly one of ${update ? 'content, source or remove' : 'content or source'}.`,
         )
       }
-      if (entry.remove !== undefined && entry.remove !== null) {
+      const kind = given[0]
+      if (kind === 'remove') {
         if (entry.remove !== true) throw invalid(`${label}: remove must be true.`)
         specs.push({ path, remove: true })
-      } else if (entry.content !== undefined && entry.content !== null) {
+      } else if (kind === 'content') {
         if (typeof entry.content !== 'string') throw invalid(`${label}: content must be text.`)
         const bytes = Buffer.byteLength(entry.content, 'utf8')
         if (bytes > INLINE_FILE_BYTES) throw tooLarge(label, bytes, INLINE_FILE_BYTES)
