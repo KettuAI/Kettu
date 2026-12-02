@@ -276,7 +276,7 @@ export function FilePreview({
     <div
       ref={root}
       data-file-preview=""
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
       // Anywhere in the pane, so shortcuts still work after clicking toolbar buttons.
       onKeyDown={(event) => {
         if (handleZoomKeys(event, picture?.controls ?? null)) return
