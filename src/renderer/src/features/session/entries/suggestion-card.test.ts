@@ -1,7 +1,8 @@
-import { createElement, type ReactNode } from 'react'
+import { Fragment, createElement, type ComponentProps, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { WORKFLOW_PERMISSION_MODES } from '@shared/permission-modes'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
@@ -11,6 +12,31 @@ import { matchesFocusComposer } from '../composer/use-prompt-box'
 import { WorkflowEditStrip } from '../composer/workflow-edit-strip'
 import { SuggestionCard } from './suggestion-card'
 import { canEditSuggestion } from './workflow-tools'
+
+let forceMenusOpen = false
+
+vi.mock('@base-ui/react/menu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@base-ui/react/menu')>()
+  return {
+    ...actual,
+    Menu: {
+      ...actual.Menu,
+      // Keep real Base UI Menu.Root, Menu.Trigger, Menu.Group, Menu.GroupLabel, Menu.Item,
+      // Menu.RadioGroup, Menu.RadioItem, and Menu.Separator; only render the floating portal
+      // shell inline under Node SSR when forceMenusOpen is enabled.
+      Root: ({ open, ...props }: ComponentProps<typeof actual.Menu.Root>) =>
+        createElement(actual.Menu.Root, {
+          ...props,
+          open: forceMenusOpen ? true : open,
+        }),
+      Portal: ({ children }: { children?: ReactNode }) =>
+        forceMenusOpen ? createElement(Fragment, null, children) : null,
+      Positioner: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+      Popup: ({ children, ...props }: { children?: ReactNode; [key: string]: unknown }) =>
+        createElement('div', props, children),
+    },
+  }
+})
 
 let mockSessionsById: Record<string, SessionSummary> = {}
 let mockSessionConfig: ConfigOption[] | undefined
@@ -256,6 +282,7 @@ function makeEntry(cardId: string): ToolEntry {
 
 describe('SuggestionCard Edit action', () => {
   beforeEach(() => {
+    forceMenusOpen = false
     mockSessionsById = { s1: makeSummary() }
     mockSessionConfig = undefined
     vi.mocked(hostAt).mockReset()
@@ -589,5 +616,56 @@ describe('SuggestionCard Edit action', () => {
       'workflow.permission.inheritBadge:{&quot;mode&quot;:&quot;Full access&quot;}',
     )
     expect(fullHtml).toContain('text-danger')
+  })
+
+  it('opens the PermissionPicker menu with real Base UI Menu.GroupLabel without throwing MenuGroupContext missing (#3645)', () => {
+    mockSessionsById = { s1: makeSummary({ agentId: 'claude-code' }) }
+    mockSessionConfig = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'auto',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ]
+
+    const waitingCard = makeCard({
+      id: 'wfs-permwait2345',
+      agentId: 'claude-code',
+      answer: { kind: 'waiting' },
+    })
+    const failedCard = makeCard({
+      id: 'wfs-permfail2345',
+      agentId: 'claude-code',
+      answer: { kind: 'failed', items: [] },
+    })
+
+    forceMenusOpen = true
+    for (const card of [waitingCard, failedCard]) {
+      useSuggestionsStore.getState().receive(card)
+      const html = renderToStaticMarkup(
+        createElement(SuggestionCard, {
+          sessionId: 's1',
+          entry: makeEntry(card.id),
+          agent: 'Claude Code',
+        }),
+      )
+
+      const groupIdx = html.indexOf('data-slot="dropdown-menu-group"')
+      const labelIdx = html.indexOf('data-slot="dropdown-menu-label"')
+      expect(groupIdx).toBeGreaterThan(-1)
+      expect(labelIdx).toBeGreaterThan(groupIdx)
+      expect(html).toContain('role="group"')
+      expect(html).toContain('workflow.permission.label')
+      expect(html).toContain('workflow.permission.inherit')
+      for (const mode of WORKFLOW_PERMISSION_MODES) {
+        expect(html).toContain(`workflow.permission.modes.${mode}.name`)
+      }
+    }
   })
 })
