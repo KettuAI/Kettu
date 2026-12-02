@@ -684,6 +684,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
       'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
       'user with a card (Deny, Just this once, Add to grants).\n' +
+      "- In granted projects a Bot may also read the user's own sessions and `send_message` to " +
+      'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
+      "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +
+      'stop, archive or rename it, and archived sessions are out of reach.\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +
       'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
       'card in every permission mode (Full access included), one at a time, and nothing changes ' +

@@ -3335,6 +3335,12 @@ export function createValidators(platform: Platform): Validators {
         ...(o.now !== undefined ? { now: o.now } : {}),
       }
     },
+    'sessions.botSend': (params) => {
+      const o = fields(params)
+      const from = parseFromSession(o.from)
+      if (!from?.bot) throw invalidParams('from must be a valid session origin naming its Bot')
+      return { sessionId: sessionId(o), text: string(o, 'text', PROMPT_BYTES), from }
+    },
     'sessions.toolStop': (params) => {
       const o = fields(params)
       if (o.cascade !== undefined && typeof o.cascade !== 'boolean') {

@@ -38,6 +38,7 @@ import {
   slugifyBotHandle,
   type AuthorizedBotTargetResult,
   type Bot,
+  type BotAvatar,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
   type BotChannelBinding,
@@ -2360,6 +2361,39 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) return 'read'
     return minGrantLevel('commands', entryCeiling(this.entryOf(bot, undefined, true)))
+  }
+
+  /** The Bot's name and avatar, which head the message it writes into the user's session. */
+  senderOf(botId: string): { name: string; avatar: BotAvatar } | null {
+    const bot = this.bots.get(botId)
+    return bot ? { name: bot.name, avatar: bot.avatar } : null
+  }
+
+  /**
+   * The level a Bot's session reaches the user's own sessions in a project at: the Bot's grant for
+   * it (one-time grants included), no wider than where the caller's work came from; null when no
+   * grant covers it. `sessionId` is the caller, the main chat or one of the Bot's work sessions.
+   */
+  userSessionLevel(
+    botId: string,
+    sessionId: string,
+    ref: BotSessionRef | null,
+    target: { hostId: string | null; projectPath: string; platform?: Platform },
+  ): BotGrantLevel | null {
+    const bot = this.bots.get(botId)
+    if (!bot) return null
+    const grant = grantLevelForTarget(
+      bot.grants,
+      this.getTemporaryGrants(botId, sessionId),
+      { hostId: target.hostId, path: target.projectPath, source: 'project' },
+      target.platform ?? this.deps.platform,
+    )
+    if (grant === null) return null
+    if (ref?.role === 'work') {
+      const request = ref.requestId ? this.requests.get(ref.requestId) : undefined
+      return minGrantLevel(grant, request?.level ?? 'read')
+    }
+    return minGrantLevel(grant, entryCeiling(this.entryOf(bot, undefined, true)))
   }
 
   /** How long a grant card waits: work from someone else waits a day, the owner's ten minutes. */

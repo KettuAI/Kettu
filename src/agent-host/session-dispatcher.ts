@@ -32,7 +32,7 @@ import {
   type RemoteToolStopResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
-import type { FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
+import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
 import { HostError, invalidParams } from './errors'
 import { isRanked, normalizeModeAlias } from './started-mode'
 import { writeFileAtomic, type LogFn } from './storage'
@@ -265,7 +265,9 @@ export class SessionDispatcher {
     const byName = targets.find((item) => item.name.trim().toLowerCase() === lower)
     if (byName) return byName
     const available = targets
-      .map((item) => `${item.name} (${item.hostId ?? 'local'}, ${item.online ? 'online' : 'offline'})`)
+      .map(
+        (item) => `${item.name} (${item.hostId ?? 'local'}, ${item.online ? 'online' : 'offline'})`,
+      )
       .join(', ')
     throw new HostError(
       'not_found',
@@ -299,9 +301,7 @@ export class SessionDispatcher {
     if (exactPath) return exactPath
     const lower = clean.toLowerCase()
     const byName = host.projects.find(
-      (p) =>
-        p.name.trim().toLowerCase() === lower ||
-        basenameOf(p.path).toLowerCase() === lower,
+      (p) => p.name.trim().toLowerCase() === lower || basenameOf(p.path).toLowerCase() === lower,
     )
     if (byName) return byName
     // 允许传入目标主机上的显式绝对路径（例如未预先登记的目录）。
@@ -318,7 +318,10 @@ export class SessionDispatcher {
   /** 调用远端桥并在失败时抛出清晰错误。 */
   private async callBridge<T>(call: HostBridgeCall): Promise<T> {
     if (!this.deps.bridge) {
-      throw new HostError('unavailable', 'Cross-host dispatch bridge is not available on this host.')
+      throw new HostError(
+        'unavailable',
+        'Cross-host dispatch bridge is not available on this host.',
+      )
     }
     const answer = await this.deps.bridge(call)
     if (!answer.ok) {
@@ -513,6 +516,8 @@ export class SessionDispatcher {
     text: string
     now: boolean
     report: boolean
+    /** Set when a Bot writes into one of the user's sessions there, at most at its level. */
+    bot?: FromBot
   }): Promise<RemoteToolDelivery> {
     await this.load()
     if (!params.targetHost.hostId) {
@@ -530,6 +535,7 @@ export class SessionDispatcher {
       hostId: localHostId,
       hostName: localHostName,
       ...(params.report ? {} : { report: false }),
+      ...(params.bot ? { bot: params.bot } : {}),
     }
     let inspectBefore: RemoteSessionInspect | null = null
     if (params.report) {
@@ -570,7 +576,8 @@ export class SessionDispatcher {
         targetProjectName:
           existing?.targetProjectName ??
           (targetSummary?.projectPath ? basenameOf(targetSummary.projectPath) : null),
-        targetAgentId: targetSummary?.agentId ?? existing?.targetAgentId ?? ('claude-code' as AgentId),
+        targetAgentId:
+          targetSummary?.agentId ?? existing?.targetAgentId ?? ('claude-code' as AgentId),
         targetAgentName:
           existing?.targetAgentName ??
           params.targetHost.agents.find((a) => a.id === targetSummary?.agentId)?.name ??
@@ -670,9 +677,7 @@ export class SessionDispatcher {
     }
     const harness = harnessOf(params.targetAgentId)
     const normalizedMode =
-      params.mode && isRanked(harness)
-        ? normalizeModeAlias(harness, params.mode)
-        : params.mode
+      params.mode && isRanked(harness) ? normalizeModeAlias(harness, params.mode) : params.mode
     const options = normalizedMode ? { mode: normalizedMode } : undefined
     const worktree =
       params.worktree && params.targetProjectPath !== null ? { base: 'HEAD' } : undefined
@@ -811,7 +816,12 @@ export class SessionDispatcher {
           item.targetSessionId === event.sessionId,
       )
       for (const item of affected) {
-        await this.settleDispatch(item, 'failed', null, 'The delegated session was removed on the target host.')
+        await this.settleDispatch(
+          item,
+          'failed',
+          null,
+          'The delegated session was removed on the target host.',
+        )
       }
       return
     }
@@ -840,15 +850,10 @@ export class SessionDispatcher {
     }
   }
 
-  private async handleRemoteSessionSummary(
-    hostId: string,
-    summary: SessionSummary,
-  ): Promise<void> {
+  private async handleRemoteSessionSummary(hostId: string, summary: SessionSummary): Promise<void> {
     const matched = [...this.dispatches.values()].filter(
       (item) =>
-        !item.settled &&
-        item.targetHostId === hostId &&
-        item.targetSessionId === summary.id,
+        !item.settled && item.targetHostId === hostId && item.targetSessionId === summary.id,
     )
     if (matched.length === 0) return
 
@@ -967,7 +972,10 @@ export class SessionDispatcher {
           round: item.round,
         })
         .catch((error: unknown) => {
-          this.deps.log('warn', `Failed to deliver remote report to ${item.originSessionId}: ${String(error)}`)
+          this.deps.log(
+            'warn',
+            `Failed to deliver remote report to ${item.originSessionId}: ${String(error)}`,
+          )
         })
     }
   }

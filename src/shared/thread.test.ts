@@ -9,6 +9,7 @@ import {
   isThreadEntry,
   outOfCreditTurn,
   parseAgyInlineWarning,
+  parseFromSession,
   prependEntries,
   retryableTurn,
   trailingRetryableNotice,
@@ -1452,5 +1453,30 @@ describe('parseAgyInlineWarning', () => {
     expect(parseAgyInlineWarning('Prefix\n⚠ Warning\n')).toBeNull()
     expect(parseAgyInlineWarning('\n⚠ Line 1\nLine 2\n')).toBeNull()
     expect(parseAgyInlineWarning('\n⚠    \n')).toBeNull()
+  })
+})
+
+describe("a Bot's message origin", () => {
+  it('keeps the Bot and its level', () => {
+    expect(
+      parseFromSession({
+        sessionId: 'main',
+        title: 'Dev',
+        bot: { id: 'b1', name: 'Dev', level: 'write', extra: 1 },
+      }),
+    ).toEqual({ sessionId: 'main', title: 'Dev', bot: { id: 'b1', name: 'Dev', level: 'write' } })
+  })
+
+  it('drops the whole origin when the Bot or its level is unreadable', () => {
+    expect(
+      parseFromSession({ sessionId: 'main', title: 'Dev', bot: { id: 'b1', name: 'Dev' } }),
+    ).toBeUndefined()
+    expect(
+      parseFromSession({
+        sessionId: 'main',
+        title: 'Dev',
+        bot: { id: 'b1', name: 'Dev', level: 'root' },
+      }),
+    ).toBeUndefined()
   })
 })

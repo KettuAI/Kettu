@@ -8,13 +8,16 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { FromSession, FromSessionEnded, StopReason } from '@shared/thread'
+import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
+import type { FromBot, FromSession, FromSessionEnded, StopReason } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openBot, openSession } from '@renderer/stores/view'
 import { openSessionReport, sessionReportDisplay, useSender } from './session-report'
 import { TurnEndTag } from './turn-end-tag'
 
@@ -27,6 +30,7 @@ const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
 export function FromSessionCard({ from, children }: { from: FromSession; children: ReactNode }) {
   useTranslation('session')
   const sender = useSender(from.sessionId)
+  if (from.bot) return <FromBotCard bot={from.bot}>{children}</FromBotCard>
   const title = sender?.title ?? from.title
   const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
   return (
@@ -43,6 +47,42 @@ export function FromSessionCard({ from, children }: { from: FromSession; childre
           </button>
         ) : (
           <span className="min-w-0 truncate">{displayTitle}</span>
+        )}
+        <HugeiconsIcon
+          icon={ArrowTurnBackwardIcon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="size-3 shrink-0"
+        />
+      </figcaption>
+      {children}
+    </figure>
+  )
+}
+
+/**
+ * A message a Bot wrote into one of the user's own sessions: the same quoted card, headed by the
+ * Bot's avatar and name, which opens the Bot when it lives on a host shown here.
+ */
+function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNode }) {
+  const known = useBotsStore((s) => s.byId[bot.id])
+  const name = known?.name ?? bot.name
+  const avatar: BotAvatarSpec = known?.avatar ??
+    bot.avatar ?? { kind: 'monogram', text: [...(name.trim() || 'B')][0]!, palette: 'slate' }
+  return (
+    <figure className="ks-from">
+      <figcaption className="ks-from__head">
+        <BotAvatar avatar={avatar} name={name} botId={bot.id} size={14} />
+        {known ? (
+          <button
+            type="button"
+            className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
+            onClick={() => openBot(bot.id)}
+          >
+            {name}
+          </button>
+        ) : (
+          <span className="min-w-0 truncate">{name}</span>
         )}
         <HugeiconsIcon
           icon={ArrowTurnBackwardIcon}

@@ -139,7 +139,7 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
         const heading = entry.kettu
           ? words.kettu
           : entry.from
-            ? words.from(entry.from.title)
+            ? words.from(entry.from.bot?.name ?? entry.from.title)
             : words.you
         items.push({ kind: 'message', heading, body: userBody(entry.content, words) })
         break

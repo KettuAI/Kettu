@@ -1912,7 +1912,31 @@ export class AgentHost {
         defaultMode: (agentId, callerId) =>
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
         dispatcher: this.dispatcher,
-        botIdOfSession: (sessionId) => this.bots.botIdOfMainSession(sessionId),
+        botIdOfSession: (sessionId) =>
+          this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
+        botUserSessionLevel: (callerId, target) => {
+          const botId =
+            this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
+          if (!botId) return null
+          return this.bots.userSessionLevel(
+            botId,
+            callerId,
+            this.sessions.botRefOf(callerId),
+            target,
+          )
+        },
+        requestBotGrant: async (callerId, target, level, reason) => {
+          const answer = await this.botTools.requestForDispatch(
+            { sessionId: callerId, project: '' },
+            { hostId: target.hostId, projectPath: target.projectPath, level, reason },
+          )
+          if (answer.kind === 'granted') return null
+          return answer.waiting
+            ? `${answer.message} Call the tool again with the same arguments to keep waiting.`
+            : answer.message
+        },
+        botSender: (botId) => this.bots.senderOf(botId),
+        sendFromBot: (sessionId, text, from) => this.sessions.sendFromBot(sessionId, text, from),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           // An ungranted target asks the user with a grant card before anything starts.
@@ -6530,6 +6554,8 @@ export class AgentHost {
       },
       'sessions.toolSend': ({ sessionId, text, from, now }) =>
         sessions.sendFromTool(sessionId, text, from, now === true),
+      'sessions.botSend': ({ sessionId, text, from }) =>
+        sessions.sendFromBot(sessionId, text, from),
       'sessions.toolStop': ({ sessionId, cascade }) =>
         sessions.stopFromTool(sessionId, cascade !== false),
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
