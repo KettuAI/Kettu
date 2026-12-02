@@ -214,6 +214,8 @@
   /* Lightly raised: each layer is a 1 px ring (in the roles below) and a soft drop, which these
      hold. */
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 16%), 0 1px 2px rgb(0 0 0 / 5%);
+  /* The composer tray grown upward over the thread: a drop cast up, none below. */
+  --elevation-tray-pop: 0 -14px 32px -16px rgb(0 0 0 / 22%);
   /* Secondary buttons, fields and key caps. */
   --elevation-control: 0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px rgb(0 0 0 / 5%);
   --elevation-control-hover: 0 1px 1px -1px rgb(0 0 0 / 12%), 0 1px 2px rgb(0 0 0 / 6%);
@@ -923,6 +925,7 @@
     --media-overlay: rgb(16 22 30 / 72%);
 
     --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
+    --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
     --elevation-control: 0 0 #0000;
     --elevation-control-hover: 0 0 #0000;
     --elevation-card: 0 1px 2px rgb(0 0 0 / 40%);
@@ -1395,6 +1398,7 @@
   --media-overlay: rgb(16 22 30 / 72%);
 
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
+  --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
   --elevation-control: 0 0 #0000;
   --elevation-control-hover: 0 0 #0000;
   --elevation-card: 0 1px 2px rgb(0 0 0 / 40%);

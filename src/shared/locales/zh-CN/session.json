@@ -844,9 +844,6 @@
   "queue": {
     "label": "排队中的消息：{{count}} 条",
     "paused": "已暂停",
-    "position": "{{number}} / {{count}}",
-    "previous": "上一条排队消息",
-    "following": "下一条排队消息",
     "resume": "继续",
     "attachment": "附件",
     "from": "来自 {{device}}",
@@ -858,10 +855,19 @@
     "stopAndSend": "停止本轮，接着发送这条消息",
     "edit": "在输入框中编辑",
     "remove": "移除",
-    "count_other": "{{count}} 条排队",
-    "title": "排队",
-    "collapse": "收起队列",
-    "comments_other": "{{count}} 条评论 · {{text}}"
+    "comments_other": "{{count}} 条评论 · {{text}}",
+    "more_other": "还有 {{count}} 条",
+    "header_other": "排队 {{count}} 条",
+    "headerNote": "这一轮结束后从上往下依次发出",
+    "headerPaused": "已暂停，点继续后从上往下依次发出",
+    "next": "下一条",
+    "hide": "收起",
+    "removeAll": "全部移除",
+    "removeAllAsk_other": "移除全部 {{count}} 条排队的消息？",
+    "removeAllNote": "移除后不能恢复",
+    "above_other": "上面还有 {{count}} 条",
+    "below_other": "下面还有 {{count}} 条",
+    "commentsTag_other": "{{count}} 条评论"
   },
   "agentStart": {
     "installing": "正在安装 {{agent}}…",

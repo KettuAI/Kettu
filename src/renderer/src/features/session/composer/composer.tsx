@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
@@ -142,12 +142,15 @@ export function Composer({
   agentName: ownName,
   mustSwitch = false,
   floatingBoardVisible = false,
+  top,
 }: {
   session: SessionView
   agentName: string
   mustSwitch?: boolean
   /** True while the floating right-hand board is open (not closed, not Side mode, not phone). */
   floatingBoardVisible?: boolean
+  /** Rows in the tray above the input: the queue and who is operating. */
+  top?: ReactNode
 }) {
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
@@ -1244,6 +1247,7 @@ export function Composer({
           discardRecording: t('controls.discardRecording'),
           useRecording: t('controls.useRecording'),
         }}
+        top={top}
         foot={
           <div className="ui-as-composer__tray kettu-tray">
             <TrayStyles />

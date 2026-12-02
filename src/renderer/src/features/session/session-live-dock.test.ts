@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from 'react'
+import { createElement, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -888,27 +888,35 @@ describe('SessionLiveDock UI interactions (#2951)', () => {
       showBackground?: boolean
     } = {},
   ): void {
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return createElement(SessionLiveDock, {
+        sessionId: 's1',
+        agentId: 'claude-code',
+        hostId: null,
+        computerView: props.computerView ?? null,
+        showSurfaces: props.showSurfaces ?? true,
+        showBackground: props.showBackground ?? true,
+        open,
+        onOpenChange: setOpen,
+        error: null,
+        onError: () => undefined,
+      })
+    }
     flushSync(() => {
-      root!.render(
-        createElement(SessionLiveDock, {
-          sessionId: 's1',
-          agentId: 'claude-code',
-          hostId: null,
-          computerView: props.computerView ?? null,
-          showSurfaces: props.showSurfaces ?? true,
-          showBackground: props.showBackground ?? true,
-          onError: () => undefined,
-        }),
-      )
+      root!.render(createElement(Harness))
     })
   }
+
+  const head = () => findAll(container, (n) => hasClass(n, 'ks-row--head'))[0]
+  const more = () => findAll(container, (n) => hasClass(n, 'ks-more'))[0]
 
   it('renders nothing when no controls or background work are active', () => {
     renderDock()
     expect(container.childNodes).toHaveLength(0)
   })
 
-  it('renders a solo B1 row for a single active item and opens primary-group popover for 10 solo terminals', () => {
+  it('shows a lone terminal group as one row that opens onto its terminals', () => {
     const terms: Record<string, TerminalState> = {}
     const names = ['dev-server', 'vitest', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10']
     names.forEach((name, idx) => {
@@ -921,30 +929,23 @@ describe('SessionLiveDock UI interactions (#2951)', () => {
     useTerminalsStore.setState({ byId: terms, order: { s1: Object.keys(terms) } })
     renderDock()
 
-    const dock = findAll(container, (n) => hasClass(n, 'ks-dock'))[0]
-    expect(dock?.getAttribute('data-tier')).toBe('solo')
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__summary'))).toHaveLength(0)
+    const groupRow = findAll(container, (n) => n.getAttribute('data-group') === 'terminals')[0]
+    expect(groupRow?.textContent).toContain('10 terminals')
+    expect(groupRow?.textContent).toContain('dev-server, vitest +8')
+    expect(head()).toBeUndefined()
+    expect(more()?.textContent).toContain('Show all')
 
-    const primaryBtn = findAll(container, (n) => n.getAttribute('data-group') === 'terminals')[0]
-    expect(primaryBtn?.textContent).toContain('10 terminals')
-    expect(primaryBtn?.textContent).toContain('dev-server, vitest +8')
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__popover'))).toHaveLength(0)
-
-    // Clicking the solo grouped row opens the upward bounded-scroll list directly.
-    clickNode(primaryBtn)
-    const popover = findAll(container, (n) => hasClass(n, 'ks-dock__popover'))[0]
-    expect(popover?.getAttribute('data-popover-mode')).toBe('primary-group')
-    const subItems = findAll(popover!, (n) => hasClass(n, 'ks-dock__subitem'))
+    // Opening lists the group's terminals under it, each with its own Take over.
+    clickNode(more())
+    expect(head()?.textContent).toContain('10 in use')
+    const subItems = findAll(container, (n) => hasClass(n, 'ks-subitem'))
     expect(subItems).toHaveLength(10)
-
-    // Taking over a specific terminal from the sub-list dispatches takeOverTerminal with its id.
     const vitestItem = subItems.find((n) => n.getAttribute('data-item-id') === 'term-2')
-    const takeOverBtn = findAll(vitestItem!, (n) => hasClass(n, 'ks-dock__subaction'))[0]
-    clickNode(takeOverBtn)
+    clickNode(findAll(vitestItem!, (n) => hasClass(n, 'ks-tray-btn'))[0])
     expect(mocks.takeOverTerminal).toHaveBeenCalledWith('term-2')
   })
 
-  it('caps concurrent entries at two tiers, enforces zero duplication in popover, supports direct segment shortcuts, Esc/outside close, and priority promotion', () => {
+  it('shows the most urgent entry at rest, lists every entry by priority when open, and promotes the next one', () => {
     const terms: Record<string, TerminalState> = {
       'term-pw': makeTerminal('term-pw', 'deploy-prod', {
         createdAt: 0,
@@ -979,105 +980,64 @@ describe('SessionLiveDock UI interactions (#2951)', () => {
     }
     renderDock({ computerView })
 
-    const dock = findAll(container, (n) => hasClass(n, 'ks-dock'))[0]
-    expect(dock?.getAttribute('data-tier')).toBe('capped')
-
-    // Tier 1 holds only P1 terminal password (never folded into the 10-terminal group).
-    const primary = findAll(container, (n) => hasClass(n, 'ks-dock__primary'))[0]!
-    const primaryRow = findAll(primary, (n) => hasClass(n, 'ks-dock__row'))[0]!
+    // At rest only the password request shows, with how many more there are.
+    const rows = () => findAll(container, (n) => n.getAttribute('data-entry-key') !== null)
+    expect(rows()).toHaveLength(1)
+    const primaryRow = rows()[0]!
     expect(primaryRow.getAttribute('data-entry-key')).toBe('terminal:password:term-pw')
     expect(primaryRow.getAttribute('data-tone')).toBe('amber')
     expect(primaryRow.textContent).toContain('deploy-prod')
+    expect(more()?.textContent).toContain('4 more')
 
-    // Tier 2 shows all remaining categories and exact counts.
-    const summary = findAll(container, (n) => hasClass(n, 'ks-dock__summary'))[0]!
-    expect(summary.textContent).toContain('Computer · Figma')
-    expect(summary.textContent).toContain('Browser held')
-    expect(summary.textContent).toContain('10 terminals')
-    expect(summary.textContent).toContain('2 sub-agents')
-
-    // Clicking the background segment opens the Board directly without opening the popover.
-    const bgSeg = findAll(summary, (n) => n.getAttribute('data-segment') === 'background')[0]
-    clickNode(bgSeg)
-    expect(mocks.toggleBoard).toHaveBeenCalledWith('s1', true)
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__popover'))).toHaveLength(0)
-
-    // Clicking the 10-terminals segment opens the popover with the terminal group auto-expanded.
-    const termSeg = findAll(summary, (n) => n.getAttribute('data-segment') === 'terminals')[0]
-    clickNode(termSeg)
-    const popover = findAll(container, (n) => hasClass(n, 'ks-dock__popover'))[0]!
-    expect(popover.getAttribute('data-popover-mode')).toBe('rest')
-    // Zero duplication: Tier 1 password entry must NOT appear inside the popover.
-    expect(
-      findAll(popover, (n) => n.getAttribute('data-entry-key') === 'terminal:password:term-pw'),
-    ).toHaveLength(0)
-    // Terminal group is auto-expanded with all 10 terminals listed inside the bounded sublist.
-    const termGroupHead = findAll(popover, (n) => n.getAttribute('data-group') === 'terminals')[0]!
-    expect(termGroupHead.getAttribute('aria-expanded')).toBe('true')
-    expect(findAll(popover, (n) => hasClass(n, 'ks-dock__subitem'))).toHaveLength(10)
-
-    // Pressing Escape closes the popover and stops propagation so session cancel does not fire.
-    let escEvent!: FakeEvent
-    flushSync(() => {
-      escEvent = doc.dispatch('keydown', { key: 'Escape', repeat: false })
-    })
-    expect(escEvent.defaultPrevented).toBe(true)
-    expect(escEvent.propagationStopped).toBe(true)
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__popover'))).toHaveLength(0)
-
-    // Clicking Manage opens the popover with groups collapsed by default.
-    const toggleBtn = findAll(summary, (n) => hasClass(n, 'ks-dock__toggle'))[0]!
-    clickNode(toggleBtn)
-    const reopened = findAll(container, (n) => hasClass(n, 'ks-dock__popover'))[0]!
-    const collapsedHead = findAll(reopened, (n) => n.getAttribute('data-group') === 'terminals')[0]!
-    expect(collapsedHead.getAttribute('aria-expanded')).toBe('false')
-    expect(findAll(reopened, (n) => hasClass(n, 'ks-dock__subitem'))).toHaveLength(0)
-
-    // Clicking inside the popover keeps it open; clicking outside closes it.
-    flushSync(() => {
-      dispatchDomEvent(collapsedHead, 'pointerdown')
-    })
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__popover'))).toHaveLength(1)
-    const outside = doc.createElement('div')
-    doc.body.appendChild(outside)
-    flushSync(() => {
-      dispatchDomEvent(outside, 'pointerdown')
-    })
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__popover'))).toHaveLength(0)
-
-    // Clicking Type password on Tier 1 reveals the password terminal.
-    const pwBtn = findAll(primaryRow, (n) => hasClass(n, 'ks-dock__btn--amber'))[0]!
-    clickNode(pwBtn)
+    // Type password reveals the terminal that waits for it.
+    clickNode(findAll(primaryRow, (n) => hasClass(n, 'ks-tray-btn--amber'))[0])
     expect(mocks.revealTerminal).toHaveBeenCalledWith('term-pw')
 
-    // Once the P1 password request clears, P2 Computer Use automatically promotes to Tier 1.
+    // Open: every entry once, in priority order, the group folded until it is opened.
+    clickNode(more())
+    expect(head()).toBeDefined()
+    const listed = rows()
+    expect(listed.map((n) => n.getAttribute('data-entry-key')).slice(0, 3)).toEqual([
+      'terminal:password:term-pw',
+      'computer:agent',
+      'browser:you',
+    ])
+    expect(listed.at(-1)?.getAttribute('data-entry-key')).toBe('background')
+    const priorities = listed.map((n) => Number(n.getAttribute('data-priority')))
+    expect(priorities).toEqual([...priorities].sort((x, y) => x - y))
+    const groupRow = listed.find((n) => n.getAttribute('data-group') === 'terminals')!
+    expect(groupRow.getAttribute('aria-expanded')).toBe('false')
+    clickNode(groupRow)
+    expect(
+      findAll(container, (n) => n.getAttribute('data-group') === 'terminals')[0]!.getAttribute(
+        'aria-expanded',
+      ),
+    ).toBe('true')
+    expect(findAll(container, (n) => hasClass(n, 'ks-subitem'))).toHaveLength(10)
+
+    // Open board on the background row opens the board and closes the list.
+    const bgRow = rows().find((n) => n.getAttribute('data-entry-key') === 'background')!
+    clickNode(findAll(bgRow, (n) => hasClass(n, 'ks-tray-btn'))[0])
+    expect(mocks.toggleBoard).toHaveBeenCalledWith('s1', true)
+    expect(head()).toBeUndefined()
+
+    // Once the password request clears, computer use moves up to the row at rest.
     const withoutPw = { ...terms }
     delete withoutPw['term-pw']
     flushSync(() => {
       useTerminalsStore.setState({ byId: withoutPw, order: { s1: Object.keys(withoutPw) } })
     })
-    const promotedRow = findAll(
-      findAll(container, (n) => hasClass(n, 'ks-dock__primary'))[0]!,
-      (n) => hasClass(n, 'ks-dock__row'),
-    )[0]!
-    expect(promotedRow.getAttribute('data-entry-key')).toBe('computer:agent')
-    expect(promotedRow.getAttribute('data-tone')).toBe('computer')
+    expect(rows()[0]!.getAttribute('data-entry-key')).toBe('computer:agent')
+    expect(rows()[0]!.getAttribute('data-tone')).toBe('computer')
 
-    // Reopen popover, then clear everything except background: dock collapses back to solo and closes popover.
-    clickNode(findAll(container, (n) => hasClass(n, 'ks-dock__toggle'))[0]!)
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__popover'))).toHaveLength(1)
-
+    // With only the background work left there is nothing to open.
     flushSync(() => {
       useTerminalsStore.setState({ byId: {}, order: {} })
       useBrowserStore.setState({ bySession: {} })
     })
     renderDock({ computerView: null })
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock'))[0]?.getAttribute('data-tier')).toBe(
-      'solo',
-    )
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__popover'))).toHaveLength(0)
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock__summary'))).toHaveLength(0)
-    const soloBgRow = findAll(container, (n) => hasClass(n, 'ks-dock__row'))[0]!
+    expect(more()).toBeUndefined()
+    const soloBgRow = rows()[0]!
     expect(soloBgRow.getAttribute('data-entry-key')).toBe('background')
     expect(soloBgRow.textContent).toContain('2 sub-agents running')
     expect(soloBgRow.textContent).toContain('Reports back when done')
@@ -1124,24 +1084,24 @@ describe('SessionLiveDock UI interactions (#2951)', () => {
       showSurfaces: false,
       showBackground: false,
     })
-    expect(findAll(container, (n) => hasClass(n, 'ks-dock'))[0]?.getAttribute('data-tier')).toBe(
-      'solo',
-    )
-    const waitingRow = findAll(container, (n) => hasClass(n, 'ks-dock__row'))[0]!
+    expect(more()).toBeUndefined()
+    const waitingRow = findAll(container, (n) => n.getAttribute('data-entry-key') !== null)[0]!
     expect(waitingRow.getAttribute('data-entry-key')).toBe('computer:waiting')
     expect(waitingRow.getAttribute('data-priority')).toBe('1')
     expect(waitingRow.getAttribute('data-tone')).toBe('amber')
     expect(waitingRow.textContent).toContain('Safari')
 
-    // With all surfaces enabled in zh-CN, Tier 2 displays Chinese summary and 展开 trigger.
+    // With every surface shown, the row at rest says how many more, and the list says what it is.
     renderDock({
       computerView: { app: 'Safari', appPath: null, control: 'agent', action: 'act' },
       showSurfaces: true,
       showBackground: true,
     })
-    const summary = findAll(container, (n) => hasClass(n, 'ks-dock__summary'))[0]!
-    expect(summary.textContent).toContain('1 台设备')
-    expect(summary.textContent).toContain('2 个子智能体')
-    expect(summary.textContent).toContain('展开')
+    expect(more()?.textContent).toContain('还有 2 项')
+    clickNode(more())
+    expect(head()?.textContent).toContain('正在使用 3 项')
+    expect(head()?.textContent).toContain('要你处理的排在最前')
+    expect(container.textContent).toContain('iPhone 16')
+    expect(container.textContent).toContain('2 个子智能体')
   })
 })
