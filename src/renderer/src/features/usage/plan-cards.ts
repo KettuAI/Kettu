@@ -1,8 +1,9 @@
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { windowParts } from '@shared/plan-limits'
 import { joinPlanTier, planTier } from '@renderer/features/account/model'
 import { planName } from '@shared/session-groups'
-import { limitLevel, type LimitLevel } from '@renderer/lib/plan-limit'
+import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
 import {
   accountCardKey,
   accountKey,
@@ -52,20 +53,24 @@ export interface CardRing {
 }
 
 /**
- * The windows with a percentage, the longest first: the outer ring. A window for one model sits
- * inside the window it narrows, and one of unknown length innermost.
+ * The windows with a percentage in display order (outermost ring first). Cards composed of
+ * multi-window model groups without a timed base pool (such as Antigravity) stay grouped in
+ * upstream model-group order with longer periods first inside each group; plan-wide pool cards
+ * keep the longest window outermost, with per-model slices inside the window they narrow and
+ * unknown-length windows innermost.
  */
 export function cardRings(limits: readonly PlanLimit[], now: number): CardRing[] {
-  const rings = limits
-    .filter((limit) => limit.usedPercent !== null)
-    .map((limit, index) => ({ limit, index, length: windowLength(limit.window) ?? -1 }))
-  rings.sort(
-    (a, b) =>
-      b.length - a.length ||
-      Number(perModel(a.limit.window)) - Number(perModel(b.limit.window)) ||
-      a.index - b.index,
+  const ordered = orderPlanWindows(
+    limits
+      .filter((limit) => limit.usedPercent !== null)
+      .map((limit) => ({
+        item: limit,
+        scope: windowParts(limit).scope,
+        length: windowLength(limit.window) ?? -1,
+        perModel: perModel(limit.window),
+      })),
   )
-  return rings.map(({ limit }) => {
+  return ordered.map((limit) => {
     const stale = limit.resetsAt !== null && limit.resetsAt <= now
     const level = stale ? 'ok' : limitLevel(limit)
     return {

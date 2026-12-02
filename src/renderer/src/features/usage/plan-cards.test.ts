@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { newestReadings, ownKey, type HostAgentList } from '@renderer/lib/plan-readings'
-import { usageCards } from './plan-cards'
+import { cardRings, usageCards } from './plan-cards'
 
 const NOW = 1_764_000_000_000
 const HOUR = 3_600_000
@@ -485,5 +485,162 @@ describe('usageCards unreported and limitsOff classification (#3444)', () => {
     expect(result.cards.map((c) => c.name)).toEqual(['Google Antigravity'])
     expect(result.limitsOff.map((a) => a.name)).toEqual(['Antigravity 2nd'])
     expect(result.unreported.map((a) => a.name)).toEqual(['Antigravity API', 'Gemini CLI'])
+  })
+})
+
+describe('cardRings model-group and single-pool ordering (#3556)', () => {
+  const DAY = 24 * HOUR
+
+  it('keeps Antigravity model groups in upstream group order with weekly before 5-hour', () => {
+    const rings = cardRings(
+      [
+        makeLimit({
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 10,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 25,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: 40,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 75,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+      ],
+      NOW,
+    )
+
+    expect(rings.map((ring) => ring.limit.window)).toEqual([
+      'seven_day_gemini_models',
+      'five_hour_gemini_models',
+      'seven_day_claude_and_gpt_models',
+      'five_hour_claude_and_gpt_models',
+    ])
+  })
+
+  it('regroups interleaved model-group windows, omits null percentages, and places untimed extras last', () => {
+    const rings = cardRings(
+      [
+        makeLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 20,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+        makeLimit({
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 50,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+        makeLimit({
+          window: 'overage',
+          label: 'Extra usage',
+          usedPercent: 12,
+          resetsAt: null,
+        }),
+        makeLimit({
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 5,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: 80,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_unreported',
+          label: 'Weekly · Unreported',
+          usedPercent: null,
+        }),
+      ],
+      NOW,
+    )
+
+    expect(rings.map((ring) => ring.limit.window)).toEqual([
+      'seven_day_gemini_models',
+      'five_hour_gemini_models',
+      'seven_day_claude_and_gpt_models',
+      'five_hour_claude_and_gpt_models',
+      'overage',
+    ])
+  })
+
+  it('preserves single base-pool ordering for Claude Code and Codex accounts', () => {
+    const claudeRings = cardRings(
+      [
+        makeLimit({ window: 'five_hour', label: '5-hour', usedPercent: 30 }),
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 55,
+          resetsAt: NOW + 4 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_opus',
+          label: 'Weekly · Opus',
+          usedPercent: 70,
+          resetsAt: NOW + 4 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_sonnet',
+          label: 'Weekly · Sonnet',
+          usedPercent: 15,
+          resetsAt: NOW + 4 * DAY,
+        }),
+      ],
+      NOW,
+    )
+    expect(claudeRings.map((ring) => ring.limit.window)).toEqual([
+      'seven_day',
+      'seven_day_opus',
+      'seven_day_sonnet',
+      'five_hour',
+    ])
+
+    const codexRings = cardRings(
+      [
+        makeLimit({ window: 'five_hour', label: '5-hour', usedPercent: 10 }),
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 20,
+          resetsAt: NOW + 4 * DAY,
+        }),
+        makeLimit({
+          window: 'gpt_5_3_codex_spark_five_hour',
+          label: '5-hour · GPT-5.3-Codex-Spark',
+          usedPercent: 5,
+        }),
+        makeLimit({
+          window: 'gpt_5_3_codex_spark_seven_day',
+          label: 'Weekly · GPT-5.3-Codex-Spark',
+          usedPercent: 15,
+          resetsAt: NOW + 4 * DAY,
+        }),
+      ],
+      NOW,
+    )
+    expect(codexRings.map((ring) => ring.limit.window)).toEqual([
+      'seven_day',
+      'five_hour',
+      'gpt_5_3_codex_spark_five_hour',
+      'gpt_5_3_codex_spark_seven_day',
+    ])
   })
 })

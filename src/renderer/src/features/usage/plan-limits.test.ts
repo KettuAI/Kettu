@@ -2,7 +2,11 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import enCommon from '@shared/locales/en/common.json'
+import enComposer from '@shared/locales/en/composer.json'
 import enUsage from '@shared/locales/en/usage.json'
+import zhCommon from '@shared/locales/zh-CN/common.json'
+import zhComposer from '@shared/locales/zh-CN/composer.json'
 import zhUsage from '@shared/locales/zh-CN/usage.json'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 
@@ -11,11 +15,25 @@ const HOUR = 3_600_000
 
 let activeLocale: 'en' | 'zh-CN' = 'en'
 
-function lookup(key: string, params?: Record<string, unknown>): string {
-  const catalog = (activeLocale === 'zh-CN' ? zhUsage : enUsage) as unknown as Record<
-    string,
-    unknown
-  >
+const CATALOGS: Record<'en' | 'zh-CN', Record<string, Record<string, unknown>>> = {
+  en: {
+    common: enCommon as unknown as Record<string, unknown>,
+    composer: enComposer as unknown as Record<string, unknown>,
+    usage: enUsage as unknown as Record<string, unknown>,
+  },
+  'zh-CN': {
+    common: zhCommon as unknown as Record<string, unknown>,
+    composer: zhComposer as unknown as Record<string, unknown>,
+    usage: zhUsage as unknown as Record<string, unknown>,
+  },
+}
+
+function lookup(
+  key: string,
+  params?: Record<string, unknown>,
+  namespace: 'common' | 'composer' | 'usage' = 'usage',
+): string {
+  const catalog = CATALOGS[activeLocale][namespace]
   const count = typeof params?.count === 'number' ? params.count : undefined
   const candidates =
     count !== undefined
@@ -83,7 +101,15 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@renderer/lib/i18n', () => ({
   currentLocale: () => activeLocale,
-  i18n: { t: (key: string) => key },
+  i18n: {
+    t: (rawKey: string, params?: Record<string, unknown>) => {
+      const colon = rawKey.indexOf(':')
+      const namespace =
+        colon >= 0 ? (rawKey.slice(0, colon) as 'common' | 'composer' | 'usage') : 'common'
+      const key = colon >= 0 ? rawKey.slice(colon + 1) : rawKey
+      return lookup(key, params, namespace)
+    },
+  },
 }))
 
 vi.mock('@hugeicons/react', () => ({
@@ -371,5 +397,65 @@ describe('PlanLimits header notice copy (#3444)', () => {
     )
     expect(zhHtml).toContain(zhUsage.limits.notReported_other.replace('{{name}}', 'Gemini CLI'))
     expect(zhHtml).toContain(zhUsage.limits.limitsOff.replace('{{name}}', 'Google Antigravity'))
+  })
+})
+
+describe('PlanLimits Antigravity model-group card rendering (#3556)', () => {
+  const DAY = 24 * HOUR
+
+  it('renders Antigravity rows grouped by upstream model group in both English and zh-CN locales', () => {
+    seedHostAgents(null, [
+      makeAgent({
+        limits: [
+          makeLimit({
+            window: 'seven_day_gemini_models',
+            label: 'Weekly · Gemini Models',
+            usedPercent: 12,
+            resetsAt: NOW + 5 * DAY,
+          }),
+          makeLimit({
+            window: 'five_hour_gemini_models',
+            label: '5-hour · Gemini Models',
+            usedPercent: 28,
+            resetsAt: NOW + 3 * HOUR,
+          }),
+          makeLimit({
+            window: 'seven_day_claude_and_gpt_models',
+            label: 'Weekly · Claude and GPT models',
+            usedPercent: 64,
+            resetsAt: NOW + 5 * DAY,
+          }),
+          makeLimit({
+            window: 'five_hour_claude_and_gpt_models',
+            label: '5-hour · Claude and GPT models',
+            usedPercent: 88,
+            resetsAt: NOW + 3 * HOUR,
+          }),
+        ],
+      }),
+    ])
+
+    const extractWindowLabels = (html: string): string[] =>
+      [...html.matchAll(/<span aria-hidden="true" class="k-u-plan__win">([^<]+)<\/span>/g)].map(
+        (m) => m[1]!,
+      )
+
+    activeLocale = 'en'
+    const enHtml = renderToStaticMarkup(createElement(PlanLimits, { used: {} }))
+    expect(extractWindowLabels(enHtml)).toEqual([
+      '7d · Gemini',
+      '5h · Gemini',
+      '7d · Claude and GPT',
+      '5h · Claude and GPT',
+    ])
+
+    activeLocale = 'zh-CN'
+    const zhHtml = renderToStaticMarkup(createElement(PlanLimits, { used: {} }))
+    expect(extractWindowLabels(zhHtml)).toEqual([
+      '7 天 · Gemini',
+      '5 小时 · Gemini',
+      '7 天 · Claude and GPT',
+      '5 小时 · Claude and GPT',
+    ])
   })
 })
