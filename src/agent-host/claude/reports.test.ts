@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mapAuthStatus } from './reports'
+import { configuredClaudeAccount, hasClaudeAuthToken, mapAuthStatus } from './reports'
 
 const signedIn = {
   loggedIn: true,
@@ -53,7 +53,164 @@ describe('mapAuthStatus', () => {
     expect(out).not.toHaveProperty('signInEnds')
   })
 
+  it('classifies ANTHROPIC_AUTH_TOKEN oauth_token status as a custom gateway instead of a subscription', () => {
+    const raw = status({
+      loggedIn: true,
+      authMethod: 'oauth_token',
+      apiProvider: 'firstParty',
+      loginExpiresAt: null,
+    })
+    expect(mapAuthStatus(raw, { authToken: true })).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    // Without ANTHROPIC_AUTH_TOKEN (e.g. CLAUDE_CODE_OAUTH_TOKEN), oauth_token stays a subscription.
+    expect(mapAuthStatus(raw)).toEqual({
+      kind: 'account',
+      label: 'Claude',
+      email: null,
+    })
+  })
+
+  it('prefers configured ANTHROPIC_AUTH_TOKEN over stale subscription fields in auth status', () => {
+    const account = mapAuthStatus(
+      status({ ...signedIn, loginExpiresAt: '2026-12-02T13:46:01.033Z' }),
+      { authToken: true },
+    )
+    expect(account).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(account).not.toHaveProperty('signInEnds')
+  })
+
+  it('recognizes gateway reported directly via apiProvider or tokenSource', () => {
+    expect(
+      mapAuthStatus(status({ loggedIn: true, authMethod: 'third_party', apiProvider: 'gateway' })),
+    ).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(
+      mapAuthStatus(
+        status({
+          loggedIn: true,
+          authMethod: 'oauth_token',
+          apiProvider: 'firstParty',
+          tokenSource: 'ANTHROPIC_AUTH_TOKEN',
+        }),
+      ),
+    ).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+  })
+
   it('keeps reading a status that is not JSON as unknown', () => {
     expect(mapAuthStatus('Not logged in')).toBeNull()
+  })
+})
+
+describe('configuredClaudeAccount', () => {
+  it('detects a custom model gateway from settings.json env or process env', () => {
+    expect(
+      configuredClaudeAccount(
+        {},
+        { env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'tok' } },
+        'linux',
+      ),
+    ).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(
+      configuredClaudeAccount(
+        { ANTHROPIC_BASE_URL: 'https://gateway.example.com', ANTHROPIC_AUTH_TOKEN: 'tok' },
+        {},
+        'darwin',
+      ),
+    ).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+  })
+
+  it('lets an explicit empty settings.json env entry clear an inherited ANTHROPIC_AUTH_TOKEN', () => {
+    expect(
+      hasClaudeAuthToken(
+        { ANTHROPIC_AUTH_TOKEN: 'tok' },
+        { env: { ANTHROPIC_AUTH_TOKEN: '' } },
+        'linux',
+      ),
+    ).toBe(false)
+    expect(
+      configuredClaudeAccount(
+        { ANTHROPIC_AUTH_TOKEN: 'tok' },
+        { env: { ANTHROPIC_AUTH_TOKEN: '' } },
+        'linux',
+      ),
+    ).toBeNull()
+  })
+
+  it('follows Claude Code precedence across cloud providers, API key / helper, and auth token', () => {
+    expect(
+      configuredClaudeAccount(
+        { ANTHROPIC_AUTH_TOKEN: 'tok', ANTHROPIC_API_KEY: 'sk-ant' },
+        { env: { CLAUDE_CODE_USE_BEDROCK: '1' } },
+        'linux',
+      ),
+    ).toEqual({ kind: 'external', label: 'AWS Bedrock', email: null })
+
+    expect(
+      configuredClaudeAccount(
+        { ANTHROPIC_API_KEY: 'sk-ant' },
+        { env: { ANTHROPIC_AUTH_TOKEN: 'tok' } },
+        'linux',
+      ),
+    ).toEqual({ kind: 'api_key', label: 'Anthropic API key', email: null })
+
+    expect(
+      configuredClaudeAccount(
+        {},
+        { apiKeyHelper: '/usr/local/bin/key', env: { ANTHROPIC_AUTH_TOKEN: 'tok' } },
+        'linux',
+      ),
+    ).toEqual({ kind: 'api_key', label: 'Anthropic API key', email: null })
+  })
+
+  it('returns null when only CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_BASE_URL without token is set', () => {
+    expect(
+      configuredClaudeAccount({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' }, {}, 'linux'),
+    ).toBeNull()
+    expect(
+      configuredClaudeAccount(
+        {},
+        { env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425' } },
+        'linux',
+      ),
+    ).toBeNull()
+  })
+
+  it('matches variable names case-insensitively on Windows', () => {
+    expect(
+      configuredClaudeAccount(
+        { anthropic_auth_token: 'tok' },
+        { env: { anthropic_base_url: 'http://127.0.0.1:3425' } },
+        'win32',
+      ),
+    ).toEqual({ kind: 'gateway', label: 'Custom model gateway', email: null })
+    expect(
+      configuredClaudeAccount(
+        { ANTHROPIC_AUTH_TOKEN: 'tok' },
+        { env: { anthropic_auth_token: '' } },
+        'win32',
+      ),
+    ).toBeNull()
   })
 })

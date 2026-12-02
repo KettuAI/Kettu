@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { join } from 'node:path'
+import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
 import type { AddedAgent, OwnRelaySettings, SettingsFile } from '@shared/settings'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
@@ -179,6 +180,27 @@ export class SettingsStore {
     // 远程访问已取消单独的终端开关，旧配置中遗留的 false 在加载时统一迁移为 true
     const migratedTerminal = !settings.remote.terminal
     if (migratedTerminal) settings.remote.terminal = true
+    // Migrate previously installed curated Figma remote OAuth entries to Figma Desktop's local MCP
+    // endpoint, because Figma's hosted DCR endpoint rejects non-allowlisted clients with HTTP 403.
+    let migratedFigmaMcp = false
+    for (const server of settings.marketplace.mcp) {
+      if (
+        server.id === FIGMA_MCP_ID &&
+        server.source === 'registry' &&
+        server.spec.type === 'http' &&
+        server.spec.url === FIGMA_REMOTE_MCP_URL &&
+        server.spec.oauth?.flow === 'browser' &&
+        server.spec.headers.length === 0
+      ) {
+        server.spec = {
+          type: 'http',
+          transport: 'streamable-http',
+          url: FIGMA_LOCAL_MCP_URL,
+          headers: [],
+        }
+        migratedFigmaMcp = true
+      }
+    }
     const store = new SettingsStore(settings, writer())
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
@@ -194,7 +216,8 @@ export class SettingsStore {
       needsRegistration ||
       needsDirect ||
       clearedHide ||
-      migratedTerminal
+      migratedTerminal ||
+      migratedFigmaMcp
     ) {
       store.save()
     }

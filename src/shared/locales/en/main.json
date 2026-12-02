@@ -46,6 +46,7 @@
   },
   "dialogs": {
     "openProject": "Open Project",
+    "chooseRepository": "Choose Repository Folder",
     "chooseAgentProgram": "Choose Agent Program",
     "chooseShell": "Choose Shell",
     "saveReport": "Save Problem Report",

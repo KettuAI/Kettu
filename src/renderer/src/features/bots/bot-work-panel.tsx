@@ -37,6 +37,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   BOT_TERMINAL_STATUSES,
+  botProjectBasename,
   effectiveAuthorizedHosts,
   filterAuthorizedTargets,
   formatChannelHowToAsk,
@@ -461,10 +462,14 @@ function WorkTab({
                 <SectionHead title={t('work.computersShort')} count={visibleTargets.length} />
                 <div className={GROUP_BOX}>
                   {visibleTargets.map((target) => {
-                    const projectSummary = target.projects
-                      .slice(0, 4)
-                      .map((p) => p.name)
-                      .join(', ')
+                    const extraFolders = target.extraFolders ?? []
+                    const itemNames = [
+                      ...target.projects.map((p) => p.name),
+                      ...extraFolders.map(
+                        (f) => f.name ?? botProjectBasename(f.path, target.platform),
+                      ),
+                    ]
+                    const projectSummary = itemNames.slice(0, 4).join(', ')
                     const hostMode = hostModeById.get(target.hostId) ?? 'selected_projects'
                     return (
                       <div
@@ -496,10 +501,20 @@ function WorkTab({
                             <span className="shrink-0 rounded bg-(--bg-subtle) px-1.5 py-0.5 text-[10px] font-medium text-tertiary">
                               {hostMode === 'all_projects'
                                 ? t('work.scopeAllProjects')
-                                : t('work.scopeSelectedProjects', {
-                                    count: target.projects.length,
-                                  })}
+                                : target.projects.length === 0 && extraFolders.length > 0
+                                  ? t('work.extraFoldersCount', { count: extraFolders.length })
+                                  : t('work.scopeSelectedProjects', {
+                                      count: target.projects.length,
+                                    })}
                             </span>
+                            {extraFolders.length > 0 &&
+                              (hostMode === 'all_projects' || target.projects.length > 0) && (
+                                <span className="shrink-0 rounded bg-(--bg-subtle) px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+                                  {t('projectsChip.extraFoldersBadge', {
+                                    count: extraFolders.length,
+                                  })}
+                                </span>
+                              )}
                           </div>
                           {projectSummary && (
                             <div className="mt-0.5 truncate text-[12px] text-tertiary">

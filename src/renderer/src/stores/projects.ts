@@ -1,5 +1,12 @@
 import { create } from 'zustand'
-import type { NoProject, Project, ProjectIcon, SessionSummary } from '@shared/agent-host'
+import type {
+  NoProject,
+  Project,
+  ProjectAddRepositoryResult,
+  ProjectDeepScanResult,
+  ProjectIcon,
+  SessionSummary,
+} from '@shared/agent-host'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 
@@ -108,6 +115,9 @@ interface ProjectsStore {
   add(path: string): Promise<Project>
   update(path: string, patch: ProjectUpdatePatch): Promise<Project>
   rescan(path: string): Promise<Project>
+  deepScan(path: string, scanId?: string): Promise<ProjectDeepScanResult>
+  cancelDeepScan(path: string, scanId?: string): Promise<{ cancelled: boolean }>
+  addRepository(path: string, repositoryPath: string): Promise<ProjectAddRepositoryResult>
   archive(path: string): Promise<Project>
   unarchive(path: string): Promise<Project>
   remove(path: string): Promise<void>
@@ -246,6 +256,26 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
       projects: state.projects.map((p) => (p.path === rescanned.path ? rescanned : p)),
     }))
     return rescanned
+  },
+  async deepScan(path, scanId) {
+    const result = await host(
+      'projects.deepScan',
+      scanId !== undefined ? { path, scanId } : { path },
+    )
+    set((state) => ({
+      projects: state.projects.map((p) => (p.path === result.project.path ? result.project : p)),
+    }))
+    return result
+  },
+  cancelDeepScan(path, scanId) {
+    return host('projects.cancelDeepScan', scanId !== undefined ? { path, scanId } : { path })
+  },
+  async addRepository(path, repositoryPath) {
+    const result = await host('projects.addRepository', { path, repositoryPath })
+    set((state) => ({
+      projects: state.projects.map((p) => (p.path === result.project.path ? result.project : p)),
+    }))
+    return result
   },
   async archive(path) {
     const archived = await host('projects.archive', { path })

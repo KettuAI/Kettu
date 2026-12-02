@@ -36,6 +36,7 @@ import {
   clearArtifactChangesCache,
   clearArtifactVersionReadsCache,
 } from '@renderer/features/session/entries/artifact-changes'
+import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   hostRestarted,
   preparedRemoved,
@@ -66,6 +67,7 @@ import {
   receiveCurrentPr,
   receiveGitStatus,
   receiveGitTools,
+  receiveProjectDeepScanProgress,
   receiveReference,
   refreshShownProject,
   rewatchGit,
@@ -229,6 +231,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'projects.changed':
       useProjectsStore.getState().setAll(event.projects, hostId)
       if (event.noProject) useProjectsStore.getState().setNoProject(hostId, event.noProject)
+      return
+    case 'projects.deepScanProgress':
+      receiveProjectDeepScanProgress(event.progress)
       return
     case 'git.changed':
       receiveGitStatus(event.status)
@@ -489,11 +494,10 @@ function finishLaunch(): void {
     resetLayout(target.summary.projectPath, null)
     openSession(target.summary.id, target.summary.projectPath)
   } else if (target) {
-    // New session alone, with the default agent, in the selected project.
-    resetLayout(
-      useViewStore.getState().projectPath,
-      useSettingsStore.getState().settings.general.defaultAgent,
-    )
+    // New session alone, with the target host's default agent, in the selected project.
+    const selectedProject = useViewStore.getState().projectPath
+    const targetHost = selectedProject !== null ? hostOfPath(selectedProject) : null
+    resetLayout(selectedProject, readHostDefaultAgent(targetHost, useAgentsStore.getState()))
   }
   if (over) openArtifact(over.id, over.history ? { history: true } : {})
 }

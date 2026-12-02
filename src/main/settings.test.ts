@@ -8,7 +8,15 @@ import {
   splitSettingsPatch,
   withHostSettings,
 } from '@shared/remote/host-admin'
-import { APP_ICONS, CODE_SIZES, CONVERSATION_WIDTHS, DEFAULT_SETTINGS } from '@shared/settings'
+import {
+  appliesCustomProxyToBrowser,
+  APP_ICONS,
+  CODE_SIZES,
+  CONVERSATION_WIDTHS,
+  DEFAULT_SETTINGS,
+  TOKEN_UNITS,
+} from '@shared/settings'
+import { CATALOG } from '@shared/settings-catalog'
 import { SettingsStore } from './settings'
 import {
   effectiveDirect,
@@ -402,6 +410,128 @@ describe('the dedicated model for thinking translations (#3485)', () => {
       agentId: 'codex~fast',
       model: 'gpt-5.5-mini',
     })
+  })
+})
+
+describe('workflow default step agent (#3466)', () => {
+  const pinned = { mode: 'pinned', agentId: 'codex', model: 'gpt-5.5' } as const
+  const pinnedAdded = {
+    mode: 'pinned',
+    agentId: 'claude-code~work',
+    model: 'claude-sonnet-4-6',
+  } as const
+
+  it('defaults to auto and preserves valid choices on load', async () => {
+    expect(DEFAULT_SETTINGS.workflow.defaultStepAgent).toEqual({ mode: 'auto' })
+    expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
+      mode: 'auto',
+    })
+    for (const choice of [{ mode: 'auto' }, { mode: 'session' }, pinned, pinnedAdded]) {
+      await save({ version: 1, workflow: { defaultStepAgent: choice } })
+      expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual(choice)
+    }
+  })
+
+  const bad = [
+    'auto',
+    null,
+    { mode: 'small' },
+    { mode: 'follow' },
+    { mode: 'auto', agentId: 'codex' },
+    { mode: 'session', model: 'gpt-5.5' },
+    { mode: 'pinned', agentId: 'codex' },
+    { mode: 'pinned', agentId: 'not an agent', model: 'm' },
+    // Harnesses that cannot execute workflow steps are rejected.
+    { mode: 'pinned', agentId: 'opencode', model: 'deepseek-r1' },
+    { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5-pro' },
+    { mode: 'pinned', agentId: 'codex', model: '' },
+    { mode: 'pinned', agentId: 'codex', model: '   ' },
+    { mode: 'pinned', agentId: 'codex', model: 'm\0' },
+    { mode: 'pinned', agentId: 'codex', model: 'm'.repeat(201) },
+    { ...pinned, extra: true },
+  ]
+
+  it('drops invalid values on load and rejects them in patches', async () => {
+    for (const choice of bad) {
+      await save({ version: 1, workflow: { defaultStepAgent: choice } })
+      expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
+        mode: 'auto',
+      })
+      expect(() => validateSettingsPatch({ workflow: { defaultStepAgent: choice } })).toThrow()
+    }
+  })
+
+  it('replaces whole in patches, syncs to hostSettings and falls back for older hosts', () => {
+    const withLimit = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ workflow: { maxWorkingSteps: 4 } }),
+    )
+    const next = mergeSettings(
+      withLimit,
+      validateSettingsPatch({ workflow: { defaultStepAgent: pinned } }),
+    )
+    expect(next.workflow).toEqual({ maxWorkingSteps: 4, defaultStepAgent: pinned })
+    expect(splitSettingsPatch({ workflow: { defaultStepAgent: { mode: 'session' } } })).toEqual({
+      host: { workflow: { defaultStepAgent: { mode: 'session' } } },
+      client: null,
+    })
+    expect(hostSettings(next, 'en').workflow).toEqual({
+      maxWorkingSteps: 4,
+      defaultStepAgent: pinned,
+    })
+
+    const part = hostSettingsPart(next)
+    expect(part.workflow.defaultStepAgent).toEqual(pinned)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).workflow).toEqual({
+      maxWorkingSteps: 4,
+      defaultStepAgent: pinned,
+    })
+
+    // Older hosts that omit workflow.defaultStepAgent fall back cleanly to auto.
+    const olderPart = hostSettingsPart(withLimit)
+    delete olderPart.workflow.defaultStepAgent
+    expect(withHostSettings(next, olderPart).workflow).toEqual({
+      maxWorkingSteps: 4,
+      defaultStepAgent: { mode: 'auto' },
+    })
+
+    const back = mergeSettings(
+      next,
+      validateSettingsPatch({ workflow: { defaultStepAgent: { mode: 'session' } } }),
+    )
+    expect(back.workflow.defaultStepAgent).toEqual({ mode: 'session' })
+  })
+
+  it('resets back to auto when the pinned step agent is removed', () => {
+    const withDefaultPinned = mergeSettings(
+      mergeSettings(DEFAULT_SETTINGS, { agents: { codex: { enabled: true } } }),
+      { workflow: { defaultStepAgent: pinned } },
+    )
+    expect(withoutAgent(withDefaultPinned, 'codex').workflow.defaultStepAgent).toEqual({
+      mode: 'auto',
+    })
+
+    const withAdded = withAddedAgent(DEFAULT_SETTINGS, {
+      id: 'claude-code~work',
+      name: 'Work Claude',
+      configDir: '/tmp/claude-work',
+      created: true,
+    })
+    const withAddedPinned = mergeSettings(withAdded, {
+      workflow: { defaultStepAgent: pinnedAdded },
+    })
+    expect(withoutAgent(withAddedPinned, 'claude-code~work').workflow.defaultStepAgent).toEqual({
+      mode: 'auto',
+    })
+
+    // Removing an unrelated agent preserves the pinned workflow default.
+    const withOther = withAddedAgent(withAddedPinned, {
+      id: 'codex~alt',
+      name: 'Alt Codex',
+      configDir: '/tmp/codex-alt',
+      created: true,
+    })
+    expect(withoutAgent(withOther, 'codex~alt').workflow.defaultStepAgent).toEqual(pinnedAdded)
   })
 })
 
@@ -1936,6 +2066,7 @@ describe('host remote read-only vs writable setting split', () => {
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
+      preventSleep: 'ac',
     }
 
     const part = hostSettingsPart(file)
@@ -1954,6 +2085,7 @@ describe('host remote read-only vs writable setting split', () => {
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
+      preventSleep: 'ac',
     })
     expect('relayPreference' in part.remote).toBe(false)
     expect('autoUpdateSshDaemons' in part.remote).toBe(false)
@@ -1989,6 +2121,9 @@ describe('host remote read-only vs writable setting split', () => {
       readOnlyHostKeys({ remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } }),
     ).toEqual(['remote.ownRelay'])
     expect(readOnlyHostKeys({ remote: { discoverable: false } })).toEqual(['remote.discoverable'])
+    expect(readOnlyHostKeys({ remote: { preventSleep: 'always' } })).toEqual([
+      'remote.preventSleep',
+    ])
     expect(
       readOnlyHostKeys({ remote: { name: 'Studio', direct: { port: 42000 }, terminal: true } }),
     ).toEqual(['remote.direct', 'remote.terminal'])
@@ -2136,6 +2271,7 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       fromComputer: true,
       sidebar: 'today',
       limits: 'used',
+      tokenUnit: 'locale',
     })
     expect('antigravityLimitsOff' in loaded.get().usage).toBe(false)
     expect('antigravityLimitsOff' in hostSettings(loaded.get(), 'en').usage).toBe(false)
@@ -2147,7 +2283,12 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       usage: { fromComputer: true, antigravityLimitsOff: ['antigravity'] },
     } as Parameters<typeof withHostSettings>[1]
     const merged = withHostSettings(DEFAULT_SETTINGS, legacyPart)
-    expect(merged.usage).toEqual({ fromComputer: true, sidebar: 'today', limits: 'used' })
+    expect(merged.usage).toEqual({
+      fromComputer: true,
+      sidebar: 'today',
+      limits: 'used',
+      tokenUnit: 'locale',
+    })
     expect('antigravityLimitsOff' in merged.usage).toBe(false)
   })
 })
@@ -2217,5 +2358,307 @@ describe('web link previews setting', () => {
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ thread: { webLinkPreviews: bad } })).toThrow()
     }
+  })
+})
+
+describe('remote.preventSleep setting (#3040)', () => {
+  it('defaults to off, loads valid modes, and falls back to off on invalid stored values', async () => {
+    expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('off')
+    for (const mode of ['off', 'ac', 'always'] as const) {
+      await save({ version: 1, remote: { preventSleep: mode } })
+      expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe(mode)
+    }
+    for (const bad of ['battery', true, 1, null, {}]) {
+      await save({ version: 1, remote: { preventSleep: bad } })
+      expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('off')
+    }
+  })
+
+  it('validates patches, persists updates, and defaults to off when omitted by an older host', async () => {
+    const patch = validateSettingsPatch({ remote: { preventSleep: 'ac' } })
+    expect(patch).toEqual({ remote: { preventSleep: 'ac' } })
+    expect(mergeSettings(DEFAULT_SETTINGS, patch).remote.preventSleep).toBe('ac')
+
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { preventSleep: 'always' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('always')
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.remote.preventSleep
+    const localWithAlways = mergeSettings(DEFAULT_SETTINGS, { remote: { preventSleep: 'always' } })
+    expect(withHostSettings(localWithAlways, olderPart).remote.preventSleep).toBe('off')
+
+    for (const bad of ['battery', true, 0, null, []]) {
+      expect(() => validateSettingsPatch({ remote: { preventSleep: bad } })).toThrow()
+    }
+  })
+})
+
+describe('proxy.applyToBrowser setting (#3546)', () => {
+  it('defaults to off and stays backward-compatible with existing custom proxy files', async () => {
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().proxy).toEqual({ mode: 'environment' })
+    expect(appliesCustomProxyToBrowser(fresh.get().proxy)).toBe(false)
+
+    // Historical settings.json without applyToBrowser loads cleanly with default false.
+    await save({
+      version: 1,
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost, .internal' },
+    })
+    const legacy = await SettingsStore.load(dir)
+    expect(legacy.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: 'localhost, .internal',
+    })
+    expect(appliesCustomProxyToBrowser(legacy.get().proxy)).toBe(false)
+
+    // Stored applyToBrowser: true persists and loads cleanly; false normalizes to default off.
+    await save({
+      version: 1,
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '',
+        applyToBrowser: true,
+      },
+    })
+    const enabled = await SettingsStore.load(dir)
+    expect(enabled.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '',
+      applyToBrowser: true,
+    })
+    expect(appliesCustomProxyToBrowser(enabled.get().proxy)).toBe(true)
+
+    await save({
+      version: 1,
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '',
+        applyToBrowser: false,
+      },
+    })
+    const disabled = await SettingsStore.load(dir)
+    expect(disabled.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '',
+    })
+    expect(appliesCustomProxyToBrowser(disabled.get().proxy)).toBe(false)
+
+    // Invalid stored applyToBrowser falls back to the default proxy setting.
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({
+        version: 1,
+        proxy: {
+          mode: 'custom',
+          url: 'http://127.0.0.1:7890',
+          noProxy: '',
+          applyToBrowser: bad,
+        },
+      })
+      expect((await SettingsStore.load(dir)).get().proxy).toEqual({ mode: 'environment' })
+    }
+  })
+
+  it('validates, persists, toggles off, and preserves applyToBrowser in catalog URL patches', async () => {
+    const enablePatch = validateSettingsPatch({
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: ' .internal ',
+        applyToBrowser: true,
+      },
+    })
+    const mergedOn = mergeSettings(DEFAULT_SETTINGS, enablePatch)
+    expect(mergedOn.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.internal',
+      applyToBrowser: true,
+    })
+
+    // Updating the proxy URL via settings catalog preserves applyToBrowser: true.
+    expect(CATALOG['advanced.proxy'].patch?.('http://127.0.0.1:7891', mergedOn, null)).toEqual({
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7891',
+        noProxy: '.internal',
+        applyToBrowser: true,
+      },
+    })
+    expect(CATALOG['advanced.proxy'].patch?.('', mergedOn, null)).toEqual({
+      proxy: { mode: 'environment' },
+    })
+
+    const store = await SettingsStore.load(dir)
+    store.update(enablePatch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.internal',
+      applyToBrowser: true,
+    })
+
+    store.update({
+      proxy: {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '.internal',
+        applyToBrowser: false,
+      },
+    })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.internal',
+    })
+
+    expect(() =>
+      validateSettingsPatch({ proxy: { mode: 'environment', applyToBrowser: true } }),
+    ).toThrow()
+    for (const bad of ['true', 1, null, []]) {
+      expect(() =>
+        validateSettingsPatch({
+          proxy: {
+            mode: 'custom',
+            url: 'http://127.0.0.1:7890',
+            noProxy: '',
+            applyToBrowser: bad,
+          },
+        }),
+      ).toThrow()
+    }
+  })
+})
+
+describe('usage.tokenUnit setting (#3482)', () => {
+  it('defaults to locale for fresh and legacy files, loads valid values, and sanitizes invalid ones', async () => {
+    expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe('locale')
+
+    // Legacy files without tokenUnit fall back cleanly to locale.
+    await save({ version: 1, usage: { fromComputer: true, sidebar: 'cost' } })
+    const legacy = (await SettingsStore.load(dir)).get().usage
+    expect(legacy).toEqual({
+      fromComputer: true,
+      sidebar: 'cost',
+      limits: 'used',
+      tokenUnit: 'locale',
+    })
+
+    for (const unit of TOKEN_UNITS) {
+      await save({ version: 1, usage: { tokenUnit: unit } })
+      expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe(unit)
+    }
+
+    for (const bad of ['auto', 'metric', 'si', '', 1, null, {}]) {
+      await save({ version: 1, usage: { tokenUnit: bad } })
+      expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe('locale')
+    }
+  })
+
+  it('validates patches, persists updates, and keeps tokenUnit client-scoped during host sync', async () => {
+    const patch = validateSettingsPatch({ usage: { tokenUnit: 'kmb' } })
+    expect(patch).toEqual({ usage: { tokenUnit: 'kmb' } })
+    expect(mergeSettings(DEFAULT_SETTINGS, patch).usage.tokenUnit).toBe('kmb')
+
+    const store = await SettingsStore.load(dir)
+    store.update({ usage: { tokenUnit: 'kmb' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe('kmb')
+
+    // Client-scoped preference: stays out of hostSettingsPart and survives host sync.
+    expect('tokenUnit' in hostSettingsPart(store.get()).usage).toBe(false)
+    expect(splitSettingsPatch({ usage: { fromComputer: true, tokenUnit: 'kmb' } })).toEqual({
+      host: { usage: { fromComputer: true } },
+      client: { usage: { tokenUnit: 'kmb' } },
+    })
+
+    const hostWithLogs = mergeSettings(DEFAULT_SETTINGS, { usage: { fromComputer: true } })
+    const synced = withHostSettings(store.get(), hostSettingsPart(hostWithLogs))
+    expect(synced.usage).toEqual({
+      fromComputer: true,
+      sidebar: 'today',
+      limits: 'used',
+      tokenUnit: 'kmb',
+    })
+
+    for (const bad of ['auto', 'metric', '', 1, null, []]) {
+      expect(() => validateSettingsPatch({ usage: { tokenUnit: bad } })).toThrow()
+    }
+  })
+})
+
+describe('curated Figma MCP migration (#3464)', () => {
+  it('migrates previously installed registry Figma remote OAuth entries to Figma Desktop local MCP while preserving manual servers', async () => {
+    await save({
+      version: 1,
+      marketplace: {
+        mcp: [
+          {
+            id: 'com.figma.mcp/mcp',
+            name: 'figma',
+            title: 'Figma MCP Server',
+            source: 'registry',
+            version: '1.0.3',
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: 'https://mcp.figma.com/mcp',
+              headers: [],
+              oauth: { flow: 'browser' },
+            },
+            agents: ['claude-code'],
+            on: true,
+          },
+          {
+            id: 'manual:11111111-1111-4111-8111-111111111111',
+            name: 'custom-figma',
+            title: 'Custom Figma',
+            source: 'manual',
+            version: null,
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: 'https://mcp.figma.com/mcp',
+              headers: [],
+              oauth: { flow: 'browser' },
+            },
+            agents: 'all',
+            on: true,
+          },
+        ],
+      },
+    })
+
+    const store = await SettingsStore.load(dir)
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get().marketplace.mcp
+    expect(reloaded.find((s) => s.id === 'com.figma.mcp/mcp')).toMatchObject({
+      name: 'figma',
+      agents: ['claude-code'],
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'http://127.0.0.1:3845/mcp',
+        headers: [],
+      },
+    })
+    expect('oauth' in reloaded.find((s) => s.id === 'com.figma.mcp/mcp')!.spec).toBe(false)
+    expect(
+      reloaded.find((s) => s.id === 'manual:11111111-1111-4111-8111-111111111111')?.spec,
+    ).toEqual({
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://mcp.figma.com/mcp',
+      headers: [],
+      oauth: { flow: 'browser' },
+    })
   })
 })

@@ -935,6 +935,7 @@
     "approval": {
       "allowOnce": "允许一次",
       "allowSession": "本会话内都允许",
+      "allowAlways": "始终允许",
       "allowTurn": "这一轮内都允许",
       "allowPrefix": "始终允许 `{{command}}`",
       "allowHost": "始终允许 {{host}}",
@@ -950,6 +951,7 @@
       "write": "写入 {{path}}",
       "permissionsTitle": "更多权限",
       "elicitationTitle": "{{server}} 请求继续",
+      "mcpToolTitle": "{{server}}：{{tool}}",
       "allowEdit": "允许这次修改"
     },
     "tool": {
@@ -1991,6 +1993,7 @@
     "serverStatus": "服务器返回了 {{status}}",
     "hostStatus": "{{host}} 返回了 {{status}}",
     "refused": "服务拒绝了这次登录：{{reason}}",
+    "registrationForbidden": "{{host}} 拒绝了 OAuth 客户端注册（HTTP 403），该服务器可能仅允许白名单内的客户端连接。",
     "noAuthServer": "服务器没有给出 Kettu 能读懂的授权服务器",
     "noPkce": "授权服务器不支持 S256 的 PKCE",
     "timedOut": "登录没有在五分钟内完成",
@@ -2020,7 +2023,10 @@
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
     "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
-    "nameTooLong": "项目名称最多 {{max}} 个字符"
+    "nameTooLong": "项目名称最多 {{max}} 个字符",
+    "repositoryOutsideProject": "请选择当前项目内的文件夹",
+    "repositoryNotGit": "{{path}} 不是 Git 仓库",
+    "tooManyRepositories": "单个项目最多记住 {{max}} 个深层子仓库"
   },
   "paths": {
     "alreadyExists": "这里已经存在名为“{{name}}”的文件夹或文件",

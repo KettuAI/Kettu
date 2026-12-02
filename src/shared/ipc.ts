@@ -316,6 +316,7 @@ export interface IpcInvokeContract {
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
+  'dialog:choose-repository': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
@@ -1124,6 +1125,7 @@ export interface KettuApi {
   }
   dialogs: {
     openProject(): Promise<string | null>
+    chooseRepository(defaultPath?: string | null): Promise<string | null>
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>

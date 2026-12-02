@@ -5299,4 +5299,64 @@ describe('the connection', () => {
       else process.env.IS_SANDBOX = originalSandbox
     }
   })
+
+  it('skips querying plan usage when readAccount identifies a custom model gateway', async () => {
+    const s = await setup()
+    s.sdk.account = { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' }
+    const limits = await s.connection.readLimits?.()
+    expect(limits).toEqual([])
+    expect(s.accounts.at(-1)).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(s.sdk.calls.map((call) => call.method)).not.toContain('usage')
+  })
+
+  it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {
+    const configDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-cfg-'))
+    dirs.push(configDir)
+    await writeFile(
+      path.join(configDir, 'settings.json'),
+      JSON.stringify({
+        env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'magpie-token' },
+      }),
+      'utf8',
+    )
+    const s = await setup(
+      { CLAUDE_CONFIG_DIR: configDir },
+      {},
+      {
+        spawn: (options) => {
+          const child = new FakeChild()
+          if (options.args[0] === 'auth' && options.args[1] === 'status') {
+            queueMicrotask(() => {
+              child.stdout.emit(
+                'data',
+                Buffer.from(
+                  JSON.stringify({
+                    loggedIn: true,
+                    authMethod: 'oauth_token',
+                    apiProvider: 'firstParty',
+                    loginExpiresAt: null,
+                  }),
+                ),
+              )
+              child.emit('close', 0)
+            })
+          }
+          return child as never
+        },
+      },
+    )
+    // Fail temporary query initialization so readLimits falls back to `claude auth status --json`.
+    s.sdk.initError = () => new Error('temporary query failed')
+    const limits = await s.connection.readLimits?.()
+    expect(limits).toEqual([])
+    expect(s.accounts.at(-1)).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+  })
 })

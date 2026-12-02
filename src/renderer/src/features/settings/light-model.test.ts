@@ -688,9 +688,9 @@ describe('general.thinkingTranslationModel catalog, search keywords, and selecto
 
   it('registers in settings-catalog and matches English and Simplified Chinese search queries', async () => {
     expect(CATALOG['general.thinking-translation-model']).toEqual({
-      section: 'general',
+      section: 'agents',
       row: 'thinking-translation-model',
-      group: 'general.groups.sessions',
+      group: 'agents.groups.sessions',
       name: 'general.thinkingTranslationModel.name',
       description: 'general.thinkingTranslationModel.description',
       keywords: 'general.thinkingTranslationModel.keywords',

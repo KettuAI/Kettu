@@ -1463,11 +1463,24 @@ function newSessionView(
       : requestedHostId !== undefined
         ? requestedHostId
         : draft?.hostId
+  const nextProjectPath = projectPath ?? draft?.projectPath ?? s.projectPath
+  const draftHost = draft
+    ? draft.noProject
+      ? (draft.hostId ?? null)
+      : draft.projectPath
+        ? hostOfPath(draft.projectPath)
+        : (draft.hostId ?? null)
+    : undefined
+  const nextHost = kept
+    ? (hostId ?? null)
+    : nextProjectPath !== null
+      ? hostOfPath(nextProjectPath)
+      : (hostId ?? null)
   return {
     kind: 'new',
-    agentId: draft ? draft.agentId : agentId,
+    agentId: draft && draftHost === nextHost ? draft.agentId : agentId,
     noProject: kept,
-    projectPath: projectPath ?? draft?.projectPath ?? s.projectPath,
+    projectPath: nextProjectPath,
     ...(hostId !== undefined ? { hostId } : {}),
   }
 }
@@ -1480,7 +1493,17 @@ function chooseNewSession(change: {
   useViewStore.setState((s) => {
     const pane = newSessionPane(s.layout)
     if (!pane || pane.view.kind !== 'new') return s
-    const view: PaneView = { ...pane.view, ...change }
+    const prevHost = pane.view.noProject
+      ? (pane.view.hostId ?? null)
+      : pane.view.projectPath !== null
+        ? hostOfPath(pane.view.projectPath)
+        : (pane.view.hostId ?? null)
+    // Switching hosts resets the chosen agent so the new host's own default agent resolves cleanly.
+    const view: PaneView = {
+      ...pane.view,
+      ...change,
+      ...(change.hostId !== prevHost ? { agentId: null } : {}),
+    }
     const focused = pane.id === s.layout.focus
     return {
       ...withLayout(s, setPaneViewInLayout(s.layout, pane.id, view)),

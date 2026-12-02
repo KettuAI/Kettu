@@ -1,17 +1,32 @@
 // Recent project folders, kept in state/projects.json.
 
+import { randomUUID } from 'node:crypto'
 import { realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { NoProject, Project, ProjectRepository, SuggestedFolder } from '@shared/agent-host'
+import type {
+  NoProject,
+  Project,
+  ProjectAddRepositoryResult,
+  ProjectDeepScanProgress,
+  ProjectDeepScanResult,
+  ProjectRepository,
+  SuggestedFolder,
+} from '@shared/agent-host'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
-import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey } from './paths'
+import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'
 import {
+  DEEP_DISCOVERY_MAX_DEPTH,
+  DEEP_DISCOVERY_MAX_DIRS,
+  deepDiscoverRepositories,
+  gitEntry,
+  isInRepository,
   MAX_IGNORED_REPOSITORIES,
+  MAX_REMEMBERED_REPOSITORIES,
   normalizeRepositoryPath,
   ProjectRepositoryIndex,
   type ProjectScan,
@@ -63,6 +78,10 @@ export class Projects {
   private readonly realpath: (value: string) => Promise<string>
   private readonly isDirectory: (value: string) => Promise<boolean>
   private readonly repositories: ProjectRepositoryIndex
+  private readonly activeDeepScans = new Map<
+    string,
+    { scanId: string; controller: AbortController }
+  >()
 
   constructor(private readonly deps: ProjectsDeps) {
     this.now = deps.now ?? Date.now
@@ -99,16 +118,43 @@ export class Projects {
         seenIgnore.add(key)
         return [normalized]
       })
+      const seenRemembered = new Set<string>()
+      const rememberedRepositories = (record.rememberedRepositories ?? [])
+        .flatMap((raw) => {
+          if (typeof raw !== 'string') return []
+          const normalized = normalizeRepositoryPath(raw)
+          if (normalized !== null) {
+            const key = `rel:${this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized}`
+            if (seenRemembered.has(key)) return []
+            seenRemembered.add(key)
+            return [normalized]
+          }
+          if (
+            isAbsolutePath(raw, this.deps.platform) &&
+            folders.some((folder) => isInside(raw, folder, this.deps.platform))
+          ) {
+            const key = `abs:${this.key(raw)}`
+            if (seenRemembered.has(key)) return []
+            seenRemembered.add(key)
+            return [raw]
+          }
+          return []
+        })
+        .slice(0, MAX_REMEMBERED_REPOSITORIES)
       return {
         ...record,
         ...(folders.length > 0 ? { folders } : {}),
         ...(ignoreRepositories.length > 0 ? { ignoreRepositories } : {}),
+        ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),
       }
     })
     for (const record of this.records) {
       if (record.folders && record.folders.length === 0) delete record.folders
       if (record.ignoreRepositories && record.ignoreRepositories.length === 0) {
         delete record.ignoreRepositories
+      }
+      if (record.rememberedRepositories && record.rememberedRepositories.length === 0) {
+        delete record.rememberedRepositories
       }
     }
     this.noProjectPinnedAt = file.noProjectPinnedAt
@@ -143,7 +189,11 @@ export class Projects {
   }
 
   private scanRequest(record: ProjectRecord): ScanRequest {
-    return { ignore: record.ignoreRepositories ?? [], folders: record.folders ?? [] }
+    return {
+      ignore: record.ignoreRepositories ?? [],
+      folders: record.folders ?? [],
+      remembered: record.rememberedRepositories ?? [],
+    }
   }
 
   private repositoryField(record: ProjectRecord): {
@@ -174,7 +224,7 @@ export class Projects {
         ...missing(record.path),
       },
     ]
-    for (const relative of scan.discovery.repositories) {
+    for (const relative of [...scan.discovery.repositories, ...scan.remembered.inProject]) {
       const folder = api.join(record.path, ...relative.split('/'))
       const key = this.key(folder)
       if (seen.has(key)) continue
@@ -196,6 +246,17 @@ export class Projects {
         source: 'added',
         git: scan.addedInRepository.get(key) ?? false,
         ...missing(folder),
+      })
+    }
+    for (const folder of scan.remembered.inFolders) {
+      const key = this.key(folder)
+      if (seen.has(key)) continue
+      seen.add(key)
+      list.push({
+        path: folder,
+        name: folderName(folder, this.deps.platform),
+        source: 'added',
+        git: true,
       })
     }
     return list
@@ -251,23 +312,334 @@ export class Projects {
   }
 
   /**
-   * The project a repository found inside its folder belongs to. Only a found repository's own
-   * folder matches, never a folder inside it or a folder that is no repository.
+   * Runs an on-demand bounded deep repository scan inside `record.path` (up to 6 levels / 500
+   * directories by default), reports progress, and persists newly discovered deep repositories.
+   */
+  async deepScan(
+    record: ProjectRecord,
+    options?: {
+      scanId?: string
+      onProgress?: (progress: ProjectDeepScanProgress) => void
+      maxDepth?: number
+      maxDirs?: number
+    },
+  ): Promise<ProjectDeepScanResult> {
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const projectKey = this.key(record.path)
+    const scanId = options?.scanId?.trim() || randomUUID()
+    const maxDepth = options?.maxDepth ?? DEEP_DISCOVERY_MAX_DEPTH
+    const maxDirs = options?.maxDirs ?? DEEP_DISCOVERY_MAX_DIRS
+
+    // Abort any older in-flight deep scan for the same project before starting a fresh one.
+    const previous = this.activeDeepScans.get(projectKey)
+    if (previous) previous.controller.abort()
+    const controller = new AbortController()
+    this.activeDeepScans.set(projectKey, { scanId, controller })
+
+    let lastProgress: ProjectDeepScanProgress = {
+      path: record.path,
+      scanId,
+      scannedDirs: 0,
+      maxDirs,
+      foundCount: 0,
+      currentDepth: 0,
+      maxDepth,
+    }
+    const emit = (progress: ProjectDeepScanProgress): void => {
+      lastProgress = progress
+      options?.onProgress?.(progress)
+    }
+
+    try {
+      const discovery = await deepDiscoverRepositories(record.path, {
+        platform: this.deps.platform,
+        exec: this.deps.exec,
+        ignore: record.ignoreRepositories ?? [],
+        maxDepth,
+        maxDirs,
+        signal: controller.signal,
+        onProgress: (progress) =>
+          emit({
+            path: record.path,
+            scanId,
+            ...progress,
+          }),
+      })
+
+      if (discovery.cancelled) {
+        return {
+          project: this.toProject(record),
+          scannedDirs: discovery.scannedDirs,
+          maxDirs: discovery.maxDirs,
+          maxDepth: discovery.maxDepth,
+          added: [],
+          foundCount: 0,
+          truncated: false,
+          cancelled: true,
+        }
+      }
+
+      const beforeScan = await this.repositories.get(record.path, this.scanRequest(record))
+      const shallowKeys = new Set(
+        beforeScan.discovery.repositories.map((rel) =>
+          this.deps.platform === 'win32' ? rel.toLowerCase() : rel,
+        ),
+      )
+      const knownKeys = new Set([
+        ...shallowKeys,
+        ...beforeScan.remembered.inProject.map((rel) =>
+          this.deps.platform === 'win32' ? rel.toLowerCase() : rel,
+        ),
+      ])
+
+      const nextRemembered = [...(record.rememberedRepositories ?? [])]
+      const rememberedKeys = new Set(
+        nextRemembered.map((entry) => {
+          const normalized = normalizeRepositoryPath(entry)
+          if (normalized !== null) {
+            return `rel:${this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized}`
+          }
+          return `abs:${this.key(entry)}`
+        }),
+      )
+
+      const added: string[] = []
+      let mutated = false
+      let truncated = discovery.truncated
+
+      for (const relative of discovery.repositories) {
+        const relKey = this.deps.platform === 'win32' ? relative.toLowerCase() : relative
+        const isDeepOrUnlisted = relative.split('/').length > 2 || !shallowKeys.has(relKey)
+        if (isDeepOrUnlisted && !rememberedKeys.has(`rel:${relKey}`)) {
+          if (nextRemembered.length >= MAX_REMEMBERED_REPOSITORIES) {
+            truncated = true
+            break
+          }
+          rememberedKeys.add(`rel:${relKey}`)
+          nextRemembered.push(relative)
+          mutated = true
+        }
+        if (!knownKeys.has(relKey)) {
+          knownKeys.add(relKey)
+          added.push(api.join(record.path, ...relative.split('/')))
+        }
+      }
+
+      if (mutated) {
+        record.rememberedRepositories = nextRemembered
+        await this.repositories.rescan(record.path, this.scanRequest(record))
+        this.changed()
+      } else if (await this.repositories.rescan(record.path, this.scanRequest(record))) {
+        this.notify()
+      }
+
+      return {
+        project: this.toProject(record),
+        scannedDirs: discovery.scannedDirs,
+        maxDirs: discovery.maxDirs,
+        maxDepth: discovery.maxDepth,
+        added,
+        foundCount: discovery.repositories.length,
+        truncated,
+        cancelled: false,
+      }
+    } finally {
+      if (this.activeDeepScans.get(projectKey)?.scanId === scanId) {
+        this.activeDeepScans.delete(projectKey)
+      }
+      options?.onProgress?.({ ...lastProgress, done: true })
+    }
+  }
+
+  /** Cancels an active deep repository scan for `record`, optionally matching `scanId`. */
+  cancelDeepScan(record: ProjectRecord, scanId?: string): { cancelled: boolean } {
+    const projectKey = this.key(record.path)
+    const active = this.activeDeepScans.get(projectKey)
+    if (!active) return { cancelled: false }
+    if (scanId && active.scanId !== scanId) return { cancelled: false }
+    active.controller.abort()
+    return { cancelled: true }
+  }
+
+  /**
+   * Validates and persists a manually chosen Git repository located inside `record.path` or one
+   * of its associated `record.folders`. Enforces realpath containment and Git root verification.
+   */
+  async addRepository(
+    record: ProjectRecord,
+    repositoryPath: string,
+  ): Promise<ProjectAddRepositoryResult> {
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const canonicalRepo = await this.resolveDirectory(repositoryPath)
+    const canonicalPrimary = await canonicalizePath(
+      record.path,
+      this.deps.platform,
+      this.realpath,
+    ).catch(() => api.resolve(record.path))
+
+    if (samePath(canonicalRepo, canonicalPrimary, this.deps.platform)) {
+      if (!(await isInRepository(canonicalRepo, this.deps.platform))) {
+        throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+      }
+      if (await this.repositories.rescan(record.path, this.scanRequest(record))) this.notify()
+      return { project: this.toProject(record), repositoryPath: record.path, alreadyPresent: true }
+    }
+
+    if (isInside(canonicalRepo, canonicalPrimary, this.deps.platform)) {
+      const kind = await gitEntry(canonicalRepo)
+      if (kind === null) {
+        throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+      }
+      const relative = normalizeRepositoryPath(api.relative(canonicalPrimary, canonicalRepo))
+      if (relative === null) {
+        throw invalidParams(t('project.repositoryOutsideProject', { path: repositoryPath }))
+      }
+      const relKey = this.deps.platform === 'win32' ? relative.toLowerCase() : relative
+      const displayPath = api.join(record.path, ...relative.split('/'))
+
+      const beforeScan = await this.repositories.get(record.path, this.scanRequest(record))
+      const alreadyPresent =
+        beforeScan.discovery.repositories.some(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
+        ) ||
+        beforeScan.remembered.inProject.some(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
+        )
+
+      let mutated = false
+      // Restoring a previously ignored repository ensures the user's explicit selection appears immediately.
+      if (record.ignoreRepositories?.length) {
+        const keptIgnore = record.ignoreRepositories.filter(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) !== relKey,
+        )
+        if (keptIgnore.length !== record.ignoreRepositories.length) {
+          if (keptIgnore.length > 0) record.ignoreRepositories = keptIgnore
+          else delete record.ignoreRepositories
+          mutated = true
+        }
+      }
+
+      const coveredByShallow =
+        kind === 'directory' &&
+        relative.split('/').length <= 2 &&
+        beforeScan.discovery.repositories.some(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
+        )
+
+      const existingRemembered = record.rememberedRepositories ?? []
+      const alreadyRemembered = existingRemembered.some((entry) => {
+        const normalized = normalizeRepositoryPath(entry)
+        return (
+          normalized !== null &&
+          (this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized) === relKey
+        )
+      })
+
+      if (!coveredByShallow && !alreadyRemembered) {
+        if (existingRemembered.length >= MAX_REMEMBERED_REPOSITORIES) {
+          throw invalidParams(
+            t('project.tooManyRepositories', { max: MAX_REMEMBERED_REPOSITORIES }),
+          )
+        }
+        record.rememberedRepositories = [...existingRemembered, relative]
+        mutated = true
+      }
+
+      if (mutated) {
+        await this.repositories.rescan(record.path, this.scanRequest(record))
+        this.changed()
+      } else if (await this.repositories.rescan(record.path, this.scanRequest(record))) {
+        this.notify()
+      }
+      return {
+        project: this.toProject(record),
+        repositoryPath: displayPath,
+        alreadyPresent,
+      }
+    }
+
+    for (const folder of record.folders ?? []) {
+      const canonicalFolder = await canonicalizePath(
+        folder,
+        this.deps.platform,
+        this.realpath,
+      ).catch(() => api.resolve(folder))
+      if (samePath(canonicalRepo, canonicalFolder, this.deps.platform)) {
+        if (!(await isInRepository(canonicalRepo, this.deps.platform))) {
+          throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+        }
+        if (await this.repositories.rescan(record.path, this.scanRequest(record))) this.notify()
+        return { project: this.toProject(record), repositoryPath: folder, alreadyPresent: true }
+      }
+      if (!isInside(canonicalRepo, canonicalFolder, this.deps.platform)) continue
+      const kind = await gitEntry(canonicalRepo)
+      if (kind === null) {
+        throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+      }
+      const relInFolder = normalizeRepositoryPath(api.relative(canonicalFolder, canonicalRepo))
+      if (relInFolder === null) continue
+      const displayPath = api.join(folder, ...relInFolder.split('/'))
+      const targetKey = this.key(displayPath)
+
+      const beforeScan = await this.repositories.get(record.path, this.scanRequest(record))
+      const alreadyPresent = beforeScan.remembered.inFolders.some(
+        (entry) => this.key(entry) === targetKey,
+      )
+      const existingRemembered = record.rememberedRepositories ?? []
+      const alreadyRemembered = existingRemembered.some(
+        (entry) => isAbsolutePath(entry, this.deps.platform) && this.key(entry) === targetKey,
+      )
+
+      if (!alreadyRemembered) {
+        if (existingRemembered.length >= MAX_REMEMBERED_REPOSITORIES) {
+          throw invalidParams(
+            t('project.tooManyRepositories', { max: MAX_REMEMBERED_REPOSITORIES }),
+          )
+        }
+        record.rememberedRepositories = [...existingRemembered, displayPath]
+        await this.repositories.rescan(record.path, this.scanRequest(record))
+        this.changed()
+      } else if (await this.repositories.rescan(record.path, this.scanRequest(record))) {
+        this.notify()
+      }
+
+      return {
+        project: this.toProject(record),
+        repositoryPath: displayPath,
+        alreadyPresent,
+      }
+    }
+
+    throw invalidParams(t('project.repositoryOutsideProject', { path: repositoryPath }))
+  }
+
+  /**
+   * The project a repository found inside its folder belongs to. Only a found or remembered
+   * repository's own folder matches, never a subfolder inside it or a folder that is no repository.
    */
   async matchRepository(value: string): Promise<ProjectRecord | undefined> {
     if (!isAbsolutePath(value, this.deps.platform)) return undefined
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
     const key = this.key(value)
     for (const record of this.records) {
-      if (!isInside(value, record.path, this.deps.platform)) continue
-      // Repositories are looked for two levels down at most.
-      const depth = api.relative(record.path, value).split(/[\\/]/).length
-      if (depth > 2) continue
-      const scan = await this.repositories.get(record.path, this.scanRequest(record))
-      const found = scan.discovery.repositories.some(
-        (relative) => this.key(api.join(record.path, ...relative.split('/'))) === key,
-      )
-      if (found) return record
+      const hasRemembered = (record.rememberedRepositories?.length ?? 0) > 0
+      if (isInside(value, record.path, this.deps.platform)) {
+        const depth = api.relative(record.path, value).split(/[\\/]/).length
+        if (depth > 2 && !hasRemembered) continue
+        const scan = await this.repositories.get(record.path, this.scanRequest(record))
+        const found = [...scan.discovery.repositories, ...scan.remembered.inProject].some(
+          (relative) => this.key(api.join(record.path, ...relative.split('/'))) === key,
+        )
+        if (found) return record
+        continue
+      }
+      if (
+        hasRemembered &&
+        record.folders?.some((folder) => isInside(value, folder, this.deps.platform))
+      ) {
+        const scan = await this.repositories.get(record.path, this.scanRequest(record))
+        if (scan.remembered.inFolders.some((folder) => this.key(folder) === key)) return record
+      }
     }
     return undefined
   }
@@ -332,8 +704,11 @@ export class Projects {
       for (const folder of this.foldersOf(record)) add(folder)
       const scan = this.repositories.peek(record.path, this.scanRequest(record))
       if (!scan) continue
-      for (const relative of scan.discovery.repositories) {
+      for (const relative of [...scan.discovery.repositories, ...scan.remembered.inProject]) {
         add(api.join(record.path, ...relative.split('/')))
+      }
+      for (const folder of scan.remembered.inFolders) {
+        add(folder)
       }
     }
     return [...out.values()]
@@ -547,6 +922,18 @@ export class Projects {
       }
       if (nextFolders.length > 0) record.folders = nextFolders
       else delete record.folders
+      // Drop remembered absolute repositories whose owning added folder was removed.
+      if (record.rememberedRepositories?.length) {
+        const keptRemembered = record.rememberedRepositories.filter((entry) => {
+          if (normalizeRepositoryPath(entry) !== null) return true
+          return (
+            isAbsolutePath(entry, this.deps.platform) &&
+            nextFolders.some((folder) => isInside(entry, folder, this.deps.platform))
+          )
+        })
+        if (keptRemembered.length > 0) record.rememberedRepositories = keptRemembered
+        else delete record.rememberedRepositories
+      }
     }
 
     if (nextIgnore !== undefined) {
@@ -593,6 +980,7 @@ export class Projects {
   }
 
   remove(record: ProjectRecord): void {
+    this.cancelDeepScan(record)
     this.records = this.records.filter((item) => item !== record)
     this.repositories.forget(record.path)
     for (const folder of this.foldersOf(record)) {
@@ -679,6 +1067,9 @@ export class Projects {
         ...(record.ignoreRepositories
           ? { ignoreRepositories: [...record.ignoreRepositories] }
           : {}),
+        ...(record.rememberedRepositories
+          ? { rememberedRepositories: [...record.rememberedRepositories] }
+          : {}),
       })),
       ...(this.noProjectPinnedAt === undefined
         ? {}
@@ -697,8 +1088,10 @@ export class Projects {
     return this.deps.file.flush()
   }
 
-  /** Stops watching the projects' folders. */
+  /** Stops watching the projects' folders and cancels any in-flight deep scans. */
   dispose(): void {
+    for (const active of this.activeDeepScans.values()) active.controller.abort()
+    this.activeDeepScans.clear()
     this.repositories.dispose()
   }
 }

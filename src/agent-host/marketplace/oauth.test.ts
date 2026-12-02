@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import {
   browserLogin,
+  clientAuthMethod,
   detectSignIn,
   deviceLogin,
   isCancelled,
@@ -47,6 +48,7 @@ const PRM = 'https://mcp.example.com/.well-known/oauth-protected-resource/mcp'
 function authorizationServer(
   options: {
     pkce?: boolean
+    tokenEndpointAuthMethods?: string[]
     registerResponse?: (registration: Record<string, unknown>) => Response
   } = {},
 ) {
@@ -54,6 +56,7 @@ function authorizationServer(
     registration: null as Record<string, unknown> | null,
     challenge: '',
     tokens: [] as URLSearchParams[],
+    tokenAuthHeaders: [] as (string | null)[],
   }
   const { fetcher, calls } = fakeFetch({
     [`POST ${MCP}`]: () =>
@@ -71,7 +74,7 @@ function authorizationServer(
         registration_endpoint: `${AS}/register`,
         response_types_supported: ['code'],
         grant_types_supported: ['authorization_code', 'refresh_token'],
-        token_endpoint_auth_methods_supported: ['none'],
+        token_endpoint_auth_methods_supported: options.tokenEndpointAuthMethods ?? ['none'],
         ...(options.pkce === false ? {} : { code_challenge_methods_supported: ['S256'] }),
       }),
     [`POST ${AS}/register`]: (_, init) => {
@@ -82,6 +85,7 @@ function authorizationServer(
     [`POST ${AS}/token`]: (_, init) => {
       const form = new URLSearchParams(String(init.body))
       seen.tokens.push(form)
+      seen.tokenAuthHeaders.push(new Headers(init.headers).get('authorization'))
       if (form.get('grant_type') === 'refresh_token') {
         return form.get('refresh_token') === 'refresh-1'
           ? json({ access_token: 'access-2', token_type: 'Bearer', expires_in: 3600 })
@@ -341,6 +345,74 @@ describe('browserLogin', () => {
     await expect(
       browserLogin({ url: MCP, probe: { kind: 'oauth' }, fetch: fetcher, now: () => 0 }),
     ).rejects.toThrow(/unsupported redirect_uri/)
+  })
+
+  it('negotiates token_endpoint_auth_method from authorization server metadata', async () => {
+    expect(clientAuthMethod(undefined)).toBe('none')
+    expect(clientAuthMethod([])).toBe('none')
+    expect(clientAuthMethod(['client_secret_basic', 'none'])).toBe('none')
+    expect(clientAuthMethod(['client_secret_basic', 'client_secret_post'])).toBe(
+      'client_secret_basic',
+    )
+    expect(clientAuthMethod(['client_secret_post'])).toBe('client_secret_post')
+
+    const { fetcher, seen } = authorizationServer({
+      tokenEndpointAuthMethods: ['client_secret_basic', 'client_secret_post'],
+      registerResponse: (registration) =>
+        json(
+          {
+            ...registration,
+            client_id: 'kettu-client',
+            client_secret: 'kettu-secret',
+          },
+          201,
+        ),
+    })
+    const asked = await probe(MCP, {}, fetcher)
+    if (asked.kind !== 'oauth') throw new Error('expected a sign-in')
+    const login = await browserLogin({ url: MCP, probe: asked, fetch: fetcher, now: () => 3_000 })
+    expect(seen.registration?.token_endpoint_auth_method).toBe('client_secret_basic')
+    const page = new URL(login.url)
+    seen.challenge = page.searchParams.get('code_challenge')!
+    const redirect = page.searchParams.get('redirect_uri')!
+    const back = await fetch(`${redirect}?code=the-code&state=${page.searchParams.get('state')}`)
+    expect(back.status).toBe(200)
+    const sign = await login.done
+    expect(sign.client).toEqual({ client_id: 'kettu-client', client_secret: 'kettu-secret' })
+    expect(seen.tokenAuthHeaders[0]).toBe(
+      `Basic ${Buffer.from('kettu-client:kettu-secret').toString('base64')}`,
+    )
+  })
+
+  it('maps plain-text HTTP 403 client registration rejections to a clear localized error', async () => {
+    const { fetcher } = authorizationServer({
+      registerResponse: () =>
+        new Response('Forbidden', {
+          status: 403,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }),
+    })
+    const error = await browserLogin({
+      url: MCP,
+      probe: { kind: 'oauth' },
+      fetch: fetcher,
+      now: () => 0,
+    }).catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(Error)
+    const message = (error as Error).message
+    expect(message).toContain('auth.example.com')
+    expect(message).toContain('403')
+    expect(message).not.toContain('Unexpected token')
+  })
+
+  it('preserves explicit OAuth error_description on HTTP 403 registration responses', async () => {
+    const { fetcher } = authorizationServer({
+      registerResponse: () =>
+        json({ error: 'access_denied', error_description: 'workspace policy blocked client' }, 403),
+    })
+    await expect(
+      browserLogin({ url: MCP, probe: { kind: 'oauth' }, fetch: fetcher, now: () => 0 }),
+    ).rejects.toThrow(/workspace policy blocked client/)
   })
 })
 

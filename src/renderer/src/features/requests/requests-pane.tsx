@@ -48,6 +48,7 @@ import { foldLines } from '@renderer/features/session/markdown/code-meta'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import {
   bytes,
   clockTime,
@@ -350,6 +351,7 @@ function AcpBody({
   onToggle: (id: string) => void
 }) {
   const { t } = useTranslation('requests')
+  const tokenUnit = useTokenUnit()
   const rows = turns.flatMap((turn) => turn.requests.map((request) => ({ turn, request })))
   const count = (parts: RequestPart[]) => parts.reduce((sum, p) => sum + (p.count ?? 1), 0)
   const tools = (request: ModelRequest) =>
@@ -380,7 +382,7 @@ function AcpBody({
         {cell(t('acp.messages'), exactCount(all.reduce((sum, r) => sum + r.records, 0)))}
         {cell(t('acp.tools'), exactCount(all.reduce((sum, r) => sum + tools(r), 0)))}
         {cell(t('acp.took'), spent > 0 ? shortDuration(spent) : null)}
-        {cell(t('acp.tokens'), usedTokens === null ? null : tokens(usedTokens))}
+        {cell(t('acp.tokens'), usedTokens === null ? null : tokens(usedTokens, tokenUnit))}
       </div>
       <div className="kr-table-wrap">
         <div className="kr-cols" aria-hidden>
@@ -513,6 +515,7 @@ function Totals({
   requests: number | null
 }) {
   const { t } = useTranslation('requests')
+  const tokenUnit = useTokenUnit()
   const totals = sessionTokens(recorded, session)
   const input = totals ? inputTotal(totals) : null
   const hit = totals ? cacheHitShare(totals) : null
@@ -525,11 +528,14 @@ function Totals({
   return (
     <div className="kr-totals">
       {cell(t('totals.requests'), requests === null ? null : exactCount(requests))}
-      {cell(t('totals.input'), input === null ? null : tokens(input))}
+      {cell(t('totals.input'), input === null ? null : tokens(input, tokenUnit))}
       {cell(t('totals.cached'), hit === null ? null : share(hit))}
-      {cell(t('totals.output'), totals?.output == null ? null : tokens(totals.output))}
+      {cell(t('totals.output'), totals?.output == null ? null : tokens(totals.output, tokenUnit))}
       {source === 'codex' ? (
-        cell(t('totals.reasoning'), totals?.reasoning == null ? null : tokens(totals.reasoning))
+        cell(
+          t('totals.reasoning'),
+          totals?.reasoning == null ? null : tokens(totals.reasoning, tokenUnit),
+        )
       ) : costUsd !== null ? (
         <Tooltip>
           <TooltipTrigger
@@ -568,6 +574,7 @@ function SystemRow({
   onToggle: () => void
 }) {
   const { t } = useTranslation('requests')
+  const tokenUnit = useTokenUnit()
   // Codex keeps its instructions, not a system prompt.
   const instructions = system.kind === 'instructions'
   const chars = system.blocks.reduce((sum, block) => sum + block.chars, 0)
@@ -583,7 +590,7 @@ function SystemRow({
             {[
               t('system.line', {
                 blocks: system.blocks.length,
-                chars: tokens(chars),
+                chars: tokens(chars, tokenUnit),
                 tools: system.toolCount ?? 0,
               }),
               system.changes.length > 0 && t('system.changed', { count: system.changes.length }),
@@ -609,7 +616,7 @@ function SystemRow({
                 icon={Layers01Icon}
                 label={String(i + 1)}
                 text={block.preview}
-                size={t('system.chars', { chars: tokens(block.chars) })}
+                size={t('system.chars', { chars: tokens(block.chars, tokenUnit) })}
               />
             ))}
           </Section>
@@ -737,6 +744,7 @@ function RequestRow({
   onToggle: () => void
 }) {
   const { t } = useTranslation('requests')
+  const tokenUnit = useTokenUnit()
   const running = request.status === 'running'
   const failed = request.status === 'failed'
   const shown = shownTokens(request, live)
@@ -771,9 +779,14 @@ function RequestRow({
           )}
           {request.actions.length > 0 && <ActionSummary actions={request.actions} />}
         </span>
-        <span className="kr-num tabular">{input === null ? '—' : tokens(input)}</span>
-        <span className="kr-num tabular">
-          {running ? '…' : shown.output === null ? '—' : tokens(shown.output)}
+        <span className="kr-num tabular" title={input === null ? undefined : exactCount(input)}>
+          {input === null ? '—' : tokens(input, tokenUnit)}
+        </span>
+        <span
+          className="kr-num tabular"
+          title={running || shown.output === null ? undefined : exactCount(shown.output)}
+        >
+          {running ? '…' : shown.output === null ? '—' : tokens(shown.output, tokenUnit)}
         </span>
         <span className={cn('kr-num tabular', hitTone(hit))}>
           {hit === null ? '—' : share(hit)}

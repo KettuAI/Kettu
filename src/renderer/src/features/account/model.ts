@@ -2,9 +2,10 @@ import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
+import { windowParts } from '@shared/plan-limits'
 import { planName } from '@shared/session-groups'
 import type { UpdateItem } from '@renderer/features/updates/card-model'
-import { limitLevel, type LimitLevel } from '@renderer/lib/plan-limit'
+import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
 import type { AccountAgent, CardResets } from '@renderer/lib/plan-readings'
 import { THIS_COMPUTER } from '@renderer/stores/view'
 
@@ -34,7 +35,7 @@ export function identityOf(status: AccountStatus | null): Identity {
   }
 }
 
-/** The windows a card draws as rings, from the innermost. */
+/** The windows a card draws as rings, ordered from shortest to longest. */
 const RING_WINDOWS = ['five_hour', 'seven_day', 'monthly'] as const
 export type RingWindow = (typeof RING_WINDOWS)[number]
 
@@ -75,7 +76,7 @@ export interface PlanCard {
   name: string
   /** The plan without its brand, such as "Ultra"; null when it is unknown. */
   tier: string | null
-  /** Innermost first. */
+  /** Display order, outermost ring first. */
   windows: CardWindow[]
   /** Every window and the plan, for the card's details. */
   limits: PlanLimit[]
@@ -99,18 +100,28 @@ function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {
     const id = scoped ? limit.window : window
     if (rings.some((ring) => ring.id === id)) continue
     const stale = limit.resetsAt !== null && limit.resetsAt <= now
+    const model = scoped
+      ? (windowParts(limit).scope ??
+        /^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ??
+        limit.label)
+      : null
     rings.push({
       id,
       window,
-      model: scoped ? (/^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ?? limit.label) : null,
+      model,
       percent: stale ? 0 : Math.round(limit.usedPercent),
       level: stale ? 'ok' : limitLevel(limit),
       ...(limit.amount ? { amount: limit.amount } : {}),
     })
   }
-  // A window for one model sits inside the ring of the same length it narrows.
-  const rank = (ring: CardWindow) => RING_WINDOWS.indexOf(ring.window) * 2 + (ring.model ? 0 : 1)
-  return rings.sort((a, b) => rank(a) - rank(b))
+  return orderPlanWindows(
+    rings.map((ring) => ({
+      item: ring,
+      scope: ring.model,
+      length: RING_WINDOWS.indexOf(ring.window),
+      perModel: ring.model !== null,
+    })),
+  )
 }
 
 const MAX_PLAN = /^(.*\b)max(?:\s+(\d+x))?$/i

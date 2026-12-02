@@ -850,11 +850,15 @@
     "proxy": {
       "name": "代理",
       "description": "用于智能体、npx 和更新。",
-      "keywords": "代理 网络 proxy http https network",
+      "keywords": "代理 网络 浏览器 内置浏览器 proxy http https network browser",
       "useEnvironment": "使用环境变量",
       "custom": "自定义",
       "url": "URL",
       "noProxyFor": "不使用代理的地址",
+      "applyToBrowser": {
+        "name": "应用到内置浏览器",
+        "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。"
+      },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
       "environmentNote": "在填入 URL 之前，仍使用环境变量中的代理。"
     },
@@ -967,7 +971,8 @@
     },
     "groups": {
       "list": "这台电脑上的",
-      "list_web": "{{host}} 上的"
+      "list_web": "{{host}} 上的",
+      "sessions": "会话与运行"
     },
     "plan": "套餐",
     "loginMethod": "登录方式",
@@ -1484,6 +1489,19 @@
       "steps": {
         "name": "同时进行的步骤",
         "description": "这台电脑上所有需求合起来算。一条需求最多同时做 3 步，多的排队。你自己的会话不算。"
+      },
+      "defaultStepAgent": {
+        "name": "步骤默认智能体",
+        "description": "作用于工作流中未显式固定节点的步骤。已固定智能体或角色的步骤仍优先按节点配置执行。",
+        "keywords": "工作流 步骤 默认 智能体 模型 自动挑选 Auto 跟随发起会话 固定指定 主会话 workflow step default agent model auto session pinned",
+        "auto": "自动挑选（Auto）",
+        "autoHint": "按下方允许列表由智能体自动分配",
+        "session": "跟随发起会话",
+        "sessionHint": "统一沿用主会话的智能体、模型与思考深度",
+        "pinned": "固定指定",
+        "noStepAgents": "没有可用的 Claude Code、Codex 或 Pi 智能体",
+        "unavailableAgent": "{{agent}} 不可用，将回退到自动挑选",
+        "unavailableModel": "{{agent}} 上没有 {{model}}，将回退到自动挑选"
       },
       "auto": {
         "group": "Auto 能选的智能体",
@@ -2757,6 +2775,15 @@
       "description": "登录同一个 Kettu 账号的设备能看到这台电脑并请求连接，每一台仍要你在这里同意。",
       "description_web": "登录同一个 Kettu 账号的设备能看到 {{host}} 并请求连接，每一台仍要在 {{host}} 上同意。",
       "keywords": "发现 找到 账号 设备 连接 配对 discover"
+    },
+    "preventSleep": {
+      "name": "防止系统空闲休眠",
+      "description": "开启远程访问时防止这台电脑在锁屏或空闲后休眠断网；关闭远程访问或退出应用后自动恢复。",
+      "description_web": "开启远程访问时防止 {{host}} 在锁屏或空闲后休眠断网；关闭远程访问或退出应用后自动恢复。",
+      "off": "关闭",
+      "ac": "仅接通电源时",
+      "always": "始终",
+      "keywords": "休眠 睡眠 锁屏 唤醒 电源 电池 不断网 prevent sleep awake battery power lock"
     },
     "discovery": {
       "title": "要添加这台设备吗？",

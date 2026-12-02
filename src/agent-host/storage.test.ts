@@ -836,6 +836,26 @@ describe('the host files', () => {
   it('validates projects', async () => {
     const project = { path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 2 }
     expect(parseProjectsFile({ projects: [project] })).toEqual({ version: 1, projects: [project] })
+    expect(
+      parseProjectsFile({
+        projects: [
+          {
+            ...project,
+            ignoreRepositories: ['vendor/pkg', '', 'vendor/pkg', 42],
+            rememberedRepositories: ['packages/nested/deep', '', 'packages/nested/deep', null],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [
+        {
+          ...project,
+          ignoreRepositories: ['vendor/pkg'],
+          rememberedRepositories: ['packages/nested/deep'],
+        },
+      ],
+    })
     expect(parseProjectsFile({ projects: [{ ...project, addedAt: -1 }] })).toBe(
       'project 0 is malformed',
     )

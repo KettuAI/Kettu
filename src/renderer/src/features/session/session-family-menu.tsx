@@ -20,6 +20,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { exactCount, money, shortAgo, tokens } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -253,6 +254,7 @@ export function SessionFamilyPopoverContent({
   initialFilterQuery?: string
 }) {
   const { t } = useTranslation('session')
+  const tokenUnit = useTokenUnit()
   const finishedPanelId = useId()
   const [finishedExpanded, setFinishedExpanded] = useState(initialFinishedExpanded)
   const [filterQuery, setFilterQuery] = useState(initialFilterQuery)
@@ -350,13 +352,17 @@ export function SessionFamilyPopoverContent({
                 <span className="ks-family__tag">{t('sessionFamily.usage.partial')}</span>
               )}
             </div>
-            <div className="ks-family__metric-value tabular" data-testid="family-total-tokens">
+            <div
+              className="ks-family__metric-value tabular"
+              data-testid="family-total-tokens"
+              title={rollup.tokens.total !== null ? exactCount(rollup.tokens.total) : undefined}
+            >
               {rollup.loadingCount > 0 && rollup.tokens.total === null ? (
                 <span className="ks-family__loading">
                   <Spinner className="size-3" />
                 </span>
               ) : rollup.tokens.total !== null ? (
-                tokens(rollup.tokens.total)
+                tokens(rollup.tokens.total, tokenUnit)
               ) : (
                 <span className="ks-family__unavailable">
                   {t('sessionFamily.usage.unavailable')}
@@ -366,8 +372,8 @@ export function SessionFamilyPopoverContent({
             {rollup.tokens.input !== null && rollup.tokens.output !== null && (
               <div className="ks-family__metric-sub tabular">
                 {t('sessionFamily.usage.ioSummary', {
-                  input: tokens(rollup.tokens.input),
-                  output: tokens(rollup.tokens.output),
+                  input: tokens(rollup.tokens.input, tokenUnit),
+                  output: tokens(rollup.tokens.output, tokenUnit),
                 })}
               </div>
             )}
@@ -675,6 +681,7 @@ function FamilyMemberRow({
   onSelect: () => void
 }) {
   const { t } = useTranslation('session')
+  const tokenUnit = useTokenUnit()
   const { summary, depth, isRoot, isCurrent, status } = member
   const title = sessionTitle(summary)
   const isSubagent = summary.origin === 'subagent'
@@ -775,7 +782,7 @@ function FamilyMemberRow({
               <>
                 <span className="ks-family__usage-primary">
                   {tokOk && usageState.usage?.tokens ? (
-                    tokens(usageState.usage.tokens.total)
+                    tokens(usageState.usage.tokens.total, tokenUnit)
                   ) : (
                     <span className="ks-family__usage-missing">
                       {t('sessionFamily.usage.noTokensShort')}

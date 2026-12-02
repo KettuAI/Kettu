@@ -63,6 +63,8 @@
     "first": "第一步",
     "taskPin": "这条需求固定的",
     "workflowPin": "工作流上固定的",
+    "defaultSession": "跟随发起会话",
+    "defaultPinned": "步骤默认智能体",
     "agent": "{{step}} 选的",
     "previous": "沿用第 {{n}} 轮",
     "previousAny": "沿用上一轮",

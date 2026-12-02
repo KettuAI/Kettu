@@ -452,8 +452,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         admin('sshVault.importServers', { candidates, options }),
       queryAudit: (query) => admin('sshVault.queryAudit', { query }),
       exportAudit: () => admin('sshVault.exportAudit'),
-      onChanged: (listener) =>
-        adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
+      onChanged: (listener) => adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
     },
     remote: {
       status: () => admin('remote.status'),
@@ -558,6 +557,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           activeProjects(useProjectsStore.getState().projects)[0]?.path ?? null,
         )
       },
+      chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseTokenFile: async () => {
         const file = await new Promise<File | null>((resolve) => {

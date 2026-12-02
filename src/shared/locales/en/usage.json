@@ -351,11 +351,11 @@
   },
   "settings": {
     "title": "Usage",
-    "description": "What the Usage page counts, and what the sidebar shows of it.",
+    "description": "What the Usage page counts, and how usage figures are displayed.",
     "groups": {
       "sources": "Count from",
       "logs": "Logs",
-      "display": "Sidebar",
+      "display": "Display",
       "danger": "Danger zone"
     },
     "fromComputer": {
@@ -384,6 +384,13 @@
       "cost": "Today’s estimated cost",
       "limit": "Tightest plan limit",
       "off": "Nothing"
+    },
+    "tokenUnit": {
+      "name": "Token unit",
+      "description": "How compact token and usage counts are abbreviated across Usage, the sidebar and sessions. Hovering always shows the exact count.",
+      "keywords": "token unit compact K M B thousand million billion wan yi format abbreviation",
+      "locale": "Follow language",
+      "kmb": "K / M / B"
     },
     "clear": {
       "name": "Clear Kettu’s record",

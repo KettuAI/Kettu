@@ -5034,6 +5034,8 @@ export class SessionManager {
     /** Optional extra config options (e.g. resolved speed tier). */
     options?: Record<string, string | boolean>
     worktree: boolean
+    /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
+    registerProject?: boolean
     bot: BotSessionRef
   }): Promise<{ sessionId: string; branch: string | null }> {
     const { agents, projects, scratch } = this.deps
@@ -5042,7 +5044,9 @@ export class SessionManager {
     }
     agents.assertEnabled(params.agentId)
     const projectPath = await projects.resolveDirectory(params.projectPath)
-    if (!scratch.contains(projectPath)) await projects.add(projectPath)
+    if (!scratch.contains(projectPath) && params.registerProject !== false) {
+      await projects.add(projectPath)
+    }
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (params.worktree && !scratch.contains(projectPath) && this.deps.worktrees) {
@@ -8418,6 +8422,8 @@ export class SessionManager {
       permissionMode?: WorkflowPermissionMode | null
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
+      /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
+      registerProject?: boolean
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
       remoteStartedBy?: RemoteStarterRef
     },
@@ -8476,7 +8482,9 @@ export class SessionManager {
         throw invalidParams(t('session.subSessionProject'))
       }
     }
-    if (!scratch.contains(projectPath)) await projects.add(projectPath)
+    if (!scratch.contains(projectPath) && params.registerProject !== false) {
+      await projects.add(projectPath)
+    }
     const projectOwner =
       params.parentId !== undefined
         ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
@@ -18772,6 +18780,28 @@ export class SessionManager {
     return latestTurnReply(stored.entries.map((item) => item.entry))
   }
 
+  /**
+   * Waits for an active turn on `sessionId` to settle, up to `timeoutMs`, returning immediately
+   * when no turn is currently running.
+   */
+  async waitForTurnIdle(sessionId: string, timeoutMs = 15_000): Promise<void> {
+    const live = this.live.get(sessionId)
+    const activeTurn = live?.turn && !live.turn.ended ? live.turn : null
+    if (!activeTurn || timeoutMs <= 0) return
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve()
+      }
+      const timer = setTimeout(done, timeoutMs)
+      timer.unref?.()
+      activeTurn.ends.push(done)
+    })
+  }
+
   /** A session's agent's display name, for the notice an archive leaves. */
   agentName(sessionId: string): string {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
@@ -20233,6 +20263,14 @@ export class SessionManager {
       },
     }
     await this.deliverReport(params.originSessionId, text, from)
+  }
+
+  /**
+   * Delivers a finished workflow task's final step outcomes and replies back to the originating
+   * session over the independent inter-session report channel.
+   */
+  async deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
+    await this.deliverReport(sessionId, text, from)
   }
 
   /**

@@ -20,8 +20,10 @@ import {
   MAX_FONT_FAMILY_CHARS,
   type UserFontRole,
   NEW_SESSION_LISTS,
+  REMOTE_PREVENT_SLEEP_MODES,
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
+  TOKEN_UNITS,
   ZOOM_LEVELS,
   type SidebarPage,
   type SettingsFile,
@@ -401,12 +403,12 @@ const ENTRIES = {
     ),
   },
   'general.default-agent': {
-    section: 'general',
+    section: 'agents',
     row: 'default-agent',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.defaultAgent.name',
     description: 'general.defaultAgent.description',
-    part: 'desktop',
+    part: 'host',
     access: 'change',
     kind: 'choice',
     options: (ctx) => [
@@ -456,9 +458,9 @@ const ENTRIES = {
     ...flag('general', 'confirmQuitWhileRunning', (file) => file.general.confirmQuitWhileRunning),
   },
   'general.session-titles': {
-    section: 'general',
+    section: 'agents',
     row: 'session-titles',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.sessionTitles.name',
     description: 'general.sessionTitles.description',
     keywords: 'general.sessionTitles.keywords',
@@ -467,9 +469,9 @@ const ENTRIES = {
     ...flag('general', 'sessionTitles', (file) => file.general.sessionTitles),
   },
   'general.continue-after-limit': {
-    section: 'general',
+    section: 'agents',
     row: 'continue-after-limit',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.continueAfterLimit.name',
     description: 'general.continueAfterLimit.description',
     keywords: 'general.continueAfterLimit.keywords',
@@ -478,9 +480,9 @@ const ENTRIES = {
     ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
   },
   'general.prompt-suggestions': {
-    section: 'general',
+    section: 'agents',
     row: 'prompt-suggestions',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.promptSuggestions.name',
     description: 'general.promptSuggestions.description',
     keywords: 'general.promptSuggestions.keywords',
@@ -489,9 +491,9 @@ const ENTRIES = {
     ...flag('general', 'promptSuggestions', (file) => file.general.promptSuggestions),
   },
   'general.agent-passwords': {
-    section: 'general',
+    section: 'agents',
     row: 'agent-passwords',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.agentPasswords.name',
     description: 'general.agentPasswords.description',
     keywords: 'general.agentPasswords.keywords',
@@ -501,9 +503,9 @@ const ENTRIES = {
     ...flag('general', 'agentPasswords', (file) => file.general.agentPasswords),
   },
   'general.light-model': {
-    section: 'general',
+    section: 'agents',
     row: 'light-model',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.lightModel.name',
     description: 'general.lightModel.description',
     keywords: 'general.lightModel.keywords',
@@ -511,9 +513,9 @@ const ENTRIES = {
     kind: 'info',
   },
   'general.thinking-translation-model': {
-    section: 'general',
+    section: 'agents',
     row: 'thinking-translation-model',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.thinkingTranslationModel.name',
     description: 'general.thinkingTranslationModel.description',
     keywords: 'general.thinkingTranslationModel.keywords',
@@ -1594,6 +1596,16 @@ const ENTRIES = {
       WORKING_STEP_LIMITS.map((n) => ({ value: n, label: { text: String(n) } })),
     ),
   },
+  'agents.workflow-default-step-agent': {
+    section: 'agents',
+    row: 'workflow-default-step-agent',
+    group: 'agents.workflow.group',
+    name: 'agents.workflow.defaultStepAgent.name',
+    description: 'agents.workflow.defaultStepAgent.description',
+    keywords: 'agents.workflow.defaultStepAgent.keywords',
+    part: 'host',
+    kind: 'info',
+  },
   'agents.bots-manage': {
     section: 'agents',
     row: 'bots-manage',
@@ -1740,6 +1752,22 @@ const ENTRIES = {
       'sidebar',
       (file) => file.usage.sidebar,
       choices(['today', 'cost', 'limit', 'off'], (end) => `usage:settings.sidebar.${end}`),
+    ),
+  },
+  'usage.token-unit': {
+    section: 'usage',
+    row: 'token-unit',
+    group: 'usage:settings.groups.display',
+    name: 'usage:settings.tokenUnit.name',
+    description: 'usage:settings.tokenUnit.description',
+    keywords: 'usage:settings.tokenUnit.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'usage',
+      'tokenUnit',
+      (file) => file.usage.tokenUnit,
+      choices(TOKEN_UNITS, (unit) => `usage:settings.tokenUnit.${unit}`),
     ),
   },
   'usage.clear-record': {
@@ -1969,6 +1997,21 @@ const ENTRIES = {
     get: (file) => file.remote.name,
     patch: (value) => ({ remote: { name: value === '' || value === null ? null : String(value) } }),
   },
+  'remote.prevent-sleep': {
+    section: 'remote',
+    row: 'prevent-sleep',
+    name: 'remote.preventSleep.name',
+    description: 'remote.preventSleep.description',
+    keywords: 'remote.preventSleep.keywords',
+    part: 'host',
+    access: 'change',
+    ...pick(
+      'remote',
+      'preventSleep',
+      (file) => file.remote.preventSleep,
+      choices(REMOTE_PREVENT_SLEEP_MODES, (mode) => `remote.preventSleep.${mode}`),
+    ),
+  },
   'remote.devices': {
     section: 'remote',
     row: 'add-device',
@@ -2156,7 +2199,15 @@ const ENTRIES = {
       const url = typeof value === 'string' ? value.trim() : ''
       if (url === '') return { proxy: { mode: 'environment' } }
       const noProxy = file.proxy.mode === 'custom' ? file.proxy.noProxy : ''
-      return { proxy: { mode: 'custom', url, noProxy } }
+      const applyToBrowser = file.proxy.mode === 'custom' && file.proxy.applyToBrowser === true
+      return {
+        proxy: {
+          mode: 'custom',
+          url,
+          noProxy,
+          ...(applyToBrowser ? { applyToBrowser: true } : {}),
+        },
+      }
     },
   },
   'advanced.report': {

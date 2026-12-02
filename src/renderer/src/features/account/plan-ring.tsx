@@ -256,8 +256,7 @@ export function PlanRing() {
   } else {
     label = t('sidebar:account.ring', {
       account: accountLabel,
-      windows: [...windows]
-        .reverse()
+      windows: windows
         .map((w) =>
           t(view === 'left' ? 'sidebar:account.ringWindowLeft' : 'sidebar:account.ringWindow', {
             window: windowShort({ kind: w.window, count: null, scope: w.model }),
@@ -296,7 +295,7 @@ export function PlanRing() {
             <span className="tabular text-small text-secondary">{balanceText(balance, units)}</span>
           ) : (
             <PlanRings
-              rings={windows.map((w) => ({
+              rings={[...windows].reverse().map((w) => ({
                 id: w.id,
                 percent: shownPercent(w.percent, view),
                 level: w.level,

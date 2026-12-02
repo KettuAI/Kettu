@@ -129,6 +129,35 @@ describe('sessionMenuGroups copySessionId item', () => {
       'copySessionId',
     )
   })
+
+  it('treats workflow task step sessions as nested rows with copy/export/delete actions but no pin, archive, or fork', () => {
+    const taskStep = { ...BASE_SUMMARY, parentId: null, origin: 'task' as const }
+    const rowItems = sessionMenuGroups(taskStep, {
+      ...BASE_CONTEXT,
+      place: 'row',
+      rename: false,
+    }).flat()
+    const moreItems = sessionMenuGroups(taskStep, {
+      ...BASE_CONTEXT,
+      place: 'more',
+    }).flat()
+
+    expect(rowItems).toContain('copyResume')
+    expect(rowItems).toContain('copySessionId')
+    expect(rowItems).toContain('openInSplit')
+    expect(rowItems).toContain('exportConversation')
+    expect(rowItems).toContain('delete')
+    expect(rowItems).not.toContain('pin')
+    expect(rowItems).not.toContain('archive')
+    expect(rowItems).not.toContain('fork')
+    expect(rowItems).not.toContain('rename')
+
+    expect(moreItems).toContain('copyResume')
+    expect(moreItems).toContain('copySessionId')
+    expect(moreItems).not.toContain('pin')
+    expect(moreItems).not.toContain('archive')
+    expect(moreItems).not.toContain('fork')
+  })
 })
 
 describe('sessionMenuGroups destructive stop placement (#3398)', () => {

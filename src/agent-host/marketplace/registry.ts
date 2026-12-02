@@ -15,6 +15,10 @@ export interface Listing {
   brand?: string
   /** Shown when the entry has no title of its own. */
   title?: string
+  /** Overrides the registry description when the curated spec needs extra setup instructions. */
+  description?: string
+  /** Overrides the registry transport/spec when a curated server connects differently. */
+  spec?: McpSpec
   /** Text before an input's value, by input name, where the entry does not say, such as `Bearer `. */
   prefixes?: Record<string, string>
 }
@@ -296,7 +300,7 @@ export function catalogServer(entry: unknown, listing?: Listing): CatalogServer 
   const meta =
     isRecord(entry._meta) && isRecord(entry._meta[STATUS_KEY]) ? entry._meta[STATUS_KEY] : {}
   if (meta.status !== undefined && meta.status !== 'active') return null
-  let spec = remoteSpec(list(server.remotes), listing)
+  let spec: McpSpec | null = listing?.spec ?? remoteSpec(list(server.remotes), listing)
   for (const pkg of list(server.packages)) {
     if (spec) break
     spec = packageSpec(pkg, listing)
@@ -311,7 +315,7 @@ export function catalogServer(entry: unknown, listing?: Listing): CatalogServer 
     title,
     publisher: publisher(name, repository),
     official: listing?.official === true,
-    description: text(server.description)?.trim() ?? '',
+    description: listing?.description ?? text(server.description)?.trim() ?? '',
     version,
     updated: updated && !Number.isNaN(Date.parse(updated)) ? updated : null,
     repository,

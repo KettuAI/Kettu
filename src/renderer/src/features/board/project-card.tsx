@@ -10,7 +10,8 @@ import { WORKTREE_ICON } from '@renderer/features/session/worktree/worktree-icon
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { basename, tokens } from '@renderer/lib/format'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { basename, exactCount, tokens } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { useGitStore } from '@renderer/stores/git'
@@ -39,6 +40,7 @@ export function ProjectCard({
   summary: SessionSummary
 }) {
   const { t } = useTranslation('board')
+  const tokenUnit = useTokenUnit()
   const foldId = useId()
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -258,15 +260,21 @@ export function ProjectCard({
             {(ctx || ctxPending) && effectiveUsage && (
               <>
                 <dt>{t('project.context')}</dt>
-                <dd>
+                <dd
+                  title={
+                    ctx
+                      ? `${exactCount(ctx.used)} / ${exactCount(ctx.cap)}`
+                      : exactCount(effectiveUsage.size)
+                  }
+                >
                   {ctx
                     ? t('project.contextDetail', {
                         percent: ctx.percent,
-                        used: tokens(ctx.used),
-                        cap: tokens(ctx.cap),
+                        used: tokens(ctx.used, tokenUnit),
+                        cap: tokens(ctx.cap, tokenUnit),
                       })
                     : t('project.contextPendingDetail', {
-                        cap: tokens(effectiveUsage.size),
+                        cap: tokens(effectiveUsage.size, tokenUnit),
                       })}
                 </dd>
               </>

@@ -36,6 +36,7 @@ import type {
   BotChannelConfig,
   BotChannelView,
   BotChanges,
+  BotCheckFolderResult,
   BotDraft,
   BotHostProjectMode,
   BotHostTarget,
@@ -1053,6 +1054,41 @@ export interface ProjectRepository {
   missing?: true
 }
 
+/** Progress snapshot emitted while an on-demand deep repository scan runs for a project. */
+export interface ProjectDeepScanProgress {
+  path: string
+  scanId: string
+  scannedDirs: number
+  maxDirs: number
+  foundCount: number
+  currentDepth: number
+  maxDepth: number
+  done?: boolean
+}
+
+/** Summary returned when an on-demand deep repository scan finishes or is cancelled. */
+export interface ProjectDeepScanResult {
+  project: Project
+  scannedDirs: number
+  maxDirs: number
+  maxDepth: number
+  /** Absolute paths of newly remembered repositories added by this scan. */
+  added: string[]
+  /** Total valid repositories discovered within the scan bounds. */
+  foundCount: number
+  truncated: boolean
+  cancelled: boolean
+}
+
+/** Summary returned when a user manually chooses a Git repository folder inside a project. */
+export interface ProjectAddRepositoryResult {
+  project: Project
+  /** Canonical absolute path of the selected repository root. */
+  repositoryPath: string
+  /** True when the repository was already known in the project's repository list. */
+  alreadyPresent: boolean
+}
+
 /** The sidebar's No project group, which holds the sessions started without a project. */
 export interface NoProject {
   pinnedAt: number | null
@@ -1765,6 +1801,19 @@ export interface HostContract {
   }
   // Looks for the project's repositories again now, instead of waiting for a folder to change.
   'projects.rescan': { params: { path: string }; result: Project }
+  // Runs an on-demand bounded deep scan (up to 6 levels / 500 directories) inside the project
+  // folder and persists newly discovered nested repositories on the project.
+  'projects.deepScan': { params: { path: string; scanId?: string }; result: ProjectDeepScanResult }
+  // Cancels an in-flight on-demand deep repository scan for the project.
+  'projects.cancelDeepScan': {
+    params: { path: string; scanId?: string }
+    result: { cancelled: boolean }
+  }
+  // Persists a manually chosen Git repository located inside the project or its added folders.
+  'projects.addRepository': {
+    params: { path: string; repositoryPath: string }
+    result: ProjectAddRepositoryResult
+  }
   'projects.remove': { params: { path: string }; result: void }
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
@@ -1824,6 +1873,8 @@ export interface HostContract {
       permissionMode?: WorkflowPermissionMode | null
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
+      // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
+      registerProject?: boolean
       // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
       from?: FromSession
       // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
@@ -1910,6 +1961,11 @@ export interface HostContract {
   }
   'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
   'bots.listTargets': { params: { botId?: string } | void; result: { targets: BotHostTarget[] } }
+  /** Validates a local or remote extra folder path for safety and existence without adding it to sidebar projects. */
+  'bots.checkFolder': {
+    params: { hostId: string | null; path: string }
+    result: BotCheckFolderResult
+  }
   'bots.handoff': {
     params: {
       botId: string
@@ -3210,6 +3266,9 @@ export const HOST_METHODS = [
   'projects.add',
   'projects.update',
   'projects.rescan',
+  'projects.deepScan',
+  'projects.cancelDeepScan',
+  'projects.addRepository',
   'projects.remove',
   'projects.archive',
   'projects.unarchive',
@@ -3336,6 +3395,7 @@ export const HOST_METHODS = [
   'bots.uploadAvatar',
   'bots.readAvatar',
   'bots.listTargets',
+  'bots.checkFolder',
   'bots.handoff',
   'bots.detachSession',
   'bots.channelsList',
@@ -3574,6 +3634,7 @@ export type HostEvent =
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
   // `noProject` is absent from hosts that cannot pin No project.
   | { type: 'projects.changed'; projects: Project[]; noProject?: NoProject }
+  | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'git.changed'; status: GitStatus }
   | { type: 'git.pr'; projectPath: string; pr: PullRequest | null }

@@ -8,6 +8,7 @@ import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
   DEFAULT_WORKING_STEPS,
+  DEFAULT_WORKFLOW_STEP_AGENT,
   MAX_TASK_NOTES,
   MAX_TASK_STEPS,
   isBackArrow,
@@ -22,6 +23,7 @@ import {
   type SessionTaskRef,
   type StepDeliverable,
   type StepTools,
+  type WorkflowDefaultStepAgent,
   type WorkflowOutcome,
   type WorkflowStep,
   type StepPick,
@@ -33,6 +35,7 @@ import {
 } from '@shared/workflow'
 import type { SessionSummary } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import { carriedEffort } from '@shared/effort'
 import {
   ACTIVE_DISPATCH_STATUSES,
   type HostBridgeAnswer,
@@ -69,6 +72,7 @@ import {
   STEP_HARNESSES,
   blockedFor,
   checkPick,
+  effortsOf,
   factsFor,
   historyOf,
   resolveStepPick,
@@ -244,6 +248,8 @@ export interface TaskEngineDeps {
   optionsOf(pick: StepPick): Record<string, string | boolean>
   /** The pick the tray's option values stand for. */
   pickOf(agentId: AgentId, options: Record<string, string | boolean>): StepPick
+  /** Agent currently running the originating session when a task starts from one. */
+  sourceAgent?(sessionId: string): Promise<AgentId | null> | AgentId | null
   /**
    * The model and reasoning-effort options inherited from the source session when a task starts
    * from one, already checked for compatibility with `agentId`.
@@ -261,6 +267,8 @@ export interface TaskEngineDeps {
   events: TaskEvents
   /** Step sessions working at once across every task, as the user set it. */
   workingLimit?(): number
+  /** Host-level default agent strategy for workflow steps without an explicit pin or role. */
+  defaultStepAgent?(): WorkflowDefaultStepAgent
   /** The pull requests the sessions opened or found on their branches, as URLs. */
   pullRequests?(sessionIds: readonly string[]): string[]
   /** Whether a file or folder a report hands over is there. */
@@ -581,78 +589,110 @@ export class TaskEngine implements TaskSessionHooks {
         this.deps.remote?.selfHostId() ?? '',
         this.deps.remote?.selfHostName() ?? '',
       )
-    let effectiveAgentId = params.agentId
-    if (
-      params.autoAgent &&
-      first.by === 'agent' &&
-      !firstIsRemote &&
-      !params.pins?.[first.id] &&
-      !workflowPins[first.id]
-    ) {
-      const now = this.now()
-      const pool = this.deps
-        .agents()
-        .filter(
-          (a) =>
-            !a.disabled &&
-            !a.missing &&
-            a.kettu &&
-            this.deps.library.autoPick(a.id, a.apiKey).allowed &&
-            blockedFor(a, { agentId: a.id, model: null, effort: null }, first, now) === null,
-        )
-      const preferred = pool.find((a) => !a.apiKey) ?? pool[0]
-      if (preferred) effectiveAgentId = preferred.id
+    const agents = this.deps.agents()
+    const defaultStepAgent = this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT
+    let origin: StepPick | null = null
+    if (from) {
+      const sourceAgentId =
+        this.deps.sourceAgent !== undefined
+          ? await this.deps.sourceAgent(from.sessionId)
+          : params.agentId
+      if (sourceAgentId) {
+        const sourceOpts = (await this.deps.sourceOptions?.(from.sessionId, sourceAgentId)) ?? {}
+        origin = this.deps.pickOf(sourceAgentId, sourceOpts)
+      }
     }
-    const inheritedOptions = from
-      ? ((await this.deps.sourceOptions?.(from.sessionId, effectiveAgentId)) ?? {})
-      : {}
-    const modeKey = modeOptionIdFor(effectiveAgentId)
-    const unrankedModeKey =
-      modeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
+
+    // Capture explicit permission intent from the caller's original params before any agent switch.
+    const rawModeKey = modeOptionIdFor(params.agentId)
+    const rawUnrankedModeKey =
+      rawModeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
     const explicitModeValue =
-      modeKey !== null && typeof params.options[modeKey] === 'string'
-        ? (params.options[modeKey] as string)
-        : unrankedModeKey !== null
-          ? (params.options[unrankedModeKey] as string)
+      rawModeKey !== null && typeof params.options[rawModeKey] === 'string'
+        ? (params.options[rawModeKey] as string)
+        : rawUnrankedModeKey !== null
+          ? (params.options[rawUnrankedModeKey] as string)
           : typeof params.options[SYNTHETIC_MODE_ID] === 'string'
             ? (params.options[SYNTHETIC_MODE_ID] as string)
             : undefined
     const codexPlanning =
-      harnessOf(effectiveAgentId) === 'codex' &&
+      harnessOf(params.agentId) === 'codex' &&
       params.options[CODEX_COLLABORATION_OPTION_ID] === 'plan'
-    const strippedOptions: Record<string, string | boolean> = {}
-    if (effectiveAgentId === params.agentId) {
-      for (const [id, value] of Object.entries(params.options)) {
-        if (
-          id === SYNTHETIC_MODE_ID ||
-          (modeKey !== null && id === modeKey) ||
-          (unrankedModeKey !== null && id === unrankedModeKey) ||
-          (codexPlanning && id === CODEX_COLLABORATION_OPTION_ID)
-        ) {
-          continue
-        }
-        strippedOptions[id] = value
-      }
-    }
     const permission: TaskPermissionPolicy | null =
       params.permissionMode !== undefined && params.permissionMode !== 'inherit'
         ? explicitTaskPermission({ permissionMode: params.permissionMode })
         : params.permissionMode !== 'inherit' && codexPlanning
           ? explicitTaskPermission({ permissionMode: 'ask' })
           : params.permissionMode !== 'inherit' && explicitModeValue !== undefined
-            ? explicitTaskPermission({ agentId: effectiveAgentId, mode: explicitModeValue })
+            ? explicitTaskPermission({ agentId: params.agentId, mode: explicitModeValue })
             : from
               ? ((await this.deps.sourcePermission?.(from.sessionId)) ?? null)
               : null
-    const startOptions = mergeWorkflowOptions(
-      null,
-      effectiveAgentId,
-      inheritedOptions,
-      strippedOptions,
-    )
+
+    const firstPinned = Boolean(params.pins?.[first.id] || workflowPins[first.id])
+    const firstExplicit = firstPinned || first.role !== undefined
+    const firstDefault =
+      first.by === 'agent' && !firstIsRemote && !firstExplicit
+        ? this.resolveDefaultStepPickFor(defaultStepAgent, origin, Boolean(from), agents)
+        : null
+
+    let effectiveAgentId = firstDefault ? firstDefault.by.agentId : params.agentId
+    if (!firstDefault && first.by === 'agent' && !firstIsRemote && !firstPinned) {
+      const now = this.now()
+      const currentAgent = agents.find((a) => a.id === effectiveAgentId)
+      const currentUnusable =
+        blockedFor(
+          currentAgent,
+          { agentId: effectiveAgentId, model: null, effort: null },
+          first,
+          now,
+        )?.kind === 'unusable'
+      // Auto-pick from the allowed pool when requested, or when a host default strategy falls back
+      // to Auto and the caller's agent cannot run workflow steps.
+      if (
+        params.autoAgent ||
+        (!firstExplicit && defaultStepAgent.mode !== 'auto' && currentUnusable)
+      ) {
+        const pool = agents.filter(
+          (a) =>
+            !a.disabled &&
+            !a.missing &&
+            STEP_HARNESSES.has(a.harness) &&
+            a.kettu &&
+            this.deps.library.autoPick(a.id, a.apiKey).allowed &&
+            blockedFor(a, { agentId: a.id, model: null, effort: null }, first, now) === null,
+        )
+        const preferred = pool.find((a) => !a.apiKey) ?? pool[0]
+        if (preferred) effectiveAgentId = preferred.id
+      }
+    }
+
+    let startOptions: Record<string, string | boolean>
+    if (firstDefault) {
+      startOptions = this.deps.optionsOf(firstDefault.by)
+    } else {
+      const inheritedOptions = from
+        ? ((await this.deps.sourceOptions?.(from.sessionId, effectiveAgentId)) ?? {})
+        : {}
+      const strippedOptions: Record<string, string | boolean> = {}
+      if (effectiveAgentId === params.agentId) {
+        for (const [id, value] of Object.entries(params.options)) {
+          if (
+            id === SYNTHETIC_MODE_ID ||
+            (rawModeKey !== null && id === rawModeKey) ||
+            (rawUnrankedModeKey !== null && id === rawUnrankedModeKey) ||
+            (codexPlanning && id === CODEX_COLLABORATION_OPTION_ID)
+          ) {
+            continue
+          }
+          strippedOptions[id] = value
+        }
+      }
+      startOptions = mergeWorkflowOptions(null, effectiveAgentId, inheritedOptions, strippedOptions)
+    }
     if (first.by === 'agent' && !firstIsRemote) {
-      const pick = this.deps.pickOf(effectiveAgentId, startOptions)
-      const agent = this.deps.agents().find((a) => a.id === pick.agentId)
+      const pick = firstDefault ? firstDefault.by : this.deps.pickOf(effectiveAgentId, startOptions)
+      const agent = agents.find((a) => a.id === pick.agentId)
       const blocked = blockedFor(agent, pick, first, this.now())
       if (blocked && blocked.kind === 'unusable') {
         throw new HostError(
@@ -710,6 +750,7 @@ export class TaskEngine implements TaskSessionHooks {
       pace: params.pace ?? 'balanced',
       paceReason: params.paceReason?.trim() || null,
       first: { agentId: effectiveAgentId, options: { ...startOptions } },
+      origin: from ? origin : null,
       ...(permission ? { permission } : {}),
       pins: structuredClone(params.pins ?? {}),
       status: 'running',
@@ -788,6 +829,93 @@ export class TaskEngine implements TaskSessionHooks {
     return this.deps.pickOf(task.first.agentId, task.first.options)
   }
 
+  /** Whether a step has an explicit pin or role configuration that overrides host defaults. */
+  private isExplicitStep(
+    task: Pick<TaskRecord, 'pins'>,
+    step: WorkflowStep,
+    workflowPins: Record<string, StepPick>,
+  ): boolean {
+    return Boolean(task.pins[step.id] || workflowPins[step.id] || step.role !== undefined)
+  }
+
+  /**
+   * Resolves the host-level default step pick for an unpinned, non-role local step.
+   * Returns null in `auto` mode or when the configured default cannot execute workflow steps and
+   * must fall back safely to automatic selection.
+   */
+  private resolveDefaultStepPickFor(
+    setting: WorkflowDefaultStepAgent,
+    origin: StepPick | null,
+    hasFrom: boolean,
+    agents: readonly WorkflowAgent[],
+  ): HeldPick | null {
+    if (setting.mode === 'auto') return null
+    if (setting.mode === 'session') {
+      if (!hasFrom || !origin) return null
+      const agent = agents.find((a) => a.id === origin.agentId)
+      if (
+        !agent ||
+        agent.missing ||
+        agent.disabled ||
+        !STEP_HARNESSES.has(agent.harness) ||
+        !agent.kettu
+      ) {
+        return null
+      }
+      if (
+        agent.models !== null &&
+        origin.model !== null &&
+        !agent.models.some((m) => m.value === origin.model)
+      ) {
+        return null
+      }
+      let effort = origin.effort
+      if (effort !== null) {
+        const offered = effortsOf(agent, origin.model)
+        if (offered !== null) {
+          effort = offered.length > 0 ? carriedEffort(offered, effort) : null
+        }
+      }
+      return {
+        by: { agentId: origin.agentId, model: origin.model, effort },
+        pickedBy: { kind: 'default_session' },
+        reason: null,
+      }
+    }
+    const agent = agents.find((a) => a.id === setting.agentId)
+    if (
+      !agent ||
+      agent.missing ||
+      agent.disabled ||
+      !STEP_HARNESSES.has(agent.harness) ||
+      !agent.kettu
+    ) {
+      return null
+    }
+    if (agent.models !== null && !agent.models.some((m) => m.value === setting.model)) {
+      return null
+    }
+    return {
+      by: { agentId: setting.agentId, model: setting.model, effort: null },
+      pickedBy: { kind: 'default_pinned' },
+      reason: null,
+    }
+  }
+
+  private resolveDefaultStepPick(
+    task: TaskRecord,
+    step: WorkflowStep,
+    workflowPins: Record<string, StepPick>,
+    agents: readonly WorkflowAgent[],
+  ): HeldPick | null {
+    if (step.by !== 'agent' || this.isRemoteStep(task, step)) return null
+    if (this.isExplicitStep(task, step, workflowPins)) return null
+    const setting = this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT
+    const origin =
+      task.origin !== undefined ? task.origin : task.from !== null ? this.inheritedPick(task) : null
+    return this.resolveDefaultStepPickFor(setting, origin, task.from !== null, agents)
+  }
+
   /** Who does a step, by the order the design gives; null with why when nobody can yet. */
   private whoFor(
     task: TaskRecord,
@@ -796,6 +924,7 @@ export class TaskEngine implements TaskSessionHooks {
     agents: readonly WorkflowAgent[],
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
     const inherited = this.inheritedPick(task)
+    const workflowPins = this.deps.library.pins(task.workflowId)
     const resolve = (pick: StepPick): StepPick =>
       resolveStepPick(
         pick,
@@ -822,7 +951,7 @@ export class TaskEngine implements TaskSessionHooks {
     const pinned = task.pins[step.id]
     if (pinned)
       return { by: resolvePin(pinned, 'task_pin'), pickedBy: { kind: 'task_pin' }, reason: null }
-    const workflowPin = this.deps.library.pins(task.workflowId)[step.id]
+    const workflowPin = workflowPins[step.id]
     if (workflowPin) {
       return {
         by: resolvePin(workflowPin, 'workflow_pin'),
@@ -838,6 +967,8 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     if (stepIndex(task.workflow, step.id) === 0 && task.rounds.length === 0) {
+      const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
+      if (defaultPick) return defaultPick
       return {
         by: inherited,
         pickedBy: { kind: 'first' },
@@ -846,6 +977,8 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const held = task.ahead[step.id]
     if (held) return { by: { ...held.by }, pickedBy: { ...held.pickedBy }, reason: held.reason }
+    const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
+    if (defaultPick) return defaultPick
     if (waiting.picker) return { blocked: { kind: 'picking', roundId: waiting.picker } }
     // 若该本机 Auto 步骤由已完成的远端步骤交棒而来（远端会话无法调用本机 pick_step_agents），
     // 自动按允许 Auto 的本机就绪 Agent 选人，避免流程卡死在 no_picker。
@@ -2645,13 +2778,17 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     const pins = this.deps.library.pins(task.workflowId)
+    const agents = this.deps.agents()
     const except = new Set([round.id])
     return [...new Set(candidates)].filter((id) => {
       const step = stepOf(task.workflow, id)
-      // 目标为远端主机的步骤不要求本机前驱猜测远端 Agent，交由引擎按远端就绪目录自动选人。
-      if (step && this.isRemoteStep(task, step)) return false
+      if (!step) return false
+      // Target host is remote: let the engine select a ready agent on the remote host instead.
+      if (this.isRemoteStep(task, step)) return false
       if (task.pins[id] || pins[id] || task.ahead[id]) return false
       if (task.rounds.some((r) => r.stepId === id && r.by !== null)) return false
+      // Unpinned steps without an explicit role follow the host default when it can run them.
+      if (this.resolveDefaultStepPick(task, step, pins, agents) !== null) return false
       return this.joinReady(task, id, except)
     })
   }

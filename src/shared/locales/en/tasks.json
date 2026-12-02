@@ -63,6 +63,8 @@
     "first": "First step",
     "taskPin": "Pinned for this task",
     "workflowPin": "Pinned on this workflow",
+    "defaultSession": "Followed starting session",
+    "defaultPinned": "Default step agent",
     "agent": "Picked by {{step}}",
     "previous": "Same as round {{n}}",
     "previousAny": "Same as before",

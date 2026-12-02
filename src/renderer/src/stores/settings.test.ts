@@ -3,7 +3,9 @@ import { fileURLToPath } from 'node:url'
 import { PaintBoardIcon } from '@hugeicons/core-free-icons'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import enSettings from '@shared/locales/en/settings.json'
+import enUsage from '@shared/locales/en/usage.json'
 import zhSettings from '@shared/locales/zh-CN/settings.json'
+import zhUsage from '@shared/locales/zh-CN/usage.json'
 import { CODE_SIZES, DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import {
   hostSettingsPart,
@@ -11,6 +13,7 @@ import {
   type HostSettingsPart,
 } from '@shared/remote/host-admin'
 import type { LinkState } from '@shared/remote/link'
+import type { AgentId } from '@shared/thread'
 import type { SectionDef } from '@renderer/features/settings/model'
 import { WebSettings, type SettingsLink } from '@renderer/web/settings'
 import { applyAppearance, applyCodeSize, applyUserFonts } from './settings'
@@ -728,6 +731,7 @@ describe('WebSettings host remote read-only vs writable sync', () => {
       ownRelayEnabled: false,
       ownRelay: null,
       discoverable: false,
+      preventSleep: 'ac',
     }
     const fake = fakeLink(hostSettingsPart(hostFile))
     web.attach(fake.link)
@@ -768,6 +772,7 @@ describe('WebSettings host remote read-only vs writable sync', () => {
       { remote: { relay: false } },
       { remote: { ownRelayEnabled: true } },
       { remote: { discoverable: true } },
+      { remote: { preventSleep: 'always' as const } },
       { remote: { name: 'Sneaky', terminal: false } },
     ]) {
       await expect(web.update(patch)).rejects.toThrow(/remote\./)
@@ -798,5 +803,149 @@ describe('web link previews persistence in WebSettings', () => {
       20,
     )
     expect(corrupted.current().thread.webLinkPreviews).toBe(true)
+  })
+})
+
+describe('general.defaultAgent host routing in WebSettings (#3028)', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let currentPart = structuredClone(initialPart)
+    let stateListener: ((state: LinkState) => void) | null = null
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'settings.get') return structuredClone(currentPart)
+      if (method === 'settings.update') {
+        const patch = (params as { patch?: { general?: { defaultAgent?: AgentId | null } } })?.patch
+        if (patch?.general && 'defaultAgent' in patch.general) {
+          currentPart = {
+            ...currentPart,
+            general: { ...currentPart.general, defaultAgent: patch.general.defaultAgent },
+          }
+        }
+        return structuredClone(currentPart)
+      }
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: () => () => {},
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected() {
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >)
+      },
+    }
+  }
+
+  it('reads defaultAgent from the host and writes updates to the host without storing in browser storage', async () => {
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({ general: { defaultAgent: 'claude-code' } }),
+    })
+    const web = new WebSettings(storage, 20)
+    // Browser storage must not override the host-scoped defaultAgent.
+    expect(web.current().general.defaultAgent).toBeNull()
+
+    const hostFile = structuredClone(DEFAULT_SETTINGS)
+    hostFile.general.defaultAgent = 'grok'
+    const fake = fakeLink(hostSettingsPart(hostFile))
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.general.defaultAgent).toBe('grok')
+
+    const updated = await web.update({ general: { defaultAgent: 'codex' } })
+    expect(updated.general.defaultAgent).toBe('codex')
+    expect(fake.request).toHaveBeenLastCalledWith('settings.update', {
+      patch: { general: { defaultAgent: 'codex' } },
+    })
+
+    // Writing a client-only general setting does not persist defaultAgent in browser storage.
+    await web.update({ general: { language: 'zh-CN' } })
+    const persisted = JSON.parse(storage.getItem('kettu.settings') ?? '{}') as {
+      general?: Record<string, unknown>
+    }
+    expect(persisted.general?.language).toBe('zh-CN')
+    expect(persisted.general?.defaultAgent).toBeUndefined()
+  })
+})
+
+describe('usage.tokenUnit WebSettings persistence, visibility and copy (#3482)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('defaults to locale, persists kmb in browser storage, survives host sync, and sanitizes invalid values', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 20)
+    expect(first.current().usage.tokenUnit).toBe('locale')
+
+    const updated = await first.update({ usage: { tokenUnit: 'kmb' } })
+    expect(updated.usage.tokenUnit).toBe('kmb')
+
+    const reloaded = new WebSettings(storage, 20)
+    expect(reloaded.current().usage.tokenUnit).toBe('kmb')
+
+    // Host sync updates fromComputer while preserving the browser's own tokenUnit preference.
+    const hostFile = structuredClone(DEFAULT_SETTINGS)
+    hostFile.usage.fromComputer = true
+    reloaded.takeHost(hostSettingsPart(hostFile))
+    expect(reloaded.current().usage.fromComputer).toBe(true)
+    expect(reloaded.current().usage.tokenUnit).toBe('kmb')
+
+    for (const bad of ['auto', 'metric', '', 1, null, {}]) {
+      const corrupt = memoryStorage({
+        'kettu.settings': JSON.stringify({ usage: { tokenUnit: bad } }),
+      })
+      expect(new WebSettings(corrupt, 20).current().usage.tokenUnit).toBe('locale')
+    }
+  })
+
+  it('keeps usage.token-unit visible in the web client settings', async () => {
+    vi.doMock('@renderer/lib/platform', () => ({
+      isHosted: false,
+      isWeb: true,
+    }))
+    const { webClusters } = await import('@renderer/features/settings/web-sections')
+    const usageSection: SectionDef = {
+      id: 'usage',
+      title: 'Usage',
+      description: 'Usage display',
+      icon: PaintBoardIcon,
+      rows: [
+        { id: 'from-computer', setting: 'usage.from-computer', render: () => null },
+        { id: 'sidebar', setting: 'usage.sidebar', render: () => null },
+        { id: 'token-unit', setting: 'usage.token-unit', render: () => null },
+      ],
+    }
+    const filtered = webClusters([[usageSection]])
+    expect(filtered[0]?.[0]?.rows.map((row) => row.id)).toEqual([
+      'from-computer',
+      'sidebar',
+      'token-unit',
+    ])
+  })
+
+  it('has complete English and Chinese copy for Usage display and token unit', () => {
+    expect(enUsage.settings.groups.display).toBe('Display')
+    expect(enUsage.settings.tokenUnit.name).toBe('Token unit')
+    expect(enUsage.settings.tokenUnit.locale).toBe('Follow language')
+    expect(enUsage.settings.tokenUnit.kmb).toBe('K / M / B')
+
+    expect(zhUsage.settings.groups.display).toBe('显示')
+    expect(zhUsage.settings.tokenUnit.name).toBe('Token 计量单位')
+    expect(zhUsage.settings.tokenUnit.locale).toBe('跟随语言')
+    expect(zhUsage.settings.tokenUnit.kmb).toBe('K / M / B')
   })
 })

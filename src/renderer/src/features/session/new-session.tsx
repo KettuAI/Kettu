@@ -36,13 +36,14 @@ import { FixButton } from '@renderer/features/agents/fix-button'
 import { openInstall } from '@renderer/features/settings/harness-install'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
-import { isSelect } from '@renderer/features/session/composer/options'
+import { nextChoice } from '@renderer/features/session/composer/modes'
+import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { ModelMenu, ModelMenuLoading } from '@renderer/features/session/composer/model-menu'
 import { SendButton } from '@renderer/features/session/composer/send-button'
-import type { SelectOption } from '@renderer/features/session/composer/levels'
+import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { tightestLimit } from '@shared/session-groups'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { ClosePaneButton, HeaderTools } from '@renderer/features/shell/header-tools'
@@ -74,6 +75,7 @@ import {
 } from '@renderer/stores/agents'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
   activeProjects,
@@ -149,10 +151,10 @@ import { pickupSessions, pickupState } from './new-session/picker'
 import { RecentArtifacts } from './new-session/recent-artifacts'
 import { AgentGuide } from './new-session/agent-guide'
 import { useGuideStatuses } from './new-session/guide-statuses'
+import { resolveHostDefaultAgent } from './new-session/default-agent'
 import {
   agentNeed,
   canStart,
-  menuAgents,
   noAgentCanStart,
   startValues,
   type NoAgentReason,
@@ -409,30 +411,16 @@ function DraftComposer({
   const status = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
   const readings = usePlanReadings()
   const limits = status ? newestLimits(readings, status) : undefined
-  // A default agent that became usable after this page opened, such as the first start's, is what
-  // the page starts with; without one, the only agent the host can start is.
-  const defaultAgent = useSettingsStore((s) => s.settings.general.defaultAgent)
-  const defaultOff = useSettingsStore(
-    (s) => !!defaultAgent && s.settings.disabledAgents.includes(defaultAgent),
+  // Resolve the initial agent from the target host's own defaultAgent setting, safely falling back
+  // to the host's first startable agent when its default is unavailable (or its sole agent when unset).
+  const hostDefault = useHostDefaultAgent(hostId)
+  const resolvedDefaultAgent = useAgentsStore((s) =>
+    resolveHostDefaultAgent(hostId, s, hostDefault),
   )
-  const defaultUsable = useAgentsStore((s) => {
-    // Until this computer's agents are read after launch, the settings say whether it is off.
-    if (!s.loaded) return !!defaultAgent && !defaultOff
-    const candidate = defaultAgent ? s.byId[defaultAgent] : undefined
-    return !!candidate && canStart(candidate)
-  })
-  const onlyAgent = useAgentsStore((s) => {
-    if (hostId === null ? !s.loaded : !(hostId in s.hosts)) return null
-    const { order, byId } = agentsOn(s, hostId)
-    const startable = menuAgents(usableAgents(order, byId))
-    return startable.length === 1 ? startable[0]!.id : null
-  })
   useEffect(() => {
     if (!paneId || agentId || parent) return
-    // The default agent is this computer's setting, so another host starts on its only agent.
-    const starts = hostId === null && defaultAgent && defaultUsable ? defaultAgent : onlyAgent
-    if (starts) choosePaneAgent(paneId, starts)
-  }, [paneId, agentId, parent, hostId, defaultAgent, defaultUsable, onlyAgent])
+    if (resolvedDefaultAgent) choosePaneAgent(paneId, resolvedDefaultAgent)
+  }, [paneId, agentId, parent, resolvedDefaultAgent])
   // The agents that are on, once they are read.
   const onAgents = useAgentsStore(
     useShallow((s) => {
@@ -845,15 +833,6 @@ function DraftComposer({
   const shownError =
     box.error ?? (held && !held.adding ? held.message : null) ?? blockedEnter.refused
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Enter') return
-    const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
-    if (!sends) return
-    event.preventDefault()
-    if (canSend) void send()
-    else if (holdsMessage) blockedEnter.enter()
-  }
-
   const choose = (id: AgentId) => {
     if (paneId) choosePaneAgent(paneId, id)
     requestAnimationFrame(() => editor.current?.focus())
@@ -944,6 +923,60 @@ function DraftComposer({
     return pick(optionId, value)
   }
   const modeControl = useModeControl(mode, pickMode)
+  const effort =
+    agentId && !(workflowMode && modelPolicy === 'auto')
+      ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
+      : undefined
+  // Tracks rapid Alt+E presses before React commits the updated effort option.
+  const steppedEffort = useRef<{
+    optionId: string
+    from: string | undefined
+    to: string
+  } | null>(null)
+  const effortReported =
+    effort?.pending?.value ?? (effort?.value === undefined ? undefined : String(effort.value))
+  useEffect(() => {
+    if (
+      steppedEffort.current &&
+      (steppedEffort.current.optionId !== effort?.id ||
+        steppedEffort.current.from !== effortReported)
+    ) {
+      steppedEffort.current = null
+    }
+  }, [effort?.id, effortReported])
+  // Shift+Tab steps through permission modes and Alt+E steps through effort levels.
+  const cycle = (category: 'mode' | 'thought_level') => {
+    if (category === 'mode') {
+      if (!mode) return false
+      return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
+    }
+    if (!effort) return false
+    const asked = steppedEffort.current
+    const current =
+      asked && asked.optionId === effort.id && asked.from === effortReported
+        ? asked.to
+        : effortReported
+    const levels = dialStops(effort, current)
+    const next = nextChoice(levels.stops, levels.shown)
+    if (next === undefined || next === current) return true
+    steppedEffort.current = { optionId: effort.id, from: effortReported, to: next }
+    void pick(effort.id, next)
+    return true
+  }
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (onCycleKeys(event, cycle)) {
+      event.preventDefault()
+      return
+    }
+    if (event.key !== 'Enter') return
+    const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
+    if (!sends) return
+    event.preventDefault()
+    if (canSend) void send()
+    else if (holdsMessage) blockedEnter.enter()
+  }
+
   const hasModelMenu =
     !!agentId &&
     !!config?.some(

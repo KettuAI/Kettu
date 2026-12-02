@@ -329,6 +329,7 @@ import { RoutinesManager, type RoutineTimings } from './routines/manager'
 import { AutoFixService } from './autofix/service'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
+  DEFAULT_WORKFLOW_STEP_AGENT,
   keptTool,
   type SuggestedTool,
   type WorkflowSettings,
@@ -342,6 +343,13 @@ import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-ag
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { publishWorkflowPrompt } from './workflow/prompts'
+import {
+  finalStepDisplayName,
+  formatWorkflowCompletionReport,
+  selectFinalTaskRounds,
+  workflowCompletionFromSession,
+  type FinalStepOutcome,
+} from './workflow/completion-report'
 import { deliveryOf } from './workflow/views'
 import type { RoutineSessionHooksRef } from './routines/hooks'
 import type { RoutineClock } from './routines/scheduler'
@@ -1899,6 +1907,7 @@ export class AgentHost {
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
         dispatcher: this.dispatcher,
         botIdOfSession: (sessionId) => this.bots.botIdOfMainSession(sessionId),
+        botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const req = await this.bots.dispatch({
             botId: params.botId,
@@ -2647,6 +2656,7 @@ export class AgentHost {
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
       platform,
+      homeDir: options.homeDir ?? os.homedir(),
       hostName: () => os.hostname(),
       locale: () => this.settings.locale,
       settings: () => this.settings,
@@ -2785,6 +2795,7 @@ export class AgentHost {
       },
       optionsOf: (pick) => optionsOfPick(this.agentOptions.get(pick.agentId), pick),
       pickOf: (agentId, values) => pickOfOptions(this.agentOptions.get(agentId), agentId, values),
+      sourceAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
       sourceOptions: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
       sourcePermission: (sessionId) => this.sessions.workflowPermission(sessionId),
       events: {
@@ -2810,6 +2821,8 @@ export class AgentHost {
         ended: (view, written) => void this.taskEnded(view, written),
       },
       workingLimit: () => this.settings.workflow.maxWorkingSteps,
+      defaultStepAgent: () =>
+        this.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
       pullRequests: (sessionIds) =>
         sessionIds.flatMap((id) =>
           this.sessions.has(id) ? (this.sessions.summary(id).prs ?? []).map((pr) => pr.url) : [],
@@ -3319,6 +3332,49 @@ export class AgentHost {
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
     }
+    if (view.status !== 'done' && view.status !== 'dropped') return
+    try {
+      const finalRounds = selectFinalTaskRounds(view)
+      const finalSteps: FinalStepOutcome[] = await Promise.all(
+        finalRounds.map(async (round) => {
+          let latestReply: string | null = null
+          if (round.sessionId) {
+            if (round.hostId) {
+              try {
+                const inspected = await this.dispatcher.inspectRemoteSession(
+                  round.hostId,
+                  round.sessionId,
+                )
+                latestReply = inspected.lastReply
+              } catch (error) {
+                this.diagnostics.log(
+                  'warn',
+                  `Could not inspect remote workflow step ${round.hostId}:${round.sessionId}: ${(error as Error).message}`,
+                )
+              }
+            } else if (this.sessions.has(round.sessionId)) {
+              await this.sessions.waitForTurnIdle(round.sessionId, 15_000).catch(() => {})
+              latestReply = await this.sessions.lastReply(round.sessionId).catch(() => null)
+            }
+          }
+          const agentName = round.by ? this.agents.name(round.by.agentId) || round.by.agentId : null
+          return {
+            round,
+            stepName: finalStepDisplayName(view, round),
+            agentName,
+            latestReply,
+          }
+        }),
+      )
+      const reportText = formatWorkflowCompletionReport(view, finalSteps)
+      const reportFrom = workflowCompletionFromSession(view, finalSteps, Date.now())
+      await this.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
+    } catch (error) {
+      this.diagnostics.log(
+        'warn',
+        `Could not report workflow completion for task ${view.id}: ${(error as Error).message}`,
+      )
+    }
   }
 
   /** Save as my workflow, on a task that ran on a workflow its agent wrote for it and ended done. */
@@ -3440,6 +3496,12 @@ export class AgentHost {
     }
     if (previous.workflow.maxWorkingSteps !== next.workflow.maxWorkingSteps) {
       this.tasks.limitChanged()
+    }
+    if (
+      JSON.stringify(previous.workflow.defaultStepAgent) !==
+      JSON.stringify(next.workflow.defaultStepAgent)
+    ) {
+      this.tasks.recheck()
     }
     if (previous.continueAfterLimit !== next.continueAfterLimit) {
       this.sessions.continueSettingChanged(next.continueAfterLimit)
@@ -6176,6 +6238,15 @@ export class AgentHost {
           ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
+      'projects.deepScan': ({ path, scanId }) =>
+        projects.deepScan(projects.matchPrimary(path), {
+          ...(scanId !== undefined ? { scanId } : {}),
+          onProgress: (progress) => this.broadcast({ type: 'projects.deepScanProgress', progress }),
+        }),
+      'projects.cancelDeepScan': ({ path, scanId }) =>
+        projects.cancelDeepScan(projects.matchPrimary(path), scanId),
+      'projects.addRepository': ({ path, repositoryPath }) =>
+        projects.addRepository(projects.matchPrimary(path), repositoryPath),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
@@ -6487,6 +6558,7 @@ export class AgentHost {
       'bots.listTargets': async (params) => ({
         targets: await this.bots.listTargets(params?.botId),
       }),
+      'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
       'bots.handoff': (params) => this.bots.handoff(params),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),

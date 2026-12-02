@@ -138,11 +138,46 @@ export const DEFAULT_BOT_TARGET_MODE: BotTargetMode = 'local'
 export const BOT_HOST_PROJECT_MODES = ['all_projects', 'selected_projects'] as const
 export type BotHostProjectMode = (typeof BOT_HOST_PROJECT_MODES)[number]
 
+/** Access level granted for an extra non-project folder authorized to a Bot. */
+export const BOT_FOLDER_ACCESS_LEVELS = ['read', 'write'] as const
+export type BotFolderAccess = (typeof BOT_FOLDER_ACCESS_LEVELS)[number]
+
+/** Safe default for newly added extra folders: read-only. */
+export const DEFAULT_BOT_FOLDER_ACCESS: BotFolderAccess = 'read'
+
 /** Single authorized registered project entry under a Bot's authorized computer record. */
 export interface BotAuthorizedProject {
   path: string
   name?: string
 }
+
+/** Single extra non-project folder authorized under a Bot's computer record (never added to the sidebar). */
+export interface BotAuthorizedFolder {
+  path: string
+  name?: string
+  /** Access level for this extra folder: 'read' (default) or 'write' (read & write). */
+  access: BotFolderAccess
+}
+
+/** Machine-readable reason code when an extra Bot folder path fails safety or existence checks. */
+export type BotExtraFolderDenyCode =
+  | 'invalid_path'
+  | 'not_absolute'
+  | 'root_directory'
+  | 'system_directory'
+  | 'home_directory'
+  | 'secret_directory'
+  | 'kettu_data_directory'
+  | 'not_found'
+  | 'not_directory'
+  | 'host_offline'
+  | 'host_not_found'
+  | 'check_failed'
+
+/** Result returned by `bots.checkFolder` when validating a local or remote extra folder path. */
+export type BotCheckFolderResult =
+  | { ok: true; path: string; name: string }
+  | { ok: false; code: BotExtraFolderDenyCode; reason: string }
 
 /** Explicit authorization entry for one computer (hostId === null refers to the local Home Host). */
 export interface BotAuthorizedHost {
@@ -151,6 +186,8 @@ export interface BotAuthorizedHost {
   projectMode: BotHostProjectMode
   /** Registered projects allowed when projectMode === 'selected_projects'; empty for 'all_projects'. */
   projects: BotAuthorizedProject[]
+  /** Extra non-project folders on this computer (stored on the Bot only, never added to sidebar projects). */
+  extraFolders?: BotAuthorizedFolder[]
 }
 
 /** Policy applied when a Bot requests or attempts to dispatch to an unauthorized computer or project. */
@@ -231,6 +268,7 @@ export const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const BOT_DESCRIPTION_CHARS = 240
 export const BOT_ROLE_CHARS = 20_000
 export const BOT_MAX_TARGETS = 100
+export const BOT_MAX_EXTRA_FOLDERS = 50
 export const BOT_MAX_AUTHORIZED_HOSTS = 50
 export const BOT_MAX_CONCURRENT_MIN = 1
 export const BOT_MAX_CONCURRENT_MAX = 20
@@ -419,6 +457,10 @@ export interface BotRequest {
   targetPlatform: Platform
   projectPath: string
   projectName: string
+  /** True when dispatched to a Bot-only extra folder rather than a registered sidebar project. */
+  extraFolder?: boolean
+  /** Access level of the extra folder when `extraFolder` is true. */
+  folderAccess?: BotFolderAccess
   agentId: AgentId
   model: string | null
   scope: PermissionScope
@@ -454,6 +496,8 @@ export interface BotHostTarget {
   online: boolean
   self: boolean
   projects: { path: string; name: string }[]
+  /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
+  extraFolders?: BotAuthorizedFolder[]
   agents: { id: AgentId; name: string; ready: boolean; mcp: boolean }[]
   /**
    * Live host load snapshot. `workingSessions` counts all listed sessions on this host
@@ -596,8 +640,11 @@ export type BotRemoteCall =
       /** Optional speed tier requested by `start_session`. */
       serviceTier?: string | null
       worktree?: boolean
+      /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
+      extraFolder?: boolean
       bot: BotSessionRef
     }
+  | { kind: 'check_folder'; hostId: string; path: string }
   | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
@@ -717,6 +764,10 @@ export function isBotUnassignedTargetPolicy(value: unknown): value is BotUnassig
   return (BOT_UNASSIGNED_TARGET_POLICIES as readonly unknown[]).includes(value)
 }
 
+export function isBotFolderAccess(value: unknown): value is BotFolderAccess {
+  return (BOT_FOLDER_ACCESS_LEVELS as readonly unknown[]).includes(value)
+}
+
 export function isBotAuthorizedProject(value: unknown): value is BotAuthorizedProject {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const o = value as Record<string, unknown>
@@ -724,6 +775,17 @@ export function isBotAuthorizedProject(value: unknown): value is BotAuthorizedPr
     typeof o.path === 'string' &&
     o.path.trim().length > 0 &&
     (o.name === undefined || typeof o.name === 'string')
+  )
+}
+
+export function isBotAuthorizedFolder(value: unknown): value is BotAuthorizedFolder {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.path === 'string' &&
+    o.path.trim().length > 0 &&
+    (o.name === undefined || typeof o.name === 'string') &&
+    isBotFolderAccess(o.access)
   )
 }
 
@@ -736,7 +798,11 @@ export function isBotAuthorizedHost(value: unknown): value is BotAuthorizedHost 
     isBotHostProjectMode(o.projectMode) &&
     Array.isArray(o.projects) &&
     o.projects.length <= BOT_MAX_TARGETS &&
-    o.projects.every(isBotAuthorizedProject)
+    o.projects.every(isBotAuthorizedProject) &&
+    (o.extraFolders === undefined ||
+      (Array.isArray(o.extraFolders) &&
+        o.extraFolders.length <= BOT_MAX_EXTRA_FOLDERS &&
+        o.extraFolders.every(isBotAuthorizedFolder)))
   )
 }
 
@@ -760,6 +826,36 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
 /** Default authorized host list for a brand new Bot: local Home Host only (all registered projects). */
 export function defaultBotAuthorizedHosts(): BotAuthorizedHost[] {
   return [{ hostId: null, projectMode: 'all_projects', projects: [] }]
+}
+
+function normalizeExtraFolderList(
+  folders: readonly BotAuthorizedFolder[] | undefined,
+): BotAuthorizedFolder[] {
+  if (!Array.isArray(folders) || folders.length === 0) return []
+  const byPath = new Map<string, BotAuthorizedFolder>()
+  for (const raw of folders) {
+    if (!isBotAuthorizedFolder(raw)) continue
+    const cleanPath = raw.path.trim()
+    if (!cleanPath) continue
+    const cleanName =
+      typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name.trim() : undefined
+    const existing = byPath.get(cleanPath)
+    if (existing) {
+      byPath.set(cleanPath, {
+        path: cleanPath,
+        ...((cleanName ?? existing.name) ? { name: cleanName ?? existing.name } : {}),
+        access: raw.access,
+      })
+      continue
+    }
+    if (byPath.size >= BOT_MAX_EXTRA_FOLDERS) break
+    byPath.set(cleanPath, {
+      path: cleanPath,
+      ...(cleanName ? { name: cleanName } : {}),
+      access: raw.access,
+    })
+  }
+  return [...byPath.values()]
 }
 
 /** Deduplicates and normalizes a Bot's explicit authorizedHosts allowlist. */
@@ -787,6 +883,7 @@ export function normalizeAuthorizedHosts(hosts: readonly BotAuthorizedHost[]): B
         if (cleanProjects.length >= BOT_MAX_TARGETS) break
       }
     }
+    const cleanExtraFolders = normalizeExtraFolderList(raw.extraFolders)
     const existing = byHost.get(hostId)
     if (!existing) {
       byHost.set(hostId, {
@@ -794,16 +891,22 @@ export function normalizeAuthorizedHosts(hosts: readonly BotAuthorizedHost[]): B
         ...(hostName ? { hostName } : {}),
         projectMode: raw.projectMode,
         projects: raw.projectMode === 'all_projects' ? [] : cleanProjects,
+        ...(cleanExtraFolders.length > 0 ? { extraFolders: cleanExtraFolders } : {}),
       })
       if (byHost.size >= BOT_MAX_AUTHORIZED_HOSTS) break
       continue
     }
+    const mergedExtraFolders = normalizeExtraFolderList([
+      ...(existing.extraFolders ?? []),
+      ...cleanExtraFolders,
+    ])
     if (existing.projectMode === 'all_projects' || raw.projectMode === 'all_projects') {
       byHost.set(hostId, {
         hostId,
         ...((hostName ?? existing.hostName) ? { hostName: hostName ?? existing.hostName } : {}),
         projectMode: 'all_projects',
         projects: [],
+        ...(mergedExtraFolders.length > 0 ? { extraFolders: mergedExtraFolders } : {}),
       })
       continue
     }
@@ -819,6 +922,7 @@ export function normalizeAuthorizedHosts(hosts: readonly BotAuthorizedHost[]): B
       ...((hostName ?? existing.hostName) ? { hostName: hostName ?? existing.hostName } : {}),
       projectMode: 'selected_projects',
       projects: mergedProjects,
+      ...(mergedExtraFolders.length > 0 ? { extraFolders: mergedExtraFolders } : {}),
     })
   }
   return [...byHost.values()]
@@ -937,6 +1041,9 @@ export function mergeBotHostAuthorization(
       ...entry,
       ...((entry.hostName ?? copy[idx]!.hostName)
         ? { hostName: entry.hostName ?? copy[idx]!.hostName }
+        : {}),
+      ...(copy[idx]!.extraFolders && copy[idx]!.extraFolders.length > 0
+        ? { extraFolders: copy[idx]!.extraFolders }
         : {}),
     }
     return normalizeAuthorizedHosts(copy)
@@ -1131,9 +1238,469 @@ export function botProjectBasename(projectPath: string, platform: Platform): str
   return idx >= 0 ? cleaned.slice(idx + 1) || cleaned : cleaned
 }
 
+// High-risk POSIX directories blocked together with all of their descendants.
+const POSIX_BLOCKED_SYSTEM_PREFIXES: readonly string[] = [
+  '/etc',
+  '/private/etc',
+  '/bin',
+  '/sbin',
+  '/usr/bin',
+  '/usr/sbin',
+  '/usr/lib',
+  '/usr/libexec',
+  '/lib',
+  '/lib64',
+  '/boot',
+  '/dev',
+  '/proc',
+  '/sys',
+  '/root',
+  '/var/root',
+  '/private/var/root',
+  '/var/db',
+  '/private/var/db',
+  '/run',
+  '/var/run',
+  '/private/var/run',
+  '/system',
+  '/library/keychains',
+  '/library/security',
+  '/library/preferences/systemconfiguration',
+  '/library/launchdaemons',
+  '/library/launchagents',
+]
+
+// High-risk POSIX top-level directories blocked as exact roots (subfolders such as /Users/alice/Docs stay allowed).
+const POSIX_BLOCKED_EXACT_ROOTS: ReadonlySet<string> = new Set([
+  '/users',
+  '/home',
+  '/volumes',
+  '/mnt',
+  '/media',
+  '/usr',
+  '/var',
+  '/private',
+  '/private/var',
+  '/library',
+  '/applications',
+  '/opt',
+])
+
+// High-risk Windows top-level directories blocked together with all of their descendants.
+const WINDOWS_BLOCKED_SYSTEM_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
+  'windows',
+  'system volume information',
+  '$recycle.bin',
+  'recovery',
+  'boot',
+  'efi',
+])
+
+// High-risk Windows container directories blocked as exact roots (subfolders stay allowed unless matched below).
+const WINDOWS_BLOCKED_EXACT_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
+  'users',
+  'programdata',
+  'program files',
+  'program files (x86)',
+])
+
+// Secret, credential, and cryptographic directory segments blocked at any path depth (case-insensitive).
+const BLOCKED_SECRET_SEGMENTS: ReadonlySet<string> = new Set([
+  '.ssh',
+  '.gnupg',
+  '.gpg',
+  '.aws',
+  '.kube',
+  '.docker',
+  '.azure',
+  '.gcloud',
+  '.password-store',
+  '.1password',
+  '.op',
+  '.bitwarden',
+  '.pki',
+  '.git',
+])
+
+const BLOCKED_ENV_SEGMENT_RE = /^\.env(?:$|[._-]|rc$)/i
+
+// Multi-segment sensitive credential store paths blocked anywhere inside a folder path.
+const BLOCKED_SECRET_CHAINS: readonly (readonly string[])[] = [
+  ['library', 'keychains'],
+  ['library', 'security'],
+  ['library', 'cookies'],
+  ['.config', 'gcloud'],
+  ['.config', 'gh'],
+  ['.config', 'op'],
+  ['.config', '1password'],
+  ['.config', 'sops'],
+  ['.config', 'aws'],
+  ['.local', 'share', 'keyrings'],
+  ['appdata', 'roaming', 'microsoft', 'protect'],
+  ['appdata', 'roaming', 'microsoft', 'credentials'],
+  ['appdata', 'roaming', 'microsoft', 'crypto'],
+  ['appdata', 'local', 'microsoft', 'credentials'],
+  ['appdata', 'local', 'microsoft', 'vault'],
+]
+
+function normalizeSegmentKey(segment: string, platform: Platform): string {
+  const cleaned = platform === 'win32' ? segment.replace(/[. ]+$/, '') : segment
+  return cleaned.toLowerCase()
+}
+
+function hasSegmentChain(segments: readonly string[], chain: readonly string[]): boolean {
+  if (segments.length < chain.length) return false
+  for (let i = 0; i <= segments.length - chain.length; i++) {
+    let matched = true
+    for (let j = 0; j < chain.length; j++) {
+      if (segments[i + j] !== chain[j]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return true
+  }
+  return false
+}
+
+/** Whether `folderPath` uses a `~` home-directory prefix. */
+export function isHomeRelativeBotFolderPath(folderPath: string, platform: Platform): boolean {
+  const trimmed = folderPath.trim()
+  return (
+    trimmed === '~' ||
+    trimmed.startsWith('~/') ||
+    (platform === 'win32' && trimmed.startsWith('~\\'))
+  )
+}
+
+/** Whether `folderPath` is an absolute path according to `platform` path rules. */
+export function isAbsoluteBotFolderPath(folderPath: string, platform: Platform): boolean {
+  const trimmed = folderPath.trim()
+  if (!trimmed) return false
+  if (platform === 'win32') {
+    const cleaned = stripWindowsExtendedPrefix(trimmed)
+    return /^[A-Za-z]:[\\/]/.test(cleaned) || /^\\\\[^\\]+\\[^\\]+/.test(cleaned)
+  }
+  return trimmed.startsWith('/')
+}
+
+/** Infers the path platform for a stored extra folder when a remote host snapshot is unavailable. */
+export function inferBotFolderPlatform(
+  folderPath: string,
+  fallback: Platform = 'darwin',
+): Platform {
+  const trimmed = folderPath.trim()
+  const cleaned = stripWindowsExtendedPrefix(trimmed)
+  if (/^[A-Za-z]:[\\/]/.test(cleaned) || /^\\\\[^\\]+\\[^\\]+/.test(cleaned)) {
+    return 'win32'
+  }
+  if (trimmed.startsWith('/')) {
+    return fallback === 'win32' ? 'linux' : fallback
+  }
+  return fallback
+}
+
+function pathMatchesOrContains(a: string, b: string, platform: Platform): boolean {
+  const caseInsensitive = platform === 'win32' || platform === 'darwin'
+  const lhs = caseInsensitive ? a.toLowerCase() : a
+  const rhs = caseInsensitive ? b.toLowerCase() : b
+  if (lhs === rhs) return true
+  const sep = platform === 'win32' ? '\\' : '/'
+  const lhsPrefix = lhs.endsWith(sep) ? lhs : `${lhs}${sep}`
+  const rhsPrefix = rhs.endsWith(sep) ? rhs : `${rhs}${sep}`
+  return rhs.startsWith(lhsPrefix) || lhs.startsWith(rhsPrefix)
+}
+
+/** Result of validating whether a folder path is safe to authorize as a Bot extra folder. */
+export type BotExtraFolderSafetyResult =
+  { ok: true; normalizedPath: string } | { ok: false; code: BotExtraFolderDenyCode; reason: string }
+
+/**
+ * Validates that an extra Bot folder path is absolute and does not point to a filesystem root,
+ * high-risk OS/system directory, user home root, secret/credential store, or Kettu data folder.
+ */
+export function checkBotExtraFolderSafety(
+  folderPath: string,
+  platform: Platform,
+  options?: {
+    homeDir?: string
+    userDataPath?: string
+    /** Allow unexpanded `~/sub` paths during remote pre-checks while still blocking `~` and secret segments. */
+    allowHomePrefix?: boolean
+  },
+): BotExtraFolderSafetyResult {
+  const trimmed = folderPath.trim()
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'invalid_path',
+      reason: 'Folder path is empty or contains invalid characters.',
+    }
+  }
+
+  if (isHomeRelativeBotFolderPath(trimmed, platform)) {
+    if (trimmed === '~' || trimmed === '~/' || (platform === 'win32' && trimmed === '~\\')) {
+      return {
+        ok: false,
+        code: 'home_directory',
+        reason:
+          'Cannot authorize the entire home directory root. Choose a specific subfolder instead.',
+      }
+    }
+    if (!options?.allowHomePrefix) {
+      return {
+        ok: false,
+        code: 'not_absolute',
+        reason: 'Folder path must be an absolute path.',
+      }
+    }
+    const rawTail = trimmed.slice(2).split(/[\\/]+/)
+    const normSegments = normalizeSegments(rawTail, true)
+    if (normSegments.length === 0) {
+      return {
+        ok: false,
+        code: 'home_directory',
+        reason:
+          'Cannot authorize the entire home directory root. Choose a specific subfolder instead.',
+      }
+    }
+    if (normSegments[0] === '..') {
+      return {
+        ok: false,
+        code: 'invalid_path',
+        reason: 'Folder path must not traverse above the home directory.',
+      }
+    }
+    const lowerSegs = normSegments.map((s) => normalizeSegmentKey(s, platform))
+    if (lowerSegs.includes('.kettu')) {
+      return {
+        ok: false,
+        code: 'kettu_data_directory',
+        reason: 'Cannot authorize Kettu internal configuration or data directories.',
+      }
+    }
+    for (const seg of lowerSegs) {
+      if (BLOCKED_SECRET_SEGMENTS.has(seg) || BLOCKED_ENV_SEGMENT_RE.test(seg)) {
+        return {
+          ok: false,
+          code: 'secret_directory',
+          reason: `Cannot authorize secret or credential directory "${seg}".`,
+        }
+      }
+    }
+    for (const chain of BLOCKED_SECRET_CHAINS) {
+      if (hasSegmentChain(lowerSegs, chain)) {
+        return {
+          ok: false,
+          code: 'secret_directory',
+          reason: `Cannot authorize credential store directory "${chain.join('/')}".`,
+        }
+      }
+    }
+    return { ok: true, normalizedPath: trimmed }
+  }
+
+  if (!isAbsoluteBotFolderPath(trimmed, platform)) {
+    return {
+      ok: false,
+      code: 'not_absolute',
+      reason: 'Folder path must be an absolute path.',
+    }
+  }
+
+  const normalized = normalizeBotProjectPath(trimmed, platform)
+  if (!normalized) {
+    return { ok: false, code: 'invalid_path', reason: 'Folder path is invalid.' }
+  }
+
+  let segments: string[]
+  if (platform === 'win32') {
+    const uncMatch = normalized.match(/^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/)
+    if (uncMatch) {
+      const tail = uncMatch[3] ? uncMatch[3].split('\\').filter(Boolean) : []
+      if (tail.length === 0) {
+        return {
+          ok: false,
+          code: 'root_directory',
+          reason: 'Cannot authorize a network share root. Choose a specific subfolder instead.',
+        }
+      }
+      segments = tail
+    } else {
+      const driveMatch = normalized.match(/^[a-z]:\\(.*)$/)
+      if (!driveMatch) {
+        return { ok: false, code: 'not_absolute', reason: 'Folder path must be an absolute path.' }
+      }
+      const tail = driveMatch[1] ? driveMatch[1].split('\\').filter(Boolean) : []
+      if (tail.length === 0) {
+        return {
+          ok: false,
+          code: 'root_directory',
+          reason: 'Cannot authorize a drive root. Choose a specific subfolder instead.',
+        }
+      }
+      segments = tail
+    }
+  } else {
+    if (normalized === '/') {
+      return {
+        ok: false,
+        code: 'root_directory',
+        reason: 'Cannot authorize the filesystem root "/". Choose a specific subfolder instead.',
+      }
+    }
+    segments = normalized.slice(1).split('/').filter(Boolean)
+    if (segments.length === 0) {
+      return {
+        ok: false,
+        code: 'root_directory',
+        reason: 'Cannot authorize the filesystem root "/". Choose a specific subfolder instead.',
+      }
+    }
+  }
+
+  const lowerSegments = segments.map((s) => normalizeSegmentKey(s, platform))
+
+  // Check Kettu internal data directory first.
+  if (lowerSegments.includes('.kettu')) {
+    return {
+      ok: false,
+      code: 'kettu_data_directory',
+      reason: 'Cannot authorize Kettu internal configuration or data directories.',
+    }
+  }
+  if (options?.userDataPath) {
+    const userDataNorm = normalizeBotProjectPath(options.userDataPath, platform)
+    if (userDataNorm && pathMatchesOrContains(normalized, userDataNorm, platform)) {
+      return {
+        ok: false,
+        code: 'kettu_data_directory',
+        reason: 'Cannot authorize Kettu application data directory or its parent.',
+      }
+    }
+  }
+
+  // Check secret/credential directories at any depth.
+  for (const seg of lowerSegments) {
+    if (BLOCKED_SECRET_SEGMENTS.has(seg) || BLOCKED_ENV_SEGMENT_RE.test(seg)) {
+      return {
+        ok: false,
+        code: 'secret_directory',
+        reason: `Cannot authorize secret or credential directory "${seg}".`,
+      }
+    }
+  }
+  for (const chain of BLOCKED_SECRET_CHAINS) {
+    if (hasSegmentChain(lowerSegments, chain)) {
+      return {
+        ok: false,
+        code: 'secret_directory',
+        reason: `Cannot authorize credential store directory "${chain.join('/')}".`,
+      }
+    }
+  }
+
+  // Check OS/system protected directories.
+  if (platform === 'win32') {
+    const isDrivePath = /^[a-z]:\\/.test(normalized)
+    if (isDrivePath) {
+      const first = lowerSegments[0]!
+      if (WINDOWS_BLOCKED_SYSTEM_ROOT_SEGMENTS.has(first)) {
+        return {
+          ok: false,
+          code: 'system_directory',
+          reason: `Cannot authorize protected Windows system directory "${normalized}".`,
+        }
+      }
+      if (lowerSegments.length === 1 && WINDOWS_BLOCKED_EXACT_ROOT_SEGMENTS.has(first)) {
+        return {
+          ok: false,
+          code: 'system_directory',
+          reason: `Cannot authorize top-level system directory "${normalized}". Choose a specific subfolder instead.`,
+        }
+      }
+      if (lowerSegments.length === 2 && first === 'users') {
+        return {
+          ok: false,
+          code: 'home_directory',
+          reason:
+            'Cannot authorize the entire user home directory root. Choose a specific subfolder instead.',
+        }
+      }
+    }
+  } else {
+    const lowerPosix = `/${lowerSegments.join('/')}`
+    if (POSIX_BLOCKED_EXACT_ROOTS.has(lowerPosix)) {
+      return {
+        ok: false,
+        code: 'system_directory',
+        reason: `Cannot authorize top-level system directory "${normalized}". Choose a specific subfolder instead.`,
+      }
+    }
+    for (const prefix of POSIX_BLOCKED_SYSTEM_PREFIXES) {
+      if (lowerPosix === prefix || lowerPosix.startsWith(`${prefix}/`)) {
+        return {
+          ok: false,
+          code: 'system_directory',
+          reason: `Cannot authorize protected system directory "${normalized}".`,
+        }
+      }
+    }
+    if (
+      lowerSegments.length === 2 &&
+      (lowerSegments[0] === 'users' || lowerSegments[0] === 'home')
+    ) {
+      return {
+        ok: false,
+        code: 'home_directory',
+        reason:
+          'Cannot authorize the entire user home directory root. Choose a specific subfolder instead.',
+      }
+    }
+  }
+
+  // Check exact match against the host's reported home directory.
+  if (options?.homeDir) {
+    const homeNorm = normalizeBotProjectPath(options.homeDir, platform)
+    if (homeNorm) {
+      const caseInsensitive = platform === 'win32' || platform === 'darwin'
+      const sameHome = caseInsensitive
+        ? normalized.toLowerCase() === homeNorm.toLowerCase()
+        : normalized === homeNorm
+      if (sameHome) {
+        return {
+          ok: false,
+          code: 'home_directory',
+          reason:
+            'Cannot authorize the entire user home directory root. Choose a specific subfolder instead.',
+        }
+      }
+    }
+  }
+
+  return { ok: true, normalizedPath: normalized }
+}
+
+/** Returns the normalized extra folders configured on a single authorized host entry. */
+export function effectiveExtraFolders(
+  host: Pick<BotAuthorizedHost, 'extraFolders'>,
+): BotAuthorizedFolder[] {
+  return normalizeExtraFolderList(host.extraFolders)
+}
+
+/** Counts the total number of extra authorized folders across all authorized host entries. */
+export function countAuthorizedExtraFolders(hosts: readonly BotAuthorizedHost[]): number {
+  let total = 0
+  for (const entry of hosts) {
+    total += entry.extraFolders?.length ?? 0
+  }
+  return total
+}
+
 /** Machine-readable reason code when a Bot target dispatch check fails. */
 export type AuthorizedBotTargetDenyCode =
   | 'invalid_path'
+  | 'dangerous_path'
   | 'host_not_found'
   | 'host_unauthorized'
   | 'project_unauthorized'
@@ -1142,7 +1709,13 @@ export type AuthorizedBotTargetDenyCode =
 
 /** Result of checking whether a Bot is authorized to dispatch to a (hostId, projectPath) target. */
 export type AuthorizedBotTargetResult =
-  | { ok: true; host: BotHostTarget; project: { path: string; name: string } }
+  | {
+      ok: true
+      host: BotHostTarget
+      project: { path: string; name: string }
+      source: 'project' | 'extra_folder'
+      folderAccess?: BotFolderAccess
+    }
   | {
       ok: false
       code: AuthorizedBotTargetDenyCode
@@ -1159,6 +1732,7 @@ export type BotTargetPolicy = Partial<
 interface EffectiveHostRule {
   allProjects: boolean
   projects: BotAuthorizedProject[]
+  extraFolders: BotAuthorizedFolder[]
 }
 
 function buildEffectiveHostRules(
@@ -1168,15 +1742,35 @@ function buildEffectiveHostRules(
 ): Map<string | null, EffectiveHostRule> {
   const rules = new Map<string | null, EffectiveHostRule>()
 
-  const addAll = (hostId: string | null) => {
-    rules.set(hostId, { allProjects: true, projects: [] })
+  const addAll = (hostId: string | null, extraFolders: readonly BotAuthorizedFolder[] = []) => {
+    const existing = rules.get(hostId)
+    const mergedExtra = normalizeExtraFolderList([
+      ...(existing?.extraFolders ?? []),
+      ...extraFolders,
+    ])
+    rules.set(hostId, { allProjects: true, projects: [], extraFolders: mergedExtra })
   }
 
-  const addSelected = (hostId: string | null, projects: readonly BotAuthorizedProject[]) => {
+  const addSelected = (
+    hostId: string | null,
+    projects: readonly BotAuthorizedProject[],
+    extraFolders: readonly BotAuthorizedFolder[] = [],
+  ) => {
     const existing = rules.get(hostId)
-    if (existing?.allProjects) return
+    const mergedExtra = normalizeExtraFolderList([
+      ...(existing?.extraFolders ?? []),
+      ...extraFolders,
+    ])
+    if (existing?.allProjects) {
+      rules.set(hostId, { ...existing, extraFolders: mergedExtra })
+      return
+    }
     const nextProjects = existing ? [...existing.projects, ...projects] : [...projects]
-    rules.set(hostId, { allProjects: false, projects: nextProjects })
+    rules.set(hostId, {
+      allProjects: false,
+      projects: nextProjects,
+      extraFolders: mergedExtra,
+    })
   }
 
   if (bot.authorizedHosts === undefined && bot.targetMode === 'all') {
@@ -1184,10 +1778,11 @@ function buildEffectiveHostRules(
   } else {
     const hosts = effectiveAuthorizedHosts(bot)
     for (const entry of hosts) {
+      const extra = effectiveExtraFolders(entry)
       if (entry.projectMode === 'all_projects') {
-        addAll(entry.hostId)
+        addAll(entry.hostId, extra)
       } else {
-        addSelected(entry.hostId, entry.projects)
+        addSelected(entry.hostId, entry.projects, extra)
       }
     }
   }
@@ -1208,9 +1803,30 @@ function buildEffectiveHostRules(
   return rules
 }
 
+function safeExtraFoldersForHost(
+  folders: readonly BotAuthorizedFolder[],
+  platform: Platform,
+): BotAuthorizedFolder[] {
+  const out: BotAuthorizedFolder[] = []
+  const seen = new Set<string>()
+  for (const folder of folders) {
+    const safety = checkBotExtraFolderSafety(folder.path, platform)
+    if (!safety.ok) continue
+    const key = normalizeBotProjectPath(folder.path, platform)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      path: folder.path,
+      name: folder.name || botProjectBasename(folder.path, platform),
+      access: folder.access,
+    })
+  }
+  return out
+}
+
 /**
- * Filters a full list of discovered host targets down to only the hosts and registered projects
- * authorized by the Bot's explicit `authorizedHosts` allowlist (plus any session temporary grants).
+ * Filters a full list of discovered host targets down to only the hosts, registered projects, and
+ * safe extra folders authorized by the Bot's explicit `authorizedHosts` allowlist (plus session grants).
  */
 export function filterAuthorizedTargets(
   bot: BotTargetPolicy,
@@ -1224,11 +1840,13 @@ export function filterAuthorizedTargets(
   for (const host of allTargets) {
     const rule = rules.get(host.hostId)
     if (!rule) continue
+    const extraFolders = safeExtraFoldersForHost(rule.extraFolders, host.platform)
+    const extraField = extraFolders.length > 0 ? { extraFolders } : {}
     if (rule.allProjects) {
-      authorized.push({ ...host, projects: [...host.projects] })
+      authorized.push({ ...host, projects: [...host.projects], ...extraField })
       continue
     }
-    if (rule.projects.length === 0) continue
+    if (rule.projects.length === 0 && extraFolders.length === 0) continue
     const allowedKeys = new Set(
       rule.projects.map((proj) => normalizeBotProjectPath(proj.path, host.platform)),
     )
@@ -1236,8 +1854,8 @@ export function filterAuthorizedTargets(
       const projects = host.projects.filter((proj) =>
         allowedKeys.has(normalizeBotProjectPath(proj.path, host.platform)),
       )
-      if (projects.length === 0) continue
-      authorized.push({ ...host, projects })
+      if (projects.length === 0 && extraFolders.length === 0) continue
+      authorized.push({ ...host, projects, ...extraField })
     } else {
       // Offline remote host whose live project list is unavailable: show explicit allowlist entries
       // so the user and Bot can still inspect offline status and queue waiting_host requests.
@@ -1252,8 +1870,8 @@ export function filterAuthorizedTargets(
           name: proj.name || botProjectBasename(proj.path, host.platform),
         })
       }
-      if (projects.length > 0) {
-        authorized.push({ ...host, projects })
+      if (projects.length > 0 || extraFolders.length > 0) {
+        authorized.push({ ...host, projects, ...extraField })
       }
     }
   }
@@ -1287,8 +1905,8 @@ export function listUnassignedHosts(
 
 /**
  * Authoritatively checks whether a Bot may dispatch to `(targetHostId, projectPath)` against the
- * discovered registered projects on each host and optional ephemeral session grants.
- * Never allows unregistered arbitrary directory paths or unauthorized computers.
+ * discovered registered projects, explicit extra folders on each host, and optional session grants.
+ * Never allows unauthorized computers, unregistered arbitrary paths, or high-risk system/secret roots.
  */
 export function resolveAuthorizedTarget(
   bot: BotTargetPolicy,
@@ -1332,24 +1950,52 @@ export function resolveAuthorizedTarget(
     }
   }
 
-  if (rule.allProjects) {
-    if (!matched) {
-      if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
-        return {
-          ok: false,
-          code: 'host_offline_unknown',
-          reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
-          host: hostInfo,
-        }
-      }
+  const matchExtraFolder = (): AuthorizedBotTargetResult | null => {
+    const folder = rule.extraFolders.find(
+      (item) => normalizeBotProjectPath(item.path, hostInfo.platform) === wantKey,
+    )
+    if (!folder) return null
+    const safety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
+    if (!safety.ok) {
       return {
         ok: false,
-        code: 'project_unregistered',
-        reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        code: 'dangerous_path',
+        reason: safety.reason,
         host: hostInfo,
       }
     }
-    return { ok: true, host: hostInfo, project: matched }
+    return {
+      ok: true,
+      host: hostInfo,
+      project: {
+        path: folder.path,
+        name: folder.name || botProjectBasename(folder.path, hostInfo.platform),
+      },
+      source: 'extra_folder',
+      folderAccess: folder.access,
+    }
+  }
+
+  if (rule.allProjects) {
+    if (matched) {
+      return { ok: true, host: hostInfo, project: matched, source: 'project' }
+    }
+    const extraVerdict = matchExtraFolder()
+    if (extraVerdict) return extraVerdict
+    if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
+      return {
+        ok: false,
+        code: 'host_offline_unknown',
+        reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
+        host: hostInfo,
+      }
+    }
+    return {
+      ok: false,
+      code: 'project_unregistered',
+      reason: `Project "${cleanPath}" is not a registered project or authorized folder on "${hostInfo.name}".`,
+      host: hostInfo,
+    }
   }
 
   // selected_projects on this host
@@ -1357,11 +2003,13 @@ export function resolveAuthorizedTarget(
     (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
   )
   if (!allowedProj) {
+    const extraVerdict = matchExtraFolder()
+    if (extraVerdict) return extraVerdict
     if ((targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) && !matched) {
       return {
         ok: false,
         code: 'project_unregistered',
-        reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        reason: `Project "${cleanPath}" is not a registered project or authorized folder on "${hostInfo.name}".`,
         host: hostInfo,
       }
     }
@@ -1376,6 +2024,8 @@ export function resolveAuthorizedTarget(
 
   if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
     if (!matched) {
+      const extraVerdict = matchExtraFolder()
+      if (extraVerdict) return extraVerdict
       return {
         ok: false,
         code: 'project_unregistered',
@@ -1383,7 +2033,7 @@ export function resolveAuthorizedTarget(
         host: hostInfo,
       }
     }
-    return { ok: true, host: hostInfo, project: matched }
+    return { ok: true, host: hostInfo, project: matched, source: 'project' }
   }
 
   // Offline remote host without a cached live project list: allow queuing waiting_host for an
@@ -1395,6 +2045,7 @@ export function resolveAuthorizedTarget(
       path: allowedProj.path,
       name: allowedProj.name || botProjectBasename(allowedProj.path, hostInfo.platform),
     },
+    source: 'project',
   }
 }
 

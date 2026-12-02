@@ -1,9 +1,10 @@
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ComposerMode } from '@renderer/components/affect/chat-composer'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { SelectOption } from './levels'
-import { MODE_GLYPH, modeLook } from './modes'
+import { MODE_GLYPH, modeLook, nextMode } from './modes'
 import { useSelectPick, type Select } from './use-pick'
 
 /**
@@ -13,6 +14,18 @@ import { useSelectPick, type Select } from './use-pick'
 export function useModeControl(option: SelectOption | undefined, onSelect: Select) {
   const { t } = useTranslation('composer')
   const [value, pick] = useSelectPick(option, onSelect)
+  // Tracks rapid Shift+Tab presses before React commits the updated selection value.
+  const stepped = useRef<{ optionId: string; from: string | undefined; to: string } | null>(null)
+  const actual = option?.value === undefined ? undefined : String(option.value)
+  const reported = value !== actual ? value : (option?.pending?.value ?? actual)
+  useEffect(() => {
+    if (
+      stepped.current &&
+      (stepped.current.optionId !== option?.id || stepped.current.from !== reported)
+    ) {
+      stepped.current = null
+    }
+  }, [option?.id, reported])
   if (!option) return { approvalModes: [] as ComposerMode[] }
   const pending = option.pending
   const pendingHint = pending
@@ -39,6 +52,26 @@ export function useModeControl(option: SelectOption | undefined, onSelect: Selec
       ...(index < 9 ? { shortcut: String(index + 1) } : {}),
     }
   })
+  const onApprovalChange = (next: string) => {
+    stepped.current = null
+    pick(next)
+  }
+  const onApprovalCycle =
+    option.choices.length > 1
+      ? () => {
+          const current =
+            stepped.current &&
+            stepped.current.optionId === option.id &&
+            stepped.current.from === reported
+              ? stepped.current.to
+              : reported
+          const next = nextMode(option.choices, current)
+          if (next === undefined || next === current) return true
+          stepped.current = { optionId: option.id, from: reported, to: next }
+          pick(next)
+          return true
+        }
+      : undefined
   return {
     approval: value,
     approvalModes,
@@ -53,6 +86,7 @@ export function useModeControl(option: SelectOption | undefined, onSelect: Selec
         )}
       </>
     ),
-    onApprovalChange: pick,
+    onApprovalChange,
+    onApprovalCycle,
   }
 }

@@ -36,7 +36,8 @@ import {
 } from '@renderer/components/ui/select'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
-import { bytes, clockTime, mediumAgo, monthDayTime, tokens } from '@renderer/lib/format'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { bytes, clockTime, exactCount, mediumAgo, monthDayTime, tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -135,6 +136,7 @@ export function McpWhoGets({
   insight: McpServerInsight | null
 }) {
   const { t } = useTranslation('marketplace')
+  const tokenUnit = useTokenUnit()
   const scope = useHostScope()
   const agentName = useAgentName()
   const agents = insight?.agents ?? []
@@ -167,8 +169,11 @@ export function McpWhoGets({
                 {note && <span className="k-mcp-row__facts">{note}</span>}
               </span>
               {insight?.tools && (
-                <span className="k-mcp-row__end">
-                  {t('mcp.page.perTurn', { tokens: tokens(agent.tokens) })}
+                <span
+                  className="k-mcp-row__end"
+                  title={t('mcp.page.perTurn', { tokens: exactCount(agent.tokens) })}
+                >
+                  {t('mcp.page.perTurn', { tokens: tokens(agent.tokens, tokenUnit) })}
                 </span>
               )}
               <SettingSwitch

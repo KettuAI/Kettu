@@ -1,6 +1,7 @@
 import {
   useDeferredValue,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -34,6 +35,7 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import type { FileSearch } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { onAppEvent } from '@renderer/app/events'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   DropdownMenu,
@@ -64,7 +66,7 @@ import {
   PanelButton,
 } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
-import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
+import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
 import { useFileReviews } from '@renderer/stores/file-reviews'
 import {
@@ -253,6 +255,9 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     onlySaveAfterUserInteractions: true,
   })
 
+  const pendingFocusRef = useRef(false)
+  const [focusTick, setFocusTick] = useState(0)
+
   const focusSearch = () => {
     if (wide) {
       if (!railOpen) {
@@ -263,8 +268,26 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       setDrawerOpen(true)
     }
     setSearching(true)
-    requestAnimationFrame(() => searchInputRef.current?.focus())
+    pendingFocusRef.current = true
+    setFocusTick((tick) => tick + 1)
   }
+
+  useEffect(() => {
+    if (!pendingFocusRef.current || !railOpen) return
+    pendingFocusRef.current = false
+    const input = searchInputRef.current
+    input?.focus()
+    input?.select?.()
+  }, [focusTick, railOpen])
+
+  const onFocusSearch = useEffectEvent(() => focusSearch())
+  useEffect(
+    () =>
+      onAppEvent((event) => {
+        if (event.kind === 'focus-files-search' && event.panel === panel) onFocusSearch()
+      }),
+    [panel],
+  )
 
   const dismissNarrowDrawer = () => {
     if (!wide && drawerOpen) setDrawerOpen(false)
@@ -292,7 +315,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
           <PaneEmpty
             icon={<PaneIcon icon={Folder01Icon} size={20} />}
             title={t('workspace.emptyTitle')}
-            text={t('workspace.emptyDescription')}
+            text={t('workspace.emptyDescription', { shortcut: formatShortcut('Mod+P') })}
           >
             {!railOpen && (
               <button type="button" className="kp-btn mt-2" onClick={toggleRail}>
@@ -344,23 +367,14 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   )
 
   return (
-    <PaneBody
-      data-files-panel={projectPath}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return
-        if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
-          event.preventDefault()
-          focusSearch()
-        }
-      }}
-    >
+    <PaneBody data-files-panel={projectPath}>
       <div ref={wsRef} className="kp-files-ws">
         {wide ? (
           <ResizablePanelGroup
             orientation="horizontal"
             defaultLayout={railLayout.defaultLayout}
             onLayoutChanged={railLayout.onLayoutChanged}
-            className="h-full min-h-0 flex-1"
+            className="h-full min-h-0 min-w-0 flex-1"
           >
             <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
               {stage}
@@ -384,7 +398,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
             )}
           </ResizablePanelGroup>
         ) : (
-          <div className="relative flex min-h-0 flex-1">
+          <div className="relative flex min-h-0 min-w-0 flex-1">
             {stage}
             {drawerOpen && (
               <aside
@@ -733,7 +747,7 @@ function FilesRail({
             />
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <Browser
               projectPath={projectPath}
               roots={roots}

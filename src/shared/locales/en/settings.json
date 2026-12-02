@@ -852,11 +852,15 @@
     "proxy": {
       "name": "Proxy",
       "description": "For agents, npx and updates.",
-      "keywords": "http https network",
+      "keywords": "http https network browser built-in browser",
       "useEnvironment": "Use the environment",
       "custom": "Custom",
       "url": "URL",
       "noProxyFor": "No proxy for",
+      "applyToBrowser": {
+        "name": "Apply to built-in browser",
+        "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct."
+      },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
       "environmentNote": "The environment’s proxy stays in use until a URL is in."
     },
@@ -971,7 +975,8 @@
     },
     "groups": {
       "list": "On this computer",
-      "list_web": "On {{host}}"
+      "list_web": "On {{host}}",
+      "sessions": "Sessions & runtime"
     },
     "plan": "Plan",
     "loginMethod": "Login method",
@@ -1494,6 +1499,19 @@
       "steps": {
         "name": "Steps working at once",
         "description": "Across every task on this computer. One task runs at most 3 steps at once, and the rest wait their turn. Your own sessions don’t count."
+      },
+      "defaultStepAgent": {
+        "name": "Default step agent",
+        "description": "Applies to workflow steps without an explicit pin or role. Steps with a pinned agent or role still follow their own configuration.",
+        "keywords": "workflow step default agent model auto follow starting session pinned inherit",
+        "auto": "Auto",
+        "autoHint": "Pick automatically from the allowed list below",
+        "session": "Follow starting session",
+        "sessionHint": "Use the starting session’s agent, model and reasoning effort",
+        "pinned": "A specific model",
+        "noStepAgents": "No Claude Code, Codex or Pi agent available",
+        "unavailableAgent": "{{agent}} is unavailable — falls back to Auto",
+        "unavailableModel": "{{model}} is unavailable on {{agent}} — falls back to Auto"
       },
       "auto": {
         "group": "Agents Auto can pick",
@@ -2794,6 +2812,15 @@
       "description": "Your devices signed in to the same Kettu account list this computer and can ask to connect. You still approve each one here.",
       "description_web": "Your devices signed in to the same Kettu account list {{host}} and can ask to connect. You still approve each one on {{host}}.",
       "keywords": "discover find account devices connect pair list"
+    },
+    "preventSleep": {
+      "name": "Prevent idle sleep",
+      "description": "Keep this computer from sleeping while remote access is on so paired devices stay connected after the screen locks. Releases automatically when remote access turns off or Kettu quits.",
+      "description_web": "Keep {{host}} from sleeping while remote access is on so paired devices stay connected after the screen locks. Releases automatically when remote access turns off or Kettu quits.",
+      "off": "Off",
+      "ac": "On power",
+      "always": "Always",
+      "keywords": "sleep idle wake awake lock screen battery power ac suspend"
     },
     "discovery": {
       "title": "Add this device?",

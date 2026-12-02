@@ -5,21 +5,22 @@
 import type { AgentAccount, PlanLimit, RoleSuggests } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { carriedEffort } from '@shared/effort'
-import type {
-  BlockedReason,
-  CheckLine,
-  Pace,
-  PickCheck,
-  WorkflowStep,
-  StepPick,
-  StepTools,
+import {
+  WORKFLOW_STEP_HARNESSES,
+  type BlockedReason,
+  type CheckLine,
+  type Pace,
+  type PickCheck,
+  type WorkflowStep,
+  type StepPick,
+  type StepTools,
 } from '@shared/workflow'
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { ModelNote } from '../catalog'
 import type { TaskRecord } from './model'
 
 /** The harnesses whose permissions Kettu holds, as for routines: only they do steps. */
-export const STEP_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code', 'codex', 'pi'])
+export const STEP_HARNESSES: ReadonlySet<HarnessId> = new Set(WORKFLOW_STEP_HARNESSES)
 
 export interface WorkflowModel {
   value: string
@@ -126,7 +127,7 @@ export function reachedLimit(limits: readonly PlanLimit[], now: number): PlanLim
   )
 }
 
-function effortsOf(agent: WorkflowAgent, model: string | null): string[] | null {
+export function effortsOf(agent: WorkflowAgent, model: string | null): string[] | null {
   if (agent.models === null || model === null) return agent.efforts
   return agent.models.find((m) => m.value === model)?.efforts ?? agent.efforts
 }

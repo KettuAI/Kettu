@@ -943,6 +943,7 @@
     "approval": {
       "allowOnce": "Allow once",
       "allowSession": "Allow for this session",
+      "allowAlways": "Always allow",
       "allowTurn": "Allow for this turn",
       "allowPrefix": "Always allow `{{command}}`",
       "allowHost": "Always allow {{host}}",
@@ -958,6 +959,7 @@
       "write": "Write {{path}}",
       "permissionsTitle": "More permissions",
       "elicitationTitle": "{{server}} asks to continue",
+      "mcpToolTitle": "{{server}}: {{tool}}",
       "allowEdit": "Allow this edit"
     },
     "tool": {
@@ -2000,6 +2002,7 @@
     "serverStatus": "The server answered {{status}}",
     "hostStatus": "{{host}} answered {{status}}",
     "refused": "The service refused the sign-in: {{reason}}",
+    "registrationForbidden": "{{host}} refused OAuth client registration (HTTP 403). This server may only allow pre-approved clients.",
     "noAuthServer": "The server names no authorization server Kettu can read",
     "noPkce": "The authorization server does not offer PKCE with S256",
     "timedOut": "The sign-in did not finish within five minutes",
@@ -2029,7 +2032,10 @@
     "primaryFolderRequired": "The primary source folder cannot be removed",
     "duplicateFolder": "{{path}} is already listed in this project",
     "folderInOtherProject": "{{path}} already belongs to {{name}}",
-    "nameTooLong": "Project name must be at most {{max}} characters"
+    "nameTooLong": "Project name must be at most {{max}} characters",
+    "repositoryOutsideProject": "Selected folder must be inside this project",
+    "repositoryNotGit": "{{path}} is not a Git repository",
+    "tooManyRepositories": "A project can remember at most {{max}} nested repositories"
   },
   "paths": {
     "alreadyExists": "A folder or file named \"{{name}}\" already exists here",

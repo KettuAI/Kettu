@@ -12,13 +12,16 @@ import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
   BOT_DESCRIPTION_CHARS,
+  BOT_FOLDER_ACCESS_LEVELS,
   BOT_HOST_PROJECT_MODES,
   BOT_MAX_AUTHORIZED_HOSTS,
+  BOT_MAX_EXTRA_FOLDERS,
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TARGET_MODES,
   BOT_UNASSIGNED_TARGET_POLICIES,
+  botProjectBasename,
   isBotAuthorizedHost,
   isBotAvatarPalette,
   isBotAvatarPreset,
@@ -114,11 +117,7 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 /** Bot 工作会话可见的最小 Bot 工具集合。 */
-const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([
-  LIST_BOTS,
-  READ_BOT_WORK,
-  HANDOFF_TO_BOT,
-])
+const BOT_WORK_BOT_TOOLS: ReadonlySet<string> = new Set([LIST_BOTS, READ_BOT_WORK, HANDOFF_TO_BOT])
 
 export function isBotToolName(name: string): boolean {
   return NAMES.has(name)
@@ -192,6 +191,26 @@ const AUTHORIZED_HOST_SCHEMA = {
           name: { type: 'string' },
         },
         required: ['path'],
+        additionalProperties: false,
+      },
+    },
+    extraFolders: {
+      type: 'array',
+      maxItems: BOT_MAX_EXTRA_FOLDERS,
+      description:
+        'Optional extra non-project folders on this computer (never added to the sidebar); access defaults to read.',
+      items: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          name: { type: 'string' },
+          access: {
+            type: 'string',
+            enum: [...BOT_FOLDER_ACCESS_LEVELS],
+            description: 'read (read-only) or write (read & write).',
+          },
+        },
+        required: ['path', 'access'],
         additionalProperties: false,
       },
     },
@@ -885,8 +904,17 @@ export class BotTools {
             modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
           const projects =
             t.projects.map((p) => `${p.name} (${p.path})`).join(', ') || '(no projects)'
+          const extraFoldersLine =
+            t.extraFolders && t.extraFolders.length > 0
+              ? `\n  extra_folders: ${t.extraFolders
+                  .map(
+                    (f) =>
+                      `${f.name ?? botProjectBasename(f.path, t.platform)} (${f.path}, ${f.access === 'write' ? 'read-write' : 'read-only'})`,
+                  )
+                  .join(', ')}`
+              : ''
           const agents = t.agents.map((a) => `${a.id}${a.ready ? '' : ' [not ready]'}`).join(', ')
-          return `- ${t.name} [hostId=${id}, ${t.platform}, ${t.online ? 'online' : 'offline'}, ${scopeTag}]\n  projects: ${projects}\n  agents: ${agents}`
+          return `- ${t.name} [hostId=${id}, ${t.platform}, ${t.online ? 'online' : 'offline'}, ${scopeTag}]\n  projects: ${projects}${extraFoldersLine}\n  agents: ${agents}`
         })
         sections.push(`Authorized computers & projects:\n${authLines.join('\n')}`)
       }

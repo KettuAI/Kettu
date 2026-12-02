@@ -59,6 +59,7 @@ import {
   commandApproval,
   elicitationApproval,
   fileChangeApproval,
+  isMcpToolCallApproval,
   permissionsApproval,
   refusal,
   userInputApproval,
@@ -96,6 +97,7 @@ import {
   type Settings,
 } from './config'
 import { estimateMcpServers, estimateSkills } from './context'
+import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
 import { configWarningDedupeKey, parseConfigWarningNotification } from './config-warning'
 import { childThreads, childTurnEffect, ThreadMapper } from './mapper'
 import {
@@ -527,6 +529,14 @@ interface ThreadRecord {
   prompting: Prompting | null
   /** The latest token use Codex reported. */
   usage: ThreadTokenUsage | null
+  /** Disk path to the thread's rollout file when reported by app-server. */
+  rolloutPath: string | null
+  /** Incrementally tracks rollout items to align context usage with Codex compaction accounting. */
+  contextTracker: CodexRolloutContextTracker
+  /** Latest calibrated active context token count, or null when pending/unavailable. */
+  calibratedContextTokens: number | null
+  contextSyncInFlight: boolean
+  contextSyncQueued: boolean
   /** The skills last read for this thread's folder; null until the first read completes. */
   skills: SkillMetadata[] | null
   /** Monotonic sequence for `skills/list` reads so an older response never overwrites a newer one. */
@@ -560,6 +570,11 @@ function threadRecord(
     running: null,
     prompting: null,
     usage: null,
+    rolloutPath: null,
+    contextTracker: new CodexRolloutContextTracker(),
+    calibratedContextTokens: null,
+    contextSyncInFlight: false,
+    contextSyncQueued: false,
     skills: null,
     skillsSeq: 0,
     commands: null,
@@ -581,6 +596,23 @@ const UNKNOWN_SETTINGS: Settings = {
 
 function stopped(stopReason: PromptResult['stopReason']): PromptResult {
   return { stopReason, tokens: null, models: [] }
+}
+
+function isToolResultItem(item: ThreadItem): boolean {
+  switch (item.type) {
+    case 'commandExecution':
+    case 'fileChange':
+    case 'mcpToolCall':
+    case 'dynamicToolCall':
+    case 'collabAgentToolCall':
+    case 'webSearch':
+    case 'imageView':
+    case 'imageGeneration':
+    case 'functionCallOutput':
+      return true
+    default:
+      return false
+  }
 }
 
 type Delivery = { method: string; params: unknown }
@@ -974,6 +1006,11 @@ export class CodexConnection implements AgentConnection {
     })
     record.historyMode = response.thread.historyMode ?? seen?.historyMode
     record.usage = seen?.usage ?? null
+    record.rolloutPath = response.thread.path ?? seen?.rolloutPath ?? null
+    if (seen) {
+      record.contextTracker = seen.contextTracker
+      record.calibratedContextTokens = seen.calibratedContextTokens
+    }
     this.threads.set(id, record)
     void this.publishCommands(id)
     return record
@@ -1092,6 +1129,7 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const record = await this.resume(sessionId, cwd, options)
+    this.scheduleContextSync(record.id)
     return { config: await this.config(record) }
   }
 
@@ -1114,6 +1152,7 @@ export class CodexConnection implements AgentConnection {
         )
       })
     }
+    this.scheduleContextSync(record.id)
     return { config: await this.config(record) }
   }
 
@@ -1240,6 +1279,12 @@ export class CodexConnection implements AgentConnection {
     }
     const beforeTurnId = await this.turnStartedBy(sessionId, point)
     await this.call<ThreadRevertResponse>('thread/revert', { threadId: sessionId, beforeTurnId })
+    const record = this.threads.get(sessionId)
+    if (record) {
+      record.contextTracker.reset()
+      record.calibratedContextTokens = null
+      this.scheduleContextSync(sessionId)
+    }
     return { sessionId }
   }
 
@@ -1699,9 +1744,25 @@ export class CodexConnection implements AgentConnection {
     }
     if (method === 'item/started' || method === 'item/completed') {
       const item = p.item as ThreadItem
+      if (item.type === 'contextCompaction') {
+        const record = this.threads.get(threadId)
+        if (record) record.calibratedContextTokens = null
+      }
       if (isAsyncQuestion(item)) void this.askAsync(threadId, item)
+      if (method === 'item/completed' && isToolResultItem(item)) {
+        this.scheduleContextSync(threadId)
+      }
     }
-    if (method === 'turn/completed') this.turnCompleted(threadId, p.turn as Turn)
+    if (method === 'thread/tokenUsage/updated') {
+      const last = (p.tokenUsage as ThreadTokenUsage | undefined)?.last
+      if (last && (last.inputTokens > 0 || last.outputTokens > 0)) {
+        this.scheduleContextSync(threadId)
+      }
+    }
+    if (method === 'turn/completed') {
+      this.turnCompleted(threadId, p.turn as Turn)
+      this.scheduleContextSync(threadId)
+    }
   }
 
   /**
@@ -1764,6 +1825,91 @@ export class CodexConnection implements AgentConnection {
     // Codex reports a compaction with a total but no input or output, and leaves it out of its own.
     if (last.inputTokens === 0 && last.outputTokens === 0) return
     running.usage = addUsage(running.usage, last)
+  }
+
+  private effectiveCodexHome(): string | null {
+    if (this.codexHome) return this.codexHome
+    const fromEnv = this.launch?.env.CODEX_HOME?.trim()
+    return fromEnv ? fromEnv : null
+  }
+
+  private scheduleContextSync(threadId: string): void {
+    const record = this.threads.get(threadId)
+    if (!record || record.hidden || this.isClosed) return
+    if (!record.rolloutPath && !this.effectiveCodexHome()) return
+    if (record.contextSyncInFlight) {
+      record.contextSyncQueued = true
+      return
+    }
+    void this.syncContextUsage(record)
+  }
+
+  private async syncContextUsage(record: ThreadRecord): Promise<void> {
+    if (record.hidden || this.isClosed) return
+    const codexHome = this.effectiveCodexHome()
+    if (!record.rolloutPath && !codexHome) return
+    if (record.contextSyncInFlight) {
+      record.contextSyncQueued = true
+      return
+    }
+    record.contextSyncInFlight = true
+    try {
+      do {
+        record.contextSyncQueued = false
+        const snapshot = await record.contextTracker.sync({
+          codexHome,
+          threadId: record.id,
+          filePath: record.rolloutPath,
+        })
+        if (this.isClosed || this.threads.get(record.id) !== record) return
+        const liveLast = record.usage?.last
+        const liveLastTotal =
+          liveLast && (liveLast.inputTokens > 0 || liveLast.outputTokens > 0)
+            ? liveLast.totalTokens
+            : null
+        const calibrated = resolveCodexActiveContextTokens(snapshot, liveLastTotal)
+        record.calibratedContextTokens = calibrated
+        if (calibrated === null) continue
+        const target = this.targets.get(record.id)
+        if (!target) continue
+        const currentUsage = target.context().thread.session.usage
+        if (currentUsage?.pending) continue
+        const size =
+          currentUsage?.size ||
+          record.usage?.modelContextWindow ||
+          snapshot?.modelContextWindow ||
+          0
+        if (size <= 0) continue
+        if (!currentUsage || currentUsage.used !== calibrated || currentUsage.size !== size) {
+          target.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  usage: {
+                    used: calibrated,
+                    size,
+                    cost: currentUsage?.cost ?? null,
+                    tokens: currentUsage?.tokens ?? null,
+                    ...(currentUsage?.cache ? { cache: currentUsage.cache } : {}),
+                  },
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+      } while (record.contextSyncQueued && !this.isClosed && this.threads.get(record.id) === record)
+    } catch (error: unknown) {
+      if (!this.isClosed) {
+        this.hooks.log(
+          'warn',
+          `Could not calibrate Codex context usage for ${record.id}: ${(error as Error).message}`,
+        )
+      }
+    } finally {
+      record.contextSyncInFlight = false
+    }
   }
 
   private turnError(params: Record<string, unknown>): void {
@@ -1927,12 +2073,16 @@ export class CodexConnection implements AgentConnection {
       this.hooks.ignored(threadId, `${method} that Kettu cannot ask`)
       return refusal(method)
     }
-    // 运行中回合开始时可能快照了旧的只读/询问策略；当用户已切到完全访问时，对工具审批自动放行，
-    // 提问（requestUserInput）与 MCP 交互请求（elicitation）仍始终交由用户处理。
+    // Running turns may still hold a previously snapshotted approval policy; when the thread is in
+    // Full access, auto-approve tool approvals (including Codex's mcp_tool_call elicitation
+    // envelope) while always routing interactive questions and form/URL elicitations to the user.
+    const isMcpToolApproval =
+      method === 'mcpServer/elicitation/request' && isMcpToolCallApproval(params as never)
     const isToolApproval =
       method === 'item/commandExecution/requestApproval' ||
       method === 'item/fileChange/requestApproval' ||
-      method === 'item/permissions/requestApproval'
+      method === 'item/permissions/requestApproval' ||
+      isMcpToolApproval
     if (isToolApproval && this.effectiveMode(threadId) === 'agent-full-access') {
       const autoOption =
         method === 'item/permissions/requestApproval'
@@ -1940,18 +2090,24 @@ export class CodexConnection implements AgentConnection {
             approval.request.options.find(
               (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
             ))
-          : (approval.request.options.find((o) => o.id === 'allow_once') ??
-            approval.request.options.find(
-              (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
-            ))
+          : isMcpToolApproval
+            ? (approval.request.options.find((o) => o.id === 'allow_session') ??
+              approval.request.options.find((o) => o.id === 'allow_once') ??
+              approval.request.options.find(
+                (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+              ))
+            : (approval.request.options.find((o) => o.id === 'allow_once') ??
+              approval.request.options.find(
+                (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+              ))
       if (autoOption) {
-        // 遵守 PLUG-7：自动放行前必须先经已安装插件的权限预检（插件可拒绝、不能批准）。
+        // Respect PLUG-7: permission plugins may deny an approval before auto-allowing it.
         if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
           const denied = await target.checkPermissionPlugin(approval.request, signal)
           if (denied !== null) return approval.respond(optionAnswer(denied))
         }
         target.apply(approval.request.output)
-        if (method === 'item/permissions/requestApproval') {
+        if (method === 'item/permissions/requestApproval' || isMcpToolApproval) {
           const settledOut: MapperOutput = { patches: [], effects: [] }
           record.mapper.tool(target.context(), settledOut, approval.request.toolCallId, {
             status: 'completed',
@@ -2510,6 +2666,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   private async statusAnswer(record: ThreadRecord): Promise<string> {
+    await this.syncContextUsage(record)
     const limits = await this.readLimits().catch((error: unknown) => {
       if (this.isClosed) throw error
       this.hooks.log('warn', `Could not read Codex's limits: ${(error as Error).message}`)
@@ -2526,6 +2683,7 @@ export class CodexConnection implements AgentConnection {
       account,
       sessionId: record.id,
       usage: record.usage,
+      activeContextTokens: record.calibratedContextTokens,
       limits,
       now: Date.now(),
     })

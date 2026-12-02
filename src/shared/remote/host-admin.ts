@@ -10,6 +10,7 @@ import type { AppInfo, RemotePairingEvent, ReportRecording } from '../ipc'
 import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import {
   DEFAULT_SETTINGS,
+  isRemotePreventSleep,
   type AgentColor,
   type RelayChoice,
   type SettingsFile,
@@ -58,6 +59,7 @@ import type { RemoteStatus } from './status'
  */
 export const HOST_SETTING_KEYS = {
   general: [
+    'defaultAgent',
     'sessionTitles',
     'promptSuggestions',
     'continueAfterLimit',
@@ -90,7 +92,16 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
-  remote: ['enabled', 'terminal', 'direct', 'relay', 'ownRelayEnabled', 'ownRelay', 'discoverable'],
+  remote: [
+    'enabled',
+    'terminal',
+    'direct',
+    'relay',
+    'ownRelayEnabled',
+    'ownRelay',
+    'discoverable',
+    'preventSleep',
+  ],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /** The host's part of the settings file. */
@@ -99,6 +110,8 @@ export interface HostSettingsPart {
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
   > & {
+    /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
+    defaultAgent?: SettingsFile['general']['defaultAgent']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
   }
@@ -112,7 +125,10 @@ export interface HostSettingsPart {
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
   idleSessions: SettingsFile['idleSessions']
-  workflow: SettingsFile['workflow']
+  workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
+    /** Default agent strategy for unpinned workflow steps; absent from older hosts, which use auto. */
+    defaultStepAgent?: SettingsFile['workflow']['defaultStepAgent']
+  }
   startedSessions: SettingsFile['startedSessions']
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
@@ -131,12 +147,15 @@ export interface HostSettingsPart {
     | 'autoUpdateSshDaemons'
     | 'ownRelay'
     | 'ownRelayEnabled'
+    | 'preventSleep'
   > & {
     relay: boolean
     relayRegions?: SettingsFile['remote']['relayRegions']
     ownRelayEnabled?: boolean
     relayChoice?: RelayChoice
     ownRelay?: SettingsFile['remote']['ownRelay']
+    /** Idle sleep policy on the host; absent from older hosts, which default to off. */
+    preventSleep?: SettingsFile['remote']['preventSleep']
   }
   /**
    * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
@@ -203,7 +222,8 @@ function remoteOf(
       autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     }
   }
-  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, ...rest } = part
+  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, preventSleep, ...rest } =
+    part
   const hasDual = ownRelayEnabled !== undefined
   const official = hasDual
     ? Boolean(relay)
@@ -232,6 +252,9 @@ function remoteOf(
     autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     ownRelayEnabled: ownOn,
     ownRelay: ownRelay ?? null,
+    preventSleep: isRemotePreventSleep(preventSleep)
+      ? preventSleep
+      : DEFAULT_SETTINGS.remote.preventSleep,
   }
 }
 
@@ -304,13 +327,13 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
       if (
-        section === 'git' &&
+        (section === 'git' || section === 'workflow') &&
         typeof value === 'object' &&
         value !== null &&
         !Array.isArray(value)
       ) {
         next[section] = {
-          ...(fallback as unknown as Record<string, unknown>),
+          ...(structuredClone(fallback) as unknown as Record<string, unknown>),
           ...structuredClone(value as Record<string, unknown>),
         }
       } else {
@@ -325,6 +348,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.general = {
         ...own,
         ...hostGeneral,
+        defaultAgent:
+          hostGeneral.defaultAgent !== undefined
+            ? hostGeneral.defaultAgent
+            : DEFAULT_SETTINGS.general.defaultAgent,
         lightModel: hostGeneral.lightModel
           ? structuredClone(hostGeneral.lightModel)
           : structuredClone(DEFAULT_SETTINGS.general.lightModel),

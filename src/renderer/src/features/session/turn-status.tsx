@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { duration, tokens } from '@renderer/lib/format'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { cn } from '@renderer/lib/utils'
@@ -78,6 +79,7 @@ export const TurnStatus = memo(function TurnStatus({
   afterSent: boolean
 }) {
   const { t } = useTranslation(['session', 'control'])
+  const tokenUnit = useTokenUnit()
   const startedAt = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.turnStartedAt ?? null,
   )
@@ -160,7 +162,7 @@ export const TurnStatus = memo(function TurnStatus({
       {added !== null && (
         <>
           <span aria-live="off" className="tabular">
-            {t('thread.tokens', { count: added, tokens: tokens(added) })}
+            {t('thread.tokens', { count: added, tokens: tokens(added, tokenUnit) })}
           </span>
           {separator}
         </>

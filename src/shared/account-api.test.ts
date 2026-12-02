@@ -7,8 +7,10 @@ import {
   REFRESH_RETRY_DELAYS_MS,
   REFRESH_RETRY_WINDOW_MS,
   REFRESH_TIMEOUT_MS,
+  clientInfo,
   isRevokedRefreshError,
   isTransientRefreshError,
+  normalizeDeviceId,
   retryRefresh,
   type AccountFetch,
 } from './account-api'
@@ -179,5 +181,100 @@ describe('AccountApi refresh timeout and error classification', () => {
     await handled
 
     expect(attempt).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('AccountApi client metadata and installation deviceId', () => {
+  it('preserves valid device_id in clientInfo and drops malformed values', () => {
+    const valid = 'install-uuid-0123456789abcdef'
+    expect(normalizeDeviceId(valid)).toBe(valid)
+    expect(normalizeDeviceId('short')).toBeNull()
+    expect(normalizeDeviceId('has spaces 0123456789')).toBeNull()
+
+    expect(
+      clientInfo({
+        kind: 'desktop',
+        name: 'MacBook-Pro.local',
+        os: 'macOS 27.0.0',
+        arch: 'arm64',
+        version: '0.1.39',
+        device_id: valid,
+      }),
+    ).toMatchObject({ device_id: valid })
+
+    expect(
+      clientInfo({
+        kind: 'desktop',
+        name: 'MacBook-Pro.local',
+        os: 'macOS 27.0.0',
+        arch: 'arm64',
+        version: '0.1.39',
+        device_id: 'bad',
+      }),
+    ).not.toHaveProperty('device_id')
+  })
+
+  it('parses client version from GET /api/v1/me/clients and sends metadata fields in PATCH /api/v1/me/clients/current', async () => {
+    const sent: unknown[] = []
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/v1/me/clients' && init.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            clients: [
+              {
+                id: 'fam-1',
+                kind: 'desktop',
+                name: 'MacBook-Pro.local',
+                os: 'macOS 27.0.0',
+                version: '0.1.35',
+                lastUsedAt: '2026-12-01T00:56:00.000Z',
+                current: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (path === '/api/v1/me/clients/current' && init.method === 'PATCH') {
+        sent.push(JSON.parse(String(init.body)))
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+
+    const api = new AccountApi('https://www.kettu.sh', fetchMock)
+    const listed = await api.clients('access-1')
+    expect(listed).toEqual([
+      {
+        id: 'fam-1',
+        kind: 'desktop',
+        name: 'MacBook-Pro.local',
+        os: 'macOS 27.0.0',
+        version: '0.1.35',
+        lastUsedAt: Date.parse('2026-12-01T00:56:00.000Z'),
+        current: true,
+      },
+    ])
+
+    await api.updateCurrentClient('access-1', {
+      name: 'MacBook-Pro.local',
+      version: '0.1.39',
+      os: 'macOS 27.0.0',
+      arch: 'arm64',
+      deviceId: 'install-uuid-0123456789abcdef',
+    })
+    expect(sent).toEqual([
+      {
+        name: 'MacBook-Pro.local',
+        version: '0.1.39',
+        os: 'macOS 27.0.0',
+        arch: 'arm64',
+        deviceId: 'install-uuid-0123456789abcdef',
+      },
+    ])
   })
 })

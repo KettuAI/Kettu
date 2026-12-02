@@ -70,6 +70,7 @@ import {
 import { PANEL } from '@renderer/features/session/entries/helpers'
 import { planResetShort, usageTone, type UsageTone } from '@renderer/features/sidebar/plan-usage'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import {
   clockTime,
   countdown,
@@ -285,9 +286,10 @@ function CachePart({
   used: number
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const left = useCacheLeft(cache.expiresAt, (ms) => ms, true) ?? 0
   const expired = phase === 'expired'
-  const read = tokens(used)
+  const read = tokens(used, tokenUnit)
   const hours = cache.ttl % HOUR === 0
   const count = hours ? cache.ttl / HOUR : Math.round(cache.ttl / MINUTE)
   const share = Math.min(1, Math.max(0, left / cache.ttl))
@@ -336,6 +338,7 @@ function CachePart({
 /** Real cache hit rate and token breakdown from the latest request when no fixed TTL exists. */
 function CacheHitPart({ hit }: { hit: CacheHit }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const percent = Math.round(hit.share * 100)
   return (
     <div className="kettu-cache">
@@ -347,23 +350,23 @@ function CacheHitPart({ hit }: { hit: CacheHit }) {
           i18nKey="usage.cache.hitLine"
           values={{
             percent,
-            cached: tokens(hit.cacheRead),
-            total: tokens(hit.totalInput),
+            cached: tokens(hit.cacheRead, tokenUnit),
+            total: tokens(hit.totalInput, tokenUnit),
           }}
           components={{ hit: <b /> }}
         />
       </span>
       <dl className="kettu-cache__rows tabular">
         <dt>{t('usage.context.cacheRead')}</dt>
-        <dd>{tokens(hit.cacheRead)}</dd>
+        <dd>{tokens(hit.cacheRead, tokenUnit)}</dd>
         {hit.cacheWrite !== null && hit.cacheWrite > 0 && (
           <>
             <dt>{t('usage.context.cacheWrite')}</dt>
-            <dd>{tokens(hit.cacheWrite)}</dd>
+            <dd>{tokens(hit.cacheWrite, tokenUnit)}</dd>
           </>
         )}
         <dt>{t('usage.cache.uncachedInput')}</dt>
-        <dd>{tokens(hit.uncachedInput)}</dd>
+        <dd>{tokens(hit.uncachedInput, tokenUnit)}</dd>
       </dl>
       <span className="kettu-cache__note">{t('usage.cache.dynamicNote')}</span>
       <span className="kettu-cache__foot tabular">
@@ -789,6 +792,7 @@ function McpServerRow({
   review: () => void
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const { state } = server
   // A server of the folder has no server page, so its held changes are reviewed from here.
   const held = heldChanges(server)
@@ -852,7 +856,7 @@ function McpServerRow({
           data-heavy={heavyTokens ? '' : undefined}
           title={t('usage.mcp.perTurn', { tokens: exactCount(server.tokens) })}
         >
-          {t('usage.mcp.perTurnShort', { tokens: tokens(server.tokens) })}
+          {t('usage.mcp.perTurnShort', { tokens: tokens(server.tokens, tokenUnit) })}
         </span>
       )}
       {server.off ? (
@@ -984,6 +988,7 @@ function ContextPart({
   subagent?: boolean
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const uid = useId()
   const detailsId = `${uid}-details`
   const [expanded, setExpanded] = useState(false)
@@ -1032,11 +1037,11 @@ function ContextPart({
     ? ''
     : summary.level === 'full'
       ? summary.over > 0
-        ? t('usage.window.over', { n: tokens(summary.over) })
+        ? t('usage.window.over', { n: tokens(summary.over, tokenUnit) })
         : t('usage.window.full')
       : summary.level === 'warn'
-        ? t('usage.window.left', { n: tokens(summary.free) })
-        : t('usage.window.free', { n: tokens(summary.free) })
+        ? t('usage.window.left', { n: tokens(summary.free, tokenUnit) })
+        : t('usage.window.free', { n: tokens(summary.free, tokenUnit) })
   const statusTone = !pending && summary.level !== 'ok' ? summary.level : undefined
   const statTitle = pending
     ? t('usage.contextPending')
@@ -1078,8 +1083,8 @@ function ContextPart({
             pending
               ? t('usage.contextPending')
               : t('usage.window.used', {
-                  used: tokens(summary.used),
-                  cap: tokens(summary.cap),
+                  used: tokens(summary.used, tokenUnit),
+                  cap: tokens(summary.cap, tokenUnit),
                   percent: summary.percent,
                 })
           }
@@ -1121,7 +1126,7 @@ function ContextPart({
                 ·
               </span>
               <span className="kettu-ctx__hover-value">
-                {tokens(hotRow.tokens)} ({formatPartShare(hotRow.tokens, summary.cap)})
+                {tokens(hotRow.tokens, tokenUnit)} ({formatPartShare(hotRow.tokens, summary.cap)})
               </span>
             </span>
           ) : pending ? (
@@ -1131,7 +1136,7 @@ function ContextPart({
                 ·
               </span>
               <span className="kettu-ctx__counts">
-                {t('usage.window.of', { n: tokens(summary.cap) })}
+                {t('usage.window.of', { n: tokens(summary.cap, tokenUnit) })}
               </span>
             </span>
           ) : (
@@ -1141,7 +1146,7 @@ function ContextPart({
                 ·
               </span>
               <span className="kettu-ctx__counts">
-                {tokens(summary.used)} / {tokens(summary.cap)}
+                {tokens(summary.used, tokenUnit)} / {tokens(summary.cap, tokenUnit)}
               </span>
             </span>
           )}
@@ -1209,7 +1214,7 @@ function ContextPart({
                       className="kettu-ctx__part-value tabular"
                       title={t('usage.context.tokens', { tokens: exactCount(row.tokens) })}
                     >
-                      {tokens(row.tokens)}
+                      {tokens(row.tokens, tokenUnit)}
                     </span>
                   </>
                 )
@@ -1266,7 +1271,7 @@ function ContextPart({
                                       : undefined
                                   }
                                 >
-                                  {parsed > 0 ? tokens(parsed) : item.tokens}
+                                  {parsed > 0 ? tokens(parsed, tokenUnit) : item.tokens}
                                 </span>
                               </li>
                             )
@@ -1328,6 +1333,7 @@ const hitPercent = (share: number | null): string =>
  */
 function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsage | null }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const last = useSessionView(sessionId)?.lastRequest
   const totals = usage?.tokens ?? null
   const session = usage && (totals || usage.cost)
@@ -1344,13 +1350,17 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
     <UsageBlock
       label={t('usage.context.session')}
       total={[
-        totals && t('usage.context.tokens', { tokens: tokens(totals.total) }),
+        totals && t('usage.context.tokens', { tokens: tokens(totals.total, tokenUnit) }),
         usage.cost && `\u2248 ${money(usage.cost.amount, usage.cost.currency)}`,
       ]
         .filter(Boolean)
         .join(' \u00b7 ')}
       figures={
-        totals && { input: tokens(sessionInput), output: tokens(totals.output), hit: sessionHit }
+        totals && {
+          input: tokens(sessionInput, tokenUnit),
+          output: tokens(totals.output, tokenUnit),
+          hit: sessionHit,
+        }
       }
     />
   )
@@ -1379,11 +1389,11 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
           total={
             last.output === null
               ? t('usage.lastRequest.running')
-              : t('usage.context.tokens', { tokens: tokens(lastInput + last.output) })
+              : t('usage.context.tokens', { tokens: tokens(lastInput + last.output, tokenUnit) })
           }
           figures={{
-            input: tokens(lastInput),
-            output: last.output === null ? '\u2026' : tokens(last.output),
+            input: tokens(lastInput, tokenUnit),
+            output: last.output === null ? '\u2026' : tokens(last.output, tokenUnit),
             hit: lastHit,
           }}
         />
@@ -1433,11 +1443,14 @@ function UsageBlock({
 }
 
 function Total({ label, value }: { label: string; value: number | null }) {
+  const tokenUnit = useTokenUnit()
   if (value === null) return null
   return (
     <>
       <dt className="opacity-70">{label}</dt>
-      <dd className="text-right">{tokens(value)}</dd>
+      <dd className="text-right" title={exactCount(value)}>
+        {tokens(value, tokenUnit)}
+      </dd>
     </>
   )
 }
@@ -2134,11 +2147,13 @@ function EstimateList({
   items: ContextDefinitionEstimate[] | null
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const known = items?.map((item) => item.tokens).filter((count) => count !== null) ?? []
   const total = known.reduce((sum, count) => sum + count, 0)
   const estimate = (count: number | null): string => {
     if (count === null) return t('usage.estimates.unavailable')
-    return count === 0 ? tokens(count) : t('usage.estimates.count', { count: tokens(count) })
+    const formatted = tokens(count, tokenUnit)
+    return count === 0 ? formatted : t('usage.estimates.count', { count: formatted })
   }
   const unknown = !items || (items.length > 0 && known.length === 0)
   const partial = !unknown && known.length < items.length

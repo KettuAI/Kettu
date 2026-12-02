@@ -92,14 +92,26 @@ function BotChangeCard({
   const formatTargets = (fields: Entry['bot']) => {
     if (Array.isArray(fields.authorizedHosts)) {
       if (fields.authorizedHosts.length === 0) return t('bots:changeCard.targetsNone')
+      const extraFolders = fields.authorizedHosts.reduce(
+        (sum, h) => sum + (h.extraFolders?.length ?? 0),
+        0,
+      )
       if (
         fields.authorizedHosts.length === 1 &&
         fields.authorizedHosts[0]!.hostId === null &&
-        fields.authorizedHosts[0]!.projectMode === 'all_projects'
+        fields.authorizedHosts[0]!.projectMode === 'all_projects' &&
+        extraFolders === 0
       ) {
         return t('bots:changeCard.targetsLocal')
       }
       const projects = fields.authorizedHosts.reduce((sum, h) => sum + h.projects.length, 0)
+      if (extraFolders > 0) {
+        return t('bots:changeCard.targetsHostsFoldersCount', {
+          hosts: fields.authorizedHosts.length,
+          projects,
+          folders: extraFolders,
+        })
+      }
       return t('bots:changeCard.targetsHostsCount', {
         hosts: fields.authorizedHosts.length,
         projects,

@@ -39,3 +39,73 @@ export const LIMIT_TEXT: Record<LimitLevel, string> = {
   warn: 'text-warning',
   bad: 'text-danger',
 }
+
+/** Input item for ordering plan-limit windows from outermost ring / top row downward. */
+export interface PlanWindowOrderEntry<T> {
+  item: T
+  /** The model or model group this window scopes; null for a plan-wide window. */
+  scope: string | null
+  /** Duration rank where larger values sit further out (outermost first); -1 when unknown. */
+  length: number
+  /** Whether the window narrows a per-model slice of a plan window (defaults to scope !== null). */
+  perModel?: boolean
+}
+
+/**
+ * Orders plan-limit windows for display (top-to-bottom list and outermost-to-innermost rings).
+ *
+ * When a card has no timed plan-wide base pool and contains at least one multi-window model group
+ * (such as Google Antigravity's Gemini Models and Claude and GPT models), windows are grouped in
+ * upstream first-seen model-group order with longer periods before shorter ones inside each group
+ * (e.g. Weekly before 5-hour), leaving any untimed unscoped entries (e.g. overage) at the end.
+ *
+ * Otherwise (single base-pool accounts such as Codex or Claude Code), windows are ordered from
+ * longest period to shortest, with plan-wide windows outside per-model windows of the same length,
+ * preserving upstream order on ties.
+ */
+export function orderPlanWindows<T>(entries: readonly PlanWindowOrderEntry<T>[]): T[] {
+  const indexed = entries.map((entry, index) => {
+    const scopeKey = entry.scope?.trim().toLowerCase() || null
+    return {
+      item: entry.item,
+      scopeKey,
+      length: entry.length,
+      perModel: entry.perModel ?? scopeKey !== null,
+      index,
+    }
+  })
+
+  const scopeCounts = new Map<string, number>()
+  let hasBasePool = false
+  for (const entry of indexed) {
+    if (entry.scopeKey !== null) {
+      scopeCounts.set(entry.scopeKey, (scopeCounts.get(entry.scopeKey) ?? 0) + 1)
+    } else if (entry.length >= 0) {
+      hasBasePool = true
+    }
+  }
+
+  const hasMultiWindowGroup = [...scopeCounts.values()].some((count) => count > 1)
+  if (!hasBasePool && hasMultiWindowGroup) {
+    const groupOrder = new Map<string, number>()
+    for (const entry of indexed) {
+      if (entry.scopeKey !== null && !groupOrder.has(entry.scopeKey)) {
+        groupOrder.set(entry.scopeKey, groupOrder.size)
+      }
+    }
+    const groupRank = (scopeKey: string | null): number =>
+      scopeKey === null ? groupOrder.size : groupOrder.get(scopeKey)!
+    return [...indexed]
+      .sort(
+        (a, b) =>
+          groupRank(a.scopeKey) - groupRank(b.scopeKey) || b.length - a.length || a.index - b.index,
+      )
+      .map((entry) => entry.item)
+  }
+
+  return [...indexed]
+    .sort(
+      (a, b) => b.length - a.length || Number(a.perModel) - Number(b.perModel) || a.index - b.index,
+    )
+    .map((entry) => entry.item)
+}

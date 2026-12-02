@@ -70,6 +70,7 @@ import { modelName } from '@renderer/features/session/conversation-markdown'
 import { exportConversation } from '@renderer/features/session/export-conversation'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -679,6 +680,7 @@ export function SessionMenuHeader({
   session: SessionView | undefined
 }) {
   const { t } = useTranslation('sidebar')
+  const tokenUnit = useTokenUnit()
   const hostId = hostOfSession(summary)
   const agent = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId])
   const harness = agent?.harnessName ?? agent?.name ?? agentName(summary.agentId, hostId)
@@ -690,7 +692,9 @@ export function SessionMenuHeader({
   const used = session?.usage?.tokens?.total
   const detail = [
     model,
-    used !== undefined && used > 0 ? t('row.tokensUsed', { tokens: tokens(used) }) : null,
+    used !== undefined && used > 0
+      ? t('row.tokensUsed', { tokens: tokens(used, tokenUnit) })
+      : null,
   ]
     .filter(Boolean)
     .join(' · ')

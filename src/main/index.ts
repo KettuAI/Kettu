@@ -44,7 +44,7 @@ import {
   clientInfo,
   DEVICE_LIMIT,
 } from './account/service'
-import { accountFile } from './account/store'
+import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
@@ -55,7 +55,11 @@ import { AppStateStore } from './app-state'
 import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import { dispatchRemoteBotSession, listRemoteBotTargets } from './bot-remote-dispatch'
+import {
+  checkRemoteBotFolder,
+  dispatchRemoteBotSession,
+  listRemoteBotTargets,
+} from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
@@ -108,8 +112,8 @@ import {
   notifyNotice,
   RepeatedNotices,
 } from './notifications'
-import { RoutinesAwake } from './power-save'
-import { sessionProxy } from './proxy'
+import { IdleSleepBlocker } from './power-save'
+import { BrowserProxySync, sessionProxy } from './proxy'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
 import { restrictPermissions } from './permissions'
@@ -397,8 +401,15 @@ async function start(): Promise<void> {
   // From the pages' own partition, with the cache they loaded the icon into. The file is read in
   // the background; the window asks for the icons and waits for it then.
   const browserSession = session.fromPartition(BROWSER_PARTITION)
+  const browserProxy = new BrowserProxySync(browserSession, {
+    onError: (error) => log.warn(`Failed to update built-in browser proxy: ${String(error)}`),
+  })
+  void browserProxy.sync(settings.get().proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
-    fetch: (url, init) => browserSession.fetch(url, init) as unknown as Promise<Response>,
+    fetch: async (url, init) => {
+      await browserProxy.ready()
+      return browserSession.fetch(url, init) as unknown as Promise<Response>
+    },
     changed: (event) => broadcast('browser:site-icon', event),
   })
   const signIns = await startSignIns(userDataPath, browserSession.cookies, (sites) =>
@@ -508,7 +519,19 @@ async function start(): Promise<void> {
     log: (level, message) => log[level](`browser: ${message}`),
   })
   remoteBrowserRef = remoteBrowser
-  const routinesAwake = new RoutinesAwake()
+  const readOnBattery = (): boolean => {
+    try {
+      return powerMonitor.isOnBatteryPower()
+    } catch {
+      return false
+    }
+  }
+  const initialRemote = settings.get().remote
+  const idleSleepBlocker = new IdleSleepBlocker({
+    onBattery: readOnBattery(),
+    remoteEnabled: initialRemote.enabled,
+    remotePreventSleep: initialRemote.preventSleep,
+  })
   const terminalHost = new TerminalHost({
     settings: () => terminalSettings(settings.get()),
     onReady: () => broadcast('terminals:ready', null),
@@ -698,7 +721,7 @@ async function start(): Promise<void> {
     onAuthCommands: (commands) => terminalHost.setAuthCommands(commands),
     onMediaGrant: (grant) => mediaGrants.add(grant),
     onMediaRevoke: (sessionId) => mediaGrants.revoke(sessionId),
-    onRoutinesWorking: (working) => routinesAwake.set(working),
+    onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
     onReady: () => {
       tray.setConnected(true)
       reconcileSharing?.()
@@ -799,18 +822,29 @@ async function start(): Promise<void> {
   } catch (error) {
     log.error(`Using the push gateway at ${PUSH_URL} instead`, error)
   }
+  const accountLog = createLogger('account')
+  const accountDeviceId = (): Promise<string | undefined> =>
+    loadAccountDeviceId(userDataPath, (message) => accountLog.warn(message)).catch(
+      (error: unknown) => {
+        accountLog.warn(`Could not load account device id: ${(error as Error).message}`)
+        return undefined
+      },
+    )
   const account = await Account.load({
     file: accountFile(userDataPath),
     api: new AccountApi(accountBase, accountFetch),
     cipher: identityCipher,
-    clientInfo: async () =>
-      clientInfo({
+    clientInfo: async () => {
+      const [osRelease, deviceId] = await Promise.all([systemReleaseForRun(), accountDeviceId()])
+      return clientInfo({
         kind: 'desktop',
         name: hostName(),
-        os: await systemReleaseForRun(),
+        os: osRelease,
         arch: process.arch,
         version: app.getVersion(),
-      }),
+        ...(deviceId ? { device_id: deviceId } : {}),
+      })
+    },
     deviceName: hostName,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
@@ -830,7 +864,7 @@ async function start(): Promise<void> {
       accountChanged()
       agentHost.pushMarketAccount(marketAccount())
     },
-    log: createLogger('account'),
+    log: accountLog,
   })
   const signedIn = (): boolean => account.status().state === 'signed-in'
   /** The active Kettu account id scoping artifact ownership and isolation, or null. */
@@ -1097,6 +1131,14 @@ async function start(): Promise<void> {
       if (call.kind === 'dispatch_session') {
         const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
         return await dispatchRemoteBotSession({
+          call,
+          host: targetHost,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'check_folder') {
+        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
+        return await checkRemoteBotFolder({
           call,
           host: targetHost,
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
@@ -1635,6 +1677,7 @@ async function start(): Promise<void> {
       remoteHost.discoverableChanged()
       relayToken.update()
       void remoteHost.setEnabled(next.remote.enabled)
+      idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
       remoteHost.setHostName(hostName())
       void account.syncClientName()
       remoteChanged()
@@ -1676,6 +1719,7 @@ async function start(): Promise<void> {
       avatarsProxy = avatarsSession.setProxy(sessionProxy(next.proxy))
       releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(next.proxy))
       accountProxy = accountSession.setProxy(sessionProxy(next.proxy))
+      void browserProxy.sync(next.proxy)
     }
     updater.settingsChanged(next, changed)
   })
@@ -1744,6 +1788,7 @@ async function start(): Promise<void> {
     onSessionEndCancelled: handleSessionEndCancelled,
   })
   app.on('will-quit', () => {
+    idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
     browserViews.closeAll()
   })
@@ -1829,12 +1874,17 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('shutdown', () => handleSystemShutdown())
   powerMonitor.on('suspend', () => agentHost.power('suspend'))
-  // Elsewhere the host reads the battery itself.
-  if (process.platform === 'win32') {
-    powerMonitor.on('on-battery', () => agentHost.battery(true))
-    powerMonitor.on('on-ac', () => agentHost.battery(false))
-  }
+  powerMonitor.on('on-battery', () => {
+    idleSleepBlocker.setOnBattery(true)
+    // Elsewhere the host reads the battery itself.
+    if (process.platform === 'win32') agentHost.battery(true)
+  })
+  powerMonitor.on('on-ac', () => {
+    idleSleepBlocker.setOnBattery(false)
+    if (process.platform === 'win32') agentHost.battery(false)
+  })
   powerMonitor.on('resume', () => {
+    idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
     remoteHost.resume()
   })

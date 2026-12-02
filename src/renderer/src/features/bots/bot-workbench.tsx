@@ -23,7 +23,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
-import { filterAuthorizedTargets, type BotHostTarget, type BotView } from '@shared/bots'
+import {
+  botProjectBasename,
+  filterAuthorizedTargets,
+  type BotHostTarget,
+  type BotView,
+} from '@shared/bots'
 import type { SlashCommand } from '@shared/thread'
 import { ChatComposer, type ComposerAddSection } from '@renderer/components/affect/chat-composer'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -963,9 +968,24 @@ function QuickDispatchBar({
           projectName: proj.name,
         })
       }
+      for (const folder of host.extraFolders ?? []) {
+        const label = folder.name ?? botProjectBasename(folder.path, host.platform)
+        const accessTag =
+          folder.access === 'write'
+            ? t('projectsChip.folderReadWrite')
+            : t('projectsChip.folderReadOnly')
+        rows.push({
+          key: `${host.hostId ?? 'local'}::extra::${folder.path}`,
+          hostId: host.hostId,
+          hostName: host.name,
+          online: host.online,
+          projectPath: folder.path,
+          projectName: `${label} (${accessTag})`,
+        })
+      }
     }
     return rows
-  }, [targets])
+  }, [targets, t])
 
   const defaultChoice =
     bot.targets.length > 0

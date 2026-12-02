@@ -912,18 +912,45 @@ function ownProgramDetection(
   def: AgentDefinition,
   launch: Extract<LaunchKind, { kind: 'package' | 'uvx' }>,
   found: FoundCli,
-  platform: Platform,
+  ctx: Pick<DetectContext, 'platform' | 'nodeRuntime' | 'sessionRouterPath'>,
 ): Detection {
   const command = found.runner ?? found.installed.path
   const args = [...(found.runner ? [found.installed.path] : []), ...(launch.args ?? [])]
   const env = { ...chosenEnv(def), ...found.env }
+  if (launch.kind === 'package' && launch.perSession) {
+    // A per-session package harness runs through the router without --folder-per-session so each
+    // session gets an isolated process while staying in the host's home directory.
+    if (!ctx.sessionRouterPath) {
+      const why = t('detect.why.noRouter')
+      return {
+        state: 'not-installed',
+        detail: t('detect.noRouter', { agent: def.name }),
+        reason: { kind: 'cannot-run', why },
+        cli: found.installed,
+      }
+    }
+    const runtime = ctx.nodeRuntime
+    return {
+      state: 'available',
+      spec: {
+        command: runtime.command,
+        args: [ctx.sessionRouterPath, command, ...args],
+        env: { ...runtime.env, ...env },
+        shell: false,
+        display: { command, args, env },
+        program: found.installed.path,
+      },
+      adapter: null,
+      cli: found.installed,
+    }
+  }
   return {
     state: 'available',
     spec: {
       command,
       args,
       env,
-      shell: needsShell(command, platform),
+      shell: needsShell(command, ctx.platform),
       display: { command, args, env },
     },
     adapter: null,
@@ -965,7 +992,7 @@ async function userPackageProgram(
   if (!found) return null
   const unused = why(found)
   if (unused) return { unused: { installed: found.installed, why: unused } }
-  return { detection: ownProgramDetection(def, launch, found, ctx.platform) }
+  return { detection: ownProgramDetection(def, launch, found, ctx) }
 }
 
 type Unavailable = Exclude<Detection, { state: 'available' }>
@@ -1036,7 +1063,7 @@ export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Pro
       const asked = ctx.probeCli ? await ctx.probeCli(chosen, ctx.env) : null
       const version = asked && 'version' in asked ? asked.version : null
       const installed = { path: chosen, version, variable: null, problem: null }
-      return ownProgramDetection(def, launch, { installed, env: {} }, ctx.platform)
+      return ownProgramDetection(def, launch, { installed, env: {} }, ctx)
     }
   }
   if (launch.kind === 'package' && launch.command && !def.cli) {

@@ -1665,11 +1665,12 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         )}
 
         {/* Spending is a usage statistic, shown on the Usage page; what is billed by use, as an
-            API key, a provider or a DeepSeek account, has no plan limits to show here. */}
+            API key, a gateway, a provider or a DeepSeek account, has no plan limits to show here. */}
         {status.disabled ||
         providerMode ||
         modelProviderMode ||
         status.account?.kind === 'api_key' ||
+        status.account?.kind === 'gateway' ||
         dshAccount ? null : (
           <UsageGroup status={status} reading={reading} running={running} />
         )}

@@ -47,9 +47,11 @@ import {
 } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { sessionStarted } from '@renderer/features/session/new-session/prepared'
 import { roleStarted } from '@renderer/features/session/new-session/role-choice'
 import { clearPicks, type OptionValues } from '@renderer/stores/agent-options'
+import { useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
   setDraftAttachments,
@@ -68,7 +70,6 @@ import {
   sessionArchived,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import {
   assignTerminals,
@@ -167,7 +168,7 @@ function newSessionStart(
   noProject: boolean,
   hostId?: string | null,
 ): [string | null, AgentId | null, boolean, string | null | undefined] {
-  const { projectPath: selected, newSessionDraft } = useViewStore.getState()
+  const { projectPath: selected, newSessionDraft, main } = useViewStore.getState()
   const inScratch =
     !newSessionDraft &&
     projectPath === null &&
@@ -179,9 +180,17 @@ function newSessionStart(
       : inScratch && selected !== null
         ? hostOfPath(selected)
         : undefined
+  const draft = main.kind === 'new' ? { ...main, projectPath: selected } : newSessionDraft
+  const nextNoProject = noProject || inScratch || (projectPath === null && !!draft?.noProject)
+  const effectiveProject = projectPath ?? draft?.projectPath ?? selected
+  const targetHost = nextNoProject
+    ? (resolvedHost ?? draft?.hostId ?? null)
+    : effectiveProject !== null
+      ? hostOfPath(effectiveProject)
+      : (resolvedHost ?? draft?.hostId ?? null)
   return [
     projectPath,
-    useSettingsStore.getState().settings.general.defaultAgent,
+    readHostDefaultAgent(targetHost, useAgentsStore.getState()),
     noProject || inScratch,
     resolvedHost,
   ]

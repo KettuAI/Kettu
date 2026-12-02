@@ -1,5 +1,7 @@
 import type { PlanLimit } from '@shared/agent-host'
 import { windowParts, type WindowParts } from '@shared/plan-limits'
+import type { TokenUnit } from '@shared/settings'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 import { currentLocale, i18n } from './i18n'
 import { hostPath } from './host-paths'
 
@@ -11,6 +13,17 @@ const WEEK = 7 * DAY
 // Formatters are costly to build, so each is made once per language. A component that shows
 // their output re-renders on a language change through its own `useTranslation()`.
 const formatters = new Map<string, ReturnType<typeof makeFormatters>>()
+
+// Shared K / M / B formatter used whenever `usage.tokenUnit` is set to `'kmb'`.
+const kmbCompact = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+})
+
+function currentTokenUnit(): TokenUnit {
+  const unit = useSettingsStore.getState?.()?.settings?.usage?.tokenUnit
+  return unit === 'kmb' ? 'kmb' : 'locale'
+}
 
 function makeFormatters(locale: string) {
   return {
@@ -299,14 +312,17 @@ export function limitShortScope(limit: Pick<PlanLimit, 'window' | 'label'>): str
   return parts.kind ? shortScope(parts) : null
 }
 
-/** A count compactly, for figures, readouts and legends: "980", "1.2K", "41.7B". */
+/** A count compactly in the current interface language: "980", "1.2K", "41.7B", or wan/yi in Chinese. */
 export function count(n: number): string {
   return format().compact.format(n)
 }
 
-/** Token counts everywhere: "980", "41K", "1.2M", "41.7B"; in Chinese, in its own wan and yi. */
-export function tokens(n: number): string {
-  return count(n)
+/**
+ * Compact token and usage counts everywhere: follows the interface language (wan/yi in Chinese;
+ * "12.3K", "41.7B" in English) or always uses K / M / B per `usage.tokenUnit`.
+ */
+export function tokens(n: number, unit: TokenUnit = currentTokenUnit()): string {
+  return unit === 'kmb' ? kmbCompact.format(n) : count(n)
 }
 
 /** US dollars, with cents under $100: "$4.20", "$1,234". */

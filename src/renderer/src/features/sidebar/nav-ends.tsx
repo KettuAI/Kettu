@@ -8,7 +8,8 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { dayOf } from '@renderer/features/usage/model'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
-import { limitLabel, tokens } from '@renderer/lib/format'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { exactCount, limitLabel, tokens } from '@renderer/lib/format'
 import { LIMIT_TEXT, limitLevel, limitPercent } from '@renderer/lib/plan-limit'
 import { formatShortcut } from '@renderer/lib/platform'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
@@ -63,16 +64,18 @@ export function NavShortcut({ keys }: { keys: string }) {
 
 export function TodayTokens() {
   const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
   const today = useUsageStore((s) => s.today)
   const day = dayOf(useNow())
   // A new day starts from nothing, whether or not a turn ends to say so.
   useEffect(() => void loadToday(), [day])
   // Quiet until there is something to count.
   if (!today) return null
+  const formatted = tokens(today, tokenUnit)
   return (
-    <span className={ROW_END}>
-      <span aria-hidden>{tokens(today)}</span>
-      <span className="sr-only">{t('nav.today', { tokens: tokens(today) })}</span>
+    <span className={ROW_END} title={exactCount(today)}>
+      <span aria-hidden>{formatted}</span>
+      <span className="sr-only">{t('nav.today', { tokens: formatted })}</span>
     </span>
   )
 }

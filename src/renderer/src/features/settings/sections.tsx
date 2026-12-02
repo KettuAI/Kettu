@@ -21,6 +21,7 @@ import { originLabel } from '@shared/browser'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
+  appliesCustomProxyToBrowser,
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   CODE_SIZES,
@@ -36,7 +37,7 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
@@ -78,13 +79,7 @@ import { formatShortcut, hostPlatform, isMac, isWeb, isWindows } from '@renderer
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import {
-  agentName,
-  isInstalled,
-  menuAgents,
-  usableAgents,
-  useAgentsStore,
-} from '@renderer/stores/agents'
+import { agentName, isInstalled, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
@@ -118,6 +113,7 @@ import {
 } from './controls'
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
+import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { BlockLine, FlashMark, GroupNote, ItemLine, Notice, Thing } from './rows'
 import { useApply } from './use-apply'
 
@@ -157,9 +153,10 @@ export function Language() {
 
 export function DefaultAgent() {
   const { t } = useTranslation('settings')
+  const { hostId, useAgentsStore: useScopedAgentsStore } = useHostScope()
   const value = useSettings().general.defaultAgent
   // The fake agent is a development tool, not a choice for everyday use.
-  const agents = useAgentsStore(
+  const agents = useScopedAgentsStore(
     useShallow((s) => usableAgents(s.order, s.byId).filter((a) => a.id !== 'fake-agent')),
   )
   const [apply, error] = useApply()
@@ -171,7 +168,7 @@ export function DefaultAgent() {
       return {
         value: agent.id as string,
         label: agent.name,
-        icon: <AgentMark agent={agent.id} className="size-4" />,
+        icon: <AgentMark agent={agent.id} hostId={hostId} className="size-4" />,
         disabled: !!reason || off,
         hint: reason ? shortLabel(reason) : off ? t('agents.turnedOff') : undefined,
       }
@@ -241,33 +238,6 @@ export function GeneralSwitch({
     </>
   )
 }
-
-/** An agent's models as last read, each listed once, in the agent's groups. */
-function modelGroups(
-  options: AgentOptions | undefined,
-): { group: string | null; models: ModelChoice[] }[] {
-  const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
-  const choices = (option?.choices ?? []).filter((choice) => choice.shownAs === undefined)
-  const groups: { group: string | null; models: ModelChoice[] }[] = []
-  for (const choice of choices) {
-    const group = choice.group ?? null
-    const last = groups.at(-1)
-    if (last && last.group === group) last.models.push(choice)
-    else groups.push({ group, models: [choice] })
-  }
-  return groups
-}
-
-type ModelChoice = NonNullable<ConfigOption['choices']>[number]
-
-/** The name the agent lists a model by, as last read. */
-function modelName(options: AgentOptions | undefined, model: string): string | null {
-  const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
-  return option?.choices?.find((choice) => choice.value === model)?.name ?? null
-}
-
-/** A pinned choice as one radio value: the agent and the model, which no model id holds. */
-const pinnedValue = (agentId: AgentId, model: string) => `${agentId}\0${model}`
 
 /** Installed, enabled agents on this host that `agents.lightAgents` leaves out. */
 function hiddenLightAgents(
@@ -1547,36 +1517,78 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 
 export function Proxy({ label }: { label: ReactNode }) {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const showBrowserToggle = !isWeb && hostId === null
   const proxy = useSettings().proxy
   const [apply, error] = useApply()
+  const [prevProxy, setPrevProxy] = useState(proxy)
   const [url, setUrl] = useState(proxy.mode === 'custom' ? proxy.url : '')
   const [noProxy, setNoProxy] = useState(proxy.mode === 'custom' ? proxy.noProxy : '')
+  const [applyToBrowser, setApplyToBrowser] = useState(appliesCustomProxyToBrowser(proxy))
   const [invalid, setInvalid] = useState(false)
   // Custom shows its fields before any URL is saved; the setting changes once a valid URL is in.
   const [choosing, setChoosing] = useState(false)
+  if (proxy !== prevProxy) {
+    setPrevProxy(proxy)
+    if (proxy.mode === 'custom') {
+      setUrl(proxy.url)
+      setNoProxy(proxy.noProxy)
+      setApplyToBrowser(appliesCustomProxyToBrowser(proxy))
+    } else {
+      setChoosing(false)
+      setApplyToBrowser(false)
+    }
+  }
   const custom = proxy.mode === 'custom' || choosing
   const inUse = proxy.mode === 'custom'
   const urlInput = useRef<HTMLInputElement>(null)
   const noteId = useId()
 
-  const save = () => {
+  const save = (nextApplyToBrowser = applyToBrowser): boolean => {
     const trimmed = url.trim()
-    if (!/^(https?|socks[45]?):\/\/[^\s]+$/i.test(trimmed)) {
+    const parsed = URL.parse(trimmed)
+    if (!/^(https?|socks[45]?):\/\/[^\s]+$/i.test(trimmed) || !parsed || !parsed.hostname) {
       setInvalid(true)
-      return
+      return false
     }
     setInvalid(false)
-    if (proxy.mode === 'custom' && proxy.url === trimmed && proxy.noProxy === noProxy.trim()) return
-    apply({ proxy: { mode: 'custom', url: trimmed, noProxy: noProxy.trim() } })
+    const trimmedNoProxy = noProxy.trim()
+    const currentBrowser = appliesCustomProxyToBrowser(proxy)
+    if (
+      proxy.mode === 'custom' &&
+      proxy.url === trimmed &&
+      proxy.noProxy === trimmedNoProxy &&
+      currentBrowser === nextApplyToBrowser
+    ) {
+      return true
+    }
+    apply({
+      proxy: {
+        mode: 'custom',
+        url: trimmed,
+        noProxy: trimmedNoProxy,
+        ...(nextApplyToBrowser ? { applyToBrowser: true } : {}),
+      },
+    })
+    return true
+  }
+
+  const toggleBrowser = (checked: boolean) => {
+    setApplyToBrowser(checked)
+    if (url.trim() || proxy.mode === 'custom') {
+      save(checked)
+    }
   }
 
   const choose = (mode: 'environment' | 'custom') => {
     if (mode === 'environment') {
       setChoosing(false)
       setInvalid(false)
+      setApplyToBrowser(false)
       if (proxy.mode !== 'environment') apply({ proxy: { mode: 'environment' } })
-    } else if (url.trim()) save()
-    else {
+    } else if (url.trim()) {
+      if (!save()) setChoosing(true)
+    } else {
       setChoosing(true)
       requestAnimationFrame(() => urlInput.current?.focus())
     }
@@ -1629,6 +1641,19 @@ export function Proxy({ label }: { label: ReactNode }) {
               className="k-input--wide"
             />
           </label>
+          {showBrowserToggle && (
+            <div className="k-subrow">
+              <span className="ui-sg-label">
+                <b>{t('advanced.proxy.applyToBrowser.name')}</b>
+                <small>{t('advanced.proxy.applyToBrowser.description')}</small>
+              </span>
+              <SettingSwitch
+                label={t('advanced.proxy.applyToBrowser.name')}
+                checked={applyToBrowser}
+                onChange={toggleBrowser}
+              />
+            </div>
+          )}
           {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
           <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
             {note && t(note)}

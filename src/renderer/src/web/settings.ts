@@ -15,6 +15,7 @@ import {
   DEFAULT_SETTINGS,
   isCodeSize,
   isConversationWidth,
+  isTokenUnit,
   normalizeAppIcon,
   readSidebarOrder,
   readSidebarPages,
@@ -234,6 +235,12 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
       : DEFAULT_SETTINGS.appearance.conversationWidth,
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
+  }
+  next.usage = {
+    ...next.usage,
+    tokenUnit: isTokenUnit(next.usage.tokenUnit)
+      ? next.usage.tokenUnit
+      : DEFAULT_SETTINGS.usage.tokenUnit,
   }
   return next
 }

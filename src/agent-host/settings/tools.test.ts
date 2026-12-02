@@ -622,3 +622,26 @@ describe("a plugin's settings", () => {
     expect(text(result)).not.toContain('Settings ›')
   })
 })
+
+describe('usage.token-unit catalog entry (#3482)', () => {
+  it('finds and updates usage.token-unit in English and Chinese', async () => {
+    const { tools, applied, file } = harness({ fullAccess: true })
+
+    const foundEn = await tools.call(CALLER, FIND_SETTINGS, { query: 'K M B' })
+    expect(text(foundEn)).toContain('usage.token-unit')
+    expect(text(foundEn)).toContain('value: Follow language')
+
+    setLocale('zh-CN')
+    const foundZh = await tools.call(CALLER, FIND_SETTINGS, { query: '计量单位' })
+    expect(text(foundZh)).toContain('usage.token-unit')
+    expect(text(foundZh)).toContain('跟随语言')
+
+    const updated = await change(tools, [{ id: 'usage.token-unit', value: 'kmb' }])
+    expect(updated.isError).toBeUndefined()
+    expect(applied).toEqual([{ usage: { tokenUnit: 'kmb' } }])
+    expect(file().usage.tokenUnit).toBe('kmb')
+
+    const rejected = await change(tools, [{ id: 'usage.token-unit', value: 'metric' }])
+    expect(rejected.isError).toBe(true)
+  })
+})
