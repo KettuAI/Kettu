@@ -1,4 +1,13 @@
-import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -11,6 +20,7 @@ import {
   Globe02Icon,
   Key01Icon,
   KeyboardIcon,
+  Layers01Icon,
   LockPasswordIcon,
   SmartPhone01Icon,
   StopCircleIcon,
@@ -29,7 +39,6 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { useBackLayer } from '@renderer/stores/back-layers'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -105,10 +114,12 @@ function BackgroundCountdownRow({
   work,
   hint,
   onOpenBoard,
+  item,
 }: {
   work: BackgroundWork
   hint: ScheduleHint
   onOpenBoard: () => void
+  item?: boolean
 }) {
   const { t } = useTranslation('session')
   const now = useSeconds()
@@ -119,36 +130,8 @@ function BackgroundCountdownRow({
       hint={display.hint}
       openBoardLabel={t('stillRunning.openBoard')}
       onOpenBoard={onOpenBoard}
+      item={item}
     />
-  )
-}
-
-function BackgroundCountdownSummary({
-  work,
-  hint,
-  onOpenBoard,
-}: {
-  work: BackgroundWork
-  hint: ScheduleHint
-  onOpenBoard: () => void
-}) {
-  const { t } = useTranslation('session')
-  const now = useSeconds()
-  const display = formatBackgroundDisplay(t, work, hint, now)
-  return (
-    <button
-      type="button"
-      className="ks-dock__seg ks-dock__seg--action"
-      data-segment="background"
-      title={display.summary}
-      onClick={(event) => {
-        event.stopPropagation()
-        onOpenBoard()
-      }}
-    >
-      <span className="ks-dock__seg-dot ks-dock__seg-dot--fox" aria-hidden />
-      <span className="truncate">{display.summary}</span>
-    </button>
   )
 }
 
@@ -157,40 +140,42 @@ function BackgroundRowView({
   hint,
   openBoardLabel,
   onOpenBoard,
+  item,
 }: {
   headline: string
   hint: string | null
   openBoardLabel: string
   onOpenBoard: () => void
+  item?: boolean
 }) {
   const fullTitle = hint ? `${headline} · ${hint}` : headline
   return (
-    <button
-      type="button"
-      className="ks-dock__row ks-dock__row--clickable"
+    <div
+      className="ks-row"
       data-entry-key="background"
       data-priority="5"
       data-tone="neutral"
-      title={fullTitle}
-      onClick={onOpenBoard}
+      data-item={item ? '' : undefined}
     >
-      <span className="ks-dock__mark" aria-hidden>
-        <TurnDots phase="working" slower={1.5} className="ks-dock__dots" />
+      <span className="ks-row__mark" aria-hidden>
+        <TurnDots phase="working" slower={1.5} className="ks-row__dots" />
       </span>
-      <span className="ks-dock__text">
-        <b className="ks-dock__bg-head">{headline}</b>
+      <span className="ks-row__text" role="status" title={fullTitle}>
+        <b>{headline}</b>
         {hint && (
           <>
             <i aria-hidden>·</i>
-            <span className="ks-dock__sub">{hint}</span>
+            <span className="ks-row__sub">{hint}</span>
           </>
         )}
       </span>
-      <span className="ks-dock__board-pill" aria-hidden>
-        <span>{openBoardLabel}</span>
-        <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3" />
-      </span>
-    </button>
+      <div className="ks-row__end">
+        <button type="button" className="ks-tray-btn ks-tray-btn--quiet" onClick={onOpenBoard}>
+          {openBoardLabel}
+          <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3" aria-hidden />
+        </button>
+      </div>
+    </div>
   )
 }
 
@@ -233,15 +218,7 @@ interface DockHandlers {
   onOpenBoard: () => void
 }
 
-function GroupSubList({
-  entry,
-  solo,
-  handlers,
-}: {
-  entry: DockGroupEntry
-  solo?: boolean
-  handlers: DockHandlers
-}) {
+function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: DockHandlers }) {
   const { t } = useTranslation('control')
   const isTerminal = entry.groupKind === 'terminals'
   const takeOver = (item: DockGroupItem) => {
@@ -250,29 +227,29 @@ function GroupSubList({
   }
 
   return (
-    <div
-      className="ks-dock__sublist"
-      data-group-list={entry.groupKind}
-      data-solo-group={solo ? '' : undefined}
-      role="list"
-    >
+    <div className="ks-sublist" data-group-list={entry.groupKind} role="list">
       {entry.items.map((item) => (
         <div
           key={item.id}
           role="listitem"
-          className="ks-dock__subitem"
+          className="ks-subitem"
           data-item-id={item.id}
           data-acting={item.acting ? '' : undefined}
         >
-          <span className="ks-dock__subdot" aria-hidden />
+          <span className="ks-subitem__dot" aria-hidden />
           <span
-            className={cn('ks-dock__subname', isTerminal && 'font-mono')}
+            className={cn('ks-subitem__name', isTerminal && 'font-mono')}
             title={item.name}
             dir="auto"
           >
             {item.name}
           </span>
-          <button type="button" className="ks-dock__subaction" onClick={() => takeOver(item)}>
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--quiet"
+            onClick={() => takeOver(item)}
+          >
+            <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" aria-hidden />
             {t('actions.takeOver')}
           </button>
         </div>
@@ -284,16 +261,21 @@ function GroupSubList({
 function DockEntryRow({
   entry,
   handlers,
-  asPrimary,
+  more,
+  error,
+  item,
   groupExpanded,
-  popoverId,
   onToggleGroup,
 }: {
   entry: DockEntry
   handlers: DockHandlers
-  asPrimary?: boolean
+  /** The control that opens the rest, at rest only. */
+  more?: ReactNode
+  /** Why this row's last action failed, in place of its text. */
+  error?: string | null
+  /** A row of the open list rather than the one at rest. */
+  item?: boolean
   groupExpanded?: boolean
-  popoverId?: string
   onToggleGroup?: () => void
 }) {
   const { t: tControl } = useTranslation('control')
@@ -311,6 +293,7 @@ function DockEntryRow({
           work={entry.work}
           hint={handlers.scheduleHint}
           onOpenBoard={handlers.onOpenBoard}
+          item={item}
         />
       )
     }
@@ -321,6 +304,7 @@ function DockEntryRow({
         hint={display.hint}
         openBoardLabel={tSession('stillRunning.openBoard')}
         onOpenBoard={handlers.onOpenBoard}
+        item={item}
       />
     )
   }
@@ -331,44 +315,68 @@ function DockEntryRow({
     const count = entry.items.length
     const titleKey = isTerminals ? 'dock.groupTerminals' : 'dock.groupDevices'
     const icon = isTerminals ? ComputerTerminal01Icon : SmartPhone01Icon
-    const expanded = groupExpanded === true
+    const inner = (
+      <>
+        <span className="ks-row__mark" aria-hidden>
+          <HugeiconsIcon icon={icon} strokeWidth={1.9} className="size-3.75" />
+        </span>
+        {error ? (
+          <span role="alert" className="ks-row__text ks-row__error" title={error}>
+            {error}
+          </span>
+        ) : (
+          <span className="ks-row__text" title={preview}>
+            <Trans t={tControl} i18nKey={titleKey} values={{ count }} components={{ b }} />
+            <i aria-hidden>·</i>
+            <span className={cn('ks-row__sub', isTerminals && 'font-mono')}>{preview}</span>
+          </span>
+        )}
+      </>
+    )
+    if (more) {
+      return (
+        <div
+          className="ks-row"
+          data-entry-key={entry.key}
+          data-priority={entry.priority}
+          data-tone={entry.tone}
+          data-group={entry.groupKind}
+        >
+          {inner}
+          <div className="ks-row__end">{more}</div>
+        </div>
+      )
+    }
     return (
       <button
         type="button"
-        className={cn('ks-dock__row ks-dock__row--clickable', !asPrimary && 'ks-dock__group-head')}
+        className="ks-row"
         data-entry-key={entry.key}
         data-priority={entry.priority}
         data-tone={entry.tone}
         data-group={entry.groupKind}
-        aria-expanded={expanded}
-        aria-controls={popoverId}
-        title={preview}
+        data-item={item ? '' : undefined}
+        aria-expanded={groupExpanded === true}
         onClick={onToggleGroup}
       >
-        <span className="ks-dock__mark" aria-hidden>
-          <HugeiconsIcon icon={icon} strokeWidth={1.9} className="size-3.5" />
-        </span>
-        <span className="ks-dock__text">
-          <Trans t={tControl} i18nKey={titleKey} values={{ count }} components={{ b }} />
-          <i aria-hidden>·</i>
-          <span className={cn('ks-dock__sub', isTerminals && 'font-mono')}>{preview}</span>
-        </span>
-        <span className="ks-dock__group-meta" aria-hidden>
-          <span className="ks-dock__count">{count}</span>
+        {inner}
+        <span className="ks-row__end" aria-hidden>
+          <span className="ks-row__count">{count}</span>
           <HugeiconsIcon
-            icon={asPrimary ? ArrowUp01Icon : ArrowDown01Icon}
+            icon={ArrowDown01Icon}
             strokeWidth={2}
-            className={cn('ks-dock__chev size-3.5', expanded && 'ks-dock__chev--open')}
+            className="ks-row__chev size-3.5"
+            data-open={groupExpanded ? '' : undefined}
           />
         </span>
       </button>
     )
   }
 
-  let mark: React.ReactNode
-  let text: React.ReactNode
+  let mark: ReactNode
+  let text: ReactNode
   let title: string
-  let actions: React.ReactNode = null
+  let actions: ReactNode = null
 
   switch (entry.kind) {
     case 'computer-waiting':
@@ -398,7 +406,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--amber"
+          className="ks-tray-btn ks-tray-btn--amber"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalPassword(entry.id)}
         >
@@ -415,7 +423,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--amber"
+          className="ks-tray-btn ks-tray-btn--amber"
           aria-describedby={textId}
           onClick={handlers.onBrowserDone}
         >
@@ -431,7 +439,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--amber"
+          className="ks-tray-btn ks-tray-btn--amber"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceHandBack(entry.id)}
         >
@@ -447,7 +455,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--amber"
+          className="ks-tray-btn ks-tray-btn--amber"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalHandBack(entry.id)}
         >
@@ -478,15 +486,16 @@ function DockEntryRow({
         <>
           <button
             type="button"
-            className="ks-dock__btn ks-dock__btn--on-fox"
+            className="ks-tray-btn ks-tray-btn--on-fox"
             aria-describedby={textId}
             onClick={handlers.onComputerTakeOver}
           >
+            <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" aria-hidden />
             {tControl('actions.takeOver')}
           </button>
           <button
             type="button"
-            className="ks-dock__btn ks-dock__btn--on-fox-quiet"
+            className="ks-tray-btn ks-tray-btn--on-fox-white"
             title={handlers.stopTitle}
             aria-describedby={textId}
             onClick={handlers.onComputerStop}
@@ -519,7 +528,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--handback"
+          className="ks-tray-btn ks-tray-btn--ink"
           aria-describedby={textId}
           onClick={handlers.onComputerHandBack}
         >
@@ -550,7 +559,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--handback"
+          className="ks-tray-btn ks-tray-btn--ink"
           aria-describedby={textId}
           onClick={handlers.onBrowserHandBack}
         >
@@ -580,7 +589,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--handback"
+          className="ks-tray-btn ks-tray-btn--ink"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceHandBack(entry.id)}
         >
@@ -609,7 +618,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--handback"
+          className="ks-tray-btn ks-tray-btn--ink"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalHandBack(entry.id)}
         >
@@ -639,10 +648,11 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--takeover"
+          className="ks-tray-btn ks-tray-btn--quiet"
           aria-describedby={textId}
           onClick={handlers.onBrowserTakeOver}
         >
+          <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" aria-hidden />
           {tControl('actions.takeOver')}
         </button>
       )
@@ -663,10 +673,11 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--takeover"
+          className="ks-tray-btn ks-tray-btn--quiet"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceTakeOver(entry.id)}
         >
+          <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" aria-hidden />
           {tControl('actions.takeOver')}
         </button>
       )
@@ -686,166 +697,52 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-dock__btn ks-dock__btn--takeover"
+          className="ks-tray-btn ks-tray-btn--quiet"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalTakeOver(entry.id)}
         >
+          <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" aria-hidden />
           {tControl('actions.takeOver')}
         </button>
       )
       break
   }
 
+  const you = entry.kind.endsWith('-you')
   return (
     <div
-      className="ks-dock__row"
+      className="ks-row"
       data-entry-key={entry.key}
       data-priority={entry.priority}
       data-tone={entry.tone}
+      data-you={you ? '' : undefined}
+      data-item={item ? '' : undefined}
     >
-      <span className="ks-dock__mark" aria-hidden>
+      <span className="ks-row__mark" aria-hidden>
         {mark}
       </span>
-      <span id={textId} role="status" className="ks-dock__text" title={title}>
-        {text}
-      </span>
-      {actions && <div className="ks-dock__actions">{actions}</div>}
+      {error ? (
+        <span id={textId} role="alert" className="ks-row__text ks-row__error" title={error}>
+          {error}
+        </span>
+      ) : (
+        <span id={textId} role="status" className="ks-row__text" title={title}>
+          {text}
+        </span>
+      )}
+      {(more || actions) && (
+        <div className="ks-row__end">
+          {more}
+          {actions}
+        </div>
+      )}
     </div>
   )
 }
 
-function SummarySegment({
-  entry,
-  scheduleHint,
-  onOpenBoard,
-  onOpenGroup,
-}: {
-  entry: DockEntry
-  scheduleHint: ScheduleHint
-  onOpenBoard: () => void
-  onOpenGroup: (group: DockGroupKind) => void
-}) {
-  const { t: tControl } = useTranslation('control')
-  const { t: tSession } = useTranslation('session')
-
-  if (entry.kind === 'background') {
-    if (entry.work.scheduled === 1 && scheduleHint.fireAt !== null) {
-      return (
-        <BackgroundCountdownSummary
-          work={entry.work}
-          hint={scheduleHint}
-          onOpenBoard={onOpenBoard}
-        />
-      )
-    }
-    const display = formatBackgroundDisplay(tSession, entry.work, scheduleHint)
-    return (
-      <button
-        type="button"
-        className="ks-dock__seg ks-dock__seg--action"
-        data-segment="background"
-        title={display.summary}
-        onClick={(event) => {
-          event.stopPropagation()
-          onOpenBoard()
-        }}
-      >
-        <span className="ks-dock__seg-dot ks-dock__seg-dot--fox" aria-hidden />
-        <span className="truncate">{display.summary}</span>
-      </button>
-    )
-  }
-
-  if (isDockGroupEntry(entry)) {
-    const label =
-      entry.groupKind === 'terminals'
-        ? tControl('dock.terminals', { count: entry.items.length })
-        : tControl('dock.devices', { count: entry.items.length })
-    return (
-      <button
-        type="button"
-        className="ks-dock__seg ks-dock__seg--action"
-        data-segment={entry.groupKind}
-        title={label}
-        onClick={(event) => {
-          event.stopPropagation()
-          onOpenGroup(entry.groupKind)
-        }}
-      >
-        <span className="truncate">{label}</span>
-      </button>
-    )
-  }
-
-  let label: string
-  switch (entry.kind) {
-    case 'computer-waiting':
-      label = tControl('dock.summary.computerWaiting', { app: entry.app })
-      break
-    case 'computer-stopping':
-      label = tControl('dock.summary.computerStopping')
-      break
-    case 'computer-agent':
-      label = entry.app
-        ? tControl('dock.summary.computerAgent', { app: entry.app })
-        : tControl('dock.summary.computerActive')
-      break
-    case 'computer-you':
-      label = tControl('dock.summary.computerYou')
-      break
-    case 'browser-asks':
-      label = tControl('dock.summary.browserAsks')
-      break
-    case 'browser-you':
-      label = tControl('dock.summary.browserYou')
-      break
-    case 'browser-agent':
-      label = tControl('dock.summary.browserAgent')
-      break
-    case 'device-asks':
-      label = tControl('dock.summary.deviceAsks', { name: entry.name })
-      break
-    case 'device-you':
-      label = tControl('dock.summary.deviceYou', { name: entry.name })
-      break
-    case 'device-agent':
-      label = tControl('dock.devices', { count: 1 })
-      break
-    case 'terminal-password':
-      label = tControl('dock.summary.terminalPassword', { name: entry.name })
-      break
-    case 'terminal-asks':
-      label = tControl('dock.summary.terminalAsks', { name: entry.name })
-      break
-    case 'terminal-you':
-      label = tControl('dock.summary.terminalYou', { name: entry.name })
-      break
-    case 'terminal-agent':
-      label = tControl('dock.summary.terminalAgent', { name: entry.name })
-      break
-  }
-
-  return (
-    <span
-      className="ks-dock__seg"
-      data-tone={entry.tone === 'neutral' ? undefined : entry.tone}
-      title={label}
-    >
-      {entry.tone === 'amber' && (
-        <span className="ks-dock__seg-dot ks-dock__seg-dot--amber" aria-hidden />
-      )}
-      {entry.tone === 'computer' && (
-        <span className="ks-dock__seg-dot ks-dock__seg-dot--fox" aria-hidden />
-      )}
-      <span className="truncate">{label}</span>
-    </span>
-  )
-}
-
 /**
- * Unified composer-anchored live status dock (U4 x U1): combines Computer Use, Browser, Devices,
- * Terminals and background still-running tasks into a full-width floating card capped at two tiers
- * (36px primary + 29px summary strip) with an in-place upward popover for concurrent controls.
+ * Who is operating the session's surfaces and the background work after a turn, as one row of the
+ * composer tray: the most urgent at rest with "N more", the whole list in priority order when open.
  */
 export const SessionLiveDock = memo(function SessionLiveDock({
   sessionId,
@@ -854,6 +751,9 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   computerView,
   showSurfaces,
   showBackground,
+  open,
+  onOpenChange,
+  error,
   onError,
 }: {
   sessionId: string
@@ -865,23 +765,24 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   showSurfaces: boolean
   /** Whether background still-running tasks may render (idle/waiting_background, online, unarchived). */
   showBackground: boolean
+  /** Whether the tray shows this kind opened; the tray opens one kind at a time. */
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** The latest action's error, shown in its row. */
+  error: string | null
   onError: (message: string | null) => void
 }) {
   const { t: tControl } = useTranslation('control')
   const { t: tSession } = useTranslation('session')
   const pane = usePane()
-  const rootRef = useRef<HTMLDivElement>(null)
-  const popoverId = useId()
 
   const [stopping, setStopping] = useState(false)
-  const [popoverState, setPopoverState] = useState<{
-    sessionId: string
-    mode: DockPopoverMode
-    expandedGroups: Set<DockGroupKind>
-  }>(() => ({ sessionId, mode: null, expandedGroups: new Set() }))
+  const [groups, setGroups] = useState<ReadonlySet<DockGroupKind>>(() => new Set())
 
   // Reset computer stopping indicator once the computer hold ends.
   if (!computerView && stopping) setStopping(false)
+  // Groups opened in the list fold again once it closes.
+  if (!open && groups.size > 0) setGroups(new Set())
 
   const agent = useControlAgent(agentId, hostId)
   const computerIcon = useAppIcon(computerView?.appPath ?? null)
@@ -969,102 +870,43 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     [computerView, waitingApp, stopping, browser, devices, terminals, background, agent],
   )
 
-  const reconciled = useMemo(() => {
-    const scopedMode = popoverState.sessionId === sessionId ? popoverState.mode : null
-    const scopedExpanded =
-      popoverState.sessionId === sessionId ? popoverState.expandedGroups : new Set<DockGroupKind>()
-    return reconcilePopoverState(scopedMode, scopedExpanded, entries)
-  }, [popoverState, sessionId, entries])
-  const effectiveMode = reconciled.mode
-  const expandedGroups = reconciled.expandedGroups
-
-  const closePopover = useCallback(() => {
-    setPopoverState({ sessionId, mode: null, expandedGroups: new Set() })
-  }, [sessionId])
-
-  const toggleRestPopover = useCallback(() => {
-    setPopoverState((prev) => {
-      const currentMode = prev.sessionId === sessionId ? prev.mode : null
-      if (currentMode === 'rest') {
-        return { sessionId, mode: null, expandedGroups: new Set() }
-      }
-      return { sessionId, mode: 'rest', expandedGroups: new Set() }
-    })
-  }, [sessionId])
-
-  const togglePrimaryGroupPopover = useCallback(() => {
-    setPopoverState((prev) => {
-      const currentMode = prev.sessionId === sessionId ? prev.mode : null
-      if (currentMode === 'primary-group') {
-        return { sessionId, mode: null, expandedGroups: new Set() }
-      }
-      return { sessionId, mode: 'primary-group', expandedGroups: new Set() }
-    })
-  }, [sessionId])
-
-  const openRestWithGroup = useCallback(
-    (group: DockGroupKind) => {
-      setPopoverState({
-        sessionId,
-        mode: 'rest',
-        expandedGroups: new Set([group]),
-      })
-    },
-    [sessionId],
-  )
-
-  const toggleRestGroup = useCallback(
-    (group: DockGroupKind) => {
-      setPopoverState((prev) => {
-        const base =
-          prev.sessionId === sessionId && prev.mode === 'rest'
-            ? new Set(prev.expandedGroups)
-            : new Set<DockGroupKind>()
-        if (base.has(group)) base.delete(group)
-        else base.add(group)
-        return { sessionId, mode: 'rest', expandedGroups: base }
-      })
-    },
-    [sessionId],
-  )
-
-  useBackLayer(effectiveMode !== null, closePopover)
+  const primary = entries[0] ?? null
+  const rest = entries.slice(1)
+  // Opening shows the rest, or a lone group's members; with neither there is nothing to open.
+  const requested: DockPopoverMode = !open
+    ? null
+    : rest.length > 0
+      ? 'rest'
+      : isDockGroupEntry(primary)
+        ? 'primary-group'
+        : null
+  const mode = reconcilePopoverState(requested, groups, entries).mode
+  const shownOpen = mode !== null
 
   useEffect(() => {
-    if (!effectiveMode) return
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target
-      if (target && rootRef.current?.contains(target as Node)) return
-      closePopover()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat) return
-      event.preventDefault()
-      event.stopPropagation()
-      closePopover()
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [effectiveMode, closePopover])
+    if (open && !shownOpen) onOpenChange(false)
+  }, [open, shownOpen, onOpenChange])
+
+  const close = useCallback(() => onOpenChange(false), [onOpenChange])
 
   const openBoard = useCallback(() => {
-    closePopover()
+    close()
     if (pane && !pane.focused) focusPane(pane.paneId)
     toggleBoard(sessionId, true)
-  }, [closePopover, pane, sessionId])
+  }, [close, pane, sessionId])
 
   const stopTitle =
     hostId === null
       ? `${tSession('computerBar.stopLabel')}  ${stopShortcutText(stopShortcut, platform)}`
       : tSession('computerBar.stopLabel')
 
-  const browserFailed = useCallback((error: unknown) => {
-    console.error('Could not reach the page', error)
-  }, [])
+  const browserFailed = useCallback(
+    (caught: unknown) => {
+      console.error('Could not reach the page', caught)
+      onError(errorMessage(caught))
+    },
+    [onError],
+  )
 
   const onComputerStop = useCallback(async () => {
     setStopping(true)
@@ -1094,16 +936,24 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerTakeOver: () => onComputerControl('computer.takeOver'),
       onComputerHandBack: () => onComputerControl('computer.handBack'),
       onComputerStop: () => void onComputerStop(),
-      onBrowserTakeOver: () => void window.kettu.browser.takeOver(sessionId).catch(browserFailed),
-      onBrowserHandBack: () => void window.kettu.browser.handBack(sessionId).catch(browserFailed),
-      onBrowserDone: () =>
-        void window.kettu.browser.answerAsk(sessionId, 'done').catch(browserFailed),
+      onBrowserTakeOver: () => {
+        onError(null)
+        window.kettu.browser.takeOver(sessionId).catch(browserFailed)
+      },
+      onBrowserHandBack: () => {
+        onError(null)
+        window.kettu.browser.handBack(sessionId).catch(browserFailed)
+      },
+      onBrowserDone: () => {
+        onError(null)
+        window.kettu.browser.answerAsk(sessionId, 'done').catch(browserFailed)
+      },
       onDeviceTakeOver: (id) => controlDevice('devices.takeOver', id, sessionId),
       onDeviceHandBack: (id) => controlDevice('devices.handBack', id, sessionId),
       onTerminalTakeOver: (id) => takeOverTerminal(id),
       onTerminalHandBack: (id) => handBackTerminal(id),
       onTerminalPassword: (id) => {
-        closePopover()
+        close()
         revealTerminal(id)
       },
       onOpenBoard: openBoard,
@@ -1111,10 +961,11 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     [
       agent,
       browserFailed,
-      closePopover,
+      close,
       computerIcon,
       onComputerControl,
       onComputerStop,
+      onError,
       openBoard,
       scheduleHint,
       sessionId,
@@ -1122,118 +973,97 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     ],
   )
 
-  if (entries.length === 0) return null
+  if (!primary) return null
 
-  const primary = entries[0]!
-  const rest = entries.slice(1)
-  const hasRest = rest.length > 0
+  if (!shownOpen) {
+    const canOpen = rest.length > 0 || isDockGroupEntry(primary)
+    const more = canOpen ? (
+      <button
+        type="button"
+        className="ks-more"
+        aria-expanded={false}
+        onClick={() => onOpenChange(true)}
+      >
+        {rest.length > 0 ? tControl('dock.more', { count: rest.length }) : tControl('dock.showAll')}
+        <HugeiconsIcon icon={ArrowUp01Icon} strokeWidth={2} className="size-3" aria-hidden />
+      </button>
+    ) : undefined
+    return (
+      <div className="ks-tray__section" data-section="live">
+        <DockEntryRow entry={primary} handlers={handlers} more={more} error={error} />
+      </div>
+    )
+  }
+
+  const count = entries.reduce(
+    (sum, entry) => sum + (isDockGroupEntry(entry) ? entry.items.length : 1),
+    0,
+  )
+  const toggleGroup = (kind: DockGroupKind) =>
+    setGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(kind)) next.delete(kind)
+      else next.add(kind)
+      return next
+    })
 
   return (
     <div
-      ref={rootRef}
-      className="ks-dock"
-      role="region"
-      aria-label={tControl('label.group')}
-      data-tier={hasRest ? 'capped' : 'solo'}
-      data-open={effectiveMode ? '' : undefined}
+      className="ks-tray__section"
+      data-section="live"
+      role="group"
+      aria-label={tControl('dock.popoverLabel')}
     >
-      {effectiveMode !== null && (
-        <div
-          id={popoverId}
-          role="dialog"
-          aria-label={tControl('dock.popoverLabel')}
-          className="ks-dock__popover"
-          data-popover-mode={effectiveMode}
-        >
-          {effectiveMode === 'primary-group' && isDockGroupEntry(primary) ? (
-            <GroupSubList entry={primary} solo handlers={handlers} />
+      <div className="ks-row ks-row--head">
+        <span className="ks-row__mark" aria-hidden>
+          <HugeiconsIcon icon={Layers01Icon} strokeWidth={1.9} className="size-3.75" />
+        </span>
+        <span className="ks-row__text">
+          <b>{tControl('dock.openTitle', { count })}</b>
+          <i aria-hidden>·</i>
+          {error ? (
+            <span role="alert" className="ks-row__error">
+              {error}
+            </span>
           ) : (
-            <div className="ks-dock__popover-list">
-              {rest.map((entry) => {
-                if (isDockGroupEntry(entry)) {
-                  const isExpanded = expandedGroups.has(entry.groupKind)
-                  return (
-                    <div
-                      key={entry.key}
-                      className="ks-dock__group"
-                      data-open={isExpanded ? '' : undefined}
-                    >
-                      <DockEntryRow
-                        entry={entry}
-                        handlers={handlers}
-                        groupExpanded={isExpanded}
-                        onToggleGroup={() => toggleRestGroup(entry.groupKind)}
-                      />
-                      {isExpanded && <GroupSubList entry={entry} handlers={handlers} />}
-                    </div>
-                  )
-                }
-                return (
-                  <div key={entry.key} className="ks-dock__popover-item">
-                    <DockEntryRow entry={entry} handlers={handlers} />
-                  </div>
-                )
-              })}
-            </div>
+            <span className="ks-row__sub">{tControl('dock.openNote')}</span>
           )}
+        </span>
+        <div className="ks-row__end">
+          <button
+            type="button"
+            className="ks-more"
+            aria-expanded
+            data-tray-collapse=""
+            onClick={() => onOpenChange(false)}
+          >
+            {tControl('dock.hide')}
+            <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3" aria-hidden />
+          </button>
         </div>
-      )}
-
-      <div className="ks-dock__card">
-        <div className="ks-dock__primary">
-          <DockEntryRow
-            entry={primary}
-            handlers={handlers}
-            asPrimary
-            groupExpanded={effectiveMode === 'primary-group'}
-            popoverId={isDockGroupEntry(primary) ? popoverId : undefined}
-            onToggleGroup={isDockGroupEntry(primary) ? togglePrimaryGroupPopover : undefined}
-          />
-        </div>
-
-        {hasRest && (
-          <div className="ks-dock__summary" onClick={toggleRestPopover}>
-            <div className="ks-dock__segments">
-              {rest.map((entry, index) => (
-                <Fragment key={entry.key}>
-                  {index > 0 && (
-                    <span className="ks-dock__sep" aria-hidden>
-                      ·
-                    </span>
-                  )}
-                  <SummarySegment
-                    entry={entry}
-                    scheduleHint={scheduleHint}
-                    onOpenBoard={openBoard}
-                    onOpenGroup={openRestWithGroup}
-                  />
-                </Fragment>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="ks-dock__toggle"
-              aria-expanded={effectiveMode === 'rest'}
-              aria-controls={popoverId}
-              onClick={(event) => {
-                event.stopPropagation()
-                toggleRestPopover()
-              }}
-            >
-              <span>{tControl(effectiveMode === 'rest' ? 'dock.hide' : 'dock.manage')}</span>
-              <HugeiconsIcon
-                icon={ArrowUp01Icon}
-                strokeWidth={2}
-                aria-hidden
-                className={cn(
-                  'ks-dock__chev size-3',
-                  effectiveMode === 'rest' && 'ks-dock__chev--open',
-                )}
-              />
-            </button>
-          </div>
-        )}
       </div>
+      {entries.map((entry) => {
+        if (!isDockGroupEntry(entry)) {
+          return <DockEntryRow key={entry.key} entry={entry} handlers={handlers} item />
+        }
+        const expanded = mode === 'primary-group' || groups.has(entry.groupKind)
+        return (
+          <Fragment key={entry.key}>
+            <DockEntryRow
+              entry={entry}
+              handlers={handlers}
+              item
+              groupExpanded={expanded}
+              onToggleGroup={
+                mode === 'primary-group'
+                  ? () => onOpenChange(false)
+                  : () => toggleGroup(entry.groupKind)
+              }
+            />
+            {expanded && <GroupSubList entry={entry} handlers={handlers} />}
+          </Fragment>
+        )
+      })}
     </div>
   )
 })

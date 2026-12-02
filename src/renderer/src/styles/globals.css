@@ -12,6 +12,7 @@
 @import './affect.css';
 @import './session.css';
 @import './control.css';
+@import './composer-tray.css';
 @import './genui.css';
 
 /* Chinese: the platform's face with pinned weights, since CSS would match the dark theme's 360 to

@@ -172,6 +172,9 @@ function renderDock(): string {
       computerView: null,
       showSurfaces: true,
       showBackground: true,
+      open: false,
+      onOpenChange: () => undefined,
+      error: null,
       onError: () => undefined,
     }),
   )
@@ -212,7 +215,7 @@ describe('Background still-running work in SessionLiveDock (#2933, #2947, #2951)
     expect(html).toContain('stillRunning.reportsBack')
     expect(html).toContain('stillRunning.openBoard')
     expect(html).toContain('data-turn-dots')
-    expect(html).toContain('ks-dock__board-pill')
+    expect(html).toContain('ks-tray-btn--quiet')
     expect(html).not.toContain('ks-still__open')
     expect(html).not.toContain('dockUnnamed')
   })

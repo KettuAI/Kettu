@@ -75,9 +75,8 @@ import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
 import { InterruptedBanner } from './interrupted-banner'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
-import { QueueStack } from './queue-stack'
 import { SessionHeader } from './session-header'
-import { SessionLiveDock } from './session-live-dock'
+import { ComposerTray } from './composer-tray'
 import { isSessionOverlayOpen } from './session-overlay'
 import {
   ArchivedComposer,
@@ -176,8 +175,6 @@ function SessionBody({
   const folder = sessionFolder(summary)
 
   const [actionError, setActionError] = useState<string | null>(null)
-  // A queued message's failed action; the stack clears it with its next action or its last item.
-  const [queueError, setQueueError] = useState<string | null>(null)
   const gutter = useScrollbarGutter()
   const status = session?.status ?? summary.status
   // Idle-waiting on background tasks keeps the underlying prompt open, but the thread and
@@ -727,35 +724,17 @@ function SessionBody({
                         }
                       />
                     )}
-                  {(actionError || queueError) && (
+                  {actionError && (
                     <p role="alert" className="animate-in px-1 text-xs text-danger fade-in">
-                      {actionError ?? queueError}
+                      {actionError}
                     </p>
                   )}
-                  <SessionLiveDock
-                    sessionId={sessionId}
-                    agentId={summary.agentId}
-                    hostId={hostId}
-                    computerView={session && computer ? (session.computer ?? null) : null}
-                    showSurfaces={!archived && !away && summary.origin !== 'subagent'}
-                    showBackground={
-                      !!session && !archived && !away && !running && !showFloatingBoard
-                    }
-                    onError={setQueueError}
-                  />
                   <ExtensionWidgets
                     sessionId={sessionId}
                     placement="aboveEditor"
                     enabled={!!session && !archived && !away}
                   />
                   <div className="flex flex-col">
-                    {/* Mounted only while something waits; its cards sit behind the composer. */}
-                    {session &&
-                      !archived &&
-                      summary.origin !== 'subagent' &&
-                      session.queue.length > 0 && (
-                        <QueueStack session={session} onError={setQueueError} />
-                      )}
                     {away ? (
                       session && <HostAway host={away} inline />
                     ) : summary.origin === 'subagent' ? (
@@ -772,7 +751,7 @@ function SessionBody({
                       // Its history stays readable; nothing more can run without the branch.
                       <WorktreeGoneComposer />
                     ) : session ? (
-                      // Its menus open inside it, so while one is open it rises over the computer label.
+                      // Its menus and its tray, grown upward, open over the thread above it.
                       <div className="relative z-10 has-aria-expanded:z-20">
                         {/* An agent removed or turned off: the session goes on with another one. */}
                         <Composer
@@ -781,6 +760,16 @@ function SessionBody({
                           agentName={name}
                           mustSwitch={agentRemoved || agentOff}
                           floatingBoardVisible={showFloatingBoard}
+                          top={
+                            <ComposerTray
+                              key={sessionId}
+                              session={session}
+                              agentId={summary.agentId}
+                              hostId={hostId}
+                              computerView={computer ? (session.computer ?? null) : null}
+                              showBackground={!running && !showFloatingBoard}
+                            />
+                          }
                         />
                       </div>
                     ) : (
