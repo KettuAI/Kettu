@@ -7208,6 +7208,11 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-send-wrap > .ui-ccc__send {
   margin-left: 0;
 }
+/* Workflow mode's Generate flowchart or Start, as tall as the send button it stands in for; its
+   padding is set here for the same reason as the mode switch's. */
+.kettu-workflow-send {
+  padding-inline: 12px;
+}
 
 /* The tray: the host, the project and the branch on the left, the prompt cache and the context on
    the right. */
@@ -7253,6 +7258,26 @@ body[data-composer-menu-open] .kettu-toasts {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+}
+/* New session's Chat / Workflow switch, in the tray links' type. The composer resets its buttons'
+   padding and font outside Tailwind's layers, so they are set here. */
+.kettu-mode-switch > [data-slot='toggle-group-item'] {
+  padding-inline: 10px;
+  font-size: 12px;
+}
+/* It gives way last, keeping its icons; the names are still read out. */
+@container kettu-tray (inline-size < 400px) {
+  .kettu-mode-switch__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .kettu-mode-switch > [data-slot='toggle-group-item'] {
+    padding-inline: 8px;
   }
 }
 /* Narrower still, the right side gives way and the host, project and branch stay: the branch's
@@ -9480,21 +9505,14 @@ button.kettu-ctx__part-row:focus-visible {
   }
 }
 
-/* New session: the mode switcher, notes under the composer, and the sessions to pick up. */
-.ui-as-start > .kettu-start__mode {
-  margin-top: 16px;
+/* New session's start hangs from a fixed height instead of centering, so the heading and the
+   composer stay put while what lies under them changes: Pick up, or the workflow card. */
+.ui-as-start.kettu-start {
+  justify-content: flex-start;
+  padding-top: max(56px, calc(22vh - 8px));
 }
-.ui-as-start > .kettu-start__mode + .ui-as-start__composer {
-  margin-top: 20px;
-}
-@container ui-as (max-width: 600px) {
-  .ui-as-start > .kettu-start__mode {
-    margin-top: 14px;
-  }
-  .ui-as-start > .kettu-start__mode + .ui-as-start__composer {
-    margin-top: 16px;
-  }
-}
+
+/* New session: the notes under the composer and the sessions to pick up. */
 .kettu-start__notes {
   display: flex;
   flex-direction: column;

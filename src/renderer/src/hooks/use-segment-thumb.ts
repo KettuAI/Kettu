@@ -19,7 +19,13 @@ const segmentsOf = (group: HTMLElement): HTMLElement[] => [
  * press and drag that moves it segment by segment and picks the one under the pointer on release.
  * `index` is the chosen segment's; spread `handlers` on the track, which `group` refers to.
  */
-export function useSegmentThumb(index: number, count: number, pick: (index: number) => void) {
+export function useSegmentThumb(
+  index: number,
+  count: number,
+  pick: (index: number) => void,
+  /** Segments the pointer passes over without picking, such as disabled ones. */
+  skip?: (index: number) => boolean,
+) {
   const group = useRef<HTMLDivElement>(null)
   // The segment under the pointer while it is pressed.
   const [pressed, setPressed] = useState<number | null>(null)
@@ -73,6 +79,7 @@ export function useSegmentThumb(index: number, count: number, pick: (index: numb
     let nearest = Math.max(0, index)
     let distance = Infinity
     items.forEach((item, i) => {
+      if (skip?.(i)) return
       const r = item.getBoundingClientRect()
       const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0
       const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0

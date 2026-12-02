@@ -1166,7 +1166,7 @@
     "workflow": {
       "label": "Workflow",
       "chat": "Chat",
-      "chatHint": "Talk with one agent, as a session does",
+      "chatHint": "One agent, one conversation",
       "heading": "Workflows",
       "unreadableHint": "Its file doesn't read",
       "blocked": {
@@ -1182,7 +1182,8 @@
       "stepAgents": "Only Claude Code, Codex and Pi agents work on workflow steps: choose one of them.",
       "previewFoot": "Auto steps pick models automatically from your prompt complexity and plan limits",
       "previewFootAuto": "Auto steps pick models automatically from your prompt complexity and plan limits",
-      "heroTitle": "Run a complete task with a workflow",
+      "workflowHint": "Agents take it step by step; you approve at the gates",
+      "needsProject": "A workflow runs in a project: choose one first",
       "modeSwitch": "Launch mode",
       "promptPlaceholder": "Describe your task to run step by step through \"{{name}}\"…",
       "aiPromptPlaceholder": "Describe your goal and constraints; the agent will match a Marketplace Schema or draft a flowchart for confirmation…",
