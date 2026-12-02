@@ -381,23 +381,19 @@ describe('PlanRing limit view sync (#3017)', () => {
     const usedPageHtml = renderToStaticMarkup(createElement(PlanLimits, { used: {} }))
 
     const usedOuterRings = parseRenderedRings(usedOuterHtml)
+    // Multi-window model groups display Gemini (7d, 5h) before Claude (7d, 5h), so PlanRings
+    // draws innermost-to-outermost in exact reverse: 5h Claude, 7d Claude, 5h Gemini, 7d Gemini.
     expect(usedOuterRings).toEqual([
-      { levelClass: 'text-limit-ok', percent: 14, lineCap: 'round' },
       { levelClass: 'text-limit-warn', percent: 75, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 2, lineCap: 'round' },
       { levelClass: 'text-limit-bad', percent: 92, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 14, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 2, lineCap: 'round' },
     ])
     expect(parseRenderedRings(usedCardHtml)).toEqual(usedOuterRings)
-    // Usage page orders rings from outermost down (longest window first) before reversing for PlanRings.
-    expect(
-      parseRenderedRings(extractUsageCardRingsSvg(usedPageHtml))
-        .map((r) => `${r.levelClass}:${r.percent}`)
-        .sort(),
-    ).toEqual(usedOuterRings.map((r) => `${r.levelClass}:${r.percent}`).sort())
-    expect(usedOuterHtml).toContain('14% used')
-    expect(usedOuterHtml).toContain('75% used')
-    expect(usedOuterHtml).toContain('2% used')
-    expect(usedOuterHtml).toContain('92% used')
+    expect(parseRenderedRings(extractUsageCardRingsSvg(usedPageHtml))).toEqual(usedOuterRings)
+    expect(usedOuterHtml).toContain(
+      '7d Gemini 2% used · 5h Gemini 14% used · 7d Claude 92% used · 5h Claude 75% used',
+    )
 
     // Left view: outer ring arcs invert to remaining share while preserving severity colors.
     setLimitView('left')
@@ -409,21 +405,163 @@ describe('PlanRing limit view sync (#3017)', () => {
 
     const leftOuterRings = parseRenderedRings(leftOuterHtml)
     expect(leftOuterRings).toEqual([
-      { levelClass: 'text-limit-ok', percent: 86, lineCap: 'round' },
       { levelClass: 'text-limit-warn', percent: 25, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 98, lineCap: 'round' },
       { levelClass: 'text-limit-bad', percent: 8, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 86, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 98, lineCap: 'round' },
     ])
     expect(parseRenderedRings(leftCardHtml)).toEqual(leftOuterRings)
-    expect(
-      parseRenderedRings(extractUsageCardRingsSvg(leftPageHtml))
-        .map((r) => `${r.levelClass}:${r.percent}`)
-        .sort(),
-    ).toEqual(leftOuterRings.map((r) => `${r.levelClass}:${r.percent}`).sort())
-    expect(leftOuterHtml).toContain('86% left')
-    expect(leftOuterHtml).toContain('25% left')
-    expect(leftOuterHtml).toContain('98% left')
-    expect(leftOuterHtml).toContain('8% left')
+    expect(parseRenderedRings(extractUsageCardRingsSvg(leftPageHtml))).toEqual(leftOuterRings)
+    expect(leftOuterHtml).toContain(
+      '7d Gemini 98% left · 5h Gemini 86% left · 7d Claude 8% left · 5h Claude 25% left',
+    )
+  })
+
+  it('orders Antigravity model groups identically across PlanRing, PlanLimitCard, and PlanLimits without inversion (#3556)', () => {
+    const agent = makeAgent({
+      limits: [
+        makeLimit({
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 12,
+          resetsAt: NOW + 5 * DAY,
+          state: 'ok',
+        }),
+        makeLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 34,
+          resetsAt: NOW + 3 * HOUR,
+          state: 'ok',
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: 78,
+          resetsAt: NOW + 5 * DAY,
+          state: 'warning',
+        }),
+        makeLimit({
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 95,
+          resetsAt: NOW + 3 * HOUR,
+          state: 'warning',
+        }),
+      ],
+    })
+    seedAgent(agent)
+
+    const hosts = [{ hostId: null, agents: [agent] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(card).toBeDefined()
+
+    const ringHtml = renderToStaticMarkup(createElement(PlanRing))
+    const cardHtml = renderToStaticMarkup(
+      createElement(PlanLimitCard, { card: card!, index: 0, dragging: false, onOpen: () => {} }),
+    )
+    const pageHtml = renderToStaticMarkup(createElement(PlanLimits, { used: {} }))
+
+    const cardLabels = [
+      ...cardHtml.matchAll(
+        /<span aria-hidden="true" class="min-w-0 truncate text-tertiary">([^<]+)<\/span>/g,
+      ),
+    ].map((m) => m[1]!)
+    expect(cardLabels).toEqual(['7d Gemini', '5h Gemini', '7d Claude and GPT', '5h Claude and GPT'])
+
+    const pageLabels = [
+      ...pageHtml.matchAll(/<span aria-hidden="true" class="k-u-plan__win">([^<]+)<\/span>/g),
+    ].map((m) => m[1]!)
+    expect(pageLabels).toEqual([
+      '7d · Gemini',
+      '5h · Gemini',
+      '7d · Claude and GPT',
+      '5h · Claude and GPT',
+    ])
+
+    expect(ringHtml).toContain(
+      '7d Gemini 12% used · 5h Gemini 34% used · 7d Claude and GPT 78% used · 5h Claude and GPT 95% used',
+    )
+
+    // Rings match innermost-to-outermost across all three surfaces: 5h Claude, 7d Claude, 5h Gemini, 7d Gemini.
+    const expectedRings = [
+      { levelClass: 'text-limit-bad', percent: 95, lineCap: 'round' },
+      { levelClass: 'text-limit-warn', percent: 78, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 34, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 12, lineCap: 'round' },
+    ]
+    expect(parseRenderedRings(ringHtml)).toEqual(expectedRings)
+    expect(parseRenderedRings(cardHtml)).toEqual(expectedRings)
+    expect(parseRenderedRings(extractUsageCardRingsSvg(pageHtml))).toEqual(expectedRings)
+  })
+
+  it('preserves Claude Code base pool and per-model weekly order without inverting Opus and Sonnet (#3556)', () => {
+    const claude = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Max', tier: '5x', email: 'alex@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 20,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 40,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_opus',
+          label: 'Weekly · Opus',
+          usedPercent: 72,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_sonnet',
+          label: 'Weekly · Sonnet',
+          usedPercent: 15,
+          resetsAt: NOW + 5 * DAY,
+        }),
+      ],
+    })
+    seedAgent(claude)
+
+    const hosts = [{ hostId: null, agents: [claude] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(card).toBeDefined()
+
+    const ringHtml = renderToStaticMarkup(createElement(PlanRing))
+    const cardHtml = renderToStaticMarkup(
+      createElement(PlanLimitCard, { card: card!, index: 0, dragging: false, onOpen: () => {} }),
+    )
+    const pageHtml = renderToStaticMarkup(createElement(PlanLimits, { used: {} }))
+
+    const cardLabels = [
+      ...cardHtml.matchAll(
+        /<span aria-hidden="true" class="min-w-0 truncate text-tertiary">([^<]+)<\/span>/g,
+      ),
+    ].map((m) => m[1]!)
+    expect(cardLabels).toEqual(['7d', 'Opus', 'Sonnet', '5h'])
+
+    const pageLabels = [
+      ...pageHtml.matchAll(/<span aria-hidden="true" class="k-u-plan__win">([^<]+)<\/span>/g),
+    ].map((m) => m[1]!)
+    expect(pageLabels).toEqual(['7d', '7d · Opus', '7d · Sonnet', '5h'])
+
+    const expectedRings = [
+      { levelClass: 'text-limit-ok', percent: 20, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 15, lineCap: 'round' },
+      { levelClass: 'text-limit-warn', percent: 72, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 40, lineCap: 'round' },
+    ]
+    expect(parseRenderedRings(ringHtml)).toEqual(expectedRings)
+    expect(parseRenderedRings(cardHtml)).toEqual(expectedRings)
+    expect(parseRenderedRings(extractUsageCardRingsSvg(pageHtml))).toEqual(expectedRings)
   })
 
   it('handles 0% and 100% reached boundaries accurately across used and left views', () => {
