@@ -2759,6 +2759,15 @@
       "description_web": "登录同一个 Kettu 账号的设备能看到 {{host}} 并请求连接，每一台仍要在 {{host}} 上同意。",
       "keywords": "发现 找到 账号 设备 连接 配对 discover"
     },
+    "preventSleep": {
+      "name": "防止系统空闲休眠",
+      "description": "开启远程访问时防止这台电脑在锁屏或空闲后休眠断网；关闭远程访问或退出应用后自动恢复。",
+      "description_web": "开启远程访问时防止 {{host}} 在锁屏或空闲后休眠断网；关闭远程访问或退出应用后自动恢复。",
+      "off": "关闭",
+      "ac": "仅接通电源时",
+      "always": "始终",
+      "keywords": "休眠 睡眠 锁屏 唤醒 电源 电池 不断网 prevent sleep awake battery power lock"
+    },
     "discovery": {
       "title": "要添加这台设备吗？",
       "body": "{{name}} 想连接这台电脑。它登录着你的 Kettu 账号，只有是你自己在设置它时才添加。",

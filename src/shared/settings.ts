@@ -204,6 +204,8 @@ export interface SettingsFile {
     ownRelay: OwnRelaySettings | null
     // Devices of the same Kettu account find this computer on the official relay and ask to be added.
     discoverable: boolean
+    // Whether this desktop computer blocks idle system sleep while remote access is on.
+    preventSleep: RemotePreventSleep
   }
   // 本机桌面应用控制设置；本机窗口与已配对主人设备均可读写（系统级权限授权仍在本机完成）
   computerUse: ComputerUseSettings
@@ -217,6 +219,14 @@ export interface SettingsFile {
 export type RelayChoice = 'kettu' | 'own' | 'off'
 
 export const RELAY_CHOICES: readonly RelayChoice[] = ['kettu', 'own', 'off']
+
+/** When this desktop computer prevents idle system sleep while remote access is enabled. */
+export const REMOTE_PREVENT_SLEEP_MODES = ['off', 'ac', 'always'] as const
+export type RemotePreventSleep = (typeof REMOTE_PREVENT_SLEEP_MODES)[number]
+
+export function isRemotePreventSleep(value: unknown): value is RemotePreventSleep {
+  return (REMOTE_PREVENT_SLEEP_MODES as readonly unknown[]).includes(value)
+}
 
 /** A relay the owner runs: its origin, and the pin of its certificate when it is at an address. */
 export interface OwnRelaySettings {
@@ -488,6 +498,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     ownRelayEnabled: false,
     ownRelay: null,
     discoverable: true,
+    preventSleep: 'off',
   },
   computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
   cloud: { enabled: true },
@@ -595,6 +606,7 @@ export interface SettingsPatch {
     // Enables or disables the saved own relay without touching the official relay toggle.
     ownRelayEnabled?: boolean
     discoverable?: boolean
+    preventSleep?: RemotePreventSleep
   }
 }
 

@@ -10,6 +10,7 @@ import type { AppInfo, RemotePairingEvent, ReportRecording } from '../ipc'
 import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import {
   DEFAULT_SETTINGS,
+  isRemotePreventSleep,
   type AgentColor,
   type RelayChoice,
   type SettingsFile,
@@ -91,7 +92,16 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
-  remote: ['enabled', 'terminal', 'direct', 'relay', 'ownRelayEnabled', 'ownRelay', 'discoverable'],
+  remote: [
+    'enabled',
+    'terminal',
+    'direct',
+    'relay',
+    'ownRelayEnabled',
+    'ownRelay',
+    'discoverable',
+    'preventSleep',
+  ],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /** The host's part of the settings file. */
@@ -134,12 +144,15 @@ export interface HostSettingsPart {
     | 'autoUpdateSshDaemons'
     | 'ownRelay'
     | 'ownRelayEnabled'
+    | 'preventSleep'
   > & {
     relay: boolean
     relayRegions?: SettingsFile['remote']['relayRegions']
     ownRelayEnabled?: boolean
     relayChoice?: RelayChoice
     ownRelay?: SettingsFile['remote']['ownRelay']
+    /** Idle sleep policy on the host; absent from older hosts, which default to off. */
+    preventSleep?: SettingsFile['remote']['preventSleep']
   }
   /**
    * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
@@ -206,7 +219,8 @@ function remoteOf(
       autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     }
   }
-  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, ...rest } = part
+  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, preventSleep, ...rest } =
+    part
   const hasDual = ownRelayEnabled !== undefined
   const official = hasDual
     ? Boolean(relay)
@@ -235,6 +249,9 @@ function remoteOf(
     autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     ownRelayEnabled: ownOn,
     ownRelay: ownRelay ?? null,
+    preventSleep: isRemotePreventSleep(preventSleep)
+      ? preventSleep
+      : DEFAULT_SETTINGS.remote.preventSleep,
   }
 }
 

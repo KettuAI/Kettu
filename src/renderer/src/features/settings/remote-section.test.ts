@@ -58,6 +58,7 @@ function makeSettings(): SettingsFile {
     ownRelayEnabled: true,
     ownRelay: { url: 'https://relay.example.com', pin: null },
     discoverable: true,
+    preventSleep: 'ac',
   }
   return settings
 }
@@ -292,6 +293,9 @@ describe('Remote access settings UI trust boundary', () => {
       const html = renderRemoteSection(localScope)
 
       expect(html).toContain('role="switch"')
+      expect(html).toContain('Prevent idle sleep')
+      expect(html).toContain('On power')
+      expect(html).toContain('Always')
       expect(html).toContain('Add device…')
       expect(html).toContain('Reset…')
       expect(html).toContain('id="remote-direct-port"')
@@ -325,6 +329,9 @@ describe('Remote access settings UI trust boundary', () => {
       expect(html).not.toContain('Paste new link…')
 
       // Read-only values and explanatory copy are visible.
+      expect(html).toContain('Prevent idle sleep')
+      expect(html).toContain('On power')
+      expect(html).not.toContain('role="radiogroup"')
       expect(html).toContain('43210')
       expect(html).toContain('frp.example.com:43210')
       expect(html).toContain('krk_••••a1b2')
@@ -353,6 +360,7 @@ describe('Remote access settings UI trust boundary', () => {
 
       expect(html).toContain('kettu pair')
       expect(html).toContain('Build Linux')
+      expect(html).not.toContain('Prevent idle sleep')
       expect(html).not.toContain('Add device…')
       expect(html).not.toContain('Reset…')
       expect(html).not.toContain('role="switch"')
@@ -406,6 +414,7 @@ describe('Remote access settings UI trust boundary', () => {
         { remote: { relay: false } },
         { remote: { ownRelayEnabled: false } },
         { remote: { discoverable: false } },
+        { remote: { preventSleep: 'always' as const } },
       ]) {
         await expect(scope.useSettingsStore.getState().update(patch)).rejects.toThrow(/remote\./)
       }

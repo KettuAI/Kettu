@@ -37,6 +37,8 @@ import {
   type OwnRelaySettings,
   RELAY_CHOICES,
   type RelayChoice,
+  REMOTE_PREVENT_SLEEP_MODES,
+  type RemotePreventSleep,
   type SettingsFile,
   type SettingsPatch,
   type TerminalSettings,
@@ -1272,6 +1274,9 @@ function checkRemote(value: unknown, problems: string[]): void {
     } else if (key === 'relayPreference') {
       const problem = checkRelayPreference(fieldValue, 'remote.relayPreference')
       if (problem) problems.push(problem)
+    } else if (key === 'preventSleep') {
+      const problem = oneOf(...REMOTE_PREVENT_SLEEP_MODES)(fieldValue, 'remote.preventSleep')
+      if (problem) problems.push(problem)
     } else if (
       key === 'enabled' ||
       key === 'name' ||
@@ -1585,6 +1590,7 @@ export function mergeSettings(
       autoUpdateSshDaemons,
       ownRelayEnabled,
       discoverable,
+      preventSleep,
     } = patch.remote
     if (enabled !== undefined) next.remote.enabled = enabled
     if (name !== undefined) next.remote.name = name
@@ -1618,6 +1624,7 @@ export function mergeSettings(
       next.remote.ownRelayEnabled = ownRelayEnabled
     }
     if (discoverable !== undefined) next.remote.discoverable = discoverable
+    if (preventSleep !== undefined) next.remote.preventSleep = preventSleep
     if (direct?.enabled !== undefined) next.remote.direct.enabled = direct.enabled
     if (direct?.web !== undefined) next.remote.direct.web = direct.web
     if (direct?.port !== undefined) next.remote.direct.port = direct.port
@@ -2078,6 +2085,12 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
     'remote.discoverable',
     isBoolean,
     () => (remote.discoverable = raw.discoverable as boolean),
+  )
+  read(
+    raw.preventSleep,
+    'remote.preventSleep',
+    oneOf(...REMOTE_PREVENT_SLEEP_MODES),
+    () => (remote.preventSleep = raw.preventSleep as RemotePreventSleep),
   )
   const direct = raw.direct
   if (direct === undefined) return remote

@@ -108,7 +108,7 @@ import {
   notifyNotice,
   RepeatedNotices,
 } from './notifications'
-import { RoutinesAwake } from './power-save'
+import { IdleSleepBlocker } from './power-save'
 import { sessionProxy } from './proxy'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
@@ -508,7 +508,19 @@ async function start(): Promise<void> {
     log: (level, message) => log[level](`browser: ${message}`),
   })
   remoteBrowserRef = remoteBrowser
-  const routinesAwake = new RoutinesAwake()
+  const readOnBattery = (): boolean => {
+    try {
+      return powerMonitor.isOnBatteryPower()
+    } catch {
+      return false
+    }
+  }
+  const initialRemote = settings.get().remote
+  const idleSleepBlocker = new IdleSleepBlocker({
+    onBattery: readOnBattery(),
+    remoteEnabled: initialRemote.enabled,
+    remotePreventSleep: initialRemote.preventSleep,
+  })
   const terminalHost = new TerminalHost({
     settings: () => terminalSettings(settings.get()),
     onReady: () => broadcast('terminals:ready', null),
@@ -698,7 +710,7 @@ async function start(): Promise<void> {
     onAuthCommands: (commands) => terminalHost.setAuthCommands(commands),
     onMediaGrant: (grant) => mediaGrants.add(grant),
     onMediaRevoke: (sessionId) => mediaGrants.revoke(sessionId),
-    onRoutinesWorking: (working) => routinesAwake.set(working),
+    onRoutinesWorking: (working) => idleSleepBlocker.setRoutinesWorking(working),
     onReady: () => {
       tray.setConnected(true)
       reconcileSharing?.()
@@ -1635,6 +1647,7 @@ async function start(): Promise<void> {
       remoteHost.discoverableChanged()
       relayToken.update()
       void remoteHost.setEnabled(next.remote.enabled)
+      idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
       remoteHost.setHostName(hostName())
       void account.syncClientName()
       remoteChanged()
@@ -1744,6 +1757,7 @@ async function start(): Promise<void> {
     onSessionEndCancelled: handleSessionEndCancelled,
   })
   app.on('will-quit', () => {
+    idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
     browserViews.closeAll()
   })
@@ -1829,12 +1843,17 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('shutdown', () => handleSystemShutdown())
   powerMonitor.on('suspend', () => agentHost.power('suspend'))
-  // Elsewhere the host reads the battery itself.
-  if (process.platform === 'win32') {
-    powerMonitor.on('on-battery', () => agentHost.battery(true))
-    powerMonitor.on('on-ac', () => agentHost.battery(false))
-  }
+  powerMonitor.on('on-battery', () => {
+    idleSleepBlocker.setOnBattery(true)
+    // Elsewhere the host reads the battery itself.
+    if (process.platform === 'win32') agentHost.battery(true)
+  })
+  powerMonitor.on('on-ac', () => {
+    idleSleepBlocker.setOnBattery(false)
+    if (process.platform === 'win32') agentHost.battery(false)
+  })
   powerMonitor.on('resume', () => {
+    idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
     remoteHost.resume()
   })

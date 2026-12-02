@@ -729,6 +729,7 @@ describe('WebSettings host remote read-only vs writable sync', () => {
       ownRelayEnabled: false,
       ownRelay: null,
       discoverable: false,
+      preventSleep: 'ac',
     }
     const fake = fakeLink(hostSettingsPart(hostFile))
     web.attach(fake.link)
@@ -769,6 +770,7 @@ describe('WebSettings host remote read-only vs writable sync', () => {
       { remote: { relay: false } },
       { remote: { ownRelayEnabled: true } },
       { remote: { discoverable: true } },
+      { remote: { preventSleep: 'always' as const } },
       { remote: { name: 'Sneaky', terminal: false } },
     ]) {
       await expect(web.update(patch)).rejects.toThrow(/remote\./)

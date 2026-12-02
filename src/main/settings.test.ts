@@ -1936,6 +1936,7 @@ describe('host remote read-only vs writable setting split', () => {
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
+      preventSleep: 'ac',
     }
 
     const part = hostSettingsPart(file)
@@ -1954,6 +1955,7 @@ describe('host remote read-only vs writable setting split', () => {
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
+      preventSleep: 'ac',
     })
     expect('relayPreference' in part.remote).toBe(false)
     expect('autoUpdateSshDaemons' in part.remote).toBe(false)
@@ -1989,6 +1991,9 @@ describe('host remote read-only vs writable setting split', () => {
       readOnlyHostKeys({ remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } }),
     ).toEqual(['remote.ownRelay'])
     expect(readOnlyHostKeys({ remote: { discoverable: false } })).toEqual(['remote.discoverable'])
+    expect(readOnlyHostKeys({ remote: { preventSleep: 'always' } })).toEqual([
+      'remote.preventSleep',
+    ])
     expect(
       readOnlyHostKeys({ remote: { name: 'Studio', direct: { port: 42000 }, terminal: true } }),
     ).toEqual(['remote.direct', 'remote.terminal'])
@@ -2216,6 +2221,40 @@ describe('web link previews setting', () => {
 
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ thread: { webLinkPreviews: bad } })).toThrow()
+    }
+  })
+})
+
+describe('remote.preventSleep setting (#3040)', () => {
+  it('defaults to off, loads valid modes, and falls back to off on invalid stored values', async () => {
+    expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('off')
+    for (const mode of ['off', 'ac', 'always'] as const) {
+      await save({ version: 1, remote: { preventSleep: mode } })
+      expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe(mode)
+    }
+    for (const bad of ['battery', true, 1, null, {}]) {
+      await save({ version: 1, remote: { preventSleep: bad } })
+      expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('off')
+    }
+  })
+
+  it('validates patches, persists updates, and defaults to off when omitted by an older host', async () => {
+    const patch = validateSettingsPatch({ remote: { preventSleep: 'ac' } })
+    expect(patch).toEqual({ remote: { preventSleep: 'ac' } })
+    expect(mergeSettings(DEFAULT_SETTINGS, patch).remote.preventSleep).toBe('ac')
+
+    const store = await SettingsStore.load(dir)
+    store.update({ remote: { preventSleep: 'always' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().remote.preventSleep).toBe('always')
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.remote.preventSleep
+    const localWithAlways = mergeSettings(DEFAULT_SETTINGS, { remote: { preventSleep: 'always' } })
+    expect(withHostSettings(localWithAlways, olderPart).remote.preventSleep).toBe('off')
+
+    for (const bad of ['battery', true, 0, null, []]) {
+      expect(() => validateSettingsPatch({ remote: { preventSleep: bad } })).toThrow()
     }
   })
 })
