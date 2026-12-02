@@ -1906,6 +1906,7 @@ export class AgentHost {
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
         dispatcher: this.dispatcher,
         botIdOfSession: (sessionId) => this.bots.botIdOfMainSession(sessionId),
+        botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const req = await this.bots.dispatch({
             botId: params.botId,
@@ -2654,6 +2655,7 @@ export class AgentHost {
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
       platform,
+      homeDir: options.homeDir ?? os.homedir(),
       hostName: () => os.hostname(),
       locale: () => this.settings.locale,
       settings: () => this.settings,
@@ -6537,6 +6539,7 @@ export class AgentHost {
       'bots.listTargets': async (params) => ({
         targets: await this.bots.listTargets(params?.botId),
       }),
+      'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
       'bots.handoff': (params) => this.bots.handoff(params),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),

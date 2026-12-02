@@ -4,6 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomBytes } from 'node:crypto'
+import { realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AgentOptions, AgentStatus, HostEvent, Project } from '@shared/agent-host'
@@ -20,17 +21,20 @@ import {
   DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
   authorizedHostsFromLegacy,
   botProjectBasename,
+  checkBotExtraFolderSafety,
   computeBotStatus,
   defaultBotAuthorizedHosts,
   deriveLegacyTargetsFromAuthorizedHosts,
   effectiveAuthorizedHosts,
   filterAuthorizedTargets,
+  inferBotFolderPlatform,
   isBotAuthorizedHost,
   isBotAvatar,
   isBotHandle,
   isBotTargetMode,
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
+  isHomeRelativeBotFolderPath,
   listUnassignedHosts,
   mergeBotHostAuthorization,
   normalizeAuthorizedHosts,
@@ -48,7 +52,9 @@ import {
   type BotChannelConfig,
   type BotChannelView,
   type BotChanges,
+  type BotCheckFolderResult,
   type BotDraft,
+  type BotFolderAccess,
   type BotHostProjectMode,
   type BotHostTarget,
   type BotList,
@@ -116,6 +122,8 @@ export interface BotSessionBridge {
     mode?: string | null
     options?: Record<string, string | boolean>
     worktree: boolean
+    /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
+    registerProject?: boolean
     bot: BotSessionRef
   }): Promise<{ sessionId: string; branch: string | null }>
   /** Sends user or Kettu system content to a local session. */
@@ -195,6 +203,8 @@ export interface BotSessionBridge {
 export interface BotManagerDeps {
   userDataPath: string
   platform: Platform
+  /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
+  homeDir?: string
   hostName(): string
   locale?(): string
   settings(): HostSettings
@@ -824,6 +834,7 @@ export class BotManager {
         throw invalidParams('Invalid Bot authorizedHosts list.')
       }
       authorizedHosts = normalizeAuthorizedHosts(draft.authorizedHosts)
+      this.assertSafeAuthorizedHostFolders(authorizedHosts)
     } else if (draft.targetMode !== undefined || legacyTargets.length > 0) {
       const legacyMode = resolveInitialBotTargetMode(draft.targetMode, legacyTargets)
       const migrated = authorizedHostsFromLegacy(legacyMode, legacyTargets)
@@ -940,6 +951,7 @@ export class BotManager {
         throw invalidParams('Invalid Bot authorizedHosts list.')
       }
       next.authorizedHosts = normalizeAuthorizedHosts(changes.authorizedHosts)
+      this.assertSafeAuthorizedHostFolders(next.authorizedHosts)
       delete next.legacyExpandAllPending
       const derived = deriveLegacyTargetsFromAuthorizedHosts(next.authorizedHosts)
       next.targetMode = derived.targetMode
@@ -1579,19 +1591,212 @@ export class BotManager {
     }
   }
 
-  /** Asserts that `(targetHostId, projectPath)` is authorized and registered for `bot`. */
+  private homeDir(): string {
+    return this.deps.homeDir ?? os.homedir()
+  }
+
+  /** Rejects any high-risk system, root, home, secret, or Kettu data folder before persisting Bot config. */
+  private assertSafeAuthorizedHostFolders(hosts: readonly BotAuthorizedHost[]): void {
+    const cachedById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
+    for (const host of hosts) {
+      if (!host.extraFolders || host.extraFolders.length === 0) continue
+      const isLocal = host.hostId === null
+      const hostPlatform = isLocal ? this.deps.platform : cachedById.get(host.hostId)?.platform
+      for (const folder of host.extraFolders) {
+        const platform = hostPlatform ?? inferBotFolderPlatform(folder.path, 'linux')
+        const safety = checkBotExtraFolderSafety(
+          folder.path,
+          platform,
+          isLocal ? { homeDir: this.homeDir(), userDataPath: this.deps.userDataPath } : undefined,
+        )
+        if (!safety.ok) {
+          throw invalidParams(safety.reason)
+        }
+      }
+    }
+  }
+
+  /**
+   * Validates that a local or remote extra folder exists, is a directory, and passes all
+   * high-risk system/secret/root safety rules without adding it to the sidebar project list.
+   */
+  async checkFolder(params: {
+    hostId: string | null
+    path: string
+  }): Promise<BotCheckFolderResult> {
+    await this.load()
+    const trimmed = params.path.trim()
+    if (!trimmed) {
+      return { ok: false, code: 'invalid_path', reason: 'Folder path is required.' }
+    }
+
+    if (params.hostId === null) {
+      const platform = this.deps.platform
+      const homeDir = this.homeDir()
+      let candidate = trimmed
+      if (isHomeRelativeBotFolderPath(trimmed, platform)) {
+        const homeCheck = checkBotExtraFolderSafety(trimmed, platform, { allowHomePrefix: true })
+        if (!homeCheck.ok) {
+          return { ok: false, code: homeCheck.code, reason: homeCheck.reason }
+        }
+        candidate = `${homeDir}${trimmed.slice(1)}`
+      }
+      const lexicalSafety = checkBotExtraFolderSafety(candidate, platform, {
+        homeDir,
+        userDataPath: this.deps.userDataPath,
+      })
+      if (!lexicalSafety.ok) {
+        return { ok: false, code: lexicalSafety.code, reason: lexicalSafety.reason }
+      }
+
+      let info: Awaited<ReturnType<typeof stat>>
+      try {
+        info = await stat(candidate)
+      } catch (error) {
+        const errCode = (error as NodeJS.ErrnoException).code
+        if (errCode === 'ENOENT' || errCode === 'ENOTDIR') {
+          return {
+            ok: false,
+            code: 'not_found',
+            reason: `Folder "${candidate}" does not exist.`,
+          }
+        }
+        return {
+          ok: false,
+          code: 'check_failed',
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+      if (!info.isDirectory()) {
+        return {
+          ok: false,
+          code: 'not_directory',
+          reason: `Path "${candidate}" is not a folder.`,
+        }
+      }
+
+      let canonical: string
+      try {
+        canonical = await realpath(candidate)
+      } catch (error) {
+        const errCode = (error as NodeJS.ErrnoException).code
+        if (errCode === 'ENOENT' || errCode === 'ENOTDIR') {
+          return {
+            ok: false,
+            code: 'not_found',
+            reason: `Folder "${candidate}" does not exist.`,
+          }
+        }
+        return {
+          ok: false,
+          code: 'check_failed',
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+
+      const realSafety = checkBotExtraFolderSafety(canonical, platform, {
+        homeDir,
+        userDataPath: this.deps.userDataPath,
+      })
+      if (!realSafety.ok) {
+        return { ok: false, code: realSafety.code, reason: realSafety.reason }
+      }
+      return {
+        ok: true,
+        path: canonical,
+        name: botProjectBasename(canonical, platform),
+      }
+    }
+
+    const allTargets = await this.discoverAllTargets()
+    const remoteHost = allTargets.find((item) => item.hostId === params.hostId)
+    if (!remoteHost) {
+      return {
+        ok: false,
+        code: 'host_not_found',
+        reason: `Remote computer "${params.hostId}" is not a paired host.`,
+      }
+    }
+    if (!remoteHost.online) {
+      return {
+        ok: false,
+        code: 'host_offline',
+        reason: `Remote computer "${remoteHost.name}" is offline. Wait until it comes back online to verify the folder.`,
+      }
+    }
+
+    const preCheck = checkBotExtraFolderSafety(trimmed, remoteHost.platform, {
+      allowHomePrefix: true,
+    })
+    if (!preCheck.ok) {
+      return { ok: false, code: preCheck.code, reason: preCheck.reason }
+    }
+
+    const remoteRes = await this.callRemote({
+      kind: 'check_folder',
+      hostId: params.hostId,
+      path: trimmed,
+    })
+    if (!remoteRes.ok) {
+      return {
+        ok: false,
+        code: remoteRes.code === 'offline' ? 'host_offline' : 'check_failed',
+        reason: remoteRes.message,
+      }
+    }
+    const payload = remoteRes.data as BotCheckFolderResult | null | undefined
+    if (!payload || typeof payload !== 'object' || typeof payload.ok !== 'boolean') {
+      return {
+        ok: false,
+        code: 'check_failed',
+        reason: `Remote computer "${remoteHost.name}" returned an invalid folder check response.`,
+      }
+    }
+    if (!payload.ok) return payload
+
+    const finalSafety = checkBotExtraFolderSafety(payload.path, remoteHost.platform)
+    if (!finalSafety.ok) {
+      return { ok: false, code: finalSafety.code, reason: finalSafety.reason }
+    }
+    return {
+      ok: true,
+      path: payload.path,
+      name: payload.name || botProjectBasename(payload.path, remoteHost.platform),
+    }
+  }
+
+  /** Asserts that `(targetHostId, projectPath)` is authorized (registered project or safe extra folder) for `bot`. */
   private assertAuthorizedTarget(
     bot: Bot,
     targetHostId: string | null,
     projectPath: string,
     allTargets: readonly BotHostTarget[],
     grants?: readonly BotTemporaryGrant[],
-  ): { host: BotHostTarget; project: { path: string; name: string } } {
+  ): {
+    host: BotHostTarget
+    project: { path: string; name: string }
+    source: 'project' | 'extra_folder'
+    folderAccess?: BotFolderAccess
+  } {
     const verdict = resolveAuthorizedTarget(bot, targetHostId, projectPath, allTargets, grants)
     if (!verdict.ok) {
       throw new HostError('forbidden', verdict.reason)
     }
-    return { host: verdict.host, project: verdict.project }
+    return {
+      host: verdict.host,
+      project: verdict.project,
+      source: verdict.source,
+      folderAccess: verdict.folderAccess,
+    }
+  }
+
+  /** Enforces symlink-safe realpath checks on local extra folders right before dispatch (TOCTOU guard). */
+  private async assertLocalExtraFolderSafeAtDispatch(folderPath: string): Promise<string> {
+    const check = await this.checkFolder({ hostId: null, path: folderPath })
+    if (!check.ok) {
+      throw new HostError('forbidden', check.reason)
+    }
+    return check.path
   }
 
   private async callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer> {
@@ -1690,7 +1895,16 @@ export class BotManager {
         modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
       const projects =
         t.projects.length > 0 ? t.projects.map((p) => `${p.name} [${p.path}]`).join(', ') : '(none)'
-      return `- ${t.name} [${tag}, ${t.platform}, ${state}, ${scopeTag}]: projects=${projects}`
+      const extraPart =
+        t.extraFolders && t.extraFolders.length > 0
+          ? `; extra_folders=${t.extraFolders
+              .map(
+                (f) =>
+                  `${f.name ?? botProjectBasename(f.path, t.platform)} [${f.path}, ${f.access === 'write' ? 'read-write' : 'read-only'}]`,
+              )
+              .join(', ')}`
+          : ''
+      return `- ${t.name} [${tag}, ${t.platform}, ${state}, ${scopeTag}]: projects=${projects}${extraPart}`
     })
     const workLines = activeWork.map(
       (r) => `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status})`,
@@ -1700,6 +1914,7 @@ export class BotManager {
       `You are Kettu Bot "${bot.name}" (@${bot.handle}, id=${bot.id}).`,
       'Your current working directory is this Bot’s dedicated scratch workspace. You may freely read, write, and organize temporary notes, drafts, summary reports, and attachments inside this workspace.',
       'Do NOT modify business project code directly from this main conversation. Use the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work to dispatch and coordinate real sessions across this computer and paired remote computers, then report clearly to the user.',
+      'Extra folders listed under a computer are authorized non-project directories (never added to the sidebar); pass their path to start_session and strictly respect each folder’s read-only or read-write boundary.',
       'When a target computer is offline, start_session from a Bot main conversation saves a local pending item on Home Host until the user confirms once it returns online.',
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
@@ -1870,8 +2085,8 @@ export class BotManager {
       }
     }
 
-    // Step 3: enforce target authorization against registered projects and clamp permission ceiling.
-    const scope = clampScope(params.scope, bot.scope)
+    // Step 3: enforce target authorization against registered projects or extra folders and clamp scope.
+    const baseScope = clampScope(params.scope, bot.scope)
     const targetHostId = params.targetHostId ?? null
     const allTargets = await this.discoverAllTargets()
     const freshBot = this.bots.get(bot.id) ?? bot
@@ -1883,13 +2098,26 @@ export class BotManager {
       allTargets,
       this.getTemporaryGrants(freshBot.id, callerSessionId),
     )
+    const isExtraFolder = authorized.source === 'extra_folder'
+    const folderAccess: BotFolderAccess | undefined = isExtraFolder
+      ? (authorized.folderAccess ?? 'read')
+      : undefined
     const hostInfo = authorized.host
     const targetHostName = hostInfo.name
     const targetPlatform: Platform = hostInfo.platform
-    const projectPath = authorized.project.path
+    let projectPath = authorized.project.path
+    if (isExtraFolder && targetHostId === null) {
+      projectPath = await this.assertLocalExtraFolderSafeAtDispatch(projectPath)
+    }
     const projectName = authorized.project.name
     const agentId = params.agentId ?? bot.agentId
     const model = params.model !== undefined ? params.model : bot.model
+
+    // Read-only extra folders strictly lock the dispatched session to `read` scope and block owner escalation.
+    const isReadOnlyExtraFolder = isExtraFolder && folderAccess === 'read'
+    const scope: PermissionScope = isReadOnlyExtraFolder
+      ? { level: 'read', web: baseScope.web }
+      : baseScope
 
     // Step 4: daily limit and 90% plan-quota safeguards.
     const now = this.now()
@@ -1914,10 +2142,14 @@ export class BotManager {
     }
 
     // Only owner-initiated dispatches from `bot_main` may use `ownerPermissionMode` or an
-    // explicit `mode` argument; external channels and routines always stay locked to `scope`.
-    const effectivePermissionMode = fromMain ? (freshBot.ownerPermissionMode ?? null) : null
+    // explicit `mode` argument; external channels, routines, and read-only extra folders stay locked to `scope`.
+    const effectivePermissionMode =
+      fromMain && !isReadOnlyExtraFolder ? (freshBot.ownerPermissionMode ?? null) : null
     const requestedMode =
-      fromMain && typeof params.mode === 'string' && params.mode.trim() !== ''
+      fromMain &&
+      !isReadOnlyExtraFolder &&
+      typeof params.mode === 'string' &&
+      params.mode.trim() !== ''
         ? params.mode.trim()
         : null
     const requestedServiceTier =
@@ -1936,6 +2168,7 @@ export class BotManager {
       targetPlatform,
       projectPath,
       projectName,
+      ...(isExtraFolder ? { extraFolder: true, folderAccess } : {}),
       agentId,
       model,
       scope,
@@ -2026,7 +2259,11 @@ export class BotManager {
       botHandle: bot.handle,
       sourceKind: request.source.kind,
     }
-    const ownerOnly = request.source.kind === 'main'
+    const readOnlyExtra = request.extraFolder === true && request.folderAccess !== 'write'
+    const ownerOnly = request.source.kind === 'main' && !readOnlyExtra
+    const launchScope: PermissionScope = readOnlyExtra
+      ? { level: 'read', web: request.scope.web }
+      : request.scope
     const launchPermissionMode = ownerOnly ? (request.permissionMode ?? null) : null
     const launchRequestedMode = ownerOnly ? (request.requestedMode ?? null) : null
     try {
@@ -2050,11 +2287,12 @@ export class BotManager {
           model: request.model,
           prompt: request.prompt,
           title: request.title,
-          scope: request.scope,
+          scope: launchScope,
           ...(launchPermissionMode ? { permissionMode: launchPermissionMode } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
           worktree: request.worktree,
+          ...(request.extraFolder ? { registerProject: false } : {}),
           bot: botRef,
         })
         request.sessionId = created.sessionId
@@ -2072,11 +2310,12 @@ export class BotManager {
           model: request.model,
           prompt: request.prompt,
           title: request.title,
-          scope: request.scope,
+          scope: launchScope,
           ...(launchPermissionMode ? { permissionMode: launchPermissionMode } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
           worktree: request.worktree,
+          ...(request.extraFolder ? { extraFolder: true } : {}),
           bot: botRef,
         })
         if (!remoteRes.ok) {
@@ -2144,10 +2383,25 @@ export class BotManager {
     if (request.targetHostId !== null && !authorized.host.online) {
       throw new HostError('conflict', `${request.targetHostName} is still offline.`)
     }
-    request.projectPath = authorized.project.path
+    request.projectPath =
+      authorized.source === 'extra_folder' && request.targetHostId === null
+        ? await this.assertLocalExtraFolderSafeAtDispatch(authorized.project.path)
+        : authorized.project.path
     request.projectName = authorized.project.name
     request.targetHostName = authorized.host.name
     request.targetPlatform = authorized.host.platform
+    if (authorized.source === 'extra_folder') {
+      request.extraFolder = true
+      request.folderAccess = authorized.folderAccess ?? 'read'
+      if (request.folderAccess === 'read') {
+        request.scope = { level: 'read', web: request.scope.web }
+        delete request.permissionMode
+        delete request.requestedMode
+      }
+    } else {
+      delete request.extraFolder
+      delete request.folderAccess
+    }
     if (!this.hasConcurrencySlot(bot)) {
       request.status = 'queued'
       request.updatedAt = this.now()
@@ -2610,7 +2864,7 @@ export class BotManager {
         projectPath: resolved.projectPath,
         title,
         prompt,
-        worktree: true,
+        worktree: !resolved.extraFolder,
         dedupKey: message.dedupId,
         source: {
           kind: 'channel',
@@ -2646,7 +2900,12 @@ export class BotManager {
   private async resolveExternalTarget(
     bot: Bot,
     message: ChannelInboundMessage,
-  ): Promise<{ targetHostId: string | null; projectPath: string; projectName: string } | null> {
+  ): Promise<{
+    targetHostId: string | null
+    projectPath: string
+    projectName: string
+    extraFolder?: boolean
+  } | null> {
     const authorizedTargets = await this.listTargets(bot.id)
     if (authorizedTargets.length === 0) return null
     const scopeBase = message.scope ? normalizeScopeBasename(message.scope) : null
@@ -2654,7 +2913,12 @@ export class BotManager {
     const findMatchingProject = (
       hosts: readonly BotHostTarget[],
       wantBase: string,
-    ): { targetHostId: string | null; projectPath: string; projectName: string } | null => {
+    ): {
+      targetHostId: string | null
+      projectPath: string
+      projectName: string
+      extraFolder?: boolean
+    } | null => {
       for (const host of hosts) {
         const found = host.projects.find(
           (p) =>
@@ -2663,6 +2927,21 @@ export class BotManager {
         )
         if (found) {
           return { targetHostId: host.hostId, projectPath: found.path, projectName: found.name }
+        }
+        const extra = host.extraFolders?.find((f) => {
+          const name = f.name ?? botProjectBasename(f.path, host.platform)
+          return (
+            name.toLowerCase() === wantBase ||
+            botProjectBasename(f.path, host.platform).toLowerCase() === wantBase
+          )
+        })
+        if (extra) {
+          return {
+            targetHostId: host.hostId,
+            projectPath: extra.path,
+            projectName: extra.name ?? botProjectBasename(extra.path, host.platform),
+            extraFolder: true,
+          }
         }
       }
       return null
@@ -2713,11 +2992,29 @@ export class BotManager {
             }
           }
         }
+        const firstExtra = host.extraFolders?.[0]
+        if (firstExtra) {
+          return {
+            targetHostId: host.hostId,
+            projectPath: firstExtra.path,
+            projectName: firstExtra.name ?? botProjectBasename(firstExtra.path, host.platform),
+            extraFolder: true,
+          }
+        }
         continue
       }
       const first = host.projects[0]
       if (first) {
         return { targetHostId: host.hostId, projectPath: first.path, projectName: first.name }
+      }
+      const firstExtra = host.extraFolders?.[0]
+      if (firstExtra) {
+        return {
+          targetHostId: host.hostId,
+          projectPath: firstExtra.path,
+          projectName: firstExtra.name ?? botProjectBasename(firstExtra.path, host.platform),
+          extraFolder: true,
+        }
       }
     }
     return null
@@ -3190,7 +3487,37 @@ export class BotManager {
         await this.reconcileHandoffsForRequest(next, { allowSettle: true })
         continue
       }
-      next.projectPath = verdict.project.path
+      if (verdict.source === 'extra_folder') {
+        if (next.targetHostId === null) {
+          try {
+            next.projectPath = await this.assertLocalExtraFolderSafeAtDispatch(verdict.project.path)
+          } catch (error) {
+            next.status = 'failed'
+            next.error = error instanceof Error ? error.message : String(error)
+            next.endedAt = this.now()
+            next.updatedAt = this.now()
+            await this.persistRequests()
+            this.syncMainDispatchCard(bot, next)
+            this.emitRequest(next)
+            await this.emitBotChanged(bot)
+            await this.reconcileHandoffsForRequest(next, { allowSettle: true })
+            continue
+          }
+        } else {
+          next.projectPath = verdict.project.path
+        }
+        next.extraFolder = true
+        next.folderAccess = verdict.folderAccess ?? 'read'
+        if (next.folderAccess === 'read') {
+          next.scope = { level: 'read', web: next.scope.web }
+          delete next.permissionMode
+          delete next.requestedMode
+        }
+      } else {
+        next.projectPath = verdict.project.path
+        delete next.extraFolder
+        delete next.folderAccess
+      }
       next.projectName = verdict.project.name
       await this.launchRequest(bot, next)
     }

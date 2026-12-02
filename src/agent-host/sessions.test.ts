@@ -10692,3 +10692,92 @@ describe('computerRefusal remote & external bot policy', () => {
     )
   })
 })
+
+describe('registerProject: false for Bot extra folders (#3472)', () => {
+  it('skips projects.add in both sessions.create and createBotWorkSession when registerProject is false', async () => {
+    const extraFolder = path.join(dir, 'extra-notes')
+    const normalProject = path.join(dir, 'normal-project')
+    await mkdir(extraFolder, { recursive: true })
+    await mkdir(normalProject, { recursive: true })
+
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({
+        sessionId: `acp-${Math.random().toString(36).slice(2)}`,
+        config: [],
+      }),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }),
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const { sessions, added } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. sessions.create with registerProject: false does not register the folder in sidebar projects.
+    await sessions.create({
+      agentId: 'claude-code',
+      projectPath: extraFolder,
+      registerProject: false,
+      prompt: [{ type: 'text', text: 'Read notes' }],
+    })
+    expect(added).toEqual([])
+
+    // 2. createBotWorkSession with registerProject: false also skips sidebar project registration.
+    await sessions.createBotWorkSession({
+      projectPath: extraFolder,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Summarize notes',
+      title: 'Notes summary',
+      scope: { level: 'read', web: false },
+      worktree: false,
+      registerProject: false,
+      bot: {
+        botId: 'bot-extra-1',
+        role: 'work',
+        requestId: 'req-extra-1',
+        homeHostId: null,
+        botName: 'Analyst',
+        botHandle: 'analyst',
+        sourceKind: 'main',
+      },
+    })
+    expect(added).toEqual([])
+
+    // 3. Normal sessions.create without registerProject: false still registers the project.
+    await sessions.create({
+      agentId: 'claude-code',
+      projectPath: normalProject,
+      prompt: [{ type: 'text', text: 'Normal work' }],
+    })
+    expect(added).toEqual([normalProject])
+  })
+})

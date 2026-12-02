@@ -10,9 +10,12 @@ import {
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  Cancel01Icon,
   ComputerIcon,
   Delete02Icon,
   File01Icon,
+  Folder01Icon,
+  FolderAddIcon,
   LaptopIcon,
   LockKeyIcon,
   Tick02Icon,
@@ -20,6 +23,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   BOT_EXAMPLES,
+  BOT_FOLDER_ACCESS_LEVELS,
   BOT_HANDLE_RE,
   BOT_MAX_CONCURRENT_MAX,
   BOT_MAX_CONCURRENT_MIN,
@@ -29,8 +33,11 @@ import {
   BOT_MAX_ROUNDS_MIN,
   BOT_ROLE_CHARS,
   BOT_UNASSIGNED_TARGET_POLICIES,
+  DEFAULT_BOT_FOLDER_ACCESS,
   DEFAULT_BOT_LIMITS,
   DEFAULT_BOT_UNASSIGNED_TARGET_POLICY,
+  botProjectBasename,
+  countAuthorizedExtraFolders,
   defaultBotAuthorizedHosts,
   effectiveAuthorizedHosts,
   normalizeBotProjectPath,
@@ -39,6 +46,7 @@ import {
   type BotAuthorizedProject,
   type BotAvatar as BotAvatarSpec,
   type BotExampleId,
+  type BotFolderAccess,
   type BotHostProjectMode,
   type BotHostTarget,
   type BotUnassignedTargetPolicy,
@@ -70,10 +78,12 @@ import {
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import { countBotHistoricalSessions, useBotsStore } from '@renderer/stores/bots'
@@ -160,6 +170,7 @@ export default function BotEditorPage({
   const targets = useBotsStore((s) => s.targets)
   const requestsById = useBotsStore((s) => s.requestsById)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
+  const checkFolder = useBotsStore((s) => s.checkFolder)
   const createBot = useBotsStore((s) => s.create)
   const updateBot = useBotsStore((s) => s.update)
   const removeBot = useBotsStore((s) => s.remove)
@@ -243,6 +254,9 @@ export default function BotEditorPage({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [keepSessions, setKeepSessions] = useState(true)
   const [deleting, setDeleting] = useState(false)
+  const [folderInputs, setFolderInputs] = useState<Record<string, string>>({})
+  const [folderChecking, setFolderChecking] = useState<Record<string, boolean>>({})
+  const [folderErrors, setFolderErrors] = useState<Record<string, string>>({})
 
   const agentOptions = useAgentOptionsStore((s) => s.byId[agentId])
   const modelChoices = useMemo(() => {
@@ -401,6 +415,131 @@ export default function BotEditorPage({
     )
   }
 
+  const hostStateKey = (hostId: string | null): string => hostId ?? '__local__'
+
+  const verifyAndAddExtraFolder = async (
+    hostId: string | null,
+    rawPath: string,
+    platform: Platform,
+  ) => {
+    const trimmed = rawPath.trim()
+    const key = hostStateKey(hostId)
+    if (!trimmed || folderChecking[key]) return
+    setFolderChecking((prev) => ({ ...prev, [key]: true }))
+    setFolderErrors((prev) => {
+      if (!prev[key]) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+    try {
+      const checked = await checkFolder(hostId, trimmed)
+      if (!checked.ok) {
+        setFolderErrors((prev) => ({
+          ...prev,
+          [key]: t(`editor.extraFoldersErrors.${checked.code}`, { reason: checked.reason }),
+        }))
+        return
+      }
+      const normAdded = normalizeBotProjectPath(checked.path, platform)
+      const currentEntry = authorizedHosts.find((h) => h.hostId === hostId)
+      const duplicate = (currentEntry?.extraFolders ?? []).some(
+        (folder) => normalizeBotProjectPath(folder.path, platform) === normAdded,
+      )
+      if (duplicate) {
+        setFolderErrors((prev) => ({ ...prev, [key]: t('editor.extraFoldersDuplicate') }))
+        return
+      }
+      setAuthorizedHosts((prev) =>
+        prev.map((entry) => {
+          if (entry.hostId !== hostId) return entry
+          const existingFolders = entry.extraFolders ?? []
+          if (
+            existingFolders.some(
+              (folder) => normalizeBotProjectPath(folder.path, platform) === normAdded,
+            )
+          ) {
+            return entry
+          }
+          return {
+            ...entry,
+            extraFolders: [
+              ...existingFolders,
+              {
+                path: checked.path,
+                name: checked.name || botProjectBasename(checked.path, platform),
+                access: DEFAULT_BOT_FOLDER_ACCESS,
+              },
+            ],
+          }
+        }),
+      )
+      setFolderInputs((prev) => ({ ...prev, [key]: '' }))
+    } catch (error) {
+      setFolderErrors((prev) => ({
+        ...prev,
+        [key]: t('editor.extraFoldersErrors.check_failed', { reason: errorMessage(error) }),
+      }))
+    } finally {
+      setFolderChecking((prev) => ({ ...prev, [key]: false }))
+    }
+  }
+
+  const pickLocalExtraFolder = async (platform: Platform) => {
+    const key = hostStateKey(null)
+    if (folderChecking[key]) return
+    try {
+      const picked = await window.kettu.dialogs.openProject()
+      if (!picked) return
+      await verifyAndAddExtraFolder(null, picked, platform)
+    } catch (error) {
+      setFolderErrors((prev) => ({
+        ...prev,
+        [key]: t('editor.extraFoldersErrors.check_failed', { reason: errorMessage(error) }),
+      }))
+    }
+  }
+
+  const setExtraFolderAccess = (
+    hostId: string | null,
+    folderPath: string,
+    access: BotFolderAccess,
+    platform: Platform,
+  ) => {
+    const wantKey = normalizeBotProjectPath(folderPath, platform)
+    setAuthorizedHosts((prev) =>
+      prev.map((entry) => {
+        if (entry.hostId !== hostId || !entry.extraFolders) return entry
+        return {
+          ...entry,
+          extraFolders: entry.extraFolders.map((folder) =>
+            normalizeBotProjectPath(folder.path, platform) === wantKey
+              ? { ...folder, access }
+              : folder,
+          ),
+        }
+      }),
+    )
+  }
+
+  const revokeExtraFolder = (hostId: string | null, folderPath: string, platform: Platform) => {
+    const wantKey = normalizeBotProjectPath(folderPath, platform)
+    setAuthorizedHosts((prev) =>
+      prev.map((entry) => {
+        if (entry.hostId !== hostId || !entry.extraFolders) return entry
+        const nextFolders = entry.extraFolders.filter(
+          (folder) => normalizeBotProjectPath(folder.path, platform) !== wantKey,
+        )
+        if (nextFolders.length === 0) {
+          const copy = { ...entry }
+          delete copy.extraFolders
+          return copy
+        }
+        return { ...entry, extraFolders: nextFolders }
+      }),
+    )
+  }
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
     if (!name.trim() || saving) return
@@ -478,6 +617,10 @@ export default function BotEditorPage({
     }
     return total
   }, [authorizedHosts, targetsByHostId])
+  const authorizedExtraFolderCount = useMemo(
+    () => countAuthorizedExtraFolders(authorizedHosts),
+    [authorizedHosts],
+  )
   const sessionCount = useMemo(
     () => (existing ? countBotHistoricalSessions(existing.id, sessionsById, requestsById) : 0),
     [existing, sessionsById, requestsById],
@@ -507,10 +650,16 @@ export default function BotEditorPage({
   const targetsSummaryText =
     authorizedHosts.length === 0
       ? t('editor.previewTargetsNone')
-      : t('editor.previewTargetsHosts', {
-          hosts: authorizedHosts.length,
-          projects: authorizedProjectCount,
-        })
+      : authorizedExtraFolderCount > 0
+        ? t('editor.previewTargetsHostsWithFolders', {
+            hosts: authorizedHosts.length,
+            projects: authorizedProjectCount,
+            folders: authorizedExtraFolderCount,
+          })
+        : t('editor.previewTargetsHosts', {
+            hosts: authorizedHosts.length,
+            projects: authorizedProjectCount,
+          })
 
   const copyMention = () => {
     const text = `@${displayHandle}`
@@ -1112,13 +1261,211 @@ export default function BotEditorPage({
                                   })}
                                 </div>
                               )}
-                              {entry.projects.length === 0 && (
-                                <p className="kbe-host-empty-note">
-                                  {t('editor.hostModeSelectedEmpty')}
-                                </p>
-                              )}
+                              {entry.projects.length === 0 &&
+                                (entry.extraFolders?.length ?? 0) === 0 && (
+                                  <p className="kbe-host-empty-note">
+                                    {t('editor.hostModeSelectedEmpty')}
+                                  </p>
+                                )}
                             </div>
                           )}
+
+                          {/* Extra authorized folders sub-section for this computer */}
+                          {(() => {
+                            const key = hostStateKey(entry.hostId)
+                            const extraFolders = entry.extraFolders ?? []
+                            const checking = Boolean(folderChecking[key])
+                            const folderError = folderErrors[key]
+                            const inputValue = folderInputs[key] ?? ''
+                            const useNativePicker = isSelf && !isWeb
+                            return (
+                              <div className="kbe-extra-folders">
+                                <div className="kbe-extra-head">
+                                  <span className="kbe-extra-head__title">
+                                    <Glyph icon={Folder01Icon} size={13} />
+                                    <span>{t('editor.extraFoldersTitle')}</span>
+                                    {extraFolders.length > 0 && (
+                                      <span className="kbe-chip tabular-nums">
+                                        {extraFolders.length}
+                                      </span>
+                                    )}
+                                  </span>
+                                  {useNativePicker && (
+                                    <button
+                                      type="button"
+                                      disabled={checking}
+                                      onClick={() => void pickLocalExtraFolder(platform)}
+                                      className="kbe-extra-pick-btn"
+                                    >
+                                      {checking ? (
+                                        <>
+                                          <TurnDots phase="working" className="size-2.5" />
+                                          <span>{t('editor.extraFoldersVerifying')}</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Glyph icon={FolderAddIcon} size={13} />
+                                          <span>{t('editor.extraFoldersChooseLocal')}</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+
+                                <p className="kbe-extra-hint">{t('editor.extraFoldersHint')}</p>
+
+                                {extraFolders.length > 0 && (
+                                  <div className="kbe-extra-list">
+                                    {extraFolders.map((folder) => {
+                                      const folderLabel =
+                                        folder.name || botProjectBasename(folder.path, platform)
+                                      return (
+                                        <div key={folder.path} className="kbe-extra-row">
+                                          <div className="kbe-extra-row__info">
+                                            <Glyph
+                                              icon={Folder01Icon}
+                                              size={13.5}
+                                              className="kbe-extra-row__icon"
+                                            />
+                                            <div className="kbe-extra-row__text">
+                                              <b>{folderLabel}</b>
+                                              <span title={folder.path}>{folder.path}</span>
+                                            </div>
+                                          </div>
+                                          <div className="kbe-extra-row__acts">
+                                            <div
+                                              className="kbe-seg kbe-seg--xs"
+                                              role="radiogroup"
+                                              aria-label={folderLabel}
+                                            >
+                                              {BOT_FOLDER_ACCESS_LEVELS.map((level) => {
+                                                const active = folder.access === level
+                                                return (
+                                                  <button
+                                                    key={level}
+                                                    type="button"
+                                                    role="radio"
+                                                    aria-checked={active}
+                                                    data-active={active ? 'true' : undefined}
+                                                    onClick={() =>
+                                                      setExtraFolderAccess(
+                                                        entry.hostId,
+                                                        folder.path,
+                                                        level,
+                                                        platform,
+                                                      )
+                                                    }
+                                                    className="kbe-seg__opt"
+                                                  >
+                                                    {level === 'read'
+                                                      ? t('editor.extraFoldersAccessRead')
+                                                      : t('editor.extraFoldersAccessWrite')}
+                                                  </button>
+                                                )
+                                              })}
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                revokeExtraFolder(
+                                                  entry.hostId,
+                                                  folder.path,
+                                                  platform,
+                                                )
+                                              }
+                                              className="kbe-extra-revoke"
+                                              aria-label={`${t('editor.extraFoldersRevoke')} ${folderLabel}`}
+                                              title={t('editor.extraFoldersRevoke')}
+                                            >
+                                              <Glyph icon={Cancel01Icon} size={13} />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                )}
+
+                                {!useNativePicker && (
+                                  <div className="kbe-extra-remote-bar">
+                                    <input
+                                      type="text"
+                                      value={inputValue}
+                                      disabled={!isOnline || checking}
+                                      spellCheck={false}
+                                      autoComplete="off"
+                                      aria-label={`${t('editor.extraFoldersTitle')} ${hostName}`}
+                                      placeholder={
+                                        platform === 'win32'
+                                          ? t('editor.extraFoldersPathPlaceholderWin')
+                                          : t('editor.extraFoldersPathPlaceholderPosix')
+                                      }
+                                      onChange={(e) => {
+                                        const value = e.target.value
+                                        setFolderInputs((prev) => ({ ...prev, [key]: value }))
+                                        if (folderError) {
+                                          setFolderErrors((prev) => {
+                                            const next = { ...prev }
+                                            delete next[key]
+                                            return next
+                                          })
+                                        }
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault()
+                                          void verifyAndAddExtraFolder(
+                                            entry.hostId,
+                                            inputValue,
+                                            platform,
+                                          )
+                                        }
+                                      }}
+                                      className="kbe-extra-input"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={!isOnline || checking || !inputValue.trim()}
+                                      onClick={() =>
+                                        void verifyAndAddExtraFolder(
+                                          entry.hostId,
+                                          inputValue,
+                                          platform,
+                                        )
+                                      }
+                                      className="kbe-extra-verify-btn"
+                                    >
+                                      {checking ? (
+                                        <>
+                                          <TurnDots phase="working" className="size-2.5" />
+                                          <span>{t('editor.extraFoldersVerifying')}</span>
+                                        </>
+                                      ) : (
+                                        <span>{t('editor.extraFoldersVerifyAdd')}</span>
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
+
+                                {!isSelf && !isOnline && (
+                                  <p className="kbe-extra-offline">
+                                    {t('editor.extraFoldersRemoteOffline')}
+                                  </p>
+                                )}
+
+                                {folderError && (
+                                  <div role="alert" className="kbe-extra-error">
+                                    <Glyph
+                                      icon={Alert02Icon}
+                                      size={13.5}
+                                      className="kbe-alert__icon"
+                                    />
+                                    <span>{folderError}</span>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </div>
                       )
                     })}

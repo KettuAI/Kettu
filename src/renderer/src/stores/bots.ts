@@ -11,6 +11,7 @@ import type {
   BotChannelConfig,
   BotChannelView,
   BotChanges,
+  BotCheckFolderResult,
   BotDraft,
   BotHostTarget,
   BotPairingCode,
@@ -123,6 +124,7 @@ interface BotsStore {
 
   load(): Promise<void>
   refreshTargets(): Promise<BotHostTarget[]>
+  checkFolder(hostId: string | null, path: string): Promise<BotCheckFolderResult>
   refreshChannels(): Promise<BotChannelView[]>
   create(draft: BotDraft): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
@@ -268,6 +270,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     } catch {
       return get().targets
     }
+  },
+
+  async checkFolder(hostId, path) {
+    return host('bots.checkFolder', { hostId, path })
   },
 
   async refreshChannels() {

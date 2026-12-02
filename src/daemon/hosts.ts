@@ -69,7 +69,11 @@ import type { DirectSettings, SettingsFile } from '@shared/settings'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
-import { dispatchRemoteBotSession, listRemoteBotTargets } from '../main/bot-remote-dispatch'
+import {
+  checkRemoteBotFolder,
+  dispatchRemoteBotSession,
+  listRemoteBotTargets,
+} from '../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
@@ -1431,6 +1435,14 @@ export class Hosts {
       if (call.kind === 'dispatch_session') {
         const targetHost = this.remoteHosts.find((host) => host.id === call.hostId)
         return await dispatchRemoteBotSession({
+          call,
+          host: targetHost,
+          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'check_folder') {
+        const targetHost = this.remoteHosts.find((host) => host.id === call.hostId)
+        return await checkRemoteBotFolder({
           call,
           host: targetHost,
           callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),

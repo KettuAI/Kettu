@@ -36,6 +36,7 @@ import type {
   BotChannelConfig,
   BotChannelView,
   BotChanges,
+  BotCheckFolderResult,
   BotDraft,
   BotHostProjectMode,
   BotHostTarget,
@@ -1824,6 +1825,8 @@ export interface HostContract {
       permissionMode?: WorkflowPermissionMode | null
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
+      // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
+      registerProject?: boolean
       // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
       from?: FromSession
       // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
@@ -1910,6 +1913,11 @@ export interface HostContract {
   }
   'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
   'bots.listTargets': { params: { botId?: string } | void; result: { targets: BotHostTarget[] } }
+  /** Validates a local or remote extra folder path for safety and existence without adding it to sidebar projects. */
+  'bots.checkFolder': {
+    params: { hostId: string | null; path: string }
+    result: BotCheckFolderResult
+  }
   'bots.handoff': {
     params: {
       botId: string
@@ -3336,6 +3344,7 @@ export const HOST_METHODS = [
   'bots.uploadAvatar',
   'bots.readAvatar',
   'bots.listTargets',
+  'bots.checkFolder',
   'bots.handoff',
   'bots.detachSession',
   'bots.channelsList',

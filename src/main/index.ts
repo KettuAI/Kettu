@@ -55,7 +55,11 @@ import { AppStateStore } from './app-state'
 import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import { dispatchRemoteBotSession, listRemoteBotTargets } from './bot-remote-dispatch'
+import {
+  checkRemoteBotFolder,
+  dispatchRemoteBotSession,
+  listRemoteBotTargets,
+} from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
@@ -1109,6 +1113,14 @@ async function start(): Promise<void> {
       if (call.kind === 'dispatch_session') {
         const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
         return await dispatchRemoteBotSession({
+          call,
+          host: targetHost,
+          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'check_folder') {
+        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
+        return await checkRemoteBotFolder({
           call,
           host: targetHost,
           callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),

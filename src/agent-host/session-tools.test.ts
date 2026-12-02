@@ -1605,6 +1605,118 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
       }),
     )
   })
+
+  it('lists Bot extra_folders with access in list_targets and resolves extra folders by path or name in start_session (#3472)', async () => {
+    const botMain = { ...session('bot-main-extra', null), origin: 'bot_main' as const }
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (args) => ({
+      requestId: 'req-extra',
+      sessionId: 'work-extra',
+      status: 'running',
+      targetHostName: args.hostId ? 'Office Linux' : 'MacBook',
+      projectName: args.projectPath.split('/').pop() ?? args.projectPath,
+      branch: null,
+      error: null,
+    }))
+    const botTargetList = [
+      {
+        hostId: null,
+        name: 'MacBook',
+        platform: 'darwin' as const,
+        online: true,
+        self: true,
+        projects: [{ path: '/repo/app', name: 'app' }],
+        extraFolders: [
+          { path: '/Users/dev/Documents/notes', name: 'notes', access: 'read' as const },
+        ],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+      {
+        hostId: 'host-linux',
+        name: 'Office Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [],
+        extraFolders: [{ path: '/data/logs', name: 'logs', access: 'write' as const }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+    const t = new SessionTools({
+      info: (id: string) => (id === 'bot-main-extra' ? botMain : null),
+      botIdOfSession: (id: string) => (id === 'bot-main-extra' ? 'bot-extra-1' : null),
+      botTargets: async () => botTargetList,
+      botDispatch,
+      dispatcher: {
+        listTargets: async () => botTargetList,
+        resolveHost: async (ref: string | null) =>
+          ref === 'Office Linux' || ref === 'host-linux' ? botTargetList[1]! : botTargetList[0]!,
+        resolveProject: (host: { projects: { path: string; name: string }[] }, ref: string) =>
+          host.projects.find((p) => p.path === ref || p.name === ref) ?? null,
+      },
+    } as unknown as SessionToolsDeps)
+
+    const listed = await t.call(
+      { sessionId: 'bot-main-extra', project: '/scratch' },
+      'list_targets',
+      {},
+    )
+    expect(listed.isError).toBeUndefined()
+    expect(listed.structuredContent).toMatchObject({
+      targets: [
+        {
+          host_id: null,
+          name: 'MacBook',
+          projects: [{ path: '/repo/app', name: 'app' }],
+          extra_folders: [{ path: '/Users/dev/Documents/notes', name: 'notes', access: 'read' }],
+        },
+        {
+          host_id: 'host-linux',
+          name: 'Office Linux',
+          projects: [],
+          extra_folders: [{ path: '/data/logs', name: 'logs', access: 'write' }],
+        },
+      ],
+    })
+
+    // Resolve local extra folder by basename.
+    const byName = await t.call(
+      { sessionId: 'bot-main-extra', project: '/scratch' },
+      'start_session',
+      {
+        project: 'notes',
+        prompt: 'Summarize meeting notes',
+      },
+    )
+    expect(byName.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        botId: 'bot-extra-1',
+        hostId: null,
+        projectPath: '/Users/dev/Documents/notes',
+      }),
+    )
+
+    // Resolve remote extra folder by absolute path on a host with zero sidebar projects.
+    const byPath = await t.call(
+      { sessionId: 'bot-main-extra', project: '/scratch' },
+      'start_session',
+      {
+        host: 'Office Linux',
+        project: '/data/logs',
+        prompt: 'Inspect production logs',
+      },
+    )
+    expect(byPath.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        botId: 'bot-extra-1',
+        hostId: 'host-linux',
+        projectPath: '/data/logs',
+      }),
+    )
+  })
 })
 
 describe('unranked target modes, service_tier, and Routine subsession guard', () => {

@@ -5,17 +5,24 @@
 
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import {
+  botProjectBasename,
+  checkBotExtraFolderSafety,
   countHostWorkingSessions,
+  isHomeRelativeBotFolderPath,
   isRestrictedBotScope,
+  type BotCheckFolderResult,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
 } from '@shared/bots'
+import type { Platform } from '@shared/platform'
 import { isPortError } from '@shared/port-rpc'
+import type { PathCompletion } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
+export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
 
 /**
  * Builds live `BotHostTarget` snapshots for paired remote hosts. `load.workingSessions` uses
@@ -127,6 +134,7 @@ export async function dispatchRemoteBotSession(params: {
       scope: call.scope,
       ...(ownerTier ? { permissionMode: ownerTier } : {}),
       bot: call.bot,
+      ...(call.extraFolder ? { registerProject: false } : {}),
       ...(Object.keys(options).length > 0 ? { options } : {}),
       ...(call.worktree ? { worktree: { base: 'HEAD' } } : {}),
     })) as SessionSummary
@@ -139,6 +147,132 @@ export async function dispatchRemoteBotSession(params: {
         message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade Kettu on "${hostLabel}" to enforce Bot permissions.`,
       }
     }
+    const message = error instanceof Error ? error.message : String(error)
+    const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
+    return { ok: false, code: offline ? 'offline' : 'failed', message }
+  }
+}
+
+function isUnknownRemoteMethod(error: unknown): boolean {
+  if (isPortError(error)) {
+    return error.code === 'unknown_method' || /unknown method/i.test(error.message)
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return /unknown method|not implemented|no handler/i.test(message)
+}
+
+function ensureTrailingSeparator(value: string, platform: Platform): string {
+  const sep = platform === 'win32' ? '\\' : '/'
+  return value.endsWith('/') || (platform === 'win32' && value.endsWith('\\'))
+    ? value
+    : `${value}${sep}`
+}
+
+/**
+ * Validates that a remote folder exists, is a directory, and passes Bot extra-folder safety rules.
+ * Prefers the remote host's `bots.checkFolder` RPC (which checks `realpath`, remote home dir, and
+ * remote Kettu data path), falling back to `paths.complete` on older remote hosts.
+ */
+export async function checkRemoteBotFolder(params: {
+  call: BotCheckFolderRemoteCall
+  host: HostStatus | undefined
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, host, callHost } = params
+  const platform: Platform = host?.platform ?? 'linux'
+  const trimmed = call.path.trim()
+
+  const preCheck = checkBotExtraFolderSafety(trimmed, platform, { allowHomePrefix: true })
+  if (!preCheck.ok) {
+    const denied: BotCheckFolderResult = {
+      ok: false,
+      code: preCheck.code,
+      reason: preCheck.reason,
+    }
+    return { ok: true, data: denied }
+  }
+
+  try {
+    const remoteResult = (await callHost(call.hostId, 'bots.checkFolder', {
+      hostId: null,
+      path: trimmed,
+    })) as BotCheckFolderResult
+    if (remoteResult && typeof remoteResult === 'object' && 'ok' in remoteResult) {
+      if (remoteResult.ok) {
+        const finalSafety = checkBotExtraFolderSafety(remoteResult.path, platform)
+        if (!finalSafety.ok) {
+          return {
+            ok: true,
+            data: {
+              ok: false,
+              code: finalSafety.code,
+              reason: finalSafety.reason,
+            } satisfies BotCheckFolderResult,
+          }
+        }
+      }
+      return { ok: true, data: remoteResult }
+    }
+  } catch (error) {
+    if (!isUnknownRemoteMethod(error)) {
+      const message = error instanceof Error ? error.message : String(error)
+      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
+      return { ok: false, code: offline ? 'offline' : 'failed', message }
+    }
+  }
+
+  // Fallback for older remote hosts that do not yet expose `bots.checkFolder`: probe via `paths.complete`.
+  try {
+    const completion = (await callHost(call.hostId, 'paths.complete', {
+      path: trimmed,
+    })) as PathCompletion
+    if (!completion?.exact) {
+      return {
+        ok: true,
+        data: {
+          ok: false,
+          code: 'not_found',
+          reason: `Folder "${trimmed}" does not exist on "${host?.name ?? call.hostId}".`,
+        } satisfies BotCheckFolderResult,
+      }
+    }
+    if (completion.exact.kind !== 'folder') {
+      return {
+        ok: true,
+        data: {
+          ok: false,
+          code: 'not_directory',
+          reason: `Path "${trimmed}" is not a folder.`,
+        } satisfies BotCheckFolderResult,
+      }
+    }
+    let resolvedPath = trimmed
+    if (isHomeRelativeBotFolderPath(trimmed, platform)) {
+      const expanded = (await callHost(call.hostId, 'paths.complete', {
+        path: ensureTrailingSeparator(trimmed, platform),
+      })) as PathCompletion
+      if (expanded?.folder) resolvedPath = expanded.folder
+    }
+    const finalSafety = checkBotExtraFolderSafety(resolvedPath, platform)
+    if (!finalSafety.ok) {
+      return {
+        ok: true,
+        data: {
+          ok: false,
+          code: finalSafety.code,
+          reason: finalSafety.reason,
+        } satisfies BotCheckFolderResult,
+      }
+    }
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        path: resolvedPath,
+        name: botProjectBasename(resolvedPath, platform),
+      } satisfies BotCheckFolderResult,
+    }
+  } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
     return { ok: false, code: offline ? 'offline' : 'failed', message }

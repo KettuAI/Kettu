@@ -2871,6 +2871,7 @@ export function createValidators(platform: Platform): Validators {
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
         }
       }
+      const registerProject = optionalFlag(o, 'registerProject')
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
@@ -2885,6 +2886,7 @@ export function createValidators(platform: Platform): Validators {
         ...(scope !== undefined ? { scope } : {}),
         ...(permissionMode !== undefined ? { permissionMode } : {}),
         ...(bot !== undefined ? { bot } : {}),
+        ...(registerProject !== undefined ? { registerProject } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
@@ -3598,6 +3600,17 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const botId = optionalString(o, 'botId', ID_CHARS)
       return botId === undefined ? undefined : { botId }
+    },
+    'bots.checkFolder': (params) => {
+      const o = fields(params)
+      const rawPath = string(o, 'path', PATH_CHARS)
+      if (!rawPath.trim() || rawPath.includes('\0')) {
+        throw invalidParams('path must be a non-empty folder path')
+      }
+      return {
+        hostId: o.hostId === null ? null : string(o, 'hostId', ID_CHARS),
+        path: rawPath,
+      }
     },
     'bots.handoff': (params) => {
       const o = fields(params)
