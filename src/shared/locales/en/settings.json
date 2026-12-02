@@ -2796,6 +2796,15 @@
       "description_web": "Your devices signed in to the same Kettu account list {{host}} and can ask to connect. You still approve each one on {{host}}.",
       "keywords": "discover find account devices connect pair list"
     },
+    "preventSleep": {
+      "name": "Prevent idle sleep",
+      "description": "Keep this computer from sleeping while remote access is on so paired devices stay connected after the screen locks. Releases automatically when remote access turns off or Kettu quits.",
+      "description_web": "Keep {{host}} from sleeping while remote access is on so paired devices stay connected after the screen locks. Releases automatically when remote access turns off or Kettu quits.",
+      "off": "Off",
+      "ac": "On power",
+      "always": "Always",
+      "keywords": "sleep idle wake awake lock screen battery power ac suspend"
+    },
     "discovery": {
       "title": "Add this device?",
       "body": "{{name}} wants to connect to this computer. It is signed in to your Kettu account; add it only if you are setting it up yourself.",

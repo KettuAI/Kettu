@@ -240,6 +240,7 @@ describe('HostAdmin remote trust boundary', () => {
         relay: true,
         relayRegions: ['gz-1'],
         discoverable: false,
+        preventSleep: 'ac',
       },
     })
     const { admin, events } = createAdmin(settings)
@@ -258,6 +259,7 @@ describe('HostAdmin remote trust boundary', () => {
       ownRelayEnabled: false,
       ownRelay: null,
       discoverable: false,
+      preventSleep: 'ac',
     })
     expect('relayPreference' in remotePart).toBe(false)
 
@@ -316,6 +318,7 @@ describe('HostAdmin remote trust boundary', () => {
       { remote: { ownRelayEnabled: true } },
       { remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } },
       { remote: { discoverable: false } },
+      { remote: { preventSleep: 'always' } },
       // Mixed with writable remote.name or another writable section: must reject atomically.
       { remote: { name: 'Hijacked', terminal: true } },
       { remote: { name: 'Hijacked', direct: { port: 42000 } } },

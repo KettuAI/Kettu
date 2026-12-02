@@ -4,6 +4,7 @@ import { Add01Icon, AlertCircleIcon, RefreshIcon, Tick02Icon } from '@hugeicons/
 import { useTranslation } from 'react-i18next'
 import { otherAccount, type PairedDevice } from '@shared/remote/device'
 import type { RemoteStatus } from '@shared/remote/status'
+import type { RemotePreventSleep } from '@shared/settings'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,6 +29,7 @@ import {
   ControlError,
   DangerButton,
   Pill,
+  Segmented,
   SetButton,
   SetInput,
   SettingSwitch,
@@ -296,6 +298,37 @@ export function HostNameField({ label }: { label: string }) {
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={onKeyDown}
+      />
+    </>
+  )
+}
+
+/** Idle sleep policy while remote access runs on this desktop computer. */
+export function PreventSleepChoice({ label }: { label: string }) {
+  const { hostId, useSettingsStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const readOnly = isWeb || hostId !== null
+  const value = useSettingsStore((s) => s.settings.remote.preventSleep)
+  const [apply, error] = useApply()
+  if (readOnly) {
+    return (
+      <Pill tone={value === 'off' ? 'neutral' : 'success'}>
+        {t(`remote.preventSleep.${value}`)}
+      </Pill>
+    )
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented<RemotePreventSleep>
+        label={label}
+        value={value}
+        options={[
+          { value: 'off', label: t('remote.preventSleep.off') },
+          { value: 'ac', label: t('remote.preventSleep.ac') },
+          { value: 'always', label: t('remote.preventSleep.always') },
+        ]}
+        onChange={(next) => apply({ remote: { preventSleep: next } })}
       />
     </>
   )
