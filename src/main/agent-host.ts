@@ -168,6 +168,7 @@ export interface AgentHostDeps {
   onMediaRevoke(sessionId: string | null): void
   /** Whether any routine run is starting or running, for keeping the computer awake. */
   onRoutinesWorking(working: boolean): void
+  onBotWorkWorking(working: boolean): void
   /** The host started and answers requests, at launch and after each restart. */
   onReady?(): void
   /** The host stopped or crashed; it may start again, and `onReady` says when. */
@@ -1185,6 +1186,9 @@ export class AgentHost {
       case 'host:routines-working':
         if (typeof message.working === 'boolean') this.deps.onRoutinesWorking(message.working)
         break
+      case 'host:bot-work-working':
+        if (typeof message.working === 'boolean') this.deps.onBotWorkWorking(message.working)
+        break
       case 'host:busy': {
         const resolve = this.busyRequests.get(message.requestId)
         if (!resolve) break
@@ -1391,6 +1395,7 @@ export class AgentHost {
     this.deps.onMediaRevoke(null)
     this.deps.onServicePort?.(null)
     this.deps.onRoutinesWorking(false)
+    this.deps.onBotWorkWorking(false)
     this.deps.onBadge(0)
     this.deps.onBusy({ running: 0, waiting: 0 })
     for (const resolve of this.frameRequests.values()) resolve(null)

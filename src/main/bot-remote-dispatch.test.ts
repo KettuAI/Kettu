@@ -3,12 +3,14 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { countHostWorkingSessions } from '@shared/bots'
+import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import {
   checkRemoteBotFolder,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
+  stopRemoteBotSession,
   type BotDispatchRemoteCall,
 } from './bot-remote-dispatch'
 
@@ -425,5 +427,38 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       agents: [],
       load: null,
     })
+  })
+})
+
+describe('stopRemoteBotSession (#3712)', () => {
+  it('stops the work session with every sub-session it started on that computer', async () => {
+    const callHost = vi.fn(async () => ({ stoppedTurn: true }))
+    const res = await stopRemoteBotSession({
+      call: { kind: 'stop_session', hostId: 'devbox', sessionId: 'work-1' },
+      callHost,
+    })
+    expect(res.ok).toBe(true)
+    expect(callHost).toHaveBeenCalledTimes(1)
+    expect(callHost).toHaveBeenCalledWith('devbox', 'sessions.toolStop', {
+      sessionId: 'work-1',
+      cascade: true,
+    })
+  })
+
+  it('cancels the turn on a computer too old to stop a session tree', async () => {
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'sessions.toolStop') {
+        throw new PortRequestError({
+          code: 'unknown_method',
+          message: 'Unknown method sessions.toolStop',
+        })
+      }
+      return null
+    })
+    await stopRemoteBotSession({
+      call: { kind: 'stop_session', hostId: 'devbox', sessionId: 'work-1' },
+      callHost,
+    })
+    expect(callHost).toHaveBeenLastCalledWith('devbox', 'sessions.cancel', { sessionId: 'work-1' })
   })
 })

@@ -17,6 +17,7 @@ import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
+  BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_WORKSPACE_READ_MAX_BYTES,
@@ -40,6 +41,7 @@ import {
   type BotAvatarMimeType,
   type BotGrant,
   type BotGrantLevel,
+  type BotMoveFile,
   type BotRequest,
   type BotTemporaryGrant,
   type BotWorkspaceEntry,
@@ -556,8 +558,89 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.workedMs === 'number' && Number.isFinite(o.workedMs) && o.workedMs > 0
       ? { workedMs: o.workedMs }
       : {}),
+    ...(isTime(o.waitingSince) ? { waitingSince: o.waitingSince } : {}),
+    ...(isTime(o.cutAt) ? { cutAt: o.cutAt } : {}),
+    ...(isTime(o.reconnectedAt) ? { reconnectedAt: o.reconnectedAt } : {}),
+    ...(typeof o.interruptions === 'number' &&
+    Number.isInteger(o.interruptions) &&
+    o.interruptions > 0
+      ? { interruptions: o.interruptions }
+      : {}),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
   }
+}
+
+/** A stored Bot definition read from untrusted input, or null when it is not one. */
+export function parseMovedBot(raw: unknown): Bot | null {
+  return parseBotJson(raw)
+}
+
+/** A stored work request read from untrusted input, or null when it is not one. */
+export function parseMovedRequest(raw: unknown): BotRequest | null {
+  return parseRequest(raw)
+}
+
+/** Whether a path from another computer stays inside the folder it is written to. */
+export function isSafeMovePath(relPath: string): boolean {
+  if (relPath.length === 0 || relPath.length > 1024) return false
+  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) return false
+  return relPath
+    .split('/')
+    .every((part) => part.length > 0 && part !== '.' && part !== '..' && !/^[a-z]:$/i.test(part))
+}
+
+/**
+ * Reads every regular file under `root` for a move, skipping links; refuses once the files
+ * pass `budget.left` bytes, which it lowers.
+ */
+export async function collectMoveFiles(
+  root: string,
+  budget: { left: number },
+): Promise<BotMoveFile[]> {
+  const files: BotMoveFile[] = []
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) await walk(full, rel)
+      else if (entry.isFile()) {
+        const bytes = await readFile(full)
+        budget.left -= bytes.byteLength
+        if (budget.left < 0) {
+          throw new Error(
+            `The Bot's files are larger than ${Math.round(BOT_MOVE_MAX_BYTES / 1024 / 1024)} MB.`,
+          )
+        }
+        files.push({ path: rel, data: bytes.toString('base64') })
+      }
+    }
+  }
+  await walk(root, '')
+  return files
+}
+
+/** Writes files another computer sent under `root`, refusing any path that leaves it. */
+export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]): Promise<void> {
+  for (const file of files) {
+    if (!isSafeMovePath(file.path)) throw invalidParams(`Unsafe path in moved files: ${file.path}`)
+  }
+  await mkdir(root, { recursive: true })
+  for (const file of files) {
+    const target = path.join(root, ...file.path.split('/'))
+    await mkdir(path.dirname(target), { recursive: true })
+    await writeFile(target, Buffer.from(file.data, 'base64'))
+  }
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
 function parseHandoff(raw: unknown): BotHandoffRecord | null {

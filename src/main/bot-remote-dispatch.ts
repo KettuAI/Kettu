@@ -10,10 +10,12 @@ import {
   countHostWorkingSessions,
   isHomeRelativeBotFolderPath,
   isRestrictedBotScope,
+  lastTurnError,
   type BotCheckFolderResult,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
+  type BotWorkSessionState,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { isPortError } from '@shared/port-rpc'
@@ -278,4 +280,44 @@ export async function checkRemoteBotFolder(params: {
     const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
     return { ok: false, code: offline ? 'offline' : 'failed', message }
   }
+}
+
+export type BotStopRemoteCall = Extract<BotRemoteCall, { kind: 'stop_session' }>
+export type BotSessionStateRemoteCall = Extract<BotRemoteCall, { kind: 'session_state' }>
+
+/**
+ * Stops a Bot work session on another computer together with every sub-session and subagent it
+ * started there, as a local stop does; an older host without the tool stop only cancels the turn.
+ */
+export async function stopRemoteBotSession(params: {
+  call: BotStopRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  try {
+    await callHost(call.hostId, 'sessions.toolStop', { sessionId: call.sessionId, cascade: true })
+  } catch (error) {
+    if (!isUnknownRemoteMethod(error)) throw error
+    await callHost(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })
+  }
+  return { ok: true, data: null }
+}
+
+/** Reads a Bot work session's state on another computer, as its summary says it. */
+export async function readRemoteBotSessionState(params: {
+  call: BotSessionStateRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
+  const summary = Array.isArray(list) ? list.find((s) => s.id === call.sessionId) : undefined
+  if (!summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
+  const state: BotWorkSessionState = {
+    status: summary.status,
+    permissionCount: summary.permissionCount,
+    error: lastTurnError(summary.lastTurn),
+    lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    workPending: summary.workPending === true,
+  }
+  return { ok: true, data: state }
 }

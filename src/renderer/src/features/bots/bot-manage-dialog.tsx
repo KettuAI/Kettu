@@ -17,11 +17,13 @@ import {
   BOT_AVATAR_PRESETS,
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
+  BOT_TERMINAL_STATUSES,
   type BotAvatar as BotAvatarSpec,
   type BotChannelView,
   type BotChanges,
   type BotGrant,
   type BotGrantLevel,
+  type BotHostTarget,
   type BotView,
 } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
@@ -680,6 +682,8 @@ function AdvancedPage({
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const removeBot = useBotsStore((s) => s.remove)
+  const moveHome = useBotsStore((s) => s.moveHome)
+  const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const target = useBotsStore((s) => s.targets.find((h) => h.hostId === null))
   const requestsById = useBotsStore((s) => s.requestsById)
   const sessionsById = useSessionsStore((s) => s.byId)
@@ -687,6 +691,19 @@ function AdvancedPage({
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [keepSessions, setKeepSessions] = useState(true)
   const [deleting, setDeleting] = useState(false)
+  const [homes, setHomes] = useState<BotHostTarget[]>([])
+  const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
+  const [moving, setMoving] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    void refreshTargets(home).then((list) => {
+      if (live) setHomes(list.filter((h) => h.hostId !== null && h.online))
+    })
+    return () => {
+      live = false
+    }
+  }, [home, refreshTargets])
 
   useEffect(() => {
     let live = true
@@ -723,6 +740,28 @@ function AdvancedPage({
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
       setDeleting(false)
+    }
+  }
+
+  const busyWork = Object.values(requestsById).some(
+    (r) => r.botId === bot.id && !BOT_TERMINAL_STATUSES.has(r.status),
+  )
+
+  const move = async () => {
+    if (!moveTo?.hostId || moving) return
+    setMoving(true)
+    try {
+      await moveHome(bot.id, moveTo.hostId)
+      setMoveTo(null)
+      closeBotManage()
+      openNewSession(null, null)
+      toast(t('manage.movedToast', { name: bot.name, host: moveTo.name }), undefined, {
+        tone: 'success',
+      })
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setMoving(false)
     }
   }
 
@@ -819,6 +858,25 @@ function AdvancedPage({
                 </SetButton>
               )}
             </RowFrame>
+            <RowFrame
+              text={
+                <RowText
+                  name={t('manage.moveHome')}
+                  description={busyWork ? t('manage.moveHomeBusy') : t('manage.moveHomeHint')}
+                />
+              }
+            >
+              <SettingSelect
+                label={t('manage.moveHome')}
+                value=""
+                disabled={busyWork || homes.length === 0}
+                options={[
+                  { value: '', label: t('manage.moveHomeChoose') },
+                  ...homes.map((h) => ({ value: h.hostId ?? '', label: h.name })),
+                ]}
+                onChange={(hostId) => setMoveTo(homes.find((h) => h.hostId === hostId) ?? null)}
+              />
+            </RowFrame>
           </RowGroup>
         </Group>
         <Group label={t('manage.limits')}>
@@ -904,6 +962,28 @@ function AdvancedPage({
           </RowGroup>
         </Group>
       </div>
+      <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('manage.moveConfirmTitle', { name: bot.name, host: moveTo?.name ?? '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t('manage.moveConfirmBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={moving}
+              onClick={(e) => {
+                e.preventDefault()
+                void move()
+              }}
+            >
+              {t('manage.moveConfirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>

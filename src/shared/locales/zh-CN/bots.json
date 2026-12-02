@@ -143,13 +143,17 @@
     "online": "在线",
     "offline": "离线",
     "workingCount": "{{count}} 个执行中",
-    "offlineSavedNote": "已保存在本主控电脑本地待办中，待目标电脑重新上线后由你确认派发。",
-    "hostBackOnline": "{{host}} 已重新上线，有 {{count}} 条 Bot 待办等待确认派发。",
+    "offlineSavedNote": "已存在 Bot 的主电脑上。那台电脑上线后自动开始，24 小时没上线就过期。",
     "noAuthorizedTargets": "尚未为该 Bot 授权任何电脑或项目。",
     "configureTargets": "配置授权范围",
     "scopeAllProjects": "整台电脑",
     "scopeSelectedProjects": "已选 {{count}} 项",
-    "extraFoldersCount": "{{count}} 个额外目录"
+    "extraFoldersCount": "{{count}} 个额外目录",
+    "waitingFor": "等 {{host}} 上线。上线后自动开始，24 小时没上线就过期。",
+    "unreachable": "连不上 {{host}}。活在那台接着做，连回来后结果补回来。",
+    "interruptedResumed": "{{host}} 睡眠或关机，活中断了；已经接着做了一次。",
+    "interruptedAgain": "{{host}} 又把活中断了，打开它接着做。",
+    "moveTo": "换一台"
   },
   "channels": {
     "title": "渠道插件",
@@ -753,6 +757,14 @@
     "resumeHint": "恢复之前不接新活",
     "deleteTitle": "删除 {{name}}",
     "deleteHint": "它开的会话留下，变成普通会话",
-    "delete": "删除…"
+    "delete": "删除…",
+    "moveHome": "换一台",
+    "moveHomeHint": "职责、记忆、存储空间、授权和工作记录一起搬过去，渠道要在那台重新连。",
+    "moveHomeBusy": "在跑和等着的活做完后才能换。",
+    "moveHomeChoose": "选择电脑",
+    "moveConfirmTitle": "把 {{name}} 搬到 {{host}}？",
+    "moveConfirmBody": "职责、记忆、存储空间、授权和工作记录搬到那台电脑，这台不再保留；它的会话留在这里成为普通会话，渠道要在新电脑上重新连。",
+    "moveConfirm": "搬过去",
+    "movedToast": "{{name}} 现在住在 {{host}}。"
   }
 }

@@ -94,8 +94,6 @@ import { findProjectForSession, projectFolders, useProjectsStore } from '@render
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { botsHostClosed, botsHostOpened, followBotHosts, useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
-import { toast } from '@renderer/components/ui/toast'
-import { i18n } from '@renderer/lib/i18n'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import {
   autoFixHostClosed,
@@ -146,7 +144,6 @@ import {
   lastSessionId,
   layoutSessions,
   openArtifact,
-  openBot,
   openSession,
   resetLayout,
   restoreLayout,
@@ -295,20 +292,6 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.channelsChanged':
       if (hostId === null) useBotsStore.getState().receiveChannels(event.channels)
       return
-    case 'bot.hostOnline': {
-      const firstBotId = event.botIds[0]
-      toast(
-        i18n.t('bots:work.hostBackOnline', {
-          host: event.hostName,
-          count: event.pendingCount,
-        }),
-        firstBotId
-          ? { label: i18n.t('bots:handoff.openBot'), onClick: () => openBot(firstBotId) }
-          : undefined,
-        { tone: 'info' },
-      )
-      return
-    }
     case 'task.changed':
       useTasksStore.getState().receive(event.task, hostId)
       return

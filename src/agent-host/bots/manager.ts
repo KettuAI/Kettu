@@ -4,7 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomBytes } from 'node:crypto'
-import { realpath, stat } from 'node:fs/promises'
+import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AgentOptions, AgentStatus, HostEvent, Project } from '@shared/agent-host'
@@ -13,6 +13,7 @@ import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_GRANTS,
+  BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
@@ -53,6 +54,7 @@ import {
   type BotHostProjectMode,
   type BotHostTarget,
   type BotList,
+  type BotMoveBundle,
   type BotPairingCode,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -65,6 +67,7 @@ import {
   type BotTemporaryGrant,
   type BotUnassignedHostIndex,
   type BotView,
+  type BotWorkSessionState,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
@@ -112,6 +115,11 @@ import { BotChannelManager, type BotChannelPluginTransport } from './channels/ma
 import type { ChannelInboundMessage } from './channels/types'
 import {
   BotStorage,
+  collectMoveFiles,
+  isSafeMovePath,
+  parseMovedBot,
+  parseMovedRequest,
+  writeMoveFiles,
   type BotHandoffRecord,
   type BotMainTurnSlot,
   type BotPendingMainReply,
@@ -130,6 +138,15 @@ const REPORT_DEBOUNCE_MS = 1_500
 
 /** How long state changes gather before the runtime file is written once. */
 const RUNTIME_SAVE_MS = 200
+
+/** How long work waits for its computer to come online before it expires. */
+const WAIT_HOST_MS = 24 * 60 * 60_000
+
+/** A turn failing this soon after its computer came back failed because of the cut. */
+const CUT_GRACE_MS = 2 * 60_000
+
+const RESUME_PROMPT =
+  'The computer this session runs on went to sleep, shut down or lost its connection while you were working, which cut your turn off. Review the current state of the workspace, do not repeat side effects that already happened, then continue the task from where you left off.'
 
 /** Narrow interface over local SessionManager for clean unit testing. */
 export interface BotSessionBridge {
@@ -206,6 +223,8 @@ export interface BotSessionBridge {
   isBotMainNonEmpty?(sessionId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
+  /** A local work session's state as the Bot sees it; null when it is gone. */
+  workState?(sessionId: string): BotWorkSessionState | null
   /** Returns whether a local session is currently awaiting user approval on a card. */
   isSessionWaiting?(sessionId: string): boolean
   /** Returns whether any client port currently shows this local session in front. */
@@ -269,6 +288,12 @@ export interface BotManagerDeps {
   reportDebounceMs?: number
   /** Length of a minute for the work time limit; tests shorten it. */
   minuteMs?: number
+  /** How long work waits for an offline computer before it expires; tests shorten it. */
+  waitHostMs?: number
+  /** The folder of a Bot's own memory layer, which moves with it. */
+  memoryDir?(botId: string): string
+  /** Shows a system notification about a Bot's work, opening its main conversation. */
+  notify?(params: { botId: string; mainSessionId: string; title: string; body: string }): void
 }
 
 export interface DispatchParams {
@@ -554,6 +579,8 @@ export class BotManager {
   private readonly limitStopped = new Set<string>()
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
   private readonly folderReported = new Set<string>()
+  /** Fires when the soonest work waiting for a computer expires. */
+  private waitTimer: ReturnType<typeof setTimeout> | null = null
   private readonly clocks = new Map<
     string,
     { since: number; timer: ReturnType<typeof setTimeout> | null }
@@ -614,12 +641,31 @@ export class BotManager {
     await this.reconcileLoadedHandoffs()
     this.syncRemoteEventsNeeded()
     await this.channels.load()
+    this.markCutAtStart()
     for (const request of this.requests.values()) this.syncClock(request)
+    this.armWaitExpiry()
     for (const botId of this.pendingReports.keys()) this.armReportTimer(botId)
     for (const botId of this.bots.keys()) {
       void this.drainQueue(botId).catch((error: unknown) => {
         this.deps.log('warn', `Could not start queued work of bot ${botId}: ${String(error)}`)
       })
+    }
+    void this.settleCutWork().catch((error: unknown) => {
+      this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`)
+    })
+  }
+
+  /**
+   * Work this host recorded as running when it stopped was cut off, here or because nothing
+   * reached its computer since; each is settled once its session's state can be read.
+   */
+  private markCutAtStart(): void {
+    const now = this.now()
+    for (const request of this.requests.values()) {
+      if (request.status !== 'running' || request.cutAt !== undefined || !request.sessionId) {
+        continue
+      }
+      request.cutAt = now
     }
   }
 
@@ -715,6 +761,8 @@ export class BotManager {
     }
     for (const clock of this.clocks.values()) if (clock.timer) clearTimeout(clock.timer)
     this.clocks.clear()
+    if (this.waitTimer) clearTimeout(this.waitTimer)
+    this.waitTimer = null
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
     this.pendingReports.clear()
@@ -1014,6 +1062,7 @@ export class BotManager {
     const clock = this.clocks.get(request.id)
     const working =
       request.status === 'running' &&
+      request.cutAt === undefined &&
       request.archivedAt === null &&
       this.requests.get(request.id) === request &&
       this.timeLimited(request)
@@ -1093,6 +1142,7 @@ export class BotManager {
   private persistRequests(): Promise<void> {
     this.syncRemoteEventsNeeded()
     for (const request of this.requests.values()) this.syncClock(request)
+    this.armWaitExpiry()
     const run = async () => {
       const pinnedIds = new Set<string>()
       for (const handoff of this.handoffs.values()) {
@@ -1410,6 +1460,106 @@ export class BotManager {
     ])
     this.deps.emit({ type: 'bot.removed', botId })
     this.deps.log('info', `Bot deleted: ${botId} (keepSessions=${keepSessions})`)
+  }
+
+  /**
+   * Moves a Bot to another home computer with its role, memory, folder, grants and work record,
+   * once no work of its own still runs; the old home keeps its sessions as ordinary ones.
+   */
+  async moveHome(botId: string, hostId: string): Promise<void> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const unfinished = [...this.requests.values()].some(
+      (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
+    )
+    const mainRunning = bot.mainSessionId
+      ? this.deps.sessions.isSessionRunning(bot.mainSessionId)
+      : false
+    if (unfinished || mainRunning) {
+      throw new HostError(
+        'conflict',
+        `Bot "${bot.name}" still has work running or waiting. Move it once that work has finished or been cancelled.`,
+      )
+    }
+    const targets = await this.discoverAllTargets()
+    const target = targets.find((t) => t.hostId === hostId)
+    if (!target) throw notFound(`Computer ${hostId} not found`)
+    if (!target.online) throw new HostError('conflict', `${target.name} is offline.`)
+
+    const budget = { left: BOT_MOVE_MAX_BYTES }
+    let avatar: BotMoveBundle['avatar'] = null
+    if (bot.avatar.kind === 'image' && isSafeMovePath(bot.avatar.file)) {
+      const bytes = await readFile(path.join(this.storage.botDir(bot.id), bot.avatar.file)).catch(
+        () => null,
+      )
+      if (bytes) avatar = { fileName: bot.avatar.file, data: bytes.toString('base64') }
+    }
+    const memoryDir = this.deps.memoryDir?.(bot.id) ?? null
+    const bundle: BotMoveBundle = {
+      toHostId: hostId,
+      bot: { ...bot, mainSessionId: null, unread: false },
+      roleMarkdown: this.roles.get(bot.id) ?? '',
+      avatar,
+      memory: memoryDir ? await collectMoveFiles(memoryDir, budget) : [],
+      workspace: await collectMoveFiles(this.storage.workspaceDir(bot.id), budget),
+      requests: [...this.requests.values()].filter((r) => r.botId === botId),
+    }
+    const res = await this.callRemote({ kind: 'move_bot', hostId, bundle })
+    if (!res.ok) throw new HostError('conflict', res.message)
+    await this.delete(botId, true)
+    if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
+    this.deps.log('info', `Bot ${botId} moved to ${target.name}`)
+  }
+
+  /**
+   * Takes in a Bot another computer moved here. `fromHostId` is that computer's id here: what was
+   * its own becomes that computer, and what named this one becomes this computer's own.
+   */
+  async moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotView> {
+    await this.load()
+    const parsed = parseMovedBot(bundle.bot)
+    if (!parsed) throw invalidParams('The moved Bot is not a valid Bot.')
+    if (this.bots.has(parsed.id)) {
+      throw new HostError('conflict', `Bot "${parsed.name}" already lives on this computer.`)
+    }
+    if ([...this.bots.values()].some((b) => b.handle === parsed.handle)) {
+      throw new HostError('conflict', `Another Bot here already uses @${parsed.handle}.`)
+    }
+    const hostOf = (hostId: string | null): string | null =>
+      hostId === bundle.toHostId ? null : hostId === null ? fromHostId : hostId
+    const grants = parsed.grants.map((grant) =>
+      grant.kind === 'ssh' ? grant : { ...grant, hostId: hostOf(grant.hostId) },
+    )
+    const bot: Bot = {
+      ...parsed,
+      grants,
+      mainSessionId: null,
+      unread: false,
+      updatedAt: this.now(),
+    }
+    const requests = bundle.requests
+      .map((raw) => parseMovedRequest(raw))
+      .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
+      .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
+
+    await this.storage.saveBot(bot, bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS))
+    await writeMoveFiles(this.storage.workspaceDir(bot.id), bundle.workspace)
+    const memoryDir = this.deps.memoryDir?.(bot.id)
+    if (memoryDir && bundle.memory.length > 0) await writeMoveFiles(memoryDir, bundle.memory)
+    if (bundle.avatar && isSafeMovePath(bundle.avatar.fileName)) {
+      await writeFile(
+        path.join(this.storage.botDir(bot.id), bundle.avatar.fileName),
+        Buffer.from(bundle.avatar.data, 'base64'),
+      )
+    }
+    this.bots.set(bot.id, bot)
+    this.roles.set(bot.id, bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS))
+    for (const request of requests) this.requests.set(request.id, request)
+    await this.persistRequests()
+    await this.channels.syncAll()
+    this.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
+    return this.emitBotChanged(bot)
   }
 
   /** Detaches a single Bot work session so it becomes a regular project session (D9). */
@@ -2639,9 +2789,7 @@ export class BotManager {
 
     // D2: when the target computer is offline, hold locally on Home Host without cloud storage.
     if (targetHostId !== null && (!hostInfo || !hostInfo.online)) {
-      request.status = 'waiting_host'
-      request.summary = `${targetHostName} is offline. Saved locally on Home Host until it comes back online.`
-      request.updatedAt = this.now()
+      this.holdForHost(request)
       await this.persistRequests()
       if (linkedHandoff) {
         await this.persistHandoffs()
@@ -2862,6 +3010,7 @@ export class BotManager {
         request.startedAt = this.now()
         request.error = null
         request.summary = null
+        this.noteWaitOver(bot, request)
       } else {
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
@@ -2882,9 +3031,7 @@ export class BotManager {
         })
         if (!remoteRes.ok) {
           if (remoteRes.code === 'offline') {
-            request.status = 'waiting_host'
-            request.summary = `${request.targetHostName} is offline. Saved locally on Home Host until it comes back online.`
-            request.error = null
+            this.holdForHost(request)
           } else {
             request.status = 'failed'
             request.error = remoteRes.message
@@ -2898,6 +3045,7 @@ export class BotManager {
           request.startedAt = this.now()
           request.error = null
           request.summary = null
+          this.noteWaitOver(bot, request)
         }
       }
     } catch (error) {
@@ -2930,18 +3078,23 @@ export class BotManager {
     ) {
       throw new HostError('conflict', `Request ${requestId} is in status ${request.status}.`)
     }
+    return this.restartPending(bot, request, { keepWaiting: false })
+  }
+
+  /**
+   * Checks the grant again and starts the request, or queues it when no slot is free. An offline
+   * computer keeps it waiting with `keepWaiting`, and refuses it otherwise.
+   */
+  private async restartPending(
+    bot: Bot,
+    request: BotRequest,
+    options: { keepWaiting: boolean },
+  ): Promise<BotRequest> {
     if (bot.paused) {
       throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
     }
     if (request.workspace) {
-      if (!this.hasConcurrencySlot(bot)) {
-        request.status = 'queued'
-        request.updatedAt = this.now()
-        await this.persistRequests()
-        this.syncMainDispatchCard(bot, request)
-        this.emitRequest(request)
-        return request
-      }
+      if (!this.hasConcurrencySlot(bot)) return this.queueAgain(bot, request)
       return this.launchRequest(bot, request)
     }
     const allTargets = await this.discoverAllTargets()
@@ -2955,7 +3108,16 @@ export class BotManager {
       temporary,
     )
     if (request.targetHostId !== null && !authorized.host.online) {
-      throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+      if (!options.keepWaiting) {
+        throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+      }
+      if (request.status !== 'waiting_host') {
+        this.holdForHost(request)
+        await this.persistRequests()
+        this.syncMainDispatchCard(bot, request)
+        this.emitRequest(request)
+      }
+      return request
     }
     request.projectPath =
       authorized.source === 'extra_folder' && request.targetHostId === null
@@ -2973,15 +3135,21 @@ export class BotManager {
     }
     this.capRequestLevel(freshBot, request, authorized, temporary)
     if (!this.hasConcurrencySlot(bot)) {
-      request.status = 'queued'
-      request.updatedAt = this.now()
-      await this.persistRequests()
-      this.syncMainDispatchCard(bot, request)
-      this.emitRequest(request)
+      const queued = await this.queueAgain(bot, request)
       await this.reconcileHandoffsForRequest(request, { allowSettle: false })
-      return request
+      return queued
     }
     return this.launchRequest(bot, request)
+  }
+
+  private async queueAgain(bot: Bot, request: BotRequest): Promise<BotRequest> {
+    request.status = 'queued'
+    request.updatedAt = this.now()
+    await this.persistRequests()
+    this.syncMainDispatchCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(bot)
+    return request
   }
 
   /** Cancels a queued, waiting_host, or running Bot request. */
@@ -3629,6 +3797,7 @@ export class BotManager {
     branch?: string | null
     archivedAt?: number | null
     workPending?: boolean
+    lastTurnEndedAt?: number | null
   }): Promise<void> {
     if (!this.loaded) return
     const mainBotId = this.botIdOfMainSession(update.sessionId)
@@ -3744,25 +3913,18 @@ export class BotManager {
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
     await this.load()
     if (event.kind === 'host_online') {
-      const waiting = [...this.requests.values()].filter(
-        (r) => r.targetHostId === event.hostId && r.status === 'waiting_host',
+      this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
+        t.hostId === event.hostId ? { ...t, online: true } : t,
       )
-      if (waiting.length > 0) {
-        const botIds = [...new Set(waiting.map((r) => r.botId))]
-        this.deps.emit({
-          type: 'bot.hostOnline',
-          hostId: event.hostId,
-          hostName: event.hostName,
-          pendingCount: waiting.length,
-          botIds,
-        })
-      }
+      await this.settleCutWork(event.hostId)
+      await this.startWaitingFor(event.hostId)
       return
     }
     if (event.kind === 'host_offline') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId ? { ...t, online: false } : t,
       )
+      await this.markCut(event.hostId)
       return
     }
     if (event.kind === 'session_update') {
@@ -3771,6 +3933,317 @@ export class BotManager {
       )
       if (!request) return
       await this.applySessionState(request, event)
+    }
+  }
+
+  /** The computer slept or woke: work running here is cut off until it is seen again. */
+  async power(state: 'suspend' | 'resume'): Promise<void> {
+    if (!this.loaded) return
+    if (state === 'suspend') await this.markCut(null)
+    else await this.settleCutWork(null)
+  }
+
+  /** Marks the work running on a computer that went away; it is not a failure yet. */
+  private async markCut(hostId: string | null): Promise<void> {
+    const now = this.now()
+    const cut: BotRequest[] = []
+    for (const request of this.requests.values()) {
+      if (request.targetHostId !== hostId || request.cutAt !== undefined) continue
+      if (request.status !== 'running' || !request.sessionId) continue
+      request.cutAt = now
+      delete request.reconnectedAt
+      request.updatedAt = now
+      cut.push(request)
+    }
+    if (cut.length === 0) return
+    await this.persistRequests()
+    for (const request of cut) this.emitRequest(request)
+  }
+
+  /**
+   * Reads again the sessions of cut-off work on a computer that came back (all of them when
+   * `hostId` is undefined), which settles each: still working, finished, or interrupted.
+   */
+  private async settleCutWork(hostId?: string | null): Promise<void> {
+    const cut = [...this.requests.values()].filter(
+      (r) =>
+        r.cutAt !== undefined &&
+        r.sessionId !== null &&
+        (hostId === undefined || r.targetHostId === hostId),
+    )
+    for (const request of cut) {
+      const state = await this.readWorkState(request)
+      if (!state || request.cutAt === undefined) continue
+      await this.applySessionState(request, state)
+    }
+  }
+
+  private async readWorkState(request: BotRequest): Promise<BotWorkSessionState | null> {
+    if (!request.sessionId) return null
+    if (request.targetHostId === null) {
+      return this.deps.sessions.workState?.(request.sessionId) ?? null
+    }
+    const res = await this.callRemote({
+      kind: 'session_state',
+      hostId: request.targetHostId,
+      sessionId: request.sessionId,
+    })
+    return res.ok && res.data && typeof res.data === 'object'
+      ? (res.data as BotWorkSessionState)
+      : null
+  }
+
+  /**
+   * Settles work whose computer went away against its session's state. Returns true when it was
+   * handled here, false when the update goes on as an ordinary one.
+   */
+  private async settleCut(
+    request: BotRequest,
+    update: {
+      status: string
+      permissionCount: number
+      error?: string | null
+      workPending?: boolean
+      lastTurnEndedAt?: number | null
+    },
+  ): Promise<boolean> {
+    const working =
+      update.status === 'running' ||
+      update.status === 'starting' ||
+      update.status === 'awaiting_permission' ||
+      update.workPending === true
+    const failed = update.status === 'failed' || Boolean(update.error)
+    if (request.cutAt !== undefined) {
+      const cutAt = request.cutAt
+      if (working) {
+        delete request.cutAt
+        request.reconnectedAt = this.now()
+        return false
+      }
+      const ended = update.lastTurnEndedAt
+      // An unknown end (an older computer) counts as cut only when the turn failed.
+      const cutOff =
+        failed ||
+        ended === null ||
+        (ended !== undefined && ended < cutAt && request.status === 'running')
+      if (!cutOff) {
+        delete request.cutAt
+        return false
+      }
+      await this.interrupt(request)
+      return true
+    }
+    if (request.reconnectedAt !== undefined) {
+      if (this.now() - request.reconnectedAt > CUT_GRACE_MS) {
+        delete request.reconnectedAt
+        return false
+      }
+      if (!failed) return false
+      await this.interrupt(request)
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Work its computer cut off resumes on its own once; cut off again, it waits for the user.
+   */
+  private async interrupt(request: BotRequest): Promise<void> {
+    const bot = this.bots.get(request.botId)
+    if (!bot) return
+    const prevStatus = request.status
+    delete request.cutAt
+    delete request.reconnectedAt
+    request.interruptions = (request.interruptions ?? 0) + 1
+    request.updatedAt = this.now()
+    if (request.interruptions > 1 || !request.sessionId) {
+      request.status = 'waiting_user'
+      this.deps.log('info', `Bot work ${request.id} was cut off again; it waits for the user`)
+    } else {
+      request.status = 'running'
+      try {
+        if (request.targetHostId === null) {
+          await this.deps.sessions.sendMessage(request.sessionId, [
+            { type: 'text', text: RESUME_PROMPT },
+          ])
+        } else {
+          const res = await this.callRemote({
+            kind: 'send_session',
+            hostId: request.targetHostId,
+            sessionId: request.sessionId,
+            text: RESUME_PROMPT,
+          })
+          if (!res.ok && res.code === 'offline') {
+            // Gone again before it could resume: settled on the next return.
+            request.interruptions -= 1
+            request.cutAt = this.now()
+          } else if (!res.ok) {
+            throw new Error(res.message)
+          }
+        }
+        this.deps.log('info', `Bot work ${request.id} was cut off and resumed`)
+      } catch (error) {
+        request.status = 'waiting_user'
+        request.error = error instanceof Error ? error.message : String(error)
+      }
+    }
+    await this.persistRequests()
+    this.syncMainDispatchCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+    if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
+      void this.channels.notifyWaitingApproval(request)
+    }
+    if (request.status !== prevStatus) {
+      await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    }
+  }
+
+  /** Records that work waits for its computer, outside the concurrency count. */
+  private holdForHost(request: BotRequest): void {
+    request.status = 'waiting_host'
+    request.summary = `${request.targetHostName} is offline. It starts once it is back online.`
+    request.error = null
+    request.waitingSince ??= this.now()
+    request.updatedAt = this.now()
+  }
+
+  private waitHostMs(): number {
+    return this.deps.waitHostMs ?? WAIT_HOST_MS
+  }
+
+  /** Work that waited for its computer started: say so once. */
+  private noteWaitOver(bot: Bot, request: BotRequest): void {
+    if (request.waitingSince === undefined) return
+    delete request.waitingSince
+    this.notifyBot(
+      bot,
+      t('bot.work.startedTitle', { bot: bot.name }),
+      t('bot.work.startedBody', { title: request.title, host: request.targetHostName }),
+    )
+  }
+
+  private notifyBot(bot: Bot, title: string, body: string): void {
+    if (!bot.mainSessionId || !this.deps.notify) return
+    try {
+      this.deps.notify({ botId: bot.id, mainSessionId: bot.mainSessionId, title, body })
+    } catch (error) {
+      this.deps.log('warn', `Could not notify about Bot ${bot.id}: ${String(error)}`)
+    }
+  }
+
+  /** Arms one timer for the soonest work waiting for a computer to expire. */
+  private armWaitExpiry(): void {
+    if (this.disposed) return
+    let soonest: number | null = null
+    for (const request of this.requests.values()) {
+      if (request.status !== 'waiting_host') continue
+      const since = request.waitingSince ?? request.updatedAt
+      const due = since + this.waitHostMs()
+      if (soonest === null || due < soonest) soonest = due
+    }
+    if (this.waitTimer) clearTimeout(this.waitTimer)
+    this.waitTimer = null
+    if (soonest === null) return
+    this.waitTimer = setTimeout(
+      () => {
+        this.waitTimer = null
+        void this.expireWaiting().catch((error: unknown) => {
+          this.deps.log('warn', `Could not expire waiting Bot work: ${String(error)}`)
+        })
+      },
+      Math.max(0, soonest - this.now()),
+    )
+    this.waitTimer.unref?.()
+  }
+
+  /** Work that waited a day for its computer expires, with one notification each. */
+  private async expireWaiting(): Promise<void> {
+    const now = this.now()
+    for (const request of [...this.requests.values()]) {
+      if (request.status !== 'waiting_host') continue
+      const since = request.waitingSince ?? request.updatedAt
+      if (now - since < this.waitHostMs()) continue
+      const bot = this.bots.get(request.botId)
+      if (!bot) continue
+      request.status = 'expired'
+      request.error = `${request.targetHostName} did not come back online within 24 hours.`
+      request.summary = null
+      request.endedAt = now
+      request.updatedAt = now
+      delete request.waitingSince
+      this.notifyBot(
+        bot,
+        t('bot.work.expiredTitle', { bot: bot.name }),
+        t('bot.work.expiredBody', { title: request.title, host: request.targetHostName }),
+      )
+      await this.finishRequest(bot, request, 'waiting_host')
+    }
+    this.armWaitExpiry()
+  }
+
+  /** Starts, in order, the work that waited for a computer that came back online. */
+  private async startWaitingFor(hostId: string): Promise<void> {
+    await this.expireWaiting()
+    const waiting = [...this.requests.values()]
+      .filter((r) => r.targetHostId === hostId && r.status === 'waiting_host')
+      .sort((a, b) => a.createdAt - b.createdAt)
+    for (const request of waiting) {
+      const bot = this.bots.get(request.botId)
+      if (!bot || bot.paused) continue
+      try {
+        await this.restartPending(bot, request, { keepWaiting: true })
+      } catch (error) {
+        const prevStatus = request.status
+        request.status = 'failed'
+        request.error = error instanceof Error ? error.message : String(error)
+        request.endedAt = this.now()
+        request.updatedAt = this.now()
+        delete request.waitingSince
+        await this.finishRequest(bot, request, prevStatus)
+      }
+    }
+  }
+
+  /** Moves work waiting for its computer to another computer the Bot may use the same project on. */
+  async moveRequest(requestId: string, hostId: string | null): Promise<BotRequest> {
+    await this.load()
+    const request = this.requests.get(requestId)
+    if (!request) throw notFound(`Bot request ${requestId} not found`)
+    const bot = this.bots.get(request.botId)
+    if (!bot) throw notFound(`Bot ${request.botId} not found`)
+    if (request.status !== 'waiting_host') {
+      throw new HostError('conflict', `Request ${requestId} is not waiting for its computer.`)
+    }
+    if (hostId === request.targetHostId) return request
+    const targets = await this.discoverAllTargets()
+    const host = targets.find((target) => target.hostId === hostId)
+    if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
+    if (!host.online) throw new HostError('conflict', `${host.name} is offline.`)
+    // The grant check when it starts decides whether the Bot may work there.
+    const project =
+      host.projects.find((p) => p.path === request.projectPath) ??
+      host.projects.find((p) => p.name === request.projectName) ??
+      null
+    const before = {
+      targetHostId: request.targetHostId,
+      targetHostName: request.targetHostName,
+      targetPlatform: request.targetPlatform,
+      projectPath: request.projectPath,
+      projectName: request.projectName,
+    }
+    request.targetHostId = hostId
+    request.targetHostName = host.name
+    request.targetPlatform = host.platform
+    if (project) {
+      request.projectPath = project.path
+      request.projectName = project.name
+    }
+    try {
+      return await this.restartPending(bot, request, { keepWaiting: false })
+    } catch (error) {
+      Object.assign(request, before)
+      throw error
     }
   }
 
@@ -3783,10 +4256,25 @@ export class BotManager {
       branch?: string | null
       archivedAt?: number | null
       workPending?: boolean
+      lastTurnEndedAt?: number | null
     },
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot) return
+    const cutBefore = request.cutAt
+    if (BOT_TERMINAL_STATUSES.has(request.status)) {
+      delete request.cutAt
+      delete request.reconnectedAt
+    } else if (await this.settleCut(request, update)) {
+      return
+    }
+    const idle =
+      update.status !== 'running' &&
+      update.status !== 'starting' &&
+      update.status !== 'awaiting_permission' &&
+      update.workPending !== true
+    // Cut off twice, it waits for the user until the session works again.
+    if (request.status === 'waiting_user' && (request.interruptions ?? 0) > 1 && idle) return
     const prevStatus = request.status
     if (update.branch) request.branch = update.branch
     if (update.archivedAt) request.archivedAt = update.archivedAt
@@ -3826,7 +4314,14 @@ export class BotManager {
       }
     }
 
-    if (request.status === prevStatus && !update.branch && !update.archivedAt) return
+    if (
+      request.status === prevStatus &&
+      !update.branch &&
+      !update.archivedAt &&
+      request.cutAt === cutBefore
+    ) {
+      return
+    }
     request.updatedAt = this.now()
     if (
       (request.status === 'delivered' || request.status === 'failed') &&
