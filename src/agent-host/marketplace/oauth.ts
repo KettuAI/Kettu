@@ -385,6 +385,20 @@ export interface BrowserOptions {
   timeoutMs?: number
 }
 
+type ClientAuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post'
+
+/**
+ * Picks the token endpoint authentication method for dynamic client registration from what the
+ * authorization server advertises. Public native clients prefer `none`, falling back to a
+ * supported client-secret method when the server does not allow `none`.
+ */
+export function clientAuthMethod(supported: readonly string[] | undefined): ClientAuthMethod {
+  if (!supported || supported.length === 0 || supported.includes('none')) return 'none'
+  if (supported.includes('client_secret_basic')) return 'client_secret_basic'
+  if (supported.includes('client_secret_post')) return 'client_secret_post'
+  return 'none'
+}
+
 /**
  * The browser flow: the server's protected resource metadata, its authorization server's metadata,
  * a client registered for this sign-in, then a PKCE authorization the browser completes on a
@@ -413,15 +427,56 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
       redirect_uris: [back.redirectUrl],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
-      token_endpoint_auth_method: 'none',
+      token_endpoint_auth_method: clientAuthMethod(metadata.token_endpoint_auth_methods_supported),
       application_type: 'native',
     }
-    const registered = await sdk.registerClient(info.authorizationServerUrl, {
-      metadata,
-      clientMetadata,
-      ...(scope ? { scope } : {}),
-      fetchFn: registrationFetch(fetchFn),
-    })
+    let registrationStatus: number | undefined
+    let registrationHost: string | undefined
+    let registrationHasOAuthDescription = false
+    const registerFetch = registrationFetch((async (
+      input: Parameters<Fetch>[0],
+      init?: RequestInit,
+    ) => {
+      const target = input instanceof Request ? input.url : String(input)
+      registrationHost = URL.parse(target)?.host ?? undefined
+      const response = await fetchFn(input, init)
+      registrationStatus = response.status
+      if (response.status === 403) {
+        try {
+          const parsed = JSON.parse(await response.clone().text()) as unknown
+          registrationHasOAuthDescription =
+            isRecord(parsed) &&
+            typeof parsed.error === 'string' &&
+            typeof parsed.error_description === 'string' &&
+            parsed.error_description.trim().length > 0
+        } catch {
+          registrationHasOAuthDescription = false
+        }
+      }
+      return response
+    }) as Fetch)
+    let registered: Awaited<ReturnType<typeof sdk.registerClient>>
+    try {
+      registered = await sdk.registerClient(info.authorizationServerUrl, {
+        metadata,
+        clientMetadata,
+        ...(scope ? { scope } : {}),
+        fetchFn: registerFetch,
+      })
+    } catch (error) {
+      if (registrationStatus === 403 && !registrationHasOAuthDescription) {
+        throw new LocalizedError({
+          key: 'marketConnect.registrationForbidden',
+          params: {
+            host:
+              registrationHost ??
+              URL.parse(metadata.registration_endpoint ?? info.authorizationServerUrl)?.host ??
+              info.authorizationServerUrl,
+          },
+        })
+      }
+      throw error
+    }
     const client: OAuthClientInformationMixed = {
       client_id: registered.client_id,
       ...(registered.client_secret ? { client_secret: registered.client_secret } : {}),

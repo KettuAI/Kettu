@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID } from '@shared/marketplace'
+import { isCuratedLocalServer, LISTINGS } from './catalog'
 import { catalogServer } from './registry'
 
 const active = {
@@ -97,5 +99,55 @@ describe('catalogServer', () => {
         },
       ],
     })
+  })
+
+  it('routes the curated Figma entry to Figma Desktop local MCP without browser OAuth', () => {
+    const figma = {
+      server: {
+        name: FIGMA_MCP_ID,
+        title: 'Figma MCP Server',
+        description: 'Remote Figma MCP server.',
+        repository: { url: 'https://github.com/figma/mcp-server-guide', source: 'github' },
+        version: '1.0.3',
+        remotes: [{ type: 'streamable-http', url: 'https://mcp.figma.com/mcp' }],
+      },
+      _meta: active,
+    }
+    const server = catalogServer(figma, LISTINGS[FIGMA_MCP_ID])
+    expect(server?.official).toBe(true)
+    expect(server?.brand).toBe('figma')
+    expect(server?.description).toContain('Figma Desktop')
+    expect(server?.spec).toEqual({
+      type: 'http',
+      transport: 'streamable-http',
+      url: FIGMA_LOCAL_MCP_URL,
+      headers: [],
+    })
+    expect(
+      isCuratedLocalServer({
+        id: FIGMA_MCP_ID,
+        source: 'registry',
+        spec: server!.spec,
+      }),
+    ).toBe(true)
+    expect(
+      isCuratedLocalServer({
+        id: FIGMA_MCP_ID,
+        source: 'registry',
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'http://127.0.0.1:9999/mcp',
+          headers: [],
+        },
+      }),
+    ).toBe(false)
+    expect(
+      isCuratedLocalServer({
+        id: 'com.other/mcp',
+        source: 'registry',
+        spec: server!.spec,
+      }),
+    ).toBe(false)
   })
 })

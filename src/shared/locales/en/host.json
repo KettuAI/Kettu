@@ -2002,6 +2002,7 @@
     "serverStatus": "The server answered {{status}}",
     "hostStatus": "{{host}} answered {{status}}",
     "refused": "The service refused the sign-in: {{reason}}",
+    "registrationForbidden": "{{host}} refused OAuth client registration (HTTP 403). This server may only allow pre-approved clients.",
     "noAuthServer": "The server names no authorization server Kettu can read",
     "noPkce": "The authorization server does not offer PKCE with S256",
     "timedOut": "The sign-in did not finish within five minutes",

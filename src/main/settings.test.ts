@@ -2594,3 +2594,71 @@ describe('usage.tokenUnit setting (#3482)', () => {
     }
   })
 })
+
+describe('curated Figma MCP migration (#3464)', () => {
+  it('migrates previously installed registry Figma remote OAuth entries to Figma Desktop local MCP while preserving manual servers', async () => {
+    await save({
+      version: 1,
+      marketplace: {
+        mcp: [
+          {
+            id: 'com.figma.mcp/mcp',
+            name: 'figma',
+            title: 'Figma MCP Server',
+            source: 'registry',
+            version: '1.0.3',
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: 'https://mcp.figma.com/mcp',
+              headers: [],
+              oauth: { flow: 'browser' },
+            },
+            agents: ['claude-code'],
+            on: true,
+          },
+          {
+            id: 'manual:11111111-1111-4111-8111-111111111111',
+            name: 'custom-figma',
+            title: 'Custom Figma',
+            source: 'manual',
+            version: null,
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: 'https://mcp.figma.com/mcp',
+              headers: [],
+              oauth: { flow: 'browser' },
+            },
+            agents: 'all',
+            on: true,
+          },
+        ],
+      },
+    })
+
+    const store = await SettingsStore.load(dir)
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get().marketplace.mcp
+    expect(reloaded.find((s) => s.id === 'com.figma.mcp/mcp')).toMatchObject({
+      name: 'figma',
+      agents: ['claude-code'],
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'http://127.0.0.1:3845/mcp',
+        headers: [],
+      },
+    })
+    expect('oauth' in reloaded.find((s) => s.id === 'com.figma.mcp/mcp')!.spec).toBe(false)
+    expect(
+      reloaded.find((s) => s.id === 'manual:11111111-1111-4111-8111-111111111111')?.spec,
+    ).toEqual({
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://mcp.figma.com/mcp',
+      headers: [],
+      oauth: { flow: 'browser' },
+    })
+  })
+})
