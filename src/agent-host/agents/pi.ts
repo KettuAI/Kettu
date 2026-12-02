@@ -29,4 +29,6 @@ export const PI: AgentDefinition = {
   // questions on a terminal, so it is not a route.
   installs: { npm: '@earendil-works/pi-coding-agent', ignoreScripts: true },
   cli: PI_CLI,
+  // Kettu's extension declares a core of its tools and leaves the rest to pi's tool_search.
+  defersMcpTools: true,
 }

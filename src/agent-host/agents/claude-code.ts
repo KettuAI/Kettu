@@ -41,6 +41,8 @@ export const CLAUDE_CODE: AgentDefinition = {
   cli: CLAUDE_CLI,
   configVariable: CONFIG_VARIABLES['claude-code'],
   mcpConfig: { project: '.mcp.json' },
+  // Claude Code defers MCP tools behind its tool search; those marked alwaysLoad stay listed.
+  defersMcpTools: true,
   modelNotes: [
     {
       match: ['claude-haiku-5-5', 'haiku'],

@@ -61,6 +61,7 @@ import {
   type CodexPlace,
 } from './vendor-usage/codex'
 import type { VendorUsage } from './vendor-usage/common'
+import type { ToolListing } from './tool-gateway'
 import {
   ANTIGRAVITY_PLAN_SIGN_INS,
   ANTIGRAVITY_USAGE_VERSION,
@@ -1165,6 +1166,13 @@ export class AgentManager {
 
   toolGateway(agentId: AgentId): boolean {
     return this.slots.get(agentId)?.def.toolGateway ?? false
+  }
+
+  /** How Kettu's server lists its tools to the agent, by how its harness declares MCP tools. */
+  toolListing(agentId: AgentId): ToolListing {
+    const def = this.slots.get(agentId)?.def
+    if (def?.toolGateway) return 'core'
+    return def?.defersMcpTools ? 'all' : 'tiered'
   }
 
   private slot(agentId: AgentId): Slot {

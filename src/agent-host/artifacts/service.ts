@@ -67,6 +67,8 @@ import {
   GATEWAY_TOOL,
   gatewayInput,
   gatewayList,
+  tieredList,
+  type ToolListing,
   topicTools,
   unknownTool,
   withArguments,
@@ -241,6 +243,18 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
     .flatMap(([tools, group]) => tools.map((tool) => [tool.name, group] as const))
     .concat([[GUIDE_TOOL, 'sessions']]),
 )
+/**
+ * The tools a tiered list holds behind the gateway: those of Bots, Routines, the Marketplace, MCP
+ * servers and settings, which act only when the user asks. Each already runs without the agent's
+ * own ask, since each that changes something waits for Kettu's card, so the gateway does too.
+ */
+const TIERED_TOOLS: ReadonlySet<string> = new Set([
+  ...MARKET_AUTO_ALLOW,
+  ...SETTINGS_TOOL_NAMES,
+  ...ROUTINE_TOOL_NAMES,
+  ...MCP_TOOL_NAMES,
+  ...BOT_TOOL_NAMES,
+])
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
 const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
   artifacts: 'artifacts',
@@ -391,6 +405,10 @@ interface SessionGrant {
   own: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
   gateway: boolean
+  /** Lists all but the tiered groups and a gateway to those, for an agent that declares all. */
+  tiered: boolean
+  /** Its agent loads Kettu's skills, which say what the server's instructions would. */
+  skills: boolean
   /** Lists the next-message tool, for an agent that suggests by it. */
   suggests: boolean
   /** Lists Kettu's `set_plan` tool; false for agents that update plans via a built-in tool. */
@@ -410,6 +428,8 @@ interface FolderGrant {
   sessions: Set<string>
   own: boolean
   gateway: boolean
+  tiered: boolean
+  skills: boolean
   suggests: boolean
   plan: boolean
   servers: Set<string>
@@ -457,6 +477,7 @@ function entry(
   prompt: string,
   plan = true,
   suggestMode: 'none' | 'tool' | 'marker' = 'none',
+  tiered = false,
 ): McpServer[] {
   return [
     {
@@ -488,6 +509,8 @@ function entry(
         ...BOT_TOOL_NAMES,
         ...GENUI_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
+        // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
+        ...(tiered ? [GATEWAY_TOOL] : []),
       ],
       // 仅在 Auto 权限模式下自动放行的可回滚内置工具（不可逆删除、高危终端命令、桌面点击/键入与插件工具仍需确认）。
       autoModeAllow: [
@@ -732,13 +755,13 @@ export class ArtifactService {
    */
   guidePrompt(
     skills: boolean,
-    gateway = false,
+    listing: ToolListing = 'all',
     suggests: ServiceSuggestMode = false,
     plan = true,
   ): string {
-    const text = guidePrompt(this.guideFlags, skills, gateway)
+    const text = guidePrompt(this.guideFlags, skills, listing)
     // Another ACP agent reads the plan's rules in set_plan's description, which this one may drop.
-    const withPlan = gateway && plan ? `${text}\n\n${PLAN_PROMPT}` : text
+    const withPlan = listing === 'core' && plan ? `${text}\n\n${PLAN_PROMPT}` : text
     const mode = normalizeSuggestMode(suggests)
     if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
     if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
@@ -746,8 +769,8 @@ export class ArtifactService {
   }
 
   /** The prompt an agent that reads the servers' prompts puts into its instructions. */
-  private prompt(gateway: boolean, suggests: ServiceSuggestMode, plan: boolean): string {
-    const base = guidePrompt(this.guideFlags, true, gateway)
+  private prompt(listing: ToolListing, suggests: ServiceSuggestMode, plan: boolean): string {
+    const base = guidePrompt(this.guideFlags, true, listing)
     const withPlan = plan ? `${base}\n\n${PLAN_PROMPT}` : base
     const mode = normalizeSuggestMode(suggests)
     if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
@@ -755,10 +778,27 @@ export class ArtifactService {
     return withPlan
   }
 
-  /** What `tools/list` answers now: for an agent that drops tools, the core and the gateway. */
+  /**
+   * What `tools/list` answers now: for an agent that drops tools, the core and the gateway; for
+   * one with a tiered list, all but the tools it holds back and the gateway to those.
+   */
   private listedTools(grant?: Grant): Tool[] {
     const tools = this.allTools(grant)
-    return grant?.gateway ? gatewayList(tools, grant.gated.size > 0) : tools
+    if (grant?.gateway) return gatewayList(tools, grant.gated.size > 0)
+    if (grant?.tiered) return tieredList(tools, (tool) => this.heldBack(grant, tool.name))
+    return tools
+  }
+
+  /**
+   * Whether a tiered list holds the tool behind the gateway. A Bot's own sessions work through
+   * the Bot tools, so those stay listed there.
+   */
+  private heldBack(grant: Grant, name: string): boolean {
+    if (!TIERED_TOOLS.has(name)) return false
+    if (!isBotToolName(name)) return true
+    const sessionId = 'sessionId' in grant ? grant.sessionId : null
+    const { origin } = this.sessionRoleOf(sessionId)
+    return origin !== 'bot_main' && origin !== 'bot_work'
   }
 
   /** Resolves the caller session's role and flags for role-scoped MCP tool exposure. */
@@ -833,25 +873,40 @@ export class ArtifactService {
    * What an attach of the session passes in `mcpServers`: the service with the session's token,
    * made at its first attach and kept while it stays in memory, since Codex ignores new servers
    * when it resumes a session it still holds open. Empty while the service is not running.
-   * `gateway` lists only the core tools and the gateway to the rest, for an agent that drops tools;
-   * `suggests` selects tool, marker, or disabled next-message suggestions; `plan` controls whether
-   * Kettu's `set_plan` tool and prompt are exposed.
+   * `listing` says how the tools are listed (see `ToolListing`); `suggests` selects tool, marker,
+   * or disabled next-message suggestions; `plan` controls whether Kettu's `set_plan` tool and
+   * prompt are exposed; `skills`, that the agent loads Kettu's skills, shortens the instructions.
    */
   servers(
     sessionId: string,
     project: string,
-    gateway = false,
+    listing: ToolListing = 'all',
     suggests: ServiceSuggestMode = false,
     plan = true,
+    skills = false,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
-    const mode = normalizeSuggestMode(suggests)
     const grant = this.sessionGrant(sessionId, project, true)
-    grant.gateway = gateway
+    return this.ownEntry(url, grant, listing, suggests, plan, skills)
+  }
+
+  /** Sets what the grant lists and how, and gives the server's entry for it. */
+  private ownEntry(
+    url: string,
+    grant: Grant,
+    listing: ToolListing,
+    suggests: ServiceSuggestMode,
+    plan: boolean,
+    skills: boolean,
+  ): McpServer[] {
+    const mode = normalizeSuggestMode(suggests)
+    grant.gateway = listing === 'core'
+    grant.tiered = listing === 'tiered'
+    grant.skills = skills
     grant.suggests = mode === 'tool'
     grant.plan = plan
-    return entry(url, grant.token, this.prompt(gateway, mode, plan), plan, mode)
+    return entry(url, grant.token, this.prompt(listing, mode, plan), plan, mode, grant.tiered)
   }
 
   /**
@@ -905,6 +960,8 @@ export class ArtifactService {
         project,
         own,
         gateway: false,
+        tiered: false,
+        skills: false,
         suggests: false,
         plan: true,
         servers: new Set(),
@@ -925,18 +982,15 @@ export class ArtifactService {
     process: AgentProcess,
     folder: string,
     sessionId: string,
-    gateway = false,
+    listing: ToolListing = 'all',
     suggests: ServiceSuggestMode = false,
     plan = true,
+    skills = false,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
-    const mode = normalizeSuggestMode(suggests)
     const grant = this.folderGrant(process, folder, sessionId, true)
-    grant.gateway = gateway
-    grant.suggests = mode === 'tool'
-    grant.plan = plan
-    return entry(url, grant.token, this.prompt(gateway, mode, plan), plan, mode)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills)
   }
 
   private folderGrant(
@@ -962,6 +1016,8 @@ export class ArtifactService {
         sessions: new Set(),
         own,
         gateway: false,
+        tiered: false,
+        skills: false,
         suggests: false,
         plan: true,
         servers: new Set(),
@@ -1290,7 +1346,10 @@ export class ArtifactService {
   /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
-    const instructions = serviceInstructions(this.guideFlags, grant.plan)
+    const instructions = serviceInstructions(this.guideFlags, grant.plan, {
+      skills: grant.skills,
+      tiered: grant.tiered,
+    })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
       { capabilities: { tools: { listChanged: true } }, instructions },
@@ -1308,7 +1367,7 @@ export class ArtifactService {
           'The call names no session of this agent in this folder',
         )
       }
-      if (name === GATEWAY_TOOL && grant.gateway) {
+      if (name === GATEWAY_TOOL && (grant.gateway || grant.tiered)) {
         return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags))
       }
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
@@ -1339,9 +1398,20 @@ export class ArtifactService {
       return { content: [{ type: 'text', text: call.error }], isError: true }
     }
     if (call.server !== undefined) return this.callGated(grant, call)
-    const tools = this.allTools(grant)
+    const all = this.allTools(grant)
+    // A tiered list's gateway runs only what it holds back: the rest keep the agent's own ask.
+    const tools = grant.tiered ? all.filter((listed) => this.heldBack(grant, listed.name)) : all
     const tool = tools.find((listed) => listed.name === call.tool)
-    if (!tool) return unknownTool(call.tool, tools)
+    if (!tool) {
+      return grant.tiered && all.some((listed) => listed.name === call.tool)
+        ? {
+            content: [
+              { type: 'text', text: `${call.tool} is in your function list: call it directly.` },
+            ],
+            isError: true,
+          }
+        : unknownTool(call.tool, tools)
+    }
     if (call.arguments === undefined) return described(tool)
     try {
       const result = withTextFallback(
@@ -1433,10 +1503,13 @@ export class ArtifactService {
     const result = callGuide(input, flags)
     const topic = result.structuredContent?.topic as GuideTopic | undefined
     const group = topic === undefined ? undefined : TOPIC_GROUPS[topic]
-    if (!grant.gateway || result.isError || group === undefined) return result
+    if (!(grant.gateway || grant.tiered) || result.isError || group === undefined) return result
     const extra = topicTools(
       this.allTools(grant).filter(
-        (tool) => tool.name !== GUIDE_TOOL && TOOL_GROUPS.get(tool.name) === group,
+        (tool) =>
+          tool.name !== GUIDE_TOOL &&
+          TOOL_GROUPS.get(tool.name) === group &&
+          (grant.gateway || this.heldBack(grant, tool.name)),
       ),
     )
     if (!extra) return result
