@@ -18772,6 +18772,28 @@ export class SessionManager {
     return latestTurnReply(stored.entries.map((item) => item.entry))
   }
 
+  /**
+   * Waits for an active turn on `sessionId` to settle, up to `timeoutMs`, returning immediately
+   * when no turn is currently running.
+   */
+  async waitForTurnIdle(sessionId: string, timeoutMs = 15_000): Promise<void> {
+    const live = this.live.get(sessionId)
+    const activeTurn = live?.turn && !live.turn.ended ? live.turn : null
+    if (!activeTurn || timeoutMs <= 0) return
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve()
+      }
+      const timer = setTimeout(done, timeoutMs)
+      timer.unref?.()
+      activeTurn.ends.push(done)
+    })
+  }
+
   /** A session's agent's display name, for the notice an archive leaves. */
   agentName(sessionId: string): string {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
@@ -20233,6 +20255,14 @@ export class SessionManager {
       },
     }
     await this.deliverReport(params.originSessionId, text, from)
+  }
+
+  /**
+   * Delivers a finished workflow task's final step outcomes and replies back to the originating
+   * session over the independent inter-session report channel.
+   */
+  async deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
+    await this.deliverReport(sessionId, text, from)
   }
 
   /**
