@@ -1546,6 +1546,131 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
     })
   })
 
+  it('routes project and computer starts from Bot folder work through botDispatch, never from project work (#3711)', async () => {
+    const folder = {
+      ...session('bw-folder', null),
+      origin: 'bot_work' as const,
+      projectPath: '/bots/b1/workspace',
+    }
+    const inProject = {
+      ...session('bw-proj', null),
+      origin: 'bot_work' as const,
+      projectPath: '/repo',
+    }
+    const byId = new Map<string, ToolSession>([
+      ['bw-folder', folder],
+      ['bw-proj', inProject],
+      ['sub', { ...session('sub', 'bw-folder'), projectPath: '/bots/b1/workspace' }],
+    ])
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (params) => ({
+      requestId: 'req-9',
+      sessionId: 'work-9',
+      status: 'running',
+      targetHostName: params.hostId ? 'Office Linux' : 'MacBook',
+      projectName: 'api',
+      branch: null,
+      error: null,
+    }))
+    const start = vi.fn<SessionToolsDeps['start']>(async () => 'sub')
+    const host = {
+      hostId: 'host-linux',
+      name: 'Office Linux',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/api', name: 'api' }],
+      agents: [],
+      load: null,
+    }
+    const t = new SessionTools({
+      info: (id: string) => byId.get(id) ?? null,
+      botIdOfSession: (id: string) => (byId.has(id) ? 'bot-1' : null),
+      botFolderWork: (id: string) => id === 'bw-folder',
+      botDispatch,
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          signIn: 'signed_in',
+        },
+      ],
+      started: () => [],
+      limits: () => ({ maxRunning: 3, maxPerDay: 10 }),
+      agentOptions: () => null,
+      readOptions: async () => null,
+      carried: () => ({}),
+      mode: async () => ({ id: 'default', name: 'Default' }),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      start,
+      dispatcher: {
+        listTargets: async () => [
+          { ...host, hostId: null, name: 'MacBook', platform: 'darwin', self: true },
+          host,
+        ],
+        resolveHost: async () => host,
+        remoteStartedCandidates: () => [],
+        resolveProject: (target: { hostId: string | null }) =>
+          target.hostId
+            ? { path: '/srv/api', name: 'api' }
+            : { path: '/Users/dev/app', name: 'app' },
+      },
+    } as unknown as SessionToolsDeps)
+
+    const local = await t.call(
+      { sessionId: 'bw-folder', project: '/bots/b1/workspace' },
+      'start_session',
+      { project: 'app', prompt: 'Fix the build' },
+    )
+    expect(local.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        hostId: null,
+        projectPath: '/Users/dev/app',
+        sourceSessionId: 'bw-folder',
+        fromFolderWork: true,
+      }),
+    )
+
+    const remote = await t.call(
+      { sessionId: 'bw-folder', project: '/bots/b1/workspace' },
+      'start_session',
+      { host: 'Office Linux', project: 'api', prompt: 'Check the API' },
+    )
+    expect(remote.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        hostId: 'host-linux',
+        projectPath: '/srv/api',
+        fromFolderWork: true,
+      }),
+    )
+
+    // Without a project the folder work starts a local helper in its own folder as before.
+    const helper = await t.call(
+      { sessionId: 'bw-folder', project: '/bots/b1/workspace' },
+      'start_session',
+      { prompt: 'Local helper' },
+    )
+    expect(helper.isError).toBeUndefined()
+    expect(start).toHaveBeenCalledTimes(1)
+
+    // Work already in a project keeps the hop rule.
+    botDispatch.mockClear()
+    for (const extra of [{ project: '/other-repo' }, { host: 'Office Linux', project: 'api' }]) {
+      const refused = await t.call({ sessionId: 'bw-proj', project: '/repo' }, 'start_session', {
+        prompt: 'hop',
+        ...extra,
+      })
+      expect(refused.isError).toBe(true)
+      expect(refused.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(botDispatch).not.toHaveBeenCalled()
+  })
+
   it('forwards mode and service_tier from bot_main start_session into botDispatch', async () => {
     const botMain = { ...session('bot-main-2', null), origin: 'bot_main' as const }
     const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({
