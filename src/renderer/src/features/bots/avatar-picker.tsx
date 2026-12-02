@@ -15,6 +15,7 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { BotAvatar, BotPresetGlyph } from './bot-avatar'
+import './bot-editor.css'
 
 type Tab = 'preset' | 'monogram' | 'upload'
 

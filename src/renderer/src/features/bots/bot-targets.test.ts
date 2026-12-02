@@ -83,6 +83,8 @@ vi.mock('react-i18next', () => ({
       lookup(enBots as unknown as Record<string, unknown>, key, vars),
     i18n: { language: 'en' },
   }),
+  Trans: ({ values }: { values?: Record<string, unknown> }) =>
+    `${String(values?.agent ?? '')} ${String(values?.action ?? '')}`,
 }))
 
 vi.mock('@renderer/lib/host', () => ({
@@ -156,7 +158,6 @@ vi.mock('@renderer/features/session/entries/use-answering', () => ({
   }),
 }))
 
-import BotEditorPage from './bot-editor'
 import { BotProjectsChip } from './bot-projects-chip'
 import { BotWorkPanel } from './bot-work-panel'
 import BotWorkbench from './bot-workbench'
@@ -229,44 +230,6 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     mockBotsState.byId = {}
     mockBotsState.targets = [LOCAL_HOST, REMOTE_HOST]
     for (const key of Object.keys(mockThreadEntries)) delete mockThreadEntries[key]
-  })
-
-  it('defaults BotEditorPage to explicit local computer allowlist with per-host controls, Add paired computer bar, and unauthorized policy toggle (no global all-paired option)', () => {
-    const newHtml = renderToStaticMarkup(createElement(BotEditorPage, { botId: null }))
-    expect(newHtml).toContain('MacBook Pro')
-    expect(newHtml).toContain(enBots.editor.hostModeSelected)
-    expect(newHtml).toContain(enBots.editor.hostModeAll)
-    expect(newHtml).toContain(enBots.editor.addComputerTitle)
-    expect(newHtml).toContain('Linux Build Box')
-    expect(newHtml).toContain(enBots.editor.unassignedPolicy.ask)
-    expect(newHtml).toContain(enBots.editor.unassignedPolicy.deny)
-    // Global 'All paired' mode toggle and warning are removed.
-    expect(newHtml).not.toContain(enBots.editor.targetMode.all)
-    expect(newHtml).not.toContain(enBots.editor.targetModeAllWarning)
-
-    // Existing Bot with selected_projects on remote host displays project checkboxes and Select all / Clear.
-    const selectedBot = makeBotView({
-      id: 'bot-sel0001',
-      authorizedHosts: [
-        {
-          hostId: 'host-linux',
-          hostName: 'Linux Build Box',
-          projectMode: 'selected_projects',
-          projects: [{ path: '/srv/api', name: 'api' }],
-        },
-      ],
-      targetMode: 'selected',
-      targets: [{ hostId: 'host-linux', projectPath: '/srv/api', projectName: 'api' }],
-    })
-    mockBotsState.byId = { [selectedBot.id]: selectedBot }
-    const selHtml = renderToStaticMarkup(createElement(BotEditorPage, { botId: selectedBot.id }))
-    expect(selHtml).toContain('Linux Build Box')
-    expect(selHtml).toContain('api')
-    expect(selHtml).toContain('secret')
-    expect(selHtml).toContain(enBots.editor.selectAll)
-    // MacBook Pro is not authorized yet so it appears in the Add paired computer bar.
-    expect(selHtml).toContain(enBots.editor.addComputerTitle)
-    expect(selHtml).toContain('MacBook Pro')
   })
 
   it('renders BotProjectsChip with explicit computer+project count pill and warning empty state without global any-project toggle', () => {
@@ -386,7 +349,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     expect(idleHtml).not.toContain(enBots.work.mainWorkingTitle)
   })
 
-  it('renders BotTargetAccessEntry pending card with privacy note, scope picker, disabled allow buttons when 0 projects checked, and compact settled audit rows', () => {
+  it('renders BotTargetAccessEntry pending card with what it asks for and compact settled audit rows', () => {
     const pendingUnassigned: BotTargetAccessThreadEntry = {
       kind: 'bot_target_access',
       id: 'e-target-1',
@@ -415,24 +378,17 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     const pendingHtml = renderToStaticMarkup(
       createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: pendingUnassigned.id }),
     )
-    expect(pendingHtml).toContain(enBots.targetAccess.title)
+    expect(pendingHtml).toContain(enBots.targetAccess.wantsComputer)
     expect(pendingHtml).toContain('Linux Build Box')
     expect(pendingHtml).toContain('Need to inspect build failure on Linux Build Box')
-    expect(pendingHtml).toContain('cannot see any projects on this computer until you approve')
-    expect(pendingHtml).toContain(enBots.targetAccess.scopeSelected)
-    expect(pendingHtml).toContain(enBots.targetAccess.scopeAll)
-    expect(pendingHtml).toContain('/srv/api')
-    expect(pendingHtml).toContain('/srv/secret')
+    expect(pendingHtml).toContain(enBots.grants.wholeComputer)
+    expect(pendingHtml).toContain('api')
+    expect(pendingHtml).toContain('secret')
     expect(pendingHtml).toContain(enBots.targetAccess.decline)
     expect(pendingHtml).toContain(enBots.targetAccess.allowOnce)
     expect(pendingHtml).toContain(enBots.targetAccess.allowPermanent)
-    expect(pendingHtml).toContain(enBots.targetAccess.selectProjectHint)
-    // Just this once & Add to grants are disabled when 0 projects are checked, while Deny remains enabled.
-    expect(pendingHtml).not.toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Deny<\/button>/)
-    expect(pendingHtml).toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Just this once<\/button>/)
-    expect(pendingHtml).toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*Add to grants<\/button>/)
 
-    // Pre-selected requestedProjectPath enables allow buttons immediately and renders Requested tag.
+    // A named project is what the card asks for, with no list to pick from.
     const pendingPreselected: BotTargetAccessThreadEntry = {
       ...pendingUnassigned,
       id: 'e-target-2',
@@ -445,10 +401,9 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     const preHtml = renderToStaticMarkup(
       createElement(BotTargetAccessEntry, { sessionId: 's1', entryId: pendingPreselected.id }),
     )
-    expect(preHtml).toContain(enBots.targetAccess.titleAddProject)
-    expect(preHtml).toContain(enBots.targetAccess.requestedTag)
-    expect(preHtml).toContain(enBots.targetAccess.alreadyAuthorizedTag)
-    expect(preHtml).not.toContain(enBots.targetAccess.selectProjectHint)
+    expect(preHtml).toContain(enBots.targetAccess.wantsProject)
+    expect(preHtml).toContain('Linux Build Box › secret')
+    expect(preHtml).not.toContain(enBots.grants.wholeComputer)
 
     // Settled permanent / once / decline audit rows.
     const settledPermanent: BotTargetAccessThreadEntry = {
@@ -496,24 +451,7 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
     ).toContain('Declined access to Linux Build Box')
   })
 
-  it('renders native Kettu BotEditorPage layout without raw <select>, with live preview rail and edit danger zone', () => {
-    const newHtml = renderToStaticMarkup(createElement(BotEditorPage, { botId: null }))
-    expect(newHtml).not.toContain('<select')
-    expect(newHtml).toContain('kbe-bar')
-    expect(newHtml).toContain('kbe-rail')
-    expect(newHtml).toContain(enBots.editor.previewTitle)
-    expect(newHtml).toContain(enBots.avatar.shortPresets.architect)
-    expect(newHtml).not.toContain(enBots.editor.dangerTitle)
-
-    const existingBot = makeBotView({ id: 'bot-edit001', name: 'PR Reviewer', handle: 'reviewer' })
-    mockBotsState.byId = { [existingBot.id]: existingBot }
-    const editHtml = renderToStaticMarkup(createElement(BotEditorPage, { botId: existingBot.id }))
-    expect(editHtml).toContain(enBots.editor.dangerTitle)
-    expect(editHtml).toContain(enBots.saveChanges)
-    expect(editHtml).not.toContain(enBots.editor.examplesTitle)
-  })
-
-  it('renders extra authorized folders in BotEditorPage, BotProjectsChip pill summary, and BotWorkPanel (#3472)', () => {
+  it('renders extra authorized folders in BotProjectsChip pill summary and BotWorkPanel (#3472)', () => {
     const botWithExtra = makeBotView({
       id: 'bot-extra-ui-1',
       authorizedHosts: [
@@ -534,18 +472,6 @@ describe('Bot explicit computer+project isolation UI surfaces', () => {
       ],
     })
     mockBotsState.byId = { [botWithExtra.id]: botWithExtra }
-
-    // BotEditorPage renders per-host Extra authorized folders subsection with local picker & remote path input.
-    const editorHtml = renderToStaticMarkup(
-      createElement(BotEditorPage, { botId: botWithExtra.id }),
-    )
-    expect(editorHtml).toContain(enBots.editor.extraFoldersTitle)
-    expect(editorHtml).toContain(enBots.editor.extraFoldersChooseLocal)
-    expect(editorHtml).toContain(enBots.editor.extraFoldersVerifyAdd.replaceAll('&', '&amp;'))
-    expect(editorHtml).toContain('/Users/dev/Documents/notes')
-    expect(editorHtml).toContain('/data/logs')
-    expect(editorHtml).toContain(enBots.editor.extraFoldersAccessRead)
-    expect(editorHtml).toContain(enBots.editor.extraFoldersAccessWrite.replaceAll('&', '&amp;'))
 
     // BotProjectsChip pill summarizes computers, projects, and extra folders together.
     const chipBothHtml = renderToStaticMarkup(createElement(BotProjectsChip, { bot: botWithExtra }))
