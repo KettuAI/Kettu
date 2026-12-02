@@ -751,6 +751,8 @@ export interface SessionRoles {
 export interface SessionMemoryDeps {
   readonly enabled: boolean
   index(project: string | null, tools: boolean): Promise<string>
+  /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
+  botIndex?(botId: string): Promise<string>
   save(
     scope: MemoryScope,
     id: string | null,
@@ -1942,6 +1944,10 @@ export class SessionManager {
     { naming: BranchNaming; values: { type?: string; issue?: string } }
   >()
   private readonly lastSummaries = new Map<string, string>()
+  /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
+  private readonly reportsOwed = new Map<string, number>()
+  /** Whether each started session last counted as unfinished work for its starter or parent. */
+  private readonly busyShown = new Map<string, boolean>()
   /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
   private listRev = 0
   /** 每个公开会话最近一次列表变更对应的修订号。 */
@@ -2379,6 +2385,7 @@ export class SessionManager {
       phase: live && status === 'running' ? turnPhase(live.thread).phase : null,
       lastTurn: record.lastTurn ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
+      ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)
         ? { empty: true as const }
@@ -2733,16 +2740,76 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) live.stillShown = JSON.stringify(summary.stillRunning ?? null)
     const json = JSON.stringify(summary)
-    if (this.lastSummaries.get(sessionId) === json) return
-    if (live) this.flushPatches(live)
-    this.lastSummaries.set(sessionId, json)
-    this.updateBusy()
-    if (live?.prepared) {
-      this.deps.events.summary(summary, [live.prepared.portId])
-      return
+    if (this.lastSummaries.get(sessionId) !== json) {
+      if (live) this.flushPatches(live)
+      this.lastSummaries.set(sessionId, json)
+      this.updateBusy()
+      if (live?.prepared) {
+        this.deps.events.summary(summary, [live.prepared.portId])
+      } else {
+        const rev = this.recordSummaryRevision(summary)
+        this.deps.events.summary(summary, undefined, rev)
+      }
     }
-    const rev = this.recordSummaryRevision(summary)
-    this.deps.events.summary(summary, undefined, rev)
+    this.propagateBusy(sessionId)
+  }
+
+  /**
+   * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
+   * sessions it started and theirs, and reports on their way to it. Its work is done only once
+   * none is left.
+   */
+  private workPending(record: SessionRecord, status: SessionStatus): boolean {
+    if (!record.bot || record.origin === 'subagent') return false
+    if (status !== 'ready' && status !== 'closed') return false
+    return this.familyBusy(record.id, false)
+  }
+
+  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
+  private familyBusy(sessionId: string, ownTurn: boolean): boolean {
+    const own = this.live.get(sessionId)
+    if (own && this.workOpen(own, ownTurn)) return true
+    if ((this.reportsOwed.get(sessionId) ?? 0) > 0) return true
+    for (const record of this.cascadeDescendants(sessionId)) {
+      // A subagent counts through its parent's report, which knows when one ended unseen.
+      if (record.origin === 'subagent') continue
+      if ((this.reportsOwed.get(record.id) ?? 0) > 0) return true
+      const live = this.live.get(record.id)
+      if (live && this.workOpen(live, true)) return true
+    }
+    return false
+  }
+
+  private workOpen(live: Live, ownTurn: boolean): boolean {
+    if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
+    if (live.pendingInterSession.length > 0) return true
+    return this.workingSubagents(live).length > 0
+  }
+
+  /** Whether the session or one it was started from belongs to a Bot. */
+  private underBot(sessionId: string): boolean {
+    const seen = new Set<string>()
+    let id: string | null | undefined = sessionId
+    while (id && !seen.has(id)) {
+      seen.add(id)
+      const record: SessionRecord | undefined = this.live.get(id)?.record ?? this.records.get(id)
+      if (!record) return false
+      if (record.bot) return true
+      id = record.startedBy ?? record.parentId
+    }
+    return false
+  }
+
+  /** Touches the starter or parent of a started session once it starts or stops counting as work. */
+  private propagateBusy(sessionId: string): void {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record || record.origin === 'subagent') return
+    const upId = record.startedBy ?? record.parentId
+    if (!upId || !this.underBot(upId)) return
+    const busy = this.familyBusy(sessionId, true)
+    if (this.busyShown.get(sessionId) === busy) return
+    this.busyShown.set(sessionId, busy)
+    this.touch(upId)
   }
 
   private updateBadge(): void {
@@ -5098,6 +5165,8 @@ export class SessionManager {
     level: BotGrantLevel
     /** Optional explicit mode requested via `start_session(mode: ...)` after clamping. */
     mode?: string | null
+    /** Reasoning effort to start with; absent keeps the agent's own. */
+    effort?: string | null
     /** Optional extra config options (e.g. resolved speed tier). */
     options?: Record<string, string | boolean>
     worktree: boolean
@@ -5167,7 +5236,7 @@ export class SessionManager {
           ...this.deps.options?.rememberedOf(params.agentId),
           ...extraOptions,
         },
-        { model: params.model },
+        { model: params.model, effort: params.effort ?? null },
       )
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
       const mergedOptions = built.values
@@ -7162,7 +7231,19 @@ export class SessionManager {
     if (!memory?.enabled) return null
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
-      return { text: await memory.index(project, tools) }
+      const text = await memory.index(project, tools)
+      // The main chat gets its Bot's memory in its own context block.
+      const bot = record.origin === 'bot_main' ? null : record.bot
+      if (!bot || !memory.botIndex) return { text }
+      const own = await memory.botIndex(bot.botId)
+      const name = bot.botName ?? bot.botId
+      const block = [
+        `<kettu-bot-memory bot="${name}">`,
+        `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
+        own,
+        '</kettu-bot-memory>',
+      ].join('\n')
+      return { text: `${block}\n${text}` }
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -8990,6 +9071,7 @@ export class SessionManager {
       parentId: null,
       origin: 'routine',
       routine: params.routine,
+      ...(params.bot ? { bot: params.bot } : {}),
       ...(params.allowSubsessions ? { routineAllowSubsessions: true } : {}),
       description: null,
       branch: null,
@@ -20443,6 +20525,7 @@ export class SessionManager {
     const round = turnRoundOf(live.thread, entryId)
     const pos = live.positions.get(entryId)
     const text = reportText(agent, live.id, stopReason, round)
+    this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
     const from: FromSession = {
       sessionId: live.id,
       title: this.toolName(live.id),
@@ -20456,12 +20539,19 @@ export class SessionManager {
       },
     }
     queueMicrotask(() => {
-      void this.deliverReport(starterId, text, from).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not report to session ${starterId}: ${(error as Error).message}`,
-        )
-      })
+      void this.deliverReport(starterId, text, from)
+        .catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not report to session ${starterId}: ${(error as Error).message}`,
+          )
+        })
+        .finally(() => {
+          const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
+          if (owed > 0) this.reportsOwed.set(starterId, owed)
+          else this.reportsOwed.delete(starterId)
+          this.touch(starterId)
+        })
     })
   }
 
@@ -20511,6 +20601,11 @@ export class SessionManager {
    * session over the independent inter-session report channel.
    */
   async deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
+    await this.deliverReport(sessionId, text, from)
+  }
+
+  /** Delivers the outcome of work handed to a Bot back to the session that handed it. */
+  async deliverBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
     await this.deliverReport(sessionId, text, from)
   }
 

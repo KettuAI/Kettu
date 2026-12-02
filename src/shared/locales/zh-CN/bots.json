@@ -574,8 +574,7 @@
     "dispatchedMultiple": "{{name}} 已派发 {{count}} 个工作任务处理中",
     "completed": "{{name}} 已回复",
     "failed": "{{name}} 未能完成此次交接",
-    "openBot": "打开 Bot",
-    "sendToAgent": "把结论发给当前 Agent"
+    "openBot": "打开 Bot"
   },
   "settings": {
     "heading": "Bots",

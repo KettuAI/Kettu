@@ -968,7 +968,7 @@ function FilesTab({ bot }: { bot: BotView }) {
     })
   }
 
-  const displayPath = listing?.displayPath ?? `bots/${bot.handle}/workspace`
+  const displayPath = listing?.displayPath ?? ''
   const totalBytes = listing?.totalBytes ?? 0
   const entries = listing?.entries ?? []
   const folders = entries.filter((e) => e.kind === 'folder')

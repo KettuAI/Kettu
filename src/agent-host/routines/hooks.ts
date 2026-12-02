@@ -4,6 +4,7 @@ import type { PermissionScope, RoutineRef } from '@shared/routines'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { AgentId, StopReason, TokenTotals } from '@shared/thread'
 import type { SessionSummary } from '@shared/agent-host'
+import type { BotSessionRef } from '@shared/bots'
 
 /** How a run's first turn ended, as the session reports it. */
 export interface RunTurnResult {
@@ -48,6 +49,8 @@ export interface RoutineSessionStart {
   permissionMode?: WorkflowPermissionMode | null
   /** Whether this routine run is permitted to spawn sub-sessions via `start_session`. */
   allowSubsessions?: boolean
+  /** The Bot the run works for, so it gets the Bot's memory and grants. */
+  bot?: BotSessionRef
 }
 
 /** What the routines manager needs of the sessions manager. */
