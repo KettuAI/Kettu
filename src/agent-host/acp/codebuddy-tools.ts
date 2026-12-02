@@ -1,0 +1,80 @@
+// Shapes CodeBuddy Code 2.188+ ACP tool updates to match Kettu's standard tool lifecycle:
+// 1. Streaming argument deltas carry raw JSON fragments (e.g. `":"`) in `content` alongside
+//    parsed `rawInput`; drop that fragment content so the output pane never flashes JSON noise.
+// 2. Once arguments complete, CodeBuddy re-announces the call with `status: "pending"` even when
+//    the initial `tool_call` already started as `"in_progress"`; keep `"in_progress"` so status
+//    stays monotonic and tool-started effects fire once.
+// 3. Successful Bash calls omit `content` on completion and put stdout/stderr in `rawOutput`
+//    (`{ type: "text", text }` or `{ output }`); promote it into `content` so Kettu renders output.
+
+import type * as acp from '@agentclientprotocol/sdk/unstable'
+import type { MapperContext } from '../session-updates'
+
+type ToolUpdate = Extract<acp.SessionUpdate, { sessionUpdate: 'tool_call' | 'tool_call_update' }>
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Extracts plain text from CodeBuddy's `rawOutput` payload when `content` was omitted. */
+function rawOutputText(raw: unknown): string | null {
+  if (typeof raw === 'string') return raw.length > 0 ? raw : null
+  if (!isRecord(raw)) return null
+  if (raw.type === 'text' && typeof raw.text === 'string') {
+    return raw.text.length > 0 ? raw.text : null
+  }
+  if (typeof raw.output === 'string') {
+    return raw.output.length > 0 ? raw.output : null
+  }
+  return null
+}
+
+/**
+ * Whether `update` is one of CodeBuddy's mid-stream tool argument delta notifications, whose
+ * `content` holds raw JSON argument chunks while parsed fields already live in `rawInput`.
+ */
+function isArgumentDelta(update: ToolUpdate): boolean {
+  if (update.sessionUpdate !== 'tool_call_update') return false
+  if (update.status != null || update.rawInput == null || update.rawOutput != null) return false
+  if (update.content == null) return false
+  const meta = isRecord(update._meta) ? update._meta : null
+  if (meta?.['codebuddy.ai/toolArgumentsComplete'] === true) return false
+  if (meta?.['codebuddy.ai/rawResponse'] != null) return false
+  return true
+}
+
+/** Normalizes a CodeBuddy ACP tool call or tool call update before mapping into thread patches. */
+export function fromCodebuddy<T extends ToolUpdate>(update: T, ctx: MapperContext): T {
+  let next: T = update
+
+  if (isArgumentDelta(next)) {
+    const copy: ToolUpdate = { ...next }
+    delete copy.content
+    next = copy as T
+  }
+
+  if (next.status === 'pending') {
+    const existing = ctx.thread.byId[`t:${next.toolCallId}`]
+    if (existing?.kind === 'tool' && existing.status === 'in_progress') {
+      const copy: ToolUpdate = { ...next }
+      delete copy.status
+      next = copy as T
+    }
+  }
+
+  if (
+    next.content == null &&
+    (next.status === 'completed' || next.status === 'failed') &&
+    next.rawOutput != null
+  ) {
+    const text = rawOutputText(next.rawOutput)
+    if (text !== null) {
+      next = {
+        ...next,
+        content: [{ type: 'content', content: { type: 'text', text } }],
+      }
+    }
+  }
+
+  return next
+}

@@ -130,20 +130,26 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
   child.stderr.setEncoding('utf8').on('data', (text: string) => options.onStderr(text))
 
   let terminated: Terminated | null = null
+  // Tracks an in-flight Windows taskkill so quit's kill() does not spawn a duplicate concurrent one.
+  let taskkilling: Promise<void> | null = null
   // What a stop that did not end the agent reports: the last step it took, or the one that failed.
   let failure = 'did not exit after SIGKILL'
   // It still runs after EOF, so its tree goes as a whole, found while the links to it hold.
   const endTree = async (pid: number, tools: ToolOptions): Promise<void> => {
     if (platform === 'win32') {
       options.onEvent?.('taskkill')
-      const ended = await control.taskkill([pid], tools).then(
-        () => true,
-        (error: unknown) => {
-          options.onEvent?.('taskkill failed', (error as Error).message)
-          failure = `taskkill failed: ${(error as Error).message}`
-          return false
-        },
-      )
+      let ended = true
+      const run = control.taskkill([pid], tools).catch((error: unknown) => {
+        ended = false
+        options.onEvent?.('taskkill failed', (error as Error).message)
+        failure = `taskkill failed: ${(error as Error).message}`
+      })
+      taskkilling = run
+      try {
+        await run
+      } finally {
+        if (taskkilling === run) taskkilling = null
+      }
       if (ended) failure = 'did not exit after taskkill'
       // A quit leaves what a taskkill that gave up was ending to the reap, which tries again.
       if (ended || !tools.quitting) await waitForExit(exited, timings.termMs)
@@ -181,10 +187,16 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
   const kill = async (): Promise<void> => {
     if (hasExited || !child.pid) return
     if (platform === 'win32') {
-      options.onEvent?.('taskkill')
-      void control.taskkill([child.pid], { quitting: true }).catch((error: unknown) => {
-        options.onEvent?.('taskkill failed', (error as Error).message)
-      })
+      if (!taskkilling) {
+        options.onEvent?.('taskkill')
+        const run = control.taskkill([child.pid], { quitting: true }).catch((error: unknown) => {
+          options.onEvent?.('taskkill failed', (error as Error).message)
+        })
+        taskkilling = run
+        void run.finally(() => {
+          if (taskkilling === run) taskkilling = null
+        })
+      }
     } else {
       options.onEvent?.('SIGKILL')
       if (terminated) killSurvivors(control, terminated)

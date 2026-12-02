@@ -547,4 +547,139 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       error: { code: -32600 },
     })
   })
+
+  it('isolates concurrent session/new, session/load, and overlapping prompts for single-session adapters (issue #3427)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-cb-')))
+    dirs.push(dir)
+    const singleSessionChild = path.join(dir, 'single-session-adapter.mjs')
+    // Mimics CodeBuddy Code's per-connection singleton admission slot and single active prompt:
+    // any second session/new or session/load in the same process fails immediately, and a second
+    // prompt while one is running fails immediately.
+    await writeFile(
+      singleSessionChild,
+      `
+import { createInterface } from 'node:readline'
+let admitted = false
+let activeSession = null
+let prompting = false
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new' || message.method === 'session/load') {
+    if (admitted) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32603, message: 'session admission overwritten in same process' },
+      }) + '\\n')
+      return
+    }
+    admitted = true
+    const sessionId = message.method === 'session/load'
+      ? message.params.sessionId
+      : 'new-' + process.pid
+    activeSession = sessionId
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: message.method === 'session/new' ? { sessionId, pid: process.pid } : { pid: process.pid },
+      }) + '\\n')
+    }, 30)
+    return
+  }
+  if (message.method === 'session/prompt') {
+    if (prompting || message.params.sessionId !== activeSession) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32603, message: 'prompt collided on shared process' },
+      }) + '\\n')
+      return
+    }
+    prompting = true
+    setTimeout(() => {
+      prompting = false
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: { stopReason: 'end_turn', pid: process.pid, sessionId: activeSession },
+      }) + '\\n')
+    }, 60)
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+    )
+
+    const router = spawn(process.execPath, [ROUTER, process.execPath, singleSessionChild], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    let next = 1
+    const send = (method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const id = next++
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    const init = await send('initialize', { protocolVersion: 1 })
+    expect(
+      (init.result as { agentCapabilities?: { sessionCapabilities?: { close?: unknown } } })
+        .agentCapabilities?.sessionCapabilities?.close,
+    ).toEqual({})
+
+    // Fire session/new and session/load concurrently (matching the 2 ms gap in issue #3427).
+    const [created, loaded] = await Promise.all([
+      send('session/new', { cwd: dir, mcpServers: [] }),
+      send('session/load', { sessionId: 'existing-session', cwd: dir, mcpServers: [] }),
+    ])
+    expect(created.error).toBeUndefined()
+    expect(loaded.error).toBeUndefined()
+    const createdResult = created.result as { sessionId: string; pid: number }
+    const loadedResult = loaded.result as { pid: number }
+    expect(createdResult.pid).not.toBe(loadedResult.pid)
+
+    // Start a prompt on the loaded session and concurrently open and prompt a third session.
+    const promptA = send('session/prompt', {
+      sessionId: 'existing-session',
+      prompt: [{ type: 'text', text: 'first' }],
+    })
+    const third = await send('session/new', { cwd: dir, mcpServers: [] })
+    expect(third.error).toBeUndefined()
+    const thirdResult = third.result as { sessionId: string; pid: number }
+    expect(thirdResult.pid).not.toBe(loadedResult.pid)
+    const promptB = send('session/prompt', {
+      sessionId: thirdResult.sessionId,
+      prompt: [{ type: 'text', text: 'second' }],
+    })
+
+    const [resA, resB] = await Promise.all([promptA, promptB])
+    expect(resA.error).toBeUndefined()
+    expect(resB.error).toBeUndefined()
+    expect(resA.result).toMatchObject({ stopReason: 'end_turn', sessionId: 'existing-session' })
+    expect(resB.result).toMatchObject({ stopReason: 'end_turn', sessionId: thirdResult.sessionId })
+  })
 })

@@ -127,8 +127,16 @@ export function toolLimits(platform: Platform): ToolLimits {
     taskkillMs: 10_000,
     // A CIM query takes 250 to 450 ms on windows-latest, `ps` 10 to 50 ms.
     quitListMs: platform === 'win32' ? 1_500 : 1_000,
-    quitTaskkillMs: 500,
+    // `taskkill /T /F` on a Windows process tree routinely exceeds 500 ms; quitStopMs (3.5 s) and
+    // KILL_WAIT_MS (0.5 s) still bound the overall quit window within main's 6 s shutdown budget.
+    quitTaskkillMs: platform === 'win32' ? 1_500 : 500,
   }
+}
+
+/** Full path to Windows `taskkill.exe` under `SystemRoot`, falling back to PATH lookup. */
+function windowsTaskkill(): string {
+  const root = process.env.SystemRoot
+  return root ? path.win32.join(root, 'System32', 'taskkill.exe') : 'taskkill'
 }
 
 /** Runs a tool to its end. Past `timeoutMs` it is killed, and the run fails with `ETIMEDOUT`. */
@@ -235,11 +243,12 @@ export function processControl(
     kill: (target, signal) => process.kill(target, signal),
     async taskkill(pids, { quitting = false } = {}) {
       const limitMs = quitting ? limits.quitTaskkillMs : limits.taskkillMs
+      const file = platform === 'win32' ? windowsTaskkill() : 'taskkill'
       // taskkill takes many /PID arguments; a long list is split to stay well under the command line limit.
       for (let i = 0; i < pids.length; i += 64) {
         const args = ['/T', '/F', ...pids.slice(i, i + 64).flatMap((pid) => ['/PID', String(pid)])]
         // It exits with an error for a pid that is already gone.
-        await run('taskkill', args, limitMs).catch((error: NodeJS.ErrnoException) => {
+        await run(file, args, limitMs).catch((error: NodeJS.ErrnoException) => {
           if (error.code === 'ETIMEDOUT') throw error
         })
       }
