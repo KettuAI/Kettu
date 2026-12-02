@@ -13,6 +13,7 @@ import type {
 } from '@shared/agent-host'
 import { harnessOf, START_MODE_CHARS } from '@shared/agents'
 import { longer } from '@shared/artifacts'
+import { botProjectBasename, normalizeBotProjectPath, type BotHostTarget } from '@shared/bots'
 import type {
   HostBridgeTarget,
   RemoteAgentCatalogEntry,
@@ -216,6 +217,8 @@ export interface SessionToolsDeps {
   dispatcher?: SessionDispatcher
   /** 返回 Bot 主对话或工作会话所属的 Bot ID，普通会话返回 null。 */
   botIdOfSession?(sessionId: string): string | null
+  /** Lists authorized computers, projects, and extra folders for a Bot main session. */
+  botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
   botDispatch?(params: {
     botId: string
@@ -1320,7 +1323,7 @@ export class SessionTools {
     switch (name) {
       case LIST_TARGETS_TOOL:
         args(input, [])
-        return this.listTargets()
+        return this.listTargets(caller)
       case 'list_agents':
         return this.listAgents(caller, args(input, ['agent', 'host']))
       case 'list_sessions':
@@ -1401,8 +1404,68 @@ export class SessionTools {
     return session
   }
 
-  /** 列出本机与所有已配对远程主机、项目、可用 Agent 与负载。 */
-  private async listTargets(): Promise<CallToolResult> {
+  /** Lists local and paired remote computers with projects (and extra folders for Bot main sessions). */
+  private async listTargets(caller: Caller): Promise<CallToolResult> {
+    const callerInfo = this.deps.info(caller.sessionId)
+    const botMainId =
+      callerInfo?.origin === 'bot_main' && this.deps.botIdOfSession && this.deps.botTargets
+        ? this.deps.botIdOfSession(caller.sessionId)
+        : null
+    if (botMainId && this.deps.botTargets) {
+      const botTargets = await this.deps.botTargets(botMainId, caller.sessionId)
+      const structured = botTargets.map((t) => ({
+        host_id: t.hostId,
+        name: t.name,
+        platform: t.platform,
+        online: t.online,
+        self: t.self,
+        working_sessions: t.load?.workingSessions ?? null,
+        projects: t.projects,
+        ...(t.extraFolders && t.extraFolders.length > 0
+          ? {
+              extra_folders: t.extraFolders.map((f) => ({
+                path: f.path,
+                name: f.name ?? botProjectBasename(f.path, t.platform),
+                access: f.access,
+              })),
+            }
+          : {}),
+        agents: t.agents.map((a) => ({
+          id: a.id,
+          name: a.name,
+          status: a.ready ? 'ready' : 'unavailable',
+        })),
+      }))
+      const lines = botTargets.map((t) => {
+        const idLabel = t.hostId ?? 'local'
+        const tag = t.self ? 'this computer' : 'paired remote'
+        const load = t.load ? `, working: ${t.load.workingSessions}` : ''
+        const projects =
+          t.projects.length > 0
+            ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ')
+            : '(none)'
+        const extraLine =
+          t.extraFolders && t.extraFolders.length > 0
+            ? `\n  extra_folders: ${t.extraFolders
+                .map(
+                  (f) =>
+                    `${f.name ?? botProjectBasename(f.path, t.platform)} (${f.path}, ${f.access === 'write' ? 'read-write' : 'read-only'})`,
+                )
+                .join(', ')}`
+            : ''
+        const agents =
+          t.agents.length > 0
+            ? t.agents.map((a) => `${a.id}${a.ready ? '' : ' [not ready]'}`).join(', ')
+            : '(none)'
+        return (
+          `- ${t.name} [host: ${idLabel}, ${tag}, ${t.platform}, ${t.online ? 'online' : 'offline'}${load}]\n` +
+          `  projects: ${projects}${extraLine}\n` +
+          `  agents: ${agents}`
+        )
+      })
+      return result(lines.join('\n') || '(none)', { targets: structured })
+    }
+
     let targets: HostBridgeTarget[]
     if (this.deps.dispatcher) {
       targets = await this.deps.dispatcher.listTargets()
@@ -2326,7 +2389,36 @@ export class SessionTools {
       throw new SessionToolError('not_allowed', 'Target discovery is unavailable.')
     }
     let projectPath: string
-    if (this.deps.dispatcher) {
+    let matchedExtraFolder: string | null = null
+    if (
+      typeof params.projectParam === 'string' &&
+      params.projectParam.trim() !== '' &&
+      this.deps.botTargets
+    ) {
+      const cleanParam = params.projectParam.trim()
+      const botTargets = await this.deps.botTargets(botId, caller.sessionId)
+      const hostEntry = botTargets.find((h) => h.hostId === targetHost.hostId)
+      if (hostEntry?.extraFolders && hostEntry.extraFolders.length > 0) {
+        const wantKey = normalizeBotProjectPath(cleanParam, hostEntry.platform)
+        const lower = cleanParam.toLowerCase()
+        const exactExtra = hostEntry.extraFolders.find(
+          (f) => normalizeBotProjectPath(f.path, hostEntry.platform) === wantKey,
+        )
+        const byNameExtra =
+          exactExtra ??
+          hostEntry.extraFolders.find((f) => {
+            const label = f.name ?? botProjectBasename(f.path, hostEntry.platform)
+            return (
+              label.toLowerCase() === lower ||
+              botProjectBasename(f.path, hostEntry.platform).toLowerCase() === lower
+            )
+          })
+        if (byNameExtra) matchedExtraFolder = byNameExtra.path
+      }
+    }
+    if (matchedExtraFolder !== null) {
+      projectPath = matchedExtraFolder
+    } else if (this.deps.dispatcher) {
       try {
         const resolved = this.deps.dispatcher.resolveProject(targetHost, params.projectParam, null)
         if (!resolved.path) {

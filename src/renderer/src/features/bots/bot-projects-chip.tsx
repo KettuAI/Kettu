@@ -8,17 +8,21 @@ import {
   Alert02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
+  Cancel01Icon,
   ComputerIcon,
   Folder01Icon,
   LaptopIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  botProjectBasename,
+  countAuthorizedExtraFolders,
   effectiveAuthorizedHosts,
   filterAuthorizedTargets,
   listUnassignedHosts,
   normalizeBotProjectPath,
   type BotAuthorizedHost,
+  type BotFolderAccess,
   type BotView,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
@@ -55,6 +59,10 @@ export function BotProjectsChip({ bot, className }: { bot: BotView; className?: 
   const unassignedHosts = useMemo(() => listUnassignedHosts(bot, targets), [bot, targets])
 
   const hostCount = authorizedHosts.length
+  const extraFolderCount = useMemo(
+    () => countAuthorizedExtraFolders(authorizedHosts),
+    [authorizedHosts],
+  )
   const projectCount = useMemo(() => {
     if (authorizedTargets.length > 0) {
       return authorizedTargets.reduce((sum, h) => sum + h.projects.length, 0)
@@ -74,13 +82,28 @@ export function BotProjectsChip({ bot, className }: { bot: BotView; className?: 
 
   const label = isEmpty
     ? t('projectsChip.empty')
-    : hostCount === 1 && projectCount === 1
-      ? t('projectsChip.summarySingle')
-      : hostCount === 1
-        ? t('projectsChip.summaryOneHost', { projects: projectCount })
-        : projectCount === 1
-          ? t('projectsChip.summaryOneProject', { hosts: hostCount })
-          : t('projectsChip.summary', { hosts: hostCount, projects: projectCount })
+    : extraFolderCount > 0
+      ? projectCount === 0
+        ? hostCount === 1
+          ? t('projectsChip.summaryOneHostFoldersOnly', { folders: extraFolderCount })
+          : t('projectsChip.summaryFoldersOnly', { hosts: hostCount, folders: extraFolderCount })
+        : hostCount === 1
+          ? t('projectsChip.summaryOneHostWithFolders', {
+              projects: projectCount,
+              folders: extraFolderCount,
+            })
+          : t('projectsChip.summaryWithFolders', {
+              hosts: hostCount,
+              projects: projectCount,
+              folders: extraFolderCount,
+            })
+      : hostCount === 1 && projectCount === 1
+        ? t('projectsChip.summarySingle')
+        : hostCount === 1
+          ? t('projectsChip.summaryOneHost', { projects: projectCount })
+          : projectCount === 1
+            ? t('projectsChip.summaryOneProject', { hosts: hostCount })
+            : t('projectsChip.summary', { hosts: hostCount, projects: projectCount })
 
   const commitAuthorizedHosts = async (nextHosts: BotAuthorizedHost[]) => {
     setSaving(true)
@@ -113,6 +136,49 @@ export function BotProjectsChip({ bot, className }: { bot: BotView; className?: 
     void commitAuthorizedHosts(nextHosts)
   }
 
+  const handleToggleExtraFolderAccess = (
+    hostId: string | null,
+    folderPath: string,
+    currentAccess: BotFolderAccess,
+    platform: Platform,
+  ) => {
+    const wantKey = normalizeBotProjectPath(folderPath, platform)
+    const nextAccess: BotFolderAccess = currentAccess === 'read' ? 'write' : 'read'
+    const nextHosts = authorizedHosts.map((entry) => {
+      if (entry.hostId !== hostId || !entry.extraFolders) return entry
+      return {
+        ...entry,
+        extraFolders: entry.extraFolders.map((folder) =>
+          normalizeBotProjectPath(folder.path, platform) === wantKey
+            ? { ...folder, access: nextAccess }
+            : folder,
+        ),
+      }
+    })
+    void commitAuthorizedHosts(nextHosts)
+  }
+
+  const handleRevokeExtraFolder = (
+    hostId: string | null,
+    folderPath: string,
+    platform: Platform,
+  ) => {
+    const wantKey = normalizeBotProjectPath(folderPath, platform)
+    const nextHosts = authorizedHosts.map((entry) => {
+      if (entry.hostId !== hostId || !entry.extraFolders) return entry
+      const remaining = entry.extraFolders.filter(
+        (folder) => normalizeBotProjectPath(folder.path, platform) !== wantKey,
+      )
+      if (remaining.length === 0) {
+        const copy = { ...entry }
+        delete copy.extraFolders
+        return copy
+      }
+      return { ...entry, extraFolders: remaining }
+    })
+    void commitAuthorizedHosts(nextHosts)
+  }
+
   const unassignedNames = unassignedHosts.map((h) => h.name).join(', ')
 
   return (
@@ -124,7 +190,7 @@ export function BotProjectsChip({ bot, className }: { bot: BotView; className?: 
             aria-label={t('projectsChip.title')}
             title={t('projectsChip.title')}
             className={cn(
-              'inline-flex h-7 max-w-[220px] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium transition-colors hover:bg-(--bg-hover) focus-visible:outline-none data-[popup-open]:bg-(--bg-hover)',
+              'inline-flex h-7 max-w-[260px] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium transition-colors hover:bg-(--bg-hover) focus-visible:outline-none data-[popup-open]:bg-(--bg-hover)',
               isEmpty
                 ? 'text-(--warning) hover:text-(--warning)'
                 : 'text-secondary hover:text-primary data-[popup-open]:text-primary',
@@ -203,6 +269,13 @@ export function BotProjectsChip({ bot, className }: { bot: BotView; className?: 
                           ? t('projectsChip.allProjects')
                           : t('projectsChip.selectedProjects', { count: entry.projects.length })}
                       </span>
+                      {(entry.extraFolders?.length ?? 0) > 0 && (
+                        <span className="shrink-0 rounded bg-(--bg-subtle) px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+                          {t('projectsChip.extraFoldersBadge', {
+                            count: entry.extraFolders!.length,
+                          })}
+                        </span>
+                      )}
                       {!online && (
                         <span className="shrink-0 text-[10.5px] text-(--warning)">
                           {t('work.offline')}
@@ -272,6 +345,74 @@ export function BotProjectsChip({ bot, className }: { bot: BotView; className?: 
                         ))}
                       </div>
                     ) : null}
+
+                    {entry.extraFolders && entry.extraFolders.length > 0 && (
+                      <div className="mt-1 border-t border-(--border-subtle) pt-1">
+                        <div className="flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-medium text-tertiary">
+                          <Glyph icon={Folder01Icon} size={11} className="shrink-0" />
+                          <span>{t('projectsChip.extraFoldersTitle')}</span>
+                        </div>
+                        {entry.extraFolders.map((folder) => {
+                          const folderLabel =
+                            folder.name ?? botProjectBasename(folder.path, platform)
+                          return (
+                            <div
+                              key={folder.path}
+                              className={cn(
+                                'flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-(--bg-hover)',
+                                saving && 'pointer-events-none opacity-65',
+                              )}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[12px] font-medium text-primary">
+                                  {folderLabel}
+                                </div>
+                                <div
+                                  title={folder.path}
+                                  className="truncate font-mono text-[10.5px] text-tertiary"
+                                >
+                                  {folder.path}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() =>
+                                  handleToggleExtraFolderAccess(
+                                    entry.hostId,
+                                    folder.path,
+                                    folder.access,
+                                    platform,
+                                  )
+                                }
+                                className={cn(
+                                  'shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                                  folder.access === 'write'
+                                    ? 'bg-(--control-on-tint) text-(--control-on)'
+                                    : 'bg-(--bg-subtle) text-secondary hover:text-primary',
+                                )}
+                              >
+                                {folder.access === 'write'
+                                  ? t('projectsChip.folderReadWrite')
+                                  : t('projectsChip.folderReadOnly')}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                aria-label={`${t('projectsChip.revokeFolder')} ${folderLabel}`}
+                                title={t('projectsChip.revokeFolder')}
+                                onClick={() =>
+                                  handleRevokeExtraFolder(entry.hostId, folder.path, platform)
+                                }
+                                className="grid size-5 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-(--danger-tint) hover:text-(--danger)"
+                              >
+                                <Glyph icon={Cancel01Icon} size={11.5} />
+                              </button>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
                 )
               })}

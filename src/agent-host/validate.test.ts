@@ -3328,4 +3328,109 @@ describe('worktree requests', () => {
       }),
     )
   })
+
+  it('validates bots.checkFolder, authorizedHosts extraFolders, and sessions.create registerProject (#3472)', () => {
+    expect(posix['bots.checkFolder']({ hostId: null, path: '/Users/dev/docs' })).toEqual({
+      hostId: null,
+      path: '/Users/dev/docs',
+    })
+    expect(
+      posix['bots.checkFolder']({ hostId: 'host-linux', path: '~/data/reports', extra: 1 }),
+    ).toEqual({
+      hostId: 'host-linux',
+      path: '~/data/reports',
+    })
+    rejects(() => posix['bots.checkFolder']({ hostId: null, path: '' }))
+    rejects(() => posix['bots.checkFolder']({ hostId: null, path: '   ' }))
+    rejects(() => posix['bots.checkFolder']({ hostId: null, path: '/Users/dev/\0bad' }))
+    rejects(() => posix['bots.checkFolder']({ hostId: 123, path: '/Users/dev/docs' }))
+    rejects(() => posix['bots.checkFolder']({ hostId: null }))
+
+    const created = posix['bots.create']({
+      name: 'Docs Bot',
+      handle: 'docs',
+      agentId: 'codex',
+      authorizedHosts: [
+        {
+          hostId: null,
+          projectMode: 'selected_projects',
+          projects: [],
+          extraFolders: [
+            { path: '/Users/dev/notes', name: 'notes', access: 'read' },
+            { path: '/Users/dev/output', access: 'write' },
+          ],
+        },
+      ],
+    })
+    expect(created.authorizedHosts?.[0]?.extraFolders).toEqual([
+      { path: '/Users/dev/notes', name: 'notes', access: 'read' },
+      { path: '/Users/dev/output', access: 'write' },
+    ])
+
+    // Rejects missing/invalid access levels, non-arrays, and oversized extraFolders lists.
+    rejects(() =>
+      posix['bots.create']({
+        name: 'Docs Bot',
+        handle: 'docs',
+        agentId: 'codex',
+        authorizedHosts: [
+          {
+            hostId: null,
+            projectMode: 'selected_projects',
+            projects: [],
+            extraFolders: [{ path: '/Users/dev/missing-access' }],
+          },
+        ],
+      }),
+    )
+    rejects(() =>
+      posix['bots.create']({
+        name: 'Docs Bot',
+        handle: 'docs',
+        agentId: 'codex',
+        authorizedHosts: [
+          {
+            hostId: null,
+            projectMode: 'selected_projects',
+            projects: [],
+            extraFolders: [{ path: '/Users/dev/notes', access: 'admin' }],
+          },
+        ],
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: {
+          authorizedHosts: [
+            {
+              hostId: null,
+              projectMode: 'selected_projects',
+              projects: [],
+              extraFolders: Array.from({ length: 51 }, (_, i) => ({
+                path: `/Users/dev/f-${i}`,
+                access: 'read',
+              })),
+            },
+          ],
+        },
+      }),
+    )
+
+    // sessions.create accepts optional boolean registerProject and rejects non-booleans.
+    expect(
+      posix['sessions.create']({
+        agentId: 'claude-code',
+        projectPath: '/Users/dev/notes',
+        registerProject: false,
+      }),
+    ).toMatchObject({ registerProject: false })
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'claude-code',
+        projectPath: '/Users/dev/notes',
+        registerProject: 'false',
+      }),
+    )
+  })
 })

@@ -262,6 +262,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.uploadAvatar': HOST_MS,
   'bots.readAvatar': HOST_MS,
   'bots.listTargets': HOST_MS,
+  'bots.checkFolder': HOST_MS,
   'bots.handoff': AGENT_MS,
   'bots.detachSession': HOST_MS,
   'bots.channelsList': HOST_MS,

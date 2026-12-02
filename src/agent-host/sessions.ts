@@ -5034,6 +5034,8 @@ export class SessionManager {
     /** Optional extra config options (e.g. resolved speed tier). */
     options?: Record<string, string | boolean>
     worktree: boolean
+    /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
+    registerProject?: boolean
     bot: BotSessionRef
   }): Promise<{ sessionId: string; branch: string | null }> {
     const { agents, projects, scratch } = this.deps
@@ -5042,7 +5044,9 @@ export class SessionManager {
     }
     agents.assertEnabled(params.agentId)
     const projectPath = await projects.resolveDirectory(params.projectPath)
-    if (!scratch.contains(projectPath)) await projects.add(projectPath)
+    if (!scratch.contains(projectPath) && params.registerProject !== false) {
+      await projects.add(projectPath)
+    }
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (params.worktree && !scratch.contains(projectPath) && this.deps.worktrees) {
@@ -8418,6 +8422,8 @@ export class SessionManager {
       permissionMode?: WorkflowPermissionMode | null
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
+      /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
+      registerProject?: boolean
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
       remoteStartedBy?: RemoteStarterRef
     },
@@ -8476,7 +8482,9 @@ export class SessionManager {
         throw invalidParams(t('session.subSessionProject'))
       }
     }
-    if (!scratch.contains(projectPath)) await projects.add(projectPath)
+    if (!scratch.contains(projectPath) && params.registerProject !== false) {
+      await projects.add(projectPath)
+    }
     const projectOwner =
       params.parentId !== undefined
         ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
