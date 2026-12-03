@@ -1,5 +1,24 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { DragDropProvider, type DragEndEvent } from '@dnd-kit/react'
+import { isSortable, useSortable } from '@dnd-kit/react/sortable'
+import {
+  Add01Icon,
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  Copy01Icon,
+  Delete02Icon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { tabSensors } from '@renderer/components/tab-sensors'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from '@renderer/components/ui/context-menu'
 import { useHostHas } from '@renderer/lib/host-features'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { usePartThumbnail } from './thumbnails'
@@ -47,10 +66,19 @@ export function SlideThumb({
   )
 }
 
+/** What the rail does with the deck in Edit; slides count from 1. */
+export interface RailEditing {
+  onAdd: (after: number) => void
+  onCopy: (slide: number) => void
+  onRemove: (slide: number) => void
+  onMove: (slide: number, to: number) => void
+}
+
 /**
  * A deck's slides, numbered, with their pictures, the one on screen picked out and the changed ones
  * dotted: a rail along the stage's left edge, or a strip under the slide where the viewer is
- * narrow. A slide goes to its slide.
+ * narrow. A slide goes to its slide. In Edit the slides are dragged into another order, and added,
+ * copied and removed from a slide's menu, Delete or the button after the last one.
  */
 export function SlidesRail({
   artifactId,
@@ -60,6 +88,7 @@ export function SlidesRail({
   layout,
   onPick,
   writing,
+  editing = null,
   style,
 }: {
   artifactId: string
@@ -71,10 +100,17 @@ export function SlidesRail({
   onPick: (slide: number) => void
   /** The slides an agent is writing, by number, and its mark. */
   writing?: { slides: readonly number[]; mark: ReactNode } | null
+  editing?: RailEditing | null
   style?: CSSProperties
 }) {
   const { t } = useTranslation('artifacts')
   const list = useRef<HTMLDivElement>(null)
+  // A move shows at once; the deck's next version brings the same order.
+  const [moved, setMoved] = useState<{ version: number; order: number[] } | null>(null)
+  const order =
+    moved && moved.version === deck.version ? moved.order : deck.slides.map((s) => s.number)
+  // A drag let go outside the list puts the slides back where they were.
+  const [drawn, setDrawn] = useState(0)
 
   // Scrolls the list alone, never the stage it lies on.
   useEffect(() => {
@@ -100,43 +136,181 @@ export function SlidesRail({
     })
   }, [current, layout])
 
+  const dragEnded = (event: DragEndEvent) => {
+    if (event.canceled || !editing) return
+    const source = event.operation.source ?? null
+    if (!isSortable(source)) return
+    const slide = Number(String(source.id).slice(1))
+    if (source.index === source.initialIndex) {
+      // A press held long enough to pick a slide up and let go where it was is a click.
+      if (event.nativeEvent?.type.startsWith('pointer')) onPick(slide)
+      return
+    }
+    const box = list.current?.getBoundingClientRect()
+    const { current: at } = event.operation.position
+    if (!box || at.x < box.left || at.x > box.right || at.y < box.top || at.y > box.bottom) {
+      setDrawn((n) => n + 1)
+      return
+    }
+    setMoved({
+      version: deck.version,
+      order: order.toSpliced(source.initialIndex, 1).toSpliced(source.index, 0, slide),
+    })
+    editing.onMove(source.initialIndex + 1, source.index + 1)
+  }
+
+  const count = deck.slides.length
   return (
     <div
       ref={list}
       className="adk-rail"
       data-layout={layout}
+      data-editing={editing ? '' : undefined}
       role="listbox"
       aria-label={t('deck.slides')}
       aria-orientation={layout === 'strip' ? 'horizontal' : 'vertical'}
       style={{ '--adk-ratio': `${deck.width} / ${deck.height}`, ...style } as CSSProperties}
     >
-      {deck.slides.map((slide) => {
-        const on = slide.number === current
-        const held = !!writing?.slides.includes(slide.number)
-        return (
-          <button
-            key={slide.number}
-            type="button"
-            role="option"
-            aria-selected={on}
-            title={slideName(slide)}
-            className="adk-rail__item"
-            data-slide={slide.number}
-            data-changed={changed.has(slide.number) || undefined}
-            onClick={() => onPick(slide.number)}
-          >
-            {layout === 'rail' && <span className="adk-rail__n">{slide.number}</span>}
-            <span className="adk-rail__th">
-              <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
-            </span>
-            {held && writing && (
-              <span className="adk-rail__writer" aria-label={t('viewer.writing.row')}>
-                {writing.mark}
-              </span>
-            )}
-          </button>
-        )
-      })}
+      <DragDropProvider key={drawn} sensors={tabSensors} onDragEnd={dragEnded}>
+        {order.map((number, i) => {
+          const slide = deck.slides[number - 1]
+          if (!slide) return null
+          const place = i + 1
+          return (
+            <RailItem
+              key={number}
+              artifactId={artifactId}
+              deck={deck}
+              slide={slide}
+              place={place}
+              index={i}
+              count={count}
+              layout={layout}
+              on={place === current}
+              changed={changed.has(place)}
+              held={!!writing?.slides.includes(place)}
+              mark={writing?.mark}
+              editing={editing}
+              onPick={() => onPick(place)}
+            />
+          )
+        })}
+      </DragDropProvider>
+      {editing && (
+        <button
+          type="button"
+          className="adk-rail__add"
+          title={t('deck.edit.add')}
+          aria-label={t('deck.edit.add')}
+          onClick={() => editing.onAdd(count)}
+        >
+          <HugeiconsIcon icon={Add01Icon} size={15} strokeWidth={1.9} />
+          {layout === 'rail' && <span>{t('deck.edit.addShort')}</span>}
+        </button>
+      )}
     </div>
+  )
+}
+
+function RailItem({
+  artifactId,
+  deck,
+  slide,
+  place,
+  index,
+  count,
+  layout,
+  on,
+  changed,
+  held,
+  mark,
+  editing,
+  onPick,
+}: {
+  artifactId: string
+  deck: DeckOutline
+  slide: DeckSlide
+  /** Where it stands, from 1, which a move in flight may have changed. */
+  place: number
+  index: number
+  count: number
+  layout: 'rail' | 'strip'
+  on: boolean
+  changed: boolean
+  held: boolean
+  mark: ReactNode
+  editing: RailEditing | null
+  onPick: () => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const { ref, isDragging } = useSortable({
+    id: `s${slide.number}`,
+    index,
+    disabled: !editing,
+  })
+  const button = (
+    <button
+      ref={ref}
+      type="button"
+      role="option"
+      aria-selected={on}
+      title={slideName(slide)}
+      className="adk-rail__item"
+      data-slide={place}
+      data-changed={changed || undefined}
+      data-dragging={isDragging || undefined}
+      onClick={onPick}
+      onKeyDown={(event) => {
+        if (!editing || (event.key !== 'Delete' && event.key !== 'Backspace') || count <= 1) return
+        event.preventDefault()
+        event.stopPropagation()
+        editing.onRemove(place)
+      }}
+    >
+      {layout === 'rail' && <span className="adk-rail__n">{place}</span>}
+      <span className="adk-rail__th">
+        <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+      </span>
+      {held && (
+        <span className="adk-rail__writer" aria-label={t('viewer.writing.row')}>
+          {mark}
+        </span>
+      )}
+    </button>
+  )
+  if (!editing) return button
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger render={button} />
+      <ContextMenuContent>
+        <ContextMenuItem onClick={() => editing.onAdd(place)}>
+          <HugeiconsIcon icon={Add01Icon} strokeWidth={1.9} />
+          {t('deck.edit.add')}
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => editing.onCopy(place)}>
+          <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.9} />
+          {t('deck.edit.copy')}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem disabled={place <= 1} onClick={() => editing.onMove(place, place - 1)}>
+          <HugeiconsIcon icon={ArrowUp01Icon} strokeWidth={1.9} />
+          {t('deck.edit.up')}
+        </ContextMenuItem>
+        <ContextMenuItem disabled={place >= count} onClick={() => editing.onMove(place, place + 1)}>
+          <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.9} />
+          {t('deck.edit.down')}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          variant="destructive"
+          disabled={count <= 1}
+          onClick={() => editing.onRemove(place)}
+        >
+          <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.9} />
+          {t('deck.edit.remove')}
+          <ContextMenuShortcut>⌫</ContextMenuShortcut>
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }

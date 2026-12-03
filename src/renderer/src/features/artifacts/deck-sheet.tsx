@@ -10,13 +10,22 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  CircleIcon,
   Comment01Icon,
   GridViewIcon,
+  Image01Icon,
+  LayoutTable01Icon,
   MoreHorizontalIcon,
   Note01Icon,
   PlayIcon,
+  ShapesIcon,
+  SolidLine01Icon,
+  RectangularIcon,
+  SquareIcon,
+  TextFontIcon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -25,8 +34,11 @@ import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import {
   DECK_NOTES_CHARS,
+  DECK_PICTURE_BYTES,
   DECK_TRACKED,
   type DeckBox,
+  type DeckEdit,
+  type DeckInsert,
   type DeckReport,
   type DeckState,
   type DeckTrack,
@@ -34,6 +46,7 @@ import {
 import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
+import { toast } from '@renderer/components/ui/toast'
 import { ArtifactIframe } from './artifact-iframe'
 import { jsonWords, jsonWordsSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
@@ -65,7 +78,7 @@ import { FrameLink } from './frame-link'
 import { isEditable } from './keys'
 import { Waiting } from './page-frame'
 import type { SheetAgent } from './page-sheet'
-import { SlidesRail, SlideThumb } from './slides-card'
+import { SlidesRail, SlideThumb, type RailEditing } from './slides-card'
 import { pageUrl, type ShownVersion } from './use-artifact'
 import { slideAnchor, slideName, type DeckOutline } from './use-deck'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
@@ -624,6 +637,61 @@ export function DeckSheet({
     return () => link.dispose()
   }, [link])
 
+  // Edit builds the deck up by hand: the frame makes each change and saves it as a version, and the
+  // slide it leaves shows at once.
+  const editable = mode === 'edit' && latest && !grid && !!deck
+  const sendEdit = useCallback(
+    (edit: DeckEdit) => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-edit', edit }),
+    [link],
+  )
+  const railEditing = useMemo<RailEditing | null>(
+    () =>
+      editable
+        ? {
+            onAdd: (after) => {
+              sendEdit({ op: 'add-slide', after })
+              setDeckSlide(id, after + 1)
+            },
+            onCopy: (n) => {
+              sendEdit({ op: 'copy-slide', slide: n })
+              setDeckSlide(id, n + 1)
+            },
+            onRemove: (n) => {
+              if (count <= 1) return
+              sendEdit({ op: 'remove-slide', slide: n })
+              if (n < current || (n === current && n === count)) setDeckSlide(id, current - 1)
+            },
+            onMove: (n, to) => {
+              sendEdit({ op: 'move-slide', slide: n, to })
+              const at =
+                n === current
+                  ? to
+                  : n < current && to >= current
+                    ? current - 1
+                    : n > current && to <= current
+                      ? current + 1
+                      : current
+              if (at !== current) setDeckSlide(id, at)
+            },
+          }
+        : null,
+    [editable, sendEdit, id, count, current],
+  )
+  const picker = useRef<HTMLInputElement>(null)
+  const insert = useCallback(
+    (what: DeckInsert) => sendEdit({ op: 'insert', slide: current, insert: what }),
+    [sendEdit, current],
+  )
+  const onPicture = async (file: File | undefined) => {
+    if (!file) return
+    if (file.size > DECK_PICTURE_BYTES) {
+      toast(t('deck.edit.pictureTooLarge'), undefined, { tone: 'warning' })
+      return
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    sendEdit({ op: 'picture', slide: current, bytes })
+  }
+
   // The notes typed under the slide go to the deck after a rest; what is typed stays meanwhile.
   const notesEditable = mode === 'edit' && latest
   const [notesDraft, setNotesDraft] = useState<{ slide: number; text: string } | null>(() => {
@@ -710,6 +778,7 @@ export function DeckSheet({
             layout="rail"
             onPick={openSlide}
             writing={railWriting}
+            editing={railEditing}
             style={{ width: RAIL_W }}
           />
         )}
@@ -865,6 +934,7 @@ export function DeckSheet({
                 layout="strip"
                 onPick={openSlide}
                 writing={railWriting}
+                editing={railEditing}
                 style={{
                   left: SIDE_NARROW,
                   top: place.y + shownH + notesRoom + STRIP_GAP,
@@ -907,6 +977,16 @@ export function DeckSheet({
           />
         )}
         {!(loaded && deck) && <Waiting since={since} id={id} look="card" />}
+        <input
+          ref={picker}
+          type="file"
+          accept="image/png,image/jpeg,image/gif"
+          hidden
+          onChange={(event) => {
+            void onPicture(event.target.files?.[0])
+            event.target.value = ''
+          }}
+        />
       </div>
       {deck && (
         <DeckDock
@@ -929,6 +1009,9 @@ export function DeckSheet({
           onFit={(next) => setViewerState(id, { fit: next })}
           onNotes={() => setDeckNotes(id, !notesOn)}
           onGrid={toggleGrid}
+          inserting={
+            editable ? { onInsert: insert, onPicture: () => picker.current?.click() } : null
+          }
           onAsk={onAsk ? () => onAsk(anchorOf(current, null)) : null}
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'retry' })}
           onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'undo' })}
@@ -1154,6 +1237,7 @@ function DeckDock({
   onFit,
   onNotes,
   onGrid,
+  inserting,
   onAsk,
   onRetry,
   onUndo,
@@ -1173,6 +1257,8 @@ function DeckDock({
   onFit: (fit: FitMode) => void
   onNotes: () => void
   onGrid: () => void
+  /** In Edit, what puts a new element on the slide, which the dock shows in place of the pager. */
+  inserting: { onInsert: (what: DeckInsert) => void; onPicture: () => void } | null
   onAsk: (() => void) | null
   onRetry: () => void
   onUndo: () => void
@@ -1224,6 +1310,91 @@ function DeckDock({
       />
     </>
   )
+
+  if (inserting) {
+    const shapes: MenuItem[] = (
+      [
+        ['rect', RectangularIcon],
+        ['round-rect', SquareIcon],
+        ['ellipse', CircleIcon],
+        ['line', SolidLine01Icon],
+      ] as const
+    ).map(([shape, icon]) => ({
+      label: t(`deck.edit.shapes.${shape}`),
+      icon,
+      onSelect: () => inserting.onInsert(shape),
+    }))
+    const askButton = ask && (
+      <button
+        type="button"
+        title={ask.label}
+        aria-label={ask.label}
+        onClick={onAsk!}
+        className="avs-dock__btn aps-ask"
+      >
+        <span className="aps-ask__mark" aria-hidden>
+          {ask.mark}
+        </span>
+      </button>
+    )
+    return (
+      <ViewerSlot slot="dock">
+        <DockButton
+          label={t('deck.edit.text')}
+          icon={TextFontIcon}
+          onClick={() => inserting.onInsert('text')}
+        />
+        <DockButton
+          label={t('deck.edit.picture')}
+          icon={Image01Icon}
+          onClick={inserting.onPicture}
+        />
+        <Dropdown
+          side="top"
+          align="start"
+          items={shapes}
+          trigger={({ open, toggle }) => (
+            <button
+              type="button"
+              aria-label={t('deck.edit.shape')}
+              title={t('deck.edit.shape')}
+              aria-expanded={open}
+              aria-haspopup="menu"
+              onClick={toggle}
+              className="avs-dock__btn adk-shape-btn"
+            >
+              <Icon icon={ShapesIcon} size={15} />
+              <span className="adk-chev" aria-hidden>
+                <Icon icon={ArrowDown01Icon} size={11} />
+              </span>
+            </button>
+          )}
+        />
+        <DockButton
+          label={t('deck.edit.table')}
+          icon={LayoutTable01Icon}
+          onClick={() => inserting.onInsert('table')}
+        />
+        <DockRule />
+        <DockButton
+          label={t('deck.notes')}
+          icon={words ? undefined : Note01Icon}
+          pressed={notes}
+          onClick={onNotes}
+        >
+          {words ? t('deck.notes') : undefined}
+        </DockButton>
+        {askButton && (
+          <>
+            <DockRule />
+            {askButton}
+          </>
+        )}
+        {saveParts}
+        {compare && <CompareDock compare={compare} />}
+      </ViewerSlot>
+    )
+  }
 
   if (narrow) {
     const more: MenuItem[] = [
