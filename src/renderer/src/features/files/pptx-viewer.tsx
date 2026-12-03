@@ -10,7 +10,7 @@ import { parse } from 'pptxtojson/dist/index.js'
 import { slideSize, type Deck } from '@shared/artifact-slides'
 import { imageInfo } from '@shared/image-info'
 import { OFFICE_PREVIEW_LIMIT } from '@shared/media'
-import { mapPresentation } from '@shared/pptx-deck'
+import { mapPresentation, pptxChartLabels } from '@shared/pptx-deck'
 import { readMedia } from '@renderer/lib/media-bytes'
 import { deckStyle } from '@renderer/viewers/slides/deck'
 import { SlideView } from '@renderer/viewers/slides/slide'
@@ -112,13 +112,12 @@ export default function PptxStage({
         return latest.current(holdsEncryptedPackage(bytes) ? 'encrypted' : 'invalid')
       }
       const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-      const found = await parse(buffer as ArrayBuffer, {
-        imageMode: 'base64',
-        videoMode: 'none',
-        audioMode: 'none',
-      })
+      const [found, labels] = await Promise.all([
+        parse(buffer as ArrayBuffer, { imageMode: 'base64', videoMode: 'none', audioMode: 'none' }),
+        pptxChartLabels(bytes),
+      ])
       if (disposed) return
-      const read = mapPresentation(found)
+      const read = mapPresentation(found, labels)
       const byPath = new Map<string, string>()
       for (const image of read.images) {
         const type = imageInfo(image.data)?.type
