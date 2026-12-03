@@ -761,4 +761,32 @@ describe('AgyBackgroundWait', () => {
     expect(events).toHaveLength(4)
     tracker.stop()
   })
+
+  it('cancels pending settle and fallback timers when an inline warning or error notice arrives', async () => {
+    vi.useFakeTimers()
+    const events: boolean[] = []
+    const tracker = new AgyBackgroundWait({
+      tailReader: async () => ({
+        stepIndex: 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        hasToolCalls: false,
+      }),
+      settleMs: 100,
+      fallbackMs: 300,
+      onWaitingChange: (_id, waiting) => events.push(waiting),
+    })
+
+    tracker.onPromptStart('s-1', 1_000)
+    await vi.advanceTimersByTimeAsync(0)
+    tracker.onUpdate('s-1', msgChunk('Working...'), false)
+    tracker.onUpdate('s-1', usageUpdate(1_200), false)
+    await vi.advanceTimersByTimeAsync(50)
+    // Error notice or inline warning arrives before settleMs expires -> must not enter waiting.
+    tracker.onWarning('s-1')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(events).toEqual([])
+    expect(tracker.isWaiting('s-1')).toBe(false)
+    tracker.stop()
+  })
 })

@@ -191,6 +191,14 @@
       "title": "{{model}} 余额不足",
       "titleNoModel": "{{agent}} 的模型服务商余额不足"
     },
+    "contextOverflow": {
+      "title": "上下文窗口已满",
+      "description": "此会话已达到上下文上限，无法继续推进。请运行 /compact 压缩上下文、切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionNoCompact": "此会话已达到上下文上限，且 {{agent}} 无法自动压缩。请切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionCompactFailed": "此会话已达到上下文上限，自动压缩后仍无足够空间。请切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionWithDetail": "{{guidance}}\n{{detail}}",
+      "compacting": "上下文窗口已达到上限，正在压缩上下文后继续…"
+    },
     "turnFailed": "本轮对话失败",
     "archivedByAgent": "{{agent}} 已归档此会话",
     "notArchivedByAgent": {

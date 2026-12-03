@@ -370,6 +370,12 @@ import {
 } from './project-settings'
 import { HELPER_SETTINGS } from './claude/project-hooks'
 import { REPORTS_PER_DAY, type ReportDraft } from './report-tool'
+import {
+  isCompactCommand,
+  isContextOverflowError,
+  isContextWindowFull,
+  supportsCompactCommand,
+} from './context-overflow'
 import { isOutOfCredit } from './out-of-credit'
 import { planRevision } from './plan-revision'
 import { watchSettings, type PreparedRecords, type WatchTarget } from './prepared'
@@ -994,6 +1000,21 @@ interface Turn {
   markerSuggestion: { text: string | null; status: MarkerSuggestStatus } | null
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
+  /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
+  autoCompact?: {
+    replay?: {
+      content: UserContent[]
+      written: UserContent[]
+      entryId: string | null
+      portId: string | null
+      interSession: boolean
+      userTurn: boolean
+    }
+    chosen?: boolean
+    chosenInterSession?: boolean
+    noticeId?: string | null
+    reason?: string | null
+  }
 }
 
 /** What `sessions.prepare` asks for: the agent and where the session will work. */
@@ -1263,6 +1284,10 @@ interface Live {
   lastCacheSample: CacheSample | null
   /** Whether a compaction completed after the latest baseline turn. */
   compactedSinceBaseline: boolean
+  /** Guard preventing repeated auto-compact loops within one context-overflow episode. */
+  contextOverflowCompactTried: boolean
+  /** Prevents duplicate standalone context-overflow notices within one overflow episode. */
+  contextOverflowNoticeShown: boolean
   /** When its model list was last read again, and the read running now. */
   modelsReadAt: number | null
   modelsRead: Promise<void> | null
@@ -7179,6 +7204,8 @@ export class SessionManager {
       resumeRead: null,
       lastCacheSample: null,
       compactedSinceBaseline: false,
+      contextOverflowCompactTried: false,
+      contextOverflowNoticeShown: false,
       modelsReadAt: null,
       modelsRead: null,
       refreshedModels: new Set(),
@@ -7884,6 +7911,8 @@ export class SessionManager {
       const modelAfter =
         live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
       if (modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore) {
+        live.contextOverflowCompactTried = false
+        live.contextOverflowNoticeShown = false
         this.update(live, { context: { key: '', breakdown: null, loading: false, error: null } })
       }
     }
@@ -13568,6 +13597,8 @@ export class SessionManager {
     this.stopSuggesting(live.id)
     live.lastCacheSample = null
     live.compactedSinceBaseline = false
+    live.contextOverflowCompactTried = false
+    live.contextOverflowNoticeShown = false
     live.lastBreakdown = null
     delete live.record.cache
     this.update(live, {
@@ -14118,13 +14149,13 @@ export class SessionManager {
     portId?: string,
     language?: string,
   ): Promise<{ itemId: string | null }> {
-    const queueAtFront = (): { itemId: string | null } => {
+    const queueAtFront = (tryDrain = true): { itemId: string | null } => {
       if (portId !== undefined) live.queuedBy.set(item.id, portId)
       if (language !== undefined) live.queuedLanguages.set(item.id, language)
       this.update(live, { queue: [item, ...live.thread.session.queue] })
       this.persist(live)
       this.touch(live.id)
-      if (canSend(live.thread.session.status) && !live.thread.session.queuePaused) {
+      if (tryDrain && canSend(live.thread.session.status) && !live.thread.session.queuePaused) {
         this.drainQueue(live)
         if (!live.thread.session.queue.some((queued) => queued.id === item.id)) {
           return { itemId: null }
@@ -14133,6 +14164,33 @@ export class SessionManager {
       return { itemId: item.id }
     }
     if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+    if (!isCompactCommand(item.content) && isContextWindowFull(live.thread.session.usage)) {
+      queueAtFront(false)
+      if (this.canAutoCompact(live)) {
+        live.autoSteering = true
+        try {
+          const outcome = await this.steerAutoCompact(live)
+          if (outcome === 'promptRequired' && canSend(live.thread.session.status)) {
+            this.startAutoCompact(live)
+          }
+          return { itemId: item.id }
+        } catch (compactError) {
+          this.settleWedgedOverflowWait(live, compactError, true)
+          return { itemId: item.id }
+        } finally {
+          live.autoSteering = false
+        }
+      }
+      if (!this.hasRealBackgroundWork(live)) {
+        this.settleWedgedOverflowWait(live, null, live.contextOverflowCompactTried)
+      } else {
+        this.pauseQueue(live)
+        this.emitContextOverflowNotice(live, { compactFailed: live.contextOverflowCompactTried })
+        this.persist(live)
+        this.touch(live.id)
+      }
+      return { itemId: item.id }
+    }
     live.autoSteering = true
     try {
       const resolved = await this.resolveAttachments(live, item.content)
@@ -14184,6 +14242,23 @@ export class SessionManager {
       this.skipQuestions(live)
       return { itemId: null }
     } catch (error) {
+      if (isContextOverflowError(error)) {
+        queueAtFront(false)
+        if (this.canAutoCompact(live)) {
+          try {
+            const outcome = await this.steerAutoCompact(live)
+            if (outcome === 'promptRequired' && canSend(live.thread.session.status)) {
+              this.startAutoCompact(live)
+            }
+            return { itemId: item.id }
+          } catch (compactError) {
+            this.settleWedgedOverflowWait(live, compactError, true)
+            return { itemId: item.id }
+          }
+        }
+        this.settleWedgedOverflowWait(live, error, live.contextOverflowCompactTried)
+        return { itemId: item.id }
+      }
       this.deps.diagnostics.log(
         'warn',
         `Session ${live.id} kept a follow-up queued while waiting on background work: ${String(error)}`,
@@ -14413,6 +14488,18 @@ export class SessionManager {
     if (!next) {
       this.update(live, { queue: [], queuePaused: false })
       this.persist(live)
+      return
+    }
+    if (
+      !isCompactCommand(next.content) &&
+      isContextWindowFull(live.thread.session.usage) &&
+      this.canAutoCompact(live)
+    ) {
+      if (dropped.length > 0) {
+        this.update(live, { queue: [next, ...rest] })
+        this.persist(live)
+      }
+      this.startAutoCompact(live, { chosen })
       return
     }
     this.update(live, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
@@ -15236,10 +15323,209 @@ export class SessionManager {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      !live.turn.autoCompact &&
+      !this.hasActiveCompaction(live) &&
       live.connection !== null &&
       this.blockingWaitingCount(live) === 0 &&
       this.deps.agents.status(live.record.agentId).capabilities.steering
     )
+  }
+
+  /** Whether Kettu may run an automatic `/compact` turn to recover from context overflow. */
+  private canAutoCompact(live: Live): boolean {
+    if (
+      this.stopped ||
+      live.closing ||
+      live.removing ||
+      live.record.origin === 'subagent' ||
+      live.record.rewound !== undefined ||
+      live.contextOverflowCompactTried ||
+      this.waitsForWorktree(live)
+    ) {
+      return false
+    }
+    const { agentId } = live.record
+    if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled(agentId)) return false
+    const version = this.deps.agents.runtime(agentId)?.init.version ?? live.harnessVersion
+    return supportsCompactCommand(agentId, live.thread.session.commands, version)
+  }
+
+  /** Whether the session's agent supports `/compact` at all, for actionable overflow guidance. */
+  private agentSupportsCompact(live: Live): boolean {
+    const { agentId } = live.record
+    const version = this.deps.agents.has(agentId)
+      ? (this.deps.agents.runtime(agentId)?.init.version ?? live.harnessVersion)
+      : live.harnessVersion
+    return supportsCompactCommand(agentId, live.thread.session.commands, version)
+  }
+
+  /** Whether the session has active background commands, timers, or running subagents. */
+  private hasRealBackgroundWork(live: Live): boolean {
+    return (
+      live.background ||
+      live.scheduled > 0 ||
+      this.workingSubagents(live).length > 0 ||
+      (live.thread.session.background?.some((task) => task.status === 'running') ?? false)
+    )
+  }
+
+  /** Starts a Kettu-initiated `/compact` turn to recover from context overflow. */
+  private startAutoCompact(live: Live, options: NonNullable<Turn['autoCompact']> = {}): void {
+    live.contextOverflowCompactTried = true
+    live.used = true
+    live.userTurn = false
+    const now = this.now()
+    const turn = this.openTurn(
+      live,
+      now,
+      [{ type: 'text', text: '/compact' }],
+      null,
+      null,
+      false,
+      false,
+    )
+    turn.autoCompact = options
+    void this.runTurn(live, turn)
+  }
+
+  /** Emits an actionable context-overflow notice once per overflow episode, reusing an id if given. */
+  private emitContextOverflowNotice(
+    live: Live,
+    options: {
+      compactFailed: boolean
+      detail?: string | null
+      noticeId?: string | null
+      retryable?: boolean
+    },
+  ): void {
+    const agentName = this.deps.agents.name(live.record.agentId)
+    const notice = contextOverflowNotice(agentName, {
+      compactSupported: this.agentSupportsCompact(live),
+      compactFailed: options.compactFailed,
+      detail: options.detail,
+      retryable: options.retryable === true,
+    })
+    const reuseId =
+      options.noticeId && live.thread.byId[options.noticeId]?.kind === 'notice'
+        ? options.noticeId
+        : null
+    if (!reuseId && live.contextOverflowNoticeShown) return
+    live.contextOverflowNoticeShown = true
+    this.emit(live, [
+      reuseId
+        ? {
+            op: 'entry.update',
+            id: reuseId,
+            changes: {
+              severity: 'error',
+              ...notice,
+            },
+          }
+        : {
+            op: 'entry.add',
+            entry: {
+              kind: 'notice',
+              id: this.nextId(live),
+              severity: 'error',
+              ...notice,
+              after: agentEntryBefore(live.thread),
+            },
+          },
+    ])
+  }
+
+  /**
+   * Steers `/compact` into an open prompt waiting on background work before delivering queued
+   * follow-ups when context has reached or exceeded 100%.
+   */
+  private async steerAutoCompact(live: Live): Promise<'injected' | 'promptRequired'> {
+    if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
+    if (!live.turn.settledByWait) {
+      this.emitWaitingTurnEnd(live, live.turn, this.now())
+    }
+    let outcome: 'injected' | 'promptRequired'
+    try {
+      outcome = await live.connection.steer(live.record.acpSessionId, [
+        { type: 'text', text: '/compact' },
+      ])
+    } catch (error) {
+      live.contextOverflowCompactTried = true
+      throw error
+    }
+    if (outcome === 'promptRequired') return 'promptRequired'
+    live.contextOverflowCompactTried = true
+    const now = this.now()
+    if (live.turn && !live.turn.ended) {
+      live.turn.segmentStartedAt = now
+      live.turn.settledByWait = false
+      live.turn.waitingTurnEndId = null
+      live.turn.hadOutput = false
+      live.turn.autoCompact = {}
+    }
+    live.interruptibleWaits.clear()
+    this.stopSuggesting(live.id)
+    this.update(live, {
+      waitingBackground: false,
+      turnStartedAt: now,
+      turnStartUsed: knownUsed(live.thread.session.usage),
+      updatedAt: now,
+      ...(live.thread.session.suggestion ? { suggestion: null } : {}),
+    })
+    this.persist(live)
+    this.touch(live.id)
+    return 'injected'
+  }
+
+  /**
+   * Unblocks a background-waiting session that cannot continue past 100% context: pauses the
+   * queue, surfaces an actionable notice, and settles the wedged turn cleanly to `ready`.
+   */
+  private settleWedgedOverflowWait(live: Live, error: unknown, compactFailed: boolean): void {
+    this.pauseQueue(live)
+    const turn = live.turn
+    if (turn && !turn.ended) {
+      const connection = live.connection
+      const acpSessionId = live.record.acpSessionId
+      if (connection && acpSessionId) {
+        void connection.cancel(acpSessionId).catch(() => {})
+      }
+      if (error !== null) {
+        this.failTurn(live, turn, error, { forceContextOverflow: true, compactFailed })
+        return
+      }
+      this.finishTurn(live, turn, 'end_turn')
+      const now = this.now()
+      const overflowTitle = t('notice.contextOverflow.title')
+      this.emitContextOverflowNotice(live, { compactFailed })
+      this.update(live, {
+        status: 'ready',
+        turnStartedAt: null,
+        turnStartUsed: null,
+        updatedAt: now,
+        error: { message: overflowTitle },
+      })
+      this.persist(live)
+      this.touch(live.id)
+      const routineTurn =
+        this.reportRun(live, {
+          stopReason: null,
+          error: { message: overflowTitle },
+          usage: null,
+          turn,
+        }) || this.reportStep(live)
+      this.resolveAutoFixTurn(live.id, { ok: false, error: overflowTitle })
+      if (!routineTurn) {
+        this.deps.events.attention(live.id, 'error', this.titleOf(live), overflowTitle)
+      }
+      this.checkpoint(live)
+      return
+    }
+    this.emitContextOverflowNotice(live, {
+      compactFailed,
+      detail: error ? agentError(error).message : null,
+    })
+    this.persist(live)
+    this.touch(live.id)
   }
 
   /**
@@ -15427,7 +15713,10 @@ export class SessionManager {
     if ((live.thread.session.waitingBackground === true) === waiting) return
     const now = this.now()
     if (waiting) {
-      if (live.turn && !live.turn.ended) this.emitWaitingTurnEnd(live, live.turn, now)
+      if (live.turn && !live.turn.ended) {
+        this.emitWaitingTurnEnd(live, live.turn, now)
+        if (live.turn.autoCompact) live.turn.autoCompact = undefined
+      }
       this.update(live, {
         waitingBackground: true,
         turnStartedAt: null,
@@ -15472,10 +15761,50 @@ export class SessionManager {
     this.dropStaleKettuPrefix(live)
     const next = live.thread.session.queue[0]
     if (!next) return
+    if (!isCompactCommand(next.content) && isContextWindowFull(live.thread.session.usage)) {
+      if (this.canAutoCompact(live)) {
+        live.autoSteering = true
+        try {
+          const outcome = await this.steerAutoCompact(live)
+          if (outcome === 'promptRequired' && canSend(live.thread.session.status)) {
+            this.startAutoCompact(live)
+          }
+        } catch (error) {
+          this.settleWedgedOverflowWait(live, error, true)
+        } finally {
+          live.autoSteering = false
+        }
+        return
+      }
+      if (!this.hasRealBackgroundWork(live)) {
+        this.settleWedgedOverflowWait(live, null, live.contextOverflowCompactTried)
+      } else {
+        this.pauseQueue(live)
+        this.emitContextOverflowNotice(live, { compactFailed: live.contextOverflowCompactTried })
+        this.persist(live)
+        this.touch(live.id)
+      }
+      return
+    }
     live.autoSteering = true
     try {
       await this.steerItem(live, next.id)
     } catch (error) {
+      if (isContextOverflowError(error)) {
+        if (this.canAutoCompact(live)) {
+          try {
+            const outcome = await this.steerAutoCompact(live)
+            if (outcome === 'promptRequired' && canSend(live.thread.session.status)) {
+              this.startAutoCompact(live)
+            }
+          } catch (compactError) {
+            this.settleWedgedOverflowWait(live, compactError, true)
+          }
+        } else {
+          this.settleWedgedOverflowWait(live, error, live.contextOverflowCompactTried)
+        }
+        return
+      }
       this.deps.diagnostics.log(
         'warn',
         `Session ${live.id} kept queued message while waiting on background work: ${String(error)}`,
@@ -15941,45 +16270,134 @@ export class SessionManager {
     if (live.record.branchLeafId !== undefined && (stopReason !== 'cancelled' || turn.hadOutput)) {
       delete live.record.branchLeafId
     }
+    const contextFull = isContextWindowFull(effectiveUsage)
+    const autoCompact = turn.autoCompact
+    const autoCompactFailed =
+      autoCompact !== undefined &&
+      stopReason === 'end_turn' &&
+      (contextFull ||
+        this.turnEntries(live, turn).some(
+          (entry) => entry.kind === 'compaction' && entry.status === 'failed',
+        ))
+    if (!autoCompact && stopReason === 'end_turn' && !contextFull) {
+      live.contextOverflowCompactTried = false
+      live.contextOverflowNoticeShown = false
+    } else if (autoCompact && stopReason === 'end_turn' && !autoCompactFailed) {
+      live.contextOverflowNoticeShown = false
+    }
+    const autoCompactContinues =
+      autoCompact !== undefined &&
+      stopReason === 'end_turn' &&
+      !autoCompactFailed &&
+      (autoCompact.replay !== undefined ||
+        live.pendingInterSession.length > 0 ||
+        (live.thread.session.queue.length > 0 &&
+          (!live.thread.session.queuePaused || autoCompact.chosen === true)))
     this.persist(live)
     this.touch(live.id)
-    const routineTurn =
-      this.reportRun(live, {
-        stopReason,
-        error: null,
-        usage: turnTokens ?? null,
-        turn,
-      }) || this.reportStep(live)
-    this.resolveAutoFixTurn(live.id, {
-      ok: stopReason === 'end_turn',
-      error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
-    })
-    // A run's end notifies as the routine's, once, and a step's as its task's, so its session
-    // sends nothing here.
-    if (!routineTurn) {
-      if (stopReason === 'end_turn' && live.record.origin === 'user' && !live.record.startedBy) {
-        this.deps.events.completed(live.id)
+    if (!autoCompactContinues) {
+      const routineTurn =
+        this.reportRun(live, {
+          stopReason,
+          error: null,
+          usage: turnTokens ?? null,
+          turn,
+        }) || this.reportStep(live)
+      this.resolveAutoFixTurn(live.id, {
+        ok: stopReason === 'end_turn',
+        error: stopReason === 'end_turn' ? null : `Turn ended with ${stopReason}`,
+      })
+      // A run's end notifies as the routine's, once, and a step's as its task's, so its session
+      // sends nothing here.
+      if (!routineTurn) {
+        if (stopReason === 'end_turn' && live.record.origin === 'user' && !live.record.startedBy) {
+          this.deps.events.completed(live.id)
+        }
+        const reply = stopReason === 'end_turn' ? replySummary(live.thread) : null
+        const changed = stopReason === 'end_turn' ? changedFiles(live.thread) : 0
+        if (live.record.lastTurn && live.record.lastTurn.reason === stopReason) {
+          if (changed > 0) live.record.lastTurn.changedFiles = changed
+          if (reply) live.record.lastTurn.summary = reply.slice(0, 140)
+        }
+        const text = reply ?? turnEndText(stopReason)
+        this.deps.events.attention(
+          live.id,
+          'turn-ended',
+          stopReason === 'end_turn'
+            ? t('attention.done', { title: this.titleOf(live) })
+            : this.titleOf(live),
+          changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
+          undefined,
+          undefined,
+          changed > 0 ? { changedFiles: changed } : undefined,
+        )
       }
-      const reply = stopReason === 'end_turn' ? replySummary(live.thread) : null
-      const changed = stopReason === 'end_turn' ? changedFiles(live.thread) : 0
-      if (live.record.lastTurn && live.record.lastTurn.reason === stopReason) {
-        if (changed > 0) live.record.lastTurn.changedFiles = changed
-        if (reply) live.record.lastTurn.summary = reply.slice(0, 140)
-      }
-      const text = reply ?? turnEndText(stopReason)
-      this.deps.events.attention(
-        live.id,
-        'turn-ended',
-        stopReason === 'end_turn'
-          ? t('attention.done', { title: this.titleOf(live) })
-          : this.titleOf(live),
-        changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
-        undefined,
-        undefined,
-        changed > 0 ? { changedFiles: changed } : undefined,
-      )
     }
-    if (chosenInterSession) {
+    if (autoCompact) {
+      if (stopReason !== 'end_turn') {
+        this.pauseQueue(live)
+        if (
+          autoCompact.replay?.entryId &&
+          agentAddedNothing(live.thread, autoCompact.replay.entryId)
+        ) {
+          this.giveBack(live, autoCompact.replay)
+        }
+        this.persist(live)
+        this.touch(live.id)
+      } else if (autoCompactFailed) {
+        this.pauseQueue(live)
+        this.emitContextOverflowNotice(live, {
+          compactFailed: true,
+          detail: autoCompact.reason,
+          noticeId: autoCompact.noticeId,
+        })
+        if (
+          autoCompact.replay?.entryId &&
+          agentAddedNothing(live.thread, autoCompact.replay.entryId)
+        ) {
+          this.giveBack(live, autoCompact.replay)
+        }
+        this.persist(live)
+        this.touch(live.id)
+      } else if (autoCompact.replay) {
+        const replay = autoCompact.replay
+        live.used = true
+        live.userTurn = replay.userTurn
+        this.startTurn(
+          live,
+          replay.content,
+          this.now(),
+          replay.entryId,
+          replay.portId,
+          replay.interSession,
+        )
+      } else if (autoCompact.chosenInterSession) {
+        if (!this.drainInterSessionSync(live)) this.drainQueue(live, autoCompact.chosen === true)
+      } else if (autoCompact.chosen) {
+        this.drainQueue(live, true)
+      } else {
+        if (!this.drainInterSessionSync(live)) this.drainQueue(live, false)
+      }
+    } else if (contextFull && (stopReason === 'end_turn' || stopReason === 'max_tokens')) {
+      const wasManualCompact = isCompactCommand(turn.content)
+      const hasInterSession = live.pendingInterSession.length > 0
+      const hasQueue =
+        live.thread.session.queue.length > 0 && (!live.thread.session.queuePaused || chosen)
+      const nextIsCompact =
+        !hasInterSession && hasQueue && isCompactCommand(live.thread.session.queue[0]!.content)
+      if (nextIsCompact) {
+        this.drainQueue(live, chosen)
+      } else if (!wasManualCompact && (hasInterSession || hasQueue) && this.canAutoCompact(live)) {
+        this.startAutoCompact(live, { chosen, chosenInterSession })
+      } else if (hasInterSession || hasQueue || stopReason === 'max_tokens' || wasManualCompact) {
+        this.pauseQueue(live)
+        this.emitContextOverflowNotice(live, {
+          compactFailed: wasManualCompact || live.contextOverflowCompactTried,
+        })
+        this.persist(live)
+        this.touch(live.id)
+      }
+    } else if (chosenInterSession) {
       if (!this.drainInterSessionSync(live)) this.drainQueue(live, chosen)
     } else if (chosen) {
       this.drainQueue(live, true)
@@ -16355,7 +16773,12 @@ export class SessionManager {
     return [...paths]
   }
 
-  private failTurn(live: Live, turn: Turn, error: unknown): void {
+  private failTurn(
+    live: Live,
+    turn: Turn,
+    error: unknown,
+    options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
+  ): void {
     const mapped = agentError(error)
     const closed = mapped.code === 'agent_unavailable'
     if (closed && turn.cancelRequested) {
@@ -16369,6 +16792,60 @@ export class SessionManager {
       return
     }
     const authRequired = mapped.code === 'auth_required'
+    const autoCompact = turn.autoCompact
+    const contextOverflow =
+      !authRequired &&
+      !closed &&
+      !isOutOfCredit(mapped) &&
+      !turn.cancelRequested &&
+      (options.forceContextOverflow === true ||
+        autoCompact !== undefined ||
+        isContextOverflowError(mapped) ||
+        isContextOverflowError(error))
+    if (
+      contextOverflow &&
+      !autoCompact &&
+      !options.forceContextOverflow &&
+      !isCompactCommand(turn.content) &&
+      this.canAutoCompact(live)
+    ) {
+      const nothingAdded = agentAddedNothing(live.thread, turn.entryId)
+      const replay =
+        nothingAdded && turn.content.length > 0
+          ? {
+              content: turn.content,
+              written: turn.written,
+              entryId: turn.entryId,
+              portId: turn.portId,
+              interSession: turn.interSession,
+              userTurn: live.userTurn,
+            }
+          : undefined
+      if (replay) turn.attachments = []
+      this.finishTurn(live, turn, null)
+      const existingNoticeId = error instanceof AgentRequestError ? error.noticeId : null
+      const reuseNotice =
+        existingNoticeId !== null && live.thread.byId[existingNoticeId]?.kind === 'notice'
+      if (reuseNotice) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: existingNoticeId,
+            changes: {
+              severity: 'info',
+              title: t('notice.contextOverflow.title'),
+              description: t('notice.contextOverflow.compacting'),
+            },
+          },
+        ])
+      }
+      this.startAutoCompact(live, {
+        replay,
+        noticeId: reuseNotice ? existingNoticeId : null,
+        reason: mapped.message,
+      })
+      return
+    }
     // Sign-in and credit have Retry, which sends the message again.
     const givenBack =
       !authRequired &&
@@ -16390,12 +16867,14 @@ export class SessionManager {
       : mapped.message
     live.record.lastTurn = this.failedTurn(live, failureText, now)
     this.planContinue(live.record)
-    const existingNoticeId = error instanceof AgentRequestError ? error.noticeId : null
+    const existingNoticeId =
+      (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =
       existingNoticeId !== null && live.thread.byId[existingNoticeId]?.kind === 'notice'
     const noticeId = reuseNotice ? existingNoticeId : this.nextId(live)
     if (authRequired) live.signInNotices.push(noticeId)
     live.cutNoticeId = closed ? noticeId : null
+    if (contextOverflow) live.contextOverflowNoticeShown = true
     const noticeDetails = authRequired
       ? {
           title: t('notice.signInNeeded', {
@@ -16407,12 +16886,23 @@ export class SessionManager {
         ? cutNotice
         : isOutOfCredit(mapped)
           ? outOfCreditNotice(agentName, live.thread.session.config, mapped.message)
-          : {
-              title: t('notice.turnFailed'),
-              description: mapped.message,
-              // A turn of a message has Retry, which sends it again; the agent's own has none.
-              ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
-            }
+          : contextOverflow
+            ? contextOverflowNotice(agentName, {
+                compactSupported: this.agentSupportsCompact(live),
+                compactFailed:
+                  options.compactFailed === true ||
+                  autoCompact !== undefined ||
+                  isCompactCommand(turn.content) ||
+                  live.contextOverflowCompactTried,
+                detail: mapped.message,
+                retryable: !turn.byAgent && !autoCompact && !options.forceContextOverflow,
+              })
+            : {
+                title: t('notice.turnFailed'),
+                description: mapped.message,
+                // A turn of a message has Retry, which sends it again; the agent's own has none.
+                ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+              }
     this.emit(live, [
       reuseNotice
         ? {
@@ -16474,6 +16964,12 @@ export class SessionManager {
     this.persist(live)
     this.touch(live.id)
     if (givenBack) this.giveBack(live, turn)
+    else if (
+      autoCompact?.replay?.entryId &&
+      agentAddedNothing(live.thread, autoCompact.replay.entryId)
+    ) {
+      this.giveBack(live, autoCompact.replay)
+    }
     const runError = cutNotice
       ? {
           message: cutNotice.title,
@@ -16505,7 +17001,7 @@ export class SessionManager {
    * Keeps a failed turn's message for its session's composer, with the attachments whose records
    * the host still holds; a retried message's were released when it first went.
    */
-  private giveBack(live: Live, turn: Turn): void {
+  private giveBack(live: Live, turn: Pick<Turn, 'entryId' | 'written' | 'portId'>): void {
     // Only what the user wrote goes back to a composer: never Kettu's own message, a card's answer
     // or another session's message.
     if (turn.entryId === null) return
@@ -16994,6 +17490,8 @@ export class SessionManager {
     live.setAsideDirty = true
     live.lastCacheSample = null
     live.compactedSinceBaseline = false
+    live.contextOverflowCompactTried = false
+    live.contextOverflowNoticeShown = false
     this.update(live, { rewound: null, cacheDrop: null })
     this.save(live)
     // A session cut to nothing gets its new one as the turn attaches, which writes it whole.
@@ -17111,6 +17609,8 @@ export class SessionManager {
       delete live.record.memorySentAt
       live.lastCacheSample = null
       live.compactedSinceBaseline = false
+      live.contextOverflowCompactTried = false
+      live.contextOverflowNoticeShown = false
       live.lastBreakdown = null
       live.failure = null
       this.stopSuggesting(live.id)
@@ -18865,7 +19365,11 @@ export class SessionManager {
           const modelAfter = modelOf(next)
           const modelChanged =
             modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
-          if (modelChanged) live.contextRevision++
+          if (modelChanged) {
+            live.contextRevision++
+            live.contextOverflowCompactTried = false
+            live.contextOverflowNoticeShown = false
+          }
           this.update(live, {
             config: next,
             ...(modelChanged
@@ -20301,6 +20805,7 @@ export class SessionManager {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      !live.turn.autoCompact &&
       live.connection !== null &&
       this.blockingWaitingCount(live) === 0 &&
       !this.hasActiveCompaction(live) &&
@@ -20398,6 +20903,10 @@ export class SessionManager {
     }
     const batch = this.takeInterSessionBatch(live)
     if (batch.length === 0) return false
+    if (isContextWindowFull(live.thread.session.usage) && this.canAutoCompact(live)) {
+      this.startAutoCompact(live, { chosenInterSession: true })
+      return true
+    }
     const batchIds = new Set(batch.map((item) => item.id))
     const bot = batch[0]!.from?.bot
     const plan = bot ? this.botTurnPlan(live, bot.level) : null
@@ -20533,6 +21042,21 @@ export class SessionManager {
     try {
       outcome = await this.steerInterSessionBatch(live, batch)
     } catch (error) {
+      if (isContextOverflowError(error)) {
+        if (this.canAutoCompact(live)) {
+          try {
+            const compactOutcome = await this.steerAutoCompact(live)
+            if (compactOutcome === 'promptRequired' && canSend(live.thread.session.status)) {
+              this.startAutoCompact(live, { chosenInterSession: true })
+            }
+          } catch (compactError) {
+            this.settleWedgedOverflowWait(live, compactError, true)
+          }
+        } else {
+          this.settleWedgedOverflowWait(live, error, live.contextOverflowCompactTried)
+        }
+        return
+      }
       this.deps.diagnostics.log(
         'warn',
         `Could not steer inter-session batch into ${live.id}: ${(error as Error).message}`,
@@ -23401,6 +23925,36 @@ function outOfCreditNotice(
     description: message,
     cause: 'out_of_credit',
     ...(model ? { model } : {}),
+  }
+}
+
+function contextOverflowNotice(
+  agent: string,
+  options: {
+    compactSupported: boolean
+    compactFailed: boolean
+    detail?: string | null
+    retryable?: boolean
+  },
+): {
+  title: string
+  description: string
+  cause?: 'turn_failed'
+} {
+  const guidance = options.compactFailed
+    ? t('notice.contextOverflow.descriptionCompactFailed')
+    : options.compactSupported
+      ? t('notice.contextOverflow.description')
+      : t('notice.contextOverflow.descriptionNoCompact', { agent })
+  const detail = options.detail?.trim() ?? ''
+  const description =
+    detail && detail !== guidance
+      ? t('notice.contextOverflow.descriptionWithDetail', { guidance, detail })
+      : guidance
+  return {
+    title: t('notice.contextOverflow.title'),
+    description,
+    ...(options.retryable ? { cause: 'turn_failed' as const } : {}),
   }
 }
 
