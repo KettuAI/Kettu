@@ -31,6 +31,9 @@ interface CapturedMenuItem {
 interface CapturedHoverCard {
   open: boolean | undefined
   onOpenChange?: (next: boolean, details?: { cancel?: () => void }) => void
+  anchor?: unknown
+  alignOffset?: number
+  collisionAvoidance?: unknown
   onPointerEnter?: () => void
   onPointerLeave?: () => void
 }
@@ -228,25 +231,37 @@ vi.mock('@renderer/components/ui/hover-card', () => ({
     return createElement('div', { 'data-hover-card': open ? 'open' : 'closed' }, children)
   },
   HoverCardContent: ({
+    ref,
+    anchor,
+    alignOffset,
+    collisionAvoidance,
     onPointerEnter,
     onPointerLeave,
     children,
   }: {
+    ref?: RefObject<HTMLDivElement | null>
+    anchor?: unknown
+    alignOffset?: number
+    collisionAvoidance?: unknown
     onPointerEnter?: () => void
     onPointerLeave?: () => void
     children?: ReactNode
   }) => {
     const current = capturedHoverCards.at(-1)
     if (current) {
+      current.anchor = anchor
+      current.alignOffset = alignOffset
+      current.collisionAvoidance = collisionAvoidance
       current.onPointerEnter = onPointerEnter
       current.onPointerLeave = onPointerLeave
     }
-    return createElement('div', { 'data-hover-card-content': '' }, children)
+    return createElement('div', { ref, 'data-hover-card-content': '' }, children)
   },
 }))
 
 import { copyOutlinePrompt, hasCopyablePrompt, loadedPromptText } from './copy-prompt'
 import { MessageOutline } from './message-outline'
+import { alignOutlineList, dashCount, dashOffset, LIST_PAD, LIST_ROW, messageOffset } from './rail'
 
 interface FakeElement {
   nodeType: number
@@ -955,5 +970,247 @@ describe('MessageOutline right-click copy prompt', () => {
     expect(enSession.thread.outline.copiedPrompt).toBe('Prompt copied')
     expect(zhSession.thread.outline.copyPrompt).toBe('复制提示词')
     expect(zhSession.thread.outline.copiedPrompt).toBe('已复制提示词')
+  })
+})
+
+function parseTranslateY(value: string | undefined): number {
+  if (!value) return 0
+  const match = /^0\s+(-?\d+(?:\.\d+)?)px$/.exec(value.trim())
+  return match ? Number(match[1]) : 0
+}
+
+function hoverContentElement(container: FakeElement): FakeElement {
+  const el = findElements(container, (node) => node.attributes.has('data-hover-card-content'))[0]
+  if (!el) throw new Error('Expected HoverCardContent element')
+  return el
+}
+
+describe('outline list alignment math', () => {
+  it('matches dashOffset when each message has its own dash and subdivides when compressed', () => {
+    expect(messageOffset(3, 7, 7, 5)).toBe(dashOffset(3, 7, 5))
+    const compressedFirst = messageOffset(0, 40, 10, 5)
+    const compressedSecond = messageOffset(1, 40, 10, 5)
+    expect(compressedSecond - compressedFirst).toBeCloseTo(2.5, 5)
+  })
+
+  it('keeps short lists level with every dash by translating the frame within bounds', () => {
+    const rows = 7
+    const maxList = 480
+    const boundTop = 48
+    const boundBottom = 792
+    const railTop = 420
+    const anchor = 5
+
+    let currentTop: number | null = null
+    for (const index of [5, 4, 3, 2, 1, 0, 6]) {
+      const targetY = railTop + messageOffset(index, rows, rows, anchor)
+      const aligned = alignOutlineList({
+        index,
+        rowCount: rows,
+        maxList,
+        targetY,
+        boundTop,
+        boundBottom,
+        currentTop,
+      })
+      const rowCenter = aligned.top + LIST_PAD + index * LIST_ROW + LIST_ROW / 2 - aligned.scroll
+      expect(aligned.scroll).toBe(0)
+      expect(rowCenter).toBeCloseTo(targetY, 5)
+      expect(aligned.top).toBeGreaterThanOrEqual(boundTop)
+      currentTop = aligned.top
+    }
+  })
+
+  it('absorbs long-list movement with scrolling first and moves the frame once scroll hits an end', () => {
+    const rows = 40
+    const maxList = 480
+    const boundTop = 48
+    const boundBottom = 792
+    const railTop = 420
+    const dashes = dashCount(rows, 800)
+    const anchor = Math.floor(dashes / 2)
+
+    const initialTarget = railTop + messageOffset(20, rows, dashes, anchor)
+    const initial = alignOutlineList({
+      index: 20,
+      rowCount: rows,
+      maxList,
+      targetY: initialTarget,
+      boundTop,
+      boundBottom,
+      currentTop: null,
+    })
+
+    // Moving a couple of rows in the middle keeps the frame completely steady via scrollTop.
+    const midTarget = railTop + messageOffset(18, rows, dashes, anchor)
+    const mid = alignOutlineList({
+      index: 18,
+      rowCount: rows,
+      maxList,
+      targetY: midTarget,
+      boundTop,
+      boundBottom,
+      currentTop: initial.top,
+    })
+    expect(mid.top).toBe(initial.top)
+    expect(mid.scroll).toBeLessThan(initial.scroll)
+    expect(mid.top + LIST_PAD + 18 * LIST_ROW + LIST_ROW / 2 - mid.scroll).toBeCloseTo(midTarget, 5)
+
+    // Moving to row 0 hits scrollTop = 0, so the frame shifts to keep row 0 level and fully visible.
+    const firstTarget = railTop + messageOffset(0, rows, dashes, anchor)
+    const first = alignOutlineList({
+      index: 0,
+      rowCount: rows,
+      maxList,
+      targetY: firstTarget,
+      boundTop,
+      boundBottom,
+      currentTop: mid.top,
+    })
+    expect(first.scroll).toBe(0)
+    expect(first.top).toBeGreaterThan(mid.top)
+    expect(first.top + LIST_PAD + LIST_ROW / 2).toBeCloseTo(firstTarget, 5)
+
+    // Sweeping from row 0 down through every row keeps each pointed row inside the list and aligned.
+    let currentTop = first.top
+    for (let index = 1; index < rows; index++) {
+      const targetY = railTop + messageOffset(index, rows, dashes, anchor)
+      const next = alignOutlineList({
+        index,
+        rowCount: rows,
+        maxList,
+        targetY,
+        boundTop,
+        boundBottom,
+        currentTop,
+      })
+      const rowTopInList = LIST_PAD + index * LIST_ROW - next.scroll
+      const rowBottomInList = rowTopInList + LIST_ROW
+      expect(rowTopInList).toBeGreaterThanOrEqual(LIST_PAD - 1e-6)
+      expect(rowBottomInList).toBeLessThanOrEqual(maxList - LIST_PAD + 1e-6)
+      expect(next.top).toBeGreaterThanOrEqual(boundTop)
+      expect(next.top + maxList).toBeLessThanOrEqual(boundBottom)
+      expect(next.top + rowTopInList + LIST_ROW / 2).toBeCloseTo(targetY, 5)
+      currentTop = next.top
+    }
+  })
+
+  it('absorbs viewport boundary clamping through list scroll on initial open', () => {
+    const rows = 50
+    const maxList = 480
+    const boundTop = 48
+    const boundBottom = 792
+    const targetY = 660
+    const aligned = alignOutlineList({
+      index: 35,
+      rowCount: rows,
+      maxList,
+      targetY,
+      boundTop,
+      boundBottom,
+      currentTop: null,
+    })
+    expect(aligned.top + maxList).toBeLessThanOrEqual(boundBottom)
+    expect(aligned.top + LIST_PAD + 35 * LIST_ROW + LIST_ROW / 2 - aligned.scroll).toBeCloseTo(
+      targetY,
+      5,
+    )
+  })
+})
+
+describe('MessageOutline pointer follow alignment', () => {
+  it('keeps the highlighted row level while moving on the rail and freezes when entering the list', () => {
+    stateBag.rows = Array.from({ length: 7 }, (_, i) => ({
+      entryId: `u${i + 1}`,
+      pos: i * 2,
+      label: `Prompt ${i + 1}`,
+      titled: true,
+      text: `Prompt ${i + 1}`,
+      at: null,
+    }))
+    const { container } = mountOutline()
+    const rail = railElement(container)
+    const railTop = rail.getBoundingClientRect().top
+    const railProps = findReactProps(rail)
+    const onPointerEnter = railProps.onPointerEnter as (event: Partial<ReactPointerEvent>) => void
+    const onPointerMove = railProps.onPointerMove as (event: Partial<ReactPointerEvent>) => void
+    const onPointerLeave = railProps.onPointerLeave as () => void
+
+    // Enter near dash 5 (rest offset = (5 - 3) * 5 = +10px -> clientY = 210) and wait for open.
+    act(() => {
+      onPointerEnter({ clientY: railTop + 10 })
+      vi.advanceTimersByTime(160)
+    })
+
+    const initialHover = latestHoverCard()
+    expect(initialHover.open).toBe(true)
+    expect(initialHover.collisionAvoidance).toEqual({
+      side: 'none',
+      align: 'shift',
+      fallbackAxisSide: 'none',
+    })
+    const baseTop = railTop + (initialHover.alignOffset ?? 0)
+    const listEl = hoverContentElement(container)
+    expect(baseTop + LIST_PAD + 5 * LIST_ROW + LIST_ROW / 2 - listEl.scrollTop).toBeCloseTo(
+      railTop + dashOffset(5, 7, 5),
+      5,
+    )
+
+    // Move two dashes up to index 3 (20px up along the rail -> clientY = railTop - 10).
+    act(() => {
+      onPointerMove({ clientY: railTop - 10 })
+    })
+    const dyAtRow3 = parseTranslateY(listEl.style.translate)
+    const expectedTarget3 = railTop + dashOffset(3, 7, 5)
+    expect(
+      baseTop + dyAtRow3 + LIST_PAD + 3 * LIST_ROW + LIST_ROW / 2 - listEl.scrollTop,
+    ).toBeCloseTo(expectedTarget3, 5)
+    expect(outlineButtons(container)[3]!.highlighted).toBe(true)
+
+    // Slide horizontally into the list: position stays locked even when hovering another row inside.
+    act(() => {
+      onPointerLeave()
+      latestHoverCard().onPointerEnter?.()
+      outlineButtons(container)[0]!.onPointerEnter?.()
+    })
+    expect(parseTranslateY(listEl.style.translate)).toBe(dyAtRow3)
+    expect(listEl.scrollTop).toBe(0)
+    expect(outlineButtons(container)[0]!.highlighted).toBe(true)
+  })
+
+  it('uses scrollTop first for long lists before translating the popup frame', () => {
+    stateBag.rows = Array.from({ length: 30 }, (_, i) => ({
+      entryId: `u${i + 1}`,
+      pos: i * 2,
+      label: `Message ${i + 1}`,
+      titled: true,
+      text: `Message ${i + 1}`,
+      at: null,
+    }))
+    const { container } = mountOutline()
+    const rail = railElement(container)
+    const railTop = rail.getBoundingClientRect().top
+    const railProps = findReactProps(rail)
+    const onPointerEnter = railProps.onPointerEnter as (event: Partial<ReactPointerEvent>) => void
+    const onPointerMove = railProps.onPointerMove as (event: Partial<ReactPointerEvent>) => void
+
+    // Enter at the middle dash (15 of 30, rest offset = +2.5px -> clientY = railTop + 2.5).
+    act(() => {
+      onPointerEnter({ clientY: railTop + 3 })
+      vi.advanceTimersByTime(160)
+    })
+
+    const listEl = hoverContentElement(container)
+    const initialScroll = listEl.scrollTop
+    const initialTranslate = parseTranslateY(listEl.style.translate)
+    expect(initialScroll).toBeGreaterThan(0)
+    expect(initialTranslate).toBe(0)
+
+    // Move two dashes up: scroll absorbs the shift while the popup frame stays stationary.
+    act(() => {
+      onPointerMove({ clientY: railTop - 17 })
+    })
+    expect(listEl.scrollTop).toBeLessThan(initialScroll)
+    expect(parseTranslateY(listEl.style.translate)).toBe(0)
   })
 })
