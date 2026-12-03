@@ -62,6 +62,7 @@ export function InlineHostName({
   placeholder,
   label,
   className = 'k-title-edit',
+  compact = false,
   after,
   onSave,
 }: {
@@ -69,6 +70,7 @@ export function InlineHostName({
   placeholder?: string
   label: string
   className?: string
+  compact?: boolean
   after?: ReactNode
   onSave: (draft: string) => Promise<string | null>
 }) {
@@ -134,6 +136,22 @@ export function InlineHostName({
     }
   }
 
+  const renameButton = !editing && (
+    <IconAction
+      ref={pencil}
+      label={label}
+      icon={Edit02Icon}
+      size={compact ? 'sm' : 'md'}
+      className={compact ? 'k-host-rename' : undefined}
+      onClick={() => {
+        setDraft(value)
+        setError(null)
+        live.current = true
+        setEditing(true)
+      }}
+    />
+  )
+
   return (
     <>
       <span className={className}>
@@ -160,20 +178,19 @@ export function InlineHostName({
         ) : (
           <span className="k-name">{value}</span>
         )}
-        {!editing && (
-          <IconAction
-            ref={pencil}
-            label={label}
-            icon={Edit02Icon}
-            onClick={() => {
-              setDraft(value)
-              setError(null)
-              live.current = true
-              setEditing(true)
-            }}
-          />
+        {compact ? (
+          (after || renameButton) && (
+            <span className="k-host-title__tail">
+              {after}
+              {renameButton}
+            </span>
+          )
+        ) : (
+          <>
+            {after}
+            {renameButton}
+          </>
         )}
-        {after}
       </span>
       {error && (
         <span className="k-error k-title-error" data-wrap="">
@@ -324,13 +341,7 @@ export function AddHostButton() {
 }
 
 /** Compact live route pill for an online host, plus a Dual relay badge when both relays exist. */
-export function HostRoutePill({
-  host,
-  showDual = true,
-}: {
-  host: HostStatus
-  showDual?: boolean
-}) {
+export function HostRoutePill({ host, showDual = true }: { host: HostStatus; showDual?: boolean }) {
   const { t } = useTranslation('settings')
   const relayNodes = useHostsStore((s) => s.status?.relayNodes)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
@@ -441,6 +452,7 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
             placeholder={systemName || t('hosts.self.label')}
             label={t('hosts.rename.self')}
             className="k-host-title"
+            compact
             after={
               <>
                 <Pill>{t('hosts.self.badge')}</Pill>
@@ -501,6 +513,7 @@ export function HostRow({ host }: { host: HostStatus }) {
           placeholder={host.name}
           label={t('hosts.rename.host', { name: displayName })}
           className="k-host-title"
+          compact
           after={
             <>
               <HostRoutePill host={host} />
