@@ -72,7 +72,7 @@ import {
   usePlanReadings,
 } from '@renderer/stores/agents'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
-import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
@@ -179,6 +179,8 @@ import {
 } from './new-session/worktree-base'
 import {
   resolveSelectedWorktreeRepos,
+  resolveWorktreeBaseInfo,
+  resolveWorktreeBaseRepo,
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
@@ -438,6 +440,16 @@ function DraftComposer({
         : [],
     [multiRepoWorktree, repoCandidates, userPickedRepos, defaultRepoSetting],
   )
+  const worktreeBaseRepo = useMemo(
+    () =>
+      resolveWorktreeBaseRepo({
+        projectPath: workingPath,
+        multiRepo: multiRepoWorktree,
+        selectedRepos: selectedWorktreeRepos,
+      }),
+    [workingPath, multiRepoWorktree, selectedWorktreeRepos],
+  )
+  const worktreeBaseStatus = useWorktreeStatus(worktreeBaseRepo ?? '')
   const canUseWorktree = !!gitStatus || (multiRepoWorktree && repoCandidates.length > 0)
   const plainProjectRoot =
     multiRepoWorktree &&
@@ -738,12 +750,26 @@ function DraftComposer({
         ).map((ref) => ({ type: 'ref' as const, ref: { kind: 'plugin' as const, ...ref } })),
       ]
       // A worktree chosen before the project's status is read is still a worktree.
+      const resolvedBaseStatus =
+        worktreeBaseRepo && sameRepoPath(worktreeBaseRepo, workingPath)
+          ? (gitStatus ?? worktreeBaseStatus)
+          : worktreeBaseStatus
+      const defaultWorktreeBase = multiRepoWorktree
+        ? resolveWorktreeBaseInfo({
+            repoPath: worktreeBaseRepo,
+            status: resolvedBaseStatus,
+            candidates: repoCandidates,
+          }).current
+        : gitStatus
+          ? currentBase(gitStatus)
+          : null
       const worktree =
         workingPath && !inScratch
           ? worktreeRequest(
               workingPath,
-              gitStatus ? currentBase(gitStatus) : null,
+              defaultWorktreeBase,
               multiRepoWorktree ? selectedWorktreeRepos : undefined,
+              worktreeBaseRepo,
             )
           : null
       void startNewSession(

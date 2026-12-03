@@ -68,8 +68,15 @@ import {
   type LocalBranchGroup,
   type LocalBranchSwitchFailure,
 } from './local-branch'
-import { currentBase } from './worktree-base'
-import { resolveSelectedWorktreeRepos, type WorktreeRepoCandidate } from './worktree-repos'
+import { currentBase, useWorktreeStatus } from './worktree-base'
+import {
+  buildWorktreeBaseGroups,
+  resolveSelectedWorktreeRepos,
+  resolveWorktreeBaseInfo,
+  resolveWorktreeBaseRepo,
+  type WorktreeBaseGroup,
+  type WorktreeRepoCandidate,
+} from './worktree-repos'
 
 type Page = 'home' | 'base' | 'name' | 'branch'
 type Where = 'local' | 'worktree'
@@ -112,7 +119,6 @@ export function WorktreeMenu({
   const { t: tg } = useTranslation('git')
   const settingsPath = ownerProjectPath ?? projectPath
   const where = useWorktreeChoice((s) => s.where[projectPath] ?? 'local')
-  const picked = useWorktreeChoice((s) => s.base[projectPath] ?? null)
   const template = useWorktreeChoice((s) => s.template[projectPath])
   const userPickedRepos = useWorktreeChoice((s) => s.repositories[settingsPath])
   const defaultRepoSetting = useWorktreeChoice((s) => s.defaultRepositories[settingsPath])
@@ -121,7 +127,7 @@ export function WorktreeMenu({
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState<Page>('home')
   const [into, setInto] = useState(1)
-  const [read, setRead] = useState<{ projectPath: string; loaded: Loaded } | null>(null)
+  const [read, setRead] = useState<{ repoPath: string; loaded: Loaded } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [switchingState, setSwitchingState] = useState<{
     projectPath: string
@@ -145,27 +151,75 @@ export function WorktreeMenu({
     [multiRepo, candidates, userPickedRepos, defaultRepoSetting],
   )
 
-  const current = status ? currentBase(status) : null
-  const base = picked ?? current
   const worktree = where === 'worktree'
-  // The last list read stays while it is read again, but never another project's.
-  const loaded = read?.projectPath === projectPath ? read.loaded : null
+  const baseRepoPath = useMemo(
+    () => resolveWorktreeBaseRepo({ projectPath, multiRepo, selectedRepos }),
+    [projectPath, multiRepo, selectedRepos],
+  )
+  const hasBaseTarget = multiRepo ? baseRepoPath !== null : status !== null && baseRepoPath !== null
+  const storeBaseStatus = useWorktreeStatus(baseRepoPath ?? '')
+  const baseStatus =
+    !hasBaseTarget || !baseRepoPath
+      ? null
+      : sameRepoPath(baseRepoPath, projectPath)
+        ? (status ?? storeBaseStatus)
+        : storeBaseStatus
+  const picked = useWorktreeChoice((s) =>
+    hasBaseTarget && baseRepoPath ? (s.base[baseRepoPath] ?? null) : null,
+  )
+
+  const branchesRepoPath = worktree
+    ? hasBaseTarget
+      ? baseRepoPath
+      : null
+    : status
+      ? projectPath
+      : null
+  const branchesStatus = worktree ? baseStatus : status
+  const branchesHeadKey = branchesStatus
+    ? `${branchesStatus.head.branch ?? ''}\0${branchesStatus.head.oid ?? ''}`
+    : ''
+
+  // The last list read stays while it is read again, but never another repository's.
+  const loaded =
+    branchesRepoPath && read && sameRepoPath(read.repoPath, branchesRepoPath) ? read.loaded : null
+  const baseLoaded = worktree ? loaded : null
+
+  const localCurrent = status ? currentBase(status) : null
+  const baseInfo = useMemo(
+    () =>
+      hasBaseTarget
+        ? resolveWorktreeBaseInfo({
+            repoPath: baseRepoPath,
+            status: baseStatus,
+            candidates,
+            list: baseLoaded?.list ?? null,
+          })
+        : { current: null, detached: false },
+    [hasBaseTarget, baseRepoPath, baseStatus, candidates, baseLoaded],
+  )
+  const worktreeCurrent = baseInfo.current
+  const base = picked ?? worktreeCurrent
   const switchingBranch = switchingState?.projectPath === projectPath ? switchingState.branch : null
   const switchError = failureState?.projectPath === projectPath ? failureState.failure : null
   const switchBusy = switchingBranch !== null || runningGit !== null
 
   useEffect(() => {
-    if (!open || !status) return
+    if (!open || !branchesRepoPath) return
     let live = true
-    host('git.branches', { projectPath }).then(
-      (list) => live && setRead({ projectPath, loaded: { list, error: null } }),
+    host('git.branches', { projectPath: branchesRepoPath }).then(
+      (list) => live && setRead({ repoPath: branchesRepoPath, loaded: { list, error: null } }),
       (error: unknown) =>
-        live && setRead({ projectPath, loaded: { list: null, error: errorMessage(error) } }),
+        live &&
+        setRead({
+          repoPath: branchesRepoPath,
+          loaded: { list: null, error: errorMessage(error) },
+        }),
     )
     return () => {
       live = false
     }
-  }, [open, projectPath, status, attempt])
+  }, [open, branchesRepoPath, branchesHeadKey, attempt])
 
   // Read again on each opening, since the project's settings may have changed it; a branch named
   // for the send needs it even while closed.
@@ -190,10 +244,20 @@ export function WorktreeMenu({
     setInto(next === 'home' ? -1 : 1)
     setPage(next)
   }
-  const label = (value: string | null): string =>
+  const localLabel = (value: string | null): string =>
     status && value && value === status.head.oid && !status.head.branch
       ? shortOid(value)
       : (value ?? '')
+  const baseLabel = (value: string | null): string =>
+    baseStatus && value && value === baseStatus.head.oid && !baseStatus.head.branch
+      ? shortOid(value)
+      : (value ?? '')
+  const activePage: Page =
+    page === 'branch' && !status
+      ? 'home'
+      : page === 'base' && (!hasBaseTarget || !baseRepoPath)
+        ? 'home'
+        : page
 
   const handleLocalSwitch = async (branch: string, create: boolean) => {
     if (switchBusy) return
@@ -282,22 +346,28 @@ export function WorktreeMenu({
             <Trans
               t={t}
               i18nKey={worktree ? 'worktree.newTrigger' : 'worktree.localTrigger'}
-              values={{ branch: label(worktree ? base : current) }}
+              values={{ branch: worktree ? baseLabel(base) : localLabel(localCurrent) }}
               components={{ name: <span className="font-mono" /> }}
             />
           )}
         </span>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} className="w-85 gap-0 p-0">
-        <Pages page={page} into={into}>
-          {page === 'home' ? (
+        <Pages page={activePage} into={into}>
+          {activePage === 'home' ? (
             <Home
               projectPath={projectPath}
               status={status}
               where={where}
+              hasBaseTarget={hasBaseTarget}
+              baseStatus={baseStatus}
+              baseCurrent={worktreeCurrent}
+              baseDetached={baseInfo.detached}
               base={base}
-              label={label}
-              loaded={loaded}
+              localLabel={localLabel}
+              baseLabel={baseLabel}
+              loaded={baseLoaded}
+              showBaseOid={!multiRepo || selectedRepos.length <= 1}
               runningLocal={runningLocal}
               switchingBranch={switchingBranch}
               multiRepo={multiRepo}
@@ -321,7 +391,7 @@ export function WorktreeMenu({
                 go(next)
               }}
             />
-          ) : page === 'branch' && status ? (
+          ) : activePage === 'branch' && status ? (
             <LocalBranchPage
               status={status}
               loaded={loaded}
@@ -342,7 +412,7 @@ export function WorktreeMenu({
                 if (switchError && !switchError.create) {
                   chooseBase(
                     projectPath,
-                    switchError.branch === current ? null : switchError.branch,
+                    switchError.branch === localCurrent ? null : switchError.branch,
                   )
                 }
                 setFailureState(null)
@@ -354,19 +424,20 @@ export function WorktreeMenu({
                 openGitDialog(projectPath, { kind: 'log' })
               }}
             />
-          ) : page === 'base' && status ? (
+          ) : activePage === 'base' && hasBaseTarget && baseRepoPath ? (
             <BasePage
-              status={status}
+              current={worktreeCurrent}
+              detached={baseInfo.detached}
               base={base}
-              loaded={loaded}
-              label={label}
+              loaded={baseLoaded}
+              label={baseLabel}
               onRetry={() => {
                 setRead(null)
                 setAttempt((n) => n + 1)
               }}
               onBack={() => go('home')}
               onChoose={(value) => {
-                chooseBase(projectPath, value === current ? null : value)
+                chooseBase(baseRepoPath, value === worktreeCurrent ? null : value)
                 go('home')
               }}
             />
@@ -424,9 +495,15 @@ function Home({
   projectPath,
   status,
   where,
+  hasBaseTarget,
+  baseStatus,
+  baseCurrent,
+  baseDetached,
   base,
-  label,
+  localLabel,
+  baseLabel,
   loaded,
+  showBaseOid,
   runningLocal,
   switchingBranch,
   multiRepo,
@@ -442,9 +519,15 @@ function Home({
   projectPath: string
   status: GitStatus | null
   where: Where
+  hasBaseTarget: boolean
+  baseStatus: GitStatus | null
+  baseCurrent: string | null
+  baseDetached: boolean
   base: string | null
-  label: (value: string | null) => string
+  localLabel: (value: string | null) => string
+  baseLabel: (value: string | null) => string
   loaded: Loaded
+  showBaseOid: boolean
   runningLocal: number
   switchingBranch: string | null
   multiRepo: boolean
@@ -467,8 +550,8 @@ function Home({
       status.changes.untracked +
       status.changes.conflicted
     : 0
-  const kind = status ? baseKind(base, status, loaded) : 'branch'
-  const oid = status ? baseOid(base, status, loaded) : null
+  const kind = hasBaseTarget ? baseKind(base, baseCurrent, baseDetached, loaded) : 'branch'
+  const oid = hasBaseTarget ? baseOid(base, baseStatus, loaded) : null
   const frame = template === undefined ? null : slugFrame(template)
   const invalid = !!branch && branchProblem(branch) !== null
 
@@ -505,7 +588,7 @@ function Home({
                   className="shrink-0 text-icon"
                 />
                 <span className="min-w-0 truncate font-mono text-code">
-                  {label(currentBase(status))}
+                  {localLabel(currentBase(status))}
                 </span>
                 {switchingBranch !== null ? (
                   <span className="shrink-0 text-hint text-tertiary">
@@ -598,18 +681,26 @@ function Home({
             </div>
           )}
           <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
-            {status && (
-              <Row label={t('worktree.basedOn')} onClick={() => onPage('base')}>
+            {hasBaseTarget && (
+              <Row
+                label={t('worktree.basedOn')}
+                dataSlot="worktree-base-row"
+                onClick={() => onPage('base')}
+              >
                 <Glyph icon={KIND_ICONS[kind]} size={13} className="shrink-0 text-icon" />
-                <span className="min-w-0 truncate font-mono text-code">{label(base)}</span>
-                {oid && kind !== 'commit' && (
+                <span className="min-w-0 truncate font-mono text-code">{baseLabel(base)}</span>
+                {showBaseOid && oid && kind !== 'commit' && (
                   <span className="shrink-0 font-mono text-code text-tertiary">
                     {shortOid(oid)}
                   </span>
                 )}
               </Row>
             )}
-            <Row label={t('worktree.branch')} onClick={() => onPage('name')} divided={!!status}>
+            <Row
+              label={t('worktree.branch')}
+              onClick={() => onPage('name')}
+              divided={hasBaseTarget}
+            >
               {slug ? (
                 <span
                   className={cn('min-w-0 truncate font-mono text-code', invalid && 'text-danger')}
@@ -935,13 +1026,9 @@ function LocalBranchPage({
   )
 }
 
-interface BaseGroup {
-  value: 'local' | 'remote'
-  items: string[]
-}
-
 function BasePage({
-  status,
+  current,
+  detached,
   base,
   loaded,
   label,
@@ -949,7 +1036,8 @@ function BasePage({
   onBack,
   onChoose,
 }: {
-  status: GitStatus
+  current: string | null
+  detached: boolean
   base: string | null
   loaded: Loaded
   label: (value: string | null) => string
@@ -962,7 +1050,6 @@ function BasePage({
   const { contains } = useComboboxFilter()
   const [query, setQuery] = useState('')
   const input = useRef<HTMLInputElement>(null)
-  const current = currentBase(status)
   const list = loaded?.list ?? null
 
   // Focused without scrolling, since the page is still sliding into the clipped popover.
@@ -976,18 +1063,10 @@ function BasePage({
     for (const b of list?.remoteBranches ?? []) map.set(b.name, b.committedAt)
     return map
   }, [list])
-  const groups = useMemo((): BaseGroup[] => {
-    if (!list) return []
-    // The current branch or commit first, then the others by their last commit.
-    const local = list.branches.map((b) => b.name).filter((name) => name !== current)
-    if (current) local.unshift(current)
-    if (base && base !== current && !times.has(base)) local.push(base)
-    const remote = list.remoteBranches.map((b) => b.name).filter((name) => !local.includes(name))
-    return [
-      { value: 'local', items: local },
-      { value: 'remote', items: remote },
-    ]
-  }, [list, current, base, times])
+  const groups = useMemo(
+    () => (list ? buildWorktreeBaseGroups(list, current, base) : []),
+    [list, current, base],
+  )
 
   return (
     <>
@@ -1040,7 +1119,7 @@ function BasePage({
             {t('worktree.noBranchMatch', { query: query.trim() })}
           </ComboboxEmpty>
           <ComboboxList className="max-h-72 p-0 data-empty:hidden">
-            {(group: BaseGroup) =>
+            {(group: WorktreeBaseGroup) =>
               group.items.length > 0 && (
                 <ComboboxGroup key={group.value} items={group.items}>
                   <ComboboxLabel>
@@ -1053,7 +1132,7 @@ function BasePage({
                   <ComboboxCollection>
                     {(name: string) => {
                       const at = times.get(name) ?? null
-                      const commit = name === status.head.oid && !status.head.branch
+                      const commit = detached && name === current
                       return (
                         <ComboboxItem key={name} value={name} className="h-7.5 gap-2 text-control">
                           <Glyph
@@ -1185,16 +1264,21 @@ const KIND_ICONS: Record<BaseKind, IconSvgElement> = {
   commit: GitCommitIcon,
 }
 
-function baseKind(base: string | null, status: GitStatus, loaded: Loaded): BaseKind {
-  if (base && base === status.head.oid && !status.head.branch) return 'commit'
+function baseKind(
+  base: string | null,
+  current: string | null,
+  detached: boolean,
+  loaded: Loaded,
+): BaseKind {
+  if (base && detached && base === current) return 'commit'
   if (base && loaded?.list?.remoteBranches.some((b) => b.name === base)) return 'remote'
   return 'branch'
 }
 
 /** The base's commit: the checked-out one's from the status, another's from the branch list. */
-function baseOid(base: string | null, status: GitStatus, loaded: Loaded): string | null {
+function baseOid(base: string | null, status: GitStatus | null, loaded: Loaded): string | null {
   if (!base) return null
-  if (base === currentBase(status)) return status.head.oid
+  if (status && base === currentBase(status)) return status.head.oid
   const list = loaded?.list
   return (
     list?.branches.find((b) => b.name === base)?.oid ??

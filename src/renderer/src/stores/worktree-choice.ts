@@ -144,12 +144,14 @@ export function worktreeRequest(
   projectPath: string,
   currentBranch: string | null,
   repositories?: readonly string[],
+  baseRepoPath?: string | null,
 ): { base: string; branch?: string; repositories?: string[] } | null {
   const state = useWorktreeChoice.getState()
   if (state.where[projectPath] !== 'worktree') return null
   // Before the project's status is read, its checked-out commit: a chosen worktree never quietly
   // becomes the project's folder.
-  const from = state.base[projectPath] ?? currentBranch ?? 'HEAD'
+  const baseKey = baseRepoPath ?? projectPath
+  const from = state.base[baseKey] ?? currentBranch ?? 'HEAD'
   const branch = namedBranch(state, projectPath)
   return {
     base: from,
