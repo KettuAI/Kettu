@@ -548,6 +548,8 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  /* Seven 32 px tiles a row, so the twelve animals and More sit in two rows beside the label. */
+  max-width: 272px;
 }
 .kbm-avatar {
   display: grid;
