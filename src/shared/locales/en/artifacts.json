@@ -1168,6 +1168,9 @@
     },
     "dontAsk": "Don’t ask again for this file",
     "replace": "Replace file",
+    "changedTitle": "{{file}} changed outside Kettu",
+    "changedDescription": "It was changed after Kettu opened it or last saved to it. Replacing it with version {{version}} loses those changes.",
+    "replaceAnyway": "Replace anyway",
     "saved": "Saved to {{path}}",
     "syncing": "Saved to {{path}}, kept in sync",
     "stopped": "{{path}} is no longer kept in sync"

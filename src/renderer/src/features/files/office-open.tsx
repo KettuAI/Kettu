@@ -1,13 +1,16 @@
 // The bar over an Office file in the Files pane: it says the preview is read-only and opens the
-// file as a document, slides or sheet artifact linked to it, which saves back to the file.
+// file as a document, slides or sheet artifact linked to it, which saves back to the file. Its
+// card counts what the file holds and what will be converted or left out, as the host reads it.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Alert02Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { OFFICE_TYPES, type OfficeFormat } from '@shared/artifact-office-file'
+import { OFFICE_TYPES, type OfficeFormat, type OfficeSummary } from '@shared/artifact-office-file'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -42,7 +45,16 @@ export function OfficeOpenBar({
       (artifact) => artifact.project === projectPath && artifact.officeFile?.path === path,
     ),
   )
-  const keeps = t(`office.keeps.${format}`, { returnObjects: true }) as readonly string[]
+  const summary = useOfficeSummary(open, projectPath, path)
+  const rows =
+    summary === 'reading'
+      ? null
+      : summary
+        ? summaryRows(t, summary)
+        : {
+            keeps: t(`office.keeps.${format}`, { returnObjects: true }) as readonly string[],
+            loses: [t(`office.loses.${format}`)],
+          }
 
   const openNew = async (): Promise<void> => {
     if (busy) return
@@ -106,18 +118,32 @@ export function OfficeOpenBar({
               <span>{t('office.lead')}</span>
             </div>
           </div>
-          <div className="kp-office__list">
-            {keeps.map((line) => (
-              <div key={line}>
-                <Glyph icon={Tick02Icon} size={14} />
-                {line}
-              </div>
-            ))}
-            <div data-warn="">
-              <Glyph icon={Alert02Icon} size={14} />
-              {t(`office.loses.${format}`)}
+          {rows ? (
+            <div className="kp-office__list">
+              {rows.keeps.map((line) => (
+                <div key={line}>
+                  <Glyph icon={Tick02Icon} size={14} />
+                  {line}
+                </div>
+              ))}
+              {rows.loses.map((line) => (
+                <div key={line} data-warn="">
+                  <Glyph icon={Alert02Icon} size={14} />
+                  {line}
+                </div>
+              ))}
             </div>
-          </div>
+          ) : (
+            <div
+              className="kp-office__list"
+              aria-busy="true"
+              aria-label={t('office.count.reading')}
+            >
+              <Skeleton className="h-3.5 w-4/5" />
+              <Skeleton className="h-3.5 w-3/5" />
+              <Skeleton className="h-3.5 w-2/3" />
+            </div>
+          )}
           <div className="kp-office__q">{t('office.whenSaving')}</div>
           <SegmentedControl
             aria-label={t('office.whenSaving')}
@@ -165,4 +191,118 @@ export function OfficeOpenBar({
       </Popover>
     </div>
   )
+}
+
+/**
+ * What the host counted in the file, read each time the card opens since the file may have
+ * changed; null when the host could not count it, which an older host cannot.
+ */
+function useOfficeSummary(
+  open: boolean,
+  projectPath: string,
+  path: string,
+): OfficeSummary | 'reading' | null {
+  const [state, setState] = useState<{ key: string; summary: OfficeSummary | null } | null>(null)
+  const key = `${projectPath}\0${path}`
+  useEffect(() => {
+    if (!open) return
+    let current = true
+    host('artifacts.officeSummary', { projectPath, path }).then(
+      (summary) => current && setState({ key, summary }),
+      () => current && setState({ key, summary: null }),
+    )
+    return () => {
+      current = false
+      setState(null)
+    }
+  }, [open, projectPath, path, key])
+  return state?.key === key ? state.summary : 'reading'
+}
+
+type CountKey =
+  | 'headings'
+  | 'tables'
+  | 'pictures'
+  | 'slides'
+  | 'sheets'
+  | 'merges'
+  | 'charts'
+  | 'rows'
+  | 'columns'
+  | 'docxDropped'
+  | 'docxComments'
+  | 'pptxNotes'
+  | 'pptxAsPictures'
+  | 'pptxAsTables'
+  | 'pptxDropped'
+  | 'xlsxDroppedCharts'
+  | 'xlsxDroppedPictures'
+
+/** The card's lines for what comes in and for what is converted or left out. */
+function summaryRows(
+  t: TFunction<['files', 'common']>,
+  summary: OfficeSummary,
+): { keeps: string[]; loses: string[] } {
+  const n = (key: CountKey, count: number) => t(`office.count.${key}`, { count })
+  const keeps: string[] = []
+  const loses: string[] = []
+  const lose = (key: CountKey, count: number) => {
+    if (count > 0) loses.push(n(key, count))
+  }
+  switch (summary.format) {
+    case 'docx':
+      keeps.push(
+        t('office.count.docxKeeps', {
+          headings: n('headings', summary.headings),
+          tables: n('tables', summary.tables),
+          pictures: n('pictures', summary.pictures),
+        }),
+        t('office.count.docxText'),
+      )
+      lose('docxDropped', summary.droppedPictures)
+      if (summary.headers) loses.push(t('office.count.docxHeaders'))
+      lose('docxComments', summary.comments)
+      if (summary.changes) loses.push(t('office.count.docxChanges'))
+      loses.push(t('office.count.docxStyles'))
+      break
+    case 'pptx':
+      keeps.push(
+        summary.pictures > 0
+          ? t('office.count.pptxPictures', {
+              slides: n('slides', summary.slides),
+              pictures: n('pictures', summary.pictures),
+            })
+          : t('office.count.pptxKeeps', { slides: n('slides', summary.slides) }),
+      )
+      if (summary.notes > 0) keeps.push(n('pptxNotes', summary.notes))
+      lose('pptxAsPictures', summary.asPictures)
+      lose('pptxAsTables', summary.asTables)
+      lose('pptxDropped', summary.dropped)
+      loses.push(t('office.count.pptxRest'))
+      break
+    case 'xlsx':
+      keeps.push(
+        t('office.count.xlsxKeeps', { sheets: n('sheets', summary.sheets) }),
+        summary.merges > 0
+          ? t('office.count.xlsxMerges', { merges: n('merges', summary.merges) })
+          : t('office.count.xlsxLayout'),
+      )
+      if (summary.charts > 0) {
+        keeps.push(t('office.count.xlsxCharts', { charts: n('charts', summary.charts) }))
+      }
+      lose('xlsxDroppedCharts', summary.droppedCharts)
+      lose('xlsxDroppedPictures', summary.droppedPictures)
+      loses.push(t('office.count.xlsxRest'))
+      break
+    case 'csv':
+      keeps.push(
+        t('office.count.csvKeeps', {
+          rows: n('rows', summary.rows),
+          columns: n('columns', summary.columns),
+        }),
+      )
+      loses.push(t('office.loses.csv'))
+      break
+  }
+  return { keeps, loses }
 }

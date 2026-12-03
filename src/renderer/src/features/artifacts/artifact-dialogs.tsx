@@ -240,13 +240,15 @@ function SaveToProjectForm({
 
 /**
  * Asks before a version replaces the Office file the artifact was opened from, saying what of the
- * file does not survive the trip; the user may stop being asked for this file.
+ * file does not survive the trip; the user may stop being asked for this file. A file changed
+ * outside Kettu since it was opened or last written is replaced only once the user says so.
  */
 function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'saveBack' }> }) {
   const { t } = useTranslation(['artifacts', 'common'])
   const [dontAsk, setDontAsk] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [changed, setChanged] = useState(dialog.changed === true)
   const file = basename(dialog.file.path)
 
   const submit = async (event: FormEvent): Promise<void> => {
@@ -260,11 +262,13 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
         version: dialog.version,
         sync: dialog.sync,
         ...(dontAsk && { ask: false }),
+        ...(changed && { replace: true }),
       })
       askArtifactDialog(null)
       toast(t(dialog.sync ? 'saveBack.syncing' : 'saveBack.saved', { path }))
     } catch (error) {
-      setFailed(errorMessage(error))
+      if (!changed && errorCode(error) === 'conflict') setChanged(true)
+      else setFailed(errorMessage(error))
       setBusy(false)
     }
   }
@@ -272,9 +276,14 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
   return (
     <form className="contents" onSubmit={(event) => void submit(event)}>
       <DialogHeader>
-        <DialogTitle>{t('saveBack.title', { file })}</DialogTitle>
+        <DialogTitle>
+          {t(changed ? 'saveBack.changedTitle' : 'saveBack.title', { file })}
+        </DialogTitle>
         <DialogDescription>
-          {t('saveBack.description', { version: dialog.version, path: dialog.file.path })}
+          {t(changed ? 'saveBack.changedDescription' : 'saveBack.description', {
+            version: dialog.version,
+            path: dialog.file.path,
+          })}
         </DialogDescription>
       </DialogHeader>
       <Field>
@@ -290,8 +299,13 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
         <DialogClose render={<Button variant="outline" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" autoFocus disabled={busy}>
-          {t('saveBack.replace')}
+        <Button
+          type="submit"
+          autoFocus
+          disabled={busy}
+          variant={changed ? 'destructive' : 'default'}
+        >
+          {t(changed ? 'saveBack.replaceAnyway' : 'saveBack.replace')}
         </Button>
       </DialogFooter>
     </form>

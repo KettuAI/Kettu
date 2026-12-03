@@ -27,3 +27,7 @@
 ::selection {
   background: var(--selection);
 }
+/* The words a comment is being written on; the app's own rule stops at the shadow root. */
+::highlight(file-note) {
+  background-color: var(--comment-mark);
+}

@@ -36,6 +36,7 @@ import {
   MEDIA_DOCUMENT_NAME,
   OFFICE_PREVIEW_LIMIT,
   XLS_TYPE,
+  PPTX_TYPE,
   XLSX_TYPE,
   type MediaGrant,
 } from '@shared/media'
@@ -117,6 +118,7 @@ const CodeEditor = lazy(() => import('./code-editor'))
 const PdfStage = lazy(() => import('./pdf-viewer'))
 const WordStage = lazy(() => import('./word-viewer'))
 const SheetStage = lazy(() => import('./sheet-viewer'))
+const PptxStage = lazy(() => import('./pptx-viewer'))
 const MarkdownReader = lazy(() => import('./markdown-reader'))
 const SelectionActions = lazy(() => import('./selection-actions'))
 
@@ -1050,15 +1052,21 @@ function FileDocument({
         </SelectionActions>
       )}
       {kind === 'sheet' && <SheetStage {...stage} />}
+      {kind === 'slides' && (
+        <SelectionActions {...send.actions}>
+          <PptxStage {...stage} />
+        </SelectionActions>
+      )}
     </Suspense>
   )
 }
 
-type DocumentKind = 'pdf' | 'word' | 'sheet'
+type DocumentKind = 'pdf' | 'word' | 'sheet' | 'slides'
 
 function documentKind(mimeType: MediaGrant['mimeType']): DocumentKind | null {
   if (mimeType === 'application/pdf') return 'pdf'
   if (mimeType === DOCX_TYPE) return 'word'
+  if (mimeType === PPTX_TYPE) return 'slides'
   return mimeType === XLSX_TYPE || mimeType === XLS_TYPE ? 'sheet' : null
 }
 
@@ -1087,6 +1095,11 @@ function failureText(
     return protectedFile
       ? [t('preview.wordEncryptedTitle'), t('preview.wordEncryptedDescription')]
       : [t('preview.wordFailedTitle'), t('preview.wordFailedDescription')]
+  }
+  if (kind === 'slides') {
+    return protectedFile
+      ? [t('preview.slidesEncryptedTitle'), t('preview.slidesEncryptedDescription')]
+      : [t('preview.slidesFailedTitle'), t('preview.slidesFailedDescription')]
   }
   return protectedFile
     ? [t('preview.sheetEncryptedTitle'), t('preview.sheetEncryptedDescription')]
