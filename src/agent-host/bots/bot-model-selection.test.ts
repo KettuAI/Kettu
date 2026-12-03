@@ -24,7 +24,7 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
     name: 'DeepSeek Ops',
     handle: 'dsops',
     description: '',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'deepseek',
     model: 'magpie/Responses/deepseek-v4.1-flash-1017',
     effort: null,

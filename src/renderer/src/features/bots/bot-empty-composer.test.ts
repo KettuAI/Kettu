@@ -630,7 +630,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     name: 'Triage Bot',
     handle: 'triage',
     description: 'Triages bugs and screenshots',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,

@@ -52,7 +52,7 @@ function makeBot(overrides: Partial<BotView> = {}): BotView {
     name: 'Release Bot',
     handle: 'release',
     description: 'Handles releases',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     agentId: 'claude-code',
     model: null,
     effort: null,

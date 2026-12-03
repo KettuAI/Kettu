@@ -3,7 +3,7 @@
 
 import { isAgentId, type AgentId } from './agents'
 import {
-  isBotAvatar,
+  normalizeBotAvatar,
   isBotCardFields,
   isBotGrantLevel,
   isBotTargetAccessOutcome,
@@ -425,10 +425,11 @@ function parseFromBot(value: unknown): FromBot | undefined {
   const raw = value as Record<string, unknown>
   if (typeof raw.id !== 'string' || raw.id === '' || typeof raw.name !== 'string') return undefined
   if (!isBotGrantLevel(raw.level)) return undefined
+  const avatar = normalizeBotAvatar(raw.avatar)
   return {
     id: raw.id,
     name: raw.name,
-    ...(isBotAvatar(raw.avatar) ? { avatar: raw.avatar } : {}),
+    ...(avatar ? { avatar } : {}),
     level: raw.level,
   }
 }

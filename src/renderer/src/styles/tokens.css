@@ -120,6 +120,23 @@
   --bot-avatar-cyan-fg: #146375;
   --bot-avatar-plum-bg: #f5effa;
   --bot-avatar-plum-fg: #6b3d96;
+  /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
+     facets mix with (features/bots/bot-figure.css). The same in every theme. */
+  --bot-avatar-fox-paper: #fa5615;
+  --bot-avatar-slate-paper: #5d6e84;
+  --bot-avatar-sage-paper: #2e9e64;
+  --bot-avatar-indigo-paper: #4f5be6;
+  --bot-avatar-amber-paper: #f2a516;
+  --bot-avatar-rose-paper: #e8457a;
+  --bot-avatar-cyan-paper: #169cb8;
+  --bot-avatar-plum-paper: #9455d0;
+  --bot-figure-light: #ffffff;
+  --bot-figure-warm: #fff3c4;
+  --bot-figure-ink: #1c1b18;
+  --bot-figure-paper: #fffaf4;
+  --bot-figure-paper-2: #efe5da;
+  --bot-figure-spout: #8fb5ff;
+  --bot-figure-beak: #f5b000;
   /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */

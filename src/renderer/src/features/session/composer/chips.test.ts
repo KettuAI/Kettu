@@ -176,7 +176,7 @@ describe('findChips with exclusive commands and stackable skills', () => {
         id: 'bot-1',
         handle: 'oncall',
         name: 'CI On-Call',
-        avatar: { kind: 'preset', preset: 'sentinel', palette: 'indigo' },
+        avatar: { kind: 'preset', preset: 'penguin', palette: 'indigo' },
         description: 'Handles CI failures',
       },
     ]
