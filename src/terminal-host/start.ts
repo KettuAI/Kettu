@@ -82,7 +82,7 @@ export function startTerminalHost(
       isDevicePort: (port) => server?.isDevice(port) ?? false,
       handedBack: (sessionId, durationMs) =>
         send({ type: 'terminal-host:handed-back', sessionId, durationMs: Math.round(durationMs) }),
-      commandLine: (pty) => readCommandLine(message.platform, pty.pid),
+      commandLine: (pty) => readCommandLine(message.platform, pty.pid, pty.ptsName),
       ttyModes: (pty) =>
         pty.ptsName ? readTtyModes(message.platform, pty.ptsName) : Promise.resolve(null),
       sink: {

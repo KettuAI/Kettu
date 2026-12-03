@@ -550,15 +550,15 @@
   --ansi-blue: #2f5d9c;
   --ansi-magenta: #5b5bd6;
   --ansi-cyan: #1988b4;
-  --ansi-white: #737373;
-  --ansi-bright-black: #b7b7b7;
+  --ansi-white: #5c616a;
+  --ansi-bright-black: #737780;
   --ansi-bright-red: #d4473c;
   --ansi-bright-green: #3a9160;
   --ansi-bright-yellow: #b07c00;
   --ansi-bright-blue: #3d72b8;
   --ansi-bright-magenta: #a24f98;
   --ansi-bright-cyan: #358597;
-  --ansi-bright-white: #9a9a9a;
+  --ansi-bright-white: #8c919b;
 
   /* The main area and the panes are sheets on the desk: a ring and a long, soft drop. */
   --elevation-sheet: 0 0 #0000;
@@ -571,6 +571,14 @@
   /* panes: the side panel's terminal, browser, devices and files. The terminal's prompt colors
      above, the fox that marks an agent at work there, the running and changed marks. */
   --terminal-selection-tint: rgb(242 88 27 / 22%);
+  --terminal-selection-inactive: rgb(0 0 0 / 10%);
+  --terminal-scrollbar: rgb(0 0 0 / 16%);
+  --terminal-scrollbar-hover: rgb(0 0 0 / 32%);
+  --terminal-scrollbar-active: rgb(0 0 0 / 46%);
+  --terminal-match: #fde68a;
+  --terminal-match-fg: #1c1917;
+  --terminal-match-active: #f2581b;
+  --terminal-match-active-fg: #ffffff;
   --pane-fox: var(--send);
   /* An icon at rest in a pane's head and the session's pane buttons, as affectUI's shell draws it. */
   --pane-muted: rgb(0 0 0 / 52%);
@@ -1073,7 +1081,7 @@
     --context-6: #69727d;
     --context-7: #4f5761;
 
-    --ansi-black: #3a3a3a;
+    --ansi-black: #43454a;
     --ansi-red: #f07167;
     --ansi-green: #4ade80;
     --ansi-yellow: #f2a65a;
@@ -1081,7 +1089,7 @@
     --ansi-magenta: #a5a5ff;
     --ansi-cyan: #5fc8e8;
     --ansi-white: #d4d4d4;
-    --ansi-bright-black: #5c5c5f;
+    --ansi-bright-black: #74767c;
     --ansi-bright-red: #f4948c;
     --ansi-bright-green: #7fcca4;
     --ansi-bright-yellow: #e5bd6a;
@@ -1096,6 +1104,14 @@
 
     /* panes */
     --terminal-selection-tint: rgb(242 88 27 / 22%);
+    --terminal-selection-inactive: rgb(255 255 255 / 12%);
+    --terminal-scrollbar: rgb(255 255 255 / 18%);
+    --terminal-scrollbar-hover: rgb(255 255 255 / 34%);
+    --terminal-scrollbar-active: rgb(255 255 255 / 48%);
+    --terminal-match: #5c4814;
+    --terminal-match-fg: #fef3c7;
+    --terminal-match-active: #ff6a2b;
+    --terminal-match-active-fg: #111113;
     --pane-fox: var(--send);
     --pane-muted: rgb(255 255 255 / 54%);
     --pane-live: #22a06b;
@@ -1551,7 +1567,7 @@
   --context-6: #69727d;
   --context-7: #4f5761;
 
-  --ansi-black: #3a3a3a;
+  --ansi-black: #43454a;
   --ansi-red: #f07167;
   --ansi-green: #4ade80;
   --ansi-yellow: #f2a65a;
@@ -1559,7 +1575,7 @@
   --ansi-magenta: #a5a5ff;
   --ansi-cyan: #5fc8e8;
   --ansi-white: #d4d4d4;
-  --ansi-bright-black: #5c5c5f;
+  --ansi-bright-black: #74767c;
   --ansi-bright-red: #f4948c;
   --ansi-bright-green: #7fcca4;
   --ansi-bright-yellow: #e5bd6a;
@@ -1574,6 +1590,14 @@
 
   /* panes */
   --terminal-selection-tint: rgb(242 88 27 / 22%);
+  --terminal-selection-inactive: rgb(255 255 255 / 12%);
+  --terminal-scrollbar: rgb(255 255 255 / 18%);
+  --terminal-scrollbar-hover: rgb(255 255 255 / 34%);
+  --terminal-scrollbar-active: rgb(255 255 255 / 48%);
+  --terminal-match: #5c4814;
+  --terminal-match-fg: #fef3c7;
+  --terminal-match-active: #ff6a2b;
+  --terminal-match-active-fg: #111113;
   --pane-fox: var(--send);
   --pane-muted: rgb(255 255 255 / 54%);
   --pane-live: #22a06b;

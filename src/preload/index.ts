@@ -449,6 +449,7 @@ const api: KettuApi = {
   } as AgentsApi,
   terminals: {
     request: (method, params) => terminals.request(method, params),
+    notify: (method, params) => terminals.notify(method, params),
     onEvent: (listener) => terminals.onEvent(listener),
     onConnection: (listener) => terminals.onConnection(listener),
     restart: () => invoke('terminal-host:restart'),

@@ -4,18 +4,24 @@ import { TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { createCssColorResolver } from '@renderer/lib/css-color'
-import { terminals } from '@renderer/lib/host'
+import { notifyTerminal, terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
-import { terminalFontStack } from './font-stack'
-import { createTerminalKeyController } from './terminal-keys'
 import { onColorsChange } from '@renderer/stores/themes'
+import { terminalFontStack } from './font-stack'
+import { attachShellIntegration, type ShellIntegration } from './shell-integration'
+import { createTerminalKeyController } from './terminal-keys'
+import { MODERN_UNICODE_PROVIDER, MODERN_UNICODE_VERSION } from './unicode-provider'
 
 // One xterm.js instance per terminal for the terminal's whole life. A tab that is hidden, or a
 // project that is not shown, keeps its instance; only its element leaves the page, so switching
-// back costs no replay and the scrollback stays intact. Only a shown terminal holds a WebGL
-// context, since the page may keep few of them alive.
+// back costs no replay and the scrollback stays intact. A small LRU pool retains recently used
+// WebGL contexts across tab and panel switches to avoid shader recompilation and flash on return.
+
+/** Maximum live WebGL2 contexts retained in the pool (well below Chromium's ~16 context limit). */
+const MAX_WEBGL_CONTEXTS = 4
+const webglPool: Instance[] = []
 
 type Modules = {
   Terminal: typeof import('@xterm/xterm').Terminal
@@ -52,8 +58,10 @@ export interface Instance {
   savedScroll: { atBottom: boolean; viewportY: number } | null
   visible: boolean
   size: { cols: number; rows: number }
-  /** The WebGL renderer while the terminal shows, and the canvas its context is on. */
+  /** The WebGL renderer while active or pooled, and the canvas its context is on. */
   webgl: { addon: { dispose(): void }; canvas: HTMLCanvasElement | null } | null
+  /** OSC 133 command prompt tracker, when attached. */
+  shellIntegration?: ShellIntegration
 }
 
 const instances = new Map<string, Promise<Instance>>()
@@ -77,6 +85,10 @@ function readTheme(): ITheme {
       cursor: v('--terminal-cursor'),
       cursorAccent: v('--terminal-background'),
       selectionBackground: v('--terminal-selection'),
+      selectionInactiveBackground: v('--terminal-selection-inactive'),
+      scrollbarSliderBackground: v('--terminal-scrollbar'),
+      scrollbarSliderHoverBackground: v('--terminal-scrollbar-hover'),
+      scrollbarSliderActiveBackground: v('--terminal-scrollbar-active'),
       black: v('--ansi-black'),
       red: v('--ansi-red'),
       green: v('--ansi-green'),
@@ -192,14 +204,27 @@ async function create(id: string): Promise<Instance> {
     scrollback: isWeb ? Math.min(TERMINAL_FLOW.scrollback, 2_000) : TERMINAL_FLOW.scrollback,
     fontFamily: fontFamily(),
     fontSize: useSettingsStore.getState().settings.terminal.fontSize,
-    lineHeight: 1.2,
+    fontWeight: '400',
+    fontWeightBold: '600',
+    lineHeight: 1.32,
+    customGlyphs: true,
+    rescaleOverlappingGlyphs: true,
+    smoothScrollDuration: 100,
+    overviewRuler: { width: 8 },
     cursorStyle: 'bar',
+    cursorWidth: 2,
     cursorBlink: true,
-    cursorInactiveStyle: 'bar',
+    cursorInactiveStyle: 'outline',
     macOptionIsMeta: false,
     theme: readTheme(),
     rightClickSelectsWord: false,
   })
+  // Register modern Unicode 15+ widths and grapheme joining for emoji, flags, and CJK.
+  if (term.unicode) {
+    term.unicode.register(MODERN_UNICODE_PROVIDER)
+    term.unicode.activeVersion = MODERN_UNICODE_VERSION
+  }
+  const shellIntegration = attachShellIntegration(term)
   const fit = new m.FitAddon()
   term.loadAddon(fit)
   term.loadAddon(
@@ -220,6 +245,7 @@ async function create(id: string): Promise<Instance> {
     visible: false,
     size: { cols: 0, rows: 0 },
     webgl: null,
+    shellIntegration,
   }
 
   const keys = createTerminalKeyController({
@@ -236,12 +262,16 @@ async function create(id: string): Promise<Instance> {
     askSelection: () => {
       askAboutSelection(instance)
     },
+    openSearch: () => {
+      emitAppEvent({ kind: 'find-in-terminal' })
+    },
+    jumpCommand: (direction) => shellIntegration.jump(direction),
     notifyHeld: () => held(instance),
   })
 
   term.attachCustomKeyEventHandler((event) => keys.handleKey(event))
-  // Input, acks and resizes fail only for a terminal that has ended, which its tab already shows.
-  term.onData((data) => void terminals('terminals.input', { id, data }).catch(() => undefined))
+  // Keystrokes use one-way fire-and-forget messages to avoid per-key RPC round-trips.
+  term.onData((data) => notifyTerminal('terminals.input', { id, data }))
   // While an agent's turn uses the terminal, keys are held back in keyHandler. onData also carries
   // xterm.js's answers to the program, such as focus and cursor reports, so IME text and pastes are
   // held back as they start instead; xterm.js stops a paste event's propagation, hence the capture.
@@ -275,7 +305,7 @@ async function create(id: string): Promise<Instance> {
       if (unacked >= TERMINAL_FLOW.ackChars) {
         const chars = unacked
         unacked = 0
-        void terminals('terminals.ack', { id, chars }).catch(() => undefined)
+        notifyTerminal('terminals.ack', { id, chars })
       }
     })
     if (!instance.visible) markActivity(id)
@@ -337,7 +367,7 @@ function restoreScroll(
 
 /**
  * Opens the instance in a container the first time, and moves it there afterwards; with `webgl`,
- * it draws with a WebGL context while it shows. Preserves scroll position across reparenting
+ * it draws with a pooled WebGL2 context. Preserves scroll position across reparenting
  * (such as moving between side and bottom docks).
  */
 export function mount(instance: Instance, container: HTMLElement, webgl: boolean): void {
@@ -348,8 +378,11 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
   if (!instance.term.element) instance.term.open(instance.element)
   instance.visible = true
   clearActivity(instance.id)
-  if (webgl && !instance.webgl) void loadWebgl(instance)
-  fitNow(instance)
+  if (webgl) {
+    if (instance.webgl) touchWebglPool(instance)
+    else void loadWebgl(instance)
+  }
+  const resized = fitNow(instance)
   restoreScroll(instance.term, scroll)
   if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
     instance.term.refresh(0, instance.term.rows - 1)
@@ -357,30 +390,48 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => {
       if (!instance.visible || instance.container !== container) return
-      fitNow(instance)
-      restoreScroll(instance.term, scroll)
+      if (fitNow(instance) || resized) restoreScroll(instance.term, scroll)
     })
   }
 }
 
 /**
- * Takes the instance off the page, giving its WebGL context back; the buffer and scroll position
- * stay. When `container` is given, ignores a stale unmount if another view has already remounted
- * the instance elsewhere.
+ * Takes the instance off the page while keeping its buffer, scroll position, and pooled WebGL
+ * context so returning to this tab paints immediately without context rebuild flicker.
  */
 export function unmount(instance: Instance, container?: HTMLElement | null): void {
   if (container && instance.container !== container) return
   instance.savedScroll = captureScroll(instance.term)
   instance.visible = false
   instance.container = null
-  releaseWebgl(instance)
   instance.element.remove()
+}
+
+function touchWebglPool(instance: Instance): void {
+  const idx = webglPool.indexOf(instance)
+  if (idx !== -1) webglPool.splice(idx, 1)
+  webglPool.push(instance)
+}
+
+function removeFromWebglPool(instance: Instance): void {
+  const idx = webglPool.indexOf(instance)
+  if (idx !== -1) webglPool.splice(idx, 1)
+}
+
+function evictWebglIfFull(): void {
+  while (webglPool.length >= MAX_WEBGL_CONTEXTS) {
+    // Prefer evicting the oldest hidden instance; never evict a visible terminal.
+    const victim = webglPool.find((candidate) => !candidate.visible)
+    if (!victim) break
+    releaseWebgl(victim)
+  }
 }
 
 async function loadWebgl(instance: Instance): Promise<void> {
   const m = await loadModules()
   // Hidden again, or another call loaded it, while the modules loaded.
   if (!instance.visible || instance.webgl) return
+  evictWebglIfFull()
   const screen = instance.term.element
   const before = new Set(screen?.querySelectorAll('canvas'))
   try {
@@ -389,7 +440,10 @@ async function loadWebgl(instance: Instance): Promise<void> {
     // time the terminal shows, it tries WebGL again.
     addon.onContextLoss(() => {
       addon.dispose()
-      if (instance.webgl?.addon === addon) instance.webgl = null
+      if (instance.webgl?.addon === addon) {
+        instance.webgl = null
+        removeFromWebglPool(instance)
+      }
     })
     instance.term.loadAddon(addon)
     // The renderer's own canvas, beside the 2D one it adds for links; both have their context
@@ -398,12 +452,14 @@ async function loadWebgl(instance: Instance): Promise<void> {
       (c) => !before.has(c) && c.getContext('webgl2') !== null,
     )
     instance.webgl = { addon, canvas: canvas ?? null }
+    touchWebglPool(instance)
   } catch (error) {
     console.warn('WebGL renderer unavailable; using the DOM renderer', error)
   }
 }
 
 function releaseWebgl(instance: Instance): void {
+  removeFromWebglPool(instance)
   const webgl = instance.webgl
   if (!webgl) return
   instance.webgl = null
@@ -424,13 +480,13 @@ function isGliding(instance: Instance): boolean {
   )
 }
 
-export function fitNow(instance: Instance): void {
-  if (!instance.visible || !instance.element.isConnected || isGliding(instance)) return
+export function fitNow(instance: Instance): boolean {
+  if (!instance.visible || !instance.element.isConnected || isGliding(instance)) return false
   const dims = instance.fit.proposeDimensions()
-  if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return
+  if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return false
   const cols = Math.max(2, Math.min(1000, dims.cols))
   const rows = Math.max(1, Math.min(1000, dims.rows))
-  if (cols === instance.size.cols && rows === instance.size.rows) return
+  if (cols === instance.size.cols && rows === instance.size.rows) return false
   const scroll = captureScroll(instance.term)
   instance.size = { cols, rows }
   instance.term.resize(cols, rows)
@@ -438,6 +494,7 @@ export function fitNow(instance: Instance): void {
     instance.term.scrollToBottom()
   }
   void terminals('terminals.resize', { id: instance.id, cols, rows }).catch(() => undefined)
+  return true
 }
 
 function dispose(id: string): void {
@@ -446,6 +503,7 @@ function dispose(id: string): void {
   ready.delete(id)
   setSink(id, null)
   void pending?.then((instance) => {
+    instance.shellIntegration?.dispose()
     releaseWebgl(instance)
     instance.element.remove()
     instance.term.dispose()

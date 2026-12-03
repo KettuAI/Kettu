@@ -801,6 +801,29 @@ export function terminalsAt<M extends TerminalMethod>(
   })
 }
 
+/**
+ * Fire-and-forget terminal message (input, flow-control acks). Uses the direct one-way port path
+ * on this computer to avoid per-keystroke RPC round-trips, falling back to a normal request for
+ * remote hosts or clients without `notify`.
+ */
+export function notifyTerminal<M extends TerminalMethod>(
+  method: M,
+  params: TerminalParams<M>,
+): void {
+  const { id, projectPath } = (params ?? {}) as { id?: unknown; projectPath?: unknown }
+  const hostId =
+    typeof id === 'string'
+      ? terminalHost(id)
+      : typeof projectPath === 'string'
+        ? pathHost(projectPath)
+        : null
+  if (hostId === null && window.kettu.terminals.notify) {
+    window.kettu.terminals.notify(method, params)
+    return
+  }
+  void terminalsAt(hostId, method, params).catch(() => undefined)
+}
+
 /** A host's terminal event as the window names folders, with the terminal it names learned. */
 export function fromHostTerminalEvent(hostId: string, event: TerminalEvent): TerminalEvent {
   if (event.type === 'terminal.info') learnTerminals(hostId, event.info)

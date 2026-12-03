@@ -53,11 +53,33 @@ function ps(args: string[]): Promise<string | null> {
   })
 }
 
+/** Parses `ps -ww -t <tty> -o pid=,tpgid=,args=` output to find the foreground leader's argv. */
+export function parseDarwinTtyPs(output: string, shellPid: number): string[] | null {
+  const rows: { pid: number; tpgid: number; args: string }[] = []
+  let tpgid: number | null = null
+  for (const raw of output.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(raw)
+    if (!match) continue
+    const pid = Number(match[1])
+    const group = Number(match[2])
+    const args = match[3]!
+    rows.push({ pid, tpgid: group, args })
+    if (pid === shellPid && Number.isInteger(group) && group > 0) tpgid = group
+  }
+  if (tpgid === null) return null
+  const leader = rows.find((row) => row.pid === tpgid)
+  return leader ? leader.args.split(/\s+/) : null
+}
+
 /**
  * The arguments of the foreground process group's leader on the terminal whose shell is `pid`;
  * null when they cannot be read, as on Windows.
  */
-export async function readCommandLine(platform: Platform, pid: number): Promise<string[] | null> {
+export async function readCommandLine(
+  platform: Platform,
+  pid: number,
+  ptsName?: string,
+): Promise<string[] | null> {
   if (platform === 'linux') {
     try {
       const stat = await readFile(`/proc/${pid}/stat`, 'utf8')
@@ -72,8 +94,19 @@ export async function readCommandLine(platform: Platform, pid: number): Promise<
     }
   }
   if (platform !== 'darwin') return null
+  // Prefer a single `ps -t <tty>` call when the tty device is known to halve process spawns.
+  if (ptsName?.startsWith('/dev/')) {
+    const tty = ptsName.slice('/dev/'.length)
+    if (/^[A-Za-z0-9._/-]+$/.test(tty)) {
+      const table = await ps(['-ww', '-t', tty, '-o', 'pid=,tpgid=,args='])
+      if (table) {
+        const parsed = parseDarwinTtyPs(table, pid)
+        if (parsed) return parsed
+      }
+    }
+  }
   const group = Number(await ps(['-o', 'tpgid=', '-p', String(pid)]))
   if (!Number.isInteger(group) || group <= 0) return null
-  const args = await ps(['-o', 'args=', '-p', String(group)])
+  const args = await ps(['-ww', '-o', 'args=', '-p', String(group)])
   return args ? args.split(/\s+/) : null
 }
