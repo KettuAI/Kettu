@@ -2010,9 +2010,10 @@ export class AgentManager {
         }
         this.emitProcesses()
       },
-      exited: (child, info) => {
+      exited: (child, info, aborted) => {
         if (
           !slot.intentionalStop &&
+          !aborted &&
           (info.code !== 0 || info.signal !== null || info.error !== undefined)
         ) {
           slot.lastChildExit = { at: Date.now(), info }

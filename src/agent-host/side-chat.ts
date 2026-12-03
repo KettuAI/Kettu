@@ -271,7 +271,7 @@ export async function answerHidden(
 
 export interface ForkAnswerRequest {
   /** Forks the session where no thread shows the fork; rejects when the agent cannot. */
-  open(): Promise<OpenedSession>
+  open(signal?: AbortSignal): Promise<OpenedSession>
   prompt: string
   /** The session's model, set on the fork when the agent offers it. */
   model: string | null
@@ -279,6 +279,24 @@ export interface ForkAnswerRequest {
   text(answer: string): void
   log(message: string): void
   timeoutMs?: number
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason ?? new Error('Aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 /**
@@ -297,20 +315,39 @@ export async function answerFork(
       "the agent's hidden sessions cannot be removed without a trace",
     )
   }
-  let setup: OpenedSession
-  try {
-    setup = await request.open()
-  } catch (error) {
-    throw new SideQuestionUnsupported(
-      `the session could not be forked: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
   const timeoutMs = request.timeoutMs ?? SIDE_TIMEOUT_MS
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = AbortSignal.any([request.signal, timeout])
-  const stop = (): void => void connection.cancel(setup.sessionId).catch(() => {})
+  signal.throwIfAborted()
+  const remove = (sessionId: string): Promise<void> =>
+    connection.removeHidden(sessionId, (message) =>
+      request.log(`Could not remove the fork of a side question: ${message}`),
+    )
+  let sessionId: string | null = null
+  const stop = (): void => {
+    if (sessionId) void connection.cancel(sessionId).catch(() => {})
+  }
   signal.addEventListener('abort', stop)
+  const opening = request.open(signal)
+  // Avoid an unhandled rejection if abort or timeout settles before `opening` rejects.
+  opening.catch(() => {})
+  let setup: OpenedSession
   try {
+    try {
+      setup = await raceAbort(opening, signal)
+    } catch (error) {
+      if (timeout.aborted) {
+        throw new LocalizedError(
+          { key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } },
+          { cause: error },
+        )
+      }
+      if (request.signal.aborted) throw error
+      throw new SideQuestionUnsupported(
+        `the session could not be forked: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    sessionId = setup.sessionId
     signal.throwIfAborted()
     await useModel(connection, setup, request.model)
     const messages = await connection.collect(setup.sessionId, request.prompt)
@@ -323,8 +360,12 @@ export async function answerFork(
     return answer
   } finally {
     signal.removeEventListener('abort', stop)
-    await connection.removeHidden(setup.sessionId, (message) =>
-      request.log(`Could not remove the fork of a side question: ${message}`),
-    )
+    if (sessionId) await remove(sessionId)
+    // One that opens after it was given up goes the same way.
+    else
+      void opening.then(
+        (opened) => remove(opened.sessionId),
+        () => {},
+      )
   }
 }

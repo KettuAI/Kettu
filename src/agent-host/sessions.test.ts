@@ -6526,6 +6526,177 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     })
     expect((await sessions.snapshot(created.id)).session.suggestion ?? null).toBeNull()
   })
+
+  it('degrades silently and logs only when a suggestion fork fails or times out, while keeping real fork errors intact', async () => {
+    const repo = path.join(dir, 'repo-silent-suggest-fork')
+    await mkdir(repo, { recursive: true })
+    const diagnostics = new Diagnostics()
+    const attentions: Array<{ sessionId: string; kind: string; title: string; body: string }> = []
+    const authRequired = vi.fn()
+    const ensureReady = vi.fn()
+    const resumeSession = vi.fn(async () => ({ config: [] }))
+    const forkSignals: Array<AbortSignal | undefined> = []
+    let forkMode: 'timeout' | 'auth' | 'hang' | 'real-fail' = 'timeout'
+    const releaseHungFork = {
+      resolve: null as ((value: { sessionId: string; config: never[] }) => void) | null,
+    }
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'pi-main', config: [] }),
+      resumeSession,
+      forkSession: vi.fn(async (_sessionId: string, _cwd: string, options?: SessionOptions) => {
+        forkSignals.push(options?.signal)
+        if (forkMode === 'timeout') {
+          throw new AgentRequestError('agent_error', 'pi did not answer get_state within 60 s')
+        }
+        if (forkMode === 'auth') {
+          throw new AgentRequestError('auth_required', 'Sign in required')
+        }
+        if (forkMode === 'real-fail') {
+          throw new AgentRequestError('agent_error', 'pi did not answer get_state within 60 s')
+        }
+        return new Promise<{ sessionId: string; config: never[] }>((resolve) => {
+          releaseHungFork.resolve = resolve
+        })
+      }),
+      collect: async () => ['unused'],
+      removeHidden: vi.fn(async () => {}),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'pi' as const,
+      kettu: true,
+      init: {
+        version: '1.6.1',
+        capabilities: {
+          forkSession: true,
+          resumeSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    ensureReady.mockResolvedValue(runtime)
+    const agents = {
+      has: () => true,
+      name: () => 'Pi',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired,
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        diagnostics,
+        settings: { promptSuggestions: true },
+        events: {
+          attention: (sessionId, kind, title, body) => {
+            attentions.push({ sessionId, kind, title, body })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Suggestion fork get_state timeout logs at info only, with zero error notices or state corruption.
+    const created = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run checks' }],
+    })
+    await vi.waitFor(() =>
+      expect(
+        diagnostics
+          .logEntries()
+          .some(
+            (entry) =>
+              entry.level === 'info' &&
+              entry.message.includes(`No next-message suggestion from a fork of ${created.id}`) &&
+              entry.message.includes('get_state'),
+          ),
+      ).toBe(true),
+    )
+    const snapAfterTimeout = await sessions.snapshot(created.id)
+    expect(snapAfterTimeout.session.status).toBe('ready')
+    expect(snapAfterTimeout.session.error).toBeNull()
+    expect(snapAfterTimeout.session.suggestion ?? null).toBeNull()
+    expect(snapAfterTimeout.entries.filter((e) => e.kind === 'notice')).toEqual([])
+    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
+    expect(authRequired).not.toHaveBeenCalled()
+    expect(resumeSession).not.toHaveBeenCalled()
+    // ensureReady was only called for session create, not for background suggestByFork.
+    const ensureReadyAfterCreate = ensureReady.mock.calls.length
+
+    // 2. Suggestion fork auth_required error also degrades silently without marking agent auth_required.
+    forkMode = 'auth'
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Second turn' }])
+    await vi.waitFor(() =>
+      expect(
+        diagnostics
+          .logEntries()
+          .some((entry) => entry.level === 'info' && entry.message.includes('Sign in required')),
+      ).toBe(true),
+    )
+    expect(authRequired).not.toHaveBeenCalled()
+    expect(ensureReady.mock.calls.length).toBe(ensureReadyAfterCreate)
+    expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
+    expect((await sessions.snapshot(created.id)).session.error).toBeNull()
+    expect(
+      (await sessions.snapshot(created.id)).entries.filter((e) => e.kind === 'notice'),
+    ).toEqual([])
+    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
+
+    // 3. Sending a new prompt while a suggestion fork is booting aborts its signal immediately with no log noise.
+    forkMode = 'hang'
+    const logCountBeforeHang = diagnostics.logEntries().length
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Third turn' }])
+    await vi.waitFor(() => expect(forkSignals).toHaveLength(3))
+    const hungSignal = forkSignals[2]
+    expect(hungSignal?.aborted).toBe(false)
+    forkMode = 'timeout'
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Fourth turn interrupts hung fork' }])
+    expect(hungSignal?.aborted).toBe(true)
+    // Late resolution of the cancelled fork is cleaned up silently.
+    releaseHungFork.resolve?.({ sessionId: 'late-suggest-fork', config: [] })
+    await vi.waitFor(() =>
+      expect(connection.removeHidden).toHaveBeenCalledWith(
+        'late-suggest-fork',
+        expect.any(Function),
+      ),
+    )
+    expect(
+      diagnostics
+        .logEntries()
+        .slice(logCountBeforeHang)
+        .every((e) => e.level === 'info'),
+    ).toBe(true)
+    expect(
+      (await sessions.snapshot(created.id)).entries.filter((e) => e.kind === 'notice'),
+    ).toEqual([])
+    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
+
+    // 4. Real user-initiated fork errors still reject cleanly.
+    forkMode = 'real-fail'
+    await expect(sessions.fork(created.id)).rejects.toThrow(
+      /pi did not answer get_state within 60 s/,
+    )
+  })
 })
 
 describe('missing-session recovery boundaries', () => {

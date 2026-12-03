@@ -3,6 +3,7 @@
 
 import type { Readable, Writable } from 'node:stream'
 import { t } from '../i18n'
+import { LocalizedError } from '../localized-error'
 import { jsonLineWriter, readJsonLines, type JsonLineWriter } from './jsonl'
 import type { PiEvent, PiResponse, PiUiAnswer } from './protocol'
 
@@ -88,7 +89,12 @@ export class PiRpc {
       if (timeoutMs !== undefined) {
         pending.timer = setTimeout(() => {
           if (!this.pending.delete(id)) return
-          reject(new Error(t('pi.noAnswer', { command: command.type, seconds: timeoutMs / 1000 })))
+          reject(
+            new LocalizedError({
+              key: 'pi.noAnswer',
+              params: { command: command.type, seconds: timeoutMs / 1000 },
+            }),
+          )
         }, timeoutMs)
         pending.timer.unref?.()
       }

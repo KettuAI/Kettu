@@ -1678,6 +1678,107 @@ describe('extension status and widgets (#1837)', () => {
       widgets: [],
     })
   })
+
+  it('aborts a hanging hidden side fork via signal, skips Kettu extension, and keeps parent session untouched', async () => {
+    const setup = await connect({
+      script: (pi, index) => {
+        if (index === 0) {
+          pi.state = { ...pi.state, sessionId: 'pi-parent' }
+          return
+        }
+        // Second spawned process (hidden side fork) never answers get_state.
+        pi.handlers.get_state = () => {
+          throw new Error('silent')
+        }
+        pi.send = () => {}
+      },
+    })
+    const { connection, spawned, cwd, providers } = setup
+    const source = await sessionFile(setup, 'pi-parent')
+    await connection.resumeSession('pi-parent', cwd)
+    const seenParent = watch()
+    connection.register('pi-parent', seenParent.target)
+    const providerUpdatesBefore = providers.length
+
+    const controller = new AbortController()
+    const forking = connection.forkSession('pi-parent', cwd, {
+      hidden: 'side',
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
+    expect(spawned[1]!.options.args).toContain('--fork')
+    expect(spawned[1]!.options.args).toContain(source)
+    // Hidden side forks do not need Kettu's extension.
+    expect(spawned[1]!.options.args).not.toContain('-e')
+
+    controller.abort(new Error('cancelled suggestion'))
+    await expect(forking).rejects.toThrow('cancelled suggestion')
+    await tick()
+    expect(spawned[1]!.exitCode).toBe(0)
+    expect(providers).toHaveLength(providerUpdatesBefore)
+    expect(seenParent.entries()).toEqual([])
+    expect(seenParent.effects).toEqual([])
+  })
+
+  it('keeps hidden fork unsolicited agent_start and id reuse from leaking to the parent session', async () => {
+    const setup = await connect({
+      script: (pi, index) => {
+        if (index === 0) {
+          pi.state = { ...pi.state, sessionId: 'pi-parent' }
+        } else if (index === 1) {
+          // Simulates a buggy fork returning the parent's sessionId.
+          pi.state = {
+            ...pi.state,
+            sessionId: 'pi-parent',
+            sessionFile: path.join(setup.agentDir, 'sessions', 'x', 't_dup.jsonl'),
+          }
+        } else {
+          pi.state = {
+            ...pi.state,
+            sessionId: 'pi-hidden-fork',
+            sessionFile: path.join(setup.agentDir, 'sessions', 'x', 't_hidden.jsonl'),
+          }
+        }
+      },
+    })
+    const { connection, spawned, cwd, providers } = setup
+    const source = await sessionFile(setup, 'pi-parent')
+    await connection.resumeSession('pi-parent', cwd)
+    const seenParent = watch()
+    connection.register('pi-parent', seenParent.target)
+    const providerUpdatesBefore = providers.length
+
+    // A fork that reuses an active session id is rejected and leaves the parent live.
+    await expect(connection.forkSession('pi-parent', cwd, { hidden: 'side' })).rejects.toThrow(
+      /reused an active session id/i,
+    )
+    expect((await stat(source)).isFile()).toBe(true)
+
+    // A valid hidden fork suppresses unsolicited agent_start / error events and provider overwrites.
+    const hidden = await connection.forkSession('pi-parent', cwd, { hidden: 'side' })
+    expect(hidden.sessionId).toBe('pi-hidden-fork')
+    const seenHidden = watch()
+    connection.register(hidden.sessionId, seenHidden.target)
+    spawned[2]!.send(
+      { type: 'agent_start' },
+      { type: 'extension_error', error: 'boom' },
+      {
+        type: 'extension_ui_request',
+        id: 'n1',
+        method: 'notify',
+        notifyType: 'error',
+        message: 'fail',
+      },
+      { type: 'agent_settled', aborted: false },
+    )
+    await tick()
+    expect(providers).toHaveLength(providerUpdatesBefore)
+    expect(seenHidden.entries()).toEqual([])
+    expect(seenHidden.effects).toEqual([])
+    expect(seenParent.entries()).toEqual([])
+    expect(seenParent.effects).toEqual([])
+    await connection.removeHidden(hidden.sessionId, () => {})
+  })
 })
 
 describe('Pi enforced permission gate for Routines and workflow steps', () => {
