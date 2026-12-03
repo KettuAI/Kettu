@@ -634,6 +634,20 @@ export interface BotSessionRef {
   sourceKind?: BotRequestSourceKind
 }
 
+/**
+ * A Bot's session as it reads outside the Bot's own page, "Dev · title"; `name` is the Bot's
+ * current name when known, since the one the session keeps is from when it started.
+ */
+export function botSessionTitle(
+  bot: Pick<BotSessionRef, 'botName'> | null | undefined,
+  title: string,
+  name?: string,
+): string {
+  const label = name || bot?.botName
+  if (!bot || !label) return title
+  return title ? `${label} · ${title}` : label
+}
+
 /** Controlled MCP self-management actions (always require user confirmation card). */
 export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit'
 

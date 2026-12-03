@@ -23,6 +23,7 @@ import {
   type SessionGroups as TrayGroups,
 } from '@shared/session-groups'
 import type { TrayTarget } from '@shared/tray'
+import { botSessionTitle } from '@shared/bots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
 import { mcpLabel } from '@renderer/features/session/entries/mcp-tools'
@@ -526,7 +527,7 @@ function SessionRow({
         <SessionMark agent={summary.agentId} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-control/[1.3] text-primary">
-            {summary.title ?? t('untitled')}
+            {botSessionTitle(summary.bot, summary.title ?? t('untitled'))}
           </span>
           {line && <span className="block truncate text-caption/[1.3] text-tertiary">{line}</span>}
         </span>
@@ -803,7 +804,7 @@ function Review({ summary, request }: { summary: SessionSummary; request: TrayRe
         </IconButton>
         <SessionMark agent={summary.agentId} />
         <span className="min-w-0 flex-1 truncate text-control font-semibold text-primary">
-          {summary.title ?? t('untitled')}
+          {botSessionTitle(summary.bot, summary.title ?? t('untitled'))}
         </span>
       </div>
       <div className="px-3 pt-2.5 pb-1 text-hint leading-[normal] text-secondary">{wants}</div>

@@ -1,4 +1,6 @@
+import { Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { BOT_WORKSPACE_LEVEL } from '@shared/bot-grants'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { basename } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -6,6 +8,7 @@ import { findProjectForSession, projectFolders, useProjectsStore } from '@render
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeHint } from '../worktree/worktree-tag'
@@ -27,6 +30,8 @@ export function SessionPlace({
   const origin = useSessionsStore((s) => s.byId[sessionId]?.origin)
   const scratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
   const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
+  const botRef = useSessionsStore((s) => s.byId[sessionId]?.bot)
+  const botName = useBotsStore((s) => (botRef ? s.byId[botRef.botId]?.name : undefined))
   const projectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
   const project = useProjectsStore((s) =>
     findProjectForSession(s.projects, { projectPath, projectOwner }),
@@ -37,7 +42,7 @@ export function SessionPlace({
     !scratch && !!project && (projectFolders(project).length > 1 || project.path !== projectPath)
   const label =
     origin === 'bot_main'
-      ? t('bots:workbench.isolatedWorkspace')
+      ? t('bots:workbench.space', { name: botName ?? botRef?.botName ?? '' })
       : scratch
         ? t('place.noProject')
         : project
@@ -74,5 +79,21 @@ export function SessionPlace({
         </TooltipContent>
       </Tooltip>
     </>
+  )
+}
+
+/** The level a Bot's main chat runs at in its own folder, on the tray after the folder. */
+export function BotLevelLink() {
+  const { t } = useTranslation('bots')
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<span className="ui-as-tray-link kettu-tray-link--level" data-static="" />}
+      >
+        <Glyph icon={Shield01Icon} size={13} />
+        <span className="kettu-tray-link__text">{t(`grants.levels.${BOT_WORKSPACE_LEVEL}`)}</span>
+      </TooltipTrigger>
+      <TooltipContent>{t('workbench.levelHint')}</TooltipContent>
+    </Tooltip>
   )
 }

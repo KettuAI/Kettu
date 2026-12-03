@@ -112,6 +112,7 @@ import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/pl
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  botSessionTitle,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
   type Bot,
@@ -12600,10 +12601,11 @@ export class SessionManager {
   // Prompt turns.
 
   private titleOf(live: Live): string {
-    return (
+    return botSessionTitle(
+      live.record.bot,
       live.record.customTitle ??
-      live.thread.session.title ??
-      this.deps.agents.name(live.record.agentId)
+        live.thread.session.title ??
+        this.deps.agents.name(live.record.agentId),
     )
   }
 

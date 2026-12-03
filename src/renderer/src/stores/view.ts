@@ -158,6 +158,8 @@ export type SidePane =
   | 'plugin'
   | 'board'
   | 'sideChat'
+  | 'botWork'
+  | 'botMemory'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -226,6 +228,8 @@ const SINGLE_TABS: readonly SidePane[] = [
   'sideChat',
   'requests',
   'computer',
+  'botWork',
+  'botMemory',
 ]
 
 export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTab {
@@ -235,6 +239,7 @@ export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTa
 // No session id takes these forms, so New session's and task pages' panels have keys of their own.
 const NEW_SESSION_PANEL = 'new-session:'
 const TASK_PANEL = 'task:'
+const BOT_PANEL = 'bot:'
 
 /** How many sessions' open panes a restart brings back; the most recently changed win. */
 const REMEMBERED_PANELS = 200
@@ -294,6 +299,8 @@ interface ViewStore {
   }
   /** A Bot's Manage dialog and the page it shows, over whatever the window shows. Not persisted. */
   botManage: { botId: string; page: BotManagePage } | null
+  /** The side panel the shown Bot page uses: its main chat's once it has one. */
+  botPagePanel: { botId: string; panel: string } | null
   /** The shortcuts dialog, over whatever the window shows. Not persisted. */
   shortcutsOpen: boolean
   /** Search, over whatever the window shows. Not persisted. */
@@ -425,6 +432,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   visiblePanes: [],
   settings: { open: false, section: null, item: null },
   botManage: null,
+  botPagePanel: null,
   shortcutsOpen: false,
   searchOpen: false,
   searchInit: null,
@@ -766,9 +774,23 @@ export function isTaskPanel(panel: string): boolean {
   return panel.startsWith(TASK_PANEL)
 }
 
-/** The session a panel belongs to; null for New session's and task pages'. */
+/** The session a panel belongs to; null for New session's, task pages' and Bot pages' own. */
 export function panelSession(panel: string): string | null {
-  return panel.startsWith(NEW_SESSION_PANEL) || panel.startsWith(TASK_PANEL) ? null : panel
+  return panel.startsWith(NEW_SESSION_PANEL) ||
+    panel.startsWith(TASK_PANEL) ||
+    panel.startsWith(BOT_PANEL)
+    ? null
+    : panel
+}
+
+/** The side panel of a Bot's page before its main chat exists; after that it is the chat's own. */
+export function botPanel(botId: string): string {
+  return `${BOT_PANEL}${botId}`
+}
+
+/** The Bot a `botPanel` key belongs to, or null for any other panel. */
+export function botOfPanel(panel: string): string | null {
+  return panel.startsWith(BOT_PANEL) ? panel.slice(BOT_PANEL.length) : null
 }
 
 /**
@@ -803,8 +825,15 @@ export function panelOf(
   return path ? newSessionPanel(path) : null
 }
 
-/** The panel the side panel shows, the pane in focus's; null at New session with No project. */
+/**
+ * The panel the side panel shows: a Bot page's, else the pane in focus's; null at New session
+ * with No project.
+ */
 export function shownPanel(state: ViewStore, projects?: readonly Project[]): string | null {
+  if (state.main.kind === 'bot') {
+    const page = state.botPagePanel
+    return page && page.botId === state.main.botId ? page.panel : botPanel(state.main.botId)
+  }
   return panelOf(focusedPane(state.layout).view, state.projectPath, projects)
 }
 

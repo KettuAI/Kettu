@@ -1,8 +1,10 @@
 import { useEffect } from 'react'
 import type { AttentionNotice } from '@shared/attention'
+import { botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { eventToast } from '@renderer/components/ui/toast'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import type { ToastId } from '@renderer/components/affect/toaster'
@@ -132,7 +134,8 @@ export function noticeOf(notice: AttentionNotice): void {
 
 function titleOf(notice: AttentionNotice): string {
   const summary = useSessionsStore.getState().byId[notice.sessionId]
-  const raw = summary ? sessionTitle(summary) : notice.title
+  const botName = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId]?.name : undefined
+  const raw = summary ? botSessionTitle(summary.bot, sessionTitle(summary), botName) : notice.title
   return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
 }
 
