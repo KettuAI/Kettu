@@ -35,7 +35,17 @@
     "subWorking": "{{count}} working",
     "unread": "Unread",
     "newOn": "New Bot…",
-    "assign": "Give {{name}} a job"
+    "assign": "Give {{name}} a job",
+    "line": {
+      "needsYou": "Needs you",
+      "failed": "Failed",
+      "working": "Working",
+      "workingCount": "{{count}} working",
+      "queuedCount": "{{count}} queued",
+      "waitingFor": "Waiting for {{host}}",
+      "done": "Done",
+      "paused": "Paused"
+    }
   },
   "status": {
     "needs_you": "Needs you",
@@ -507,10 +517,10 @@
   },
   "page": {
     "livesOn": "Lives on {{host}}",
-    "manage": "Manage",
     "placeholder": "Give {{name}} a job, or ask about its work…",
     "offline": "{{host}}, where {{name}} lives, is offline",
-    "back": "Back to {{name}}"
+    "back": "Back to {{name}}",
+    "settings": "Settings"
   },
   "workbench": {
     "emptyTitle": "Start chatting with {{name}}",
@@ -696,7 +706,7 @@
     "roleEvery": "Every session it opens starts with it",
     "grants": "Grants",
     "grantsNote": "{{name}} can only touch the projects and servers listed here; for anything else it asks you first.",
-    "footNote": "Add entries and webhooks in Manage once it is created",
+    "footNote": "Add entries and webhooks in its settings once it is created",
     "cancel": "Cancel",
     "create": "Create",
     "missingName": "Give it a name first",
@@ -704,23 +714,17 @@
     "noAgent": "No agent on this computer can run a Bot"
   },
   "manage": {
-    "title": "Manage {{name}}",
-    "sub": "@{{handle}} · Lives on {{host}}",
+    "title": "{{name}}'s settings",
     "pages": {
       "profile": "Profile",
       "grants": "Grants",
       "entries": "Entries",
       "advanced": "Advanced"
     },
-    "close": "Close",
     "missing": "This Bot is gone.",
     "profileSub": "Name, avatar and role. Every session starts by handing the role to the agent doing the work.",
-    "identity": "Identity",
-    "avatar": "Avatar",
-    "moreAvatars": "More avatars",
     "name": "Name",
     "handle": "Handle",
-    "handleHint": "Mention it in a session, or call it from an outside channel",
     "roleFoot": "The Bot can't change it itself, only propose a change you confirm",
     "grantsSub": "{{name}} can only touch the projects and servers listed here, and asks you before using anything else. Agents, MCP and Skills are not set here: its sessions are like your own, using what the computer doing the work has. Work from outside channels is narrowed further, see Entries.",
     "projectsAndComputers": "Projects and computers",
@@ -805,12 +809,7 @@
     "browsePlugins": "Browse plugins",
     "advancedSub": "The defaults rarely need changing.",
     "mainChat": "Main chat",
-    "agent": "Agent",
     "agentHint": "The main chat works in {{name}}'s storage and on granted SSH servers; to change a project's code it opens a session in that project",
-    "model": "Model",
-    "effort": "Effort",
-    "defaultModel": "Agent's default",
-    "defaultEffort": "Model's default",
     "home": "Home computer",
     "livesOn": "Lives on",
     "homeState": "{{host}} · {{state}}",
@@ -846,6 +845,16 @@
     "moveConfirmTitle": "Move {{name}} to {{host}}?",
     "moveConfirmBody": "Its role, memory, folder, grants and work record move to that computer and leave this one. Its sessions stay here as ordinary sessions, and its channels need connecting again on the new computer.",
     "moveConfirm": "Move",
-    "movedToast": "{{name}} now lives on {{host}}."
+    "movedToast": "{{name}} now lives on {{host}}.",
+    "backToChat": "Back to chat",
+    "agentAndModel": "Agent and model"
+  },
+  "picker": {
+    "label": "Agent and model: {{agent}}, {{model}}",
+    "agents": "Agents",
+    "manage": "Manage agents…",
+    "switchTo": "Pick a model to switch {{name}} to {{agent}}",
+    "reading": "Reading {{agent}}'s models…",
+    "readFailed": "Couldn't read {{agent}}'s models"
   }
 }

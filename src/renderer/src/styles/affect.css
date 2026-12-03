@@ -951,6 +951,75 @@ li[data-row-exit='dust'] > * {
 .kettu-bots-split {
   height: 6px;
 }
+/* A Bot's row: a 28 px avatar beside its name and a line of what it does now. */
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item {
+  height: 46px;
+  padding-block: 0;
+  gap: 10px;
+}
+.kettu-bot-row > .ui-as-chat-row__tools {
+  top: 50%;
+  translate: 0 -50%;
+}
+.kettu-bot-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+}
+.kettu-bot-row__name {
+  flex: 0 1 auto;
+}
+.kettu-bot-row__sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kettu-bot-row__part {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kettu-bot-row__part--title {
+  flex: 0 1 auto;
+}
+.kettu-bot-row__part[data-tone='attention'] {
+  color: var(--attention);
+}
+.kettu-bot-row__part[data-tone='danger'] {
+  color: var(--danger);
+}
+.kettu-bot-row__marked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kettu-bot-row__mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+}
+.kettu-bot-row__sep {
+  flex: none;
+  opacity: 0.7;
+}
+.kettu-bot-row__avatar--dim {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+.kettu-bot-row[data-away] :is(.kettu-bot-row__name, .kettu-bot-row__sub) {
+  color: var(--faint);
+}
 /* The account menu on Profile Menu (features/account/account-menu.tsx), as wide as the sidebar and
    at least 260 px. */
 .kettu-account .ui-pmc.kettu-account__card {
@@ -12559,4 +12628,119 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   flex: none;
   margin-top: 1px;
   color: var(--success);
+}
+/* A Bot's agent and model picker: the agents on a rail at the Model Picker's left
+   (features/bots/agent-model-picker.tsx). */
+.kettu-agent-picker .ui-mdpc__pop {
+  width: min(420px, calc(100vw - 32px));
+}
+.kettu-agent-picker .ui-mdpc__trigger .kettu-agent-picker__glyph {
+  overflow: visible;
+}
+.kettu-agent-picker__rail {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px;
+  border-right: var(--hairline) solid var(--ui-mdpc-line);
+}
+.kettu-agent-picker__agents {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kettu-agent-picker__agent {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--ui-mdpc-icon);
+  --agent-dot-ring: var(--ui-mdpc-card);
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-agent-picker__agent:hover {
+  background: var(--ui-mdpc-wash);
+}
+.kettu-agent-picker__agent[aria-selected='true'] {
+  background: var(--ui-mdpc-fill);
+  --agent-dot-ring: var(--ui-mdpc-fill);
+}
+.kettu-agent-picker__agent:focus-visible {
+  outline: 2px solid var(--ui-mdpc-focus);
+  outline-offset: -2px;
+}
+.kettu-agent-picker__manage > svg {
+  width: 16px;
+  height: 16px;
+}
+/* The agent in use keeps a bar at the rail's edge while another one is viewed. */
+.kettu-agent-picker__agent[data-current]::before {
+  content: '';
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: -6px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--ui-mdpc-accent);
+}
+/* An agent whose tag says something is wrong carries a dot of the tag's color. */
+.kettu-agent-picker__alert {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--ui-mdpc-card);
+}
+.kettu-agent-picker__alert[data-tone='attention'] {
+  background-color: var(--attention-dot);
+}
+.kettu-agent-picker__alert[data-tone='danger'] {
+  background-color: var(--danger);
+}
+.kettu-agent-picker__tag[data-tone] {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.kettu-agent-picker__tag[data-tone='attention'] {
+  color: var(--attention);
+}
+.kettu-agent-picker__tag[data-tone='danger'] {
+  color: var(--danger);
+}
+.kettu-agent-picker .ui-mdpc__head {
+  padding-inline: 10px;
+}
+.kettu-agent-picker__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.kettu-agent-picker__head-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-agent-picker__head-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+/* Rows stay packed under the head; the rail's height leaves its room above the last row. */
+.kettu-agent-picker .ui-mdpc__card {
+  justify-content: flex-start;
 }

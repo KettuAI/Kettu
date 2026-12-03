@@ -1,4 +1,4 @@
-/* New Bot and a Bot's Manage dialog, on Settings' cards and rows. */
+/* New Bot and a Bot's settings, on Settings' cards and rows. */
 
 /* ---------- New Bot ---------- */
 
@@ -509,71 +509,75 @@
   flex: 1;
 }
 
-/* ---------- Manage ---------- */
+/* ---------- Settings, in the Bot page's place ---------- */
 
-.kettu-settings__head.kbm-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: auto;
+.kbs-scroll {
+  flex: 1;
   min-height: 0;
-  padding-top: 2px;
-  padding-bottom: 10px;
+  overflow-y: auto;
 }
-.kbm-head__text {
-  display: grid;
-  min-width: 0;
+.kettu-settings.kbs .kettu-settings__body {
+  padding-top: 20px;
 }
-.kbm-head .kbm-head__title {
-  margin: 0;
+.kbs-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 18px -6px;
+  padding: 4px 8px 4px 4px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kbs-back:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kbs-back:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kbn.kbs-ident {
+  max-width: none;
+  margin: 0 0 22px;
   padding: 0;
-  overflow: hidden;
-  line-height: 1.25;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
-.kbm-head__sub {
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--shell-faint);
+.kbs-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
   white-space: nowrap;
-  text-overflow: ellipsis;
+}
+.kbs-home > svg {
+  flex: none;
+}
+.kbs-tabbar {
+  margin-bottom: 20px;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--line);
+}
+.kbs-tabbar [data-slot='tabs-list'] {
+  margin-left: -11px;
+  padding-bottom: 5px;
+}
+.kbs-tabs__count {
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+.kbs-lede {
+  margin: 0 0 4px;
+}
+.kbs-agent-field .ui-mdpc__trigger {
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
 }
 .kbm-missing {
   padding: 48px;
   color: var(--muted);
-}
-.kbm-avatars {
-  display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  /* Seven 32 px tiles a row, so the twelve animals and More sit in two rows beside the label. */
-  max-width: 272px;
-}
-.kbm-avatar {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  color: var(--muted);
-}
-.kbm-avatar:hover {
-  background: var(--bg-hover);
-}
-.kbm-avatar[aria-pressed='true'] {
-  box-shadow: 0 0 0 2px var(--switch-on);
-}
-.kbm-avatar:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.kbm-input {
-  width: 220px;
-}
-.kbm-input--mono {
-  font-family: var(--font-mono);
 }
 .kbm-static {
   font-size: 13px;

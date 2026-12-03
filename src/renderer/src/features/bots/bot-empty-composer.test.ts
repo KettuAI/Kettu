@@ -18,6 +18,7 @@ const {
   toastMock,
   openBotEditorMock,
   openBotManageMock,
+  agentPickerMock,
   prepareImageMock,
   localStorageMap,
   platformState,
@@ -40,6 +41,7 @@ const {
     toastMock: vi.fn(),
     openBotEditorMock: vi.fn(),
     openBotManageMock: vi.fn(),
+    agentPickerMock: vi.fn(),
     prepareImageMock: vi.fn(),
     localStorageMap: storage,
     platformState: { isWeb: false },
@@ -409,6 +411,13 @@ vi.mock('@renderer/components/agents/agent-mark', () => ({
   AgentMark: () => createElement('span', { 'data-agent-mark': '' }),
 }))
 
+vi.mock('./agent-model-picker', () => ({
+  AgentModelPicker: (props: unknown) => {
+    agentPickerMock(props)
+    return createElement('span', { 'data-agent-picker': '' })
+  },
+}))
+
 import {
   draftAttachments,
   selectDraft,
@@ -769,6 +778,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     toastMock.mockReset()
     openBotEditorMock.mockReset()
     openBotManageMock.mockReset()
+    agentPickerMock.mockReset()
     prepareImageMock.mockReset()
 
     prepareImageMock.mockResolvedValue({
@@ -1173,7 +1183,7 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     })
   })
 
-  it('shows compact grant metadata, omits empty fallback boilerplate, and routes hero/model links to Manage', () => {
+  it('shows compact grant metadata, omits empty fallback boilerplate, routes the grants link and picks the model in place', () => {
     mount(
       makeBot({
         description: '   ',
@@ -1201,16 +1211,12 @@ describe('BotEmptyComposer attachments, paste, drag-drop, and voice parity (#322
     })
     expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'grants')
 
-    const modelBtn = findNodes(
-      container,
-      (node) => node.tagName === 'BUTTON' && node.getAttribute('class') === 'kbw-model-btn',
-    )[0]
-    expect(modelBtn).toBeDefined()
-    expect(modelBtn!.textContent).toContain('opus-4.5')
-    flushSync(() => {
-      modelBtn!.dispatchEvent({ type: 'click' })
-    })
-    expect(openBotManageMock).toHaveBeenCalledWith(bot.id, 'advanced')
+    expect(agentPickerMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        value: { agentId: 'claude-code', model: 'opus-4.5', effort: null },
+      }),
+    )
+    expect(openBotManageMock).not.toHaveBeenCalledWith(bot.id, 'advanced')
   })
 
   it('shows immediate TurnDots and first-message starting feedback while sendMain is pending and restores composer on error (#3736)', async () => {
