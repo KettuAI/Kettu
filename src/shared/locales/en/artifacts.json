@@ -285,7 +285,8 @@
       "follow": "Follow",
       "following": "Following <b>{{agent}}</b>",
       "stop": "Stop",
-      "filling": "{{agent}} is filling <b>{{range}}</b>"
+      "filling": "{{agent}} is filling <b>{{range}}</b>",
+      "slide": "Slide {{number}}"
     },
     "failed": {
       "canvas": "Couldn't open this canvas",

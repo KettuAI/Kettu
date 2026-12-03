@@ -352,11 +352,13 @@ export function DrivenDeck({
     const places: DeckPlace[] = []
     const taken = new Map<Element, string>()
     for (const track of state.track.slice(0, DECK_TRACKED)) {
-      const found = elements.find(
-        (el) =>
-          !taken.has(el) &&
-          el.tagName.toLowerCase() === track.tag &&
-          wordsOf(el).startsWith(track.text),
+      // `*` is an agent's element, of any tag, whose words hold the text.
+      const found = elements.find((el) =>
+        taken.has(el)
+          ? false
+          : track.tag === '*'
+            ? wordsOf(el).includes(track.text) || track.text.startsWith(wordsOf(el) || '\u0000')
+            : el.tagName.toLowerCase() === track.tag && wordsOf(el).startsWith(track.text),
       )
       if (!found) continue
       taken.set(found, track.key)

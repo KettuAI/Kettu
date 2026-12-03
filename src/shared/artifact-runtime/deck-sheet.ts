@@ -32,7 +32,10 @@ export interface DeckBox {
   height: number
 }
 
-/** An element the window asks for, by its tag and the start of its words; `key` names it back. */
+/**
+ * An element the window asks for, by its tag and the start of its words, or with the tag `*` by
+ * words it holds, as an agent's write names them; `key` names it back.
+ */
 export interface DeckTrack {
   key: string
   tag: string

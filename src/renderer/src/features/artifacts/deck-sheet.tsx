@@ -35,6 +35,7 @@ import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { ArtifactIframe } from './artifact-iframe'
+import { jsonWords, useFollowScroll, type AgentFollow } from './agent-follow'
 import {
   setDeckNotes,
   setDeckSlide,
@@ -90,6 +91,9 @@ const NOTES_GAP = 12
 /** How long the notes rest before what was typed goes to the deck. */
 const NOTES_AFTER_MS = 900
 const PIN = 26
+/** The key the agent's element is tracked by, and how much of its words find it. */
+const AGENT_KEY = 'agent'
+const AGENT_WORDS = 60
 
 /** What the deck does with comments, which the viewer's comment tools take over from here. */
 export interface DeckComments {
@@ -183,6 +187,7 @@ export function DeckSheet({
   focusThread,
   compare,
   writing = null,
+  follow = null,
 }: {
   id: string
   url: string
@@ -212,6 +217,8 @@ export function DeckSheet({
   compare: CompareSwitch | null
   /** An agent writing it: the slides it holds, or null for every slide, and its name and mark. */
   writing?: { slides: readonly number[] | null; name: string; mark: ReactNode } | null
+  /** The agent writing it, for its cursor and Follow. */
+  follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, insets, leftCard } = useShell()
@@ -224,9 +231,15 @@ export function DeckSheet({
   const count = deck?.slides.length ?? 0
   const current = Math.min(Math.max(1, kept), Math.max(1, count))
   const slide = deck?.slides[current - 1] ?? null
+  // Where the agent's call writes: its slide, and the words it replaces, to find its element by.
+  const agentPlace = follow?.writing.place
+  const agentSlide = agentPlace?.kind === 'slide' ? agentPlace.number : null
+  const agentWords = follow ? jsonWords(follow.writing.replacing) : null
   // The slide an agent is writing takes no edit of the user's until its turn ends; comments stay.
   const writesShown =
-    !!writing && latest && (writing.slides === null || writing.slides.includes(current))
+    !!writing &&
+    latest &&
+    (writing.slides === null || writing.slides.includes(current) || agentSlide === current)
   const mode: ViewerMode = modeAsked === 'edit' && writesShown ? 'view' : modeAsked
   const version = shown.version
   const [grid, setGrid] = useState(false)
@@ -315,8 +328,11 @@ export function DeckSheet({
     })
     if (draft && draft.slide === current)
       out.push({ key: 'draft', tag: draft.tag, text: draft.text })
+    if (agentWords && agentSlide === current) {
+      out.push({ key: AGENT_KEY, tag: '*', text: agentWords.slice(0, AGENT_WORDS) })
+    }
     return out.slice(0, DECK_TRACKED)
-  }, [pins, draft, current])
+  }, [pins, draft, current, agentWords, agentSlide])
   const focusKey = draft ? 'draft' : open ? `p${pins.indexOf(open)}` : null
 
   // What the viewer reported last.
@@ -375,6 +391,26 @@ export function DeckSheet({
       }
     }
   })
+
+  // Follow: the agent's slide out of sight points the chip up or down, and a reveal goes to it.
+  const followScroll = useFollowScroll(follow)
+  const onSight = follow?.onSight
+  const agentTitle = agentSlide ? (deck?.slides[agentSlide - 1]?.title ?? null) : null
+  useEffect(() => {
+    if (!onSight) return
+    const label = agentSlide ? (agentTitle ?? t('viewer.follow.slide', { number: agentSlide })) : null
+    onSight(
+      agentSlide === null ? null : agentSlide === current ? 'in' : agentSlide < current ? 'above' : 'below',
+      label,
+    )
+  }, [onSight, agentSlide, agentTitle, current, t])
+  const movedByUser = followScroll.moved
+  const lastCurrent = useRef(current)
+  useEffect(() => {
+    if (lastCurrent.current === current) return
+    lastCurrent.current = current
+    movedByUser()
+  }, [current, movedByUser])
 
   // Turning: the slide slides in from its side, as presenting does.
   const slideBox = useRef<HTMLDivElement>(null)
@@ -586,6 +622,11 @@ export function DeckSheet({
     place.y + shownH + (notesOn ? NOTES_GAP + NOTES_H : 0) + DOCK,
   )
 
+  const agentBox =
+    agentSlide === current && layout?.slide === current
+      ? (layout.places.find((p) => p.key === AGENT_KEY)?.box ?? null)
+      : null
+
   const anchorOf = (n: number, element: { tag: string; text: string } | null) =>
     slideAnchor(version, n, deck?.slides[n - 1]?.title ?? null, element)
 
@@ -613,7 +654,7 @@ export function DeckSheet({
             {ready && peek && (
               <Neighbours artifactId={id} deck={deck} current={current} place={place} onGo={go} />
             )}
-            {writesShown && writing && (
+            {writesShown && writing && !agentBox && (
               <WriterTag
                 className="adk-writer"
                 mark={writing.mark}
@@ -625,7 +666,7 @@ export function DeckSheet({
               ref={slideBox}
               className="adk-slide"
               data-flash={flash !== null || undefined}
-              data-writing={writesShown || undefined}
+              data-writing={(writesShown && !agentBox) || undefined}
               style={{ left: place.x, top: place.y, width: shownW, height: shownH }}
             >
               <ArtifactIframe
@@ -641,6 +682,30 @@ export function DeckSheet({
                 className="adk-frame"
                 dataLoaded={loaded && ready}
               />
+              {agentBox && follow && (
+                <>
+                  <span
+                    className="k-agf-box"
+                    data-idle={!follow.writing.live || undefined}
+                    style={{
+                      left: agentBox.x * place.z - 4,
+                      top: agentBox.y * place.z - 4,
+                      width: agentBox.width * place.z + 8,
+                      height: agentBox.height * place.z + 8,
+                    }}
+                  />
+                  <span
+                    className="k-agf-flag"
+                    data-idle={!follow.writing.live || undefined}
+                    style={{ left: agentBox.x * place.z - 5, top: agentBox.y * place.z - 25 }}
+                  >
+                    <span aria-hidden className="k-agf-mark">
+                      {follow.mark}
+                    </span>
+                    {follow.name}
+                  </span>
+                </>
+              )}
               {compare?.showingBefore && (
                 <span className="k-vt-before__tag" style={{ zIndex: 1 }}>
                   {t('compare.before', { version: compare.from })}
@@ -775,7 +840,13 @@ export function DeckSheet({
           marks={marks}
           comments={bySlide}
           onPick={openSlide}
-          writing={latest ? writing?.slides : null}
+          writing={
+            latest
+              ? writing?.slides === null || agentSlide === null
+                ? writing?.slides
+                : [...(writing?.slides ?? []), agentSlide]
+              : null
+          }
         />
       )}
       {deck && (

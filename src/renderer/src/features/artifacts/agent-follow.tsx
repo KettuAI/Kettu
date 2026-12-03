@@ -123,3 +123,23 @@ export function AgentFollowLayer({
     </div>
   )
 }
+
+/**
+ * The words a JSON passage an agent replaces holds, to find the element they show in: its longest
+ * string, or the passage itself when it holds none; null for none.
+ */
+export function jsonWords(passage: string | null): string | null {
+  if (!passage) return null
+  let longest: string | null = null
+  for (const m of passage.matchAll(/"((?:[^"\\]|\\.)*)"(?!\s*:)/g)) {
+    let words: string
+    try {
+      words = JSON.parse(`"${m[1]}"`) as string
+    } catch {
+      continue
+    }
+    if (words.trim() && (longest === null || words.length > longest.length)) longest = words
+  }
+  const found = (longest ?? (passage.includes('"') ? '' : passage)).replace(/\s+/g, ' ').trim()
+  return found || null
+}

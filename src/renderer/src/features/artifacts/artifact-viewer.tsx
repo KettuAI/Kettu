@@ -1350,6 +1350,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 ? { slides: deckWriting, name: writerName, mark: writerMark }
                 : null
             }
+            follow={agentFollow}
             compare={
               pageCompare && (earlier === null || comparing)
                 ? {

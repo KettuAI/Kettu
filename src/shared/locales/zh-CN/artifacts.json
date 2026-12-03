@@ -272,7 +272,8 @@
       "follow": "跟随",
       "following": "正在跟随 <b>{{agent}}</b>",
       "stop": "停止",
-      "filling": "{{agent}} 正在填写 <b>{{range}}</b>"
+      "filling": "{{agent}} 正在填写 <b>{{range}}</b>",
+      "slide": "第 {{number}} 张"
     },
     "failed": {
       "canvas": "打不开这个画布",
