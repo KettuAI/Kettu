@@ -157,6 +157,34 @@
 .k-agf-cell[data-idle] {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--artifact-writing) 45%, transparent);
 }
+/* The value the call is writing into its cell, over the cell's old one, ended by its caret. */
+.k-agf-typed {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  overflow: hidden;
+  background:
+    linear-gradient(var(--artifact-writing-tint), var(--artifact-writing-tint)), var(--bg-app);
+  font: 400 11pt / 1 var(--font-sans);
+  font-feature-settings: 'tnum';
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.k-agf-typed[data-number] {
+  justify-content: flex-end;
+}
+.k-agf-typed::after {
+  content: '';
+  flex: none;
+  width: 2px;
+  height: 15px;
+  margin-left: 1px;
+  border-radius: 1px;
+  background: var(--artifact-writing);
+}
 .k-agf-flag--end {
   border-radius: 6px 6px 1px 6px;
 }
@@ -175,10 +203,6 @@
 .k-agf-status b {
   font-weight: 500;
   color: var(--text-primary);
-}
-.k-agf-status .k-vs-pulse {
-  width: 6px;
-  height: 6px;
 }
 
 /* A canvas frame an agent's call writes: a 2 px edge in the writing color. */

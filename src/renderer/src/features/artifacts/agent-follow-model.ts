@@ -79,3 +79,24 @@ export function jsonWordsSoFar(passage: string | null): string | null {
   const quotes = passage.match(/(?<!\\)"/g)?.length ?? 0
   return jsonWords(quotes % 2 === 1 ? `${passage.replace(/\\+$/, '')}"` : passage)
 }
+
+/**
+ * The cell a workbook passage an agent is still writing is at, and the value it has written there
+ * so far, as text: the last cell named as a key, with its value or its `v`; null before any.
+ */
+export function cellSoFar(passage: string | null): { cell: string; value: string } | null {
+  if (!passage) return null
+  const keys = [...passage.matchAll(/"([A-Z]{1,3}[1-9]\d{0,6})"\s*:\s*/g)]
+  const last = keys.at(-1)
+  if (!last) return null
+  let rest = passage.slice(last.index + last[0].length)
+  if (rest.startsWith('{')) {
+    const v = /"v"\s*:\s*/.exec(rest)
+    if (!v) return { cell: last[1]!, value: '' }
+    rest = rest.slice(v.index + v[0].length)
+  }
+  const value = rest.startsWith('"')
+    ? (jsonWordsSoFar(/^"(?:[^"\\]|\\.)*"?/.exec(rest)?.[0] ?? '') ?? '')
+    : (/^[^,}\s]*/.exec(rest)?.[0] ?? '')
+  return { cell: last[1]!, value }
+}
