@@ -1,0 +1,388 @@
+// A Markdown file of the Files pane in the document reader: the document type's nodes, codec and
+// paper, read-only, in the window. Words selected in it can be commented on or asked about, each
+// passage carrying the lines of the blocks it lies in.
+
+import '@renderer/viewers/document/reader.css'
+import 'katex/dist/katex.min.css'
+import './markdown-reader.css'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import {
+  Alert02Icon,
+  AlertDiamondIcon,
+  Idea01Icon,
+  InformationCircleIcon,
+  StarIcon,
+} from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
+import { EditorContent, useEditor, type Editor } from '@tiptap/react'
+import type { JSONContent } from '@tiptap/core'
+import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model'
+import { useTranslation } from 'react-i18next'
+import { markdownBlocks } from '@shared/artifact-document'
+import { mediaKindOfName } from '@shared/media'
+import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
+import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
+import { handleSessionLinkClick } from '@renderer/features/session/open-link'
+import { host } from '@renderer/lib/host'
+import {
+  codeHighlight,
+  pictures,
+  redrawPictures,
+  type Highlight,
+} from '@renderer/viewers/document/doc-plugins'
+import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
+import {
+  CALLOUT_KINDS,
+  documentExtensions,
+  type CalloutKind,
+} from '@renderer/viewers/document/schema'
+import { previewImagePath, type PreviewFile } from './file-refs'
+import { spanLines, type FilePassage } from './file-quote'
+import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
+
+const codec = new DocumentCodec()
+
+/** Blocks kept as written that are never drawn as what they say. */
+const RAW_HIDDEN = new Set([
+  'HTMLBlock',
+  'CommentBlock',
+  'ProcessingInstructionBlock',
+  'LinkReference',
+])
+
+const SVG = 'http://www.w3.org/2000/svg'
+
+/** A Hugeicons icon as the editor's DOM spec, for heads drawn outside React. */
+function iconSpec(icon: IconSvgElement): DOMOutputSpec {
+  const parts = (icon as unknown as [string, Record<string, string>][]).map(([tag, attrs]) => {
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === 'key') continue
+      out[key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)] = String(value)
+    }
+    return [`${SVG} ${tag}`, out] as DOMOutputSpec
+  })
+  return [
+    `${SVG} svg`,
+    { viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', 'aria-hidden': 'true' },
+    ...parts,
+  ] as DOMOutputSpec
+}
+
+const CALLOUT_ICONS: Record<CalloutKind, IconSvgElement> = {
+  note: InformationCircleIcon,
+  tip: Idea01Icon,
+  important: StarIcon,
+  warning: Alert02Icon,
+  caution: AlertDiamondIcon,
+}
+
+const codePlugin = createCodePlugin({ themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')] })
+type Language = Parameters<typeof codePlugin.highlight>[0]['language']
+const highlight: Highlight = (code, language, done) =>
+  codePlugin.highlight(
+    {
+      code,
+      language: language as Language,
+      themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')],
+    },
+    () => done(),
+  ) as ReturnType<Highlight>
+
+function drawDiagram(code: string, into: HTMLElement): void {
+  into.dataset.state = 'drawing'
+  void import('@renderer/features/session/markdown/mermaid-render')
+    .then(async (mermaid) => {
+      const variables = mermaid.readMermaidThemeVariables()
+      const result = await mermaid.requestMermaidPicture({
+        code,
+        themeKey: mermaid.mermaidThemeKey(variables),
+        variables,
+      }).promise
+      if ('error' in result) {
+        into.dataset.state = 'failed'
+        return
+      }
+      const picture = document.createElement('img')
+      picture.src = result.url
+      picture.alt = ''
+      picture.style.maxWidth = `${result.width}px`
+      into.replaceChildren(picture)
+      into.dataset.state = 'drawn'
+    })
+    .catch(() => (into.dataset.state = 'failed'))
+}
+
+const theme = () => document.documentElement.dataset.theme ?? 'light'
+
+/** Every image's address in `content`, in order. */
+function imagesOf(content: JSONContent, out: string[] = []): string[] {
+  if (content.type === 'image' && typeof content.attrs?.src === 'string')
+    out.push(content.attrs.src)
+  for (const child of content.content ?? []) imagesOf(child, out)
+  return out
+}
+
+/**
+ * `content` with each image's address swapped for the one the project's file was granted, and
+ * none for any other, so an image never loads from beside the page or from the network.
+ */
+function withImages(content: JSONContent, granted: ReadonlyMap<string, string>): JSONContent {
+  if (content.type === 'image') {
+    const src = typeof content.attrs?.src === 'string' ? content.attrs.src : ''
+    return { ...content, attrs: { ...content.attrs, src: granted.get(src) ?? null } }
+  }
+  if (!content.content) return content
+  return { ...content, content: content.content.map((child) => withImages(child, granted)) }
+}
+
+/** The images of the file `preview` names, read from its project as the pane reads its files. */
+function useGrantedImages(sources: readonly string[], preview: PreviewFile | null) {
+  const [granted, setGranted] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const key = sources.join('\0')
+  useEffect(() => {
+    if (!preview || !key) return
+    let current = true
+    for (const written of new Set(key.split('\0'))) {
+      const path = previewImagePath(written, preview)
+      if (path === null || mediaKindOfName(path) !== 'image') continue
+      host('files.read', { projectPath: preview.projectPath, path }).then(
+        (content) => {
+          if (!current || content.kind !== 'media' || content.grant.kind !== 'image') return
+          const url = content.grant.url
+          setGranted((was) => new Map(was).set(written, url))
+        },
+        () => {},
+      )
+    }
+    return () => {
+      current = false
+    }
+  }, [key, preview])
+  return granted
+}
+
+/** Where each top-level block of `text` starts and ends, as the codec reads them. */
+function blockSpans(text: string) {
+  return markdownBlocks(text).map((block) => [block.from, block.to] as const)
+}
+
+/** The passage the editor's selection holds, with the lines of the blocks it lies in. */
+function passageOf(editor: Editor, text: string, spans: readonly (readonly [number, number])[]) {
+  const { from, to, empty } = editor.state.selection
+  if (empty) return null
+  const words = editor.state.doc.textBetween(from, to, '\n\n', ' ').trim()
+  if (!words) return null
+  const doc = editor.state.doc
+  const first = doc.resolve(Math.min(from, doc.content.size)).index(0)
+  const last = doc.resolve(Math.max(from, Math.min(to, doc.content.size) - 1)).index(0)
+  const start = spans[first]
+  const end = spans[Math.min(last, spans.length - 1)]
+  const lines = start && end ? spanLines(text, start[0], end[1]) : null
+  return { lines, text: words, prose: true } satisfies FilePassage
+}
+
+const readerScroll = new Map<string, number>()
+
+export default function MarkdownReader({
+  viewKey,
+  text,
+  preview,
+  path,
+  sessionId,
+  agent,
+  canComment,
+  queued,
+  onSelect,
+  onComment,
+  onAsk,
+}: {
+  viewKey: string
+  text: string
+  /** The project the file is in, whose images it shows; null for a file outside one. */
+  preview: PreviewFile | null
+  /** The file as a quote names it. */
+  path: string
+  /** The session links open beside. */
+  sessionId: string | null
+  /** The agent Ask names; null hides Ask. */
+  agent: PassageAgent | null
+  canComment: boolean
+  /** Whether a comment waits in the session's queue, said in the card. */
+  queued: boolean
+  /** The passage selected, for the pane's own reference button and shortcut. */
+  onSelect: (passage: FilePassage | null) => void
+  onComment: (passage: FilePassage, note: string) => Promise<void>
+  onAsk: (passage: FilePassage) => void
+}) {
+  const { t } = useTranslation('files')
+  const box = useRef<HTMLDivElement>(null)
+  const page = useRef<HTMLDivElement>(null)
+  const read = useMemo(() => codec.read(text), [text])
+  const spans = useMemo(() => blockSpans(text), [text])
+  const granted = useGrantedImages(
+    useMemo(() => imagesOf(read.content), [read]),
+    preview,
+  )
+  const content = useMemo(() => withImages(read.content, granted), [read, granted])
+
+  const extensions = useMemo(
+    () => [
+      ...documentExtensions({
+        heads: Object.fromEntries(
+          CALLOUT_KINDS.map((kind) => [
+            kind,
+            { label: t(`reader.callout.${kind}`), icon: iconSpec(CALLOUT_ICONS[kind]) },
+          ]),
+        ),
+        drawRaw: (source, kind) => {
+          // Raw HTML is not shown; any other block the reader cannot hold is drawn as read.
+          if (RAW_HIDDEN.has(kind)) return null
+          try {
+            const schema = codec.schema
+            const doc = schema.nodeFromJSON({ type: 'doc', content: codec.nodesOf(source) })
+            const dom = document.createElement('div')
+            dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
+            return dom
+          } catch {
+            return null
+          }
+        },
+      }),
+      codeHighlight(highlight),
+      pictures(drawDiagram, theme),
+    ],
+    [t],
+  )
+  const editor = useEditor(
+    {
+      extensions,
+      content,
+      editable: false,
+      immediatelyRender: true,
+      shouldRerenderOnTransaction: false,
+      editorProps: { attributes: { class: 'kd-prose', spellcheck: 'false' } },
+    },
+    [extensions],
+  )
+  useEffect(() => {
+    if (editor.isDestroyed) return
+    editor.commands.setContent(content, { emitUpdate: false })
+  }, [editor, content])
+
+  // Diagrams are drawn in the theme's colors, so a new theme draws them again.
+  useEffect(() => {
+    const observer = new MutationObserver(() => {
+      if (!editor.isDestroyed) redrawPictures(editor.view)
+    })
+    observer.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [editor])
+
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollTop = readerScroll.get(viewKey) ?? 0
+  }, [viewKey])
+
+  const [selected, setSelected] = useState<{
+    passage: FilePassage
+    at: PassageAt
+    width: number
+  } | null>(null)
+  // While a comment is written its words keep their place, though the focus took the selection.
+  const writing = useRef(false)
+  const textRef = useRef({ text, spans, onSelect })
+  useEffect(() => {
+    textRef.current = { text, spans, onSelect }
+  })
+  // The words selected, read once the pointer lets go or the selection settles.
+  useEffect(() => {
+    let frame = 0
+    const readSelection = () => {
+      if (writing.current) return
+      const { text, spans, onSelect } = textRef.current
+      const root = page.current
+      const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
+      const inside = !!root && !!range && root.contains(range.commonAncestorContainer)
+      const passage = inside && !editor.isDestroyed ? passageOf(editor, text, spans) : null
+      onSelect(passage)
+      if (!passage || !range || !root) return setSelected(null)
+      const rect = range.getBoundingClientRect()
+      const origin = root.getBoundingClientRect()
+      setSelected({
+        passage,
+        width: root.offsetWidth,
+        at: {
+          x: rect.left - origin.left,
+          y: rect.top - origin.top,
+          width: rect.width,
+          height: rect.height,
+          range: range.cloneRange(),
+        },
+      })
+    }
+    const later = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(readSelection)
+    }
+    const changed = () => {
+      // A selection that went away goes at once; a new one waits for the pointer.
+      if (window.getSelection()?.isCollapsed) later()
+    }
+    const root = page.current
+    root?.addEventListener('mouseup', later)
+    root?.addEventListener('keyup', later)
+    document.addEventListener('selectionchange', changed)
+    return () => {
+      cancelAnimationFrame(frame)
+      root?.removeEventListener('mouseup', later)
+      root?.removeEventListener('keyup', later)
+      document.removeEventListener('selectionchange', changed)
+    }
+  }, [editor])
+
+  // A link opens as a reply's does; anything else, such as a path in the project, stays put.
+  const onClick = (event: MouseEvent<HTMLElement>) => {
+    const link = (event.target as HTMLElement).closest('a[href]')
+    if (!link) return
+    event.preventDefault()
+    handleSessionLinkClick(event, link.getAttribute('href') ?? '', sessionId)
+  }
+
+  return (
+    <div
+      ref={box}
+      className="absolute inset-0 overflow-y-auto overscroll-contain"
+      data-selectable=""
+      onScroll={(event) => readerScroll.set(viewKey, event.currentTarget.scrollTop)}
+    >
+      <div ref={page} className="kd-page">
+        <article className="kd-doc" data-mode="view" data-compact="" onClick={onClick}>
+          <EditorContent editor={editor} />
+        </article>
+        {selected && (canComment || agent) && (
+          <PassageActions
+            key={`${selected.passage.lines?.join('-')}:${selected.passage.text}`}
+            path={path}
+            passage={selected.passage}
+            at={selected.at}
+            width={selected.width}
+            agent={agent}
+            canComment={canComment}
+            queued={queued}
+            onComment={onComment}
+            onAsk={(passage) => {
+              window.getSelection()?.removeAllRanges()
+              setSelected(null)
+              onAsk(passage)
+            }}
+            onWriting={() => (writing.current = true)}
+            onClose={() => {
+              writing.current = false
+              setSelected(null)
+            }}
+          />
+        )}
+      </div>
+    </div>
+  )
+}

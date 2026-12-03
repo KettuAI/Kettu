@@ -9,6 +9,8 @@ export interface FilePassage {
   /** The first and last line it covers, from 1; null for a passage of rendered Markdown. */
   lines: [number, number] | null
   text: string
+  /** Rendered Markdown's words, quoted as prose under the lines of the blocks they lie in. */
+  prose?: boolean
 }
 
 export interface FileReviewPayload {
@@ -125,9 +127,14 @@ export function summarizePassage(
 }
 
 /** The quote of a passage of the file `path`, relative to the project, for the composer. */
-export function fileQuote(path: string, { lines, text }: FilePassage, limit = QUOTE_LIMIT): string {
+export function fileQuote(
+  path: string,
+  { lines, text, prose }: FilePassage,
+  limit = QUOTE_LIMIT,
+): string {
   // Rendered Markdown is prose, quoted as a passage of a reply is.
-  if (!lines) return `${inlineCode(path)}\n${quoteBlock(text)}`
+  if (!lines || prose)
+    return `${inlineCode(lines ? lineRef(path, lines) : path)}\n${quoteBlock(text)}`
   if (text.length > limit) return summarizePassage(path, lines, text, limit)
   const [start] = lines
   const where = lineRef(path, lines)
@@ -136,6 +143,23 @@ export function fileQuote(path: string, { lines, text }: FilePassage, limit = QU
   const fence = ticks(text, 3)
   const info = `${fenceLanguage(path) || 'text'} startLine=${start}`
   return `${inlineCode(where)}\n${fence}${info}\n${text}\n${fence}`
+}
+
+/**
+ * The first and last line, from 1, that the text from `from` to `to` covers, as the blocks of a
+ * rendered Markdown file a selection lies in; a line break ending the span adds no line.
+ */
+export function spanLines(text: string, from: number, to: number): [number, number] {
+  const lineAt = (at: number) => {
+    let line = 1
+    for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) line++
+    return line
+  }
+  const start = Math.max(0, Math.min(from, text.length))
+  const end = Math.max(start, Math.min(to, text.length))
+  let last = end
+  while (last > start && (text[last - 1] === '\n' || text[last - 1] === '\r')) last--
+  return [lineAt(start), lineAt(Math.max(start, last - 1))]
 }
 
 /** Formats a 1-based line range as `L12` or `L12–L18`; null for rendered Markdown passages. */

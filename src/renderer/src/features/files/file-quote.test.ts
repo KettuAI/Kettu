@@ -8,6 +8,7 @@ import {
   formatPassageLines,
   linesPassage,
   selectedPassage,
+  spanLines,
 } from './file-quote'
 
 const doc = Text.of(['one', '  two', 'three', '', 'five'])
@@ -133,5 +134,32 @@ describe('formatPassageLines, clipPassageText, and fileNoteMessage', () => {
     expect(fileNoteMessage('Makefile', { lines: [4, 4], text: 'all:' }, '   ')).toBe(
       fileQuote('Makefile', { lines: [4, 4], text: 'all:' }),
     )
+  })
+})
+
+describe('spanLines', () => {
+  const text = '# Title\n\nFirst para\ngoes on.\n\n- one\n- two\n'
+  it('gives the lines a block covers', () => {
+    const from = text.indexOf('First')
+    expect(spanLines(text, from, text.indexOf('\n\n- one'))).toEqual([3, 4])
+    expect(spanLines(text, 0, 7)).toEqual([1, 1])
+  })
+  it('counts no line for a trailing line break', () => {
+    expect(spanLines(text, text.indexOf('- one'), text.length)).toEqual([6, 7])
+  })
+  it('keeps a span inside the text', () => {
+    expect(spanLines(text, -4, 999)).toEqual([1, 7])
+    expect(spanLines('', 0, 0)).toEqual([1, 1])
+  })
+})
+
+describe('fileQuote of rendered Markdown', () => {
+  it('quotes prose under its line range', () => {
+    expect(fileQuote('docs/a.md', { lines: [3, 4], text: 'First para', prose: true })).toBe(
+      '`docs/a.md#L3-4`\n> First para',
+    )
+    expect(
+      fileNoteMessage('docs/a.md', { lines: [6, 6], text: 'one', prose: true }, 'Reword'),
+    ).toBe('`docs/a.md#L6`\n> one\n\nReword')
   })
 })

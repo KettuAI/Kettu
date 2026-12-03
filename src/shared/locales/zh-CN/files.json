@@ -165,12 +165,12 @@
     "openFullFile": "打开完整文件",
     "lineBadge": "第 {{lines}} 行",
     "empty": "空文件。",
-    "truncatedRange": "仅显示第 {{start}}\u2013{{end}} 行（共 {{total, number}} 行）",
+    "truncatedRange": "仅显示第 {{start}}–{{end}} 行（共 {{total, number}} 行）",
     "truncatedClipped": "过长行已截断以便预览",
     "folderTitle": "文件夹",
     "folderDescription": "文件夹引用，点击打开查看。",
     "externalFileDescription": "该项目外的文件，点击打开。",
-    "imageDimensions": "{{width}} \u00d7 {{height}}",
+    "imageDimensions": "{{width}} × {{height}}",
     "mediaAudioTitle": "音频文件",
     "mediaVideoTitle": "视频文件",
     "mediaDocumentTitle": "文档文件",
@@ -317,5 +317,14 @@
     "replace": "替换",
     "skip": "跳过",
     "stop": "停止上传"
+  },
+  "reader": {
+    "callout": {
+      "note": "注意",
+      "tip": "提示",
+      "important": "重要",
+      "warning": "警告",
+      "caution": "小心"
+    }
   }
 }
