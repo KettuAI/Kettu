@@ -10,6 +10,7 @@ import type {
   RoleSuggests,
   RunningWork,
   SessionSummary,
+  SessionUsageItem,
 } from '@shared/agent-host'
 import { harnessOf, START_MODE_CHARS } from '@shared/agents'
 import { longer } from '@shared/artifacts'
@@ -27,13 +28,14 @@ import type {
   RemoteHistoryTurn,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
-import type { StartedSessionLimits } from '@shared/started-sessions'
+import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
   type AgentId,
   type FromBot,
   type FromSession,
   type SessionStatus,
+  type SessionUsage,
   type StopReason,
 } from '@shared/thread'
 import { folded, type Caller } from './artifacts/tools'
@@ -80,6 +82,8 @@ const HISTORY_DEFAULT = 5
 /** One turn, and one page, of the history tool at most. */
 const HISTORY_TURN_BYTES = 24 * 1024
 const HISTORY_PAGE_BYTES = 64 * 1024
+/** Caps idle child summaries returned when hitting the unarchived child limit. */
+const MAX_IDLE_CHILD_SUMMARIES = 20
 
 /** A session's permission mode as the tools show it. */
 export interface ToolMode {
@@ -194,6 +198,8 @@ export interface SessionToolsDeps {
   stop(sessionId: string, cascade: boolean): Promise<ToolStopResult>
   /** The sessions the caller started, for the limits. */
   started(callerId: string): ToolSession[]
+  /** Live or stored context usage for sessions, for idle child summaries on limit refusal. */
+  usages?(sessionIds: readonly string[]): Promise<SessionUsageItem[]>
   /** The limits the host's settings set now. */
   limits(): StartedSessionLimits
   /** The caller's title for a label in another thread, "Untitled session" when it has none. */
@@ -442,10 +448,28 @@ export interface StartCandidate {
   status: SessionStatus
   createdAt: number
   startedBy: string | null
+  archived?: boolean
 }
 
 export type StartLimitInfo =
-  { kind: 'working'; limit: number } | { kind: 'day'; limit: number; resetsAt: number }
+  | { kind: 'working'; limit: number }
+  | { kind: 'day'; limit: number; resetsAt: number }
+  | { kind: 'unarchived'; limit: number; count: number }
+
+export interface IdleChildContextUsage {
+  used: number
+  size: number | null
+  percent: number | null
+}
+
+export interface IdleChildSummary {
+  id: string
+  title: string
+  agent: AgentId
+  status: ToolSessionStatus
+  updated_at: string
+  context_usage: IdleChildContextUsage | null
+}
 
 function localMidnight(now: number): number {
   const date = new Date(now)
@@ -460,12 +484,12 @@ function nextLocalMidnight(now: number): number {
   return date.getTime()
 }
 
-/** Which limit the caller is past, if any: too many of its sessions working, or started today. */
+/** Which limit the caller is past, if any: working, started today, or unarchived children. */
 export function startLimit(
   callerId: string,
   sessions: readonly StartCandidate[],
   now: number,
-  limits: Pick<StartedSessionLimits, 'working' | 'daily'>,
+  limits: Pick<StartedSessionLimits, 'working' | 'daily'> & { unarchived?: number },
 ): StartLimitInfo | null {
   const started = sessions.filter((session) => session.startedBy === callerId)
   const working = started.filter((session) => WORKING.has(session.status)).length
@@ -476,6 +500,12 @@ export function startLimit(
     (session) => session.createdAt >= dayStart && session.createdAt < dayEnd,
   ).length
   if (today >= limits.daily) return { kind: 'day', limit: limits.daily, resetsAt: dayEnd }
+  if (limits.unarchived !== undefined) {
+    const unarchived = started.filter((session) => session.archived === false).length
+    if (unarchived >= limits.unarchived) {
+      return { kind: 'unarchived', limit: limits.unarchived, count: unarchived }
+    }
+  }
   return null
 }
 
@@ -486,6 +516,7 @@ export class SessionToolError extends Error {
   constructor(
     readonly code: SessionToolErrorCode,
     message: string,
+    readonly details?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'SessionToolError'
@@ -632,6 +663,40 @@ const ERROR = object({ code: { type: 'string', enum: ERROR_CODES }, message: { t
   'code',
   'message',
 ])
+
+const CONTEXT_USAGE: Schema = {
+  type: ['object', 'null'],
+  properties: {
+    used: { type: 'integer', minimum: 0 },
+    size: { type: ['integer', 'null'], minimum: 0 },
+    percent: { type: ['integer', 'null'], minimum: 0 },
+  },
+  required: ['used', 'size', 'percent'],
+  additionalProperties: false,
+}
+
+const IDLE_CHILD_SUMMARY = object(
+  {
+    id: ID,
+    title: { type: 'string' },
+    agent: { type: 'string' },
+    status: { type: 'string', enum: [...TOOL_STATUSES] },
+    updated_at: TIME,
+    context_usage: CONTEXT_USAGE,
+  },
+  ['id', 'title', 'agent', 'status', 'updated_at', 'context_usage'],
+)
+
+const UNARCHIVED_LIMIT_ERROR = object(
+  {
+    code: { type: 'string', enum: ['limit'] },
+    message: { type: 'string' },
+    limit: { type: 'integer', minimum: 1 },
+    unarchived_count: { type: 'integer', minimum: 1 },
+    idle_children: { type: 'array', items: IDLE_CHILD_SUMMARY },
+  },
+  ['code', 'message', 'limit', 'unarchived_count', 'idle_children'],
+)
 
 function output(
   properties: Record<string, Schema>,
@@ -888,16 +953,23 @@ export const SESSION_TOOLS: Tool[] = [
       },
       ['prompt'],
     ),
-    outputSchema: output(
-      {
-        ...INFO,
-        mode_lowered: { type: 'boolean' },
-        held: { type: 'boolean' },
-        role: { type: 'string' },
-        request_id: { type: 'string' },
-      },
-      INFO_REQUIRED,
-    ),
+    outputSchema: {
+      type: 'object',
+      anyOf: [
+        object(
+          {
+            ...INFO,
+            mode_lowered: { type: 'boolean' },
+            held: { type: 'boolean' },
+            role: { type: 'string' },
+            request_id: { type: 'string' },
+          },
+          INFO_REQUIRED,
+        ),
+        UNARCHIVED_LIMIT_ERROR,
+        ERROR,
+      ],
+    },
     annotations: { destructiveHint: false, openWorldHint: true },
     // Claude Code defers MCP tools behind a search; an entry tool must be listed from the start.
     _meta: { 'anthropic/alwaysLoad': true },
@@ -1100,7 +1172,7 @@ function listed(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
 }
 
-function limitError(limit: StartLimitInfo): SessionToolError {
+function limitError(limit: Exclude<StartLimitInfo, { kind: 'unarchived' }>): SessionToolError {
   return new SessionToolError(
     'limit',
     limit.kind === 'working'
@@ -1108,6 +1180,37 @@ function limitError(limit: StartLimitInfo): SessionToolError {
           'You can start another when one of them ends.'
       : `You started ${limit.limit} sessions today, the most in a local day. ` +
           'You can start another after midnight.',
+  )
+}
+
+function contextUsageOf(usage: SessionUsage | null | undefined): IdleChildContextUsage | null {
+  if (!usage || usage.pending) return null
+  const used = Number.isFinite(usage.used) ? Math.max(0, Math.round(usage.used)) : 0
+  const size = Number.isFinite(usage.size) ? Math.max(0, Math.round(usage.size)) : 0
+  if (size > 0) return { used, size, percent: Math.round((used / size) * 100) }
+  if (used > 0) return { used, size: null, percent: null }
+  return null
+}
+
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1).replace(/\.0$/, '')}k`
+  return `${tokens}`
+}
+
+function formatContextUsage(usage: IdleChildContextUsage | null): string {
+  if (!usage) return 'unknown'
+  if (usage.size !== null && usage.percent !== null) {
+    return `${usage.percent}% (${formatTokenCount(usage.used)}/${formatTokenCount(usage.size)} tokens)`
+  }
+  return `${formatTokenCount(usage.used)} tokens`
+}
+
+function idleChildLine(child: IdleChildSummary): string {
+  return (
+    `- ${child.id} "${child.title}" ` +
+    `(agent: ${child.agent}, status: ${child.status}, context: ${formatContextUsage(child.context_usage)})`
   )
 }
 
@@ -1308,7 +1411,7 @@ function result(text: string, value: Record<string, unknown>): CallToolResult {
 function failure(error: SessionToolError): CallToolResult {
   return {
     content: [{ type: 'text', text: error.message }],
-    structuredContent: { code: error.code, message: error.message },
+    structuredContent: { code: error.code, message: error.message, ...(error.details ?? {}) },
     isError: true,
   }
 }
@@ -2483,13 +2586,24 @@ export class SessionTools {
       )
     }
 
-    // 并发与本地自然日上限：本地子会话与跨机派生会话统一合并计数。
+    // Enforce concurrency, daily, and per-parent unarchived child limits.
+    const localStarted = this.deps
+      .started(caller.sessionId)
+      .filter((session) => session.startedBy === caller.sessionId && session.origin !== 'subagent')
     const candidates: StartCandidate[] = [
-      ...this.deps.started(caller.sessionId),
+      ...localStarted,
       ...(this.deps.dispatcher?.remoteStartedCandidates(caller.sessionId) ?? []),
     ]
-    const limit = startLimit(caller.sessionId, candidates, this.now(), this.deps.limits())
-    if (limit) throw limitError(limit)
+    const limit = startLimit(caller.sessionId, candidates, this.now(), {
+      ...this.deps.limits(),
+      unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+    })
+    if (limit) {
+      if (limit.kind === 'unarchived') {
+        throw await this.unarchivedLimitError(localStarted, limit)
+      }
+      throw limitError(limit)
+    }
 
     if (remoteHost && remoteHost.hostId) {
       return this.startRemote(caller, callerInfo, remoteHost, {
@@ -2617,6 +2731,59 @@ export class SessionTools {
         ...(role ? { role: role.title } : {}),
       },
     )
+  }
+
+  /** Builds a limit error with idle child summaries so the parent can reuse or archive one. */
+  private async unarchivedLimitError(
+    localStarted: readonly ToolSession[],
+    limit: Extract<StartLimitInfo, { kind: 'unarchived' }>,
+  ): Promise<SessionToolError> {
+    const idleAll = localStarted
+      .filter((session) => !session.archived && !WORKING.has(session.status))
+      .sort(
+        (a, b) =>
+          b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+      )
+    const shown = idleAll.slice(0, MAX_IDLE_CHILD_SUMMARIES)
+    const usageById = new Map<string, SessionUsage | null>()
+    if (shown.length > 0 && this.deps.usages) {
+      const items = await this.deps.usages(shown.map((session) => session.id)).catch(() => [])
+      for (const item of items) usageById.set(item.sessionId, item.usage)
+    }
+    const idleChildren: IdleChildSummary[] = shown.map((session) => ({
+      id: session.id,
+      title: titleOf(session),
+      agent: session.agentId,
+      status: toolStatus(session.status),
+      updated_at: iso(session.updatedAt),
+      context_usage: contextUsageOf(usageById.get(session.id)),
+    }))
+    const message =
+      idleChildren.length === 0
+        ? `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+          `(limit: ${limit.limit} per parent session), and all of them are currently working. ` +
+          'Wait for one to finish (or stop one with stop_session), then reuse it with send_message ' +
+          'or archive it with archive_session before calling start_session again.'
+        : [
+            `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+              `(limit: ${limit.limit} per parent session). ` +
+              'Reuse an idle child with send_message (same task, same agent/config, manageable context) ' +
+              'or archive finished children with archive_session before calling start_session again ' +
+              '(independent task, fresh review perspective, heavy/drifted context, or different model/worktree).',
+            '',
+            'Idle child sessions (newest first):',
+            ...idleChildren.map(idleChildLine),
+            ...(idleAll.length > shown.length
+              ? [
+                  `...and ${idleAll.length - shown.length} more idle child sessions (call list_sessions to see all).`,
+                ]
+              : []),
+          ].join('\n')
+    return new SessionToolError('limit', message, {
+      limit: limit.limit,
+      unarchived_count: limit.count,
+      idle_children: idleChildren,
+    })
   }
 
   /** Dispatches `start_session` from a Bot main conversation through BotManager. */

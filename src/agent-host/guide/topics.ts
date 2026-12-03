@@ -5,7 +5,7 @@ import { ARTIFACT_ENTRY, ARTIFACT_RESERVED, VERSION_FILES } from '@shared/artifa
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
-import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
+import { DEFAULT_STARTED_LIMITS, DEFAULT_UNARCHIVED_CHILD_LIMIT } from '@shared/started-sessions'
 import { WORKING_RUNS } from '@shared/routines'
 
 export const GUIDE_TOPICS = [
@@ -187,6 +187,11 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, and \`title\`. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass \`"auto"\` when you already have Full access, or the child may pause on approval cards while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
 4. Set \`report\` to false for work whose result you do not need.
 
+## Reusing vs archiving and starting fresh
+
+- **Prefer reusing with \`send_message\`**: when continuing iterative work on the same task with the same agent and configuration, and the child session's context is not too heavy. Reusing keeps accumulated context and avoids piling up idle sessions in the sidebar.
+- **Archive (\`archive_session\`) then start fresh (\`start_session\`)**: when switching to an independent task, needing a fresh review perspective, when the old child's context has grown heavy or drifted, or when changing the model, configuration, or git worktree.
+
 ## Collaborating with existing sessions
 
 You can inspect and coordinate any existing session on this computer or a paired remote computer using the same session tools with \`host\` and \`id\`:
@@ -204,6 +209,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 ## Limits
 
 - Maximum dispatch depth is 1: a session started by another session cannot start further sessions (preventing cross-host loops).
+- At most ${DEFAULT_UNARCHIVED_CHILD_LIMIT} unarchived child sessions may stay open per parent session. When this cap is reached, \`start_session\` refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
 - By default, at most ${DEFAULT_STARTED_LIMITS.working} of the sessions you started work at once, and you start at most ${DEFAULT_STARTED_LIMITS.daily} in a local day (local + remote combined); the user can change both in Settings.
 - By default, after ${DEFAULT_STARTED_LIMITS.reports} reports since the user last wrote in your session, further reports no longer reach you.
 

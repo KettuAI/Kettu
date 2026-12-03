@@ -285,4 +285,15 @@ describe('what the guide says about stopping child sessions and subagents', () =
     expect(sessions).toContain('`archive_session`')
     expect(serviceInstructions(ALL)).toContain('stop_session')
   })
+
+  it('documents the unarchived child limit and reuse vs archive-and-start guidance in kettu-sessions', () => {
+    const sessions = guideText('sessions', ALL)!
+    expect(sessions).toContain('At most 8 unarchived child sessions')
+    expect(sessions).toContain('idle child sessions (ID, title, agent, and context usage)')
+    expect(sessions).toContain('Prefer reusing with `send_message`')
+    expect(sessions).toContain('Archive (`archive_session`) then start fresh (`start_session`)')
+    expect(sessions).toContain('independent task')
+    expect(sessions).toContain('fresh review perspective')
+    expect(sessions).toContain('worktree')
+  })
 })
