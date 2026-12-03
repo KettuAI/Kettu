@@ -1258,6 +1258,14 @@ function webhookId(o: Fields): string {
   return value
 }
 
+/** Highest grant level an external entry (webhook or channel) may reach. */
+function externalMaxLevel(value: unknown): Exclude<BotGrantLevel, 'full'> {
+  if (value !== 'read' && value !== 'write' && value !== 'commands') {
+    throw invalidParams('maxLevel must be read, write or commands')
+  }
+  return value
+}
+
 /** A webhook entry's fields; `partial` lets each be left out, as a change does. */
 function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInput> {
   const o = fields(raw)
@@ -1266,12 +1274,7 @@ function botWebhookInput(raw: unknown, partial: boolean): Partial<BotWebhookInpu
   if (!partial || o.instruction !== undefined) {
     out.instruction = string(o, 'instruction', BOT_WEBHOOK_INSTRUCTION_CHARS)
   }
-  if (o.maxLevel !== undefined) {
-    if (o.maxLevel !== 'read' && o.maxLevel !== 'write' && o.maxLevel !== 'commands') {
-      throw invalidParams('maxLevel must be read, write or commands')
-    }
-    out.maxLevel = o.maxLevel
-  }
+  if (o.maxLevel !== undefined) out.maxLevel = externalMaxLevel(o.maxLevel)
   if (o.callbackUrl !== undefined) {
     out.callbackUrl =
       o.callbackUrl === null ? null : boundedText(o, 'callbackUrl', BOT_WEBHOOK_URL_CHARS)
@@ -3800,6 +3803,7 @@ export function createValidators(platform: Platform): Validators {
         })
         binding.scope = normalized[channelKey]?.scope ?? []
       }
+      if (raw.maxLevel !== undefined) binding.maxLevel = externalMaxLevel(raw.maxLevel)
       return { botId, channelKey, binding }
     },
     'bots.channelTest': (params) => {

@@ -3481,6 +3481,81 @@ describe('worktree requests', () => {
       }),
     )
   })
+
+  it('validates bots.channelBind maxLevel and rejects invalid levels (#3752)', () => {
+    const botId = 'bot-aabbcc112233'
+    const channelKey = 'plugin:telegram:main'
+
+    for (const maxLevel of ['read', 'write', 'commands'] as const) {
+      expect(
+        posix['bots.channelBind']({
+          botId,
+          channelKey,
+          binding: { maxLevel, extra: true },
+        }),
+      ).toEqual({
+        botId,
+        channelKey,
+        binding: { maxLevel },
+      })
+    }
+
+    expect(
+      posix['bots.channelBind']({
+        botId,
+        channelKey,
+        binding: {
+          enabled: true,
+          replyMode: 'summary',
+          scope: ['owner/repo'],
+          maxLevel: 'commands',
+        },
+      }),
+    ).toEqual({
+      botId,
+      channelKey,
+      binding: {
+        enabled: true,
+        replyMode: 'summary',
+        scope: ['owner/repo'],
+        maxLevel: 'commands',
+      },
+    })
+
+    expect(
+      posix['bots.channelBind']({
+        botId,
+        channelKey,
+        binding: { enabled: true },
+      }),
+    ).toEqual({
+      botId,
+      channelKey,
+      binding: { enabled: true },
+    })
+
+    expect(
+      posix['bots.channelBind']({
+        botId,
+        channelKey,
+        binding: { enabled: true, maxLevel: undefined },
+      }),
+    ).toEqual({
+      botId,
+      channelKey,
+      binding: { enabled: true },
+    })
+
+    for (const bad of ['full', 'admin', '', null, 123, true]) {
+      rejects(() =>
+        posix['bots.channelBind']({
+          botId,
+          channelKey,
+          binding: { maxLevel: bad },
+        }),
+      )
+    }
+  })
 })
 
 describe('artifact export requests', () => {
