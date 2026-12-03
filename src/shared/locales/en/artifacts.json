@@ -1031,7 +1031,26 @@
     "previous": "Previous slide",
     "next": "Next slide",
     "previousNamed": "Previous: {{name}}",
-    "nextNamed": "Next: {{name}}"
+    "nextNamed": "Next: {{name}}",
+    "edit": {
+      "add": "New slide",
+      "addShort": "New slide",
+      "copy": "Duplicate",
+      "up": "Move up",
+      "down": "Move down",
+      "remove": "Delete slide",
+      "text": "Text box",
+      "picture": "Image",
+      "shape": "Shape",
+      "table": "Table",
+      "shapes": {
+        "rect": "Rectangle",
+        "round-rect": "Rounded rectangle",
+        "ellipse": "Ellipse",
+        "line": "Line"
+      },
+      "pictureTooLarge": "That image is over 5 MB; pick a smaller one."
+    }
   },
   "send": {
     "to": "To",

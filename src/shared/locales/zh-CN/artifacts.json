@@ -994,7 +994,26 @@
     "previous": "上一页",
     "next": "下一页",
     "previousNamed": "上一页：{{name}}",
-    "nextNamed": "下一页：{{name}}"
+    "nextNamed": "下一页：{{name}}",
+    "edit": {
+      "add": "新建幻灯片",
+      "addShort": "新建幻灯片",
+      "copy": "复制",
+      "up": "上移",
+      "down": "下移",
+      "remove": "删除幻灯片",
+      "text": "文本框",
+      "picture": "图片",
+      "shape": "形状",
+      "table": "表格",
+      "shapes": {
+        "rect": "矩形",
+        "round-rect": "圆角矩形",
+        "ellipse": "椭圆",
+        "line": "直线"
+      },
+      "pictureTooLarge": "这张图片超过 5 MB，请换一张小一些的。"
+    }
   },
   "send": {
     "to": "发给",

@@ -8,3 +8,6 @@ import type { TextPath } from './deck'
 export const SlideWriting = createContext<{ path: TextPath; words: string; kept: number } | null>(
   null,
 )
+
+/** Where a picture of the deck is read from: its path, or the version it is in. */
+export const SlideImages = createContext<(path: string) => string>((path) => path)

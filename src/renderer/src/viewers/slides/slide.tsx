@@ -22,7 +22,7 @@ import {
   type TextStyle,
 } from '@shared/artifact-slides'
 import type { TextPath } from './deck'
-import { SlideWriting } from './slide-writing'
+import { SlideImages, SlideWriting } from './slide-writing'
 
 export interface SlideEditing {
   /** A text was changed in place, as it now reads. */
@@ -278,6 +278,7 @@ function ElementView({
   path: TextPath
   editing: SlideEditing | null
 }) {
+  const image = useContext(SlideImages)
   const at = [...path, index]
   const place = boxStyle(element)
   switch (element.type) {
@@ -302,7 +303,7 @@ function ElementView({
           className="slide-el slide-el-image"
           data-element={index}
           style={place}
-          src={element.image}
+          src={image(element.image)}
           alt={element.alt ?? ''}
           draggable={false}
         />
@@ -386,6 +387,7 @@ function placedParts(
   slide: Slide,
   at: TextPath,
   editing: SlideEditing | null,
+  image: (path: string) => string,
 ): Record<string, ReactNode> {
   const text = (key: string) => [...at, key]
   const title =
@@ -425,7 +427,7 @@ function placedParts(
         title,
         bullets: <Bullets bullets={slide.bullets} path={text('bullets')} editing={editing} />,
         image: slide.image ? (
-          <img className="slide-picture" src={slide.image} alt={slide.alt ?? ''} />
+          <img className="slide-picture" src={image(slide.image)} alt={slide.alt ?? ''} />
         ) : null,
       }
     case 'two-column':
@@ -437,7 +439,7 @@ function placedParts(
     case 'image':
       return {
         title,
-        image: <img className="slide-picture" src={slide.image} alt={slide.alt} />,
+        image: <img className="slide-picture" src={image(slide.image)} alt={slide.alt} />,
         caption: (
           <Text
             value={slide.caption}
@@ -575,6 +577,7 @@ export function SlideView({
   editing: SlideEditing | null
   label: string
 }) {
+  const image = useContext(SlideImages)
   const at: TextPath = ['slides', index]
   const text = (key: string) => [...at, key]
   const title = 'title' in slide ? slide.title : undefined
@@ -591,7 +594,7 @@ export function SlideView({
     <ElementView key={i} element={element} index={i} path={[...at, 'elements']} editing={editing} />
   ))
   if (slide.boxes) {
-    const parts = placedParts(slide, at, editing)
+    const parts = placedParts(slide, at, editing, image)
     return (
       <section className="slide" aria-label={label} data-layout={slide.layout} data-placed="">
         {Object.entries(parts).map(([name, node]) => {
@@ -645,7 +648,7 @@ export function SlideView({
             {slide.image && (
               <img
                 className="slide-picture slide-half"
-                src={slide.image}
+                src={image(slide.image)}
                 alt={slide.alt ?? ''}
                 data-part="image"
               />
@@ -670,7 +673,12 @@ export function SlideView({
         <>
           {heading}
           <figure className="slide-figure">
-            <img className="slide-picture" src={slide.image} alt={slide.alt} data-part="image" />
+            <img
+              className="slide-picture"
+              src={image(slide.image)}
+              alt={slide.alt}
+              data-part="image"
+            />
             <Text
               value={slide.caption}
               path={text('caption')}

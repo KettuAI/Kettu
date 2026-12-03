@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ViewerConfig } from '@shared/artifact-types'
-import type { ContentNamespace } from '@shared/artifact-runtime/content'
+import type { ContentFile, ContentNamespace } from '@shared/artifact-runtime/content'
 import { contentCapability, readServed, writeFailure } from './boot'
 
 export interface Loaded {
@@ -22,8 +22,8 @@ export interface ContentSource {
   head: number | null
   /** Any version's text, read once. */
   textOf: (version: number) => Promise<string | null>
-  /** Writes `text` as the version after `base`. */
-  write: (base: number, text: string) => Promise<WriteResult>
+  /** Writes `text` as the version after `base`, with any new pictures in `files`. */
+  write: (base: number, text: string, files?: readonly ContentFile[]) => Promise<WriteResult>
   /** The latest version and its text, read again. */
   latest: () => Promise<Loaded | null>
 }
@@ -94,10 +94,10 @@ export function useSource(config: ViewerConfig, wanted: number | null): ContentS
   }, [wanted, content])
 
   const write = useCallback(
-    async (base: number, text: string): Promise<WriteResult> => {
+    async (base: number, text: string, files?: readonly ContentFile[]): Promise<WriteResult> => {
       if (!content) return { ok: false, code: 'failed' }
       try {
-        const { version } = await content.write(base, text)
+        const { version } = await content.write(base, text, files)
         texts.current.set(version, Promise.resolve(text))
         setLoaded({ version, text })
         setHead(version)
