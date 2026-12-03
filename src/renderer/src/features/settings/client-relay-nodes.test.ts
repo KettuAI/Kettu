@@ -26,12 +26,8 @@ vi.mock('react-i18next', async (importOriginal) => {
   }
 })
 
-import {
-  ClientRelayNodesCard,
-  ClientRelayNodesSummary,
-  officialRelayPreference,
-  summarizeOfficialRelay,
-} from './client-relay-nodes'
+import { ClientRelayNodesCard, ClientRelayNodesSummary } from './client-relay-nodes'
+import { officialRelayPreference, summarizeOfficialRelay } from './relay-ui-model'
 import {
   RELAY_LATENCY_LOW_MAX_MS,
   RELAY_LATENCY_MEDIUM_MAX_MS,

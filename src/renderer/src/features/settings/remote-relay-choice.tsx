@@ -5,7 +5,6 @@
 import { useState, type ReactNode } from 'react'
 import { AlertCircleIcon, BookOpen01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { PairedDevice } from '@shared/remote/device'
 import { parseRelayLink, type OwnRelayCheck, type OwnRelayProblem } from '@shared/remote/own-relay'
 import type { OwnRelayReport } from '@shared/remote/status'
 import {
@@ -32,55 +31,11 @@ import { RelayRegions, RetryRelay } from './remote-relay'
 import { GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
 import { errorGroup, relayHostName } from './relay-text'
 import { useApply } from './use-apply'
+import { relayDisableWarning, type RelayDisableWarning } from './relay-ui-model'
 import { useCloudOffHere } from './use-cloud-off-here'
 
 /** What the own relay's form is for: a first relay, a new address, or a new key for the same. */
 type FormMode = 'new' | 'change' | 'replace'
-
-/** Warning context shown before turning off a host relay when paired/offline devices exist. */
-export interface RelayDisableWarning {
-  target: 'official' | 'own'
-  leavesNone: boolean
-  affectedCount: number
-  offlineNames: string[]
-}
-
-/**
- * Computes whether disabling either relay requires an offline-device warning dialog (D3).
- * Turning off the last enabled relay warns whenever any paired device exists; turning off either
- * official or own relay while both are enabled warns whenever any paired device is offline.
- */
-export function relayDisableWarning(input: {
-  target: 'official' | 'own'
-  officialEnabled: boolean
-  ownEnabled: boolean
-  dualRelay: boolean
-  devices: readonly Pick<PairedDevice, 'id' | 'name'>[]
-  onlineIds: readonly string[]
-}): RelayDisableWarning | null {
-  const { target, officialEnabled, ownEnabled, dualRelay, devices, onlineIds } = input
-  const leavesNone =
-    target === 'official' ? (dualRelay ? !ownEnabled : true) : dualRelay ? !officialEnabled : true
-  const online = new Set(onlineIds)
-  const offline = devices.filter((device) => !online.has(device.id))
-  if (leavesNone && devices.length > 0) {
-    return {
-      target,
-      leavesNone: true,
-      affectedCount: devices.length,
-      offlineNames: offline.map((device) => device.name),
-    }
-  }
-  if (!leavesNone && offline.length > 0) {
-    return {
-      target,
-      leavesNone: false,
-      affectedCount: offline.length,
-      offlineNames: offline.map((device) => device.name),
-    }
-  }
-  return null
-}
 
 /** The problems the access key causes; the others are the address's. */
 const KEY_PROBLEMS: ReadonlySet<OwnRelayProblem> = new Set(['key', 'key_refused'])

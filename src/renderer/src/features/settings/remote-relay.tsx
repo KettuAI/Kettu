@@ -23,6 +23,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { ControlError, Pill, SetButton, SettingSwitch } from './controls'
 import { relayLatencyTier } from './relay-latency'
+import { summarizeHostRegions } from './relay-ui-model'
 import { RemoteBooleanPill } from './remote-parts'
 import { errorGroup, relayInUse } from './relay-text'
 import { useApply } from './use-apply'
@@ -125,17 +126,6 @@ export function DiscoverableSwitch({ label }: { label: string }) {
       />
     </>
   )
-}
-
-/**
- * Selects the compact summary chips for host-side automatic official regions: main relay plus all
- * actively connected regions (falling back to the first two entries while connecting).
- */
-export function summarizeHostRegions(nodes: readonly RelayRegionStatus[]): RelayRegionStatus[] {
-  const active = nodes.filter(
-    (entry) => entry.id === 'main' || entry.connection.state === 'connected',
-  )
-  return active.length > 0 ? active : nodes.slice(0, 2)
 }
 
 /**

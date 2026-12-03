@@ -533,8 +533,7 @@ describe('Remote access settings UI trust boundary', () => {
 
   describe('dual-relay offline-device warning (D3) and automatic region summary (D2)', () => {
     it('warns before disabling either official or own relay when both are enabled and offline devices exist', async () => {
-      const { relayDisableWarning } = await import('./remote-relay-choice')
-      const { summarizeHostRegions } = await import('./remote-relay')
+      const { relayDisableWarning, summarizeHostRegions } = await import('./relay-ui-model')
 
       const devices = [
         { id: 'd1', name: 'iPhone 16 Pro' },

@@ -10,14 +10,8 @@ import {
   RefreshIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ClientRelayNodes, ClientRelayOfficialNode } from '@shared/remote/hosts'
-import {
-  localizedRegionName,
-  parseRelayPreference,
-  serializeRelayPreference,
-} from '@shared/remote/relay-regions'
+import type { ClientRelayNodes } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
@@ -25,6 +19,11 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { ControlError, Pill, SetButton } from './controls'
 import { relayLatencyTier } from './relay-latency'
+import {
+  officialRegionLabel,
+  officialRelayPreference,
+  summarizeOfficialRelay,
+} from './relay-ui-model'
 import { DeviceTile } from './remote-parts'
 import { ItemLine, Thing } from './rows'
 import {
@@ -33,64 +32,6 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
-
-/**
- * Normalizes a persisted global relay preference for the official-only routing UI.
- * Any legacy `own:...` preference falls back to `'auto'` because per-host own relay preference
- * is configured individually on each computer's detail page.
- */
-export function officialRelayPreference(preference: string): string {
-  const parsed = parseRelayPreference(preference)
-  if (parsed.kind === 'official') return serializeRelayPreference(parsed)
-  return 'auto'
-}
-
-export interface OfficialRelaySummaryInfo {
-  mode: 'auto' | 'manual'
-  activePreference: string
-  activeNode: ClientRelayOfficialNode | null
-}
-
-/**
- * Computes the summary row state for official relay routing: whether automatic or pinned to a
- * specific official region, and the best active/fastest official node to display.
- */
-export function summarizeOfficialRelay(
-  nodes: ClientRelayNodes,
-  preference?: string,
-): OfficialRelaySummaryInfo {
-  const activePreference = officialRelayPreference(preference ?? nodes.preference)
-  const parsed = parseRelayPreference(activePreference)
-  if (parsed.kind === 'official') {
-    const matched = nodes.official.find((node) => node.id === parsed.id) ?? null
-    if (matched) return { mode: 'manual', activePreference, activeNode: matched }
-  }
-  const inUse = nodes.official.find((node) => node.inUse) ?? null
-  if (inUse) return { mode: 'auto', activePreference: 'auto', activeNode: inUse }
-  let fastest: ClientRelayOfficialNode | null = null
-  for (const node of nodes.official) {
-    if (relayLatencyTier(node.rtt) === null || node.rtt === null) continue
-    if (fastest === null || (fastest.rtt !== null && node.rtt < fastest.rtt)) fastest = node
-  }
-  return {
-    mode: 'auto',
-    activePreference: 'auto',
-    activeNode: fastest ?? nodes.official[0] ?? null,
-  }
-}
-
-/** Localized label for an official relay region; never falls back to hostnames or IPs. */
-export function officialRegionLabel(
-  t: TFunction<'settings'>,
-  language: string,
-  node: ClientRelayOfficialNode,
-): string {
-  if (node.id === 'main') return t('remote.relay.regionMain')
-  return (
-    localizedRegionName(node.name, node.names, language) ??
-    t('remote.relay.region', { id: node.id.toUpperCase() })
-  )
-}
 
 /** Probe button using Kettu's native 3x3 TurnDots while measuring official relay latency. */
 export function ClientRelayNodesMeasureButton({
