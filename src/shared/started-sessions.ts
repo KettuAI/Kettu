@@ -20,6 +20,9 @@ export const DEFAULT_STARTED_LIMITS: Readonly<StartedSessionLimits> = {
   reports: 10,
 }
 
+/** Default maximum number of unarchived child sessions allowed per parent session. */
+export const DEFAULT_UNARCHIVED_CHILD_LIMIT = 8
+
 export const STARTED_LIMIT_MIN = 1
 /** Keeps a typo from lifting a limit for good. */
 export const STARTED_LIMIT_MAX = 100

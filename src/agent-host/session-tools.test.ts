@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentOptions, AgentStatus, KettuRole, RunningWork } from '@shared/agent-host'
-import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
-import type { ConfigOption, ThreadEntry } from '@shared/thread'
+import type {
+  AgentOptions,
+  AgentStatus,
+  KettuRole,
+  RunningWork,
+  SessionUsageItem,
+} from '@shared/agent-host'
+import {
+  DEFAULT_STARTED_LIMITS,
+  DEFAULT_UNARCHIVED_CHILD_LIMIT,
+  type StartedSessionLimits,
+} from '@shared/started-sessions'
+import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
 import { threadTurns, type RenderedTurn } from './carried-context'
 import {
@@ -9,6 +19,7 @@ import {
   SessionTools,
   sessionToolsForRole,
   sliceReply,
+  startLimit,
   type SessionToolsDeps,
   type ToolDelivery,
   type ToolMode,
@@ -257,6 +268,7 @@ function starting(
     roles?: KettuRole[]
     others?: { id: string; name: string }[]
     started?: ToolSession[]
+    usages?: Record<string, SessionUsage | null> | (() => Promise<SessionUsageItem[]>)
     limits?: StartedSessionLimits
   } = {},
 ) {
@@ -300,6 +312,18 @@ function starting(
   const deps = {
     info: (id: string) => sessions.find((item) => item.id === id) ?? null,
     started: () => opts.started ?? [],
+    ...(opts.usages !== undefined
+      ? {
+          usages:
+            typeof opts.usages === 'function'
+              ? opts.usages
+              : async (ids: readonly string[]) =>
+                  ids.map((sessionId) => ({
+                    sessionId,
+                    usage: (opts.usages as Record<string, SessionUsage | null>)[sessionId] ?? null,
+                  })),
+        }
+      : {}),
     limits: () => opts.limits ?? DEFAULT_STARTED_LIMITS,
     now: () => NOW,
     agents: () => [status, ...others],
@@ -343,8 +367,17 @@ describe('start_session limits', () => {
     Array.from({ length: count }, (_, i) => ({
       ...session(`d${i}`, 'starter'),
       status: 'ready' as const,
+      archived: true,
       createdAt: NOW - 60_000,
     }))
+  const child = (id: string, extra: Partial<ToolSession> = {}): ToolSession => ({
+    ...session(id, 'starter'),
+    status: 'ready',
+    archived: false,
+    createdAt: NOW - 86_400_000,
+    updatedAt: NOW - 3_600_000,
+    ...extra,
+  })
   const limits = (change: Partial<StartedSessionLimits>) => ({
     ...DEFAULT_STARTED_LIMITS,
     ...change,
@@ -376,6 +409,218 @@ describe('start_session limits', () => {
     const raised = starting({ started: today(20), limits: limits({ daily: 21 }) })
     const ok = await raised.tools.call(caller, 'start_session', { prompt: 'x' })
     expect(ok.isError).toBeUndefined()
+  })
+
+  it('caps unarchived child sessions at the default limit and returns idle summaries with context usage', async () => {
+    const children: ToolSession[] = [
+      child('c-old', {
+        title: 'Old closed task',
+        agentId: 'codex',
+        status: 'closed',
+        updatedAt: NOW - 7_200_000,
+      }),
+      child('c-mid', {
+        title: 'API audit',
+        agentId: 'claude-code',
+        status: 'ready',
+        updatedAt: NOW - 1_800_000,
+      }),
+      child('c-new', {
+        title: 'Auth refactor',
+        agentId: 'codex',
+        status: 'ready',
+        updatedAt: NOW - 60_000,
+      }),
+      child('c-pending', {
+        title: 'Compacted worker',
+        agentId: 'codex',
+        status: 'ready',
+        updatedAt: NOW - 120_000,
+      }),
+      child('c-nosize', {
+        title: 'No window reported',
+        agentId: 'codex',
+        status: 'failed',
+        updatedAt: NOW - 300_000,
+      }),
+      child('c-untitled', {
+        title: null,
+        agentId: 'codex',
+        status: 'ready',
+        updatedAt: NOW - 600_000,
+      }),
+      child('c-busy-1', {
+        title: 'Still running',
+        agentId: 'codex',
+        status: 'running',
+        updatedAt: NOW - 10_000,
+      }),
+      child('c-busy-2', {
+        title: 'Awaiting approval',
+        agentId: 'claude-code',
+        status: 'awaiting_permission',
+        updatedAt: NOW - 20_000,
+      }),
+      // Archived sessions, other parents' sessions, and subagents must not count or appear.
+      child('c-archived', { title: 'Done yesterday', archived: true, updatedAt: NOW - 5_000 }),
+      child('c-other-parent', { startedBy: 'someone-else', updatedAt: NOW - 5_000 }),
+      child('c-subagent', { origin: 'subagent', updatedAt: NOW - 5_000 }),
+    ]
+
+    const usageOf = (used: number, size: number, pending = false): SessionUsage => ({
+      used,
+      size,
+      cost: null,
+      tokens: null,
+      ...(pending ? { pending: true } : {}),
+    })
+
+    const capped = starting({
+      started: children,
+      usages: {
+        'c-new': usageOf(48_000, 200_000),
+        'c-pending': usageOf(0, 200_000, true),
+        'c-nosize': usageOf(12_400, 0),
+        'c-mid': usageOf(164_000, 200_000),
+        'c-old': null,
+      },
+    })
+
+    const out = await capped.tools.call(caller, 'start_session', { prompt: 'Start another' })
+    expect(out.isError).toBe(true)
+    expect(capped.start).not.toHaveBeenCalled()
+
+    const msg = text(out)
+    expect(msg).toContain(`8 unarchived child sessions (limit: ${DEFAULT_UNARCHIVED_CHILD_LIMIT}`)
+    expect(msg).toContain('send_message')
+    expect(msg).toContain('archive_session')
+    expect(msg).toContain(
+      'c-new "Auth refactor" (agent: codex, status: ready, context: 24% (48k/200k tokens))',
+    )
+    expect(msg).toContain(
+      'c-pending "Compacted worker" (agent: codex, status: ready, context: unknown)',
+    )
+    expect(msg).toContain(
+      'c-nosize "No window reported" (agent: codex, status: failed, context: 12k tokens)',
+    )
+    expect(msg).toContain(
+      'c-untitled "Untitled session" (agent: codex, status: ready, context: unknown)',
+    )
+    expect(msg).toContain(
+      'c-mid "API audit" (agent: claude-code, status: ready, context: 82% (164k/200k tokens))',
+    )
+    expect(msg).toContain(
+      'c-old "Old closed task" (agent: codex, status: closed, context: unknown)',
+    )
+    expect(msg).not.toContain('c-busy-1')
+    expect(msg).not.toContain('c-busy-2')
+    expect(msg).not.toContain('c-archived')
+    expect(msg).not.toContain('c-other-parent')
+    expect(msg).not.toContain('c-subagent')
+
+    const payload = out.structuredContent as {
+      code: string
+      limit: number
+      unarchived_count: number
+      idle_children: {
+        id: string
+        title: string
+        agent: string
+        status: string
+        context_usage: { used: number; size: number | null; percent: number | null } | null
+      }[]
+    }
+    expect(payload.code).toBe('limit')
+    expect(payload.limit).toBe(DEFAULT_UNARCHIVED_CHILD_LIMIT)
+    expect(payload.unarchived_count).toBe(8)
+    // Ordered newest first, excluding working, archived, subagent, and foreign sessions.
+    expect(payload.idle_children.map((item) => item.id)).toEqual([
+      'c-new',
+      'c-pending',
+      'c-nosize',
+      'c-untitled',
+      'c-mid',
+      'c-old',
+    ])
+    expect(payload.idle_children[0]).toMatchObject({
+      id: 'c-new',
+      title: 'Auth refactor',
+      agent: 'codex',
+      status: 'ready',
+      context_usage: { used: 48_000, size: 200_000, percent: 24 },
+    })
+    expect(payload.idle_children[1]!.context_usage).toBeNull()
+    expect(payload.idle_children[2]!.context_usage).toEqual({
+      used: 12_400,
+      size: null,
+      percent: null,
+    })
+  })
+
+  it('allows starting once unarchived children drop below the cap via archiving', async () => {
+    const sevenUnarchived = [
+      ...Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT - 1 }, (_, i) => child(`u${i}`)),
+      ...Array.from({ length: 4 }, (_, i) => child(`a${i}`, { archived: true })),
+    ]
+    const allowed = starting({ started: sevenUnarchived })
+    const ok = await allowed.tools.call(caller, 'start_session', { prompt: 'x' })
+    expect(ok.isError).toBeUndefined()
+    expect(allowed.start).toHaveBeenCalled()
+  })
+
+  it('handles all unarchived children currently working and tolerates usage lookup errors', async () => {
+    const allWorking = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
+      child(`w${i}`, { status: 'running' }),
+    )
+    const busy = starting({
+      started: allWorking,
+      limits: limits({ working: DEFAULT_UNARCHIVED_CHILD_LIMIT + 2 }),
+    })
+    const busyOut = await busy.tools.call(caller, 'start_session', { prompt: 'x' })
+    expect(busyOut.isError).toBe(true)
+    expect(text(busyOut)).toContain('all of them are currently working')
+    expect(text(busyOut)).toContain('stop_session')
+    expect(busyOut.structuredContent).toMatchObject({
+      code: 'limit',
+      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      idle_children: [],
+    })
+
+    const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
+      child(`i${i}`),
+    )
+    const failingUsage = starting({
+      started: eightIdle,
+      usages: async () => {
+        throw new Error('db unavailable')
+      },
+    })
+    const fallbackOut = await failingUsage.tools.call(caller, 'start_session', { prompt: 'x' })
+    expect(fallbackOut.isError).toBe(true)
+    expect(text(fallbackOut)).toContain('context: unknown')
+    const fallbackPayload = fallbackOut.structuredContent as {
+      idle_children: { context_usage: unknown }[]
+    }
+    expect(fallbackPayload.idle_children).toHaveLength(DEFAULT_UNARCHIVED_CHILD_LIMIT)
+    expect(fallbackPayload.idle_children.every((item) => item.context_usage === null)).toBe(true)
+  })
+
+  it('only enforces the unarchived cap in startLimit when configured', () => {
+    const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
+      child(`i${i}`),
+    )
+    expect(startLimit('starter', eightIdle, NOW, DEFAULT_STARTED_LIMITS)).toBeNull()
+    expect(
+      startLimit('starter', eightIdle, NOW, {
+        ...DEFAULT_STARTED_LIMITS,
+        unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      }),
+    ).toEqual({
+      kind: 'unarchived',
+      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+    })
   })
 })
 

@@ -1964,6 +1964,7 @@ export class AgentHost {
           this.sessions.sendFromTool(sessionId, text, from, now),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         started: (callerId) => this.sessions.startedBy(callerId),
+        usages: (sessionIds) => this.sessions.usages(sessionIds),
         limits: () => this.settings.startedSessions,
         name: (sessionId) => this.sessions.toolName(sessionId),
         agentName: (sessionId) => this.sessions.agentName(sessionId),
