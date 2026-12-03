@@ -667,13 +667,11 @@ export class BotManager {
   private runtimeWrite: Promise<void> = Promise.resolve()
   private runtimeTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
-  /** Working clocks of triggered work under a time limit, by request ID. */
-  /** Requests stopped at their time limit, whose session's last updates are not news. */
-  private readonly limitStopped = new Set<string>()
   /** Work from the Bot's own folder whose outcome already went back to that folder's session. */
   private readonly folderReported = new Set<string>()
   /** Fires when the soonest work waiting for a computer expires. */
   private waitTimer: ReturnType<typeof setTimeout> | null = null
+  /** Working clocks of triggered work under a time limit, by request ID. */
   private readonly clocks = new Map<
     string,
     { since: number; timer: ReturnType<typeof setTimeout> | null }
@@ -763,7 +761,12 @@ export class BotManager {
   private markCutAtStart(): void {
     const now = this.now()
     for (const request of this.requests.values()) {
-      if (request.status !== 'running' || request.cutAt !== undefined || !request.sessionId) {
+      if (
+        request.status !== 'running' ||
+        request.archivedAt !== null ||
+        request.cutAt !== undefined ||
+        !request.sessionId
+      ) {
         continue
       }
       request.cutAt = now
@@ -1195,7 +1198,6 @@ export class BotManager {
     const bot = request ? this.bots.get(request.botId) : undefined
     if (!request || !bot || request.status !== 'running') return
     const prevStatus = request.status
-    this.limitStopped.add(request.id)
     request.status = 'failed'
     request.error = `Stopped at the ${bot.limits.timeLimitMinutes}-minute time limit.`
     request.endedAt = this.now()
@@ -3343,24 +3345,51 @@ export class BotManager {
     if (!request.sessionId) {
       throw new HostError('conflict', `Request ${requestId} has not started a session yet.`)
     }
-    if (request.targetHostId === null) {
-      await this.deps.sessions.sendMessage(request.sessionId, [{ type: 'text', text }])
-    } else {
-      const res = await this.callRemote({
-        kind: 'send_session',
-        hostId: request.targetHostId,
-        sessionId: request.sessionId,
-        text,
-      })
-      if (!res.ok) throw new HostError('conflict', res.message)
+    if (request.archivedAt !== null) {
+      throw new HostError('conflict', `Request ${requestId} is archived.`)
     }
+    const before = {
+      status: request.status,
+      endedAt: request.endedAt,
+      error: request.error,
+      updatedAt: request.updatedAt,
+    }
+    const beforeCutAt = request.cutAt
+    const beforeReconnectedAt = request.reconnectedAt
+    // Re-arm before sending so fast session updates during dispatch are not ignored as terminal.
     request.status = 'running'
+    request.endedAt = null
+    request.error = null
+    delete request.cutAt
+    delete request.reconnectedAt
     request.updatedAt = this.now()
-    await this.persistRequests()
-    const bot = this.bots.get(request.botId)
-    if (bot) this.syncMainDispatchCard(bot, request)
-    this.emitRequest(request)
-    await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    try {
+      if (request.targetHostId === null) {
+        await this.deps.sessions.sendMessage(request.sessionId, [{ type: 'text', text }])
+      } else {
+        const res = await this.callRemote({
+          kind: 'send_session',
+          hostId: request.targetHostId,
+          sessionId: request.sessionId,
+          text,
+        })
+        if (!res.ok) throw new HostError('conflict', res.message)
+      }
+    } catch (error) {
+      Object.assign(request, before)
+      if (beforeCutAt !== undefined) request.cutAt = beforeCutAt
+      if (beforeReconnectedAt !== undefined) request.reconnectedAt = beforeReconnectedAt
+      throw error
+    }
+    if (request.status === 'running') {
+      request.updatedAt = this.now()
+      await this.persistRequests()
+      const bot = this.bots.get(request.botId)
+      if (bot) this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      if (bot) await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+      await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    }
     return request
   }
 
@@ -4452,7 +4481,9 @@ export class BotManager {
     const cut: BotRequest[] = []
     for (const request of this.requests.values()) {
       if (request.targetHostId !== hostId || request.cutAt !== undefined) continue
-      if (request.status !== 'running' || !request.sessionId) continue
+      if (request.status !== 'running' || request.archivedAt !== null || !request.sessionId) {
+        continue
+      }
       request.cutAt = now
       delete request.reconnectedAt
       request.updatedAt = now
@@ -4765,62 +4796,67 @@ export class BotManager {
     const bot = this.bots.get(request.botId)
     if (!bot) return
     const cutBefore = request.cutAt
-    if (BOT_TERMINAL_STATUSES.has(request.status)) {
+    const prevStatus = request.status
+    const prevBranch = request.branch
+    const prevArchivedAt = request.archivedAt
+    if (update.branch) request.branch = update.branch
+    if (update.archivedAt) request.archivedAt = update.archivedAt
+    // Terminal or archived requests never reopen from passive session updates; only
+    // sendToWorkSession re-arms a completed request for an explicit Bot follow-up.
+    const terminalOrArchived = BOT_TERMINAL_STATUSES.has(prevStatus) || request.archivedAt !== null
+    if (terminalOrArchived) {
       delete request.cutAt
       delete request.reconnectedAt
     } else if (await this.settleCut(request, update)) {
       return
     }
-    const idle =
-      update.status !== 'running' &&
-      update.status !== 'starting' &&
-      update.status !== 'awaiting_permission' &&
-      update.workPending !== true
-    // Cut off twice, it waits for the user until the session works again.
-    if (request.status === 'waiting_user' && (request.interruptions ?? 0) > 1 && idle) return
-    const prevStatus = request.status
-    if (update.branch) request.branch = update.branch
-    if (update.archivedAt) request.archivedAt = update.archivedAt
-    const working =
-      update.status === 'running' ||
-      update.status === 'starting' ||
-      update.status === 'awaiting_permission'
-    if (this.limitStopped.has(request.id)) {
-      // The session's last updates while it stops at the time limit do not reopen the work.
-      if (!working) this.limitStopped.delete(request.id)
-    } else if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
-      // Needs you: never wake the Bot main conversation automatically.
-      request.status = 'waiting_user'
-    } else if (update.status === 'running' || update.status === 'starting') {
-      request.status = 'running'
-    } else if (update.status === 'failed') {
-      request.status = 'failed'
-      request.error = update.error ?? 'Session failed.'
-      request.endedAt = this.now()
-    } else if (
-      (update.status === 'ready' || update.status === 'closed') &&
-      (prevStatus === 'running' || prevStatus === 'waiting_user')
-    ) {
-      if (update.workPending || this.hasOpenFolderWork(request.id)) {
-        // Its turn ended but what it started still runs: the work is not done yet.
-        request.status = 'running'
-      } else if (update.error) {
-        request.status = 'failed'
-        request.error = update.error
-        request.summary = null
-        request.endedAt = this.now()
-      } else {
-        request.status = 'delivered'
-        request.error = null
-        request.endedAt = this.now()
-        request.summary = await this.readWorkReply(request)
+    if (!terminalOrArchived) {
+      const idle =
+        update.status !== 'running' &&
+        update.status !== 'starting' &&
+        update.status !== 'awaiting_permission' &&
+        update.workPending !== true
+      // Cut off twice, it waits for the user until the session works again.
+      const doubleCutIdle =
+        request.status === 'waiting_user' && (request.interruptions ?? 0) > 1 && idle
+      if (!doubleCutIdle) {
+        if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
+          // Needs you: never wake the Bot main conversation automatically.
+          request.status = 'waiting_user'
+        } else if (update.status === 'running' || update.status === 'starting') {
+          request.status = 'running'
+        } else if (update.status === 'failed') {
+          request.status = 'failed'
+          request.error = update.error ?? 'Session failed.'
+          request.endedAt = this.now()
+        } else if (
+          (update.status === 'ready' || update.status === 'closed') &&
+          (prevStatus === 'running' || prevStatus === 'waiting_user')
+        ) {
+          if (update.workPending || this.hasOpenFolderWork(request.id)) {
+            // Its turn ended but what it started still runs: the work is not done yet.
+            request.status = 'running'
+          } else if (update.error) {
+            request.status = 'failed'
+            request.error = update.error
+            request.summary = null
+            request.endedAt = this.now()
+          } else {
+            request.status = 'delivered'
+            request.error = null
+            request.endedAt = this.now()
+            const summary = await this.readWorkReply(request)
+            if (request.status !== 'delivered') return
+            request.summary = summary
+          }
+        }
       }
     }
 
     if (
       request.status === prevStatus &&
-      !update.branch &&
-      !update.archivedAt &&
+      request.branch === prevBranch &&
+      request.archivedAt === prevArchivedAt &&
       request.cutAt === cutBefore
     ) {
       return

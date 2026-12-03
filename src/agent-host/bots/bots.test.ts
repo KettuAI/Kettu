@@ -4475,3 +4475,435 @@ describe('Bot topics and grouped retries (#3696)', () => {
     ).rejects.toThrow(/retry_of/)
   })
 })
+
+describe('Bot terminal and archived request guard (#3681)', () => {
+  let tmpDir: string
+  let sessions: ReturnType<typeof makeFakeSessionBridge>
+  let manager: BotManager
+  let clock: number
+  let remoteHandler: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-3681-'))
+    sessions = makeFakeSessionBridge()
+    clock = 1_700_000_000_000
+    remoteHandler = async (call): Promise<BotRemoteAnswer> => {
+      if (call.kind === 'list_targets') {
+        return {
+          ok: true,
+          data: [
+            {
+              hostId: 'devbox',
+              name: 'DevBox',
+              platform: 'linux',
+              online: true,
+              self: false,
+              projects: [{ path: '/srv/app', name: 'app' }],
+              agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              load: null,
+            } satisfies BotHostTarget,
+          ],
+        }
+      }
+      if (call.kind === 'dispatch_session') {
+        return { ok: true, data: { sessionId: 'remote-work-1', branch: 'main' } }
+      }
+      if (call.kind === 'read_session_reply') {
+        return { ok: true, data: 'Remote reply' }
+      }
+      if (call.kind === 'send_session') {
+        return { ok: true, data: null }
+      }
+      return { ok: true, data: null }
+    }
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: (call) => remoteHandler(call),
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+  })
+
+  afterEach(async () => {
+    await manager.dispose()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function makeBot() {
+    return manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      roleMarkdown: 'Run tasks.',
+      grants: [
+        { kind: 'computer', hostId: null, level: 'commands' },
+        { kind: 'computer', hostId: 'devbox', level: 'commands' },
+      ],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 5 },
+    })
+  }
+
+  it('does not resurrect delivered, failed, or cancelled requests on manual follow-ups while still syncing branch and archivedAt', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run three tasks' })
+
+    const deliveredReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Delivered task',
+      prompt: 'Finish task A',
+    })
+    sessions.repliesBySession.set(deliveredReq.sessionId!, 'Initial summary A')
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: deliveredReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+    const initialDelivered = (await manager.workOf(bot.id)).find((r) => r.id === deliveredReq.id)!
+    expect(initialDelivered.status).toBe('delivered')
+    expect(initialDelivered.summary).toBe('Initial summary A')
+    expect(initialDelivered.endedAt).toBe(clock)
+
+    // Clear unread so we can verify manual follow-ups do not re-trigger unread notifications.
+    await manager.show(bot.id, 'port-1')
+    await manager.show(null, 'port-1')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+
+    // User opens the delivered work session directly and chats through a full manual turn.
+    sessions.repliesBySession.set(deliveredReq.sessionId!, 'Manual follow-up reply')
+    clock += 5_000
+    for (const update of [
+      { status: 'starting', permissionCount: 0 },
+      { status: 'running', permissionCount: 0 },
+      { status: 'awaiting_permission', permissionCount: 1 },
+      { status: 'running', permissionCount: 0, branch: 'feat/manual-branch' },
+      { status: 'ready', permissionCount: 0, branch: 'feat/manual-branch' },
+      { status: 'failed', permissionCount: 0, error: 'Manual error' },
+      { status: 'closed', permissionCount: 0, archivedAt: clock + 500 },
+    ]) {
+      await manager.onLocalSessionUpdate({
+        sessionId: deliveredReq.sessionId!,
+        ...update,
+      })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const afterManual = (await manager.workOf(bot.id)).find((r) => r.id === deliveredReq.id)!
+    expect(afterManual.status).toBe('delivered')
+    expect(afterManual.summary).toBe('Initial summary A')
+    expect(afterManual.error).toBeNull()
+    expect(afterManual.endedAt).toBe(initialDelivered.endedAt)
+    expect(afterManual.branch).toBe('feat/manual-branch')
+    expect(afterManual.archivedAt).toBe(clock + 500)
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(1)
+
+    // Failed and cancelled requests also stay terminal across passive local/remote session updates.
+    const failedReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'devbox',
+      projectPath: '/srv/app',
+      title: 'Remote failing task',
+      prompt: 'Fail remote',
+    })
+    clock += 1_000
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'devbox',
+      sessionId: failedReq.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Initial remote failure',
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(2)
+    })
+    const initialFailed = (await manager.workOf(bot.id)).find((r) => r.id === failedReq.id)!
+    await manager.show(bot.id, 'port-1')
+    await manager.show(null, 'port-1')
+
+    clock += 2_000
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'devbox',
+      sessionId: failedReq.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      branch: 'fix/remote-manual',
+    })
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'devbox',
+      sessionId: failedReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const afterRemoteManual = (await manager.workOf(bot.id)).find((r) => r.id === failedReq.id)!
+    expect(afterRemoteManual.status).toBe('failed')
+    expect(afterRemoteManual.error).toBe('Initial remote failure')
+    expect(afterRemoteManual.endedAt).toBe(initialFailed.endedAt)
+    expect(afterRemoteManual.branch).toBe('fix/remote-manual')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(2)
+
+    const cancelledReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Cancelled task',
+      prompt: 'Cancel me',
+    })
+    await manager.cancelRequest(cancelledReq.id)
+    await manager.onLocalSessionUpdate({
+      sessionId: cancelledReq.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: cancelledReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const afterCancelManual = (await manager.workOf(bot.id)).find((r) => r.id === cancelledReq.id)!
+    expect(afterCancelManual.status).toBe('cancelled')
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(2)
+  })
+
+  it('does not transition or report on archived requests during passive session updates', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Start archived task' })
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Archived running task',
+      prompt: 'Work on it',
+    })
+    expect(req.status).toBe('running')
+
+    // Archive while running (e.g. user archived or detached the request).
+    await manager.archiveRequest(req.id)
+    const archivedReq = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(archivedReq.archivedAt).not.toBeNull()
+
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      branch: 'feat/after-archive',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const afterArchivedUpdates = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(afterArchivedUpdates.status).toBe('running')
+    expect(afterArchivedUpdates.endedAt).toBeNull()
+    expect(afterArchivedUpdates.branch).toBe('feat/after-archive')
+    expect((await manager.get(bot.id)).unread).toBe(false)
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+
+    // Archiving a running work session directly via session update syncs archivedAt without
+    // transitioning to delivered or scheduling a report.
+    const sidebarArchivedReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Sidebar archived task',
+      prompt: 'Work on sidebar task',
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: sidebarArchivedReq.sessionId!,
+      status: 'closed',
+      permissionCount: 0,
+      archivedAt: clock,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const afterSidebarArchive = (await manager.workOf(bot.id)).find(
+      (r) => r.id === sidebarArchivedReq.id,
+    )!
+    expect(afterSidebarArchive.status).toBe('running')
+    expect(afterSidebarArchive.archivedAt).toBe(clock)
+    expect(afterSidebarArchive.endedAt).toBeNull()
+    expect(
+      sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+    ).toHaveLength(0)
+  })
+
+  it('re-arms a terminal request in sendToWorkSession before dispatch, handles fast completion, and rolls back on failure', async () => {
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run follow-up flow' })
+
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Follow-up task',
+      prompt: 'Step 1',
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Transient failure',
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(1)
+    })
+    const failedBefore = { ...(await manager.workOf(bot.id)).find((r) => r.id === req.id)! }
+    expect(failedBefore.status).toBe('failed')
+    expect(failedBefore.error).toBe('Transient failure')
+    expect(failedBefore.endedAt).toBe(clock)
+
+    // 1. Send failure rolls back status, endedAt, error, and updatedAt cleanly.
+    vi.mocked(sessions.bridge.sendMessage).mockRejectedValueOnce(new Error('Session closed'))
+    clock += 500
+    await expect(manager.sendToWorkSession(req.id, 'Retry please')).rejects.toThrow(
+      /Session closed/,
+    )
+    const afterFailedSend = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(afterFailedSend.status).toBe('failed')
+    expect(afterFailedSend.error).toBe('Transient failure')
+    expect(afterFailedSend.endedAt).toBe(failedBefore.endedAt)
+    expect(afterFailedSend.updatedAt).toBe(failedBefore.updatedAt)
+
+    // 2. Normal follow-up re-arms before sendMessage and delivers a fresh report on completion.
+    let statusDuringSend: string | null = null
+    let endedAtDuringSend: number | null | undefined
+    let errorDuringSend: string | null | undefined
+    const origSend = sessions.bridge.sendMessage
+    vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(
+      async (sessionId, content, opts) => {
+        const current = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+        statusDuringSend = current.status
+        endedAtDuringSend = current.endedAt
+        errorDuringSend = current.error
+        await origSend(sessionId, content, opts)
+      },
+    )
+    clock += 1_000
+    const rearmed = await manager.sendToWorkSession(req.id, 'Step 2')
+    expect(statusDuringSend).toBe('running')
+    expect(endedAtDuringSend).toBeNull()
+    expect(errorDuringSend).toBeNull()
+    expect(rearmed.status).toBe('running')
+    expect(rearmed.endedAt).toBeNull()
+    expect(rearmed.error).toBeNull()
+
+    sessions.repliesBySession.set(req.sessionId!, 'Step 2 complete')
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: req.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(2)
+    })
+    const deliveredStep2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
+    expect(deliveredStep2.status).toBe('delivered')
+    expect(deliveredStep2.summary).toBe('Step 2 complete')
+    expect(deliveredStep2.error).toBeNull()
+
+    // 3. Fast completion firing before sendMessage resolves is accepted and not overwritten back to running.
+    sessions.repliesBySession.set(req.sessionId!, 'Step 3 fast complete')
+    vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(
+      async (sessionId, content, opts) => {
+        await origSend(sessionId, content, opts)
+        clock += 100
+        await manager.onLocalSessionUpdate({
+          sessionId,
+          status: 'ready',
+          permissionCount: 0,
+        })
+      },
+    )
+    const afterFast = await manager.sendToWorkSession(req.id, 'Step 3')
+    expect(afterFast.status).toBe('delivered')
+    expect(afterFast.summary).toBe('Step 3 fast complete')
+    await vi.waitFor(() => {
+      expect(
+        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+      ).toHaveLength(3)
+    })
+
+    // 4. Archived requests cannot be re-armed via sendToWorkSession.
+    await manager.archiveRequest(req.id)
+    await expect(manager.sendToWorkSession(req.id, 'After archive')).rejects.toThrow(/archived/i)
+
+    // 5. Remote send_session failure also rolls back status, endedAt, error, and updatedAt cleanly.
+    const remoteReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'devbox',
+      projectPath: '/srv/app',
+      title: 'Remote follow-up',
+      prompt: 'Run remote',
+    })
+    clock += 1_000
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'devbox',
+      sessionId: remoteReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    const remoteBefore = { ...(await manager.workOf(bot.id)).find((r) => r.id === remoteReq.id)! }
+    expect(remoteBefore.status).toBe('delivered')
+    const prevRemoteHandler = remoteHandler
+    remoteHandler = async (call) =>
+      call.kind === 'send_session'
+        ? { ok: false, code: 'offline', message: 'DevBox is offline' }
+        : prevRemoteHandler(call)
+    clock += 500
+    await expect(manager.sendToWorkSession(remoteReq.id, 'Follow up remote')).rejects.toThrow(
+      /DevBox is offline/,
+    )
+    const remoteAfterFail = (await manager.workOf(bot.id)).find((r) => r.id === remoteReq.id)!
+    expect(remoteAfterFail.status).toBe('delivered')
+    expect(remoteAfterFail.endedAt).toBe(remoteBefore.endedAt)
+    expect(remoteAfterFail.error).toBe(remoteBefore.error)
+    expect(remoteAfterFail.updatedAt).toBe(remoteBefore.updatedAt)
+  })
+})
