@@ -449,7 +449,9 @@
     "attachedLabel": "Attached artifacts",
     "remove": "Remove {{title}}",
     "open": "Open {{title}}",
-    "sentLabel": "Referenced artifacts"
+    "sentLabel": "Referenced artifacts",
+    "dropToReference": "Drop to reference",
+    "otherHost": "Only artifacts on the computer this message goes to can be attached"
   },
   "browserAnnotations": {
     "label": "Referenced page elements",

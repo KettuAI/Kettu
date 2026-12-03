@@ -181,7 +181,8 @@
     "exported": "Exported “{{title}}”",
     "exportFailed": "Could not export “{{title}}”: {{error}}",
     "deleted": "Moved “{{title}}” to Recently deleted",
-    "undo": "Undo"
+    "undo": "Undo",
+    "reference": "Reference in message"
   },
   "dialog": {
     "renameTitle": "Rename artifact",
@@ -1056,5 +1057,55 @@
     "files": "Files",
     "fileCount_one": "{{count}} file",
     "fileCount_other": "{{count}} files"
+  },
+  "sideList": {
+    "scopeLabel": "Which artifacts to list",
+    "scope": {
+      "session": "This session",
+      "project": "This project",
+      "computer": "This computer",
+      "all": "All computers"
+    },
+    "search": "Search artifacts",
+    "meta": "v{{version}} · {{time}}",
+    "writing": "Writing",
+    "openInMain": "Open in main area",
+    "more": "More",
+    "date": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "earlierThisWeek": "Earlier this week",
+      "earlierThisMonth": "Earlier this month"
+    },
+    "offline": "Offline · seen {{time}} ago",
+    "offlineNever": "Offline",
+    "waitsForHost": "{{host}} is offline. Its artifacts open once it is back.",
+    "loading": "Loading artifacts…",
+    "noMatch": "No artifacts match “{{query}}”",
+    "empty": {
+      "session": {
+        "title": "No artifacts in this session yet",
+        "body": "What an agent makes here shows up in this list."
+      },
+      "project": {
+        "title": "No artifacts in this project yet",
+        "body": "What agents make in this project shows up in this list."
+      },
+      "computer": {
+        "title": "No artifacts on this computer yet",
+        "body": "What agents make on this computer shows up in this list."
+      },
+      "all": {
+        "title": "No artifacts yet",
+        "body": "What agents make on your computers shows up in this list."
+      }
+    },
+    "showProject": "Show this project’s {{count}}",
+    "pick": {
+      "title": "Pick artifacts to attach",
+      "cancel": "Cancel",
+      "attach": "Attach {{count}}",
+      "attachNone": "Attach"
+    }
   }
 }

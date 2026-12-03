@@ -152,6 +152,7 @@ export type SidePane =
   | 'surfaces'
   | 'computer'
   | 'requests'
+  | 'artifacts'
   | 'file'
   | 'diff'
   | 'artifact'
@@ -227,6 +228,7 @@ const SINGLE_TABS: readonly SidePane[] = [
   'board',
   'sideChat',
   'requests',
+  'artifacts',
   'computer',
   'botWork',
   'botMemory',

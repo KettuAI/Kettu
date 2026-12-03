@@ -23,6 +23,7 @@ import {
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
 import { MAX_HEIGHT_SHARE, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap } from './cjk-words'
+import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
 import { chipHooks, chips, keepAsText, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
 import { markdownPreview } from './markdown-preview'
@@ -311,10 +312,12 @@ export function ComposerEditor({
               keydown: (event) => keyDown(event),
               paste: (event) => pasted(event),
               // Files dropped on the box are attachments, which the column's drop handler adds;
-              // board references are inserted at the active caret by the composer's drop handler.
+              // board references are inserted at the active caret by the composer's drop handler,
+              // and artifact rows become references through the box's.
               drop: (event) =>
                 !!event.dataTransfer?.types.includes('Files') ||
-                !!event.dataTransfer?.types.includes('application/x-kettu-board-ref'),
+                !!event.dataTransfer?.types.includes('application/x-kettu-board-ref') ||
+                !!event.dataTransfer?.types.includes(ARTIFACT_DRAG_TYPE),
               focus: () => {
                 focused()
                 return false

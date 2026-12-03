@@ -37,6 +37,17 @@ export function artifactKind(
   return artifact.canvas || artifact.pages >= 2 ? 'canvas' : 'web'
 }
 
+/** Changed since the owner last opened it, on a host that keeps that; never while being written. */
+export function isUnseen(artifact: ArtifactSummary): boolean {
+  const seen = artifact.seen
+  return (
+    seen !== undefined &&
+    artifact.deletedAt === null &&
+    artifact.editing.length === 0 &&
+    (seen === null || seen < artifact.version)
+  )
+}
+
 /** When this device last showed each artifact, by id. */
 export type OpenedTimes = Readonly<Record<string, number>>
 
