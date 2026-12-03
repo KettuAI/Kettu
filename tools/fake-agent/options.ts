@@ -139,7 +139,7 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
     hint:
       '--read <artifact id> --site <image in the project> --type <document|slides|sheet> ' +
       '--from <folder in the project>... --until-cancel --child <id> ' +
-      '--meta <session id|none> --execute',
+      '--meta <session id|none> --execute --write <artifact id> --every <ms a streamed piece waits>',
   },
   'open-site': {
     description: 'Opens a site through the browser tools, which asks the user for a new one',
@@ -205,6 +205,8 @@ export interface ScenarioOptions {
   child: string | null // artifacts: the calls come from this subagent session, as OpenCode's do
   meta: string | null // artifacts: the session id the calls name instead; none names none
   execute: boolean // artifacts: the calls run inside one tool call, as OpenCode's Code Mode runs them
+  write: string | null // artifacts: the artifact to change with one write whose arguments stream
+  everyMs: number // artifacts: how long each streamed piece of a write's arguments waits
   silent: boolean // error, crash: fails before writing anything
   summaries: boolean // reasoning: short summaries in place of the raw reasoning
   // titles: a branch name is held until this file exists, FAKE_AGENT_BRANCH_NAME_GATE
@@ -318,6 +320,8 @@ export function chooseScenario(prompt: string, env: Env): ScenarioChoice {
     child: flagValue(args, 'child') || null,
     meta: flagValue(args, 'meta') || null,
     execute: flagValue(args, 'execute') !== undefined,
+    write: flagValue(args, 'write') || null,
+    everyMs: parseNumber(flagValue(args, 'every')) ?? 90,
     silent: flagValue(args, 'silent') !== undefined,
     summaries: flagValue(args, 'summaries') !== undefined,
     branchNameGate: env.FAKE_AGENT_BRANCH_NAME_GATE || null,

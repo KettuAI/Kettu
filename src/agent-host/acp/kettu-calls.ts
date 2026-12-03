@@ -6,7 +6,7 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { isRowlessCall, isRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
-import type { MapperContext, TurnScope } from '../session-updates'
+import type { MapperContext, MapperEffect, TurnScope } from '../session-updates'
 import { compareVersions } from '../versions'
 
 /**
@@ -164,4 +164,30 @@ export function askedCall<T extends acp.ToolCallUpdate>(
   ctx: MapperContext,
 ): T {
   return naming === null ? update : titled(release(ctx, update), naming)
+}
+
+/** The `_meta` key fake-agent sends a write's arguments in while they stream. */
+const STREAMED_ARGUMENTS = 'kettu/streamedArguments'
+const PHASES = new Set(['delta', 'done', 'failed'])
+
+/**
+ * A write to an artifact whose arguments stream in the update's `_meta`, as fake-agent sends them
+ * to stand in for Claude Code's streamed tool input; null for any other update.
+ */
+export function streamedWrite(
+  update: acp.ToolCallUpdate,
+): Extract<MapperEffect, { kind: 'artifactWrite' }> | null {
+  const streamed = record(update._meta?.[STREAMED_ARGUMENTS])
+  if (!streamed) return null
+  const { tool, json, phase } = streamed
+  if (typeof tool !== 'string' || typeof json !== 'string' || !PHASES.has(phase as string)) {
+    return null
+  }
+  return {
+    kind: 'artifactWrite',
+    call: update.toolCallId,
+    tool,
+    json,
+    phase: phase as 'delta' | 'done' | 'failed',
+  }
 }

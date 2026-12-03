@@ -182,7 +182,7 @@ import {
   sessionMeta,
   type Removal,
 } from './hidden-sessions'
-import { askedCall, mcpNaming, ownCall, type McpNaming } from './kettu-calls'
+import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { ownTitles } from './own-titles'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
@@ -1082,7 +1082,11 @@ export class AcpConnection implements AgentConnection {
           ? fromCodeMode(update)
           : update
     const call = ownCall(shaped, this.naming, ctx)
-    return call ? mapSessionUpdate(call, ctx) : { patches: [], effects: [] }
+    const out = call ? mapSessionUpdate(call, ctx) : { patches: [], effects: [] }
+    const write =
+      this.hooks.agentId === 'fake-agent' && !ctx.replaying ? streamedWrite(update) : null
+    if (write) out.effects.push(write)
+    return out
   }
 
   private agySuggestionOf(sessionId: string): AgySuggestionState {
