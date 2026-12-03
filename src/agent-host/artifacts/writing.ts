@@ -3,7 +3,13 @@
 
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { type ArtifactPlace, slidePlace } from '@shared/artifact-links'
-import { documentSections, slideTitle } from '@shared/artifact-changes'
+import {
+  documentParagraphs,
+  documentSections,
+  paragraphAt,
+  paragraphPlace,
+  slideTitle,
+} from '@shared/artifact-changes'
 import { type CellRange, parseCell, rangeName } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import { type ArtifactTypeName, CONTENT_ENTRIES } from '@shared/artifact-types'
@@ -305,7 +311,14 @@ export function writePlace(
   if (base.type === 'document' && path === CONTENT_ENTRIES.document) {
     if (at < 0 || text === null) return { place: null, path }
     const section = [...documentSections(text)].reverse().find((s) => s.from <= at)
-    return { place: section?.slug ? { kind: 'section', slug: section.slug } : null, path }
+    if (!section?.slug) return { place: null, path }
+    const paragraph = paragraphAt(documentParagraphs(text), at)
+    // A write to the heading itself names the section alone.
+    const own = paragraph && paragraph.section === section.slug && paragraph.from <= at
+    return {
+      place: (own && paragraphPlace(paragraph)) || { kind: 'section', slug: section.slug },
+      path,
+    }
   }
   if (base.type === 'slides' && path === CONTENT_ENTRIES.slides) {
     if (at < 0 || text === null) return { place: null, path }

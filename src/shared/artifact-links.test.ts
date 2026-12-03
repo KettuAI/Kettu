@@ -24,6 +24,14 @@ describe('links to a place in an artifact', () => {
     [{ kind: 'section', slug: '计划-a' }, `kettu://artifact/${ID}/section/%E8%AE%A1%E5%88%92-a`],
     [slidePlace(3, 'The Road ahead'), `kettu://artifact/${ID}/slide/3-the-road-ahead`],
     [slidePlace(4, null), `kettu://artifact/${ID}/slide/4`],
+    [
+      { kind: 'section', slug: 'risks', paragraph: { number: 3, slug: 'ship-behind-the-flag' } },
+      `kettu://artifact/${ID}/section/risks/3-ship-behind-the-flag`,
+    ],
+    [
+      { kind: 'section', slug: '计划', paragraph: { number: 12, slug: null } },
+      `kettu://artifact/${ID}/section/%E8%AE%A1%E5%88%92/12`,
+    ],
   ])('read back as they were written: %j', (place, link) => {
     expect(artifactLink(ID, place)).toBe(link)
     expect(parseArtifactLink(link)).toEqual({ artifactId: ID, place })
@@ -45,6 +53,12 @@ describe('links to a place in an artifact', () => {
     `kettu://artifact/${ID}/file/../secret.html`,
     `kettu://artifact/${ID}/file/a//b.html`,
     `kettu://artifact/${ID}/file/%E0%A4.html`,
+    `kettu://artifact/${ID}/section/risks/0`,
+    `kettu://artifact/${ID}/section/risks/x`,
+    `kettu://artifact/${ID}/section/risks/2-a%20b`,
+    `kettu://artifact/${ID}/section/risks/200000`,
+    `kettu://artifact/${ID}/section/a%20b/2`,
+    `kettu://artifact/${ID}/section/risks/2/3`,
   ])('refuse anything else: %s', (link) => {
     expect(parseArtifactLink(link)).toBeNull()
   })
