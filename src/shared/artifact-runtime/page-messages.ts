@@ -6,6 +6,7 @@ import { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer } from '../artifact-c
 import { artifactPathProblem, isHtmlPath } from '../artifact-files'
 import { parseDeckReport, type DeckDrive, type DeckReport } from './deck-sheet'
 import { parseDocReport, type DocDrive, type DocReport } from './document-sheet'
+import { parseBookReport, type BookDrive, type BookReport } from './workbook-sheet'
 
 export { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer }
 
@@ -99,6 +100,8 @@ export interface SelectMessage {
   doc?: DocReport
   /** What a deck's viewer reports instead of a pick, after `select-deck`. */
   deck?: DeckReport
+  /** What a workbook's viewer reports instead of a pick, after `select-book`. */
+  book?: BookReport
   /** A pick that landed on a comment pin, by its number, instead of on an element. */
   pin?: number
   /** Viewport-relative bounding box of the pin's anchored element when a pin is picked. */
@@ -180,6 +183,8 @@ export type DriveMessage =
   | DocDrive
   // Which slide a deck's viewer shows and how, and what it does once.
   | DeckDrive
+  // Which sheet a workbook's viewer shows and how, and what it does once.
+  | BookDrive
   // Scrolls the element whose start tag lies at `src` into view, as a thread's card asks; when
   // `channel` is given, answers with its viewport box in `located` so a popover can sit by it.
   | { v: typeof RUNTIME_VERSION; kind: 'select-reveal'; src: number; channel?: string }
@@ -395,6 +400,21 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
     }
     message.deck = deck
   }
+  if (value.book !== undefined) {
+    const book = parseBookReport(value.book)
+    if (
+      !book ||
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck
+    ) {
+      return null
+    }
+    message.book = book
+  }
   if (value.pin !== undefined) {
     const pin = value.pin
     if (!Number.isSafeInteger(pin) || (pin as number) < 1 || (pin as number) > MAX_PINS) return null
@@ -404,7 +424,8 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
       message.located ||
       message.key ||
       message.doc ||
-      message.deck
+      message.deck ||
+      message.book
     ) {
       return null
     }
@@ -431,7 +452,7 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
     ) {
       return null
     }
-    if (message.pin !== undefined || message.doc || message.deck) return null
+    if (message.pin !== undefined || message.doc || message.deck || message.book) return null
     message.typed = { text: typed.text, done: typed.done }
   }
   if (value.anchor !== undefined) {
@@ -444,6 +465,7 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
       message.key ||
       message.doc ||
       message.deck ||
+      message.book ||
       message.pin !== undefined ||
       message.typed
     ) {

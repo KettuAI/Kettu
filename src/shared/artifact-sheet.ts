@@ -1,0 +1,908 @@
+// The sheet type's content: a workbook in `workbook.json`, its sheets with their cells' values,
+// formulas and styles, merges, column widths, row heights and frozen panes. Read alike by the
+// host, which checks, compares, imports and exports it, and by the viewer and the window.
+
+/** A cell's value as written: text, a number, true or false, or empty. */
+export type CellValue = string | number | boolean | null
+
+export const BORDER_STYLES = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double'] as const
+export type BorderStyle = (typeof BORDER_STYLES)[number]
+
+export interface BorderSide {
+  style: BorderStyle
+  /** `#rrggbb`; the text color when left out. */
+  color?: string
+}
+
+export const BORDER_SIDES = ['top', 'right', 'bottom', 'left'] as const
+export type BorderSideName = (typeof BORDER_SIDES)[number]
+
+export interface CellStyle {
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strike?: boolean
+  /** The text color, `#rrggbb`. */
+  color?: string
+  /** The background, `#rrggbb`. */
+  fill?: string
+  /** The font size in points. */
+  size?: number
+  font?: string
+  align?: 'left' | 'center' | 'right'
+  valign?: 'top' | 'middle' | 'bottom'
+  wrap?: boolean
+  /** A number format as Excel writes one, such as `$#,##0` or `0.0%`. */
+  format?: string
+  border?: Partial<Record<BorderSideName, BorderSide>>
+}
+
+/** A cell written out: its value, its formula with its last value, its style or a named one. */
+export interface Cell {
+  v?: CellValue
+  /** A formula, with its `=`. */
+  f?: string
+  s?: string | CellStyle
+}
+
+/** A cell as written in `cells`: its value alone, where text starting with `=` is a formula. */
+export type CellInput = CellValue | Cell
+
+export interface SheetFormat {
+  range: string
+  style: string | CellStyle
+}
+
+export interface WorkbookSheet {
+  name: string
+  /** By A1 address. */
+  cells: Record<string, CellInput>
+  /** Widths in pixels by column letters. */
+  columns?: Record<string, number>
+  /** Heights in pixels by row number from 1. */
+  rows?: Record<string, number>
+  merges?: string[]
+  /** How many rows at the top and columns at the left stay in view. */
+  freeze?: { rows?: number; columns?: number }
+  /** Styles over ranges, under each cell's own. */
+  formats?: SheetFormat[]
+}
+
+export interface Workbook {
+  title?: string
+  /** Named styles cells and formats may name. */
+  styles?: Record<string, CellStyle>
+  sheets: WorkbookSheet[]
+}
+
+export const SHEET_LIMITS = {
+  sheets: 64,
+  name: 31,
+  rows: 10_000,
+  columns: 256,
+  cells: 200_000,
+  text: 32_767,
+  formula: 8_192,
+  merges: 2_000,
+  formats: 500,
+  styles: 1_000,
+  styleName: 40,
+  font: 64,
+  numberFormat: 100,
+  width: 2_000,
+  height: 2_000,
+  fontSize: 200,
+} as const
+
+/** The fills the viewer's tools offer, light enough for dark text in either theme. */
+export const SHEET_FILLS = [
+  { name: 'yellow', color: '#fff3bf' },
+  { name: 'green', color: '#d3f9d8' },
+  { name: 'blue', color: '#d0ebff' },
+  { name: 'red', color: '#ffe3e3' },
+  { name: 'gray', color: '#f1f3f5' },
+] as const
+
+/** The color of a border the tools draw. */
+export const SHEET_BORDER_COLOR = '#000000'
+
+/** Pixels a column and a row take when the workbook gives none. */
+export const DEFAULT_COLUMN_WIDTH = 92
+export const DEFAULT_ROW_HEIGHT = 30
+
+/** A cell's place, from 0. */
+export interface CellAt {
+  row: number
+  col: number
+}
+
+/** A rectangle of cells, from 0, its corners included. */
+export interface CellRange {
+  r1: number
+  c1: number
+  r2: number
+  c2: number
+}
+
+/** A column's letters: 0 is A, 25 Z, 26 AA. */
+export function columnName(col: number): string {
+  let name = ''
+  let n = col + 1
+  while (n > 0) {
+    const rest = (n - 1) % 26
+    name = String.fromCharCode(65 + rest) + name
+    n = Math.floor((n - 1) / 26)
+  }
+  return name
+}
+
+/** A column's index from its letters, or -1 when they are not letters. */
+export function columnIndex(letters: string): number {
+  if (!/^[A-Z]{1,3}$/.test(letters)) return -1
+  let n = 0
+  for (const letter of letters) n = n * 26 + (letter.charCodeAt(0) - 64)
+  return n - 1
+}
+
+/** A cell's place from its A1 address, with `$` allowed; null for anything else. */
+export function parseCell(address: string): CellAt | null {
+  const match = /^\$?([A-Z]{1,3})\$?([1-9][0-9]{0,6})$/.exec(address.trim().toUpperCase())
+  if (!match) return null
+  return { col: columnIndex(match[1]!), row: Number(match[2]) - 1 }
+}
+
+export function cellName(at: CellAt): string {
+  return `${columnName(at.col)}${at.row + 1}`
+}
+
+/** A range from `A1:C3` or a single `B2`, corners in order; null for anything else. */
+export function parseRange(text: string): CellRange | null {
+  const [from, to, extra] = text.split(':')
+  if (extra !== undefined || from === undefined) return null
+  const a = parseCell(from)
+  const b = to === undefined ? a : parseCell(to)
+  if (!a || !b) return null
+  return {
+    r1: Math.min(a.row, b.row),
+    c1: Math.min(a.col, b.col),
+    r2: Math.max(a.row, b.row),
+    c2: Math.max(a.col, b.col),
+  }
+}
+
+/** `B2` for one cell, `B2:D4` for more. */
+export function rangeName(range: CellRange): string {
+  const from = cellName({ row: range.r1, col: range.c1 })
+  return range.r1 === range.r2 && range.c1 === range.c2
+    ? from
+    : `${from}:${cellName({ row: range.r2, col: range.c2 })}`
+}
+
+function inLimits(range: CellRange): boolean {
+  return range.r2 < SHEET_LIMITS.rows && range.c2 < SHEET_LIMITS.columns
+}
+
+function overlaps(a: CellRange, b: CellRange): boolean {
+  return a.r1 <= b.r2 && b.r1 <= a.r2 && a.c1 <= b.c2 && b.c1 <= a.c2
+}
+
+/** Whether a name may name a sheet, as Excel allows one. */
+export function isSheetName(name: string): boolean {
+  return (
+    name.trim() !== '' &&
+    Array.from(name).length <= SHEET_LIMITS.name &&
+    !/[[\]:*?/\\]/.test(name) &&
+    !name.startsWith("'") &&
+    !name.endsWith("'")
+  )
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+const COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
+
+/** A color as `#rrggbb` in lower case. */
+export function normalColor(color: string): string {
+  const hex = color.slice(1).toLowerCase()
+  return hex.length === 3 ? `#${[...hex].map((c) => c + c).join('')}` : `#${hex}`
+}
+
+const STYLE_FIELDS = [
+  'bold',
+  'italic',
+  'underline',
+  'strike',
+  'color',
+  'fill',
+  'size',
+  'font',
+  'align',
+  'valign',
+  'wrap',
+  'format',
+  'border',
+] as const
+
+class Check {
+  readonly problems: string[] = []
+
+  add(problem: string): void {
+    if (this.problems.length < 30) this.problems.push(problem)
+  }
+
+  fields(value: Record<string, unknown>, at: string, allowed: readonly string[]): void {
+    const unknown = Object.keys(value).filter((key) => !allowed.includes(key))
+    if (unknown.length > 0) {
+      this.add(
+        `${at} has ${unknown.join(', ')}, which it does not take; it takes ${allowed.join(', ')}.`,
+      )
+    }
+  }
+
+  style(value: unknown, at: string): void {
+    if (!isObject(value)) return void this.add(`${at} must be a style object.`)
+    this.fields(value, at, STYLE_FIELDS)
+    for (const key of ['bold', 'italic', 'underline', 'strike', 'wrap'] as const) {
+      if (value[key] !== undefined && typeof value[key] !== 'boolean') {
+        this.add(`${at}.${key} must be true or false.`)
+      }
+    }
+    for (const key of ['color', 'fill'] as const) {
+      const color = value[key]
+      if (color !== undefined && (typeof color !== 'string' || !COLOR.test(color))) {
+        this.add(`${at}.${key} must be a color as #rrggbb.`)
+      }
+    }
+    const size = value.size
+    if (
+      size !== undefined &&
+      (typeof size !== 'number' || !(size >= 1 && size <= SHEET_LIMITS.fontSize))
+    ) {
+      this.add(`${at}.size must be a font size from 1 to ${SHEET_LIMITS.fontSize} points.`)
+    }
+    const font = value.font
+    if (
+      font !== undefined &&
+      (typeof font !== 'string' || font.trim() === '' || font.length > SHEET_LIMITS.font)
+    ) {
+      this.add(`${at}.font must be a font name of at most ${SHEET_LIMITS.font} characters.`)
+    }
+    if (value.align !== undefined && !['left', 'center', 'right'].includes(value.align as string)) {
+      this.add(`${at}.align must be left, center or right.`)
+    }
+    if (
+      value.valign !== undefined &&
+      !['top', 'middle', 'bottom'].includes(value.valign as string)
+    ) {
+      this.add(`${at}.valign must be top, middle or bottom.`)
+    }
+    const format = value.format
+    if (
+      format !== undefined &&
+      (typeof format !== 'string' || format === '' || format.length > SHEET_LIMITS.numberFormat)
+    ) {
+      this.add(`${at}.format must be a number format such as "$#,##0" or "0.0%".`)
+    }
+    if (value.border !== undefined) {
+      const border = value.border
+      if (!isObject(border))
+        return void this.add(`${at}.border must be {top, right, bottom, left}.`)
+      this.fields(border, `${at}.border`, BORDER_SIDES)
+      for (const side of BORDER_SIDES) {
+        const line = border[side]
+        if (line === undefined) continue
+        const where = `${at}.border.${side}`
+        if (!isObject(line)) {
+          this.add(`${where} must be {style, color}.`)
+          continue
+        }
+        this.fields(line, where, ['style', 'color'])
+        if (!BORDER_STYLES.includes(line.style as BorderStyle)) {
+          this.add(`${where}.style must be one of ${BORDER_STYLES.join(', ')}.`)
+        }
+        if (
+          line.color !== undefined &&
+          (typeof line.color !== 'string' || !COLOR.test(line.color))
+        ) {
+          this.add(`${where}.color must be a color as #rrggbb.`)
+        }
+      }
+    }
+  }
+
+  styleRef(value: unknown, at: string, names: ReadonlySet<string>): void {
+    if (typeof value === 'string') {
+      if (!names.has(value)) this.add(`${at} names the style ${value}, which styles does not have.`)
+    } else this.style(value, at)
+  }
+
+  range(value: unknown, at: string): CellRange | null {
+    const range = typeof value === 'string' ? parseRange(value) : null
+    if (!range) {
+      this.add(`${at} must be a range such as "A1:C3".`)
+      return null
+    }
+    if (!inLimits(range)) {
+      this.add(
+        `${at} reaches past the ${SHEET_LIMITS.rows} rows and ${SHEET_LIMITS.columns} columns a sheet holds.`,
+      )
+      return null
+    }
+    return range
+  }
+}
+
+function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<string>): void {
+  if (value === null || typeof value === 'boolean') return
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) check.add(`${at} must be a finite number.`)
+    return
+  }
+  if (typeof value === 'string') {
+    const max = value.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
+    if (value.length > max) check.add(`${at} is longer than the ${max} characters a cell holds.`)
+    return
+  }
+  if (!isObject(value)) {
+    return void check.add(`${at} must be text, a number, true, false, null or {v, f, s}.`)
+  }
+  check.fields(value, at, ['v', 'f', 's'])
+  if (value.v !== undefined) {
+    if (isObject(value.v) || Array.isArray(value.v)) check.add(`${at}.v must be a plain value.`)
+    else checkCell(check, value.v, `${at}.v`, names)
+  }
+  if (value.f !== undefined) {
+    const formula = value.f
+    if (typeof formula !== 'string' || formula.replace(/^=/, '').trim() === '') {
+      check.add(`${at}.f must be a formula such as "=SUM(B2:B9)".`)
+    } else if (formula.length > SHEET_LIMITS.formula) {
+      check.add(`${at}.f is longer than the ${SHEET_LIMITS.formula} characters a formula holds.`)
+    }
+  }
+  if (value.s !== undefined) check.styleRef(value.s, `${at}.s`, names)
+}
+
+function checkSheet(
+  check: Check,
+  sheet: unknown,
+  at: string,
+  names: ReadonlySet<string>,
+  counted: { cells: number },
+): void {
+  if (!isObject(sheet)) return void check.add(`${at} must be an object with a name and cells.`)
+  check.fields(sheet, at, ['name', 'cells', 'columns', 'rows', 'merges', 'freeze', 'formats'])
+  if (typeof sheet.name !== 'string' || !isSheetName(sheet.name)) {
+    check.add(
+      `${at}.name must be 1 to ${SHEET_LIMITS.name} characters without [ ] : * ? / \\ and not start or end with '.`,
+    )
+  }
+  if (!isObject(sheet.cells)) return void check.add(`${at}.cells must be an object by A1 address.`)
+  for (const [address, value] of Object.entries(sheet.cells)) {
+    const cell = parseCell(address)
+    if (!cell || address !== address.toUpperCase() || address.includes('$')) {
+      check.add(`${at}.cells has ${address}, which is not an address such as B4.`)
+      continue
+    }
+    if (cell.row >= SHEET_LIMITS.rows || cell.col >= SHEET_LIMITS.columns) {
+      check.add(
+        `${at}.cells has ${address}, past the ${SHEET_LIMITS.rows} rows and ${SHEET_LIMITS.columns} columns a sheet holds.`,
+      )
+      continue
+    }
+    counted.cells++
+    checkCell(check, value, `${at}.cells.${address}`, names)
+  }
+  if (sheet.columns !== undefined) {
+    if (!isObject(sheet.columns)) check.add(`${at}.columns must be widths by column letters.`)
+    else {
+      for (const [letters, width] of Object.entries(sheet.columns)) {
+        const col = columnIndex(letters)
+        if (col < 0 || col >= SHEET_LIMITS.columns)
+          check.add(`${at}.columns has ${letters}, which is not a column.`)
+        else if (typeof width !== 'number' || !(width >= 2 && width <= SHEET_LIMITS.width)) {
+          check.add(
+            `${at}.columns.${letters} must be a width from 2 to ${SHEET_LIMITS.width} pixels.`,
+          )
+        }
+      }
+    }
+  }
+  if (sheet.rows !== undefined) {
+    if (!isObject(sheet.rows)) check.add(`${at}.rows must be heights by row number.`)
+    else {
+      for (const [row, height] of Object.entries(sheet.rows)) {
+        const n = Number(row)
+        if (!/^[1-9][0-9]*$/.test(row) || n > SHEET_LIMITS.rows)
+          check.add(`${at}.rows has ${row}, which is not a row.`)
+        else if (typeof height !== 'number' || !(height >= 4 && height <= SHEET_LIMITS.height)) {
+          check.add(`${at}.rows.${row} must be a height from 4 to ${SHEET_LIMITS.height} pixels.`)
+        }
+      }
+    }
+  }
+  if (sheet.merges !== undefined) {
+    if (!Array.isArray(sheet.merges) || sheet.merges.length > SHEET_LIMITS.merges) {
+      check.add(`${at}.merges must be a list of at most ${SHEET_LIMITS.merges} ranges.`)
+    } else {
+      const merged: CellRange[] = []
+      sheet.merges.forEach((value, i) => {
+        const range = check.range(value, `${at}.merges[${i}]`)
+        if (!range) return
+        if (range.r1 === range.r2 && range.c1 === range.c2) {
+          check.add(`${at}.merges[${i}] is one cell; a merge spans two or more.`)
+        } else if (merged.some((other) => overlaps(other, range))) {
+          check.add(`${at}.merges[${i}] overlaps another merge.`)
+        } else merged.push(range)
+      })
+    }
+  }
+  if (sheet.freeze !== undefined) {
+    const freeze = sheet.freeze
+    if (!isObject(freeze)) check.add(`${at}.freeze must be {rows, columns}.`)
+    else {
+      check.fields(freeze, `${at}.freeze`, ['rows', 'columns'])
+      for (const [key, max] of [
+        ['rows', SHEET_LIMITS.rows],
+        ['columns', SHEET_LIMITS.columns],
+      ] as const) {
+        const n = freeze[key]
+        if (
+          n !== undefined &&
+          (!Number.isSafeInteger(n) || (n as number) < 0 || (n as number) >= max)
+        ) {
+          check.add(`${at}.freeze.${key} must be a count from 0.`)
+        }
+      }
+    }
+  }
+  if (sheet.formats !== undefined) {
+    if (!Array.isArray(sheet.formats) || sheet.formats.length > SHEET_LIMITS.formats) {
+      check.add(`${at}.formats must be a list of at most ${SHEET_LIMITS.formats} {range, style}.`)
+    } else {
+      sheet.formats.forEach((format, i) => {
+        const where = `${at}.formats[${i}]`
+        if (!isObject(format)) return void check.add(`${where} must be {range, style}.`)
+        check.fields(format, where, ['range', 'style'])
+        check.range(format.range, `${where}.range`)
+        check.styleRef(format.style, `${where}.style`, names)
+      })
+    }
+  }
+}
+
+/** The workbook in `text`, or what is wrong with it, each problem naming the field to fix. */
+export function parseWorkbook(text: string): { book: Workbook } | { problems: string[] } {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch (error) {
+    return { problems: [`workbook.json is not JSON: ${(error as Error).message}.`] }
+  }
+  const check = new Check()
+  if (!isObject(value)) return { problems: ['workbook.json must be an object with sheets.'] }
+  check.fields(value, 'The workbook', ['title', 'styles', 'sheets'])
+  if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 200)) {
+    check.add('title must be text of at most 200 characters.')
+  }
+  const names = new Set<string>()
+  if (value.styles !== undefined) {
+    if (!isObject(value.styles)) check.add('styles must be named styles, by name.')
+    else {
+      const entries = Object.entries(value.styles)
+      if (entries.length > SHEET_LIMITS.styles) {
+        check.add(
+          `styles holds ${entries.length}; a workbook holds at most ${SHEET_LIMITS.styles}.`,
+        )
+      }
+      for (const [name, style] of entries) {
+        if (!/^[A-Za-z0-9_-]+$/.test(name) || name.length > SHEET_LIMITS.styleName) {
+          check.add(`styles has ${name}; a style's name is letters, digits, - and _.`)
+          continue
+        }
+        names.add(name)
+        check.style(style, `styles.${name}`)
+      }
+    }
+  }
+  const sheets = value.sheets
+  if (!Array.isArray(sheets) || sheets.length === 0 || sheets.length > SHEET_LIMITS.sheets) {
+    check.add(`sheets must be a list of 1 to ${SHEET_LIMITS.sheets} sheets.`)
+  } else {
+    const counted = { cells: 0 }
+    const seen = new Set<string>()
+    sheets.forEach((sheet, i) => {
+      checkSheet(check, sheet, `sheets[${i}]`, names, counted)
+      const name =
+        isObject(sheet) && typeof sheet.name === 'string' ? sheet.name.toLowerCase() : null
+      if (name !== null) {
+        if (seen.has(name)) check.add(`sheets[${i}].name repeats another sheet's name.`)
+        seen.add(name)
+      }
+    })
+    if (counted.cells > SHEET_LIMITS.cells) {
+      check.add(`The workbook has ${counted.cells} cells; it holds at most ${SHEET_LIMITS.cells}.`)
+    }
+  }
+  return check.problems.length > 0
+    ? { problems: check.problems }
+    : { book: value as unknown as Workbook }
+}
+
+/** A cell as every reader takes it: its value, its formula and its whole style. */
+export interface ResolvedCell {
+  row: number
+  col: number
+  value: CellValue
+  formula: string | null
+  style: CellStyle
+}
+
+function styleOf(style: string | CellStyle | undefined, book: Workbook): CellStyle {
+  if (style === undefined) return {}
+  return typeof style === 'string' ? (book.styles?.[style] ?? {}) : style
+}
+
+function mergeStyle(under: CellStyle, over: CellStyle): CellStyle {
+  const border = under.border || over.border ? { ...under.border, ...over.border } : undefined
+  return { ...under, ...over, ...(border && { border }) }
+}
+
+/** A formula with one `=` at its start. */
+export function normalFormula(formula: string): string {
+  return `=${formula.replace(/^=/, '')}`
+}
+
+/**
+ * The cells of a sheet that hold a value, a formula or a style, the formats' styles laid under
+ * each cell's own, row by row; a format reaches cells that are otherwise empty too.
+ */
+export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell[] {
+  const out = new Map<string, ResolvedCell>()
+  const at = (row: number, col: number): ResolvedCell => {
+    const key = `${row},${col}`
+    let cell = out.get(key)
+    if (!cell) {
+      cell = { row, col, value: null, formula: null, style: {} }
+      out.set(key, cell)
+    }
+    return cell
+  }
+  for (const format of sheet.formats ?? []) {
+    const range = parseRange(format.range)
+    if (!range) continue
+    const style = styleOf(format.style, book)
+    for (let row = range.r1; row <= range.r2; row++) {
+      for (let col = range.c1; col <= range.c2; col++) {
+        const cell = at(row, col)
+        cell.style = mergeStyle(cell.style, style)
+      }
+    }
+  }
+  for (const [address, input] of Object.entries(sheet.cells)) {
+    const place = parseCell(address)
+    if (!place) continue
+    const cell = at(place.row, place.col)
+    if (input === null || typeof input !== 'object') {
+      if (typeof input === 'string' && input.startsWith('=')) cell.formula = normalFormula(input)
+      else cell.value = input
+      continue
+    }
+    if (input.f !== undefined) cell.formula = normalFormula(input.f)
+    if (input.v !== undefined) cell.value = input.v
+    cell.style = mergeStyle(cell.style, styleOf(input.s, book))
+  }
+  return [...out.values()]
+    .filter(
+      (cell) => cell.value !== null || cell.formula !== null || Object.keys(cell.style).length > 0,
+    )
+    .sort((a, b) => a.row - b.row || a.col - b.col)
+}
+
+/** The cells a sheet's content reaches, empty ones inside it included; null when it has none. */
+export function usedRange(cells: readonly ResolvedCell[]): CellRange | null {
+  const filled = cells.filter((cell) => cell.value !== null || cell.formula !== null)
+  if (filled.length === 0) return null
+  return {
+    r1: 0,
+    c1: 0,
+    r2: Math.max(...filled.map((cell) => cell.row)),
+    c2: Math.max(...filled.map((cell) => cell.col)),
+  }
+}
+
+function sortedKeys(style: CellStyle): CellStyle {
+  const out: Record<string, unknown> = {}
+  for (const key of STYLE_FIELDS) {
+    const value = style[key]
+    if (value === undefined || value === false) continue
+    if (key === 'border') {
+      const border = value as CellStyle['border']
+      const sides: Record<string, BorderSide> = {}
+      for (const side of BORDER_SIDES) {
+        const line = border?.[side]
+        if (line)
+          sides[side] = line.color
+            ? { style: line.style, color: normalColor(line.color) }
+            : { style: line.style }
+      }
+      if (Object.keys(sides).length > 0) out.border = sides
+    } else if (key === 'color' || key === 'fill') out[key] = normalColor(value as string)
+    else out[key] = value
+  }
+  return out as CellStyle
+}
+
+/**
+ * Writes resolved cells back as a sheet's cells, the styles named once in `styles` as s1, s2 and
+ * so on, so a workbook made from the viewer or a file stays small.
+ */
+export function writeCells(
+  cells: readonly ResolvedCell[],
+  styles: Map<string, { name: string; style: CellStyle }>,
+): Record<string, CellInput> {
+  const out: Record<string, CellInput> = {}
+  for (const cell of cells) {
+    const style = sortedKeys(cell.style)
+    let name: string | undefined
+    if (Object.keys(style).length > 0) {
+      const key = JSON.stringify(style)
+      let named = styles.get(key)
+      if (!named) {
+        named = { name: `s${styles.size + 1}`, style }
+        styles.set(key, named)
+      }
+      name = named.name
+    }
+    const address = cellName(cell)
+    if (cell.formula === null && name === undefined) {
+      if (cell.value === null) continue
+      // Text that starts with `=` but is no formula is written out, so it is not read as one.
+      out[address] =
+        typeof cell.value === 'string' && cell.value.startsWith('=')
+          ? { v: cell.value }
+          : cell.value
+      continue
+    }
+    const written: Cell = {}
+    if (cell.value !== null) written.v = cell.value
+    if (cell.formula !== null) written.f = cell.formula
+    if (name !== undefined) written.s = name
+    out[address] = written
+  }
+  return out
+}
+
+/** Named styles as a workbook keeps them, from what `writeCells` collected. */
+export function stylesOf(
+  styles: Map<string, { name: string; style: CellStyle }>,
+): Record<string, CellStyle> {
+  return Object.fromEntries([...styles.values()].map(({ name, style }) => [name, style]))
+}
+
+/** A workbook as `workbook.json` holds it. */
+export function workbookText(book: Workbook): string {
+  return `${JSON.stringify(book, null, 2)}\n`
+}
+
+// ------------------------------------------------------------------- CSV
+
+/** The rows of a CSV text: quoted fields may hold commas, quotes as "" and line breaks. */
+export function parseCsv(text: string): string[][] {
+  const source = text.replace(/^\uFEFF/, '')
+  const rows: string[][] = []
+  let row: string[] = []
+  let field = ''
+  let quoted = false
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i]!
+    if (quoted) {
+      if (char === '"') {
+        if (source[i + 1] === '"') {
+          field += '"'
+          i++
+        } else quoted = false
+      } else field += char
+      continue
+    }
+    if (char === '"' && field === '') quoted = true
+    else if (char === ',') {
+      row.push(field)
+      field = ''
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && source[i + 1] === '\n') i++
+      row.push(field)
+      rows.push(row)
+      row = []
+      field = ''
+    } else field += char
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field)
+    rows.push(row)
+  }
+  return rows
+}
+
+const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+
+/** A CSV field as a cell: a number where it reads as one, a formula where it starts with `=`. */
+function csvCell(field: string): CellInput | undefined {
+  if (field === '') return undefined
+  if (NUMBER.test(field.trim())) {
+    const n = Number(field.trim())
+    if (Number.isFinite(n) && String(n).length <= 17) return n
+  }
+  return field.length > SHEET_LIMITS.text ? field.slice(0, SHEET_LIMITS.text) : field
+}
+
+/** A workbook of one sheet from a CSV text; past the limits a sheet holds, the rest is left out. */
+export function csvWorkbook(text: string, name: string): Workbook {
+  const cells: Record<string, CellInput> = {}
+  let count = 0
+  parseCsv(text).forEach((fields, row) => {
+    if (row >= SHEET_LIMITS.rows) return
+    fields.forEach((field, col) => {
+      if (col >= SHEET_LIMITS.columns || count >= SHEET_LIMITS.cells) return
+      const cell = csvCell(field)
+      if (cell === undefined) return
+      cells[cellName({ row, col })] = cell
+      count++
+    })
+  })
+  return { sheets: [{ name: sheetNameFrom(name), cells }] }
+}
+
+/** A name a sheet may take, made from any text. */
+export function sheetNameFrom(text: string): string {
+  const cleaned = Array.from(
+    text
+      .replace(/[[\]:*?/\\]/g, ' ')
+      .replace(/^'+|'+$/g, '')
+      .trim(),
+  )
+    .slice(0, SHEET_LIMITS.name)
+    .join('')
+    .trim()
+  return cleaned === '' ? 'Sheet1' : cleaned
+}
+
+function csvField(value: string): string {
+  return /[",\n\r]/.test(value) || value !== value.trim() ? `"${value.replace(/"/g, '""')}"` : value
+}
+
+/**
+ * A sheet as CSV: each cell's value, a formula's last value where the workbook has one, else the
+ * formula itself, which a spreadsheet reads back as the formula.
+ */
+export function sheetCsv(book: Workbook, sheet: WorkbookSheet): string {
+  const cells = resolveCells(book, sheet)
+  const used = usedRange(cells)
+  if (!used) return ''
+  const grid: string[][] = Array.from({ length: used.r2 + 1 }, () =>
+    Array<string>(used.c2 + 1).fill(''),
+  )
+  for (const cell of cells) {
+    if (cell.row > used.r2 || cell.col > used.c2) continue
+    const value = cell.value !== null ? cell.value : cell.formula
+    grid[cell.row]![cell.col] =
+      value === null ? '' : value === true ? 'TRUE' : value === false ? 'FALSE' : String(value)
+  }
+  return `${grid.map((row) => row.map(csvField).join(',')).join('\r\n')}\r\n`
+}
+
+// ------------------------------------------------------------------- changes
+
+/** A rectangle of cells a later version changed, on one sheet. */
+export interface ChangedRange {
+  sheet: string
+  /** The sheet's place in the later workbook, from 0. */
+  index: number
+  /** As `B4:D6`. */
+  range: string
+  /** How many of its cells changed. */
+  cells: number
+}
+
+// A formula's cached result is the engine's, not a change: only the formula counts.
+function cellKey(cell: ResolvedCell): string {
+  return JSON.stringify([
+    cell.formula === null ? cell.value : null,
+    cell.formula,
+    sortedKeys(cell.style),
+  ])
+}
+
+/** Groups cells into rectangles, row by row: each run along a row grown down while it repeats. */
+export function groupCells(cells: readonly CellAt[]): { range: CellRange; cells: number }[] {
+  const left = new Set(cells.map((c) => `${c.row},${c.col}`))
+  const sorted = [...cells].sort((a, b) => a.row - b.row || a.col - b.col)
+  const out: { range: CellRange; cells: number }[] = []
+  for (const start of sorted) {
+    if (!left.has(`${start.row},${start.col}`)) continue
+    let c2 = start.col
+    while (left.has(`${start.row},${c2 + 1}`)) c2++
+    let r2 = start.row
+    const rowFull = (row: number) => {
+      for (let col = start.col; col <= c2; col++) if (!left.has(`${row},${col}`)) return false
+      return true
+    }
+    while (rowFull(r2 + 1)) r2++
+    for (let row = start.row; row <= r2; row++) {
+      for (let col = start.col; col <= c2; col++) left.delete(`${row},${col}`)
+    }
+    out.push({
+      range: { r1: start.row, c1: start.col, r2, c2 },
+      cells: (r2 - start.row + 1) * (c2 - start.col + 1),
+    })
+  }
+  return out
+}
+
+function layoutKey(sheet: WorkbookSheet): string {
+  return JSON.stringify([sheet.columns ?? {}, sheet.rows ?? {}, sheet.freeze ?? {}])
+}
+
+/**
+ * What changed from one workbook to the next, by sheet in the later one's order and by range in
+ * each: cells whose value, formula or style differ, merges added or removed, and a whole sheet
+ * that is new. A sheet whose only change is its layout counts as its first cell. Sheets are
+ * matched by name; one renamed reads as new.
+ */
+export function compareWorkbooks(before: Workbook, after: Workbook): ChangedRange[] {
+  const out: ChangedRange[] = []
+  const old = new Map(before.sheets.map((sheet) => [sheet.name.toLowerCase(), sheet]))
+  for (const [index, sheet] of after.sheets.entries()) {
+    const now = resolveCells(after, sheet)
+    const was = old.get(sheet.name.toLowerCase())
+    if (!was) {
+      const used = usedRange(now) ?? { r1: 0, c1: 0, r2: 0, c2: 0 }
+      out.push({
+        sheet: sheet.name,
+        index,
+        range: rangeName(used),
+        cells: now.filter((c) => c.value !== null || c.formula !== null).length,
+      })
+      continue
+    }
+    const then = new Map(
+      resolveCells(before, was).map((cell) => [`${cell.row},${cell.col}`, cellKey(cell)]),
+    )
+    const changed: CellAt[] = []
+    for (const cell of now) {
+      const key = `${cell.row},${cell.col}`
+      if (then.get(key) !== cellKey(cell)) changed.push(cell)
+      then.delete(key)
+    }
+    for (const key of then.keys()) {
+      const [row, col] = key.split(',').map(Number) as [number, number]
+      changed.push({ row, col })
+    }
+    const merges = new Set(was.merges ?? [])
+    const mergesNow = new Set(sheet.merges ?? [])
+    for (const merge of [...mergesNow]
+      .filter((m) => !merges.has(m))
+      .concat([...merges].filter((m) => !mergesNow.has(m)))) {
+      const range = parseRange(merge)
+      if (range) changed.push({ row: range.r1, col: range.c1 })
+    }
+    const groups = groupCells(changed)
+    if (groups.length === 0 && layoutKey(was) !== layoutKey(sheet)) {
+      out.push({ sheet: sheet.name, index, range: 'A1', cells: 0 })
+      continue
+    }
+    for (const group of groups)
+      out.push({ sheet: sheet.name, index, range: rangeName(group.range), cells: group.cells })
+  }
+  return out
+}
+
+/** Whether two workbooks hold the same sheets, cells, merges and layout, however written. */
+export function sameWorkbook(a: Workbook, b: Workbook): boolean {
+  return (
+    a.sheets.length === b.sheets.length &&
+    a.sheets.every((sheet, i) => sheet.name === b.sheets[i]!.name) &&
+    compareWorkbooks(a, b).length === 0
+  )
+}

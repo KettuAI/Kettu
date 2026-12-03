@@ -375,6 +375,41 @@ describe('the pieces an agent holds while its turn writes', () => {
       writeContent(store, types, { id, baseVersion: 2, text: deck('A2', 'B', 'C2') }),
     ).resolves.toEqual({ version: 3 })
   })
+  it('makes a sheet from workbook.json or a CSV, and refuses a workbook that does not fit', async () => {
+    const made = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Budget',
+      files: [
+        {
+          path: 'workbook.json',
+          content: JSON.stringify({ sheets: [{ name: 'Q4', cells: { A1: 1, A2: '=A1*2' } }] }),
+        },
+      ],
+    })
+    expect(made.error).toBeNull()
+    expect(made.value).toMatchObject({ type: 'sheet', places: [{ kind: 'sheet', name: 'Q4' }] })
+
+    const fromCsv = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Roster',
+      files: [{ path: 'roster.csv', content: 'Name,Age\nAda,36\n' }],
+    })
+    expect(fromCsv.error).toBeNull()
+    const read = await store.get(fromCsv.value.id as string)
+    expect(read.files.map((f) => f.path)).toEqual(['workbook.json'])
+
+    const bad = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Bad',
+      files: [
+        {
+          path: 'workbook.json',
+          content: JSON.stringify({ sheets: [{ name: 'Q4', cells: { b2: 1 } }] }),
+        },
+      ],
+    })
+    expect(bad.error?.message).toContain('b2')
+  })
 })
 
 describe('pinning a thread again', () => {

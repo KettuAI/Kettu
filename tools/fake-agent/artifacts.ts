@@ -34,6 +34,56 @@ const DOCUMENT = [
   '',
 ].join('\n')
 
+/** A workbook of two sheets, with formulas, styles and a merge. A second run raises one number. */
+function workbookWith(raised: boolean): string {
+  const header = { bold: true, fill: '#dbeafe', border: { bottom: { style: 'thin' } } }
+  return JSON.stringify(
+    {
+      title: 'Fake sheet',
+      styles: { h: header, money: { format: '$#,##0' }, total: { bold: true, format: '$#,##0' } },
+      sheets: [
+        {
+          name: 'Revenue',
+          columns: { A: 140, B: 100, C: 100, D: 100 },
+          freeze: { rows: 1 },
+          cells: {
+            A1: { v: 'Region', s: 'h' },
+            B1: { v: 'Q1', s: 'h' },
+            C1: { v: 'Q2', s: 'h' },
+            D1: { v: 'Total', s: 'h' },
+            A2: 'North',
+            B2: { v: 12000, s: 'money' },
+            C2: { v: raised ? 18500 : 14500, s: 'money' },
+            D2: { f: '=SUM(B2:C2)', s: 'total' },
+            A3: 'South',
+            B3: { v: 9800, s: 'money' },
+            C3: { v: 11200, s: 'money' },
+            D3: { f: '=SUM(B3:C3)', s: 'total' },
+            A4: 'West',
+            B4: { v: 7600, s: 'money' },
+            C4: { v: 8100, s: 'money' },
+            D4: { f: '=SUM(B4:C4)', s: 'total' },
+            A5: { v: 'All regions', s: { bold: true } },
+            B5: { f: '=SUM(B2:B4)', s: 'total' },
+            C5: { f: '=SUM(C2:C4)', s: 'total' },
+            D5: { f: '=SUM(D2:D4)', s: 'total' },
+          },
+        },
+        {
+          name: 'Notes',
+          merges: ['A1:C1'],
+          cells: {
+            A1: { v: 'Made from the sheet type', s: { bold: true } },
+            A2: 'Figures are made up.',
+          },
+        },
+      ],
+    },
+    null,
+    2,
+  )
+}
+
 const DECK = {
   title: 'Fake deck',
   slides: [
@@ -188,7 +238,8 @@ async function say(turn: Turn, text: string): Promise<void> {
  * reads it back; `/artifacts --read <id>` reads that artifact, and `/artifacts --site <image>`
  * makes "Fake site" of several files, the image read by the host from the project; `--type
  * document` or `--type slides` makes "Fake report" or "Fake deck" from that type, with the
- * `--site` image in it when given. `--from <folder>`, which may repeat, makes one artifact of each
+ * `--site` image in it when given; `--type sheet` makes "Fake sheet", and run again raises one of
+ * its numbers in a new version. `--from <folder>`, which may repeat, makes one artifact of each
  * folder of the project: an `artifact.json` there may give `title`, `capabilities` and `type`, and
  * every other file is one of its files. Each call shows as a tool call named as Claude Code names MCP
  * tools, and the reply lists what each call returned, or for `--from` names what it made, as an
@@ -316,6 +367,22 @@ export const artifacts: Scenario = async (turn) => {
           : 'Made no artifact.',
         ...failed,
       ].join('\n')
+    } else if (type === 'sheet') {
+      await call('read_artifact_type', { type })
+      const listed = await call('list_artifacts', { query: 'Fake sheet' })
+      const found = (listed.value.artifacts as { id: string; version: number }[] | undefined)?.[0]
+      const result = found
+        ? await call('update_artifact', {
+            id: found.id,
+            base_version: found.version,
+            files: [{ path: 'workbook.json', content: workbookWith(true) }],
+          })
+        : await call('create_artifact_from_type', {
+            type,
+            title: 'Fake sheet',
+            files: [{ path: 'workbook.json', content: workbookWith(false) }],
+          })
+      reply = result.isError ? `Could not write the sheet: ${result.text}` : 'Wrote Fake sheet.'
     } else if (type) {
       await call('list_artifact_types', {})
       await call('read_artifact_type', { type })

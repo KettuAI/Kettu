@@ -370,6 +370,12 @@ function ChangedLine({
       key: `${i}`,
       text: heading ?? t('artifactEntry.changes.start'),
     }))
+  } else if (changes.kind === 'ranges') {
+    label = changesLabel(changes)
+    chips = changes.ranges.map((r) => ({
+      key: `${r.sheet}!${r.range}`,
+      text: `${r.sheet} ${r.range}`,
+    }))
   } else {
     label = t('artifactEntry.changes.slides', { count: changes.slides.length })
     chips = changes.slides.map((slide) => ({

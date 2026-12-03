@@ -20,6 +20,7 @@ import {
   SNIPPET_CHARS,
 } from '@shared/artifact-runtime/page-messages'
 import { ARTIFACT_ID, ARTIFACT_TITLE_CHARS, longer } from '@shared/artifacts'
+import { EXPORT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import { CanvasError, parseCanvasOps, type CanvasOp } from '@shared/canvas-doc'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
@@ -4609,10 +4610,15 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const format = o.format
       // The type decides which of them a version takes; the host refuses the others.
-      if (format !== 'docx' && format !== 'md' && format !== 'pptx' && format !== 'pdf') {
-        throw invalidParams('format must be docx, md, pptx or pdf')
+      const formats = new Set<unknown>(Object.values(EXPORT_FORMATS).flat())
+      if (!formats.has(format)) {
+        throw invalidParams(`format must be one of ${[...formats].join(', ')}`)
       }
-      return { id: artifactId(o), version: version(o, 'version'), format }
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        format: format as ArtifactExportFormat,
+      }
     },
     // The host checks the answer's shape as it checks main's.
     'browser.answer': (params) => {

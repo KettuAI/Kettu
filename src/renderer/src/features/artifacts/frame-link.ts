@@ -16,6 +16,7 @@ import {
 } from '@shared/artifact-runtime/page-messages'
 import type { DeckReport } from '@shared/artifact-runtime/deck-sheet'
 import type { DocReport } from '@shared/artifact-runtime/document-sheet'
+import type { BookReport } from '@shared/artifact-runtime/workbook-sheet'
 import { isWeb } from '@renderer/lib/platform'
 import { listenPageErrors, receivePageError } from './page-errors'
 
@@ -33,6 +34,7 @@ type PickListener = (selection: PageSelection | null, extra: PickExtra) => void
 type KeyListener = (key: PageKey) => void
 type DocListener = (report: DocReport) => void
 type DeckListener = (report: DeckReport) => void
+type BookListener = (report: BookReport) => void
 type RuntimeRelay = (url: string, port: MessagePort) => () => void
 
 let relay: RuntimeRelay | null = null
@@ -53,6 +55,7 @@ const channels = new Map<
     key: () => KeyListener | null
     doc: () => DocListener | null
     deck: () => DeckListener | null
+    book: () => BookListener | null
   }
 >()
 let listening = false
@@ -63,6 +66,7 @@ function deliver(origin: string, message: SelectMessage): void {
   if (message.key) entry.key()?.(message.key)
   else if (message.doc) entry.doc()?.(message.doc)
   else if (message.deck) entry.deck()?.(message.deck)
+  else if (message.book) entry.book()?.(message.book)
   else
     entry.listener(message.selection, {
       selections: message.selections,
@@ -100,6 +104,7 @@ type Sticky =
   | 'select-keys'
   | 'select-doc'
   | 'select-deck'
+  | 'select-book'
   | 'params'
 
 const CLIP_OVERFLOW = new Set(['hidden', 'auto', 'scroll', 'clip'])
@@ -124,6 +129,7 @@ export class FrameLink {
   private onKey: KeyListener | null = null
   private onDoc: DocListener | null = null
   private onDeck: DeckListener | null = null
+  private onBook: BookListener | null = null
 
   /** `origin` is the artifact's URL as `artifact:open` gave it, without its last slash. */
   constructor(
@@ -287,6 +293,7 @@ export class FrameLink {
       key: () => this.onKey,
       doc: () => this.onDoc,
       deck: () => this.onDeck,
+      book: () => this.onBook,
     })
     listen()
     listenPageErrors()
@@ -329,6 +336,11 @@ export class FrameLink {
     this.onDeck = listener
   }
 
+  /** Takes what a sheet viewer reports, until null. */
+  books(listener: BookListener | null): void {
+    this.onBook = listener
+  }
+
   post(message: DriveMessage): void {
     if (
       message.kind === 'select-mode' ||
@@ -337,7 +349,8 @@ export class FrameLink {
       message.kind === 'select-anchor' ||
       message.kind === 'select-keys' ||
       message.kind === 'select-doc' ||
-      message.kind === 'select-deck'
+      message.kind === 'select-deck' ||
+      message.kind === 'select-book'
     ) {
       this.sticky.set(message.kind, message)
     }

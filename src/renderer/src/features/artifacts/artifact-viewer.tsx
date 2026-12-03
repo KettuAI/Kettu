@@ -85,6 +85,8 @@ import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
 import { DocumentExport } from './document-export'
 import { DocumentSheet } from './document-sheet'
+import { useWorkbook } from './use-workbook'
+import { WorkbookSheet } from './workbook-sheet'
 import { ArtifactEditor, useEditorState, type EditorMode } from './editor'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
@@ -179,6 +181,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const webPage = !!shown && !shown.canvas && !summary?.type
   const isDocument = !!shown && summary?.type === 'document'
   const isDeck = !!shown && summary?.type === 'slides'
+  const isBook = !!shown && summary?.type === 'sheet'
+  const book = useWorkbook(id, isBook && shown ? shown.version : null)
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
   // An agent's newest version, which what it changed compares with the version before: a frame,
@@ -1237,6 +1241,30 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 : null
             }
           />
+        ) : isBook ? (
+          <WorkbookSheet
+            id={id}
+            url={url}
+            shown={shown}
+            title={title}
+            reloads={artifact.reloads}
+            since={since}
+            latest={latest}
+            mode={mode}
+            book={book ?? null}
+            walk={sheetWalk}
+            comments={{
+              threads,
+              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              draft: tools.docDraft,
+              thread: tools.docThread,
+            }}
+            agent={sheetAgent}
+            onAsk={(anchor) => toolsNow.current.askAnchor(anchor, null)}
+            asked={walkAsk?.sheet !== undefined || (walkAsk?.start && isBook) ? walkAsk : null}
+            onAsked={askShown}
+            focusThread={docFocus}
+          />
         ) : isDocument ? (
           <DocumentSheet
             id={id}
@@ -1327,8 +1355,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}
-        {/* A document's own capsule asks, with or without a session beside it. */}
-        {typed && latest && summary && !isDocument && <AskDock onAsk={() => tools.askWhole()} />}
+        {/* A document's and a sheet's own capsules ask, with or without a session beside them. */}
+        {typed && latest && summary && !isDocument && !isBook && (
+          <AskDock onAsk={() => tools.askWhole()} />
+        )}
       </>
     )
   } else {

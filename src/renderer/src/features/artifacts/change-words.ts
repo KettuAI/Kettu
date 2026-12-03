@@ -4,7 +4,7 @@
 import type { ArtifactChanges } from '@shared/artifact-changes'
 import { i18n } from '@renderer/lib/i18n'
 
-export type ChangeUnit = 'frames' | 'files' | 'passages' | 'slides'
+export type ChangeUnit = 'frames' | 'files' | 'passages' | 'slides' | 'cells'
 
 /** How many of what changed: a document counts its passages, or its sections when none is left. */
 export function changeCount(changes: ArtifactChanges): { unit: ChangeUnit; count: number } {
@@ -20,6 +20,8 @@ export function changeCount(changes: ArtifactChanges): { unit: ChangeUnit; count
         unit: 'passages',
         count: changes.passages.length || changes.sections.length,
       }
+    case 'ranges':
+      return { unit: 'cells', count: changes.ranges.reduce((sum, r) => sum + r.cells, 0) }
   }
 }
 
@@ -42,6 +44,8 @@ export function changeNames(changes: ArtifactChanges): string[] {
       )
     case 'sections':
       return changes.headings.map((h) => h ?? i18n.t('session:artifactEntry.changes.start'))
+    case 'ranges':
+      return changes.ranges.map((r) => `${r.sheet} ${r.range}`)
   }
 }
 

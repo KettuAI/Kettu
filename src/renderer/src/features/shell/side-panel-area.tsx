@@ -92,6 +92,7 @@ const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
   slides: 648,
   web: 648,
   document: null,
+  sheet: 648,
 }
 const CONTENT_ROOM = 560
 

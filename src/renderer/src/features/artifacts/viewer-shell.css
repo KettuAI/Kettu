@@ -117,6 +117,9 @@
 .avs-bar__mark[data-kind='slides'] {
   color: var(--kind-slides);
 }
+.avs-bar__mark[data-kind='sheet'] {
+  color: var(--kind-sheet);
+}
 .avs-bar__mark[data-kind='web'] {
   color: var(--kind-web);
 }

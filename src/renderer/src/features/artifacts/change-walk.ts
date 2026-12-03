@@ -70,6 +70,7 @@ export type WalkPlace =
   | { kind: 'passage'; key: string; section: string | null; at: number }
   | { kind: 'slide'; key: string; number: number; title: string | null }
   | { kind: 'file'; key: string; path: string }
+  | { kind: 'range'; key: string; sheet: string; index: number; range: string; cells: number }
 
 /**
  * The places in the order the pill walks them; a web page's HTML files one by one, its other files
@@ -92,6 +93,15 @@ export function walkPlaces(changes: ArtifactChanges): WalkPlace[] {
         key: `${p.from}`,
         section: p.section,
         at: p.from,
+      }))
+    case 'ranges':
+      return changes.ranges.map((r) => ({
+        kind: 'range',
+        key: rangeKey(r.sheet, r.range),
+        sheet: r.sheet,
+        index: r.index,
+        range: r.range,
+        cells: r.cells,
       }))
     case 'files': {
       const pages = changes.paths.filter((path) => isHtmlPath(path))
@@ -120,7 +130,14 @@ export function cardPart(changes: ArtifactChanges): ThumbnailPart | null {
       return isHtmlPath(first.path) ? { file: first.path } : null
     case 'passage':
       return null
+    case 'range':
+      return { sheet: first.index }
   }
+}
+
+/** The key a workbook's range goes by in a walk and its marks. */
+export function rangeKey(sheet: string, range: string): string {
+  return `${sheet}!${range}`
 }
 
 /** Whether the arrows step through the places: two or more, and pages when they are files. */
@@ -139,6 +156,8 @@ export function markKeys(changes: ArtifactChanges): string[] {
       return changes.sections.flatMap((s) => (s.slug === null ? [] : [s.slug]))
     case 'files':
       return changes.paths
+    case 'ranges':
+      return changes.ranges.map((r) => rangeKey(r.sheet, r.range))
   }
 }
 
@@ -199,6 +218,9 @@ export interface AskedPlace {
   at?: number
   /** A web page's HTML file. */
   file?: string
+  /** A workbook's sheet by its name, and cells on it such as `B4:D6`. */
+  sheet?: string
+  range?: string
   /** The start of the version: the first canvas page, the entry file, the top, the first slide. */
   start?: true
 }
@@ -229,6 +251,8 @@ export function placeOf(place: WalkPlace, current: boolean): AskedPlace {
       return place.section === null ? { start: true } : { section: place.section }
     case 'file':
       return { file: place.path }
+    case 'range':
+      return { sheet: place.sheet, range: place.range }
   }
 }
 
@@ -247,6 +271,8 @@ export function askedPlaceOf(place: ArtifactPlace): AskedPlace {
       return { section: place.slug }
     case 'file':
       return { file: place.path }
+    case 'range':
+      return { sheet: place.sheet, range: place.range }
   }
 }
 
@@ -262,6 +288,8 @@ export function placeKey(place: ArtifactPlace): string {
       return place.slug
     case 'file':
       return place.path
+    case 'range':
+      return rangeKey(place.sheet, place.range)
   }
 }
 
