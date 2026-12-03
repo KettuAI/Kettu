@@ -39,9 +39,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { findParagraph, paragraphPlace } from '@shared/artifact-changes'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
+import type { ArtifactPlace } from '@shared/artifact-links'
 import {
   DOC_TRACKED,
   type DocAsk,
@@ -49,6 +51,7 @@ import {
   type DocHeading,
   type DocReport,
   type DocState,
+  type DocWriting,
   outlineHeadings,
 } from '@shared/artifact-runtime/document-sheet'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
@@ -57,6 +60,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
 import { ArtifactIframe } from './artifact-iframe'
+import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
   dropUnsaved,
   keepUnsaved,
@@ -71,6 +75,7 @@ import type { SheetAgent } from './page-sheet'
 import { Waiting } from './page-frame'
 import { sheetSave } from './sheet-save'
 import { useUnsaved } from './unsaved'
+import { useDocParagraphs } from './use-doc-paragraphs'
 import { SaveChip } from './tool-parts'
 import { framePageUrl, type ShownVersion } from './use-artifact'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
@@ -83,9 +88,13 @@ const PAD = 64
 const PAD_COMPACT = 28
 /** Where a heading lands when the sheet is scrolled to it, under the floating controls. */
 const LAND = 64
+/** The most paragraphs of the section on screen whose places are tracked to tell where it is. */
+const HERE_TRACKED = 80
 /** What the caret keeps clear of: the controls at the top and the capsule at the foot. */
 const CARET_TOP = 64
 const CARET_BOTTOM = 96
+/** The foot of the sheet the dock and the Follow chip cover. */
+const DOCK_ROOM = 96
 /** The room between two pins on one block. */
 const PIN_GAP = 28
 /** The most a comment opened under a block is wide. */
@@ -154,9 +163,11 @@ export function DocumentSheet({
   onHeadings,
   focusThread,
   writing = null,
+  follow = null,
   byline,
   onComments,
   onTyped,
+  onHere,
 }: {
   id: string
   url: string
@@ -181,14 +192,18 @@ export function DocumentSheet({
   onHeadings: (count: number) => void
   /** A thread chosen in the comments card, to open under its block and scroll to. */
   focusThread: { thread: string; seq: number } | null
-  /** An agent writing it: the section's slug, or null for all of it, and the tag's words. */
-  writing?: { section: string | null; tag: string } | null
+  /** An agent writing it: the section it holds, the tag's words and its cursor. */
+  writing?: DocWriting | null
+  /** The agent writing it, for Follow. */
+  follow?: AgentFollow | null
   /** The line under the title. */
   byline: string[]
   /** Opens or closes the comments card. */
   onComments: () => void
   /** The first change typed in it saves. */
   onTyped: () => void
+  /** The section and paragraph on screen, for this device to come back to; null at the top. */
+  onHere?: (place: ArtifactPlace | null) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, leftCard } = useShell()
@@ -213,6 +228,8 @@ export function DocumentSheet({
     return () => observer.disconnect()
   }, [])
   const marking = !!walk && latest && version === walk.to
+  const docParagraphs = useDocParagraphs(id, version)
+  const paragraphs = docParagraphs?.paragraphs ?? null
   const pad = compact ? PAD_COMPACT : PAD
   const width = room || 1280
   const textWidth = Math.max(200, Math.min(COLUMN, width - 2 * pad))
@@ -228,6 +245,7 @@ export function DocumentSheet({
 
   // What the viewer reported last.
   const [layout, setLayout] = useState<Extract<DocReport, { t: 'layout' }> | null>(null)
+  const [view, setView] = useState({ top: 0, height: 0, end: false })
   const [embedded, setEmbedded] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -309,13 +327,39 @@ export function DocumentSheet({
   }, [])
   const roomHeight = focus !== null && popHeight > 0 ? popHeight + 20 : 0
 
+  // A paragraph asked for, by where it starts in the shown version; null when the section no longer
+  // has it, and undefined while the version's paragraphs are read.
+  const seek = useMemo(() => {
+    if (asked?.section === undefined || !asked.paragraph) return null
+    if (!docParagraphs || docParagraphs.version !== version) return undefined
+    const found = paragraphs ? findParagraph(paragraphs, asked.section, asked.paragraph) : null
+    return found ? found.from : null
+  }, [asked, docParagraphs, paragraphs, version])
+  // The section at the top of the sheet, by every heading, and its paragraphs, whose places tell
+  // which of them is on screen.
+  const lineY = view.top + LAND + 24
+  const screenSection = useMemo(() => {
+    let slug: string | null = null
+    for (const h of layout?.headings ?? []) if (h.y <= lineY) slug = h.slug
+    return slug
+  }, [layout, lineY])
+  const screenParagraphs = useMemo(
+    () =>
+      screenSection === null || !paragraphs || docParagraphs?.version !== version
+        ? []
+        : paragraphs.filter((p) => p.section === screenSection).slice(0, HERE_TRACKED),
+    [screenSection, paragraphs, docParagraphs, version],
+  )
+
   const track = useMemo(() => {
     const offsets = new Set<number>()
     for (const pin of pins) offsets.add(pin.thread.anchor.offset!)
     for (const passage of passages) offsets.add(passage.from)
     if (draft) offsets.add(draft.at)
+    if (typeof seek === 'number') offsets.add(seek)
+    for (const paragraph of screenParagraphs) offsets.add(paragraph.from)
     return [...offsets].slice(0, DOC_TRACKED)
-  }, [pins, passages, draft])
+  }, [pins, passages, draft, seek, screenParagraphs])
 
   const marksFrom = walk?.from ?? 0
   const sectionVersions = useMemo(
@@ -454,7 +498,6 @@ export function DocumentSheet({
 
   // The section on screen: the last heading near the top, or the one picked in the Outline while
   // the sheet stays where the pick took it, which near the end can leave later headings in view.
-  const [view, setView] = useState({ top: 0, height: 0, end: false })
   const [picked, setPicked] = useState<{ slug: string; top: number } | null>(null)
   const current = useMemo(() => {
     const heads = outline
@@ -466,7 +509,10 @@ export function DocumentSheet({
     return slug
   }, [outline, view, picked])
   const scrollFrame = useRef(0)
+  const followScroll = useFollowScroll(follow)
+  const movedByUser = followScroll.moved
   const onScroll = useCallback(() => {
+    movedByUser()
     cancelAnimationFrame(scrollFrame.current)
     scrollFrame.current = requestAnimationFrame(() => {
       const sc = scroller.current
@@ -477,7 +523,7 @@ export function DocumentSheet({
         end: sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4,
       })
     })
-  }, [])
+  }, [movedByUser])
   useEffect(() => {
     const sc = scroller.current
     if (!sc) return
@@ -499,6 +545,25 @@ export function DocumentSheet({
     (at: number) => layout?.places.find((p) => p.at === at) ?? null,
     [layout],
   )
+  // Where this device is in the document: the last paragraph of the section on screen that starts
+  // above the line, else the section; nothing above the first heading.
+  const hereKey = useMemo(() => {
+    if (screenSection === null || view.height === 0) return null
+    let found: (typeof screenParagraphs)[number] | null = null
+    for (const paragraph of screenParagraphs) {
+      const place = placeOf(paragraph.from)
+      if (place && place.y <= lineY) found = paragraph
+    }
+    const place: ArtifactPlace = (found && paragraphPlace(found)) || {
+      kind: 'section',
+      slug: screenSection,
+    }
+    return JSON.stringify(place)
+  }, [screenSection, screenParagraphs, placeOf, lineY, view.height])
+  useEffect(() => {
+    onHere?.(hereKey === null ? null : (JSON.parse(hereKey) as ArtifactPlace))
+  }, [onHere, hereKey])
+
   // A box on the sheet's content in the window, read when a popover opens beside it.
   const windowBox = (box: DocBox): WindowBox | null => {
     const rect = content.current?.getBoundingClientRect()
@@ -515,6 +580,37 @@ export function DocumentSheet({
       }),
     [reduce],
   )
+  // The agent's cursor: whether it is in sight, and in sight again whenever Follow asks.
+  const agentAt = layout?.agent ?? null
+  const writingSection = writing?.section ?? null
+  const sectionName = writingSection
+    ? (layout?.headings.find((h) => h.slug === writingSection)?.text ?? null)
+    : null
+  const onSight = follow?.onSight
+  useEffect(() => {
+    if (!onSight) return
+    if (!agentAt || view.height === 0) return onSight(null, sectionName)
+    const sight =
+      agentAt.y + agentAt.height < view.top
+        ? 'above'
+        : agentAt.y > view.top + view.height - DOCK_ROOM
+          ? 'below'
+          : 'in'
+    onSight(sight, sectionName)
+  }, [onSight, agentAt, view.top, view.height, sectionName])
+  const revealSeq = follow?.reveal ?? ''
+  const agentY = agentAt?.y ?? null
+  const markRevealed = followScroll.revealed
+  useEffect(() => {
+    const sc = scroller.current
+    if (!revealSeq || agentY === null || !sc) return
+    markRevealed()
+    sc.scrollTo({
+      top: Math.max(0, agentY - sc.clientHeight / 3),
+      behavior: reduce ? 'auto' : 'smooth',
+    })
+  }, [revealSeq, agentY, reduce, markRevealed])
+
   const goTo = (heading: DocHeading) => {
     const sc = scroller.current
     if (sc) {
@@ -552,8 +648,13 @@ export function DocumentSheet({
       y = placeOf(asked.at)?.y ?? null
       // A passage not laid out yet waits for the next layout.
       waits = y === null && passages.some((p) => p.from === asked.at)
+    } else if (asked.section !== undefined && seek !== null) {
+      // A paragraph waits for the version's paragraphs, then for its place.
+      at = seek ?? null
+      y = at === null ? null : (placeOf(at)?.y ?? null)
+      waits = y === null
     } else if (asked.section !== undefined) {
-      const heading = outline.find((h) => h.slug === asked.section)
+      const heading = layout.headings.find((h) => h.slug === asked.section)
       if (heading) {
         at = heading.at
         y = heading.y

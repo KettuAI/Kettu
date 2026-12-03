@@ -736,7 +736,8 @@ describe('CommentDraft scroll docking, draft preservation, and back-to-anchor in
     // Top-bar whole-thread delete button stays distinct and invokes `onDelete`.
     const threadDeleteBtn = stage.findAll(
       (n) =>
-        n.tagName === 'BUTTON' && n.getAttribute('aria-label') === enArtifacts.comments.deleteThread,
+        n.tagName === 'BUTTON' &&
+        n.getAttribute('aria-label') === enArtifacts.comments.deleteThread,
     )
     expect(threadDeleteBtn).toHaveLength(1)
     flushSync(() => {

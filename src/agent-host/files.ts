@@ -938,6 +938,51 @@ export class FilesService {
   }
 
   /**
+   * The bytes of the file at `relativePath`, which must be in the project, as `read` checks a path;
+   * refused past `limit` bytes.
+   */
+  async fileBytes(root: string, relativePath: string, limit: number): Promise<Buffer> {
+    const relative = this.normalize(relativePath)
+    const real = await this.resolveInside(root, relative)
+    const info = await this.fileStat(real, relative)
+    if (info.size > limit) throw invalidParams(t('artifacts.fileTooLarge'))
+    return this.readFile(real, info.size)
+  }
+
+  /**
+   * The modified time and size of the file at `relativePath`, which must be in the project; null
+   * when nothing is there.
+   */
+  async fileStamp(
+    root: string,
+    relativePath: string,
+  ): Promise<{ mtime: number; size: number } | null> {
+    const relative = this.normalize(relativePath)
+    try {
+      const info = await this.fileStat(await this.resolveInside(root, relative), relative)
+      return { mtime: info.mtimeMs, size: info.size }
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') return null
+      throw error
+    }
+  }
+
+  /**
+   * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
+   * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
+   */
+  async save(
+    root: string,
+    relativePath: string,
+    bytes: Uint8Array,
+    replace: boolean,
+  ): Promise<void> {
+    const relative = this.editable(relativePath)
+    const parent = await this.makeFolders(root, folderOf(relative))
+    return this.putFile(parent, nameOf(relative), relative, replace, (at) => writeNew(at, bytes))
+  }
+
+  /**
    * Makes the file `name` in `parent`, a real folder of the project, with `make`. A replacement is
    * made beside it under a name of its own and renamed over what is there, so a link there is
    * replaced itself.

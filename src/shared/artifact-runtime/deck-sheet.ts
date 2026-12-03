@@ -32,7 +32,10 @@ export interface DeckBox {
   height: number
 }
 
-/** An element the window asks for, by its tag and the start of its words; `key` names it back. */
+/**
+ * An element the window asks for, by its tag and the start of its words, or with the tag `*` by
+ * words it holds, as an agent's write names them; `key` names it back.
+ */
 export interface DeckTrack {
   key: string
   tag: string
@@ -84,10 +87,69 @@ export interface DeckState {
   focus: string | null
   /** What an earlier frame typed and could not save, to show again as typed. */
   kept?: DeckKept[]
+  /**
+   * An agent's call writing on the shown slide: the words it replaces and its words so far, which
+   * the viewer shows in their place until the write lands. Older viewers leave it out.
+   */
+  writing?: { from: string; to: string } | null
+}
+
+/** The kinds of element the window asks to put on a slide; a picture comes with its bytes. */
+export const DECK_INSERTS = ['text', 'table', 'rect', 'round-rect', 'ellipse', 'line'] as const
+export type DeckInsert = (typeof DECK_INSERTS)[number]
+
+/** The most bytes of a picture the window hands the viewer to put on a slide. */
+export const DECK_PICTURE_BYTES = 5 * 1024 * 1024
+
+/**
+ * A change to the deck's make-up the window asks for, each saved as a version: an element put on
+ * a slide, or a slide added after another (0 for first), copied, removed or moved to stand at
+ * `to`. Slides count from 1.
+ */
+export type DeckEdit =
+  | { op: 'insert'; slide: number; insert: DeckInsert }
+  | { op: 'picture'; slide: number; bytes: Uint8Array }
+  | { op: 'add-slide'; after: number }
+  | { op: 'copy-slide'; slide: number }
+  | { op: 'remove-slide'; slide: number }
+  | { op: 'move-slide'; slide: number; to: number }
+
+/** A change the window asks for, or null for anything else. */
+export function parseDeckEdit(value: unknown): DeckEdit | null {
+  if (!isRecord(value)) return null
+  const at = slide(value.slide)
+  switch (value.op) {
+    case 'insert':
+      return at !== null && (DECK_INSERTS as readonly unknown[]).includes(value.insert)
+        ? { op: 'insert', slide: at, insert: value.insert as DeckInsert }
+        : null
+    case 'picture':
+      return at !== null &&
+        value.bytes instanceof Uint8Array &&
+        value.bytes.length > 0 &&
+        value.bytes.length <= DECK_PICTURE_BYTES
+        ? { op: 'picture', slide: at, bytes: value.bytes }
+        : null
+    case 'add-slide':
+      return value.after === 0 || slide(value.after) !== null
+        ? { op: 'add-slide', after: value.after as number }
+        : null
+    case 'copy-slide':
+    case 'remove-slide':
+      return at === null ? null : { op: value.op, slide: at }
+    case 'move-slide': {
+      const to = slide(value.to)
+      return at === null || to === null ? null : { op: 'move-slide', slide: at, to }
+    }
+    default:
+      return null
+  }
 }
 
 export type DeckDrive =
   | { v: typeof RUNTIME_VERSION; kind: 'select-deck'; channel: string; state: DeckState }
+  /** A change to the deck's make-up, to save as a version. */
+  | { v: typeof RUNTIME_VERSION; kind: 'select-deck-edit'; edit: DeckEdit }
   | { v: typeof RUNTIME_VERSION; kind: 'select-deck-do'; do: 'undo' | 'retry' }
   /** The speaker notes typed under a slide, to save as the deck's. */
   | { v: typeof RUNTIME_VERSION; kind: 'select-deck-notes'; slide: number; text: string }

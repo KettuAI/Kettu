@@ -89,6 +89,12 @@ describe("a document viewer's report", () => {
     expect(select?.t === 'select' && select.at !== null && select.quote.length).toBe(300)
   })
 
+  it("keeps an agent's cursor only where it is a place", () => {
+    const at = { ...layout, agent: { y: 120, height: 22 } }
+    expect(parseDocReport(at)).toEqual(at)
+    expect(parseDocReport({ ...layout, agent: { y: 'top', height: 22 } })).toEqual(layout)
+  })
+
   it('refuses a report of any other shape', () => {
     expect(parseDocReport({ ...layout, version: 0 })).toBeNull()
     expect(parseDocReport({ ...layout, height: -1 })).toBeNull()

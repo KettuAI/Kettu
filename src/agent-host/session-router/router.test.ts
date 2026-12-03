@@ -18,14 +18,17 @@ if (process.argv.includes('--help')) {
   process.stdout.write(process.env.AGENT_HELP ?? '')
   process.exit(0)
 }
+let initParams = null
 const where = () => ({
   cwd: process.cwd(),
   electron: process.env.ELECTRON_RUN_AS_NODE ?? null,
   pid: process.pid,
+  initParams,
 })
 createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line)
   if (message.id === undefined) return
+  if (message.method === 'initialize') initParams = message.params
   const seen = { params: message.params, args: process.argv.slice(2), ...where() }
   const result =
     message.method === 'session/new'
@@ -43,6 +46,7 @@ interface Seen {
   cwd: string
   electron: string | null
   pid: number
+  initParams: Record<string, unknown> | null
 }
 
 const dirs: string[] = []
@@ -63,6 +67,7 @@ async function startRouter(
     sessionArgs?: readonly string[]
     childArgs?: readonly string[]
     help?: string
+    controlIdleMs?: number
   } = {},
 ) {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-')))
@@ -75,6 +80,9 @@ async function startRouter(
   const words = options.folderPerSession
     ? ['--folder-per-session', program, child, ...(options.childArgs ?? [])]
     : [process.execPath, child, ...(options.childArgs ?? [])]
+  if (options.controlIdleMs !== undefined) {
+    words.unshift(`--control-idle-ms=${options.controlIdleMs}`)
+  }
   for (const arg of [...(options.sessionArgs ?? [])].reverse()) {
     words.unshift(`--session-arg=${arg}`)
   }
@@ -682,4 +690,269 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     expect(resA.result).toMatchObject({ stopReason: 'end_turn', sessionId: 'existing-session' })
     expect(resB.result).toMatchObject({ stopReason: 'end_turn', sessionId: thirdResult.sessionId })
   })
+
+  it('retires an idle control child and respawns a single initialized one on demand', async () => {
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const waitForExit = async (pid: number, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (!isAlive(pid)) return
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error(`Process ${pid} did not exit within ${timeoutMs} ms`)
+    }
+
+    const { request } = await startRouter({ controlIdleMs: 80 })
+    const initParams = { protocolVersion: 1, clientInfo: { name: 'test', version: '1.0' } }
+    const init = await request('initialize', initParams)
+    const firstControlPid = init._meta.pid
+
+    const opened = await request('session/new', { cwd: '/repo', mcpServers: [] })
+    const sessionPid = opened._meta.pid
+    expect(sessionPid).not.toBe(firstControlPid)
+
+    // The idle control child exits cleanly without disturbing live session children.
+    await waitForExit(firstControlPid)
+    const prompted = await request('session/prompt', { sessionId: opened.sessionId, prompt: [] })
+    expect(prompted._meta.pid).toBe(sessionPid)
+
+    // Concurrent control requests after retirement share one freshly initialized control child.
+    const [listed, authed, deleted] = await Promise.all([
+      request('session/list', {}),
+      request('auth/status', {}),
+      request('session/delete', { sessionId: 'other-session' }),
+    ])
+    const secondControlPid = listed._meta.pid
+    expect(secondControlPid).not.toBe(firstControlPid)
+    expect(secondControlPid).not.toBe(sessionPid)
+    expect(authed._meta.pid).toBe(secondControlPid)
+    expect(deleted._meta.pid).toBe(secondControlPid)
+    expect(listed._meta.initParams).toEqual(initParams)
+
+    // The respawned control child retires again once idle.
+    await waitForExit(secondControlPid)
+    const stillPrompting = await request('session/prompt', {
+      sessionId: opened.sessionId,
+      prompt: [],
+    })
+    expect(stillPrompting._meta.pid).toBe(sessionPid)
+  })
+
+  it('keeps the control child alive while a control request awaits a host response', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-ctrl-busy-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'auth-adapter.mjs')
+    await writeFile(
+      childScript,
+      `
+import { createInterface } from 'node:readline'
+const pending = new Map()
+let next = 1
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: {}, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'authenticate') {
+    const reqId = next++
+    pending.set(reqId, message.id)
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: reqId,
+      method: 'elicitation/create',
+      params: { url: 'https://example.test/auth' },
+    }) + '\\n')
+    return
+  }
+  if (message.method === undefined && message.id !== undefined) {
+    const callerId = pending.get(message.id)
+    if (callerId !== undefined) {
+      pending.delete(message.id)
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: callerId,
+        result: { ok: true, pid: process.pid, hostAnswer: message.result },
+      }) + '\\n')
+    }
+  }
+})
+`,
+    )
+    const router = spawn(
+      process.execPath,
+      [ROUTER, '--control-idle-ms=60', process.execPath, childScript],
+      { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'] },
+    )
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (msg.method === 'elicitation/create' && msg.id !== undefined) {
+        // Delay the host response well past the 60 ms control idle timeout.
+        setTimeout(() => {
+          router.stdin!.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { accepted: true } })}\n`,
+          )
+        }, 180)
+        return
+      }
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    let next = 1
+    const send = (method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const id = next++
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    const init = await send('initialize', { protocolVersion: 1 })
+    const controlPid = (init.result as { _meta: { pid: number } })._meta.pid
+    const auth = await send('authenticate', { methodId: 'oauth' })
+    expect(auth.error).toBeUndefined()
+    expect(auth.result).toEqual({
+      ok: true,
+      pid: controlPid,
+      hostAnswer: { accepted: true },
+    })
+
+    // Once authenticate settles, the idle timer retires the control child cleanly.
+    const deadline = Date.now() + 4_000
+    let exited = false
+    while (Date.now() < deadline) {
+      try {
+        process.kill(controlPid, 0)
+      } catch {
+        exited = true
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(exited).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'kills descendant processes on POSIX when a hung session child ignores EOF',
+    async () => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-tree-')))
+      dirs.push(dir)
+      const childScript = path.join(dir, 'hung-tree-adapter.mjs')
+      await writeFile(
+        childScript,
+        `
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+
+let grandchild = null
+// Keep stdin open and stay alive past EOF until forcibly killed.
+const keepAlive = setInterval(() => {}, 60_000)
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { delete: {} } } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
+      stdio: 'ignore',
+    })
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'hung-1', pid: process.pid, grandchildPid: grandchild.pid },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/delete') {
+    clearInterval(keepAlive)
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+      )
+      const router = spawn(process.execPath, [ROUTER, process.execPath, childScript], {
+        cwd: dir,
+        stdio: ['pipe', 'pipe', 'inherit'],
+      })
+      routers.push(router)
+      const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+      createInterface({ input: router.stdout! }).on('line', (line) => {
+        const msg = JSON.parse(line) as Record<string, unknown>
+        if (typeof msg.id === 'number') {
+          const fn = waiters.get(msg.id)
+          if (fn) {
+            waiters.delete(msg.id)
+            fn(msg)
+          }
+        }
+      })
+      let next = 1
+      const send = (method: string, params: unknown) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          const id = next++
+          waiters.set(id, resolve)
+          router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+        })
+
+      await send('initialize', { protocolVersion: 1 })
+      const opened = await send('session/new', { cwd: dir, mcpServers: [] })
+      const { pid, grandchildPid } = opened.result as { pid: number; grandchildPid: number }
+      expect(pid).toBeGreaterThan(0)
+      expect(grandchildPid).toBeGreaterThan(0)
+
+      // Deleting the session ends the hung child via endChildAndWait -> killChild -> killPosixTree.
+      const deleted = await send('session/delete', { sessionId: 'hung-1' })
+      expect(deleted.error).toBeUndefined()
+
+      const isAlive = (targetPid: number): boolean => {
+        try {
+          process.kill(targetPid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      const deadline = Date.now() + 4_000
+      while (Date.now() < deadline && (isAlive(pid) || isAlive(grandchildPid))) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      try {
+        expect(isAlive(pid)).toBe(false)
+        expect(isAlive(grandchildPid)).toBe(false)
+      } finally {
+        for (const leftover of [grandchildPid, pid]) {
+          try {
+            process.kill(leftover, 'SIGKILL')
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+    },
+    15_000,
+  )
 })

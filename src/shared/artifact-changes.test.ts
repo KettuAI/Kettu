@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   compareVersions,
+  documentParagraphs,
   documentSections,
+  findParagraph,
+  paragraphPlace,
+  paragraphSlug,
   type ComparedVersion,
   type ReadText,
 } from './artifact-changes'
@@ -103,6 +107,13 @@ describe('the changes between two versions', () => {
       { heading: 'Old', slug: 'old', passages: 0 },
     ])
     expect(changes.headings).toEqual(['Plan', 'Risks', 'Old'])
+    // Each passage names its paragraph in the later version; a removed one, the one after it.
+    expect(changes.passages.map((p) => p.paragraph ?? null)).toEqual([
+      { number: 2, slug: 'two-changed' },
+      { number: 4, slug: 'added' },
+      null,
+      null,
+    ])
   })
 
   it("names a deck's slides that differ at their place", async () => {
@@ -134,5 +145,45 @@ describe("a document's sections", () => {
       ['Risks', 'risks-1', 2],
       ['Setext', 'setext', 1],
     ])
+  })
+})
+
+describe("a document's paragraphs", () => {
+  const md =
+    'Lead.\n\n# Plan\n\nOne **bold** step.\n\n- a list\n- of two\n\n---\n\n## Risks\n\nNone.\n\n[x]: https://x.test\n\nLast words here.\n'
+
+  it('are numbered from 1 in each section, headings and link definitions left out', () => {
+    expect(documentParagraphs(md).map((p) => [p.section, p.number, p.slug])).toEqual([
+      [null, 1, 'lead'],
+      ['plan', 1, 'one-bold-step'],
+      ['plan', 2, 'a-list-of-two'],
+      ['plan', 3, null],
+      ['risks', 1, 'none'],
+      ['risks', 2, 'last-words-here'],
+    ])
+  })
+
+  it('keep a slug of their first few words', () => {
+    expect(paragraphSlug('A long line with many more words than kept.')).toBe(
+      'a-long-line-with-many-more',
+    )
+    expect(paragraphSlug('![](images/a.png)')).toBeNull()
+    expect(paragraphSlug('> 计划 **甲**')).toBe('计划-甲')
+  })
+
+  it('are found again by their words first, then by their number', () => {
+    const paragraphs = documentParagraphs(md)
+    const at = (section: string, number: number, slug: string | null) =>
+      findParagraph(paragraphs, section, { number, slug })
+    expect(at('plan', 1, 'a-list-of-two')).toMatchObject({ number: 2 })
+    expect(at('plan', 3, 'gone')).toMatchObject({ number: 3 })
+    expect(at('plan', 9, 'gone')).toBeNull()
+    expect(at('nowhere', 1, null)).toBeNull()
+    expect(paragraphPlace(paragraphs[1]!)).toEqual({
+      kind: 'section',
+      slug: 'plan',
+      paragraph: { number: 1, slug: 'one-bold-step' },
+    })
+    expect(paragraphPlace(paragraphs[0]!)).toBeNull()
   })
 })

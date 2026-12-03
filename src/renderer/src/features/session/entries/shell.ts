@@ -1,7 +1,104 @@
 // What a command block shows of a shell's output.
 
 import type { HarnessId } from '@shared/agents'
-import type { ToolEntry } from '@shared/thread'
+import type { AnyToolContent, ToolEntry } from '@shared/thread'
+
+const FENCED = /^(`{3,})[^\n`]*\n(?:([\s\S]*?)\n)?\1$/
+
+function toLf(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
+/**
+ * The text inside a single fenced code block, or null when the text is not one fenced block.
+ * An inner line starting with a fence at least as long would have closed the block early, so
+ * multi-block or raw Markdown output stays intact instead of losing outer backticks.
+ */
+function unwrapFencedBlock(text: string): string | null {
+  const match = FENCED.exec(text.trim())
+  if (!match) return null
+  const [, fence, body = ''] = match
+  if (body.split('\n').some((line) => line.trimStart().startsWith(fence!))) return null
+  return body
+}
+
+function normalizeCommandText(command: string): string {
+  return toLf(command)
+    .trim()
+    .replace(/^\$\s+/, '')
+}
+
+/**
+ * Whether a tool content item only echoes the command itself (such as `$ <command>` or
+ * `` `$ <command>` ``), which some ACP agents send ahead of stdout/stderr.
+ */
+export function isCommandEcho(item: AnyToolContent, command: string | null | undefined): boolean {
+  if (item.type !== 'markdown' || !command) return false
+  const cmd = normalizeCommandText(command)
+  if (cmd === '') return false
+  const normalized = toLf(item.markdown)
+  const text = (unwrapFencedBlock(normalized) ?? normalized).trim()
+  if (text === `\`$ ${cmd}\``) return true
+  const prompt = /^\$\s+([\s\S]+)$/.exec(text)
+  if (prompt !== null && prompt[1]!.trim() === cmd) return true
+  const inline = /^(`+)\s*\$\s+([\s\S]+?)\s*\1$/.exec(text)
+  return inline !== null && inline[2]!.trim() === cmd
+}
+
+/** A remaining tool content item paired with its original index in `entry.content`. */
+export interface IndexedToolContent<T extends AnyToolContent = AnyToolContent> {
+  item: T
+  index: number
+}
+
+/**
+ * Splits a command tool's content into merged plain-text output for `ShellBlock` and any
+ * non-text items (diffs, images, links, digests) kept with their original indices.
+ *
+ * Accepts both fenced code blocks and non-fenced plain text, skips standalone `$ <command>`
+ * echoes, and deduplicates equivalent text blocks so command output never falls back to Markdown.
+ */
+export function extractCommandContent<T extends AnyToolContent>(
+  content: readonly T[],
+  command?: string | null,
+): { output: string | null; rest: IndexedToolContent<T>[] } {
+  const parts: string[] = []
+  const seen = new Set<string>()
+  const rest: IndexedToolContent<T>[] = []
+
+  for (let index = 0; index < content.length; index++) {
+    const item = content[index]!
+    if (item.type !== 'markdown') {
+      rest.push({ item, index })
+      continue
+    }
+    if (isCommandEcho(item, command)) continue
+    const normalized = toLf(item.markdown)
+    const unwrapped = unwrapFencedBlock(normalized)
+    const body = unwrapped ?? (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized)
+    if (body.trim() === '') continue
+    const key = body.replace(/\n+$/, '')
+    if (seen.has(key)) continue
+    seen.add(key)
+    parts.push(body)
+  }
+
+  return {
+    output: parts.length > 0 ? parts.join('\n') : null,
+    rest,
+  }
+}
+
+/**
+ * Plain-text output of a command tool, accepting both fenced code blocks and non-fenced plain
+ * text while skipping `$ <command>` echoes and duplicate blocks; null when there is no output.
+ */
+export function commandOutput(
+  content: readonly AnyToolContent[],
+  command?: string | null,
+): string | null {
+  return extractCommandContent(content, command).output
+}
 
 /** A shell block shows this many of the output's last lines until opened. */
 export const SHELL_TAIL = 12

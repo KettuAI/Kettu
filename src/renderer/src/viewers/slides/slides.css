@@ -316,6 +316,25 @@ body:has(.deck-driven) {
   outline-offset: 4px;
 }
 
+/* An agent's words as its call writes them: the new ones tinted, ended by its caret. */
+.slide-writing__new {
+  border-radius: 0.08em;
+  background: var(--artifact-writing-tint);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.slide-writing::after {
+  content: '';
+  display: inline-block;
+  width: 0.06em;
+  min-width: 2px;
+  height: 1em;
+  margin-left: 0.04em;
+  border-radius: 1px;
+  background: var(--artifact-writing);
+  vertical-align: -0.12em;
+}
+
 /* Printing: each slide on a sheet of its own size, which the page's @page sets. */
 .slide-print {
   break-after: page;
@@ -425,4 +444,87 @@ body:has(.deck-driven) {
   left: 0;
   right: 0;
   border-top-width: calc(1px / var(--slide-select-z));
+}
+
+/* The bar over a text or shape selected in Edit, in the frame's own pixels. */
+.slide-fmt {
+  position: fixed;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-popover);
+  font-family: var(--ui-face);
+  white-space: nowrap;
+}
+.slide-fmt__row {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.slide-fmt__btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+.slide-fmt__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.slide-fmt__btn[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.slide-fmt__btn:disabled {
+  opacity: 0.4;
+}
+.slide-fmt__btn:focus-visible,
+.slide-fmt__swatch:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+.slide-fmt__size {
+  min-width: 24px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-feature-settings: 'tnum';
+  text-align: center;
+  color: var(--text-primary);
+}
+.slide-fmt__rule {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--border-default);
+}
+.slide-fmt__swatches {
+  gap: 4px;
+  padding: 2px 3px 3px;
+}
+.slide-fmt__swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.slide-fmt__swatch[aria-pressed='true'] {
+  box-shadow:
+    inset 0 0 0 1px var(--border-default),
+    0 0 0 2px var(--bg-raised),
+    0 0 0 3.5px var(--control-on);
+}
+.slide-fmt__swatch[data-none] {
+  background: linear-gradient(
+    135deg,
+    transparent calc(50% - 0.75px),
+    var(--danger) calc(50% - 0.75px) calc(50% + 0.75px),
+    transparent calc(50% + 0.75px)
+  );
 }

@@ -19,20 +19,37 @@ import {
   DECK_TEXT_CHARS,
   DECK_TRACKED,
   type DeckBox,
+  type DeckEdit,
   type DeckKept,
   type DeckPlace,
   type DeckReport,
   type DeckSaveState,
   type DeckState,
 } from '@shared/artifact-runtime/deck-sheet'
-import { parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
+import type { ContentFile } from '@shared/artifact-runtime/content'
+import { deckImages, parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
 import type { ViewerConfig } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { useSource, type Loaded } from '../common/use-source'
-import { canSet, deckStyle, valueAt, withText, withValue, type TextPath } from './deck'
-import { applyChanges, type DeckChange } from './placement'
+import { canSet, deckStyle, textHolding, valueAt, withText, withValue, type TextPath } from './deck'
+import {
+  base64Of,
+  newElement,
+  newSlide,
+  pictureExtension,
+  withCopy,
+  withElement,
+  withMove,
+  withoutElement,
+  withoutSlide,
+  withSlide,
+  type ElementSeed,
+} from './deck-edits'
+import { FormatBar, type Styled } from './format-bar'
+import { applyChanges, type DeckChange, type Picked } from './placement'
 import { usePlacing } from './placing'
 import { SlideView, type SlideEditing } from './slide'
+import { SlideImages, SlideWriting } from './slide-writing'
 import { Stage } from './stage'
 import { report, type DeckAsk } from './use-drive'
 
@@ -95,6 +112,31 @@ function hasText(deck: Deck, path: TextPath): boolean {
   return (
     Object.hasOwn(at, last) && typeof (at as Record<string | number, unknown>)[last] === 'string'
   )
+}
+
+/** A change to the deck's make-up: the deck it leaves, the pictures it adds, what to select. */
+interface Made {
+  deck: Deck
+  files?: ContentFile[]
+  select?: Picked
+}
+
+/** A picture's size, read from its bytes; null when they are not a picture. */
+async function pictureSize(bytes: Uint8Array): Promise<{ width: number; height: number } | null> {
+  try {
+    const bitmap = await createImageBitmap(new Blob([bytes as BlobPart]))
+    const size = { width: bitmap.width, height: bitmap.height }
+    bitmap.close()
+    return size
+  } catch {
+    return null
+  }
+}
+
+function randomName(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('')
 }
 
 function deckOf(text: string | undefined): Deck | null {
@@ -260,6 +302,133 @@ export function DrivenDeck({
     tell('saved', written.version)
   }, [tell])
 
+  // A change to the deck's make-up waits for what was typed to save, then saves as a version of
+  // its own on the latest deck, which Undo takes back with the rest of the run.
+  const selectRef = useRef<(picked: Picked | null) => void>(() => {})
+  const remake = useCallback(
+    async (make: (deck: Deck) => Made | null): Promise<void> => {
+      const now = run.current
+      const settled = async () => {
+        while (now.busy) await new Promise((done) => setTimeout(done, 40))
+      }
+      await settled()
+      if (now.pending.size > 0) {
+        await save()
+        await settled()
+      }
+      if (now.busy || now.pending.size > 0) return
+      const src = sourceRef.current
+      const base = src.loaded
+      if (!base || src.head === null) return tell('failed')
+      let made: Made | null = null
+      const apply = (text: string): string | null => {
+        const deck = deckOf(text)
+        made = deck ? make(deck) : null
+        return made ? `${JSON.stringify(made.deck, null, 2)}\n` : null
+      }
+      let text = apply(base.text)
+      if (text === null) return
+      now.busy = true
+      tell('saving')
+      let written = await src.write(src.head, text, (made as Made | null)?.files)
+      if (!written.ok && written.code === 'conflict') {
+        const latest = await sourceRef.current.latest()
+        text = latest ? apply(latest.text) : null
+        written =
+          latest && text !== null
+            ? await sourceRef.current.write(latest.version, text, (made as Made | null)?.files)
+            : { ok: false, code: 'conflict' }
+      }
+      now.busy = false
+      if (!written.ok) {
+        return tell(
+          written.code === 'invalid'
+            ? 'refused'
+            : written.code === 'conflict'
+              ? 'conflict'
+              : 'failed',
+        )
+      }
+      now.before ??= base
+      now.last = written.version
+      setMoved([])
+      setPreview(null)
+      tell('saved', written.version)
+      const select = (made as Made | null)?.select
+      if (select) selectRef.current(select)
+    },
+    [save, tell],
+  )
+
+  const placeOn = useCallback(
+    (index: number, seed: ElementSeed) =>
+      remake((deck) => {
+        const added = withElement(deck, index, newElement(deck, seed))
+        return added && { deck: added.deck, select: { kind: 'element', index: added.element } }
+      }),
+    [remake],
+  )
+
+  const onEdit = useCallback(
+    async (edit: DeckEdit): Promise<void> => {
+      switch (edit.op) {
+        case 'insert': {
+          const seed: ElementSeed =
+            edit.insert === 'text'
+              ? { type: 'text', text: t('slides.newText') }
+              : edit.insert === 'table'
+                ? { type: 'table' }
+                : { type: 'shape', shape: edit.insert }
+          return placeOn(edit.slide - 1, seed)
+        }
+        case 'picture': {
+          const extension = pictureExtension(edit.bytes)
+          const size = extension ? await pictureSize(edit.bytes) : null
+          if (!extension || !size) return tell('refused')
+          const data = base64Of(edit.bytes)
+          return remake((deck) => {
+            let path = `images/picture-${randomName()}.${extension}`
+            while (deckImages(deck).includes(path))
+              path = `images/picture-${randomName()}.${extension}`
+            const added = withElement(
+              deck,
+              edit.slide - 1,
+              newElement(deck, { type: 'image', image: path, ...size }),
+            )
+            return (
+              added && {
+                deck: added.deck,
+                files: [{ path, data }],
+                select: { kind: 'element', index: added.element },
+              }
+            )
+          })
+        }
+        case 'add-slide':
+          return remake((deck) => {
+            const next = withSlide(deck, edit.after - 1, newSlide(deck, t('slides.newTitle')))
+            return next && { deck: next }
+          })
+        case 'copy-slide':
+          return remake((deck) => {
+            const next = withCopy(deck, edit.slide - 1)
+            return next && { deck: next }
+          })
+        case 'remove-slide':
+          return remake((deck) => {
+            const next = withoutSlide(deck, edit.slide - 1)
+            return next && { deck: next }
+          })
+        case 'move-slide':
+          return remake((deck) => {
+            const next = withMove(deck, edit.slide - 1, edit.to - 1)
+            return next === deck ? null : { deck: next }
+          })
+      }
+    },
+    [remake, placeOn, tell, t],
+  )
+
   const typed = useCallback(
     (path: TextPath, value: unknown, at: 'input' | 'leave') => {
       const now = run.current
@@ -280,9 +449,12 @@ export function DrivenDeck({
     asksRef.current = (ask) => {
       if (ask.do === 'notes') typed(['slides', ask.slide - 1, 'notes'], ask.text, 'input')
       else if (ask.do === 'undo') void undo()
-      else void save()
+      else if (ask.do === 'edit') {
+        // Only the latest version, in Edit, takes a change.
+        if (mode === 'edit' && sourceRef.current.head === version) void onEdit(ask.edit)
+      } else void save()
     }
-  }, [asksRef, undo, save, typed])
+  }, [asksRef, undo, save, typed, onEdit, mode, version])
 
   // Leaving Edit saves what was typed; a run of saves ends with it.
   useEffect(() => {
@@ -324,13 +496,21 @@ export function DrivenDeck({
       if (waiting.length !== moved.length) setMoved(waiting)
     }
   }
-  const shownDeck = useMemo(() => {
-    if (!deck) return deck
+  // An agent's words so far stand in the place of the words they replace.
+  const writing = state.writing ?? null
+  const [shownDeck, written] = useMemo(() => {
+    if (!deck) return [deck, null] as const
     let next = moved.length > 0 ? applyChanges(deck, moved) : deck
     for (const { path, text } of shownKept ?? [])
       if (hasText(next, path)) next = withText(next, path, text)
-    return next
-  }, [deck, shownKept, moved])
+    const at = writing ? textHolding(next, index, writing.from) : null
+    if (!at || !writing) return [next, null] as const
+    const was = valueAt(next, at) as string
+    next = withText(next, at, was.replace(writing.from, writing.to))
+    let kept = 0
+    while (kept < writing.from.length && writing.from[kept] === writing.to[kept]) kept++
+    return [next, { path: at, words: writing.to, kept }] as const
+  }, [deck, shownKept, moved, writing, index])
 
   const editing = useMemo<SlideEditing | null>(
     () =>
@@ -352,11 +532,17 @@ export function DrivenDeck({
     const places: DeckPlace[] = []
     const taken = new Map<Element, string>()
     for (const track of state.track.slice(0, DECK_TRACKED)) {
-      const found = elements.find(
-        (el) =>
-          !taken.has(el) &&
-          el.tagName.toLowerCase() === track.tag &&
-          wordsOf(el).startsWith(track.text),
+      // `*` is an agent's element, of any tag, whose words hold the text, or the words it is
+      // writing there now.
+      const writes = track.tag === '*' && writing ? writing.to.slice(0, DECK_TEXT_CHARS) : ''
+      const found = elements.find((el) =>
+        taken.has(el)
+          ? false
+          : track.tag === '*'
+            ? wordsOf(el).includes(track.text) ||
+              track.text.startsWith(wordsOf(el) || '\u0000') ||
+              (writes !== '' && wordsOf(el).includes(writes))
+            : el.tagName.toLowerCase() === track.tag && wordsOf(el).startsWith(track.text),
       )
       if (!found) continue
       taken.set(found, track.key)
@@ -370,7 +556,7 @@ export function DrivenDeck({
     if (json === lastLayout.current) return
     lastLayout.current = json
     report(layout)
-  }, [deck, state.track, state.focus, version, index, size.width])
+  }, [deck, state.track, state.focus, writing, version, index, size.width])
   const frame = useRef(0)
   useLayoutEffect(() => {
     cancelAnimationFrame(frame.current)
@@ -417,8 +603,60 @@ export function DrivenDeck({
       }
       typed(last.path, last.value, rest ? 'input' : 'leave')
     },
+    onRemove: (element) =>
+      void remake((deck) => {
+        const next = withoutElement(deck, index, element)
+        return next === deck ? null : { deck: next }
+      }),
+  })
+  useEffect(() => {
+    selectRef.current = placing.select
   })
 
+  // Where the slide lies in the frame, for the bar over what is selected on it.
+  const [slideAt, setSlideAt] = useState<{
+    left: number
+    top: number
+    z: number
+    width: number
+    height: number
+  } | null>(null)
+  const selected = placing.selected
+  useLayoutEffect(() => {
+    const el = placeRef.current
+    const frame = slideRef.current
+    if (!el || !frame || !selected) return setSlideAt((was) => (was === null ? was : null))
+    const read = () => {
+      const rect = el.getBoundingClientRect()
+      const next = {
+        left: rect.left,
+        top: rect.top,
+        z: rect.width / size.width || 1,
+        width: frame.clientWidth,
+        height: frame.clientHeight,
+      }
+      setSlideAt((was) =>
+        was && (Object.keys(next) as (keyof typeof next)[]).every((k) => was[k] === next[k])
+          ? was
+          : next,
+      )
+    }
+    read()
+    const observer = new ResizeObserver(read)
+    observer.observe(frame)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [selected, size.width])
+
+  // The page is served under the version it was opened at; a picture of a later one is read from
+  // that version's folder beside it.
+  const imageOf = useCallback(
+    (path: string): string =>
+      version === config.version
+        ? path
+        : `../${version}/${path.split('/').map(encodeURIComponent).join('/')}`,
+    [version, config.version],
+  )
   if (source.failed || (source.loaded && !deck)) {
     return (
       <Empty className="h-full">
@@ -462,15 +700,48 @@ export function DrivenDeck({
           onPointerUp={placing.onPointerUp}
           onPointerCancel={placing.onPointerUp}
         >
-          <SlideView
-            slide={preview?.index === index ? preview.slide : shownSlide!}
-            index={index}
-            editing={editing}
-            label={t('slides.slide', { number: index + 1 })}
-          />
+          <SlideImages.Provider value={imageOf}>
+            <SlideWriting.Provider value={written}>
+              <SlideView
+                slide={preview?.index === index ? preview.slide : shownSlide!}
+                index={index}
+                editing={editing}
+                label={t('slides.slide', { number: index + 1 })}
+              />
+            </SlideWriting.Provider>
+          </SlideImages.Provider>
           {placing.overlay}
         </div>
       </Stage>
+      {(() => {
+        if (!selected || !slideAt || selected.picked.kind !== 'element') return null
+        const at = selected.picked.index
+        const element = (preview?.index === index ? preview.slide : shownSlide)?.elements?.[at]
+        if (element?.type !== 'text' && element?.type !== 'shape') return null
+        const { box } = selected
+        return (
+          <FormatBar
+            element={element as Styled}
+            theme={deck.theme ?? 'light'}
+            box={{
+              left: slideAt.left + box.x * slideAt.z,
+              top: slideAt.top + box.y * slideAt.z,
+              width: box.w * slideAt.z,
+              height: box.h * slideAt.z,
+            }}
+            bounds={{ width: slideAt.width, height: slideAt.height }}
+            onStyle={({ key, value }) =>
+              typed(['slides', index, 'elements', at, key], value, 'leave')
+            }
+            onRemove={() =>
+              void remake((d) => {
+                const next = withoutElement(d, index, at)
+                return next === d ? null : { deck: next }
+              })
+            }
+          />
+        )
+      })()}
     </main>
   )
 }

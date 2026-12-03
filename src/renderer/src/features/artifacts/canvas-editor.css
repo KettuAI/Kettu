@@ -9,9 +9,9 @@
   /* The viewer area's rounded lower corners, which the canvas fills. */
   border-radius: inherit;
   /* The dot grid, which the camera moves and spaces as it pans and zooms. */
-  background-color: var(--bg-sidebar);
-  background-image: radial-gradient(circle at 1px 1px, var(--canvas-dot) 0.7px, transparent 1.05px);
-  background-size: var(--ce-dots, 20px) var(--ce-dots, 20px);
+  background-color: var(--canvas-stage);
+  background-image: radial-gradient(circle at 1px 1px, var(--canvas-dot) 1.25px, transparent 1.6px);
+  background-size: var(--ce-dots, 22px) var(--ce-dots, 22px);
   background-position: var(--ce-dots-x, 0) var(--ce-dots-y, 0);
 }
 .k-ce__stage {
@@ -33,15 +33,25 @@
   inset: 0;
 }
 
-/* Frames and their labels. */
+/* Frames and their labels: a hairline and a soft lift, no card around a frame. */
 .k-ce-page {
   position: absolute;
   overflow: hidden;
-  border-radius: calc(4px * var(--unscale));
+  border-radius: calc(3px * var(--unscale));
   background: var(--canvas);
+  box-shadow: var(--canvas-frame-shadow);
+}
+/* Shadows here are drawn in the scaled layer, so their screen size follows the zoom: that keeps
+   the lift in proportion to the frame, while the edges below keep their screen width. */
+.k-ce-page[data-hover] {
   box-shadow:
-    0 0 0 calc(0.5px * var(--unscale)) var(--border-default),
-    0 calc(1px * var(--unscale)) calc(3px * var(--unscale)) var(--border-subtle);
+    0 0 0 calc(1.5px * var(--unscale)) color-mix(in srgb, var(--control-on) 55%, transparent),
+    var(--canvas-frame-shadow);
+}
+.k-ce-page[data-changed] {
+  box-shadow:
+    0 0 0 calc(1.5px * var(--unscale)) color-mix(in srgb, var(--control-on) 45%, transparent),
+    var(--canvas-frame-shadow);
 }
 /* A live frame still loading: the idle ground with the band crossing it. */
 .k-ce-page__wait {
@@ -84,26 +94,121 @@
   position: absolute;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--unscale));
+  gap: calc(8px * var(--unscale));
   height: calc(20px * var(--unscale));
   font-size: calc(12px * var(--unscale));
-  color: var(--text-tertiary);
+  font-weight: 500;
+  color: var(--text-secondary);
   white-space: nowrap;
 }
+.k-ce-label__size {
+  flex: none;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+/* Changed in this version: a blue dot and the version, at the row's end. */
+.k-ce-label__changed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(5px * var(--unscale));
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--control-on);
+}
+.k-ce-label__changed::before {
+  content: '';
+  width: calc(6px * var(--unscale));
+  height: calc(6px * var(--unscale));
+  border-radius: 999px;
+  background: var(--control-on);
+}
+.k-ce-label__mark {
+  margin-left: auto;
+}
+.k-ce-label__mark ~ .k-ce-label__changed,
+.k-ce-label__mark ~ .k-ce-acts {
+  margin-left: 0;
+}
+/* The actions of a frame selected alone, at its name row's end. */
+.k-ce-acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(1px * var(--unscale));
+  margin-left: auto;
+  margin-bottom: calc(-4px * var(--unscale));
+  pointer-events: auto;
+  animation: k-ce-bar-in var(--duration-card-in) var(--ease-out-quint) both;
+}
+.k-ce-acts__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5px * var(--unscale));
+  min-width: calc(22px * var(--unscale));
+  height: calc(22px * var(--unscale));
+  padding: 0 calc(4px * var(--unscale));
+  border-radius: calc(6px * var(--unscale));
+  font-size: calc(12px * var(--unscale));
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-ce-acts__btn svg {
+  width: calc(14px * var(--unscale));
+  height: calc(14px * var(--unscale));
+}
+.k-ce-acts__btn:hover,
+.k-ce-acts__btn[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-ce-acts__btn[data-primary] {
+  margin-right: calc(3px * var(--unscale));
+  padding: 0 calc(3px * var(--unscale)) 0 calc(7px * var(--unscale));
+  background: color-mix(in srgb, var(--control-on) 9%, transparent);
+  color: var(--control-on);
+}
+.k-ce-acts__btn[data-primary]:hover {
+  background: color-mix(in srgb, var(--control-on) 15%, transparent);
+  color: var(--control-on);
+}
+.k-ce-acts__btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.k-ce-acts__kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(16px * var(--unscale));
+  height: calc(15px * var(--unscale));
+  padding: 0 calc(2px * var(--unscale));
+  border-radius: calc(4px * var(--unscale));
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+  font-family: inherit;
+  font-size: calc(11px * var(--unscale));
+  color: var(--control-on);
+}
 .k-ce-label__name {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.k-ce-label[data-selected] .k-ce-label__name {
+.k-ce-label[data-selected] {
   color: var(--control-on);
 }
 
-/* The selection and the bar above it. */
+/* The selection, over the frame's own edge. */
 .k-ce-sel {
   position: absolute;
-  box-shadow: 0 0 0 calc(1.5px * var(--unscale)) var(--control-on);
+  box-shadow:
+    0 0 0 calc(2px * var(--unscale)) var(--control-on),
+    var(--canvas-frame-lift);
   border-radius: calc(3px * var(--unscale));
 }
 
@@ -522,16 +627,68 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 6px 10px;
+  padding: 0 6px 30px;
+  /* The list fades out at its foot, where more rows wait; the last row clears it at the end. */
+  mask-image: linear-gradient(var(--text-primary) calc(100% - 36px), transparent);
+}
+.k-pages__tree .ui-tvc {
+  --ui-tvc-h: 30px;
+}
+.k-pages__tree .ui-tvc__item[aria-expanded] > .ui-tvc__row .ui-tvc__label {
+  font-weight: 500;
+}
+/* A page's own number, before a name that holds none. */
+.k-pages__idx {
+  min-width: 14px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+/* A frame's picture in its row, in place of an icon. */
+.k-pages__tree .ui-tvc__icon:has(> .k-pages__th) {
+  width: 22px;
+  height: 14px;
+  margin-inline-end: 6px;
+  overflow: visible;
+}
+.k-pages__th {
+  display: block;
+  width: 22px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--canvas);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+.k-pages__th .k-ce-thumb__img {
+  object-position: top left;
 }
 .k-pages__meta {
-  font-size: 11.5px;
+  min-width: 14px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: var(--faint);
+  text-align: right;
+  color: var(--text-tertiary);
 }
 .k-pages__marks {
   display: inline-flex;
+  align-items: center;
   gap: 4px;
+}
+.k-pages__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--control-on);
+}
+.k-pages__cm {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
 }
 .k-pages__mark {
   display: inline-flex;
@@ -600,6 +757,7 @@
   .k-ce-page,
   .k-ce-label,
   .k-ce-fbar,
+  .k-ce-acts,
   .k-ce[data-phase] .k-ce__layer {
     animation: none !important;
     transition: none !important;
@@ -608,6 +766,7 @@
 :root[data-reduce-motion='always'] .k-ce-page,
 :root[data-reduce-motion='always'] .k-ce-label,
 :root[data-reduce-motion='always'] .k-ce-fbar,
+:root[data-reduce-motion='always'] .k-ce-acts,
 :root[data-reduce-motion='always'] .k-ce[data-phase] .k-ce__layer {
   animation: none !important;
   transition: none !important;
@@ -642,14 +801,30 @@
   animation: none;
 }
 
-/* An agent writing a frame: its edge and its tag in the one orange. */
-.k-ce-label__writer {
+/* An agent writing a frame: its flag hangs on the frame's top right edge, after the label's marks,
+   at the screen's size; it shows even where the frame is too narrow for its name. */
+.k-ce-label > .k-ce-label__flag {
+  position: relative;
+  align-self: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0 -2px -3px auto;
+  gap: 5px;
+  border-radius: 6px 6px 0 0;
+  box-shadow: none;
+  visibility: visible;
+  zoom: var(--unscale);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-ce-label > .k-ce-label__mark ~ .k-ce-label__flag,
+.k-ce-label > .k-ce-label__changed ~ .k-ce-label__flag,
+.k-ce-label > .k-ce-acts ~ .k-ce-label__flag {
+  margin-left: 0;
+}
+.k-ce-label__flag .k-agf-mark :is(svg, img) {
   flex: none;
-  height: calc(18px * var(--unscale));
-  padding: 0 calc(6px * var(--unscale)) 0 calc(4px * var(--unscale));
-  border-radius: calc(5px * var(--unscale));
-  font-size: calc(11px * var(--unscale));
-  gap: calc(3px * var(--unscale));
 }
 /* A frame that cannot show: its words at the screen's size over its place, or only the mark. */
 .k-ce-fault {

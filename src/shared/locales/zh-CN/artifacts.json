@@ -130,7 +130,7 @@
     "daysLeft_other": "剩 {{count}} 天",
     "daysToRestore_other": "还能恢复 {{count}} 天",
     "restored": "已恢复",
-    "writing": "正在写入…",
+    "writing": "正在写入",
     "deleted": "已删除",
     "erased": "已永久删除",
     "access": {
@@ -233,7 +233,6 @@
       "publish": "发布后打开"
     },
     "backToLatest": "回到最新",
-    "showPages": "显示所有页面",
     "chat": "对话",
     "modes": {
       "label": "模式",
@@ -266,6 +265,16 @@
       "openSession": "打开会话",
       "tag": "{{agent}} · 正在写",
       "row": "正在写…"
+    },
+    "follow": {
+      "writing": "{{agent}} 正在写",
+      "writingIn": "{{agent}} 正在写 <b>{{place}}</b>",
+      "writingOn": "{{agent}} 正在写 <b>{{place}}</b>",
+      "follow": "跟随",
+      "following": "正在跟随 <b>{{agent}}</b>",
+      "stop": "停止",
+      "filling": "{{agent}} 正在填写 <b>{{range}}</b>",
+      "slide": "第 {{number}} 张"
     },
     "failed": {
       "canvas": "打不开这个画布",
@@ -339,6 +348,12 @@
     "changedIn": "v{{version}} {{changes}}",
     "changedSince": "自 v{{version}} 以来{{changes}}",
     "changedShort": "{{count}} 处改动",
+    "cellsShort_other": "{{count}} 个单元格",
+    "sinceVersion": "自 v{{version}} 以来",
+    "fromTo": "v{{from}} → v{{to}}",
+    "cellEmpty": "空",
+    "cellBy": "{{name}} · v{{version}}",
+    "cellIn": "v{{version}}",
     "ask": "问 {{agent}}",
     "width": {
       "label": "页面宽度",
@@ -402,7 +417,15 @@
     "merge": "合并单元格",
     "sort": "排序",
     "sortAsc": "升序排序",
-    "sortDesc": "降序排序"
+    "sortDesc": "降序排序",
+    "chart": {
+      "label": "图表",
+      "chart-column": "柱形图",
+      "chart-bar": "条形图",
+      "chart-line": "折线图",
+      "chart-area": "面积图",
+      "chart-pie": "饼图"
+    }
   },
   "canvas": {
     "role": "画布",
@@ -437,7 +460,8 @@
     "fold": "收起你的修改",
     "showRun_other": "展开这 {{count}} 处改动",
     "restoreNote": "恢复会把之前的版本再写成最新的一版，中间的都还在。",
-    "restored": "已把 v{{version}} 恢复为 v{{made}}"
+    "restored": "已把 v{{version}} 恢复为 v{{made}}",
+    "converted": "已转换成页面"
   },
   "share": {
     "open": "分享",
@@ -842,7 +866,7 @@
   },
   "pages": {
     "title": "页面",
-    "heading": "{{pages}} 个页面 · {{frames}}",
+    "heading": "{{pages}} · {{frames}}",
     "frames": "{{count}} 个画框",
     "search": "查找画框",
     "find": "查找画框…",
@@ -855,7 +879,15 @@
     "frames_one": "{{count}} 个画框",
     "noMatch": "没有与“{{query}}”匹配的画面",
     "noChanged": "这个版本没有改动画面",
-    "noComments": "没有画面有评论"
+    "noComments": "没有画面有评论",
+    "chipTotal_other": "{{count}} 个页面",
+    "chipTotal_one": "{{count}} 个页面",
+    "chipPlace": "{{at}}/{{count}}",
+    "chipLabel": "页面 {{page}}，{{where}}",
+    "converted": "已转换成页面。",
+    "convertedText": "{{pages}}、{{frames}}，里面的内容没有改动。",
+    "undoConvert": "撤销",
+    "closeNote": "关闭"
   },
   "frame": {
     "open": "打开",
@@ -864,7 +896,10 @@
     "count": "{{count}} 个画框",
     "back": "返回页面",
     "backShort": "返回",
-    "count_one": "{{count}} 个画框"
+    "count_one": "{{count}} 个画框",
+    "copyLink": "复制链接",
+    "linkCopied": "已复制 {{name}} 的链接",
+    "more": "{{name}} 的更多操作"
   },
   "reading": {
     "fit": {
@@ -940,7 +975,8 @@
       "link": "链接"
     },
     "byline": {
-      "you": "你"
+      "you": "你",
+      "synced": "同步到 {{path}}"
     },
     "export": {
       "button": "导出",
@@ -965,8 +1001,25 @@
     "next": "下一页",
     "previousNamed": "上一页：{{name}}",
     "nextNamed": "下一页：{{name}}",
-    "noChanged": "这一版没有改动的幻灯片",
-    "noComments": "还没有幻灯片有评论"
+    "edit": {
+      "add": "新建幻灯片",
+      "addShort": "新建幻灯片",
+      "copy": "复制",
+      "up": "上移",
+      "down": "下移",
+      "remove": "删除幻灯片",
+      "text": "文本框",
+      "picture": "图片",
+      "shape": "形状",
+      "table": "表格",
+      "shapes": {
+        "rect": "矩形",
+        "round-rect": "圆角矩形",
+        "ellipse": "椭圆",
+        "line": "直线"
+      },
+      "pictureTooLarge": "这张图片超过 5 MB，请换一张小一些的。"
+    }
   },
   "send": {
     "to": "发给",
@@ -1068,5 +1121,48 @@
       "attach": "附上 {{count}} 个",
       "attachNone": "附上"
     }
+  },
+  "saveToProject": {
+    "menu": "存到项目…",
+    "title": "存到项目",
+    "description": "以 Markdown 存进 {{project}}，图片放在旁边的 images 文件夹里。",
+    "path": "项目里的文件",
+    "pictures": "相对项目的路径，以 .md 结尾。",
+    "invalid": "请用项目里的路径，并以 .md 结尾。",
+    "taken": "{{path}} 已经存在。再点一次替换它。",
+    "sync": "保持同步",
+    "syncDescription": "这份文档之后的每个版本都写回这个文件。",
+    "save": "保存",
+    "replace": "替换",
+    "saved": "已存到 {{path}}",
+    "syncing": "已存到 {{path}}，保持同步",
+    "syncedTo": "同步到 {{path}}",
+    "syncedDescription": "新版本都写到这里",
+    "stop": "停止同步",
+    "stopped": "{{path}} 不再同步"
+  },
+  "saveBack": {
+    "menu": "存回 {{file}}",
+    "sync": "保持文件同步",
+    "title": "存回 {{file}}？",
+    "description": "用版本 {{version}} 替换项目里的 {{path}}。",
+    "changes": "文件会有哪些变化",
+    "lost": {
+      "docx": "文件按这份文档的标题、列表、表格、图片和脚注重新写出。原文件里的 Word 样式、字体、颜色、页面版式、页眉页脚、批注和修订都不保留。",
+      "pptx": "文件按这份幻灯片重新写出。原文件里的动画、切换、母版和版式不保留，导入时转成图片的内容仍是图片。",
+      "xlsx": "文件按这份表格的值、公式、样式、合并、列宽、冻结、筛选和图表重新写出。原文件里的图片、数据透视表、数据验证、条件格式、宏，以及 Kettu 读不了的图表都不保留。",
+      "csv": "只写第一个工作表，而且只写值：公式存成计算结果，样式不保留。"
+    },
+    "dontAsk": "这个文件不再询问",
+    "replace": "替换文件",
+    "changedTitle": "{{file}} 在 Kettu 之外被改过",
+    "changedDescription": "Kettu 打开它或上次存回之后，它又被改过。用版本 {{version}} 替换会丢掉那些修改。",
+    "replaceAnyway": "仍然替换",
+    "saved": "已存到 {{path}}",
+    "syncing": "已存到 {{path}}，保持同步",
+    "stopped": "{{path}} 不再同步",
+    "syncStopped": "{{file}} 在 Kettu 之外被改过，已停止同步",
+    "syncStoppedDescription": "重新存回之前，新版本不会写进这个文件。",
+    "stoppedChanged": "已停止：文件在 Kettu 之外被改过"
   }
 }

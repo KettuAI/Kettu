@@ -1,6 +1,7 @@
 // The writes Kettu makes to a typed artifact itself: the user's edits in its viewer, and the move
 // of its content to a newer format when it is opened.
 
+import { isImagePath } from '@shared/artifact-document'
 import { INLINE_FILE_BYTES, VERSION_BYTES } from '@shared/artifact-files'
 import { compareDecks, compareDocuments } from '@shared/artifact-changes'
 import type { ArtifactPiece } from '@shared/artifacts'
@@ -31,14 +32,23 @@ function utf8(bytes: Uint8Array): string | null {
   }
 }
 
+/** The most pictures one of the user's writes adds. */
+export const CONTENT_WRITE_FILES = 8
+
 /**
  * The user's new content text, as a new version from `baseVersion`, which must be the latest; the
- * pictures stay as they are. Checked against the version's format, which it keeps.
+ * pictures stay as they are, and `files` adds new ones under images/, as a picture the user put on
+ * a slide. Checked against the version's format, which it keeps.
  */
 export async function writeContent(
   store: ArtifactStore,
   types: ArtifactTypes,
-  input: { id: string; baseVersion: number; text: string },
+  input: {
+    id: string
+    baseVersion: number
+    text: string
+    files?: readonly { path: string; data: Uint8Array }[]
+  },
 ): Promise<{ version: number }> {
   const base = await store.get(input.id)
   const type = base.type
@@ -54,14 +64,35 @@ export async function writeContent(
   if (bytes.length > INLINE_FILE_BYTES) {
     throw new ContentWriteError('too_large', `${entry} may be at most 5 MiB`)
   }
+  const added = input.files ?? []
+  if (added.length > CONTENT_WRITE_FILES) {
+    throw new ContentWriteError('invalid', `A write adds at most ${CONTENT_WRITE_FILES} pictures`)
+  }
+  const existing = new Set(base.files.map((file) => file.path))
+  const seen = new Set<string>()
+  for (const file of added) {
+    // Only new pictures: a write never replaces a file a version already holds.
+    if (!isImagePath(file.path) || existing.has(file.path) || seen.has(file.path)) {
+      throw new ContentWriteError('invalid', `${file.path} is not a new picture under images/`)
+    }
+    if (file.data.length > INLINE_FILE_BYTES) {
+      throw new ContentWriteError('too_large', `${file.path} may be at most 5 MiB`)
+    }
+    seen.add(file.path)
+  }
   const total =
-    base.files.reduce((sum, file) => sum + (file.path === entry ? 0 : file.size), 0) + bytes.length
+    base.files.reduce((sum, file) => sum + (file.path === entry ? 0 : file.size), 0) +
+    bytes.length +
+    added.reduce((sum, file) => sum + file.data.length, 0)
   if (total > VERSION_BYTES)
     throw new ContentWriteError('too_large', 'The version would be too large')
   types.check(type, {
-    paths: new Set([...base.files.map((file) => file.path), entry]),
+    paths: new Set([...existing, entry, ...seen]),
     entry: input.text,
-    changed: new Map([[entry, bytes]]),
+    changed: new Map<string, Uint8Array>([
+      [entry, bytes],
+      ...added.map((file) => [file.path, file.data] as const),
+    ]),
   })
   if (store.held(input.id).length > 0) {
     const file = base.files.find((f) => f.path === entry)
@@ -71,7 +102,10 @@ export async function writeContent(
   return store.write({
     id: input.id,
     baseVersion: input.baseVersion,
-    changes: [{ path: entry, data: bytes }],
+    changes: [
+      { path: entry, data: bytes },
+      ...added.map((file) => ({ path: file.path, data: file.data })),
+    ],
     pages: 1,
     author: null,
     note: null,

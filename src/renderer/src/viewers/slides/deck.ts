@@ -29,6 +29,20 @@ export function withValue(deck: Deck, path: TextPath, value: unknown): Deck {
   return copy as unknown as Deck
 }
 
+/** The path to the first text of a slide that holds `words`, or null when none does. */
+export function textHolding(deck: Deck, slide: number, words: string): TextPath | null {
+  const walk = (value: unknown, path: TextPath): TextPath | null => {
+    if (typeof value === 'string') return value.includes(words) ? path : null
+    if (typeof value !== 'object' || value === null) return null
+    for (const [key, child] of Object.entries(value)) {
+      const found = walk(child, [...path, Array.isArray(value) ? Number(key) : key])
+      if (found) return found
+    }
+    return null
+  }
+  return words ? walk(deck.slides[slide], ['slides', slide]) : null
+}
+
 /** The deck with the text at `path` replaced. */
 export function withText(deck: Deck, path: TextPath, text: string): Deck {
   return withValue(deck, path, text)

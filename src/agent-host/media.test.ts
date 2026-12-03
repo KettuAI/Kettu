@@ -179,6 +179,7 @@ describe('documents', () => {
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const XLS = 'application/vnd.ms-excel'
+const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 const OLE2 = Buffer.concat([
   Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
   Buffer.alloc(512),
@@ -225,6 +226,12 @@ describe('Word and Excel documents', () => {
     const sheet = await zip({ '[Content_Types].xml': '<Types/>', 'xl/workbook.xml': '<wb/>' })
     await put('report.docx', word)
     await put('numbers.xlsx', sheet)
+    await put(
+      'deck.pptx',
+      await zip({ '[Content_Types].xml': '<Types/>', 'ppt/presentation.xml': '<p/>' }),
+    )
+    await put('fake.pptx', 'just text, not a deck')
+    await put('other.pptx', await zip({ 'word/document.xml': '<w/>' }))
     await put('old.xls', OLE2)
     await put('protected.docx', OLE2)
     await put('protected.xlsx', OLE2)
@@ -263,7 +270,11 @@ describe('Word and Excel documents', () => {
       kind: 'document',
       mimeType: XLS,
     })
-    expect(granted).toEqual([DOCX, XLSX, XLS])
+    expect(await grantFile(path.join(root, 'deck.pptx'), null, true)).toMatchObject({
+      kind: 'document',
+      mimeType: PPTX,
+    })
+    expect(granted).toEqual([DOCX, XLSX, XLS, PPTX])
   })
 
   it('grants a protected file, which is stored as an OLE2 container, as its name says', async () => {
@@ -277,7 +288,7 @@ describe('Word and Excel documents', () => {
   })
 
   it('refuses a name whose bytes are of another kind', async () => {
-    for (const name of ['fake.docx', 'fake.xlsx', 'fake.xls', 'zipped.xls']) {
+    for (const name of ['fake.docx', 'fake.xlsx', 'fake.xls', 'zipped.xls', 'fake.pptx']) {
       expect(await grantFile(path.join(root, name), null, true)).toBeNull()
     }
     expect(granted).toEqual([])
@@ -289,7 +300,7 @@ describe('Word and Excel documents', () => {
   })
 
   it('refuses an archive that holds another kind of file', async () => {
-    for (const name of ['other.docx', 'other.xlsx', 'plain.xlsx']) {
+    for (const name of ['other.docx', 'other.xlsx', 'plain.xlsx', 'other.pptx']) {
       expect(await grantFile(path.join(root, name), null, true)).toBeNull()
     }
   })

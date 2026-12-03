@@ -182,7 +182,7 @@ import {
   sessionMeta,
   type Removal,
 } from './hidden-sessions'
-import { askedCall, mcpNaming, ownCall, type McpNaming } from './kettu-calls'
+import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { ownTitles } from './own-titles'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
@@ -1082,7 +1082,11 @@ export class AcpConnection implements AgentConnection {
           ? fromCodeMode(update)
           : update
     const call = ownCall(shaped, this.naming, ctx)
-    return call ? mapSessionUpdate(call, ctx) : { patches: [], effects: [] }
+    const out = call ? mapSessionUpdate(call, ctx) : { patches: [], effects: [] }
+    const write =
+      this.hooks.agentId === 'fake-agent' && !ctx.replaying ? streamedWrite(update) : null
+    if (write) out.effects.push(write)
+    return out
   }
 
   private agySuggestionOf(sessionId: string): AgySuggestionState {
@@ -1917,12 +1921,21 @@ export class AcpConnection implements AgentConnection {
   private openedAgy(sessionId: string, cwd: string, options: SessionOptions): void {
     if (!this.agy) return
     this.agyOpened.set(sessionId, { cwd, options })
-    if (this.agySkillNames.has(cwd)) return
+    const cached = this.agySkillNames.get(cwd)
+    if (cached) {
+      this.agySkillNames.delete(cwd)
+      this.agySkillNames.set(cwd, cached)
+      return
+    }
     const home = this.hooks.home ?? os.homedir()
     void scanAgySkillsOnDisk(cwd, home)
       .then((entries) => {
         const names = new Set(entries.map((entry) => entry.name))
+        this.agySkillNames.delete(cwd)
         this.agySkillNames.set(cwd, names)
+        while (this.agySkillNames.size > 64) {
+          this.agySkillNames.delete(this.agySkillNames.keys().next().value!)
+        }
         if (names.size === 0 || this.isClosed) return
         for (const [id, raw] of this.agyRawCommands) {
           if (this.agyOpened.get(this.agyRootOf(id))?.cwd !== cwd) continue
@@ -1966,21 +1979,34 @@ export class AcpConnection implements AgentConnection {
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    await this.call(() => this.connection.agent.request(methods.agent.session.close, { sessionId }))
-    this.forgetSession(sessionId)
+    try {
+      await this.call(() =>
+        this.connection.agent.request(methods.agent.session.close, { sessionId }),
+      )
+    } finally {
+      this.forgetSession(sessionId)
+    }
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    await this.call(() =>
-      this.connection.agent.request(methods.agent.session.delete, { sessionId }),
-    )
-    this.forgetSession(sessionId)
+    try {
+      await this.call(() =>
+        this.connection.agent.request(methods.agent.session.delete, { sessionId }),
+      )
+    } finally {
+      this.forgetSession(sessionId)
+    }
   }
 
   private forgetSession(sessionId: string): void {
+    this.pending.delete(sessionId)
     this.prompting.delete(sessionId)
+    this.unprompted.delete(sessionId)
+    this.muted.delete(sessionId)
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
+    this.agyPlans.delete(sessionId)
+    this.agyBuildModes.delete(sessionId)
     this.agyWindows.delete(sessionId)
     this.configQueues.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
@@ -1989,6 +2015,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.delete(sessionId)
     this.agyOpened.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
+    this.agySuppressedMessages.delete(sessionId)
     this.subagentParents.delete(sessionId)
     this.subagents?.forget(sessionId)
     this.agyMetrics?.forget(sessionId)

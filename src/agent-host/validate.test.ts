@@ -49,6 +49,40 @@ describe('createValidators', () => {
     rejects(() => posix['agents.logout']({ agentId: 'unknown-agent' }))
   })
 
+  it('opens only an Office file inside the project, and saves back by id and version', () => {
+    const open = posix['artifacts.openOfficeFile']
+    expect(open({ projectPath: '/p', path: 'finance/budget.xlsx', sync: false })).toEqual({
+      projectPath: '/p',
+      path: 'finance/budget.xlsx',
+      sync: false,
+    })
+    rejects(() => open({ projectPath: '/p', path: '../budget.xlsx', sync: false }))
+    rejects(() => open({ projectPath: '/p', path: '/etc/budget.xlsx', sync: false }))
+    rejects(() => open({ projectPath: '/p', path: 'notes.txt', sync: false }))
+    rejects(() => open({ projectPath: '/p', path: '.git/x.docx', sync: false }))
+    rejects(() => open({ projectPath: '/p', path: 'a.docx' }))
+    const back = posix['artifacts.saveBack']
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(back({ id, version: 2, extra: 1 })).toEqual({ id, version: 2 })
+    expect(back({ id, version: 2, sync: true, ask: false })).toEqual({
+      id,
+      version: 2,
+      sync: true,
+      ask: false,
+    })
+    expect(back({ id, version: 2, replace: true })).toEqual({ id, version: 2, replace: true })
+    rejects(() => back({ id: 'nope', version: 2 }))
+    rejects(() => back({ id, version: 2, ask: 'no' }))
+    rejects(() => back({ id, version: 2, replace: 1 }))
+    const summary = posix['artifacts.officeSummary']
+    expect(summary({ projectPath: '/p', path: 'deck.pptx' })).toEqual({
+      projectPath: '/p',
+      path: 'deck.pptx',
+    })
+    rejects(() => summary({ projectPath: '/p', path: '../deck.pptx' }))
+    rejects(() => summary({ projectPath: '/p', path: 'deck.key' }))
+  })
+
   it('takes nothing for the idle sessions’ rule, which the host decides alone', () => {
     expect(posix['sessions.idleRelease'](undefined)).toBeUndefined()
     expect(posix['sessions.idleRelease']({})).toBeUndefined()
@@ -3446,5 +3480,35 @@ describe('worktree requests', () => {
         registerProject: 'false',
       }),
     )
+  })
+})
+
+describe('artifact export requests', () => {
+  it('takes the sheet a CSV holds, within a workbook', () => {
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(posix['artifacts.export']({ id, version: 2, format: 'csv' })).toEqual({
+      id,
+      version: 2,
+      format: 'csv',
+    })
+    expect(posix['artifacts.export']({ id, version: 2, format: 'csv', sheet: 3 })).toEqual({
+      id,
+      version: 2,
+      format: 'csv',
+      sheet: 3,
+    })
+    for (const sheet of [-1, 1.5, 64, '1', null]) {
+      rejects(() => posix['artifacts.export']({ id, version: 2, format: 'csv', sheet }))
+    }
+    const results = [{ D2: 26500 }, {}]
+    expect(posix['artifacts.export']({ id, version: 2, format: 'xlsx', results })).toEqual({
+      id,
+      version: 2,
+      format: 'xlsx',
+      results,
+    })
+    for (const bad of [{ D2: 1 }, [1], [null], [[]], Array.from({ length: 65 }, () => ({}))]) {
+      rejects(() => posix['artifacts.export']({ id, version: 2, format: 'xlsx', results: bad }))
+    }
   })
 })

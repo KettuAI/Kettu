@@ -66,7 +66,55 @@ export interface WorkbookSheet {
   freeze?: { rows?: number; columns?: number }
   /** Styles over ranges, under each cell's own. */
   formats?: SheetFormat[]
+  /** The filter over a block of rows, its header row first, and what each column keeps. */
+  filter?: SheetFilter
+  /** Charts drawn over the grid from the sheet's own cells. */
+  charts?: SheetChart[]
 }
+
+export const FILTER_OPERATORS = ['=', '!=', '>', '>=', '<', '<='] as const
+export type FilterOperator = (typeof FILTER_OPERATORS)[number]
+
+export interface FilterRule {
+  op: FilterOperator
+  value: string | number
+}
+
+/** What a filtered column keeps: rows whose shown text is one of `values`, or that pass `rules`. */
+export type FilterColumn =
+  { values: string[]; blank?: boolean } | { rules: FilterRule[]; and?: boolean }
+
+export interface SheetFilter {
+  /** The rows it covers, the header row first, as `A1:D20`. */
+  range: string
+  /** By column letters inside the range. */
+  columns?: Record<string, FilterColumn>
+}
+
+export const CHART_TYPES = ['column', 'bar', 'line', 'area', 'pie'] as const
+export type ChartType = (typeof CHART_TYPES)[number]
+
+export interface SheetChart {
+  type: ChartType
+  /**
+   * The cells it reads, as `A1:C7`: with `by` columns (the default) the first row names the series
+   * and the first column the categories; with `by` rows the other way round.
+   */
+  data: string
+  by?: 'columns' | 'rows'
+  title?: string
+  /** The cell its top left corner sits on. */
+  at: string
+  /** Its size in pixels. */
+  width?: number
+  height?: number
+  /** Whether the series' names show; on when it has more than one series, and for a pie. */
+  legend?: boolean
+}
+
+/** A chart's size in pixels when the workbook gives none. */
+export const CHART_WIDTH = 480
+export const CHART_HEIGHT = 288
 
 export interface Workbook {
   title?: string
@@ -92,6 +140,11 @@ export const SHEET_LIMITS = {
   width: 2_000,
   height: 2_000,
   fontSize: 200,
+  charts: 20,
+  chartTitle: 120,
+  chartSize: 2_000,
+  filterValues: 1_000,
+  filterValue: 255,
 } as const
 
 /** The fills the viewer's tools offer, light enough for dark text in either theme. */
@@ -372,7 +425,17 @@ function checkSheet(
   counted: { cells: number },
 ): void {
   if (!isObject(sheet)) return void check.add(`${at} must be an object with a name and cells.`)
-  check.fields(sheet, at, ['name', 'cells', 'columns', 'rows', 'merges', 'freeze', 'formats'])
+  check.fields(sheet, at, [
+    'name',
+    'cells',
+    'columns',
+    'rows',
+    'merges',
+    'freeze',
+    'formats',
+    'filter',
+    'charts',
+  ])
   if (typeof sheet.name !== 'string' || !isSheetName(sheet.name)) {
     check.add(
       `${at}.name must be 1 to ${SHEET_LIMITS.name} characters without [ ] : * ? / \\ and not start or end with '.`,
@@ -469,6 +532,123 @@ function checkSheet(
         check.styleRef(format.style, `${where}.style`, names)
       })
     }
+  }
+  if (sheet.filter !== undefined) checkFilter(check, sheet.filter, `${at}.filter`)
+  if (sheet.charts !== undefined) {
+    if (!Array.isArray(sheet.charts) || sheet.charts.length > SHEET_LIMITS.charts) {
+      check.add(`${at}.charts must be a list of at most ${SHEET_LIMITS.charts} charts.`)
+    } else {
+      sheet.charts.forEach((chart, i) => checkChart(check, chart, `${at}.charts[${i}]`))
+    }
+  }
+}
+
+function checkFilter(check: Check, filter: unknown, at: string): void {
+  if (!isObject(filter)) return void check.add(`${at} must be {range, columns}.`)
+  check.fields(filter, at, ['range', 'columns'])
+  const range = check.range(filter.range, `${at}.range`)
+  if (filter.columns === undefined) return
+  if (!isObject(filter.columns)) return void check.add(`${at}.columns must be by column letters.`)
+  for (const [letters, column] of Object.entries(filter.columns)) {
+    const where = `${at}.columns.${letters}`
+    const col = columnIndex(letters)
+    if (col < 0) {
+      check.add(`${at}.columns has ${letters}, which is not a column.`)
+      continue
+    }
+    if (range && (col < range.c1 || col > range.c2)) {
+      check.add(`${at}.columns has ${letters}, outside ${String(filter.range)}.`)
+      continue
+    }
+    if (!isObject(column)) {
+      check.add(`${where} must be {values} or {rules}.`)
+      continue
+    }
+    if ('values' in column) {
+      check.fields(column, where, ['values', 'blank'])
+      const values = column.values
+      if (
+        !Array.isArray(values) ||
+        values.length > SHEET_LIMITS.filterValues ||
+        !values.every((v) => typeof v === 'string' && v.length <= SHEET_LIMITS.filterValue)
+      ) {
+        check.add(
+          `${where}.values must be a list of at most ${SHEET_LIMITS.filterValues} texts, as the cells show them.`,
+        )
+      }
+      if (column.blank !== undefined && typeof column.blank !== 'boolean') {
+        check.add(`${where}.blank must be true or false.`)
+      }
+    } else if ('rules' in column) {
+      check.fields(column, where, ['rules', 'and'])
+      const rules = column.rules
+      if (!Array.isArray(rules) || rules.length < 1 || rules.length > 2) {
+        check.add(`${where}.rules must be a list of one or two {op, value}.`)
+      } else {
+        rules.forEach((rule, i) => {
+          const there = `${where}.rules[${i}]`
+          if (!isObject(rule)) return void check.add(`${there} must be {op, value}.`)
+          check.fields(rule, there, ['op', 'value'])
+          if (!FILTER_OPERATORS.includes(rule.op as FilterOperator)) {
+            check.add(`${there}.op must be one of ${FILTER_OPERATORS.join(' ')}.`)
+          }
+          const value = rule.value
+          if (
+            !(typeof value === 'number' && Number.isFinite(value)) &&
+            !(typeof value === 'string' && value.length <= SHEET_LIMITS.filterValue)
+          ) {
+            check.add(`${there}.value must be a number or a text.`)
+          }
+        })
+      }
+      if (column.and !== undefined && typeof column.and !== 'boolean') {
+        check.add(`${where}.and must be true or false.`)
+      }
+    } else check.add(`${where} must be {values} or {rules}.`)
+  }
+}
+
+function checkChart(check: Check, chart: unknown, at: string): void {
+  if (!isObject(chart)) return void check.add(`${at} must be {type, data, at}.`)
+  check.fields(chart, at, ['type', 'data', 'by', 'title', 'at', 'width', 'height', 'legend'])
+  if (!CHART_TYPES.includes(chart.type as ChartType)) {
+    check.add(`${at}.type must be one of ${CHART_TYPES.join(', ')}.`)
+  }
+  const data = check.range(chart.data, `${at}.data`)
+  if (data && (data.r1 === data.r2 || data.c1 === data.c2)) {
+    check.add(
+      `${at}.data must hold names and at least one value: two rows and two columns or more.`,
+    )
+  }
+  if (chart.by !== undefined && chart.by !== 'columns' && chart.by !== 'rows') {
+    check.add(`${at}.by must be columns or rows.`)
+  }
+  if (
+    chart.title !== undefined &&
+    (typeof chart.title !== 'string' || chart.title.length > SHEET_LIMITS.chartTitle)
+  ) {
+    check.add(`${at}.title must be text of at most ${SHEET_LIMITS.chartTitle} characters.`)
+  }
+  const corner = typeof chart.at === 'string' ? parseCell(chart.at) : null
+  if (
+    !corner ||
+    chart.at !== (chart.at as string).toUpperCase() ||
+    (chart.at as string).includes('$')
+  ) {
+    check.add(`${at}.at must be a cell such as E2.`)
+  } else if (corner.row >= SHEET_LIMITS.rows || corner.col >= SHEET_LIMITS.columns) {
+    check.add(
+      `${at}.at is past the ${SHEET_LIMITS.rows} rows and ${SHEET_LIMITS.columns} columns a sheet holds.`,
+    )
+  }
+  for (const key of ['width', 'height'] as const) {
+    const n = chart[key]
+    if (n !== undefined && (typeof n !== 'number' || !(n >= 120 && n <= SHEET_LIMITS.chartSize))) {
+      check.add(`${at}.${key} must be from 120 to ${SHEET_LIMITS.chartSize} pixels.`)
+    }
+  }
+  if (chart.legend !== undefined && typeof chart.legend !== 'boolean') {
+    check.add(`${at}.legend must be true or false.`)
   }
 }
 
@@ -841,7 +1021,12 @@ export function groupCells(cells: readonly CellAt[]): { range: CellRange; cells:
 }
 
 function layoutKey(sheet: WorkbookSheet): string {
-  return JSON.stringify([sheet.columns ?? {}, sheet.rows ?? {}, sheet.freeze ?? {}])
+  return JSON.stringify([
+    sheet.columns ?? {},
+    sheet.rows ?? {},
+    sheet.freeze ?? {},
+    sheet.filter ?? {},
+  ])
 }
 
 /**
@@ -887,6 +1072,14 @@ export function compareWorkbooks(before: Workbook, after: Workbook): ChangedRang
       const range = parseRange(merge)
       if (range) changed.push({ row: range.r1, col: range.c1 })
     }
+    const charts = new Set((was.charts ?? []).map((chart) => JSON.stringify(chart)))
+    const chartsNow = new Set((sheet.charts ?? []).map((chart) => JSON.stringify(chart)))
+    for (const chart of [...(sheet.charts ?? []), ...(was.charts ?? [])]) {
+      const key = JSON.stringify(chart)
+      if (charts.has(key) && chartsNow.has(key)) continue
+      const corner = parseCell(chart.at)
+      if (corner) changed.push(corner)
+    }
     const groups = groupCells(changed)
     if (groups.length === 0 && layoutKey(was) !== layoutKey(sheet)) {
       out.push({ sheet: sheet.name, index, range: 'A1', cells: 0 })
@@ -905,4 +1098,232 @@ export function sameWorkbook(a: Workbook, b: Workbook): boolean {
     a.sheets.every((sheet, i) => sheet.name === b.sheets[i]!.name) &&
     compareWorkbooks(a, b).length === 0
   )
+}
+
+// ------------------------------------------------------------------- filters
+
+function ruleHolds(rule: FilterRule, value: CellValue): boolean {
+  const numeric = (v: unknown): number =>
+    typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+  const target = numeric(rule.value)
+  if (!Number.isNaN(target)) {
+    const n = numeric(value)
+    // A number compared with text or an empty cell only ever differs from it.
+    if (Number.isNaN(n)) return rule.op === '!='
+    switch (rule.op) {
+      case '=':
+        return n === target
+      case '!=':
+        return n !== target
+      case '>':
+        return n > target
+      case '>=':
+        return n >= target
+      case '<':
+        return n < target
+      case '<=':
+        return n <= target
+    }
+  }
+  const text = (value === null ? '' : String(value)).toLowerCase()
+  const wanted = String(rule.value).toLowerCase()
+  switch (rule.op) {
+    case '=':
+      return text === wanted
+    case '!=':
+      return text !== wanted
+    case '>':
+      return text > wanted
+    case '>=':
+      return text >= wanted
+    case '<':
+      return text < wanted
+    case '<=':
+      return text <= wanted
+  }
+}
+
+/** Whether a cell's value passes a column's filter. */
+export function filterKeeps(column: FilterColumn, value: CellValue): boolean {
+  const empty = value === null || value === ''
+  if ('values' in column) {
+    if (empty) return column.blank === true
+    const text = value === true ? 'TRUE' : value === false ? 'FALSE' : String(value)
+    return column.values.includes(text)
+  }
+  const results = column.rules.map((rule) => ruleHolds(rule, value))
+  return column.and ? results.every(Boolean) : results.some(Boolean)
+}
+
+/**
+ * The rows, from 0, a sheet's filter hides, by the values its cells hold (a formula's last value);
+ * the header row is never hidden. A list of values names cells by the text they show, which for a
+ * number with a format only a spreadsheet renders, so such a cell is never counted out by it.
+ */
+export function filteredRows(book: Workbook, sheet: WorkbookSheet): number[] {
+  const filter = sheet.filter
+  const range = filter ? parseRange(filter.range) : null
+  const columns = Object.entries(filter?.columns ?? {}).map(
+    ([letters, column]) => [columnIndex(letters), column] as const,
+  )
+  if (!range || columns.length === 0) return []
+  const cells = new Map<string, ResolvedCell>()
+  for (const cell of resolveCells(book, sheet)) cells.set(`${cell.row},${cell.col}`, cell)
+  const keeps = (column: FilterColumn, cell: ResolvedCell | undefined): boolean => {
+    const value = cell?.value ?? null
+    if ('values' in column && typeof value === 'number' && cell?.style.format) return true
+    return filterKeeps(column, value)
+  }
+  const out: number[] = []
+  for (let row = range.r1 + 1; row <= range.r2; row++) {
+    if (!columns.every(([col, column]) => keeps(column, cells.get(`${row},${col}`)))) {
+      out.push(row)
+    }
+  }
+  return out
+}
+
+// ------------------------------------------------------------------- charts
+
+/** Where a chart's names, categories and each series' values lie. */
+export interface ChartParts {
+  categories: CellRange | null
+  series: { name: CellAt; values: CellRange }[]
+}
+
+export function chartParts(chart: SheetChart): ChartParts | null {
+  const data = parseRange(chart.data)
+  if (!data || data.r1 === data.r2 || data.c1 === data.c2) return null
+  if (chart.by === 'rows') {
+    return {
+      categories: { r1: data.r1, c1: data.c1 + 1, r2: data.r1, c2: data.c2 },
+      series: Array.from({ length: data.r2 - data.r1 }, (_, i) => ({
+        name: { row: data.r1 + 1 + i, col: data.c1 },
+        values: { r1: data.r1 + 1 + i, c1: data.c1 + 1, r2: data.r1 + 1 + i, c2: data.c2 },
+      })),
+    }
+  }
+  return {
+    categories: { r1: data.r1 + 1, c1: data.c1, r2: data.r2, c2: data.c1 },
+    series: Array.from({ length: data.c2 - data.c1 }, (_, i) => ({
+      name: { row: data.r1, col: data.c1 + 1 + i },
+      values: { r1: data.r1 + 1, c1: data.c1 + 1 + i, r2: data.r2, c2: data.c1 + 1 + i },
+    })),
+  }
+}
+
+function cellsOf(range: CellRange): CellAt[] {
+  const out: CellAt[] = []
+  for (let row = range.r1; row <= range.r2; row++) {
+    for (let col = range.c1; col <= range.c2; col++) out.push({ row, col })
+  }
+  return out
+}
+
+export interface ChartData {
+  categories: string[]
+  series: { name: string; values: (number | null)[] }[]
+}
+
+/**
+ * What a chart draws, from the values its cells hold now; text that is no number is a gap. Rows in
+ * `hidden`, as a filter hides them, are left out, as a spreadsheet leaves out what it does not show.
+ */
+export function chartData(
+  chart: SheetChart,
+  valueAt: (at: CellAt) => CellValue | undefined,
+  hidden: ReadonlySet<number> = new Set(),
+): ChartData | null {
+  const parts = chartParts(chart)
+  if (!parts) return null
+  const text = (value: CellValue | undefined) =>
+    value === null || value === undefined ? '' : String(value)
+  const number = (value: CellValue | undefined): number | null => {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null
+    if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
+      return Number(value)
+    }
+    return null
+  }
+  const shown = (at: CellAt) => !hidden.has(at.row)
+  return {
+    categories: parts.categories
+      ? cellsOf(parts.categories)
+          .filter(shown)
+          .map((at) => text(valueAt(at)))
+      : [],
+    series: parts.series
+      .map((series, i) => ({ series, i }))
+      .filter(({ series }) => shown(series.name))
+      .map(({ series, i }) => ({
+        name: text(valueAt(series.name)) || `Series ${i + 1}`,
+        values: cellsOf(series.values)
+          .filter(shown)
+          .map((at) => number(valueAt(at))),
+      })),
+  }
+}
+
+/** Whether a chart shows its legend. */
+export function chartLegend(chart: SheetChart, series: number): boolean {
+  return chart.legend ?? (chart.type === 'pie' || series > 1)
+}
+
+/**
+ * What the grid worked out for each sheet's formula cells, by sheet in order and then by A1
+ * address. A workbook an agent wrote holds its formulas without results, so an export takes them
+ * from a viewer that calculated it.
+ */
+export type SheetResults = Record<string, CellValue>[]
+
+/**
+ * The results a viewer reported for `book`, kept only for its formula cells and as plain values a
+ * cell holds; null when the report is not a list of sheets. A viewer's report is untrusted.
+ */
+export function parseSheetResults(value: unknown, book: Workbook): SheetResults | null {
+  if (!Array.isArray(value) || value.length > book.sheets.length) return null
+  return book.sheets.map((sheet, index) => {
+    const reported: unknown = value[index]
+    const out: Record<string, CellValue> = {}
+    if (typeof reported !== 'object' || reported === null || Array.isArray(reported)) return out
+    for (const [address, input] of Object.entries(sheet.cells)) {
+      const formula =
+        typeof input === 'string'
+          ? input.startsWith('=')
+          : typeof input === 'object' && input !== null && input.f !== undefined
+      if (!formula || !Object.hasOwn(reported, address)) continue
+      const result = (reported as Record<string, unknown>)[address]
+      if (
+        result === null ||
+        typeof result === 'boolean' ||
+        (typeof result === 'number' && Number.isFinite(result)) ||
+        (typeof result === 'string' && result.length <= SHEET_LIMITS.text)
+      ) {
+        out[address] = result
+      }
+    }
+    return out
+  })
+}
+
+/** `book` with each formula cell's last value set to its result, where `results` has one. */
+export function withResults(book: Workbook, results: SheetResults): Workbook {
+  return {
+    ...book,
+    sheets: book.sheets.map((sheet, index) => {
+      const found = results[index]
+      if (!found || Object.keys(found).length === 0) return sheet
+      const cells: Record<string, CellInput> = {}
+      for (const [address, input] of Object.entries(sheet.cells)) {
+        const result = Object.hasOwn(found, address) ? found[address] : undefined
+        if (result === undefined) cells[address] = input
+        else if (typeof input === 'string' && input.startsWith('='))
+          cells[address] = { f: input, v: result }
+        else if (typeof input === 'object' && input !== null && input.f !== undefined)
+          cells[address] = { ...input, v: result }
+        else cells[address] = input
+      }
+      return { ...sheet, cells }
+    }),
+  }
 }

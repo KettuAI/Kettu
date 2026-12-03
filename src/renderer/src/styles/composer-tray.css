@@ -4,6 +4,10 @@
 
 .ks-tray {
   position: relative;
+  /* Contain the tray's internal z-indexes (.ks-q__card, .ks-tray__stack, .ks-qpill) below
+     .ui-ccc__write (z-index: 2) so popovers inside the writing card such as ModelPicker
+     always paint above queued message rows. */
+  z-index: 1;
 }
 .ks-tray:not(:has(.ks-tray__section)) {
   display: none;

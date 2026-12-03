@@ -576,6 +576,13 @@ button.avs-bar__switch:hover,
   left: 12px;
   width: min(248px, calc(100% - 24px));
 }
+/* Popped under the page chip at the content's top left, clear of the dock. */
+.avs-card[data-side='left'][data-pop] {
+  top: 50px;
+  bottom: auto;
+  left: 12px;
+  height: min(520px, calc(100% - 112px));
+}
 .avs-card[data-side='right'] {
   right: 12px;
   width: 320px;
@@ -676,11 +683,11 @@ button.avs-bar__switch:hover,
   opacity: 0.55;
   transition: opacity var(--duration-fast) ease;
 }
-/* Opening a page or a document: its picture where its sheet will lie. */
+/* Opening a page or a document: its picture over the whole area it will fill. */
 .avs-stage > .k-vs-cover[data-look='sheet'] {
-  inset: 8px 8px 58px;
+  inset: 0;
   overflow: hidden;
-  border-radius: var(--radius-card);
+  border-radius: inherit;
 }
 /* The dock while the content loads: what it will offer, dimmed and out of reach. */
 .avs-dock__off {

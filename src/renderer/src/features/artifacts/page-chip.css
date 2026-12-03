@@ -1,0 +1,188 @@
+/* The canvas's Pages button and page chip, at the content's top left. */
+
+.k-pchip-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    var(--elevation-control);
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-pchip-btn:hover {
+  color: var(--text-primary);
+}
+.k-pchip-btn[aria-pressed='true'] {
+  background: var(--bg-selected);
+  box-shadow: none;
+  color: var(--text-primary);
+}
+
+.k-pchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: min(360px, 60vw);
+  height: 30px;
+  margin-left: -2px;
+  padding: 0 9px 0 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-control);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-primary);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color 240ms ease,
+    box-shadow 240ms ease;
+}
+.k-pchip > svg:last-child {
+  flex: none;
+  margin-left: -1px;
+  color: var(--text-tertiary);
+}
+.k-pchip__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-pchip__count {
+  flex: none;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.k-pchip__crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.k-pchip__crumb > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.k-pchip__crumb > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-pchip:hover,
+.k-pchip[data-open] {
+  background: var(--bg-selected);
+  border-color: transparent;
+}
+.k-pchip:focus-visible,
+.k-pchip-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+/* Landing on another page: the chip lights up once, then settles. */
+.k-pchip[data-flash] {
+  border-color: color-mix(in srgb, var(--control-on) 45%, transparent);
+  background: color-mix(in srgb, var(--control-on) 6%, var(--bg-raised));
+  box-shadow: 0 0 0 4px var(--control-on-tint);
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-pchip {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .k-pchip {
+  transition: none;
+}
+
+/* The note after an old canvas was converted, once, at the content's top. */
+.k-cv-note {
+  position: absolute;
+  top: 56px;
+  /* The middle of what the cards leave of the content. */
+  left: calc((100% + var(--avs-chrome-l, 0px) - var(--avs-chrome-r, 0px)) / 2);
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - var(--avs-chrome-l, 0px) - var(--avs-chrome-r, 0px) - 24px);
+  height: 36px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-popover);
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.k-cv-note > svg {
+  flex: none;
+  color: var(--control-on);
+}
+.k-cv-note > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-cv-note b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.k-cv-note__rule {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+.k-cv-note__undo {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.k-cv-note__undo:disabled {
+  opacity: 0.6;
+}
+.k-cv-note__close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  color: var(--text-tertiary);
+}
+.k-cv-note__close:hover,
+.k-cv-note__undo:hover {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+/* An agent writing on another page: its mark in a ring of the writing color. */
+.k-pchip__writer {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 1.5px var(--artifact-writing);
+  color: var(--artifact-writing);
+}

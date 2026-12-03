@@ -136,7 +136,7 @@
     "daysToRestore_one": "{{count}} day to restore",
     "daysToRestore_other": "{{count}} days to restore",
     "restored": "Restored",
-    "writing": "Writing…",
+    "writing": "Writing",
     "deleted": "Deleted",
     "erased": "Deleted permanently",
     "access": {
@@ -245,7 +245,6 @@
       "publish": "Publish to open"
     },
     "backToLatest": "Back to latest",
-    "showPages": "Show all pages",
     "chat": "Chat",
     "modes": {
       "label": "Mode",
@@ -279,6 +278,16 @@
       "openSession": "Open session",
       "tag": "{{agent}} · writing",
       "row": "Writing…"
+    },
+    "follow": {
+      "writing": "{{agent}} is writing",
+      "writingIn": "{{agent}} is writing in <b>{{place}}</b>",
+      "writingOn": "{{agent}} is writing on <b>{{place}}</b>",
+      "follow": "Follow",
+      "following": "Following <b>{{agent}}</b>",
+      "stop": "Stop",
+      "filling": "{{agent}} is filling <b>{{range}}</b>",
+      "slide": "Slide {{number}}"
     },
     "failed": {
       "canvas": "Couldn't open this canvas",
@@ -354,6 +363,13 @@
     "changedIn": "{{changes}} in v{{version}}",
     "changedSince": "{{changes}} since v{{version}}",
     "changedShort": "{{count}} changed",
+    "cellsShort_one": "{{count}} cell",
+    "cellsShort_other": "{{count}} cells",
+    "sinceVersion": "since v{{version}}",
+    "fromTo": "v{{from}} → v{{to}}",
+    "cellEmpty": "Empty",
+    "cellBy": "{{name}} · v{{version}}",
+    "cellIn": "v{{version}}",
     "ask": "Ask {{agent}}",
     "width": {
       "label": "Page width",
@@ -420,7 +436,15 @@
     "merge": "Merge cells",
     "sort": "Sort",
     "sortAsc": "Sort A to Z",
-    "sortDesc": "Sort Z to A"
+    "sortDesc": "Sort Z to A",
+    "chart": {
+      "label": "Chart",
+      "chart-column": "Column chart",
+      "chart-bar": "Bar chart",
+      "chart-line": "Line chart",
+      "chart-area": "Area chart",
+      "chart-pie": "Pie chart"
+    }
   },
   "canvas": {
     "role": "Canvas",
@@ -457,7 +481,8 @@
     "showRun_one": "Show the {{count}} change",
     "showRun_other": "Show the {{count}} changes",
     "restoreNote": "Restore adds an earlier version again as the newest one; nothing is lost.",
-    "restored": "Restored v{{version}} as v{{made}}"
+    "restored": "Restored v{{version}} as v{{made}}",
+    "converted": "Converted to pages"
   },
   "share": {
     "open": "Share",
@@ -878,7 +903,7 @@
   },
   "pages": {
     "title": "Pages",
-    "heading": "Pages {{pages}} · {{frames}}",
+    "heading": "{{pages}} · {{frames}}",
     "frames_one": "{{count}} frame",
     "frames": "{{count}} frames",
     "search": "Find a frame",
@@ -891,7 +916,15 @@
     "version": "v{{version}}",
     "noMatch": "No frames match “{{query}}”",
     "noChanged": "No frame changed in this version",
-    "noComments": "No frame has comments"
+    "noComments": "No frame has comments",
+    "chipTotal_one": "{{count}} page",
+    "chipTotal_other": "{{count}} pages",
+    "chipPlace": "{{at}}/{{count}}",
+    "chipLabel": "Page {{page}}, {{where}}",
+    "converted": "Converted to pages.",
+    "convertedText": "{{pages}}, {{frames}}; nothing inside them changed.",
+    "undoConvert": "Undo",
+    "closeNote": "Close"
   },
   "frame": {
     "open": "Open",
@@ -900,7 +933,10 @@
     "count_one": "{{count}} frame",
     "count": "{{count}} frames",
     "back": "Back to page",
-    "backShort": "Back"
+    "backShort": "Back",
+    "copyLink": "Copy link",
+    "linkCopied": "Link to {{name}} copied",
+    "more": "More for {{name}}"
   },
   "reading": {
     "fit": {
@@ -977,7 +1013,8 @@
       "link": "Link"
     },
     "byline": {
-      "you": "You"
+      "you": "You",
+      "synced": "Synced to {{path}}"
     },
     "export": {
       "button": "Export",
@@ -1002,8 +1039,25 @@
     "next": "Next slide",
     "previousNamed": "Previous: {{name}}",
     "nextNamed": "Next: {{name}}",
-    "noChanged": "No slide changed in this version",
-    "noComments": "No slide has comments"
+    "edit": {
+      "add": "New slide",
+      "addShort": "New slide",
+      "copy": "Duplicate",
+      "up": "Move up",
+      "down": "Move down",
+      "remove": "Delete slide",
+      "text": "Text box",
+      "picture": "Image",
+      "shape": "Shape",
+      "table": "Table",
+      "shapes": {
+        "rect": "Rectangle",
+        "round-rect": "Rounded rectangle",
+        "ellipse": "Ellipse",
+        "line": "Line"
+      },
+      "pictureTooLarge": "That image is over 5 MB; pick a smaller one."
+    }
   },
   "send": {
     "to": "To",
@@ -1107,5 +1161,48 @@
       "attach": "Attach {{count}}",
       "attachNone": "Attach"
     }
+  },
+  "saveToProject": {
+    "menu": "Save to project…",
+    "title": "Save to project",
+    "description": "Saved as Markdown in {{project}}, with its pictures in an images folder beside it.",
+    "path": "File in the project",
+    "pictures": "A path relative to the project, ending in .md.",
+    "invalid": "Use a path inside the project that ends in .md.",
+    "taken": "{{path}} is already there. Save again to replace it.",
+    "sync": "Keep in sync",
+    "syncDescription": "Every later version of this document is written to the file.",
+    "save": "Save",
+    "replace": "Replace",
+    "saved": "Saved to {{path}}",
+    "syncing": "Saved to {{path}}, kept in sync",
+    "syncedTo": "Synced to {{path}}",
+    "syncedDescription": "New versions are written there",
+    "stop": "Stop syncing",
+    "stopped": "{{path}} is no longer synced"
+  },
+  "saveBack": {
+    "menu": "Save back to {{file}}",
+    "sync": "Keep the file in sync",
+    "title": "Save back to {{file}}?",
+    "description": "Version {{version}} replaces {{path}} in the project.",
+    "changes": "What changes in the file",
+    "lost": {
+      "docx": "The file is written from this document's headings, lists, tables, pictures and footnotes. Word styles, fonts, colors, page layout, headers, footers, comments and tracked changes it had are not kept.",
+      "pptx": "The file is written from these slides. Animations, transitions, masters and layouts it had are not kept, and what came in as a picture stays a picture.",
+      "xlsx": "The file is written from this sheet's values, formulas, styles, merges, column widths, frozen panes, filters and charts. Pictures, pivot tables, data validation, conditional formatting, macros and charts Kettu could not read are not kept.",
+      "csv": "Only the first sheet is written, as plain values: formulas are saved as their results and styles are dropped."
+    },
+    "dontAsk": "Don’t ask again for this file",
+    "replace": "Replace file",
+    "changedTitle": "{{file}} changed outside Kettu",
+    "changedDescription": "It was changed after Kettu opened it or last saved to it. Replacing it with version {{version}} loses those changes.",
+    "replaceAnyway": "Replace anyway",
+    "saved": "Saved to {{path}}",
+    "syncing": "Saved to {{path}}, kept in sync",
+    "stopped": "{{path}} is no longer kept in sync",
+    "syncStopped": "{{file}} changed outside Kettu, so it is no longer kept in sync",
+    "syncStoppedDescription": "New versions are not written there until you save back again.",
+    "stoppedChanged": "Stopped: the file changed outside Kettu"
   }
 }

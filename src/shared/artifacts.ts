@@ -1,6 +1,8 @@
 // Artifacts, as the agent host serves them to the interface.
 
+import type { ArtifactOfficeFile } from './artifact-office-file'
 import { artifactPathProblem, isHtmlPath } from './artifact-files'
+import type { ArtifactPlace } from './artifact-links'
 import type { ArtifactTypeInfo, ArtifactTypeName } from './artifact-types'
 
 /** `art_` and a ULID: 26 characters of Crockford's base32, the first ten the creation time. */
@@ -99,12 +101,24 @@ export interface ArtifactSummary {
   updatedAt: number // when the latest version was made
   deletedAt: number | null
   editing: string[] // the sessions whose running turn changed it
+  /** Where agents write it as the list was read; `artifacts.writing` tells of each move after. */
+  writing?: ArtifactWritingPlace
   type: ArtifactTypeName | null // the type it was made from, shown by the type's viewer
   /**
    * The newest version its owner had open in a viewer, on any device; a card in a thread does not
    * count. Null until they open it; absent from hosts that keep no such record.
    */
   seen?: number | null
+  /**
+   * The file of its project a document is kept in sync with, relative to the project; null when
+   * none, absent from hosts that keep no such record.
+   */
+  projectFile?: string | null
+  /**
+   * The Office file of its project the artifact was opened from; null when none, absent from
+   * hosts that keep no such record.
+   */
+  officeFile?: ArtifactOfficeFile | null
 }
 
 /** A session using an artifact now: its running turn read it, or changed it. */
@@ -120,6 +134,35 @@ export interface ArtifactSession {
    * comments are not held. Absent from hosts that hold nothing.
    */
   held?: ArtifactPiece[]
+  /** Where its call is writing now, or wrote last in this turn; absent from older hosts. */
+  writing?: ArtifactWriting
+}
+
+/**
+ * Where an agent's write lands: the place in the artifact, null when no place could be told, and
+ * the file. An agent whose arguments stream also has the text it wrote so far and the text that
+ * text replaces; one whose arguments arrive whole has neither. `live` is false once the write
+ * landed, failed or was refused, and the place stays until the turn ends.
+ */
+export interface ArtifactWriting {
+  /** The tool call, so two writes of one turn tell apart. */
+  call: string
+  place: ArtifactPlace | null
+  path: string | null
+  text: string | null
+  replacing: string | null
+  live: boolean
+  /**
+   * What the place is called in the version the write starts from: a section's heading, a slide's
+   * title, a frame's or a sheet's name with its range; null when it has none, absent from older hosts.
+   */
+  name?: string | null
+}
+
+/** Where agents write an artifact now, as a card in a thread names it. */
+export interface ArtifactWritingPlace {
+  place: ArtifactPlace
+  name: string | null
 }
 
 /**
@@ -181,7 +224,8 @@ export const THUMBNAIL_PAGES = 500
 
 /**
  * One piece of a version with a thumbnail of its own, beside the version's: a canvas frame by its
- * id in the canvas document, a slide from 1, a workbook's sheet from 0, or a document drawn in the light or the dark theme.
+ * id in the canvas document, a slide from 1, a workbook's sheet from 0, or a document drawn in the light or the dark theme,
+ * whole or from one of its sections down.
  */
 export type ThumbnailPart =
   | { frame: string }
@@ -191,16 +235,23 @@ export type ThumbnailPart =
   | { file: string }
   // A workbook's sheet, from 0.
   | { sheet: number }
+  // A document's section by its slug, drawn from its heading down in one theme.
+  | { section: string; theme: 'light' | 'dark' }
 
 const FRAME_ID = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_SLIDE = 10_000
 const MAX_SHEETS = 64
+// As a link names a section.
+const SECTION_SLUG = /^[\p{L}\p{N}_-]{1,120}$/u
 
 /** A part as a client asked for it, checked; null for anything else. */
 export function parseThumbnailPart(value: unknown): ThumbnailPart | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const o = value as Record<string, unknown>
   const keys = Object.keys(o)
+  if (keys.length === 2 && typeof o.section === 'string' && SECTION_SLUG.test(o.section)) {
+    return o.theme === 'light' || o.theme === 'dark' ? { section: o.section, theme: o.theme } : null
+  }
   if (keys.length !== 1) return null
   if (typeof o.frame === 'string' && FRAME_ID.test(o.frame)) return { frame: o.frame }
   if (

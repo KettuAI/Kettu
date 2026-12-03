@@ -330,7 +330,7 @@ export interface StreamEvent {
     message?: { id: string; model?: string; usage?: ApiUsage }
     index?: number
     content_block?: ContentBlock
-    delta?: { type: string; text?: string; thinking?: string }
+    delta?: { type: string; text?: string; thinking?: string; partial_json?: string }
     /** On `message_delta`: the message's usage so far, its output tokens final. */
     usage?: ApiUsage
   }

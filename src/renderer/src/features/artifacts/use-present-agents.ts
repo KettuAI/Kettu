@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import type { ArtifactPiece } from '@shared/artifacts'
+import type { ArtifactPiece, ArtifactWriting } from '@shared/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useHostCloudOff } from '@renderer/stores/host-scope'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -50,11 +50,20 @@ export interface Writer {
   hostId: string | null
   /** What it holds; null from a host that holds nothing, where only the whole is known. */
   pieces: readonly ArtifactPiece[] | null
+  /** Where its call writes now or wrote last this turn; null from a host that does not say. */
+  writing: ArtifactWriting | null
 }
 
-/** The first agent writing the artifact now that this window knows, or null. */
+/**
+ * The agent writing the artifact now that this window knows, or null: the one whose call writes
+ * now, else the first whose turn wrote it.
+ */
 export function useWriter(presence: Presence | null, deleted: boolean): Writer | null {
-  const editing = deleted ? undefined : presence?.sessions.find((s) => s.editing)
+  const sessions = deleted ? [] : (presence?.sessions ?? [])
+  const editing =
+    sessions.find((s) => s.writing?.live) ??
+    sessions.find((s) => s.writing) ??
+    sessions.find((s) => s.editing)
   const summary = useSessionsStore((s) => (editing ? (s.byId[editing.sessionId] ?? null) : null))
   return useMemo(() => {
     if (!editing || !summary) return null
@@ -65,6 +74,7 @@ export function useWriter(presence: Presence | null, deleted: boolean): Writer |
       agentId: summary.agentId,
       hostId,
       pieces: editing.held ?? null,
+      writing: editing.writing ?? null,
     }
   }, [editing, summary])
 }

@@ -83,6 +83,35 @@
     "present": "Present",
     "exit": "Esc to exit",
     "editHint": "Click text on the slide to change it.",
-    "selected": "Selected on the slide: arrow keys move it, Enter edits its text, Esc lets go"
+    "selected": "Selected on the slide: arrow keys move it, Enter edits its text, Delete removes it, Esc lets go",
+    "newText": "Text",
+    "newTitle": "Title",
+    "format": {
+      "label": "Format",
+      "smaller": "Smaller text",
+      "larger": "Larger text",
+      "size": "Text size",
+      "bold": "Bold",
+      "italic": "Italic",
+      "color": "Text color",
+      "colorAuto": "The deck's text color",
+      "fill": "Fill",
+      "fillNone": "No fill",
+      "bullets": "Bulleted list",
+      "remove": "Delete (⌫)",
+      "align": {
+        "left": "Aligned left",
+        "center": "Centered",
+        "right": "Aligned right"
+      },
+      "valign": {
+        "top": "At the top",
+        "middle": "In the middle",
+        "bottom": "At the bottom"
+      }
+    }
+  },
+  "sheet": {
+    "removeChart": "Remove chart"
   }
 }

@@ -14,12 +14,12 @@ import {
   ArrowRight01Icon,
   Comment01Icon,
   Download04Icon,
+  Link01Icon,
   MinusSignIcon,
   MoreHorizontalIcon,
   PlayIcon,
   PlusSignIcon,
   ArrowReloadHorizontalIcon,
-  SidebarLeftIcon,
   SlidersHorizontalIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
@@ -30,6 +30,7 @@ import type { TFunction } from 'i18next'
 import type { AgentId } from '@shared/agents'
 import type { ArtifactDoing, ArtifactFocus } from '@shared/artifacts'
 import type { PageKey } from '@shared/artifact-runtime/page-messages'
+import { artifactLink } from '@shared/artifact-links'
 import { strokePath } from '@shared/canvas-stroke'
 import {
   joinedEnds,
@@ -44,6 +45,7 @@ import { Dropdown } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Kbd } from '@renderer/components/ui/kbd'
+import { toast } from '@renderer/components/ui/toast'
 import { useHostHas } from '@renderer/lib/host-features'
 import { cameraGlide, openGlide } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
@@ -88,13 +90,20 @@ import { NOTE_COLOR_VAR } from './canvas-tools'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import { useFailedFrames } from './frame-failures'
-import { PieceFault, StageNote, WriterTag } from './viewer-states'
+import { PieceFault, StageNote } from './viewer-states'
+import type { AgentFollow } from './agent-follow-model'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import './canvas-editor.css'
 
 /** What the viewer knows of the canvas besides its document: who writes which frame, and more. */
 export interface CanvasStates {
   /** The frames an agent's running turn holds, which take no direct edit until it ends. */
   held: ReadonlyMap<string, { name: string; mark: ReactNode }>
+  /**
+   * The frame an agent's call is writing now, ringed in the writing color, and the session writing
+   * it, whose flag stands for it there in place of its pointer.
+   */
+  writing?: { frame: string; session?: string } | null
   /** What a frame not loaded says while the computer is offline, or null while it answers. */
   waitingFor: string | null
   /** Asking the agent: the whole canvas, or to repair a frame that cannot show; null for none. */
@@ -134,6 +143,8 @@ const SIDE = 48
 const LAND_TOP = 96
 const OPEN_SIDE = 32
 const OPEN_TOP = 24
+/** The view's top a followed frame is kept clear of, for the floating controls over it. */
+const FOLLOW_TOP = 56
 /** Room an opened frame keeps under a pill at the content's top. */
 const OPEN_PILL = 44
 const OPEN_BOTTOM = 72
@@ -145,18 +156,19 @@ const FLASH_MS = 1000
 const RISE_MS = 320
 const RISE_STAGGER = 16
 
-/** The ground's dots, 20 canvas pixels apart, doubled until they are at least 12 px apart. */
+/** The ground's dots, 22 canvas pixels apart, doubled until they are at least 12 px apart. */
 function dotGap(z: number): number {
-  let gap = 20 * z
+  let gap = 22 * z
   while (gap < 12) gap *= 2
   return gap
 }
 
-/** Hides a frame's name row where the frame is too narrow on screen for it. */
+/** Hides a frame's name row where the frame is too narrow on screen for it, unless it is selected. */
 function fitLabels(layer: HTMLElement | undefined, z: number): void {
   if (!layer) return
   for (const label of layer.querySelectorAll<HTMLElement>('.k-ce-label')) {
-    const visibility = Number(label.dataset.width) * z < NAME_MIN_WIDTH ? 'hidden' : ''
+    const narrow = Number(label.dataset.width) * z < NAME_MIN_WIDTH
+    const visibility = narrow && label.dataset.selected === undefined ? 'hidden' : ''
     if (label.style.visibility !== visibility) label.style.visibility = visibility
   }
 }
@@ -318,7 +330,6 @@ export const CanvasEditor = memo(function CanvasEditor({
   actions,
   agents,
   following,
-  onFollowDone,
   onViewPage,
   sessionName,
   reloads,
@@ -329,6 +340,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   comments,
   compare = null,
   states = null,
+  follow = null,
 }: {
   artifactId: string
   url: string
@@ -351,7 +363,6 @@ export const CanvasEditor = memo(function CanvasEditor({
   agents: readonly CanvasAgent[]
   /** The session whose agent the view follows. */
   following: string | null
-  onFollowDone: () => void
   /** The page in the middle of the view, for the others' faces. */
   onViewPage?: (page: string | null) => void
   /** The name of the session that drew a note. */
@@ -373,6 +384,8 @@ export const CanvasEditor = memo(function CanvasEditor({
   /** The version an agent wrote and the one before it, which a frame it changed compares with. */
   compare?: { before: number; after: number } | null
   states?: CanvasStates | null
+  /** The agent writing a frame, which the view tells the place of and follows when asked. */
+  follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
   const doc = canvas.doc
@@ -449,6 +462,8 @@ export const CanvasEditor = memo(function CanvasEditor({
   const layers = useRef<HTMLDivElement[]>([])
   const camera = useRef<Camera>({ x: 0, y: 0, z: 1 })
   const view = useRef<Size>({ width: 0, height: 0 })
+  /** Tells the viewer where the frame an agent writes lies from the view; set once pages are laid out. */
+  const tellSight = useRef<() => void>(() => {})
   const fitted = useRef(false)
   const [measured, setMeasured] = useState(false)
   const atFit = useRef(false)
@@ -471,6 +486,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     pick?: { page: string; x: number; y: number; at: { x: number; y: number } }
   } | null>(null)
   const [panning, setPanning] = useState(false)
+  const [hovered, setHovered] = useState<string | null>(null)
   const [reading, setOpened] = useState<Opened | null>(null)
   // The reading place counts only for the frame still open.
   const opened = reading && reading.id === focused ? reading : null
@@ -541,6 +557,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       ground.style.setProperty('--ce-dots-y', `${y % gap}px`)
     }
     controls.publish({ zoom: z, fitted: atFit.current })
+    tellSight.current()
     syncLive()
     editor?.recomputeAnchor()
   }, [controls, syncLive, artifactId, shownKey, editor])
@@ -609,15 +626,16 @@ export const CanvasEditor = memo(function CanvasEditor({
   )
 
   // The cards over the view's sides hide what lies under them, so a frame is brought out beside them.
+  // `under` keeps that much of the view's top clear as well, as for a frame's name and flag.
   const revealFrame = useCallback(
-    (box: Box) => {
+    (box: Box, under = 0) => {
       const at = camera.current
       const room = {
         width: Math.max(1, view.current.width - leftRoom - rightRoom),
-        height: view.current.height,
+        height: Math.max(1, view.current.height - under),
       }
-      const seen = reveal({ ...at, x: at.x - leftRoom }, box, room)
-      moveTo({ ...seen, x: seen.x + leftRoom })
+      const seen = reveal({ ...at, x: at.x - leftRoom, y: at.y - under }, box, room)
+      moveTo({ ...seen, x: seen.x + leftRoom, y: seen.y + under })
     },
     [moveTo, leftRoom, rightRoom],
   )
@@ -867,14 +885,70 @@ export const CanvasEditor = memo(function CanvasEditor({
 
   // A frame chosen on another page in the Pages card is brought into view once that page is in.
   const revealAsked = useRef<string | null>(null)
+  const revealUnder = useRef(0)
   useEffect(() => {
     const id = revealAsked.current
     if (!id || phase === 'out' || !measured) return
     const page = pages.find((p) => p.id === id)
     if (!page) return
     revealAsked.current = null
-    revealFrame(page)
+    revealFrame(page, revealUnder.current)
+    revealUnder.current = 0
   }, [pages, phase, measured, revealFrame])
+
+  // Following an agent's write: each place the viewer asks for is brought into view, on its own
+  // page when it is on another; and the viewer is told where the frame lies, for its chip.
+  const writingFrame = follow?.writing.place?.kind === 'frame' ? follow.writing.place.id : null
+  const onSight = follow?.onSight
+  useLayoutEffect(() => {
+    tellSight.current = () => {
+      if (!onSight) return
+      const page = writingFrame ? doc?.pages.find((p) => p.id === writingFrame) : undefined
+      if (!doc || !page) return onSight(null, null)
+      if (page.canvas !== shownKey) {
+        return onSight('away', doc.canvases.find((c) => c.id === page.canvas)?.name ?? null)
+      }
+      const placed = pages.find((p) => p.id === page.id)
+      if (focused || !placed || !measured) {
+        return onSight(!focused || focused === page.id ? 'in' : 'away', page.name)
+      }
+      const { x, y, z } = camera.current
+      const { width, height } = view.current
+      const box = { left: x + placed.x * z, top: y + placed.y * z }
+      const right = box.left + placed.width * z
+      const bottom = box.top + placed.height * z
+      const sight =
+        bottom < top
+          ? 'above'
+          : box.top > height
+            ? 'below'
+            : right < leftRoom || box.left > width - rightRoom
+              ? 'away'
+              : 'in'
+      onSight(sight, page.name)
+    }
+  })
+  useEffect(() => tellSight.current(), [writingFrame, shownKey, pages, focused, measured, onSight])
+  const followReveal = follow?.reveal ?? ''
+  useEffect(() => {
+    if (!followReveal || !writingFrame || !doc) return
+    const page = doc.pages.find((p) => p.id === writingFrame)
+    if (!page) return
+    if (page.canvas !== shownKey || (focused && focused !== page.id)) {
+      revealAsked.current = page.id
+      revealUnder.current = FOLLOW_TOP
+      setViewerState(artifactId, { page: page.canvas, selection: [], opened: null })
+      return
+    }
+    const placed = pages.find((p) => p.id === page.id)
+    if (placed && !focused) revealFrame(placed, FOLLOW_TOP)
+    // Only a new ask moves the view; the frame's place alone does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followReveal])
+  const followMoved = useRef(follow?.onMoved)
+  useLayoutEffect(() => {
+    followMoved.current = follow?.following ? follow.onMoved : undefined
+  })
 
   // Reload loads every live page again, in place.
   const [mountedAt] = useState(reloads)
@@ -898,6 +972,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (!el) return
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault()
+      followMoved.current?.()
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.current.height : 1
       const current = camera.current
       const zooming = event.ctrlKey || event.metaKey
@@ -1021,7 +1096,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   const followedPage = followed ? agentPages.get(followed.sessionId) : undefined
   useEffect(() => {
     if (!followedPage || openedRef.current) return
-    revealFrame(followedPage)
+    revealFrame(followedPage, FOLLOW_TOP)
   }, [followedPage, revealFrame])
 
   /** A spot on the screen in canvas pixels. */
@@ -1109,6 +1184,9 @@ export const CanvasEditor = memo(function CanvasEditor({
     const held = drag.current
     const { sx, sy } = screenPoint(event)
     if (!held) {
+      const point = toCanvas(sx, sy)
+      const id = focused ? null : (frameAt(point.x, point.y)?.page.id ?? null)
+      if (id !== hovered) setHovered(id)
       // Outlining what is under the pointer inside a frame, as the editor's modes do.
       if (mode && !focused) {
         const at = toCanvas(sx, sy)
@@ -1121,6 +1199,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (!held.moved && Math.hypot(sx - held.sx, sy - held.sy) > DRAG_SLOP) {
       held.moved = true
       setPanning(true)
+      followMoved.current?.()
       if (focused) {
         leaveInPlace.current = true
         setFocused(null)
@@ -1168,6 +1247,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   const selectedPages = pages.filter((p) => shownSelection.includes(p.id))
   const flashedPage = flash ? pages.find((p) => p.id === flash.id) : undefined
   const selectedBox = union(selectedPages)
+  const soleSelected = selectedPages.length === 1 ? selectedPages[0]!.id : null
   const writingPages = new Set([
     ...(agents
       .filter((a) => a.doing && a.doing !== 'read')
@@ -1179,7 +1259,15 @@ export const CanvasEditor = memo(function CanvasEditor({
   const faultOf = (p: { file: string }): number | null =>
     files.has(p.file) ? (failedFrames.get(p.file) ?? null) : null
   const faults = new Set(pages.filter((p) => faultOf(p) !== null).map((p) => p.id))
-  const writingMarks = states ? new Map([...states.held].map(([id, w]) => [id, w.mark])) : undefined
+  // The Pages card marks a frame the agent's call writes now with the turn's dots, else its mark.
+  const writingMarks = states
+    ? new Map(
+        [...states.held].map(([id, w]) => [
+          id,
+          states.writing?.frame === id ? <TurnDots phase="working" /> : w.mark,
+        ]),
+      )
+    : undefined
   const drawing = new Map<string, CanvasAgent>()
   for (const a of agents) {
     const p = agentPages.get(a.sessionId)
@@ -1235,6 +1323,9 @@ export const CanvasEditor = memo(function CanvasEditor({
                 key={p.id}
                 className="k-ce-page"
                 data-working={writingPages.has(p.id) ? '' : undefined}
+                data-changed={changed.has(p.id) ? '' : undefined}
+                data-hover={hovered === p.id && !focused ? '' : undefined}
+                data-writing={states?.writing?.frame === p.id ? '' : undefined}
                 data-dim={focused && focused !== p.id ? '' : undefined}
                 style={
                   {
@@ -1325,12 +1416,15 @@ export const CanvasEditor = memo(function CanvasEditor({
             drag.current = null
             setPanning(false)
           }}
+          onPointerLeave={() => setHovered(null)}
           onDoubleClick={onDoubleClick}
         />
         {/* What draws over the canvas: names and marks, the selection and its bar, the agents. */}
         <div ref={secondLayer} className="k-ce__layer k-ce__ui">
           {pages.map((p) => {
             const count = comments.get(p.id) ?? 0
+            // A frame selected alone carries its actions in its own name row.
+            const acted = soleSelected === p.id && !focused && !panning
             return (
               <div
                 key={p.id}
@@ -1344,24 +1438,41 @@ export const CanvasEditor = memo(function CanvasEditor({
                   width: p.width,
                 }}
               >
-                {states?.held.get(p.id) && (
-                  <WriterTag
-                    className="k-ce-label__writer"
-                    mark={states.held.get(p.id)!.mark}
-                    name={states.held.get(p.id)!.name}
-                  />
-                )}
                 <span className="k-ce-label__name">{p.name}</span>
-                {changed.has(p.id) && (
-                  <span className="k-ce-label__mark" data-changed="">
-                    {t('pages.version', { version: marks?.get(p.id) ?? version })}
-                  </span>
+                {hovered === p.id && !acted && (
+                  <span className="k-ce-label__size">{`${p.width} × ${p.height}`}</span>
                 )}
                 {count > 0 && (
                   <span className="k-ce-label__mark">
                     <HugeiconsIcon icon={Comment01Icon} size={11} strokeWidth={2} />
                     {count}
                   </span>
+                )}
+                {changed.has(p.id) && !acted && (
+                  <span className="k-ce-label__changed">
+                    {t('pages.version', { version: marks?.get(p.id) ?? version })}
+                  </span>
+                )}
+                {acted && actions && (
+                  <FrameActs
+                    artifactId={artifactId}
+                    frame={p}
+                    readOnly={readOnly}
+                    tweaks={frameParams.has(p.id)}
+                    actions={actions}
+                    onRetry={faults.has(p.id) ? () => retryFrame(p) : null}
+                    onOpen={() => setFocused(p.id)}
+                    onTweak={() => {
+                      setSelection([p.id])
+                      toggleTweaks(true)
+                    }}
+                  />
+                )}
+                {states?.held.get(p.id) && (
+                  <FrameFlag
+                    writer={states.held.get(p.id)!}
+                    live={states.writing?.frame === p.id}
+                  />
                 )}
               </div>
             )
@@ -1430,32 +1541,21 @@ export const CanvasEditor = memo(function CanvasEditor({
                 style={{ left: p.x, top: p.y, width: p.width, height: p.height }}
               />
             ))}
-          {selectedBox && actions && !focused && !panning && (
+          {selectedBox && selectedPages.length > 1 && actions && !focused && !panning && (
             <FrameBar
               box={selectedBox}
               frames={selectedPages}
               readOnly={readOnly}
-              tweaks={selectedPages.length === 1 && frameParams.has(selectedPages[0]!.id)}
               compact={tier === 'narrow'}
               controls={controls}
               faulted={pages.filter((p) => faults.has(p.id) && !shownSelection.includes(p.id))}
-              onRetry={
-                selectedPages.length === 1 && faults.has(selectedPages[0]!.id)
-                  ? () => retryFrame(selectedPages[0]!)
-                  : null
-              }
               actions={actions}
-              onOpen={(id) => setFocused(id)}
-              onTweak={(id) => {
-                setSelection([id])
-                toggleTweaks(true)
-              }}
             />
           )}
           <div className="ui-agc k-ce-agents">
             {agents.map((agent) => {
               const at = pointerAt(agent)
-              if (!at) return null
+              if (!at || states?.writing?.session === agent.sessionId) return null
               return (
                 <div key={agent.sessionId}>
                   {at.box && agent.doing === 'write' && (
@@ -1577,14 +1677,6 @@ export const CanvasEditor = memo(function CanvasEditor({
             readOnly={readOnly}
           />
         </ViewerSlot>
-      )}
-      {following && followed && (
-        <FollowBanner
-          name={followed.name}
-          agentId={followed.agentId}
-          hostId={followed.hostId}
-          onStop={onFollowDone}
-        />
       )}
       {empty && !readOnly && (
         <StageNote
@@ -1784,40 +1876,27 @@ function doingText(
   }
 }
 
-/**
- * Above the selected frame: open it, present from it, ask the agent, tweak it and download it;
- * above several, ask the agent about them. Drawn in the canvas's layer at screen size.
- */
+/** The bar over frames selected together: how many, and asking an agent about them. */
 function FrameBar({
   box,
   frames,
   readOnly,
-  tweaks,
   compact,
   controls,
   faulted,
-  onRetry,
   actions,
-  onOpen,
-  onTweak,
 }: {
   box: Box
   frames: CanvasPage[]
   readOnly: boolean
-  tweaks: boolean
-  /** Narrow: the actions as icons alone, so the bar fits over a frame in the side panel. */
+  /** Narrow: the bar is as short as it gets, so it fits over a frame in the side panel. */
   compact: boolean
   controls: CanvasControls
   /** The other frames that cannot show, whose marks the bar leaves in sight. */
   faulted: readonly Box[]
-  /** Loads the one frame again, when it could not show. */
-  onRetry: (() => void) | null
   actions: DocPageActions
-  onOpen: (id: string) => void
-  onTweak: (id: string) => void
 }) {
   const { t } = useTranslation('artifacts')
-  const one = frames.length === 1 ? frames[0]! : null
   const { zoom } = useCanvasState(controls)
   // Over the selection, the bar would cover a frame that cannot show: it goes under instead.
   const below = faulted.some(
@@ -1839,82 +1918,123 @@ function FrameBar({
           : `calc(${box.y}px - 30px * var(--unscale))`,
       }}
     >
-      {one ? (
-        <>
-          {onRetry && (
-            <BarAct label={t('viewer.retry')} icon={ArrowReloadHorizontalIcon} onClick={onRetry}>
-              {!compact && t('viewer.retry')}
-            </BarAct>
-          )}
-          <BarAct label={t('frame.open')} onClick={() => onOpen(one.id)} primary>
-            {t('frame.open')}
-            {!compact && <Kbd>↵</Kbd>}
-          </BarAct>
-          <BarAct
-            label={t('canvas.presentFrom')}
-            icon={PlayIcon}
-            onClick={() => actions.present(one)}
-          >
-            {!compact && t('frame.present')}
-          </BarAct>
-          {!readOnly && (
-            <BarAct
-              label={t('frame.ask')}
-              icon={AiMagicIcon}
-              onClick={() => actions.handOff([one.id])}
-            >
-              {!compact && t('frame.ask')}
-            </BarAct>
-          )}
-          {!readOnly && tweaks && (
-            <BarAct
-              label={t('board.page.tweak')}
-              icon={SlidersHorizontalIcon}
-              onClick={() => onTweak(one.id)}
-            />
-          )}
-          {actions.download && (
-            <Dropdown
-              side="bottom"
-              align="end"
-              items={[
-                {
-                  label: t('canvas.downloadPng'),
-                  icon: Download04Icon,
-                  onSelect: () => actions.download?.(one),
-                },
-              ]}
-              trigger={({ open, toggle }) => (
-                <button
-                  type="button"
-                  className="k-ce-fbar__btn"
-                  aria-label={t('viewer.more')}
-                  title={t('viewer.more')}
-                  aria-haspopup="menu"
-                  aria-expanded={open}
-                  onClick={toggle}
-                >
-                  <HugeiconsIcon icon={MoreHorizontalIcon} size={14} strokeWidth={1.9} />
-                </button>
-              )}
-            />
-          )}
-        </>
-      ) : (
-        <>
-          <span className="k-ce-fbar__count">{t('frame.count', { count: frames.length })}</span>
-          {!readOnly && (
-            <BarAct
-              label={t('frame.ask')}
-              icon={AiMagicIcon}
-              onClick={() => actions.handOff(frames.map((f) => f.id))}
-            >
-              {t('frame.ask')}
-            </BarAct>
-          )}
-        </>
+      <span className="k-ce-fbar__count">{t('frame.count', { count: frames.length })}</span>
+      {!readOnly && (
+        <BarAct
+          label={t('frame.ask')}
+          icon={AiMagicIcon}
+          onClick={() => actions.handOff(frames.map((f) => f.id))}
+        >
+          {t('frame.ask')}
+        </BarAct>
       )}
     </div>
+  )
+}
+
+/**
+ * A frame's actions at the end of its own name row while it is selected alone: Open, Present,
+ * Copy link and the rest under More, so nothing floats over the frames around it.
+ */
+function FrameActs({
+  artifactId,
+  frame,
+  readOnly,
+  tweaks,
+  actions,
+  onRetry,
+  onOpen,
+  onTweak,
+}: {
+  artifactId: string
+  frame: CanvasPage
+  readOnly: boolean
+  tweaks: boolean
+  actions: DocPageActions
+  /** Loads the frame again, when it could not show. */
+  onRetry: (() => void) | null
+  onOpen: () => void
+  onTweak: () => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const copyLink = () => {
+    void navigator.clipboard
+      .writeText(artifactLink(artifactId, { kind: 'frame', id: frame.id }))
+      .then(() => toast(t('frame.linkCopied', { name: frame.name })))
+  }
+  const more = [
+    ...(onRetry
+      ? [{ label: t('viewer.retry'), icon: ArrowReloadHorizontalIcon, onSelect: onRetry }]
+      : []),
+    ...(!readOnly
+      ? [{ label: t('frame.ask'), icon: AiMagicIcon, onSelect: () => actions.handOff([frame.id]) }]
+      : []),
+    ...(!readOnly && tweaks
+      ? [{ label: t('board.page.tweak'), icon: SlidersHorizontalIcon, onSelect: onTweak }]
+      : []),
+    ...(actions.download
+      ? [
+          {
+            label: t('canvas.downloadPng'),
+            icon: Download04Icon,
+            onSelect: () => actions.download?.(frame),
+          },
+        ]
+      : []),
+  ]
+  return (
+    <span className="k-ce-acts" onPointerDown={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        className="k-ce-acts__btn"
+        data-primary=""
+        title={t('frame.open')}
+        onClick={onOpen}
+      >
+        {t('frame.open')}
+        <kbd className="k-ce-acts__kbd" aria-hidden>
+          ↵
+        </kbd>
+      </button>
+      <button
+        type="button"
+        className="k-ce-acts__btn"
+        aria-label={t('canvas.presentFrom')}
+        title={t('canvas.presentFrom')}
+        onClick={() => actions.present(frame)}
+      >
+        <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={1.9} />
+      </button>
+      <button
+        type="button"
+        className="k-ce-acts__btn"
+        aria-label={t('frame.copyLink')}
+        title={t('frame.copyLink')}
+        onClick={copyLink}
+      >
+        <HugeiconsIcon icon={Link01Icon} size={14} strokeWidth={1.9} />
+      </button>
+      {more.length > 0 && (
+        <Dropdown
+          side="bottom"
+          align="end"
+          items={more}
+          trigger={({ open, toggle }) => (
+            <button
+              type="button"
+              className="k-ce-acts__btn"
+              aria-label={t('frame.more', { name: frame.name })}
+              title={t('viewer.more')}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              onClick={toggle}
+            >
+              <HugeiconsIcon icon={MoreHorizontalIcon} size={14} strokeWidth={1.9} />
+            </button>
+          )}
+        />
+      )}
+    </span>
   )
 }
 
@@ -1946,7 +2066,7 @@ function BarAct({
   )
 }
 
-/** The dock under a page: the Pages card, landing, the zoom, then the tweaks; fewer, narrow. */
+/** The dock under a page: landing, the zoom, then the tweaks; fewer, narrow. */
 function CanvasDock({
   controls,
   narrow,
@@ -1966,20 +2086,8 @@ function CanvasDock({
 }) {
   const { t } = useTranslation('artifacts')
   const { zoom } = useCanvasState(controls)
-  const left = useShell().leftCard
   return (
     <ViewerSlot slot="dock">
-      {left && (
-        <>
-          <DockButton
-            label={t('pages.title')}
-            icon={SidebarLeftIcon}
-            pressed={left.shown}
-            onClick={() => left.setShown(!left.shown)}
-          />
-          <DockRule />
-        </>
-      )}
       {!narrow && (
         <DockButton label={t('canvas.fitWidth')} onClick={onFit}>
           {t('canvas.fitWidth')}
@@ -2100,25 +2208,18 @@ function PagerDock({
   )
 }
 
-function FollowBanner({
-  name,
-  agentId,
-  hostId,
-  onStop,
-}: {
-  name: string
-  agentId: AgentId
-  hostId: string | null
-  onStop: () => void
-}) {
-  const { t } = useTranslation('artifacts')
+/**
+ * The name flag of the agent writing a frame, on the frame's top right edge after its label's
+ * marks: the turn's dots while its call writes the frame, its mark and name.
+ */
+function FrameFlag({ writer, live }: { writer: { name: string; mark: ReactNode }; live: boolean }) {
   return (
-    <div className="k-ce-banner k-ce-float">
-      <AgentMark agent={agentId} size={14} hostId={hostId} />
-      <span>{t('board.agent.following', { agent: name })}</span>
-      <button type="button" className="k-ce-tool" onClick={onStop}>
-        {t('board.agent.stop')}
-      </button>
-    </div>
+    <span className="k-agf-flag k-ce-label__flag" data-idle={live ? undefined : ''}>
+      {live && <TurnDots phase="working" className="text-(--on-fill)" />}
+      <span aria-hidden className="k-agf-mark">
+        {writer.mark}
+      </span>
+      {writer.name}
+    </span>
   )
 }

@@ -21,7 +21,7 @@ import {
 } from 'docx'
 import { GFM, parser } from '@lezer/markdown'
 import { imagePathOf } from '@shared/artifact-document'
-import { imageInfo } from './images'
+import { imageInfo } from '@shared/image-info'
 
 const markdown = parser.configure(GFM)
 

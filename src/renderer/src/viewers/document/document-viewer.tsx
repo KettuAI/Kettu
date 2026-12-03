@@ -43,7 +43,8 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { cn } from '@renderer/lib/utils'
-import { markReady } from '../common/boot'
+import { markReady, readSection, settled } from '../common/boot'
+import { drawMark } from './agent-cursor'
 import { useSource } from '../common/use-source'
 import { caretBlock, caretMarks, runCommand, type CommandUi } from './commands'
 import {
@@ -54,6 +55,7 @@ import {
   redrawPictures,
   REMOTE,
   setMarks,
+  type AgentCursor,
   type Highlight,
   type Marks,
 } from './doc-plugins'
@@ -81,6 +83,8 @@ const SAVE_AFTER_MS = 1200
 const REPORT_BYTES = MESSAGE_BYTES - 2_048
 
 const SVG = 'http://www.w3.org/2000/svg'
+/** The room a section's thumbnail leaves above its heading, in CSS pixels. */
+const THUMB_ROOM = 40
 
 /** A Hugeicons icon as the editor's DOM spec, for heads drawn outside React. */
 function iconSpec(icon: IconSvgElement): DOMOutputSpec {
@@ -575,9 +579,11 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     void save()
   }, [editor, loaded, save])
 
+  // A thumbnail of one section is ready once it is brought to the top.
+  const [thumbSection] = useState(() => (view === 'thumbnail' ? readSection() : null))
   useLayoutEffect(() => {
-    if (loaded && view !== 'print') void markReady()
-  }, [loaded, view])
+    if (loaded && view !== 'print' && !thumbSection) void markReady()
+  }, [loaded, view, thumbSection])
 
   // A print waits for its fonts, pictures and diagrams.
   useEffect(() => {
@@ -652,6 +658,25 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const sections = useMemo(() => (now ? documentSections(now.text) : []), [now])
   const blocks = useMemo(() => (now ? markdownBlocks(now.text) : []), [now])
 
+  useEffect(() => {
+    if (!thumbSection || !loaded || !editor || !now) return
+    let live = true
+    void settled().then(() => {
+      if (!live) return
+      const section = sections.find((s) => s.slug === thumbSection)
+      const index = section ? now.offsets.indexOf(section.from) : -1
+      const dom = index >= 0 ? editor.view.nodeDOM(posOf(editor.state.doc, index)) : null
+      if (dom instanceof HTMLElement) {
+        dom.scrollIntoView({ block: 'start' })
+        document.body.scrollBy(0, -THUMB_ROOM)
+      }
+      void markReady()
+    })
+    return () => {
+      live = false
+    }
+  }, [thumbSection, loaded, editor, now, sections])
+
   // What the shown version changed, and its earlier words while Changes is on.
   const version = loaded?.version ?? config.version
   const asked = state?.marks && state.marks.from < version ? state.marks : null
@@ -710,14 +735,25 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     let held: Marks['held'] = null
     const writing = state.writing ?? null
     if (writing && latest) {
-      if (writing.section === null) held = { from: 0, to: offsets.length, tag: writing.tag }
-      else {
+      const given = writing.cursor ?? null
+      const cursor: AgentCursor | null = given
+        ? {
+            mark: (into) => drawMark(given.agent, into),
+            name: given.name,
+            text: given.text,
+            replacing: given.replacing,
+            live: given.live,
+          }
+        : null
+      if (writing.section === null) {
+        held = { from: 0, to: offsets.length, tag: writing.tag, cursor }
+      } else {
         const section = sections.find((s) => s.slug === writing.section)
         if (section) {
           const from = indexAt(offsets, section.from)
           let to = offsets.findIndex((o) => o >= section.to)
           if (to < 0) to = offsets.length
-          if (from >= 0) held = { from, to, tag: writing.tag }
+          if (from >= 0) held = { from, to, tag: writing.tag, cursor }
         }
       }
     }
@@ -773,7 +809,15 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       if (place) places.push({ at, ...place })
     }
     const height = Math.ceil(page.current.getBoundingClientRect().height)
-    const layout: DocReport = { t: 'layout', version, height, headings, places }
+    const caret = page.current.querySelector('.kd-agent-caret')?.getBoundingClientRect()
+    const layout: DocReport = {
+      t: 'layout',
+      version,
+      height,
+      headings,
+      places,
+      ...(caret ? { agent: { y: caret.top + window.scrollY, height: caret.height } } : {}),
+    }
     let json = JSON.stringify(layout)
     // A long document's last headings go first, then its last places, to fit one message.
     while (

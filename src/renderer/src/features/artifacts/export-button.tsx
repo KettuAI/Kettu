@@ -1,5 +1,5 @@
 // The viewer bar's Export button: a type's own formats saved where the user chooses (and a
-// document's Markdown copied), or a page's files and its image.
+// document saved into its project or its Markdown copied), or a page's files and its image.
 
 import type { IconSvgElement } from '@hugeicons/react'
 import {
@@ -8,13 +8,17 @@ import {
   Doc01Icon,
   Download04Icon,
   File02Icon,
+  FolderExportIcon,
   FolderOpenIcon,
   Image01Icon,
   Pdf01Icon,
   PresentationBarChart01Icon,
+  RefreshIcon,
+  Unlink04Icon,
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
 import {
   CONTENT_ENTRIES,
   EXPORT_FORMATS,
@@ -24,9 +28,12 @@ import {
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
+import { basename } from '@renderer/lib/format'
 import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
-import { useHostHas } from '@renderer/lib/host-features'
+import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
+import { askArtifactDialog } from '@renderer/stores/artifacts'
 import { canSaveFolders, exportWith } from './menu-entries'
+import { saveBack, stopSaveBackSync } from './save-back'
 import { useShell } from './viewer-shell-context'
 
 const FORMATS = {
@@ -44,6 +51,10 @@ export function ArtifactExport({
   version,
   files,
   type,
+  project,
+  projectFile,
+  officeFile = null,
+  sheet,
   onDownloadPng,
 }: {
   id: string
@@ -53,6 +64,14 @@ export function ArtifactExport({
   files: number
   /** The type it was made from; null for a page. */
   type: ArtifactTypeName | null
+  /** The project's folder a document may be saved into; null for one under No project. */
+  project: string | null
+  /** The file of the project the document is kept in sync with, relative to the project. */
+  projectFile: string | null
+  /** The Office file of the project it was opened from, which it saves back to. */
+  officeFile?: ArtifactOfficeFile | null
+  /** The workbook's sheet shown, from 0, which CSV writes. */
+  sheet?: number
   /** Saves a single page as an image, where a host can render it. */
   onDownloadPng?: () => void
 }) {
@@ -61,6 +80,7 @@ export function ArtifactExport({
   const labelled = useShell().tier === 'wide'
   // A PDF is printed by a desktop app, also for the web client it serves.
   const prints = useHostHas('thumbnails')
+  const savesToProject = useHostHasRecord('projectFiles') === true
   const noFolder = files > 1 && !canSaveFolders()
   const tile = (format: string, icon: IconSvgElement) => (
     <span className="ads-export__tile" data-format={format}>
@@ -85,15 +105,89 @@ export function ArtifactExport({
         disabled: blocked,
         onSelect: () =>
           exportWith(title, () =>
-            window.kettu.artifacts.exportAs(artifactRefOf(id), version, format),
+            window.kettu.artifacts.exportAs(
+              artifactRefOf(id),
+              version,
+              format,
+              format === 'csv' ? sheet : undefined,
+            ),
           ),
       })
+    }
+    if (type === 'document' && project !== null && savesToProject) {
+      const saveTo = (): void =>
+        askArtifactDialog({
+          kind: 'saveToProject',
+          id,
+          title,
+          version,
+          project,
+          synced: projectFile,
+        })
+      if (projectFile === null) {
+        items.push({
+          label: t('saveToProject.menu'),
+          icon: FolderExportIcon,
+          shortcut: basename(project),
+          divider: true,
+          onSelect: saveTo,
+        })
+      } else {
+        items.push(
+          {
+            label: t('saveToProject.syncedTo', { path: projectFile }),
+            icon: RefreshIcon,
+            description: t('saveToProject.syncedDescription'),
+            divider: true,
+            onSelect: saveTo,
+          },
+          {
+            label: t('saveToProject.stop'),
+            icon: Unlink04Icon,
+            onSelect: () =>
+              void host('artifacts.stopSync', { id }).then(
+                () => toast(t('saveToProject.stopped', { path: projectFile })),
+                (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+              ),
+          },
+        )
+      }
+    }
+    if (officeFile) {
+      const file = basename(officeFile.path)
+      const folder = officeFile.path.includes('/')
+        ? officeFile.path.slice(0, officeFile.path.lastIndexOf('/') + 1)
+        : project
+          ? basename(project)
+          : undefined
+      items.push(
+        {
+          label: t('saveBack.menu', { file }),
+          icon: FolderExportIcon,
+          shortcut: folder,
+          divider: true,
+          onSelect: () => saveBack(id, version, officeFile, officeFile.sync),
+        },
+        {
+          label: t('saveBack.sync'),
+          icon: RefreshIcon,
+          checked: officeFile.sync,
+          description:
+            !officeFile.sync && officeFile.stopped === 'changed'
+              ? t('saveBack.stoppedChanged')
+              : undefined,
+          onSelect: () =>
+            officeFile.sync
+              ? stopSaveBackSync(id, officeFile)
+              : saveBack(id, version, officeFile, true),
+        },
+      )
     }
     if (type === 'document') {
       items.push({
         label: t('doc.export.copy'),
         icon: Copy01Icon,
-        divider: true,
+        divider: !(project !== null && savesToProject),
         onSelect: () =>
           void host('artifacts.file', { id, version, path: CONTENT_ENTRIES.document })
             .then(({ bytes }) => navigator.clipboard.writeText(new TextDecoder().decode(bytes)))

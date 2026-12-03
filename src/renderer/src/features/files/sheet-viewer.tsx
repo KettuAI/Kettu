@@ -9,10 +9,12 @@ import {
 } from 'react'
 import { File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { CHART_HEIGHT, CHART_WIDTH, chartLegend } from '@shared/artifact-sheet'
 import { OFFICE_PREVIEW_LIMIT } from '@shared/media'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { readMedia } from '@renderer/lib/media-bytes'
 import { PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { SheetChartView } from '@renderer/viewers/sheet/chart'
 import type { DocumentFailure } from './document-failure'
 import { Lines } from './file-preview'
 import type { SheetData, SheetMessage, SheetRequest } from './sheet-data'
@@ -296,7 +298,34 @@ function SheetGrid({ sheet, placeKey }: { sheet: SheetData; placeKey: string }) 
         className="kp-sheet__sizer"
         style={{ width: headWidth + cols.total, height: HEAD_HEIGHT + rows.total }}
       >
-        <div className="kp-sheet__cells">{cells}</div>
+        <div className="kp-sheet__cells">
+          {cells}
+          {sheet.charts.map(({ chart, data, row, col }, i) => {
+            const width = chart.width ?? CHART_WIDTH
+            const height = chart.height ?? CHART_HEIGHT
+            return (
+              <figure
+                key={i}
+                className="sheet-chart"
+                style={{
+                  left: headWidth + startOf(cols, col),
+                  top: HEAD_HEIGHT + startOf(rows, row),
+                  width,
+                  height,
+                }}
+              >
+                <SheetChartView
+                  type={chart.type}
+                  title={chart.title}
+                  legend={chartLegend(chart, data.series.length)}
+                  data={data}
+                  width={width}
+                  height={height}
+                />
+              </figure>
+            )
+          })}
+        </div>
         <div className="kp-sheet__bar kp-sheet__bar--top">{columnHeads}</div>
         <div className="kp-sheet__bar kp-sheet__bar--left" style={{ width: headWidth }}>
           {rowHeads}

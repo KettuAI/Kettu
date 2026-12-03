@@ -10,6 +10,7 @@ import {
   parseHostStatus,
   parseKnownHost,
   parseSshAddress,
+  parseSshManageResult,
   parseSshPort,
   sameSshAddress,
   type KnownHost,
@@ -316,5 +317,21 @@ describe('parseHostPairingState', () => {
     for (const bad of ['12345', '1234567', 'abcdef', 123456, null]) {
       expect(parseHostPairingState({ state: 'confirm', code: bad })).toBeNull()
     }
+  })
+})
+
+describe('parseSshManageResult', () => {
+  it('accepts update_foreground and rejects unknown failure reasons', () => {
+    expect(parseSshManageResult({ ok: true })).toEqual({ ok: true })
+    expect(parseSshManageResult({ ok: false, reason: 'update_foreground' })).toEqual({
+      ok: false,
+      reason: 'update_foreground',
+    })
+    expect(parseSshManageResult({ ok: false, reason: 'ssh_install', detail: 'failed' })).toEqual({
+      ok: false,
+      reason: 'ssh_install',
+      detail: 'failed',
+    })
+    expect(parseSshManageResult({ ok: false, reason: 'not_a_reason' })).toBeNull()
   })
 })

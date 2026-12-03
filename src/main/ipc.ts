@@ -852,8 +852,8 @@ export function registerIpcHandlers({
   handle('artifact:png', 5, ({ window }, id, version, page, size, name) =>
     artifacts.savePng(window, id, version, page, size, name),
   )
-  handle('artifact:export-as', 3, ({ window }, id, version, format) =>
-    artifacts.exportAs(window, id, version, format),
+  handle('artifact:export-as', 4, ({ window }, id, version, format, sheet) =>
+    artifacts.exportAs(window, id, version, format, sheet),
   )
   handle('artifact:import', 2, ({ window }, project, kind) =>
     artifacts.import(window, project, kind),

@@ -18,6 +18,7 @@ function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 
 describe('BotWorkbench native shell & design system alignment', () => {
   const workbench = readFileSync(join(import.meta.dirname, 'bot-workbench.tsx'), 'utf8')
+  const pagesCss = readFileSync(join(import.meta.dirname, 'bot-pages.css'), 'utf8')
   const panel = readFileSync(join(import.meta.dirname, 'bot-work-panel.tsx'), 'utf8')
   const composer = readFileSync(
     join(import.meta.dirname, '../session/composer/composer.tsx'),
@@ -92,5 +93,20 @@ describe('BotWorkbench native shell & design system alignment', () => {
     expect(workbench).toContain('voiceInput:')
     expect(workbench).toContain('discardRecording:')
     expect(workbench).toContain('useRecording:')
+  })
+
+  it('constrains the empty Bot composer to 600px inside .ks-session, separates top-bar actions from .kp-bar-tools, and keeps empty work panels collapsed', () => {
+    expect(workbench).toContain('className="ks-session relative flex h-full min-h-0 flex-col"')
+    expect(workbench).toContain('className="kettu-composer kbw-composer"')
+    expect(workbench).not.toContain('max-w-(--thread-column)')
+    expect(workbench).toContain('className="kbw-bar-actions"')
+    expect(workbench).not.toContain('kp-bar-tools')
+    expect(workbench).toContain('if (hasWork && !isNarrowWindow() && !isPhoneWindow())')
+
+    expect(pagesCss).toContain('max-width: var(--bot-empty-composer-w, 600px);')
+    expect(pagesCss).toContain('.kbw-bar-actions')
+    expect(pagesCss).toContain('gap: 6px;')
+    expect(pagesCss).toContain('.kbw-bar-sep:last-child')
+    expect(pagesCss).toContain('.kettu-composer .kbw-model-btn')
   })
 })

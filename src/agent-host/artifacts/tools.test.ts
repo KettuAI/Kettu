@@ -2,13 +2,17 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { isPending } from '@shared/artifact-comments'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
+import type { ArtifactSession, ArtifactWritingPlace } from '@shared/artifacts'
 import { ArtifactStore } from './store'
+import { ArtifactWriters } from './writers'
 import type { PluginTemplate } from './plugin-templates'
 import { ArtifactTools, type Caller } from './tools'
 import { ArtifactTypes } from './types/registry'
+import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
 
 let dir: string
@@ -147,6 +151,40 @@ describe("the host's records of an artifact", () => {
     await expect(store.changes(id, 1, 2, { project: '/elsewhere' })).rejects.toMatchObject({
       reason: 'not_found',
     })
+  })
+})
+
+describe('converting an old canvas when it opens', () => {
+  const legacy =
+    '<!DOCTYPE html><html><head><style>p{color:red}</style></head><body>' +
+    '<section data-page="Welcome" data-page-size="390x844"><p>hi</p></section>' +
+    '<section data-page="Plan"><p>plan</p></section></body></html>'
+
+  it('writes the canvas document as one new version, and only once', async () => {
+    const id = await create({ html: legacy })
+    expect(await store.canvases.convert(id)).toEqual({ version: 2, from: 1 })
+    const found = await store.get(id)
+    expect(found.version.note).toBe(CANVAS_SPLIT_NOTE)
+    const paths = found.files.map((f) => f.path).sort()
+    expect(paths).toEqual(['canvas.json', 'plan.html', 'welcome.html'])
+    const doc = JSON.parse(
+      (
+        await store.bytes(
+          found,
+          found.files.find((f) => f.path === 'canvas.json')!,
+        )
+      ).toString(),
+    )
+    expect(doc.pages.map((p: { name: string }) => p.name)).toEqual(['Welcome', 'Plan'])
+    // Opening it again finds a canvas document and writes nothing.
+    expect(await store.canvases.convert(id)).toEqual({ version: 2, from: null })
+    expect((await store.get(id)).artifact.head).toBe(2)
+  })
+
+  it('refuses a page that is no canvas', async () => {
+    const id = await create({ html: '<p>one page</p>' })
+    await expect(store.canvases.convert(id)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect((await store.get(id)).artifact.head).toBe(1)
   })
 })
 
@@ -375,6 +413,69 @@ describe('the pieces an agent holds while its turn writes', () => {
       writeContent(store, types, { id, baseVersion: 2, text: deck('A2', 'B', 'C2') }),
     ).resolves.toEqual({ version: 3 })
   })
+  it("adds only new pictures under images/ with the user's content", async () => {
+    const types = new ArtifactTypes()
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const deck = (image?: string) =>
+      JSON.stringify({
+        slides: [
+          {
+            layout: 'blank',
+            ...(image && {
+              elements: [{ type: 'image', x: 10, y: 10, w: 100, h: 100, image }],
+            }),
+          },
+        ],
+      })
+    const { value } = await call('create_artifact_from_type', {
+      type: 'slides',
+      title: 'Deck',
+      files: [{ path: 'slides.json', content: deck() }],
+    })
+    const id = value.id as string
+    nextTurn()
+    const content = contentCapability({ store, types })
+    const ctx = {
+      artifactId: id,
+      project: null,
+      version: 1,
+      declared: ['content'],
+      client: 'desktop',
+      signal: new AbortController().signal,
+    }
+    const write = (version: number, text: string, files: unknown) =>
+      content.call(ctx, 'write', { baseVersion: version, text, files })
+
+    await expect(
+      write(1, deck('images/a.png'), [{ path: 'images/a.png', data: png.toString('base64') }]),
+    ).resolves.toEqual({ version: 2 })
+    const found = await store.get(id)
+    const file = found.files.find((f) => f.path === 'images/a.png')!
+    expect(Buffer.compare(await store.bytes(found, file), png)).toBe(0)
+
+    // A picture the version holds is never replaced, nor anything but a picture added.
+    await expect(
+      write(2, deck('images/a.png'), [{ path: 'images/a.png', data: png.toString('base64') }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/a.png'), [{ path: 'notes.txt', data: png.toString('base64') }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/b.png'), [
+        { path: 'images/b.png', data: Buffer.from('not a picture').toString('base64') },
+      ]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/b.png'), [{ path: 'images/b.png', data: 'not base64!' }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    // A deck naming a picture that is not there is refused as before.
+    await expect(write(2, deck('images/c.png'), [])).rejects.toMatchObject({ code: 'invalid' })
+    expect((await store.get(id)).artifact.head).toBe(2)
+  })
+
   it('makes a sheet from workbook.json or a CSV, and refuses a workbook that does not fit', async () => {
     const made = await call('create_artifact_from_type', {
       type: 'sheet',
@@ -832,6 +933,108 @@ describe('deleting a comment thread', () => {
     expect(comments.structuredContent).toMatchObject({
       threads: [expect.objectContaining({ thread: thread.id })],
     })
+  })
+})
+
+describe('where an agent is writing, as the viewers see it', () => {
+  let turn: object | null
+  let seen: ArtifactSession[][]
+  let told: (ArtifactWritingPlace | null)[]
+  let writers: ArtifactWriters
+
+  beforeEach(() => {
+    turn = {}
+    seen = []
+    told = []
+    store = new ArtifactStore({
+      threads: threadsAt(dir),
+      contentDir: path.join(dir, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: (_, activity) => seen.push(activity.sessions),
+      writing: (_, writing) => told.push(writing),
+    })
+    const sessionTurn = (sessionId: string) =>
+      turn ? { session: sessionId, current: () => turn !== null } : undefined
+    writers = new ArtifactWriters({ store, log: () => {}, turn: sessionTurn })
+    tools = new ArtifactTools({
+      store,
+      sessionTitle: () => 'Session',
+      runningTurn: () => turn,
+      writers,
+    })
+  })
+
+  const latest = () => seen.at(-1)?.[0]?.writing
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 150))
+
+  it('shows a streamed edit in its section with its text so far, faded once it lands', async () => {
+    const md = '# Plan\n\nText.\n\n## Rollout\n\nShip behind the flag.\n'
+    const { value } = await call('create_artifact_from_type', {
+      type: 'document',
+      title: 'Plan',
+      files: [{ path: 'document.md', content: md }],
+    })
+    const id = value.id as string
+    store.stopUsing('s1')
+    await store.watch(id, 'port')
+    const args = `{"id":"${id}","base_version":1,"edits":[{"old_text":"behind the flag.","new_text":"behind the flag. Pinned ro`
+    writers.streamed('s1', 'tu1', 'update_artifact', args, 'delta')
+    await settled()
+    const place = {
+      kind: 'section',
+      slug: 'rollout',
+      paragraph: { number: 1, slug: 'ship-behind-the-flag' },
+    }
+    expect(latest()).toEqual({
+      call: 'tu1',
+      place,
+      path: 'document.md',
+      text: 'behind the flag. Pinned ro',
+      replacing: 'behind the flag.',
+      live: true,
+      name: 'Rollout',
+    })
+    // Every window hears where it is written, once per place, without watching it.
+    expect(told).toEqual([{ place, name: 'Rollout' }])
+    writers.streamed('s1', 'tu1', 'update_artifact', `${args}ws"}]}`, 'done')
+    const { error } = await call('update_artifact', {
+      id,
+      base_version: 1,
+      edits: [{ old_text: 'behind the flag.', new_text: 'behind the flag. Pinned rows' }],
+    })
+    expect(error).toBeNull()
+    await settled()
+    expect(latest()).toMatchObject({
+      call: 'tu1',
+      text: 'behind the flag. Pinned rows',
+      live: false,
+    })
+    store.stopUsing('s1')
+    expect(seen.at(-1)).toEqual([])
+    expect(told).toEqual([{ place, name: 'Rollout' }, null])
+  })
+
+  it("places a whole call when it reaches Kettu, and takes a failed one's place away", async () => {
+    const id = await create({ html: '<p>hi</p>' })
+    store.stopUsing('s1')
+    await store.watch(id, 'port')
+    const input = { id, base_version: 1, edits: [{ old_text: 'hi', new_text: 'hello' }] }
+    const settle = writers.called('s1', 'update_artifact', input)
+    await settled()
+    expect(latest()).toMatchObject({
+      place: { kind: 'file', path: 'index.html' },
+      text: null,
+      live: true,
+    })
+    settle(false)
+    await settled()
+    expect(latest()).toBeUndefined()
+    // A call that already landed gets no live place from a read that comes after it.
+    writers.called('s1', 'update_artifact', input)(true)
+    await settled()
+    expect(latest()).toBeUndefined()
   })
 })
 

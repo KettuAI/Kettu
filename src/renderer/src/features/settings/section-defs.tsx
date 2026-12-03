@@ -1729,20 +1729,34 @@ export function useArtifactsSection(): SectionDef {
   const projects = useProjectsStore((s) => s.projects)
   const where = (row: ArtifactConsentRow): string =>
     findProjectForPath(projects, row.project)?.name ?? basename(row.project)
+  const documents = group('documents', t('artifacts.documents.group'))
   const list = group('page-permissions', t('artifacts.group'))
   return {
     id: 'artifacts',
     title: t('sections.artifacts'),
     description: t('pages.artifacts'),
     icon: DashboardSquare02Icon,
-    rows: (rows ?? []).map((row): RowDef => ({
-      id: `consent-${row.artifactId}`,
-      setting: 'artifacts.page-permissions',
-      item: { name: row.title, description: where(row) },
-      group: list,
-      layout: 'custom',
-      render: () => <ConsentRow row={row} where={where(row)} />,
-    })),
+    rows: [
+      {
+        id: 'document-project-files',
+        setting: 'artifacts.document-project-files',
+        group: documents,
+        render: () => (
+          <GeneralSwitch
+            field="documentProjectFiles"
+            label={t('artifacts.documents.projectFiles.name')}
+          />
+        ),
+      },
+      ...(rows ?? []).map((row): RowDef => ({
+        id: `consent-${row.artifactId}`,
+        setting: 'artifacts.page-permissions',
+        item: { name: row.title, description: where(row) },
+        group: list,
+        layout: 'custom',
+        render: () => <ConsentRow row={row} where={where(row)} />,
+      })),
+    ],
     footer:
       rows === null ? (
         <ConsentsState state={error ? 'failed' : 'loading'} error={error} onRetry={retry} />

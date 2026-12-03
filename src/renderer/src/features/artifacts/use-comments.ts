@@ -14,6 +14,7 @@ export function useComments(id: string | null): {
 } {
   const [threads, setThreads] = useState<CommentThread[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const artifactHostId = id === null ? null : artifactHost(id)
   const connected = useArtifactHostConnected(id)
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export function useComments(id: string | null): {
       live = false
       off()
     }
-  }, [id, connected])
+  }, [id, connected, artifactHostId])
 
   return { threads, error }
 }

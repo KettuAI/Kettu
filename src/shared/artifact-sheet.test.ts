@@ -1,17 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chartData,
+  chartParts,
   columnIndex,
+  filteredRows,
   columnName,
   compareWorkbooks,
   csvWorkbook,
   groupCells,
   parseCsv,
   parseRange,
+  parseSheetResults,
   parseWorkbook,
   rangeName,
   resolveCells,
   sheetCsv,
   stylesOf,
+  withResults,
   writeCells,
   type CellStyle,
   type Workbook,
@@ -211,5 +216,175 @@ describe('compareWorkbooks', () => {
         { row: 1, col: 0 },
       ]).map((g) => rangeName(g.range)),
     ).toEqual(['A1:B1', 'A2'])
+  })
+})
+
+describe('filters and charts', () => {
+  const sheet: Workbook['sheets'][number] = {
+    name: 'Q4',
+    cells: {
+      A1: 'Team',
+      B1: 'Oct',
+      C1: 'Nov',
+      A2: 'Desktop',
+      B2: 18400,
+      C2: 19100,
+      A3: 'iOS',
+      B3: 9600,
+      C3: { f: '=B3+100', v: 9700 },
+      A4: 'Web',
+      B4: 'n/a',
+    },
+    filter: { range: 'A1:C4', columns: { B: { rules: [{ op: '>', value: 10000 }] } } },
+    charts: [{ type: 'column', data: 'A1:C4', at: 'E2', title: 'By month' }],
+  }
+
+  it('takes a filter and charts', () => {
+    expect(parseWorkbook(book([sheet]))).toHaveProperty('book')
+  })
+
+  it('names what is wrong with a filter or a chart', () => {
+    const parsed = parseWorkbook(
+      book([
+        {
+          name: 'Q4',
+          cells: {},
+          filter: { range: 'A1:C4', columns: { E: { values: ['x'] }, B: { rules: [] } } },
+          charts: [
+            { type: 'radar', data: 'A1:A4', at: 'e2' } as never,
+            { type: 'pie', data: 'A1:B4', at: 'E2', width: 10 },
+          ],
+        },
+      ]),
+    )
+    expect('problems' in parsed && parsed.problems).toEqual([
+      'sheets[0].filter.columns has E, outside A1:C4.',
+      'sheets[0].filter.columns.B.rules must be a list of one or two {op, value}.',
+      'sheets[0].charts[0].type must be one of column, bar, line, area, pie.',
+      'sheets[0].charts[0].data must hold names and at least one value: two rows and two columns or more.',
+      'sheets[0].charts[0].at must be a cell such as E2.',
+      'sheets[0].charts[1].width must be from 120 to 2000 pixels.',
+    ])
+  })
+
+  it('hides the rows a filter leaves out, never the header', () => {
+    const b: Workbook = { sheets: [sheet] }
+    expect(filteredRows(b, sheet)).toEqual([2, 3])
+    const byValue = { ...sheet, filter: { range: 'A1:C4', columns: { A: { values: ['iOS'] } } } }
+    expect(filteredRows({ sheets: [byValue] }, byValue)).toEqual([1, 3])
+    const and = {
+      ...sheet,
+      filter: {
+        range: 'A1:C4',
+        columns: {
+          C: {
+            rules: [
+              { op: '>=' as const, value: 9700 },
+              { op: '<' as const, value: 19000 },
+            ],
+            and: true,
+          },
+        },
+      },
+    }
+    expect(filteredRows({ sheets: [and] }, and)).toEqual([1, 3])
+    // A formatted number shows text only a spreadsheet renders, so it is never counted out.
+    const shown = {
+      ...sheet,
+      cells: { ...sheet.cells, B2: { v: 18400, s: { format: '$#,##0' } } },
+      filter: { range: 'A1:C4', columns: { B: { values: ['$18,400'] } } },
+    }
+    expect(filteredRows({ sheets: [shown] }, shown)).toEqual([2, 3])
+  })
+
+  it('reads a chart by columns or by rows', () => {
+    const b: Workbook = { sheets: [sheet] }
+    const values = new Map(resolveCells(b, sheet).map((c) => [`${c.row},${c.col}`, c.value]))
+    const at = (c: { row: number; col: number }) => values.get(`${c.row},${c.col}`)
+    expect(chartData(sheet.charts![0]!, at)).toEqual({
+      categories: ['Desktop', 'iOS', 'Web'],
+      series: [
+        { name: 'Oct', values: [18400, 9600, null] },
+        { name: 'Nov', values: [19100, 9700, null] },
+      ],
+    })
+    const rows = chartData({ type: 'line', data: 'A1:C3', at: 'E2', by: 'rows' }, at)
+    expect(rows).toEqual({
+      categories: ['Oct', 'Nov'],
+      series: [
+        { name: 'Desktop', values: [18400, 19100] },
+        { name: 'iOS', values: [9600, 9700] },
+      ],
+    })
+    expect(chartData(sheet.charts![0]!, at, new Set([2]))).toEqual({
+      categories: ['Desktop', 'Web'],
+      series: [
+        { name: 'Oct', values: [18400, null] },
+        { name: 'Nov', values: [19100, null] },
+      ],
+    })
+    expect(chartParts({ type: 'pie', data: 'B2', at: 'A1' })).toBeNull()
+  })
+
+  it('counts a changed chart or filter as a change', () => {
+    const before: Workbook = { sheets: [sheet] }
+    const chart: Workbook = {
+      sheets: [{ ...sheet, charts: [{ ...sheet.charts![0]!, type: 'line' }] }],
+    }
+    expect(compareWorkbooks(before, chart)).toEqual([
+      { sheet: 'Q4', index: 0, range: 'E2', cells: 1 },
+    ])
+    const filter: Workbook = { sheets: [{ ...sheet, filter: undefined }] }
+    expect(compareWorkbooks(before, filter)).toEqual([
+      { sheet: 'Q4', index: 0, range: 'A1', cells: 0 },
+    ])
+  })
+})
+
+describe('formula results', () => {
+  const totals: Workbook = {
+    sheets: [
+      {
+        name: 'Q4',
+        cells: {
+          A1: 'Total',
+          B1: 4,
+          B2: 6,
+          B3: '=SUM(B1:B2)',
+          C3: { f: '=B3*2', s: { bold: true } },
+        },
+      },
+      { name: 'Notes', cells: { A1: 'none' } },
+    ],
+  }
+
+  it('keeps only the formula cells and plain values of what a viewer reports', () => {
+    const results = parseSheetResults(
+      [{ B3: 10, C3: 20, A1: 'not a formula', B1: 99, Z9: 1 }, { A1: 5 }],
+      totals,
+    )
+    expect(results).toEqual([{ B3: 10, C3: 20 }, {}])
+    expect(parseSheetResults([{ B3: Infinity, C3: { html: '<b>' } }], totals)).toEqual([{}, {}])
+    expect(parseSheetResults([{ B3: 'x'.repeat(40_000) }], totals)).toEqual([{}, {}])
+    expect(parseSheetResults({ B3: 10 }, totals)).toBeNull()
+    expect(parseSheetResults([{}, {}, {}], totals)).toBeNull()
+  })
+
+  it("writes each result as its formula cell's last value, keeping its style", () => {
+    const out = withResults(totals, [{ B3: 10, C3: 20 }, {}])
+    expect(out.sheets[0]!.cells).toEqual({
+      A1: 'Total',
+      B1: 4,
+      B2: 6,
+      B3: { f: '=SUM(B1:B2)', v: 10 },
+      C3: { f: '=B3*2', s: { bold: true }, v: 20 },
+    })
+    expect(out.sheets[1]).toBe(totals.sheets[1])
+    const cells = resolveCells(out, out.sheets[0]!)
+    expect(cells.find((c) => c.row === 2 && c.col === 1)).toMatchObject({
+      value: 10,
+      formula: '=SUM(B1:B2)',
+    })
+    expect(sheetCsv(out, out.sheets[0]!)).toContain('10')
   })
 })

@@ -83,6 +83,35 @@
     "present": "演示",
     "exit": "按 Esc 退出",
     "editHint": "点击幻灯片上的文字来修改。",
-    "selected": "已选中：方向键移动，Enter 修改文字，Esc 取消选中"
+    "selected": "已选中：方向键移动，Enter 修改文字，Delete 删除，Esc 取消选中",
+    "newText": "文本",
+    "newTitle": "标题",
+    "format": {
+      "label": "格式",
+      "smaller": "缩小文字",
+      "larger": "放大文字",
+      "size": "字号",
+      "bold": "粗体",
+      "italic": "斜体",
+      "color": "文字颜色",
+      "colorAuto": "幻灯片的文字颜色",
+      "fill": "填充",
+      "fillNone": "无填充",
+      "bullets": "项目符号列表",
+      "remove": "删除（⌫）",
+      "align": {
+        "left": "左对齐",
+        "center": "居中",
+        "right": "右对齐"
+      },
+      "valign": {
+        "top": "顶端",
+        "middle": "垂直居中",
+        "bottom": "底端"
+      }
+    }
+  },
+  "sheet": {
+    "removeChart": "移除图表"
   }
 }

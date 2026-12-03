@@ -1,4 +1,4 @@
-/* A web page artifact: one rounded sheet on the shell's ground, clear of the dock under it. The
+/* A web page artifact: the page fills the content area and the pills and dock float over it. The
    page's own colors are never changed, in dark too, so the sheet stays the page's own ground. */
 
 .aps-room {
@@ -7,17 +7,21 @@
 }
 .aps-sheet {
   position: absolute;
+  top: 0;
+  bottom: 0;
   overflow: hidden;
-  border-radius: var(--radius-card);
   background: var(--bg-surface);
+  /* A device width narrower than the room is told from the ground by its sides. */
   box-shadow:
-    0 0 0 0.5px var(--line-strong),
-    var(--elevation-float);
-  /* The band for a pill and a change of width move it; the page reflows once, at the end. */
+    -0.5px 0 0 var(--line-strong),
+    0.5px 0 0 var(--line-strong);
+  /* A change of width moves it; the page reflows once, at the end. */
   transition:
     left var(--duration-card-in) var(--ease-out-quint),
-    top var(--duration-card-in) var(--ease-out-quint),
     width var(--duration-card-in) var(--ease-out-quint);
+}
+.aps-sheet[data-fill] {
+  box-shadow: none;
 }
 .aps-sheet[data-stopped] {
   background: var(--bg-subtle);
@@ -260,13 +264,23 @@
 }
 
 /* An agent writing the page holds it whole: the sheet's edge and its tag, in the one orange. */
-.aps-sheet[data-writing] {
-  box-shadow:
-    0 0 0 1.5px var(--artifact-writing),
-    var(--elevation-float);
+.aps-sheet[data-writing]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1.5px var(--artifact-writing);
 }
 .aps-writer {
   position: absolute;
   z-index: 3;
   max-width: 50%;
+}
+
+/* What a workbook's change pill names after its count: the sheets and the versions, lighter. */
+.aps-pill__sub {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-tertiary);
 }

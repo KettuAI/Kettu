@@ -16,7 +16,7 @@ import { referenceTitleOf, useReferenceData } from '@renderer/features/git/gh-re
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { mediumAgo } from '@renderer/lib/format'
-import { learnArtifactHost } from '@renderer/lib/host'
+import { hintArtifactHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { openBoardSection } from '@renderer/stores/board'
@@ -61,7 +61,7 @@ function useLiveArtifacts(summary: SessionSummary, outputs: SessionOutputs) {
   const hostId = hostOfSession(summary)
   useEffect(() => {
     if (!hasArtifacts) return
-    for (const a of outputs.artifacts) learnArtifactHost(a.id, hostId)
+    for (const a of outputs.artifacts) hintArtifactHost(a.id, hostId)
   }, [hasArtifacts, outputs, hostId])
   const standing = useArtifactsStore((s) =>
     hasArtifacts ? outputs.artifacts.map((a) => artifactStanding(s, a.id)).join() : '',

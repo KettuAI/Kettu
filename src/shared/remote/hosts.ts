@@ -285,6 +285,8 @@ export type SshManageFailure =
   | 'busy'
   /** The daemon at the address has another key, or there is none: it is another machine. */
   | 'other_host'
+  /** The daemon runs in the foreground without a service, so an SSH update cannot restart it. */
+  | 'update_foreground'
   /** The install script did not install `kettu` there, at `detail`, which was left alone. */
   | 'uninstall_foreign'
   /** A daemon runs there outside its service; only the service was removed. */
@@ -309,6 +311,7 @@ const MANAGE_FAILURES: readonly string[] = [
   'unknown_host',
   'busy',
   'other_host',
+  'update_foreground',
   'uninstall_foreign',
   'uninstall_running',
   'uninstall_failed',

@@ -117,6 +117,7 @@ export function usePlacing({
   active,
   onPreview,
   onChange,
+  onRemove,
 }: {
   slideRef: RefObject<HTMLElement | null>
   slide: Slide
@@ -127,14 +128,20 @@ export function usePlacing({
   onPreview: (slide: Slide | null) => void
   /** `rest` saves once changes stop coming, as a run of key presses does. */
   onChange: (changes: DeckChange[], rest?: boolean) => void
+  /** Takes an element off the slide, as Delete asks. */
+  onRemove: (element: number) => void
 }): {
   overlay: ReactNode
+  /** What is selected and where it lies, while it is not being dragged. */
+  selected: { picked: Picked; box: SlideBox } | null
+  select: (picked: Picked | null) => void
   onPointerDown: (event: ReactPointerEvent) => void
   onPointerMove: (event: ReactPointerEvent) => void
   onPointerUp: (event: ReactPointerEvent) => void
 } {
   const { t } = useTranslation('viewers')
   const [picked, setPicked] = useState<Picked | null>(null)
+  const [dragging, setDragging] = useState(false)
   const [guides, setGuides] = useState<Guides>({ x: null, y: null })
   const [box, setBox] = useState<SlideBox | null>(null)
   // The slide's scale on screen, which keeps the handles their size.
@@ -267,6 +274,7 @@ export function usePlacing({
     const sx = event.clientX - now.startX
     const sy = event.clientY - now.startY
     if (!now.moved && Math.hypot(sx, sy) < DRAG_PX) return
+    if (!now.moved) setDragging(true)
     now.moved = true
     const dx = sx / z
     const dy = sy / z
@@ -293,6 +301,7 @@ export function usePlacing({
     const now = press.current
     if (!now || event.pointerId !== now.pointer) return
     press.current = null
+    setDragging(false)
     setGuides({ x: null, y: null })
     if (now.moved) {
       const next = placed(slide, now.picked, now.box, now.parts)
@@ -350,6 +359,13 @@ export function usePlacing({
       event.preventDefault()
       setPicked(null)
       frame.current?.blur()
+    } else if (
+      (event.key === 'Delete' || event.key === 'Backspace') &&
+      picked?.kind === 'element'
+    ) {
+      event.preventDefault()
+      setPicked(null)
+      onRemove(picked.index)
     } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
       event.preventDefault()
       typeInto(null)
@@ -393,5 +409,18 @@ export function usePlacing({
       </div>
     ) : null
 
-  return { overlay, onPointerDown, onPointerMove: onMove, onPointerUp: onUp }
+  const select = useCallback((next: Picked | null) => {
+    setPicked(next)
+    // Its frame mounts with the selection; the keys go to it once it has.
+    requestAnimationFrame(() => frame.current?.focus({ preventScroll: true }))
+  }, [])
+
+  return {
+    overlay,
+    selected: active && picked && box && !dragging ? { picked, box } : null,
+    select,
+    onPointerDown,
+    onPointerMove: onMove,
+    onPointerUp: onUp,
+  }
 }

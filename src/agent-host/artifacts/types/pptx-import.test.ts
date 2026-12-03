@@ -1,6 +1,8 @@
+import PptxGenJS from 'pptxgenjs'
 import { describe, expect, it } from 'vitest'
 import { parseDeck, type Deck, type SlideElement } from '@shared/artifact-slides'
-import { htmlText, mapPresentation, pptxDeck, type PptxPresentation } from './pptx-import'
+import { htmlText, mapPresentation, type PptxPresentation } from '@shared/pptx-deck'
+import { pptxDeck } from './pptx-import'
 import { slidesPptx } from './pptx'
 
 const PNG = Buffer.from(
@@ -207,5 +209,28 @@ describe('PowerPoint round trip', () => {
     expect(back.deck.slides[0]!.notes).toBe('Speak')
     const files = new Set(back.images.map((image) => image.path))
     expect(parseDeck(JSON.stringify(back.deck), files)).toHaveProperty('deck')
+  })
+
+  it('names the categories of a chart by their labels, written in levels or not', async () => {
+    const pptx = new PptxGenJS()
+    const slide = pptx.addSlide()
+    slide.addChart(
+      pptx.ChartType.bar,
+      [
+        { name: 'Sales', labels: ['Q1', 'Q2'], values: [3, 5] },
+        { name: 'Cost', labels: ['Q1', 'Q2'], values: [1, 2] },
+      ],
+      { x: 1, y: 1, w: 4, h: 3 },
+    )
+    const bytes = (await pptx.write({ outputType: 'uint8array' })) as Uint8Array
+    const { deck } = await pptxDeck(bytes)
+    const table = deck.slides[0]!.elements!.find((e) => e.type === 'table')
+    expect(table).toMatchObject({
+      rows: [
+        ['', 'Sales', 'Cost'],
+        ['Q1', '3', '1'],
+        ['Q2', '5', '2'],
+      ],
+    })
   })
 })

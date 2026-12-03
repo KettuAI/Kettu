@@ -202,6 +202,8 @@ export interface SshHostInfo {
   version: string
   /** The port it takes channels on, on its loopback. */
   port: number
+  /** Whether the daemon runs under its installed service; absent from older daemons. */
+  service?: boolean
 }
 
 export interface SshSetupReport {
@@ -210,6 +212,8 @@ export interface SshSetupReport {
   /** The daemon's version, or null when none is installed. */
   version: string | null
   host: SshHostInfo | null
+  /** Whether the running daemon runs as a service; false in the foreground, null when unknown. */
+  service: boolean | null
   /** How `kettu ssh-setup` exited when it failed. */
   failed: number | null
 }
@@ -220,6 +224,7 @@ const MARK = 'kettu-ssh'
  * Says the machine's system and the daemon's version, if one is installed, and runs its
  * `kettu ssh-setup`, which records `device` when there is one and prints the host. The link the
  * install script makes is tried first, since a shell started over SSH may not have it on its PATH.
+ * Older daemons omit `service` from `ssh-setup`, so their running mode is read from `kettu status`.
  */
 export function setupScript(device: SshDevice | null): string {
   const request = quotePosix(JSON.stringify(device ? { device } : {}))
@@ -231,6 +236,16 @@ export function setupScript(device: SshDevice | null): string {
     `  printf '${MARK} version %s\\n' "$("$kettu" --version 2>/dev/null | head -n 1)"`,
     `  if host=$("$kettu" ssh-setup ${request}); then`,
     `    printf '${MARK} host %s\\n' "$host"`,
+    '    case $host in',
+    `      *',"service":true}'* | *',"service":false}'*) ;;`,
+    '      *)',
+    `        daemon_status=$("$kettu" status 2>/dev/null | sed -n '1p')`,
+    '        case $daemon_status in',
+    `          *' is running as a service'*) printf '${MARK} service 1\\n' ;;`,
+    `          *' is running in the foreground'*) printf '${MARK} service 0\\n' ;;`,
+    '        esac',
+    '        ;;',
+    '    esac',
     '  else',
     `    printf '${MARK} exit %s\\n' "$?"`,
     '  fi',
@@ -249,17 +264,30 @@ function parseHostInfo(text: string): SshHostInfo | null {
     return null
   }
   if (typeof value !== 'object' || value === null) return null
-  const { publicKey, name, platform, version, port } = value as Record<string, unknown>
+  const { publicKey, name, platform, version, port, service } = value as Record<string, unknown>
   const isText = (item: unknown): item is string =>
     typeof item === 'string' && item.length > 0 && item.length <= 256
   if (!isText(publicKey) || !isText(name) || !isText(platform) || !isText(version)) return null
   if (!Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65535) return null
-  return { publicKey, name, platform: platform as Platform, version, port: port as number }
+  return {
+    publicKey,
+    name,
+    platform: platform as Platform,
+    version,
+    port: port as number,
+    ...(typeof service === 'boolean' ? { service } : {}),
+  }
 }
 
 /** What the setup script printed. */
 export function parseSetupReport(stdout: string): SshSetupReport {
-  const report: SshSetupReport = { system: null, version: null, host: null, failed: null }
+  const report: SshSetupReport = {
+    system: null,
+    version: null,
+    host: null,
+    service: null,
+    failed: null,
+  }
   for (const line of stdout.replace(/\r/g, '').split('\n')) {
     if (!line.startsWith(`${MARK} `)) continue
     const [, field, ...rest] = line.split(' ')
@@ -271,6 +299,10 @@ export function parseSetupReport(stdout: string): SshSetupReport {
       report.version = VERSION.test(value) ? value : null
     } else if (field === 'host') {
       report.host = parseHostInfo(value)
+      if (report.host?.service !== undefined) report.service = report.host.service
+    } else if (field === 'service' && report.service === null) {
+      if (value === '1') report.service = true
+      else if (value === '0') report.service = false
     } else if (field === 'exit') {
       report.failed = Number.parseInt(value, 10)
     }

@@ -1,0 +1,134 @@
+// Words selected in a PDF's or a Word file's preview: the same Comment and Ask as a Markdown
+// file's reading view, laid over the stage. The pages scroll under it, so a scroll drops them.
+
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { FilePassage } from './file-quote'
+import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
+
+export default function SelectionActions({
+  path,
+  agent,
+  canComment,
+  queued,
+  onSelect,
+  onComment,
+  onAsk,
+  children,
+}: {
+  /** The file as a quote names it. */
+  path: string
+  agent: PassageAgent | null
+  canComment: boolean
+  queued: boolean
+  onSelect: (passage: FilePassage | null) => void
+  onComment: (passage: FilePassage, note: string) => Promise<void>
+  onAsk: (passage: FilePassage) => void
+  /** The stage, which fills the box. */
+  children: ReactNode
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const [selected, setSelected] = useState<{
+    passage: FilePassage
+    at: PassageAt
+    width: number
+  } | null>(null)
+  // While a comment is written its words keep their place, though the focus took the selection.
+  const writing = useRef(false)
+  const onSelectRef = useRef(onSelect)
+  useEffect(() => {
+    onSelectRef.current = onSelect
+  })
+
+  useEffect(() => {
+    const root = box.current
+    if (!root) return
+    let frame = 0
+    const read = () => {
+      if (writing.current) return
+      const selection = window.getSelection()
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+      const inside = !!range && !range.collapsed && within(root, range.commonAncestorContainer)
+      const text = inside ? (selection?.toString() ?? '').trim() : ''
+      if (!range || text === '') {
+        onSelectRef.current(null)
+        return setSelected(null)
+      }
+      const passage: FilePassage = { lines: null, text }
+      onSelectRef.current(passage)
+      const rect = range.getBoundingClientRect()
+      const origin = root.getBoundingClientRect()
+      setSelected({
+        passage,
+        width: root.offsetWidth,
+        at: {
+          x: rect.left - origin.left,
+          y: rect.top - origin.top,
+          width: rect.width,
+          height: rect.height,
+          range: range.cloneRange(),
+        },
+      })
+    }
+    const later = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(read)
+    }
+    const changed = () => {
+      // A selection that went away goes at once; a new one waits for the pointer.
+      if (window.getSelection()?.isCollapsed) later()
+    }
+    const scrolled = () => {
+      if (!writing.current) setSelected(null)
+    }
+    root.addEventListener('mouseup', later)
+    root.addEventListener('keyup', later)
+    root.addEventListener('scroll', scrolled, true)
+    document.addEventListener('selectionchange', changed)
+    return () => {
+      cancelAnimationFrame(frame)
+      root.removeEventListener('mouseup', later)
+      root.removeEventListener('keyup', later)
+      root.removeEventListener('scroll', scrolled, true)
+      document.removeEventListener('selectionchange', changed)
+    }
+  }, [])
+
+  return (
+    <div ref={box} className="absolute inset-0">
+      {children}
+      {selected && (canComment || agent) && (
+        <PassageActions
+          key={selected.passage.text}
+          path={path}
+          passage={selected.passage}
+          at={selected.at}
+          width={selected.width}
+          agent={agent}
+          canComment={canComment}
+          queued={queued}
+          onComment={onComment}
+          onAsk={(passage) => {
+            window.getSelection()?.removeAllRanges()
+            setSelected(null)
+            onAsk(passage)
+          }}
+          onWriting={() => (writing.current = true)}
+          onClose={() => {
+            writing.current = false
+            setSelected(null)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Whether `node` is in `root`, also from inside a shadow root under it, as Word's pages are. */
+function within(root: Node, node: Node | null): boolean {
+  while (node) {
+    if (root.contains(node)) return true
+    const top = node.getRootNode()
+    node = top instanceof ShadowRoot ? top.host : null
+  }
+  return false
+}

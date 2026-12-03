@@ -217,6 +217,17 @@
 .ads-export .ui-as-menu {
   width: 268px;
 }
+/* A long project name gives way to the item's own words. */
+.ads-export .ui-as-menu__label:has(+ .ui-as-menu__kbd) {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+.ads-export .ui-as-menu__kbd {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ads-export .ui-as-menu__logo {
   width: 26px;
   height: 26px;

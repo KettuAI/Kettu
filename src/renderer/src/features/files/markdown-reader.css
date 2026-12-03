@@ -1,0 +1,4 @@
+/* An image the project has not granted, such as a remote one, is not shown at all. */
+.kd-prose img:not([src]) {
+  display: none;
+}

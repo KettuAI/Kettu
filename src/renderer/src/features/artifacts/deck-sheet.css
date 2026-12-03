@@ -48,53 +48,6 @@
   color: var(--text-primary);
 }
 
-/* The slides before and after: a slice beside the slide, melting away from it. */
-.adk-ghost {
-  position: absolute;
-  overflow: hidden;
-  padding: 0;
-  /* A white slide on the light ground shows by its edge and shadow, so it is dimmed less. */
-  opacity: 0.85;
-  cursor: pointer;
-  transition: opacity var(--duration-fast) ease;
-  animation: adk-fade 320ms var(--ease-out-quint) both;
-  /* On the light ground the far edge keeps some ink so a white slide still reads. */
-  --adk-melt: color-mix(in srgb, var(--ink) 55%, transparent);
-}
-/* The mask clips outer shadows, so the edge is drawn inside, over the picture. */
-.adk-ghost::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--line-strong);
-  border-radius: inherit;
-  pointer-events: none;
-}
-.adk-ghost[data-side='before'] {
-  mask-image: linear-gradient(
-    to right,
-    var(--adk-melt) calc(100% - var(--adk-peek)),
-    var(--ink) 100%
-  );
-}
-.adk-ghost[data-side='after'] {
-  mask-image: linear-gradient(
-    to left,
-    var(--adk-melt) calc(100% - var(--adk-peek)),
-    var(--ink) 100%
-  );
-}
-.adk-ghost:hover {
-  opacity: 1;
-}
-[data-theme='dark'] .adk-ghost {
-  --adk-melt: transparent;
-  opacity: 0.35;
-}
-[data-theme='dark'] .adk-ghost:hover {
-  opacity: 0.55;
-}
-
 /* A slide's picture, or its title on the deck's colors where there is none. */
 .adk-thumb {
   display: block;
@@ -277,80 +230,118 @@
   transform: translate(-50%, -100%);
 }
 
-/* The Slides card's rows. */
-.adk-srows {
-  display: grid;
-  flex: 1;
-  align-content: start;
-  gap: 2px;
-  min-height: 0;
-  padding: 0 6px 8px;
-  overflow-y: auto;
+/* The slides: a rail along the stage's left edge, or narrow a strip under the slide. */
+.adk-rail {
+  position: absolute;
+  z-index: 2;
+  display: flex;
   scrollbar-width: thin;
 }
-.adk-srow {
-  display: flex;
+.adk-rail[data-layout='rail'] {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 12px 80px 10px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+.adk-rail[data-layout='strip'] {
   align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  padding: 6px;
-  border-radius: 6px;
-  text-align: left;
-  transition: background-color var(--duration-fast) ease;
+  gap: 10px;
+  padding: 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
-.adk-srow:hover {
-  background: var(--bg-hover);
-}
-.adk-srow[aria-selected='true'] {
-  background: var(--bg-selected);
-}
-.adk-srow:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
-  outline-offset: -2px;
-}
-.adk-srow__n {
+.adk-rail__item {
+  position: relative;
+  display: flex;
   flex: none;
-  width: 18px;
-  font-size: 12px;
+  align-items: flex-start;
+  gap: 7px;
+  border-radius: 5px;
+}
+.adk-rail__item:focus-visible {
+  outline: none;
+}
+.adk-rail__n {
+  position: relative;
+  flex: none;
+  width: 16px;
+  padding-top: 1px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
   text-align: right;
   font-variant-numeric: tabular-nums;
-  color: var(--muted);
+  color: var(--text-tertiary);
 }
-.adk-srow[aria-selected='true'] .adk-srow__n {
-  font-weight: 500;
-  color: var(--ink);
+.adk-rail__item[aria-selected='true'] .adk-rail__n {
+  color: var(--text-primary);
 }
-.adk-srow__th {
+.adk-rail__item[data-changed] .adk-rail__n::after {
+  content: '';
+  position: absolute;
+  top: 17px;
+  right: 1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--control-on);
+}
+.adk-rail__th {
+  display: block;
   flex: none;
-  width: 96px;
-  height: 54px;
-  margin-left: 2px;
+  width: 128px;
+  aspect-ratio: var(--adk-ratio, 16 / 9);
   overflow: hidden;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px var(--border-default);
+  transition: box-shadow var(--duration-fast) ease;
+}
+.adk-rail[data-layout='strip'] .adk-rail__th {
+  width: 74px;
   border-radius: 4px;
-  box-shadow: 0 0 0 0.5px var(--line-strong);
 }
-.adk-srow[aria-selected='true'] .adk-srow__th {
-  box-shadow: 0 0 0 1.5px var(--control-on);
+.adk-rail__item:hover .adk-rail__th {
+  box-shadow: 0 0 0 1px var(--border-strong);
 }
-.adk-srow__text {
+.adk-rail__item[aria-selected='true'] .adk-rail__th {
+  box-shadow:
+    0 0 0 2px var(--control-on),
+    0 0 0 5px var(--control-on-tint);
+}
+.adk-rail__item:focus-visible .adk-rail__th {
+  box-shadow:
+    0 0 0 2px var(--focus-ring-color),
+    0 0 0 5px var(--control-on-tint);
+}
+/* The agent writing a slide: its mark on the picture's top right corner. */
+.adk-rail__writer {
+  position: absolute;
+  top: 5px;
+  right: 5px;
   display: grid;
-  flex: 1;
-  gap: 3px;
-  min-width: 0;
-  padding-left: 4px;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 2px var(--artifact-writing),
+    var(--elevation-float);
 }
-.adk-srow__name {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  font-size: 13px;
-  line-height: 17px;
-  color: var(--text);
+.adk-rail__writer > * {
+  max-width: 14px;
+  max-height: 14px;
 }
-.adk-srow[aria-selected='true'] .adk-srow__name {
-  color: var(--ink);
+.adk-rail[data-layout='strip'] .adk-rail__writer {
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
 }
 
 /* The pager's place, with the tag of the version that changed the slide. */
@@ -381,7 +372,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .adk-ghost,
+  .adk-rail__th,
   .adk-notes,
   .adk-grid,
   .adk-frame {
@@ -390,7 +381,7 @@
   }
 }
 :root[data-reduce-motion='always'] {
-  & .adk-ghost,
+  & .adk-rail__th,
   & .adk-notes,
   & .adk-grid,
   & .adk-frame {
@@ -439,4 +430,77 @@
 .adk-writer {
   position: absolute;
   z-index: 2;
+}
+
+/* Edit: the shape button's menu mark, and the rail's slides picked up and the button after them. */
+.adk-shape-btn {
+  padding: 0 8px;
+}
+.adk-chev {
+  display: inline-flex;
+  margin-left: -4px;
+  color: var(--text-tertiary);
+}
+.adk-rail__item[data-dragging] {
+  opacity: 0.5;
+}
+.adk-rail__add {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  transition:
+    color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
+}
+.adk-rail__add:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.adk-rail__add:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.adk-rail[data-layout='rail'] .adk-rail__add {
+  width: 128px;
+  height: 32px;
+  margin-left: 23px;
+}
+.adk-rail[data-layout='strip'] .adk-rail__add {
+  width: 42px;
+  height: calc(74px / (var(--adk-ratio, 16 / 9)));
+}
+
+/* The change bar stands over the slide's stage, right of the rail (RAIL_W), not over the viewer.
+   Where wide it leaves room on both sides for the floating mode pill; at middle width it drops
+   under the mode pill so it never covers it. */
+.avs-content:has(.adk-rail[data-layout='rail']) > .avs-pill {
+  left: calc(var(--avs-chrome-l) + var(--avs-content-l) + 172px);
+  max-width: calc(
+    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
+      172px - 16px
+  );
+}
+.avs[data-tier='wide']
+  .avs-content:has(.adk-rail[data-layout='rail']):has(.avs-float--end .avs-mode)
+  > .avs-pill {
+  max-width: calc(
+    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
+      172px - 360px
+  );
+}
+.avs[data-tier='middle']
+  .avs-content:has(.adk-rail[data-layout='rail']):has(.avs-float--end .avs-mode)
+  > .avs-pill {
+  top: 52px;
+  max-width: calc(
+    100% - var(--avs-chrome-l) - var(--avs-chrome-r) - var(--avs-content-l) - var(--avs-content-r) -
+      172px - 16px
+  );
 }

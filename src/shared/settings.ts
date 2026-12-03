@@ -90,6 +90,7 @@ export interface SettingsFile {
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
+    documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
     thinkingTranslationModel: ThinkingTranslationModel // replaced whole
   }
@@ -458,6 +459,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     promptSuggestions: true,
     continueAfterLimit: true,
     agentPasswords: false,
+    documentProjectFiles: false,
     lightModel: { mode: 'small' },
     thinkingTranslationModel: { mode: 'follow' },
   },
@@ -667,6 +669,7 @@ export interface HostSettings {
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
+  documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions

@@ -1,17 +1,20 @@
 // A workbook to and from Excel's .xlsx with ExcelJS: values, formulas with their last values,
-// styles, merges, column widths, row heights and frozen panes. What a workbook cannot hold, such
-// as charts, pictures and theme colors, is left out on the way in.
+// styles, merges, column widths, row heights, frozen panes, filters and charts, the last two partly
+// through `xlsx-parts`, since ExcelJS keeps neither. What a workbook cannot hold, such as pictures,
+// theme colors and charts laid out unlike its own, is left out on the way in.
 
 import ExcelJS from 'exceljs'
 import {
   BORDER_SIDES,
   cellName,
   columnName,
+  filteredRows,
   DEFAULT_COLUMN_WIDTH,
   DEFAULT_ROW_HEIGHT,
   isSheetName,
   normalFormula,
   parseRange,
+  parseWorkbook,
   resolveCells,
   SHEET_LIMITS,
   sheetNameFrom,
@@ -24,6 +27,8 @@ import {
   type Workbook,
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
+import { readXlsxParts } from '@shared/xlsx-read'
+import { addXlsxParts } from './xlsx-parts'
 
 /** Excel's day 0, from which it counts dates. */
 const EXCEL_EPOCH = Date.UTC(1899, 11, 30)
@@ -196,6 +201,7 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<Workbook> {
   const styles = new Map<string, { name: string; style: CellStyle }>()
   const sheets: WorkbookSheet[] = []
   const names = new Set<string>()
+  const byName = new Map<string, WorkbookSheet>()
   let total = 0
   for (const worksheet of file.worksheets.slice(0, SHEET_LIMITS.sheets)) {
     let name = isSheetName(worksheet.name) ? worksheet.name : sheetNameFrom(worksheet.name)
@@ -207,6 +213,17 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<Workbook> {
     total += kept.length
     read.sheet.cells = writeCells(kept, styles)
     sheets.push(read.sheet)
+    byName.set(worksheet.name, read.sheet)
+  }
+  for (const [name, parts] of await readXlsxParts(bytes, byName)) {
+    const sheet = byName.get(name)
+    if (!sheet) continue
+    // Each is kept only when it passes the checks any write of it does.
+    const passes = (extra: Partial<WorkbookSheet>) =>
+      'book' in parseWorkbook(JSON.stringify({ sheets: [{ name: 'Sheet1', cells: {}, ...extra }] }))
+    if (parts.filter && passes({ filter: parts.filter })) sheet.filter = parts.filter
+    const charts = (parts.charts ?? []).filter((chart) => passes({ charts: [chart] }))
+    if (charts.length > 0) sheet.charts = charts
   }
   if (sheets.length === 0) sheets.push({ name: 'Sheet1', cells: {} })
   return { ...(styles.size > 0 && { styles: stylesOf(styles) }), sheets }
@@ -284,6 +301,11 @@ export async function workbookXlsx(title: string, book: Workbook): Promise<Uint8
       styleOut(target, cell.style)
     }
     for (const merge of sheet.merges ?? []) worksheet.mergeCells(merge)
+    if (sheet.filter) {
+      worksheet.autoFilter = sheet.filter.range
+      // Excel shows a filter's rows as they were saved, so the ones it leaves out are hidden here.
+      for (const row of filteredRows(book, sheet)) worksheet.getRow(row + 1).hidden = true
+    }
   }
-  return new Uint8Array(await file.xlsx.writeBuffer())
+  return addXlsxParts(new Uint8Array(await file.xlsx.writeBuffer()), book)
 }

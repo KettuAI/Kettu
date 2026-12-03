@@ -3,6 +3,7 @@ import {
   Add01Icon,
   ArrowExpandIcon,
   BorderAll02Icon,
+  ChartColumnIcon,
   Clock01Icon,
   Comment01Icon,
   FilterIcon,
@@ -15,7 +16,7 @@ import {
   TextItalicIcon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
@@ -28,11 +29,13 @@ import {
   type BookState,
   type BookTrack,
 } from '@shared/artifact-runtime/workbook-sheet'
-import { parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-sheet'
+import { cellName, parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-sheet'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
-import type { PlaceAsk, SheetWalk } from './change-walk'
+import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { rangeKey, type PlaceAsk, type SheetWalk } from './change-walk'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
 import { Waiting } from './page-frame'
@@ -48,6 +51,9 @@ import './document-sheet.css'
 import './workbook-sheet.css'
 
 const PIN = 26
+/** The keys the agent's cells, and the cell it is at, are tracked by. */
+const AGENT_RANGE = 'agent'
+const AGENT_CELL = 'agent-cell'
 
 /** What the workbook does with comments, which the viewer's comment tools take over from here. */
 export interface BookComments {
@@ -70,6 +76,7 @@ interface Draft {
 }
 
 type Save = Extract<BookReport, { t: 'save' }>
+type Hover = Extract<BookReport, { t: 'hover'; cell: string }>
 type Layout = Extract<BookReport, { t: 'layout' }>
 
 const NUMBERS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
@@ -89,6 +96,9 @@ function popLeft(x: number): string {
  * the dock. The frame reports the selection, where pinned cells lie, cells picked and how an edit
  * saves, and nothing it reports is more than data.
  */
+/** A value that reads as a number, which a cell aligns right. */
+const NUMBER_START = /^-?[\d.]/
+
 export function WorkbookSheet({
   id,
   url,
@@ -107,6 +117,10 @@ export function WorkbookSheet({
   onAsked,
   focusThread,
   endRef,
+  pillRef,
+  follow = null,
+  onSheet,
+  writerOf,
 }: {
   id: string
   url: string
@@ -130,6 +144,14 @@ export function WorkbookSheet({
   focusThread: { thread: string; seq: number } | null
   /** Takes the place at the formula bar's end where the viewer puts its mode. */
   endRef?: (el: HTMLElement | null) => void
+  /** Takes the place in the formula bar where the viewer puts its pill. */
+  pillRef?: (el: HTMLElement | null) => void
+  /** The agent writing it, for its cursor and Follow. */
+  follow?: AgentFollow | null
+  /** The sheet shown, from 0, which a CSV export writes. */
+  onSheet?: (index: number) => void
+  /** Who wrote a version, for a changed cell's card; null for the user or one not known. */
+  writerOf?: (version: number) => { name: string; mark: ReactNode } | null
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
@@ -138,13 +160,16 @@ export function WorkbookSheet({
   const [layout, setLayout] = useState<Layout | null>(null)
   const [save, setSave] = useState<Save | null>(null)
   const [select, setSelect] = useState<BookState['select']>(null)
+  const [hover, setHover] = useState<Hover | null>(null)
   useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
   const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
   const selectedRange = layout?.selection?.range ?? null
   const sheetName = sheets[sheet] ?? null
+  useEffect(() => onSheet?.(sheet), [onSheet, sheet])
 
-  // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched.
-  const marking = !!walk && latest && version === walk.to && walk.changes.kind === 'ranges'
+  // What changed, tinted on the sheet shown and marked on the tabs of the sheets it touched. An
+  // older card lands on the latest version, where its cells are still where they were.
+  const marking = !!walk && latest && version >= walk.to && walk.changes.kind === 'ranges'
   const changedRanges = useMemo(
     () => (marking && walk.changes.kind === 'ranges' ? walk.changes.ranges : []),
     [marking, walk],
@@ -160,6 +185,23 @@ export function WorkbookSheet({
     () => new Set(changedRanges.map((r) => r.sheet.toLowerCase())),
     [changedRanges],
   )
+
+  // The cells the agent's call writes, on the sheet it names, and the last of them, where it is.
+  const agentPlace = follow?.writing.place
+  const agentRange = agentPlace?.kind === 'range' ? agentPlace.range : null
+  const agentSheetName = agentPlace?.kind === 'range' ? agentPlace.sheet : null
+  const agentSheet = agentSheetName
+    ? sheets.findIndex((name) => name.toLowerCase() === agentSheetName.toLowerCase())
+    : -1
+  const agentCell = useMemo(() => {
+    const range = agentRange ? parseRange(agentRange) : null
+    return range ? cellName({ row: range.r2, col: range.c2 }) : null
+  }, [agentRange])
+  // What the call has written into the cell it is at so far, shown over it until the write lands.
+  const typedValue = useMemo(() => {
+    const typed = follow?.writing.live ? cellSoFar(follow.writing.text) : null
+    return typed && typed.cell === agentCell ? typed.value : null
+  }, [follow, agentCell])
 
   // Pins: the open threads on the sheet shown, numbered as their cards are.
   const numbered = useMemo(() => {
@@ -192,8 +234,12 @@ export function WorkbookSheet({
     }))
     if (draft && draft.sheet === sheet) out.push({ key: 'draft', range: draft.range })
     if (selectedRange) out.push({ key: 'sel', range: selectedRange })
+    if (agentRange && agentSheet === sheet) {
+      out.push({ key: AGENT_RANGE, range: agentRange })
+      out.push({ key: AGENT_CELL, range: agentCell ?? agentRange })
+    }
     return out.slice(0, BOOK_TRACKED)
-  }, [pins, draft, sheet, selectedRange])
+  }, [pins, draft, sheet, selectedRange, agentRange, agentCell, agentSheet])
   const placeOf = (key: string) => layout?.places.find((p) => p.key === key)?.box ?? null
 
   // The sheet's frame, loaded once for the artifact; versions come in through the viewer.
@@ -205,6 +251,9 @@ export function WorkbookSheet({
   if (reloads !== prevReloads) {
     setPrevReloads(reloads)
     setLoaded(false)
+    // A reloaded frame starts again from the version shown, so an edit it was saving is gone.
+    setSave(null)
+    setLayout(null)
   }
 
   useEffect(() => {
@@ -215,9 +264,10 @@ export function WorkbookSheet({
       track,
       marks,
       select,
+      before: marking ? walk.from : null,
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-book', channel: link.channel, state })
-  }, [link, sheet, latest, mode, version, track, marks, select])
+  }, [link, sheet, latest, mode, version, track, marks, select, marking, walk?.from])
 
   const onReport = useRef<(report: BookReport) => void>(() => {})
   useEffect(() => {
@@ -245,6 +295,9 @@ export function WorkbookSheet({
         }
         case 'save':
           setSave(report)
+          return
+        case 'hover':
+          setHover(report.cell === null ? null : report)
       }
     }
   })
@@ -263,6 +316,38 @@ export function WorkbookSheet({
     setDraft(null)
     setOpenThread(null)
   }, [])
+
+  // Follow: the agent's cells out of sight show the chip, and a reveal goes to them.
+  const followScroll = useFollowScroll(follow)
+  const onSight = follow?.onSight
+  const agentInView =
+    agentSheet === sheet && layout?.places.some((p) => p.key === AGENT_CELL && p.box !== null)
+  useEffect(() => {
+    if (!onSight) return
+    if (!agentRange || agentSheet < 0) return onSight(null, null)
+    onSight(agentInView ? 'in' : 'below', `${agentSheetName} \u203a ${agentRange}`)
+  }, [onSight, agentRange, agentSheet, agentSheetName, agentInView])
+  // Only a new ask reveals; the cells it names are read when it comes.
+  const revealSeq = follow?.reveal ?? ''
+  const markRevealed = followScroll.revealed
+  const agentAt = useRef({ range: agentRange, sheet: agentSheet })
+  useEffect(() => {
+    agentAt.current = { range: agentRange, sheet: agentSheet }
+  })
+  useEffect(() => {
+    const { range, sheet: at } = agentAt.current
+    if (!revealSeq || !range || at < 0) return
+    markRevealed()
+    showSheet(at)
+    goTo(range)
+  }, [revealSeq, markRevealed, showSheet, goTo])
+  const movedByUser = followScroll.moved
+  const lastSheet = useRef(sheet)
+  useEffect(() => {
+    if (lastSheet.current === sheet) return
+    lastSheet.current = sheet
+    movedByUser()
+  }, [sheet, movedByUser])
 
   // Cells asked for by a card, a link or the pill: their sheet, then the cells selected.
   const [askedSeen, setAskedSeen] = useState(0)
@@ -368,6 +453,7 @@ export function WorkbookSheet({
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' })}
           onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'undo' })}
           endRef={endRef}
+          pillRef={pillRef}
         />
         <div className="awb-grid">
           <ArtifactIframe
@@ -422,6 +508,22 @@ export function WorkbookSheet({
                 </div>
               )
             })()}
+          {hover && marks.length > 0 && !draft && !open && (
+            <ChangedCell
+              hover={hover}
+              version={
+                walk?.marks.get(
+                  rangeKey(
+                    sheetName ?? '',
+                    marks.find((range) => inRange(range, hover.cell)) ?? '',
+                  ),
+                ) ??
+                walk?.to ??
+                version
+              }
+              writerOf={writerOf}
+            />
+          )}
           {draft && draft.sheet === sheet && (
             <div
               key={`${draft.sheet}:${draft.range}`}
@@ -439,6 +541,65 @@ export function WorkbookSheet({
               )}
             </div>
           )}
+          {follow &&
+            (() => {
+              const cells = placeOf(AGENT_RANGE)
+              const cell = placeOf(AGENT_CELL)
+              const idle = !follow.writing.live || undefined
+              return (
+                <>
+                  {cells && follow.writing.live && (
+                    <span
+                      className="k-agf-cells"
+                      style={{
+                        left: cells.x,
+                        top: cells.y,
+                        width: cells.width,
+                        height: cells.height,
+                      }}
+                    />
+                  )}
+                  {cell && typedValue !== null && (
+                    <span
+                      className="k-agf-typed"
+                      data-number={NUMBER_START.test(typedValue) || undefined}
+                      style={{
+                        left: cell.x,
+                        top: cell.y,
+                        width: cell.width,
+                        height: cell.height,
+                      }}
+                    >
+                      {typedValue}
+                    </span>
+                  )}
+                  {cell && (
+                    <>
+                      <span
+                        className="k-agf-cell"
+                        data-idle={idle}
+                        style={{
+                          left: cell.x,
+                          top: cell.y,
+                          width: cell.width,
+                          height: cell.height,
+                        }}
+                      />
+                      <span
+                        className="k-agf-flag k-agf-flag--end"
+                        data-idle={idle}
+                        style={{ right: `calc(100% - ${cell.x + cell.width}px)`, top: cell.y - 19 }}
+                      >
+                        <span aria-hidden className="k-agf-mark">
+                          {follow.mark}
+                        </span>
+                        {follow.name}
+                      </span>
+                    </>
+                  )}
+                </>
+              )
+            })()}
           {!loaded && <Waiting since={since} id={id} look="sheet" />}
         </div>
         <div className="awb-tabs" role="tablist" aria-label={t('sheet.tabs')}>
@@ -467,10 +628,28 @@ export function WorkbookSheet({
               data-changed={changedSheets.has(name.toLowerCase()) || undefined}
               onClick={() => showSheet(i)}
             >
+              {follow && i === agentSheet && i !== sheet && (
+                <span aria-hidden className="k-agf-tabmark">
+                  {follow.mark}
+                </span>
+              )}
               {name}
             </button>
           ))}
-          {selection?.stats && (
+          {follow?.writing.live && agentRange ? (
+            <span className="awb-status k-agf-status" aria-live="polite">
+              <TurnDots phase="working" />
+              <span>
+                <Trans
+                  t={t}
+                  i18nKey="viewer.follow.filling"
+                  values={{ agent: follow.name, range: agentRange }}
+                  components={{ b: <b /> }}
+                />
+              </span>
+            </span>
+          ) : null}
+          {!(follow?.writing.live && agentRange) && selection?.stats && (
             <span className="awb-status" aria-live="polite">
               <span>
                 {t('sheet.sum')} <b>{numberText(selection.stats.sum)}</b>
@@ -524,6 +703,7 @@ function FormulaBar({
   onRetry,
   onUndo,
   endRef,
+  pillRef,
 }: {
   cell: string | null
   input: string
@@ -534,6 +714,7 @@ function FormulaBar({
   onRetry: () => void
   onUndo: () => void
   endRef?: (el: HTMLElement | null) => void
+  pillRef?: (el: HTMLElement | null) => void
 }) {
   const { t } = useTranslation('artifacts')
   const [address, setAddress] = useState(cell ?? '')
@@ -586,6 +767,7 @@ function FormulaBar({
           if (editable && text !== input) onInput(text)
         }}
       />
+      {pillRef && <span ref={pillRef} className="awb-fbar__pill" />}
       {save && (
         <span className="awb-fbar__end">
           <SaveChip save={sheetSave(save, t)} onRetry={onRetry} />
@@ -602,6 +784,49 @@ function FormulaBar({
         </span>
       )}
       {endRef && <span ref={endRef} className="awb-fbar__end" />}
+    </div>
+  )
+}
+
+/** Whether `cell` lies in `range`. */
+function inRange(range: string, cell: string): boolean {
+  const r = parseRange(range)
+  const at = parseCell(cell)
+  return !!r && !!at && at.row >= r.r1 && at.row <= r.r2 && at.col >= r.c1 && at.col <= r.c2
+}
+
+/** The card over a changed cell the pointer rests on: the cell, what it held and holds, by whom. */
+function ChangedCell({
+  hover,
+  version,
+  writerOf,
+}: {
+  hover: Hover
+  version: number
+  writerOf?: (version: number) => { name: string; mark: ReactNode } | null
+}) {
+  const { t } = useTranslation('artifacts')
+  const writer = writerOf?.(version) ?? null
+  return (
+    <div
+      role="tooltip"
+      className="awb-cellcard"
+      style={{ left: popLeft(hover.box.x), top: hover.box.y + hover.box.height + 6 }}
+    >
+      <p className="awb-cellcard__where">
+        {hover.label ? `${hover.cell} · ${hover.label}` : hover.cell}
+      </p>
+      <p className="awb-cellcard__values">
+        {hover.before ? <s>{hover.before}</s> : <i>{t('sheet.cellEmpty')}</i>}
+        <span aria-hidden>→</span>
+        {hover.after ? <b>{hover.after}</b> : <i>{t('sheet.cellEmpty')}</i>}
+      </p>
+      <p className="awb-cellcard__by">
+        {writer?.mark}
+        {writer
+          ? t('sheet.cellBy', { name: writer.name, version })
+          : t('sheet.cellIn', { version })}
+      </p>
     </div>
   )
 }
@@ -646,6 +871,9 @@ function BookDock({
   const borderItems: MenuItem[] = (
     ['border-all', 'border-outer', 'border-bottom', 'border-none'] as const
   ).map((f) => ({ label: t(`sheet.border.${f}`), onSelect: () => onFormat(f) }))
+  const chartItems: MenuItem[] = (
+    ['chart-column', 'chart-bar', 'chart-line', 'chart-area', 'chart-pie'] as const
+  ).map((f) => ({ label: t(`sheet.chart.${f}`), onSelect: () => onFormat(f) }))
   const menu = (
     label: string,
     icon: Parameters<typeof Icon>[0]['icon'],
@@ -722,6 +950,7 @@ function BookDock({
       { label: t('sheet.merge'), onSelect: () => onFormat('merge') },
       { label: t('sheet.sortAsc'), divider: true, onSelect: () => onFormat('sort-asc') },
       { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
+      ...chartItems.map((item, i) => (i === 0 ? { ...item, divider: true } : item)),
     ]
     return (
       <ViewerSlot slot="dock">
@@ -762,6 +991,7 @@ function BookDock({
         { label: t('sheet.sortDesc'), onSelect: () => onFormat('sort-desc') },
       ])}
       <DockButton label={t('sheet.filter')} icon={FilterIcon} onClick={() => onFormat('filter')} />
+      {menu(t('sheet.chart.label'), ChartColumnIcon, chartItems)}
       <DockRule />
       {comment}
       {askButton}

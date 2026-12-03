@@ -10,6 +10,7 @@ import {
   Folder01Icon,
   GitBranchIcon,
   GitForkIcon,
+  Layout3ColumnIcon,
   ShapesIcon,
   Task01Icon,
 } from '@hugeicons/core-free-icons'
@@ -23,7 +24,7 @@ import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/bo
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
 import { useSessionView } from '@renderer/features/session/use-thread'
-import { learnArtifactHost, sessionHost } from '@renderer/lib/host'
+import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
@@ -71,7 +72,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   files: Folder01Icon,
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
-  board: DashboardSquare02Icon,
+  board: Layout3ColumnIcon,
   artifacts: DashboardSquare02Icon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
@@ -219,6 +220,14 @@ export function useArtifactChoices(panel: string): ArtifactChoice[] {
       })
     }),
   )
+  const sessionSummaryHost = useSessionsStore((s) => {
+    const session = sessionId ? s.byId[sessionId] : undefined
+    return session ? hostOfSession(session) : null
+  })
+  const sessionHostId = sessionId ? (sessionHost(sessionId) ?? sessionSummaryHost) : null
+  if (sessionHostId !== null) {
+    for (const artifact of written) hintArtifactHost(artifact.artifactId, sessionHostId)
+  }
   const live = useArtifactsStore(
     useShallow((s) =>
       written.flatMap((artifact, index) => {
@@ -232,8 +241,6 @@ export function useArtifactChoices(panel: string): ArtifactChoice[] {
   return live.slice(0, LISTED_ARTIFACTS).map((line) => {
     const [index, title, kind] = line.split('\n')
     const artifact = written[Number(index)]!
-    // A session's artifacts are kept where it runs, which every request for one goes by.
-    if (sessionId) learnArtifactHost(artifact.artifactId, sessionHost(sessionId))
     return {
       id: artifact.artifactId,
       title: title || titles[Number(index)] || '',

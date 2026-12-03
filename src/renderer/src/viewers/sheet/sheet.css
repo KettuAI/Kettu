@@ -14,6 +14,10 @@ body {
 .sheet-grid--still {
   pointer-events: none;
 }
+/* The grid draws its own scrollbars on its canvas; a thumbnail lays them past the picture's edge. */
+.sheet-grid.sheet-grid--still {
+  inset: 0 -16px -16px 0;
+}
 /* A print reads the shown values from a grid it never shows. */
 .sheet-grid--hidden {
   position: fixed;
@@ -72,4 +76,21 @@ body {
   padding: 4px 8px;
   border: 1px solid var(--border-subtle);
   white-space: nowrap;
+}
+.sheet-print .sheet-print__chart {
+  position: relative;
+  margin-top: 16px;
+  break-inside: avoid;
+  box-shadow: none;
+}
+
+/* Charts lie over the cells, under the headers, and move with the grid's scroll. */
+.sheet-charts {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+  pointer-events: none;
+  /* Over the grid's own top canvas. */
+  z-index: 10;
 }

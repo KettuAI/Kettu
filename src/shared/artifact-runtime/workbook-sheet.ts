@@ -74,6 +74,11 @@ export const BOOK_FORMATS = [
   'sort-asc',
   'sort-desc',
   'filter',
+  'chart-column',
+  'chart-bar',
+  'chart-line',
+  'chart-area',
+  'chart-pie',
 ] as const
 export type BookFormat = (typeof BOOK_FORMATS)[number]
 
@@ -90,6 +95,19 @@ export type BookReport =
   /** Cells clicked in comment mode: their sheet, range, the first cell's text and where they lie. */
   | { t: 'pick'; sheet: number; range: string; text: string; box: BookBox }
   | { t: 'save'; state: BookSaveState; version: number | null; undo: boolean }
+  /**
+   * The pointer resting on a changed cell: the cell, where it lies, what names it (its row's and
+   * column's labels) and its text as shown before and now; `cell` null once it leaves.
+   */
+  | {
+      t: 'hover'
+      cell: string
+      box: BookBox
+      label: string
+      before: string
+      after: string
+    }
+  | { t: 'hover'; cell: null }
 
 /** How the window wants the workbook shown. */
 export interface BookState {
@@ -104,6 +122,8 @@ export interface BookState {
   marks: string[]
   /** A range to select and bring into view once per `seq`, as a landing or the pill asks. */
   select: { range: string; seq: number } | null
+  /** The version the tinted cells are compared with when one is hovered; null for none. */
+  before?: number | null
 }
 
 export type BookDrive =
@@ -259,6 +279,17 @@ export function parseBookReport(value: unknown): BookReport | null {
         return null
       }
       return { t: 'save', state, version: version as number | null, undo: value.undo }
+    }
+    case 'hover': {
+      if (value.cell === null) return { t: 'hover', cell: null }
+      const cell = bookRange(value.cell)
+      const where = box(value.box)
+      const label = line(value.label, BOOK_TEXT_CHARS)
+      const before = line(value.before, BOOK_TEXT_CHARS)
+      const after = line(value.after, BOOK_TEXT_CHARS)
+      if (!cell || cell.includes(':') || !where || label === null || before === null) return null
+      if (after === null) return null
+      return { t: 'hover', cell, box: where, label, before, after }
     }
     default:
       return null

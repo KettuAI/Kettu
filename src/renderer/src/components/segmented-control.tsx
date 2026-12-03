@@ -134,6 +134,8 @@ export function SegmentedControl<T extends string>({
         {thumb}
       </SegmentThumb>
       {segments.map((s, i) => {
+        const content = typeof s.label === 'function' ? s.label(i === active) : s.label
+        const plain = typeof content === 'string' || typeof content === 'number'
         const item = (
           <ToggleGroupItem
             key={s.value}
@@ -152,9 +154,11 @@ export function SegmentedControl<T extends string>({
               itemClassName,
             )}
           >
-            <span className="truncate">
-              {typeof s.label === 'function' ? s.label(i === active) : s.label}
-            </span>
+            {plain ? (
+              <span className="truncate">{content}</span>
+            ) : (
+              <span className="flex min-w-0 items-center">{content}</span>
+            )}
           </ToggleGroupItem>
         )
         if (!s.tooltip) return item

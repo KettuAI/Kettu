@@ -254,7 +254,14 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:artifact-export-request':
         withHost((h) =>
-          h.artifactExport(message.requestId, message.id, message.version, message.format),
+          h.artifactExport(
+            message.requestId,
+            message.id,
+            message.version,
+            message.format,
+            Number.isSafeInteger(message.sheet) ? message.sheet : undefined,
+            message.results,
+          ),
         )
         break
       case 'browser-result':

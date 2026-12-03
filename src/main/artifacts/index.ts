@@ -30,6 +30,10 @@ import { WINDOW_PROXY } from './policy'
 import { serveArtifacts, type ArtifactSource } from './protocol'
 import { parseLayout, parsePage, parseSize, THUMBNAIL_PARTITION, Thumbnails } from './thumbnails'
 import { ViewerFiles } from './viewers'
+import { SHEET_LIMITS } from '@shared/artifact-sheet'
+import { createLogger } from '../log'
+
+const log = createLogger('artifacts')
 
 const MAX_URL_CHARS = 2_048
 const NAME_CHARS = 200
@@ -90,6 +94,8 @@ export interface ArtifactsDeps {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
+    results?: unknown,
   ): Promise<ArtifactExportResult>
 }
 
@@ -283,14 +289,29 @@ export class Artifacts {
     id: unknown,
     version: unknown,
     format: unknown,
+    sheet: unknown,
   ): Promise<string | false> {
-    return this.files.exportAs(window, id, version, format, async (wanted, _type, as) => {
+    if (
+      sheet !== null &&
+      (!Number.isSafeInteger(sheet) ||
+        (sheet as number) < 0 ||
+        (sheet as number) >= SHEET_LIMITS.sheets)
+    ) {
+      throw new Error('sheet must be a sheet index or null')
+    }
+    return this.files.exportAs(window, id, version, format, async (wanted, type, as) => {
       if (as === 'pdf') {
         return [
           { path: 'slides.pdf', bytes: await this.thumbnails.print(wanted.id, wanted.version) },
         ]
       }
-      return this.converted(wanted.id, wanted.version, as)
+      return this.converted(
+        wanted.id,
+        wanted.version,
+        as,
+        (sheet as number | null) ?? undefined,
+        type.name === 'sheet' ? await this.sheetResults(wanted.id, wanted.version) : undefined,
+      )
     })
   }
 
@@ -304,12 +325,29 @@ export class Artifacts {
     return this.thumbnails.print(wanted.id, wanted.version)
   }
 
+  /**
+   * A workbook's formula results, worked out by its viewer, for the host to write with its
+   * formulas; undefined when the viewer could not, and the export goes on without them.
+   */
+  private async sheetResults(id: string, version: number): Promise<unknown> {
+    try {
+      return (await this.thumbnails.sheetResults(id, version)) ?? undefined
+    } catch (error) {
+      log.warn(
+        `Could not work out ${id}'s formula results for its export: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return undefined
+    }
+  }
+
   private async converted(
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
+    results?: unknown,
   ): Promise<ExportedFile[]> {
-    const result = await this.deps.exportVersion(id, version, format)
+    const result = await this.deps.exportVersion(id, version, format, sheet, results)
     if (result.kind === 'not_found') throw new Error(t('artifacts.notFound'))
     if (result.kind === 'failed')
       throw new Error(t('artifacts.exportFailed', { reason: result.message }))

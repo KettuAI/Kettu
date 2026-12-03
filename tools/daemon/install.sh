@@ -122,7 +122,20 @@ fi
 mkdir -p "$versions"
 # Unpacked beside the versions, so the package moves into place with a rename.
 work=$(mktemp -d "$versions/.install.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+target=''
+staged=0
+rollback() {
+  staged=0
+  if [ -n "$target" ]; then
+    rm -rf "$target"
+    if [ -e "$work/replaced" ]; then mv "$work/replaced" "$target"; fi
+  fi
+}
+cleanup() {
+  if [ "$staged" = 1 ]; then rollback; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -189,37 +202,85 @@ if [ -n "$wanted" ] && [ "$version" != "$wanted" ]; then
   fail "The package for $wanted reports $version; nothing was installed"
 fi
 
+activate() {
+  mkdir -p "$bin"
+  ln -s "$target/bin/kettu" "$work/link"
+  mv -f "$work/link" "$link"
+  staged=0
+  # The version before stays, to go back to; older ones go.
+  if [ -n "$previous" ] && [ "$previous" != "$target" ]; then
+    for dir in "$versions"/*; do
+      case $dir in
+        "$target" | "$previous") ;;
+        *) if [ -d "$dir" ]; then rm -rf "$dir"; fi ;;
+      esac
+    done
+  fi
+}
+
+say_installed() {
+  say "Installed the Kettu daemon $version in $target"
+  case :$PATH: in
+    *:"$bin":*) ;;
+    *)
+      say "$bin is not on your PATH. Add it in your shell's profile, such as ~/.profile:"
+      say "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+      ;;
+  esac
+}
+
 target=$versions/$version
+before_status=''
+if [ "$service" = 1 ] && [ -n "$previous" ] && [ -x "$link" ]; then
+  before_status=$("$link" status 2>/dev/null | sed -n '1p' || true)
+fi
 if [ -e "$target" ]; then mv "$target" "$work/replaced"; fi
 mv "$package" "$target"
-mkdir -p "$bin"
-ln -s "$target/bin/kettu" "$work/link"
-mv -f "$work/link" "$link"
-
-# The version before stays, to go back to; older ones go.
-if [ -n "$previous" ] && [ "$previous" != "$target" ]; then
-  for dir in "$versions"/*; do
-    case $dir in
-      "$target" | "$previous") ;;
-      *) if [ -d "$dir" ]; then rm -rf "$dir"; fi ;;
-    esac
-  done
-fi
-
-say "Installed the Kettu daemon $version in $target"
-case :$PATH: in
-  *:"$bin":*) ;;
-  *)
-    say "$bin is not on your PATH. Add it in your shell's profile, such as ~/.profile:"
-    say "  export PATH=\"\$HOME/.local/bin:\$PATH\""
-    ;;
-esac
+staged=1
 
 if [ "$service" = 1 ]; then
-  if ! "$target/bin/kettu" service install; then
+  # Set up the service before switching ~/.local/bin/kettu so a failed upgrade rolls back cleanly.
+  if "$target/bin/kettu" service install; then
+    activate
+    say_installed
+    say 'Connect it from Kettu (Settings › Hosts › Add host › SSH) or run kettu pair on this machine.'
+  else
+    after_status=''
+    if [ -n "$previous" ]; then
+      after_status=$("$target/bin/kettu" status 2>/dev/null | sed -n '1p' || true)
+    fi
+    # service install may exit non-zero after starting the new service, e.g. when enable-linger fails.
+    case $after_status in
+      "Kettu daemon $version is running as a service"*)
+        if [ "$after_status" != "$before_status" ]; then
+          activate
+          say_installed
+          fail 'The daemon is installed and running, but its service setup reported a warning; see the output above'
+        fi
+        ;;
+    esac
+    if [ -n "$previous" ]; then
+      rollback
+      case $before_status in
+        *' is running as a service'*)
+          case $after_status in
+            *' is running as a service'*) ;;
+            *)
+              if [ -x "$previous/bin/kettu" ]; then
+                "$previous/bin/kettu" service install >/dev/null 2>&1 || true
+              fi
+              ;;
+          esac
+          ;;
+      esac
+      fail "Could not set up the service for $version; kept $(basename "$previous")"
+    fi
+    activate
+    say_installed
     fail 'The daemon is installed, but its service is not set up; run kettu service install again, or kettu run in the foreground'
   fi
-  say 'Connect it from Kettu (Settings › Hosts › Add host › SSH) or run kettu pair on this machine.'
 else
+  activate
+  say_installed
   say 'Start it with kettu run, or set up its service with kettu service install.'
 fi

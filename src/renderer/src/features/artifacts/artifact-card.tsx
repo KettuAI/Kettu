@@ -6,8 +6,9 @@ import {
   MoreHorizontalIcon,
   RotateLeft01Icon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ArtifactSummary, ThumbnailPart } from '@shared/artifacts'
+import type { ArtifactSummary, ArtifactWritingPlace, ThumbnailPart } from '@shared/artifacts'
 import type { AgentId } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -24,21 +25,22 @@ import { longAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { restoreArtifact, type ArtifactStanding } from '@renderer/stores/artifacts'
+import { useWritingPlace } from '@renderer/stores/artifact-writing'
 import { useChanges } from '@renderer/features/session/entries/artifact-changes'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, useArtifactShares, usePartThumbnails } from './artifact-host'
 import { ArtifactMenuItems } from './artifact-menu'
 import { DarkDocument, TileThumb, type OpenAt } from './artifact-tile'
 import { useMetaFit } from './meta-fit'
 import { useOutline } from './card-contents'
-import { changesLabel } from './change-words'
+import { changeNames } from './change-words'
+import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions } from './menu-entries'
 import { artifactKind, daysLeft, matchAt, type ArtifactKind } from './model'
-import { CardFaces } from './presence-faces'
 import { ShareButton } from './share-popover'
 import { KindSketch } from './sketch'
 import { usePartThumbnail, useThumbnail, type Thumbnail } from './thumbnails'
 import { useInView } from './use-in-view'
-import { useVisitors } from './use-present-agents'
 import { useWaitingReplies } from './waiting-replies'
 import './artifact-card.css'
 
@@ -55,10 +57,11 @@ type Access = 'code' | 'public'
 const FAILED: Thumbnail = { state: 'failed' }
 
 /**
- * One artifact, the same on the Artifacts page and in the thread: its title, then a line of the
- * agent's mark, what it is or what the turn did, and when, with its publish mark; a panel where its
- * picture lies as a page over a glow in the kind's colors, and who is at it on the panel's corner.
- * More sits beside the title on hover or focus; a deleted card offers Restore.
+ * One artifact, the same on the Artifacts page and in the thread: its title, then a line of its
+ * mark, what it is or what the turn did, and when, with its publish mark, or the turn's dots and
+ * where an agent writes it; a panel where its picture lies as a page over a glow in the kind's
+ * colors, with nothing laid over it. More sits beside the title on hover or focus; a deleted card
+ * offers Restore.
  */
 export const ArtifactCard = memo(function ArtifactCard({
   id,
@@ -98,8 +101,8 @@ export const ArtifactCard = memo(function ArtifactCard({
   agent: AgentId | null
   /** The host that session is on, null for this computer. */
   agentHost: string | null
-  /** What the line says before the time while the artifact is there. */
-  what: string
+  /** What the line says before the time while the artifact is there, part by part. */
+  what: readonly string[]
   /** When it was written, or opened here; the line ends with it. */
   at: number | null
   /** Another host's name, after the time; never this computer's. */
@@ -133,7 +136,13 @@ export const ArtifactCard = memo(function ArtifactCard({
   const access = useAccess(id)
   const shares = useArtifactShares(id)
   const writing = current && live && (summary?.editing.length ?? 0) > 0
-  const visitors = useVisitors(id, current && live && access !== null && inView)
+  // Where the agent writes now, as its host tells; else as far as its last version tells, the
+  // first place that version changed.
+  const head = summary?.version ?? 0
+  const writingAt = useWritingPlace(id) ?? summary?.writing ?? null
+  const liveName = writing && writingAt ? writingName(writingAt, t) : null
+  const lastWrite = useChanges(id, head - 1, head, writing && !liveName && head >= 2 && inView)
+  const place = liveName ?? (writing && lastWrite ? placeName(lastWrite) : null)
   const parts = usePartThumbnails(id)
   // The place the card opens on, drawn alone; all of it while that cannot be drawn.
   const partWanted = parts && part !== null && still !== null && standing !== 'erased'
@@ -154,8 +163,14 @@ export const ArtifactCard = memo(function ArtifactCard({
   const dark = useDark()
   // A document follows the theme as its sheet does; the version's own picture is the light one.
   const preview = <Preview thumbnail={thumbnail} kind={kind} title={title} />
+  // A section's part is already in the theme.
   const picture =
-    parts && dark && kind === 'document' && still !== null && standing !== 'erased' ? (
+    parts &&
+    dark &&
+    kind === 'document' &&
+    still !== null &&
+    standing !== 'erased' &&
+    !(ownShown && part && 'section' in part) ? (
       <DarkDocument id={id} version={still} inView={inView} fallback={preview} />
     ) : (
       preview
@@ -185,13 +200,13 @@ export const ArtifactCard = memo(function ArtifactCard({
   const opens = deletion ? live : standing !== 'erased'
   const kindName = kind && t(`page.kinds.${kind}`)
 
-  let words: string
+  let words: readonly string[]
   let time: ReactNode = null
   let restored = false
   if (standing === 'erased') {
-    words = t('card.erased')
+    words = [t('card.erased')]
   } else if (standing === 'deleted' || deletion) {
-    words = [kindName, t('card.deleted')].filter(Boolean).join(' · ')
+    words = [kindName, t('card.deleted')].filter((w): w is string => !!w)
   } else {
     words = what
   }
@@ -207,10 +222,27 @@ export const ArtifactCard = memo(function ArtifactCard({
       restored = true
       time = t('card.restored')
     }
-  } else if (live) {
-    if (writing) time = t('card.writing')
-    else if (at !== null) time = <Ago at={at} />
+  } else if (live && !writing && at !== null) {
+    time = <Ago at={at} />
   }
+  // While an agent writes it the line says only that, and where, in place of what it is.
+  const writingLine = writing ? (
+    <>
+      <TurnDots phase="working" className="k-art__dots" />
+      <span className="k-art__writing">{t('card.writing')}</span>
+      {place && (
+        <>
+          <Sep />
+          <span className="k-art__place">{place}</span>
+        </>
+      )}
+    </>
+  ) : null
+  const kindMark = kind && (
+    <span aria-hidden className="k-art__kmark" data-kind={kind}>
+      <Icon icon={KIND_ICON[kind]} size={11} />
+    </span>
+  )
 
   const panel =
     form === 'deleted' ? (
@@ -244,11 +276,6 @@ export const ArtifactCard = memo(function ArtifactCard({
             opensAtRef={opensAt}
           />
         </span>
-        {unseen && changes && (
-          <span className="k-art__chip" data-words data-corner>
-            {changesLabel(changes)}
-          </span>
-        )}
       </span>
     ) : (
       <span className="k-art__panel">
@@ -281,69 +308,91 @@ export const ArtifactCard = memo(function ArtifactCard({
         </b>
         {tile ? (
           <span ref={metaFit} className="ui-as-meta k-art__meta" data-tile="">
-            {agent && (
-              <span className="k-art__mark">
-                <AgentMark agent={agent} size={12} hostId={agentHost} />
-              </span>
-            )}
-            <span className="k-art__kind">{kindName}</span>
-            {outline && (
-              <span className="k-art__count">
-                {`· ${t(outline.kind === 'slides' ? 'card.slides' : 'card.pages', {
-                  count: outline.kind === 'slides' ? outline.slides : outline.pages.length,
-                })}`}
-              </span>
-            )}
-            <span className="k-art__ver">
-              {`· ${
-                seenFrom !== null && summary.version - seenFrom >= 2
-                  ? t('card.versions', { from: seenFrom, to: summary.version })
-                  : t('card.version', { version: summary.version })
-              }`}
-            </span>
-            {time && (
-              <span className="k-art__time" data-writing={writing || undefined}>
-                · {time}
-              </span>
-            )}
-            {host && <span className="k-art__host">{`· ${host}`}</span>}
-            {access && (
-              <span className="k-art__shared" role="img" aria-label={t(`card.access.${access}`)}>
-                <Icon icon={access === 'public' ? Globe02Icon : LockPasswordIcon} size={12} />
-              </span>
+            {writingLine ?? (
+              <>
+                {agent && (
+                  <span className="k-art__mark">
+                    <AgentMark agent={agent} size={12} hostId={agentHost} />
+                  </span>
+                )}
+                <span className="k-art__kind">{kindName}</span>
+                {outline && (
+                  <span className="k-art__count">
+                    {`· ${t(outline.kind === 'slides' ? 'card.slides' : 'card.pages', {
+                      count: outline.kind === 'slides' ? outline.slides : outline.pages.length,
+                    })}`}
+                  </span>
+                )}
+                <span className="k-art__ver">
+                  {`· ${
+                    seenFrom !== null && summary.version - seenFrom >= 2
+                      ? t('card.versions', { from: seenFrom, to: summary.version })
+                      : t('card.version', { version: summary.version })
+                  }`}
+                </span>
+                {time && <span className="k-art__time">· {time}</span>}
+                {host && <span className="k-art__host">{`· ${host}`}</span>}
+                {access && (
+                  <span
+                    className="k-art__shared"
+                    role="img"
+                    aria-label={t(`card.access.${access}`)}
+                  >
+                    <Icon icon={access === 'public' ? Globe02Icon : LockPasswordIcon} size={12} />
+                  </span>
+                )}
+                {!!replies && (
+                  <span
+                    className="k-art__comments"
+                    role="img"
+                    aria-label={t('card.replies', { count: replies })}
+                  >
+                    <Icon icon={Comment01Icon} size={12} />
+                    {replies}
+                  </span>
+                )}
+              </>
             )}
           </span>
         ) : (
           <span className="ui-as-meta k-art__meta">
-            {agent && (
-              <span className="k-art__mark">
-                <AgentMark agent={agent} size={12} hostId={agentHost} />
-              </span>
-            )}
-            {words && <span className="k-art__what">{time ? `${words} ·` : words}</span>}
-            {time && (
-              <span
-                className="k-art__time"
-                data-writing={writing || undefined}
-                data-restored={restored || undefined}
-              >
-                {time}
-              </span>
-            )}
-            {host && live && <span className="k-art__host">{`· ${host}`}</span>}
-            {access && live && (
-              <span className="k-art__shared" role="img" aria-label={t(`card.access.${access}`)}>
-                <Icon icon={access === 'public' ? Globe02Icon : LockPasswordIcon} size={12} />
-              </span>
+            {writingLine ?? (
+              <>
+                {kindMark}
+                {words.map((word, i) => (
+                  <span key={i} className="k-art__what" data-lead={i === 0 || undefined}>
+                    {i > 0 && <Sep />}
+                    {word}
+                  </span>
+                ))}
+                {time && (
+                  <span className="k-art__time" data-restored={restored || undefined}>
+                    {words.length > 0 && <Sep />}
+                    {time}
+                  </span>
+                )}
+                {host && live && (
+                  <span className="k-art__host">
+                    <Sep />
+                    {host}
+                  </span>
+                )}
+                {access && live && (
+                  <span
+                    className="k-art__shared"
+                    role="img"
+                    aria-label={t(`card.access.${access}`)}
+                  >
+                    <Icon icon={access === 'public' ? Globe02Icon : LockPasswordIcon} size={12} />
+                  </span>
+                )}
+              </>
             )}
           </span>
         )}
         {note && live && <span className="k-art__note">{note}</span>}
       </span>
       {panel}
-      {visitors ? (
-        <span className="sr-only">{t('board.visitors.count', { count: visitors })}</span>
-      ) : null}
     </button>
   )
 
@@ -370,21 +419,6 @@ export const ArtifactCard = memo(function ArtifactCard({
         <Tipped tip={page?.tip}>{button}</Tipped>
       )}
       {changed && live && <span className="k-art__changed">{changed}</span>}
-      {tile && !!replies && (
-        <span
-          className="k-art__comments"
-          role="img"
-          aria-label={t('card.replies', { count: replies })}
-        >
-          <Icon icon={Comment01Icon} size={12} />
-          {replies}
-        </span>
-      )}
-      {current && live && !deletion && (
-        <span className="k-art__who">
-          <CardFaces sessions={writing ? summary!.editing : []} visitors={visitors} />
-        </span>
-      )}
       {standing === 'deleted' && (
         <span className="k-art__restore">
           <Button
@@ -546,6 +580,24 @@ function Glow() {
       <i />
     </span>
   )
+}
+
+/** The line's separator, quieter than the words around it. */
+function Sep() {
+  return <i className="k-art__sep">{'·'}</i>
+}
+
+/** The first place a version changed, by name: a frame, a section, a slide, a file or cells. */
+/** A live writing place's name: the host's, else a slide's number. */
+function writingName(writing: ArtifactWritingPlace, t: TFunction<'artifacts'>): string | null {
+  if (writing.name) return writing.name
+  return writing.place.kind === 'slide' ? t('deck.slide', { number: writing.place.number }) : null
+}
+
+function placeName(changes: Parameters<typeof changeNames>[0]): string | null {
+  const first = changeNames(changes)[0]
+  if (!first) return null
+  return changes.kind === 'files' ? (first.split('/').pop() ?? first) : first
 }
 
 /** The line's time, apart so only it follows the clock. */

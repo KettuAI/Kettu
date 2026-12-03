@@ -282,6 +282,42 @@ export async function readSlidesFile(
   }
 }
 
+/**
+ * A Word file as a document, its title its file name, with a note of the pictures it could not
+ * bring in; null for any other file.
+ */
+export async function readDocumentFile(
+  chosen: string,
+  bytes: Uint8Array,
+): Promise<ImportRead | null> {
+  const { name, ext } = path.parse(chosen)
+  if (ext.toLowerCase() !== '.docx') return null
+  let read: Awaited<ReturnType<typeof import('./types/docx-import').docxDocument>>
+  try {
+    const { docxDocument } = await import('./types/docx-import')
+    read = await docxDocument(bytes)
+  } catch {
+    return { failed: 'unreadable' }
+  }
+  const files = [
+    { path: CONTENT_ENTRIES.document, data: new TextEncoder().encode(read.markdown) },
+    ...read.images,
+  ]
+  let total = 0
+  for (const file of files) {
+    total += file.data.length
+    if (file.data.length > DISK_FILE_BYTES || total > VERSION_BYTES) return { failed: 'too_large' }
+  }
+  if (files.length > VERSION_FILES) return { failed: 'too_many' }
+  return {
+    files,
+    title: importTitle('', name),
+    pages: 1,
+    type: 'document',
+    note: importNote(`${name}${ext}`, { pictures: 0, tables: 0, dropped: read.report.pictures }),
+  }
+}
+
 /** The first version's note: the file it came from, and what of it changed on the way in. */
 export function importNote(
   file: string,

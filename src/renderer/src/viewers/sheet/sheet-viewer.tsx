@@ -3,12 +3,21 @@
 // of its own, read only. A print lays every sheet out as a table.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
+  CHART_HEIGHT,
+  CHART_WIDTH,
+  chartLegend,
+  cellName,
+  parseCell,
+  parseRange,
   parseWorkbook,
   resolveCells,
   sameWorkbook,
   workbookText,
+  type CellAt,
   type Workbook,
 } from '@shared/artifact-sheet'
 import type { BookSaveState, BookState } from '@shared/artifact-runtime/workbook-sheet'
@@ -20,11 +29,15 @@ import { cn } from '@renderer/lib/utils'
 import { markReady } from '../common/boot'
 import { useContent } from '../common/use-content'
 import { useSource, type Loaded } from '../common/use-source'
-import { Grid } from './grid'
+import { SheetChartView } from './chart'
+import { Grid, type GridEvents, type ShownChart } from './grid'
+import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './univer-data'
 import { report, useDrive, type BookAsk } from './use-drive'
 
 /** How long edits rest before they are saved as a version. */
 const SAVE_AFTER_MS = 900
+/** The longest a print waits for the formula engine's results. */
+const SETTLE_MS = 5_000
 /** How long a page in a frame waits for the window to drive it before it shows its own tabs. */
 const DRIVE_WAIT_MS = 800
 
@@ -94,7 +107,7 @@ function Loading() {
 /** The grid in `container`, made once the page has the room for it. */
 function useGrid(
   container: React.RefObject<HTMLDivElement | null>,
-  events: React.RefObject<{ moved: () => void; edited: () => void; released: () => void }>,
+  events: React.RefObject<GridEvents>,
 ): Grid | null {
   const dark = useDark()
   const [grid, setGrid] = useState<Grid | null>(null)
@@ -108,6 +121,7 @@ function useGrid(
       moved: () => events.current.moved(),
       edited: () => events.current.edited(),
       released: () => events.current.released(),
+      hovered: (at) => events.current.hovered(at),
     }).then((created) => {
       if (!live) return created.dispose()
       made = created
@@ -120,6 +134,109 @@ function useGrid(
   }, [container, events])
   useEffect(() => grid?.setDark(dark), [grid, dark])
   return grid
+}
+
+/** The charts of the sheet shown, laid over the grid where they sit and moved as it scrolls. */
+function ChartLayer({
+  grid,
+  container,
+  editable,
+  onDrawn,
+}: {
+  grid: Grid | null
+  container: React.RefObject<HTMLDivElement | null>
+  editable: boolean
+  /** How many charts it drew, each time that changes. */
+  onDrawn?: (count: number) => void
+}) {
+  const { t } = useTranslation('viewers')
+  const [charts, setCharts] = useState<{
+    list: ShownChart[]
+    left: number
+    top: number
+    frozen: ReturnType<Grid['frozen']>
+  }>({ list: [], left: 0, top: 0, frozen: null })
+  useEffect(() => {
+    if (!grid) return
+    let frame = 0
+    const read = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const box = container.current?.getBoundingClientRect()
+        setCharts({
+          list: grid.shownCharts(),
+          left: box?.left ?? 0,
+          top: box?.top ?? 0,
+          frozen: grid.frozen(),
+        })
+      })
+    }
+    read()
+    const stop = grid.watch(read)
+    window.addEventListener('resize', read)
+    return () => {
+      stop()
+      cancelAnimationFrame(frame)
+      window.removeEventListener('resize', read)
+    }
+  }, [grid, container])
+  const drawn = charts.list.length
+  useEffect(() => onDrawn?.(drawn), [onDrawn, drawn])
+  if (charts.list.length === 0) return null
+  // The grid scrolls on its own canvas, so a wheel over a chart is handed to it.
+  const onWheel = (event: React.WheelEvent) => {
+    const canvas = document
+      .elementsFromPoint(event.clientX, event.clientY)
+      .find((el) => el instanceof HTMLCanvasElement)
+    canvas?.dispatchEvent(new WheelEvent('wheel', event.nativeEvent))
+  }
+  return (
+    <div className="sheet-charts" style={{ top: COLUMN_HEADER_HEIGHT, left: ROW_HEADER_WIDTH }}>
+      {charts.list.map(({ index, chart, box, data }) => {
+        // A chart that scrolls with the cells goes under the frozen rows and columns.
+        const frozen = charts.frozen
+        const at = parseCell(chart.at)
+        const top = frozen && at && at.row >= frozen.rows ? Math.max(0, frozen.bottom - box.y) : 0
+        const left =
+          frozen && at && at.col >= frozen.columns ? Math.max(0, frozen.right - box.x) : 0
+        return (
+          <figure
+            key={`${index}:${chart.at}:${chart.type}`}
+            className="sheet-chart"
+            style={{
+              transform: `translate(${box.x - charts.left - ROW_HEADER_WIDTH}px, ${box.y - charts.top - COLUMN_HEADER_HEIGHT}px)`,
+              width: box.width,
+              height: box.height,
+              ...((top > 0 || left > 0) && { clipPath: `inset(${top}px 0 0 ${left}px)` }),
+            }}
+            onWheel={onWheel}
+          >
+            {data && (
+              <SheetChartView
+                type={chart.type}
+                title={chart.title}
+                legend={chartLegend(chart, data.series.length)}
+                data={data}
+                width={box.width}
+                height={box.height}
+              />
+            )}
+            {editable && (
+              <button
+                type="button"
+                className="sheet-chart__remove"
+                aria-label={t('sheet.removeChart')}
+                title={t('sheet.removeChart')}
+                onClick={() => grid?.removeChart(index)}
+              >
+                <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={1.9} />
+              </button>
+            )}
+          </figure>
+        )
+      })}
+    </div>
+  )
 }
 
 /** The tint of a changed cell: the theme's own blue, faint, resolved since the grid draws on a canvas. */
@@ -143,7 +260,12 @@ function DrivenBook({
   const source = useSource(config, state.version)
   const parsed = useMemo(() => bookOf(source.loaded?.text), [source.loaded?.text])
   const container = useRef<HTMLDivElement>(null)
-  const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
+  const events = useRef<GridEvents>({
+    moved: () => {},
+    edited: () => {},
+    released: () => {},
+    hovered: () => {},
+  })
   const grid = useGrid(container, events)
   const stateRef = useRef(state)
   useLayoutEffect(() => {
@@ -229,9 +351,52 @@ function DrivenBook({
     saveAgain.current = () => void save()
   }, [save])
 
+  // A changed cell the pointer rests on, told to the window with its text before and now.
+  const hovered = useRef<string | null>(null)
+  const hover = useCallback(
+    (at: CellAt | null) => {
+      const el = container.current
+      const now = stateRef.current
+      const name = at ? cellName(at) : null
+      const changed =
+        name !== null &&
+        now.before != null &&
+        now.marks.some((range) => {
+          const r = parseRange(range)
+          return !!r && at!.row >= r.r1 && at!.row <= r.r2 && at!.col >= r.c1 && at!.col <= r.c2
+        })
+      if (!grid || !el || !at || !changed || !name) {
+        if (hovered.current !== null) report({ t: 'hover', cell: null })
+        hovered.current = null
+        return
+      }
+      if (hovered.current === name) return
+      hovered.current = name
+      const box = grid.boxOf(name, el)
+      const sheetName = grid.sheetNames()[grid.sheetIndex()] ?? ''
+      void source.textOf(now.before!).then((text) => {
+        if (hovered.current !== name || !box) return
+        const before = bookOf(text)
+        report({
+          t: 'hover',
+          cell: name,
+          box,
+          label: grid.labelOf(at),
+          before: before && before !== 'invalid' ? Grid.shownIn(before, sheetName, at) : '',
+          after: grid.displayText(name),
+        })
+      })
+    },
+    [grid, source],
+  )
+
   useEffect(() => {
     events.current = {
-      moved: layout,
+      hovered: hover,
+      moved: () => {
+        hover(null)
+        layout()
+      },
       edited: () => {
         if (stateRef.current.mode !== 'edit') return
         const r = run.current
@@ -256,7 +421,7 @@ function DrivenBook({
         })
       },
     }
-  }, [grid, layout, save, saved])
+  }, [grid, layout, save, saved, hover])
 
   // A version to show: the first, one the window asks for, or one an agent wrote while this page
   // was open. A version this page wrote itself is already shown.
@@ -337,11 +502,22 @@ function DrivenBook({
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [layout])
-  useEffect(() => () => clearTimeout(run.current.timer), [])
+  useEffect(
+    () => () => {
+      clearTimeout(run.current.timer)
+      cancelAnimationFrame(sendLayout.current)
+    },
+    [],
+  )
 
   return (
     <div className="relative h-full">
       <div ref={container} className="sheet-grid absolute inset-0" />
+      <ChartLayer
+        grid={grid}
+        container={container}
+        editable={state.mode === 'edit' && source.loaded?.version === source.head}
+      />
       {source.failed && <Problem reason={null} />}
       {parsed === 'invalid' && <Problem reason={null} />}
       {!grid && !source.failed && <Loading />}
@@ -354,21 +530,31 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
   const content = useContent(config)
   const parsed = useMemo(() => bookOf(content.text), [content.text])
   const container = useRef<HTMLDivElement>(null)
-  const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
+  const events = useRef<GridEvents>({
+    moved: () => {},
+    edited: () => {},
+    released: () => {},
+    hovered: () => {},
+  })
   const grid = useGrid(container, events)
   const [sheet, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
+  const [settled, setSettled] = useState(false)
+  const [drawn, setDrawn] = useState(0)
   useEffect(() => {
     if (!grid || parsed === null || parsed === 'invalid') return
     grid.load(parsed, sheet, null)
     grid.setEditable(false)
     if (view !== 'thumbnail') return
     // A thumbnail is taken once the formula engine settled and the grid drew it.
-    const timer = setTimeout(
-      () => requestAnimationFrame(() => requestAnimationFrame(() => void markReady())),
-      300,
-    )
+    const timer = setTimeout(() => setSettled(true), 300)
     return () => clearTimeout(timer)
   }, [grid, parsed, sheet, view])
+  // ...and its charts, which lie over the grid, are drawn too.
+  const charts = parsed && parsed !== 'invalid' ? (parsed.sheets[sheet]?.charts?.length ?? 0) : 0
+  useEffect(() => {
+    if (!settled || drawn < charts) return
+    requestAnimationFrame(() => requestAnimationFrame(() => void markReady()))
+  }, [settled, drawn, charts])
   if (content.failed || parsed === 'invalid') return <Problem reason={null} />
   const book = parsed
   return (
@@ -378,6 +564,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
           ref={container}
           className={cn('sheet-grid absolute inset-0', view === 'thumbnail' && 'sheet-grid--still')}
         />
+        <ChartLayer grid={grid} container={container} editable={false} onDrawn={setDrawn} />
         {(!grid || !book) && <Loading />}
       </div>
       {view === 'normal' && book && book.sheets.length > 1 && (
@@ -406,15 +593,28 @@ function PrintBook({ config }: { config: ViewerConfig }) {
   const content = useContent(config)
   const parsed = useMemo(() => bookOf(content.text), [content.text])
   const container = useRef<HTMLDivElement>(null)
-  const events = useRef({ moved: () => {}, edited: () => {}, released: () => {} })
+  const events = useRef<GridEvents>({
+    moved: () => {},
+    edited: () => {},
+    released: () => {},
+    hovered: () => {},
+  })
   const grid = useGrid(container, events)
   const [sheets, setSheets] = useState<ReturnType<Grid['shownSheets']> | null>(null)
   useEffect(() => {
     if (!grid || parsed === null || parsed === 'invalid') return
     grid.load(parsed, 0, null)
-    // The formula engine settles before the shown values are read.
-    const timer = setTimeout(() => setSheets(grid.shownSheets(parsed)), 300)
-    return () => clearTimeout(timer)
+    let live = true
+    // The formula engine's results are applied before the shown values are read, and left on the
+    // root for an export, which writes them beside the formulas.
+    void grid.settled(parsed, SETTLE_MS).then(() => {
+      if (!live) return
+      document.documentElement.dataset.results = JSON.stringify(grid.formulaResults(parsed))
+      setSheets(grid.shownSheets(parsed))
+    })
+    return () => {
+      live = false
+    }
   }, [grid, parsed])
   useLayoutEffect(() => {
     if (sheets) void markReady()
@@ -462,6 +662,26 @@ function PrintBook({ config }: { config: ViewerConfig }) {
                     ))}
                   </tbody>
                 </table>
+                {sheet.charts.map(({ chart, data }, i) => {
+                  const width = chart.width ?? CHART_WIDTH
+                  const height = chart.height ?? CHART_HEIGHT
+                  return (
+                    <figure
+                      key={i}
+                      className="sheet-chart sheet-print__chart"
+                      style={{ width, height }}
+                    >
+                      <SheetChartView
+                        type={chart.type}
+                        title={chart.title}
+                        legend={chartLegend(chart, data.series.length)}
+                        data={data}
+                        width={width}
+                        height={height}
+                      />
+                    </figure>
+                  )
+                })}
               </section>
             )
           })}

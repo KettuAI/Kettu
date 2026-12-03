@@ -10,6 +10,7 @@ import {
   resolvePlace,
   type ArtifactOutline,
   type ArtifactPlace,
+  type ParagraphRef,
 } from '@shared/artifact-links'
 import type { OpenSource } from '@renderer/stores/artifact-walk'
 
@@ -67,7 +68,14 @@ export function walkRange(input: WalkInput): WalkRange | null {
 /** A changed place the pill steps to; `key` names it across versions. */
 export type WalkPlace =
   | { kind: 'frame'; key: string; id: string; name: string }
-  | { kind: 'passage'; key: string; section: string | null; at: number }
+  | {
+      kind: 'passage'
+      key: string
+      section: string | null
+      at: number
+      /** Its paragraph in its section, which finds it in a later version. */
+      paragraph?: ParagraphRef
+    }
   | { kind: 'slide'; key: string; number: number; title: string | null }
   | { kind: 'file'; key: string; path: string }
   | { kind: 'range'; key: string; sheet: string; index: number; range: string; cells: number }
@@ -93,6 +101,7 @@ export function walkPlaces(changes: ArtifactChanges): WalkPlace[] {
         key: `${p.from}`,
         section: p.section,
         at: p.from,
+        ...(p.paragraph ? { paragraph: p.paragraph } : {}),
       }))
     case 'ranges':
       return changes.ranges.map((r) => ({
@@ -116,9 +125,10 @@ export function walkPlaces(changes: ArtifactChanges): WalkPlace[] {
 
 /**
  * What an update card draws of the version it shows: the place it lands on, its first changed
- * frame, slide or page file. Null for the whole version, as a document draws it.
+ * frame, slide, page file or document section, the last in the card's theme. Null for the whole
+ * version, as a passage before the first heading draws it.
  */
-export function cardPart(changes: ArtifactChanges): ThumbnailPart | null {
+export function cardPart(changes: ArtifactChanges, theme: 'light' | 'dark'): ThumbnailPart | null {
   const first = walkPlaces(changes)[0]
   if (!first) return null
   switch (first.kind) {
@@ -129,7 +139,7 @@ export function cardPart(changes: ArtifactChanges): ThumbnailPart | null {
     case 'file':
       return isHtmlPath(first.path) ? { file: first.path } : null
     case 'passage':
-      return null
+      return first.section === null ? null : { section: first.section, theme }
     case 'range':
       return { sheet: first.index }
   }
@@ -213,8 +223,12 @@ export interface AskedPlace {
   slide?: number
   /** A slide's title's slug, which finds it in a version where it moved. */
   slug?: string
-  /** A document's section, by its slug, or a block of it, by where it starts. */
+  /**
+   * A document's section, by its slug, or a block of it, by where it starts, or by its paragraph
+   * in the section, which finds it in a version where it moved.
+   */
   section?: string
+  paragraph?: ParagraphRef
   at?: number
   /** A web page's HTML file. */
   file?: string
@@ -248,7 +262,10 @@ export function placeOf(place: WalkPlace, current: boolean): AskedPlace {
         : { slide: place.number, slug: headingSlug(place.title) }
     case 'passage':
       if (current) return { at: place.at }
-      return place.section === null ? { start: true } : { section: place.section }
+      if (place.section === null) return { start: true }
+      return place.paragraph
+        ? { section: place.section, paragraph: place.paragraph }
+        : { section: place.section }
     case 'file':
       return { file: place.path }
     case 'range':
@@ -268,7 +285,9 @@ export function askedPlaceOf(place: ArtifactPlace): AskedPlace {
         ? { slide: place.number }
         : { slide: place.number, slug: place.slug }
     case 'section':
-      return { section: place.slug }
+      return place.paragraph
+        ? { section: place.slug, paragraph: place.paragraph }
+        : { section: place.slug }
     case 'file':
       return { file: place.path }
     case 'range':

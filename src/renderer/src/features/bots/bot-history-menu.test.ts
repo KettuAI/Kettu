@@ -307,4 +307,17 @@ describe('BotWorkbench main conversation history menu (#3394)', () => {
     expect(withoutHistoryHtml).not.toContain(`aria-label="${enBots.workbench.mainHistory}"`)
     expect(withoutHistoryHtml).toContain(enBots.page.manage)
   })
+
+  it('hides New topic on a fresh Bot without a main conversation and separates top-bar actions cleanly', () => {
+    mockArchivedMainThreads = []
+    const freshHtml = renderToStaticMarkup(topBar(makeBotView({ mainSessionId: null })))
+    expect(freshHtml).toContain('class="app-region-no-drag flex items-center kbw-bar-actions"')
+    expect(freshHtml).not.toContain('kp-bar-tools')
+    expect(freshHtml).not.toContain(enBots.resetMain)
+    expect(freshHtml).toContain(enBots.page.manage)
+
+    const activeHtml = renderToStaticMarkup(topBar(makeBotView()))
+    expect(activeHtml).toContain(enBots.resetMain)
+    expect(activeHtml).toContain(enBots.page.manage)
+  })
 })

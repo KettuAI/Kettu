@@ -104,10 +104,13 @@ class FakeWebContents extends EventEmitter {
   private crashed = false
   private loading = false
   private zoomFactor = 1
+  private focused = false
   readonly loadUrls: string[] = []
   readonly events: string[] = []
   throttling: boolean[] = []
   reloadCount = 0
+  windowOpenHandler:
+    ((details: { url: string; disposition: string }) => Record<string, unknown>) | null = null
   frameCallback: ((image: unknown, dirtyRect: unknown) => void) | null = null
   captureHandler:
     | ((
@@ -157,7 +160,19 @@ class FakeWebContents extends EventEmitter {
     this.events.push(`throttle:${allowed}`)
   }
 
-  setWindowOpenHandler(): void {}
+  isFocused(): boolean {
+    return this.focused
+  }
+
+  setFocused(focused: boolean): void {
+    this.focused = focused
+  }
+
+  setWindowOpenHandler(
+    handler: (details: { url: string; disposition: string }) => Record<string, unknown>,
+  ): void {
+    this.windowOpenHandler = handler
+  }
   stop(): void {}
   reload(): void {
     this.reloadCount += 1
@@ -223,6 +238,7 @@ class FakeWebContents extends EventEmitter {
 
 class FakeWebContentsView {
   readonly webContents = new FakeWebContents()
+  readonly options: Record<string, unknown> | undefined
   bounds: { x: number; y: number; width: number; height: number } = {
     x: 0,
     y: 0,
@@ -231,6 +247,11 @@ class FakeWebContentsView {
   }
   radius = 0
   visible = false
+  onSetVisible: ((visible: boolean) => void) | null = null
+
+  constructor(options?: Record<string, unknown>) {
+    this.options = options
+  }
 
   setBounds(bounds: { x: number; y: number; width: number; height: number }): void {
     this.bounds = { ...bounds }
@@ -243,6 +264,7 @@ class FakeWebContentsView {
   setVisible(visible: boolean): void {
     this.visible = visible
     this.webContents.events.push(`setVisible:${visible}`)
+    this.onSetVisible?.(visible)
   }
 }
 
@@ -265,8 +287,8 @@ vi.mock('electron', () => ({
   },
   shell: { openExternal: vi.fn() },
   WebContentsView: class extends FakeWebContentsView {
-    constructor() {
-      super()
+    constructor(options?: Record<string, unknown>) {
+      super(options)
       createdViews.push(this)
     }
   },
@@ -331,8 +353,13 @@ if (!process.versions.chrome) {
   Object.defineProperty(process.versions, 'chrome', { value: '152.0.0.0', configurable: true })
 }
 
-const { BrowserViews, CAPTURE_TIMEOUT_MS, THAW_FRAME_TIMEOUT_MS, THAW_PAINT_TIMEOUT_MS } =
-  await import('./views')
+const {
+  BrowserViews,
+  CAPTURE_TIMEOUT_MS,
+  THAW_FRAME_TIMEOUT_MS,
+  THAW_PAINT_TIMEOUT_MS,
+  isUserActivationInput,
+} = await import('./views')
 const { ACTION_CALL_TIMEOUT_MS, NAVIGATION_CALL_TIMEOUT_MS, SCREENSHOT_CALL_TIMEOUT_MS } =
   await import('./cdp')
 const { BrowserTools } = await import('./tools')
@@ -2418,5 +2445,265 @@ describe('BrowserViews hidden host window fallback & handoff', () => {
     const result = await views.load('s-quitting', 'http://localhost:3000/')
     expect(result).toMatchObject({ ok: false, code: 'unavailable' })
     expect(ensureWindow).not.toHaveBeenCalled()
+  })
+})
+
+describe('BrowserViews focus preservation on reload, hidden views, and thaw (#3610)', () => {
+  class FakeHostContents extends EventEmitter {
+    focused = true
+    destroyed = false
+    focus = vi.fn(() => {
+      this.focused = true
+      for (const view of createdViews) view.webContents.setFocused(false)
+      this.emit('focus')
+    })
+
+    isDestroyed(): boolean {
+      return this.destroyed
+    }
+
+    isFocused(): boolean {
+      return this.focused
+    }
+  }
+
+  class FakeHostWin extends EventEmitter {
+    focused = true
+    destroyed = false
+    readonly webContents = new FakeHostContents()
+    readonly childOps: string[] = []
+    readonly contentView = {
+      addChildView: vi.fn((view: FakeWebContentsView) => {
+        this.childOps.push(`addChildView:visible=${view.visible}`)
+      }),
+      removeChildView: vi.fn(() => {
+        this.childOps.push('removeChildView')
+      }),
+    }
+
+    isDestroyed(): boolean {
+      return this.destroyed
+    }
+
+    isFocused(): boolean {
+      return this.focused
+    }
+  }
+
+  function makeFocusHarness() {
+    const win = new FakeHostWin()
+    let control: SurfaceControl = IDLE_CONTROL
+    let injectingTab: string | null = null
+    const views = new BrowserViews({
+      window: () => win as never,
+      send: () => {},
+      control: () => control,
+      isInjecting: (tabId) => tabId === injectingTab,
+      settings: () => ({ appearance: { zoom: 1 } }) as never,
+      themes: () => ({}) as never,
+      origins: { read: () => ({}), write: async () => {} } as never,
+    })
+    return {
+      win,
+      views,
+      setControl: (next: SurfaceControl) => {
+        control = next
+        views.controlChanged('s1')
+      },
+      setInjecting: (tabId: string | null) => {
+        injectingTab = tabId
+      },
+    }
+  }
+
+  const flushTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+  it('disables focusOnNavigation for tabs and popups and hides hidden views before attaching', () => {
+    const { win, views } = makeFocusHarness()
+    // Open a tab while the session browser panel is closed (hidden view).
+    views.navigate('s-hidden', 'http://localhost:5173/')
+    const view = createdViews[0]!
+    expect(view.options?.webPreferences).toMatchObject({
+      focusOnNavigation: false,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    })
+    // Hidden view is marked invisible before addChildView so it never attaches as visible.
+    expect(win.childOps[0]).toBe('addChildView:visible=false')
+
+    const popup = view.webContents.windowOpenHandler?.({
+      url: 'http://localhost:5173/popup',
+      disposition: 'new-window',
+    })
+    expect(popup).toMatchObject({
+      action: 'allow',
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: {
+        webPreferences: expect.objectContaining({ focusOnNavigation: false }),
+      },
+    })
+  })
+
+  it('classifies pointer and touch activation inputs separately from hover, wheel, and keys', () => {
+    expect(isUserActivationInput('mouseDown')).toBe(true)
+    expect(isUserActivationInput('contextMenu')).toBe(true)
+    expect(isUserActivationInput('touchStart')).toBe(true)
+    expect(isUserActivationInput('pointerDown')).toBe(true)
+    expect(isUserActivationInput('gestureTapDown')).toBe(true)
+    expect(isUserActivationInput('gestureTap')).toBe(true)
+    expect(isUserActivationInput('mouseMove')).toBe(false)
+    expect(isUserActivationInput('mouseWheel')).toBe(false)
+    expect(isUserActivationInput('keyDown')).toBe(false)
+  })
+
+  it('restores host renderer focus when a visible tab steals focus on reload without user input', async () => {
+    const { win, views } = makeFocusHarness()
+    views.setBounds('s1', TALL_PANE)
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/')
+    const view = createdViews[0]!
+    win.webContents.focus.mockClear()
+
+    // Simulate HMR/live-reload triggering an unsolicited focus on the visible browser view while
+    // the user is typing in the main renderer's composer.
+    view.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    win.webContents.focused = false
+    view.webContents.setFocused(true)
+    view.webContents.emit('focus')
+
+    await flushTick()
+    expect(win.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(win.webContents.isFocused()).toBe(true)
+  })
+
+  it('restores host renderer focus when a hidden background session tab steals focus', async () => {
+    const { win, views } = makeFocusHarness()
+    // Session s1 opened a browser tab earlier and then hid its browser panel (or switched to s2).
+    views.setBounds('s1', TALL_PANE)
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/')
+    const view = createdViews[0]!
+    views.hide('s1')
+    win.webContents.focus.mockClear()
+
+    // Background HMR or script in the hidden WebContentsView steals focus while s2 has no browser open.
+    win.webContents.focused = false
+    view.webContents.setFocused(true)
+    view.webContents.emit('focus')
+
+    await flushTick()
+    expect(win.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(win.webContents.isFocused()).toBe(true)
+  })
+
+  it('never calls host webContents.focus() when the app window itself is inactive', async () => {
+    const { win, views } = makeFocusHarness()
+    views.setBounds('s1', TALL_PANE)
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/')
+    const view = createdViews[0]!
+    win.webContents.focus.mockClear()
+
+    // User switched to another OS application.
+    win.focused = false
+    win.webContents.focused = false
+    view.webContents.setFocused(true)
+    view.webContents.emit('focus')
+
+    await flushTick()
+    expect(win.webContents.focus).not.toHaveBeenCalled()
+  })
+
+  it('allows explicit user mouse click or touch tap on a visible browser tab to keep focus', async () => {
+    const { win, views } = makeFocusHarness()
+    views.setBounds('s1', TALL_PANE)
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/')
+    const view = createdViews[0]!
+    win.webContents.focus.mockClear()
+
+    // On macOS/Windows, native mouseDown emits focus synchronously before before-mouse-event.
+    win.webContents.focused = false
+    view.webContents.setFocused(true)
+    view.webContents.emit('focus')
+    view.webContents.emit('before-mouse-event', { preventDefault: vi.fn() }, { type: 'mouseDown' })
+
+    await flushTick()
+    expect(win.webContents.focus).not.toHaveBeenCalled()
+    expect(view.webContents.isFocused()).toBe(true)
+
+    // After the user clicked into the browser, Alt+Tabbing back to Kettu keeps browser focus.
+    view.webContents.emit('focus')
+    await flushTick()
+    expect(win.webContents.focus).not.toHaveBeenCalled()
+
+    // Once the user clicks back into the composer, subsequent unsolicited browser focus is blocked.
+    win.webContents.focus()
+    win.webContents.focus.mockClear()
+
+    // Touch tap also grants legitimate browser focus.
+    win.webContents.focused = false
+    view.webContents.setFocused(true)
+    view.webContents.emit('focus')
+    view.webContents.emit('input-event', {}, { type: 'touchStart' })
+
+    await flushTick()
+    expect(win.webContents.focus).not.toHaveBeenCalled()
+  })
+
+  it('restores host focus when an agent-controlled or CDP-injecting tab receives focus', async () => {
+    const { win, views, setControl, setInjecting } = makeFocusHarness()
+    views.setBounds('s1', TALL_PANE)
+    views.show('s1')
+    await views.load('s1', 'http://localhost:5173/')
+    const view = createdViews[0]!
+    const tabId = views.agentTab('s1')!
+    setControl({ kind: 'agent', acting: true })
+    setInjecting(tabId)
+    win.webContents.focus.mockClear()
+
+    // CDP Input.dispatchMouseEvent fires both focus and before-mouse-event while injecting.
+    win.webContents.focused = false
+    view.webContents.setFocused(true)
+    view.webContents.emit('focus')
+    view.webContents.emit('before-mouse-event', { preventDefault: vi.fn() }, { type: 'mouseDown' })
+
+    await flushTick()
+    expect(win.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(win.webContents.isFocused()).toBe(true)
+  })
+
+  it('preserves host renderer focus across thaw() reveal and returns focus when hiding a focused tab', async () => {
+    const { win, views } = makeFocusHarness()
+    views.setBounds('s1', TALL_PANE)
+    views.show('s1')
+    views.navigate('s1', 'http://localhost:5173/')
+    const view = createdViews[0]!
+
+    await views.freeze('s1')
+    win.webContents.focus.mockClear()
+
+    // Simulate Windows Aura stealing focus synchronously when setVisible(true) runs during thaw.
+    view.onSetVisible = (visible) => {
+      if (visible) {
+        win.webContents.focused = false
+        view.webContents.setFocused(true)
+      }
+    }
+    await views.thaw('s1')
+    expect(win.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(win.webContents.isFocused()).toBe(true)
+
+    // If the user explicitly focused the browser tab and then closed the panel, focus returns to
+    // the host window instead of being stranded at null.
+    view.onSetVisible = null
+    win.webContents.focused = false
+    view.webContents.setFocused(true)
+    win.webContents.focus.mockClear()
+    views.hide('s1')
+    expect(win.webContents.focus).toHaveBeenCalledTimes(1)
+    expect(win.webContents.isFocused()).toBe(true)
   })
 })

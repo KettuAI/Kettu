@@ -207,6 +207,9 @@ export const DECK_PALETTES: Readonly<
   },
 }
 
+/** Colors offered for text and fills beside the deck's own, readable on either theme. */
+export const DECK_SWATCHES = ['#1f6feb', '#1a7f37', '#cf222e', '#8250df', '#bf8700'] as const
+
 /** The text size of an element that sets none, in the slide's pixels. */
 export const ELEMENT_TEXT_SIZE = 28
 /** A table element's text size when it sets none. */

@@ -1842,7 +1842,15 @@
     "loadFailed": "The permissions could not be read: {{error}}",
     "retry": "Try again",
     "emptyTitle": "No page permissions",
-    "emptyHint": "When a page asks to read project files or ask your agent and you allow it, it shows here."
+    "emptyHint": "When a page asks to read project files or ask your agent and you allow it, it shows here.",
+    "documents": {
+      "group": "Documents",
+      "projectFiles": {
+        "name": "Write documents as project files",
+        "description": "A document an agent makes in a project session is also saved into the project’s docs folder as Markdown, and every later version is written there too.",
+        "keywords": "document markdown md project file save sync workspace folder docs"
+      }
+    }
   },
   "sharing": {
     "groups": {
@@ -2178,6 +2186,7 @@
         "updating": "Updating to {{version}} over SSH…",
         "waitingIdle": "Will update to {{version}} once running sessions and terminals finish",
         "failedTitle": "Could not update Kettu on {{name}} to {{version}}",
+        "foreground": "Kettu on {{name}} is running in the foreground without a service, so it cannot be restarted over SSH. Run <code>kettu update</code> there and restart <code>kettu run</code>, or stop it and run <code>kettu service install</code>.",
         "confirmTitle": "Update Kettu on {{name}} to {{version}}?",
         "confirmBody": "Updating restarts Kettu on {{name}}, which stops what runs there now:",
         "confirm": "Update and restart"

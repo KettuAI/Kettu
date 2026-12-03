@@ -15,8 +15,9 @@ import {
 } from './canvas-doc'
 import { eachStartTag, elementEnd, type StartTag } from './artifact-source'
 
-/** How many pages a row of an old canvas held before it wrapped. */
+/** How many pages a row of an old canvas held before it wrapped, and the room under a row. */
 const ROW_PAGES = 6
+const ROW_GAP = 220
 const SIZE = /^\s*(\d{1,5})\s*[x×]\s*(\d{1,5})\s*$/i
 
 function attribute(tag: StartTag, name: string): string | null {
@@ -149,7 +150,7 @@ export function splitLegacyCanvas(html: string, taken: ReadonlySet<string>): Leg
       rows.set(canvas, row)
     }
     if (row.count === ROW_PAGES) {
-      row.y += row.height + PAGE_GAP
+      row.y += row.height + ROW_GAP
       row.x = 0
       row.height = 0
       row.count = 0

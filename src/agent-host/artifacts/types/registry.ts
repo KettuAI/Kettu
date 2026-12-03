@@ -11,7 +11,7 @@ import {
   EXPORT_FORMATS,
 } from '@shared/artifact-types'
 import { documentType } from './document'
-import { imageInfo } from './images'
+import { imageInfo } from '@shared/image-info'
 import { sheetType } from './sheet'
 import { slidesType } from './slides'
 

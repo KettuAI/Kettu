@@ -74,6 +74,8 @@ const output = (): MapperOutput => ({ patches: [], effects: [] })
 
 /** Claude Code's name for a tool of Kettu's own MCP server starts with this. */
 const KETTU_PREFIX = `mcp__${SERVICE_NAME}__`
+/** Kettu's tools whose streamed arguments show the artifact's viewers where they write. */
+const ARTIFACT_WRITES = new Set(['update_artifact'])
 
 /** Claude Code's model name for the messages it writes itself, such as an error. */
 export const SYNTHETIC_MODEL = '<synthetic>'
@@ -240,6 +242,10 @@ export class ClaudeMapper {
   private lastSentAt: number | null = null
   /** The main thread's request streaming now, timed for its speed. */
   private timing: RequestTiming | null = null
+  /** Artifact writes whose arguments stream now, by `<lane>:<block index>`. */
+  private readonly writes = new Map<string, { call: string; tool: string; json: string }>()
+  /** Artifact writes waiting for their results, by call, with what their arguments were. */
+  private readonly pendingWrites = new Map<string, { tool: string; json: string }>()
 
   constructor(
     /** The session's own id, Claude Code's. */
@@ -349,6 +355,12 @@ export class ClaudeMapper {
         const block = event.content_block
         const messageId = this.lanes.get(lane)
         if (!block || !messageId || !isToolUse(block)) return []
+        const tool = block.name.startsWith(KETTU_PREFIX)
+          ? block.name.slice(KETTU_PREFIX.length)
+          : ''
+        if (ARTIFACT_WRITES.has(tool) && event.index !== undefined) {
+          this.writes.set(`${lane}:${event.index}`, { call: block.id, tool, json: '' })
+        }
         return [{ sessionId, map: (ctx) => this.toolUse(ctx, block, sessionId, false) }]
       }
       case 'content_block_delta': {
@@ -365,12 +377,23 @@ export class ClaudeMapper {
           const value = delta.thinking
           return [{ sessionId, map: (ctx) => this.chunk(ctx, 'thought', messageId, value) }]
         }
+        const write = this.writes.get(`${lane}:${event.index}`)
+        if (delta.type === 'input_json_delta' && delta.partial_json && write) {
+          write.json += delta.partial_json
+          return [this.artifactWrite(sessionId, write, 'delta')]
+        }
         return []
       }
       case 'content_block_stop': {
         const messageId = this.lanes.get(lane)
         if (!messageId) return []
-        return [{ sessionId, map: (ctx) => this.written(ctx, messageId) }]
+        const key = `${lane}:${event.index}`
+        const write = this.writes.get(key)
+        const ended = { sessionId, map: (ctx: MapperContext) => this.written(ctx, messageId) }
+        if (!write) return [ended]
+        this.writes.delete(key)
+        this.pendingWrites.set(write.call, { tool: write.tool, json: write.json })
+        return [ended, this.artifactWrite(sessionId, write, 'done')]
       }
       case 'message_delta': {
         const tokens = event.usage?.output_tokens
@@ -387,6 +410,22 @@ export class ClaudeMapper {
       }
       default:
         return []
+    }
+  }
+
+  private artifactWrite(
+    sessionId: string,
+    write: { call: string; tool: string; json: string },
+    phase: 'delta' | 'done' | 'failed',
+  ): Delivery {
+    const { call, tool, json } = write
+    return {
+      sessionId,
+      map: (ctx) => {
+        const out = output()
+        if (!ctx.replaying) out.effects.push({ kind: 'artifactWrite', call, tool, json, phase })
+        return out
+      },
     }
   }
 
@@ -759,6 +798,16 @@ export class ClaudeMapper {
       const sessionId = tool?.sessionId ?? this.route(message)
       const structured = message.tool_use_result
       deliveries.push({ sessionId, map: (ctx) => this.toolResult(ctx, block, structured) })
+      const write = this.pendingWrites.get(block.tool_use_id)
+      if (write) {
+        this.pendingWrites.delete(block.tool_use_id)
+        // A refused or failed write takes back what it showed of itself.
+        if (block.is_error === true) {
+          deliveries.push(
+            this.artifactWrite(sessionId, { call: block.tool_use_id, ...write }, 'failed'),
+          )
+        }
+      }
     }
     // Live, the host added the user's own message when it sent it; others are Claude Code's.
     if (!replaying || message.parent_tool_use_id) return deliveries

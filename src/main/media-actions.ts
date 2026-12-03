@@ -16,6 +16,7 @@ import {
   CARRIED_MEDIA_BYTES,
   DOCX_TYPE,
   XLS_TYPE,
+  PPTX_TYPE,
   XLSX_TYPE,
   type CarriedMedia,
   type MediaType,
@@ -52,6 +53,7 @@ const EXTENSIONS: Record<MediaType, string> = {
   [DOCX_TYPE]: 'docx',
   [XLSX_TYPE]: 'xlsx',
   [XLS_TYPE]: 'xls',
+  [PPTX_TYPE]: 'pptx',
 }
 
 /** Media the thread carries, from the renderer: untrusted input, checked. */

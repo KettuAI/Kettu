@@ -32,6 +32,7 @@ import {
   type ExportedFile,
   isArtifactTypeName,
 } from '@shared/artifact-types'
+import type { SheetResults } from '@shared/artifact-sheet'
 import type {
   ArtifactBrief,
   ArtifactContentResult,
@@ -904,6 +905,8 @@ export class AgentHost {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
+    results?: unknown,
   ): Promise<ArtifactExportResult> {
     if (this.host.state !== 'ready') return Promise.resolve(failedExport())
     const requestId = this.nextExportId++
@@ -918,7 +921,15 @@ export class AgentHost {
         resolve(result)
       })
       if (
-        !this.host.post({ type: 'host:artifact-export-request', requestId, id, version, format })
+        !this.host.post({
+          type: 'host:artifact-export-request',
+          requestId,
+          id,
+          version,
+          format,
+          ...(sheet !== undefined && { sheet }),
+          ...(results !== undefined && { results: results as SheetResults }),
+        })
       ) {
         this.exportRequests.get(requestId)?.(failedExport())
         this.exportRequests.delete(requestId)

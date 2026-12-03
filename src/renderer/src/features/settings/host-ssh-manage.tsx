@@ -109,6 +109,15 @@ function failureText(
       return t('hosts.failed.unknown_host', values)
     case 'busy':
       return t('hosts.page.ssh.busy', values)
+    case 'update_foreground':
+      return (
+        <Trans
+          t={t}
+          i18nKey="hosts.page.kettu.foreground"
+          values={values}
+          components={{ code: <code className="k-code" /> }}
+        />
+      )
     case 'uninstall_foreign':
       return t('hosts.page.uninstall.foreign', { ...values, path: detail ?? '~/.local/bin/kettu' })
     case 'uninstall_running':

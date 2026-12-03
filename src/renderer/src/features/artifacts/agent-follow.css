@@ -1,0 +1,213 @@
+/* Follow: the chip that points at an agent writing out of sight, and the edge and bar while the
+   view follows it. Both sit over the content, above its dock, centred between the cards beside it. */
+.k-agf-chip,
+.k-agf-bar {
+  position: absolute;
+  left: calc(50% + (var(--avs-chrome-l, 0px) - var(--avs-chrome-r, 0px)) / 2);
+  bottom: 70px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: calc(100% - 24px);
+  transform: translateX(-50%);
+  border-radius: 999px;
+  box-shadow: var(--elevation-popover);
+  white-space: nowrap;
+}
+.k-agf-chip {
+  height: 32px;
+  padding: 0 4px 0 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  font: 400 13px/1 var(--font-sans);
+  color: var(--text-secondary);
+}
+.k-agf-bar {
+  height: 30px;
+  padding: 0 4px 0 10px;
+  background: var(--artifact-writing);
+  font: 400 12.5px/1 var(--font-sans);
+  color: var(--on-fill);
+}
+[data-tier='narrow'] .k-agf-chip,
+[data-tier='narrow'] .k-agf-bar {
+  bottom: 66px;
+}
+.k-agf-words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-agf-chip b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.k-agf-bar b {
+  font-weight: 600;
+}
+.k-agf-mark {
+  display: inline-flex;
+  flex: none;
+}
+.k-agf-mark--ink {
+  color: var(--artifact-writing);
+}
+.k-agf-arrow {
+  flex: none;
+  color: var(--artifact-writing);
+}
+.k-agf-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+.k-agf-bar .k-agf-sep {
+  background: color-mix(in srgb, var(--on-fill) 40%, transparent);
+}
+.k-agf-go,
+.k-agf-stop {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border: 0;
+  border-radius: 999px;
+  font: 600 12.5px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-agf-go {
+  height: 24px;
+  padding: 0 10px;
+  background: var(--artifact-writing-tint);
+  color: var(--artifact-writing-ink);
+}
+.k-agf-go:hover {
+  background: color-mix(in srgb, var(--artifact-writing) 20%, transparent);
+}
+.k-agf-stop {
+  height: 22px;
+  padding: 0 9px;
+  background: color-mix(in srgb, var(--on-fill) 22%, transparent);
+  color: var(--on-fill);
+}
+.k-agf-stop:hover {
+  background: color-mix(in srgb, var(--on-fill) 32%, transparent);
+}
+.k-agf-go:focus-visible,
+.k-agf-stop:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.k-agf-edge {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--artifact-writing);
+  pointer-events: none;
+}
+
+/* The agent's name flag over what it writes, in every kind the window draws itself. */
+.k-agf-flag {
+  position: absolute;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px 0 5px;
+  border-radius: 6px 6px 6px 1px;
+  background: var(--artifact-writing);
+  box-shadow: var(--elevation-float);
+  font: 600 11.5px/1 var(--font-sans);
+  color: var(--on-fill);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.k-agf-flag[data-idle] {
+  opacity: 0.55;
+}
+.k-agf-box {
+  position: absolute;
+  z-index: 3;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px var(--artifact-writing);
+  pointer-events: none;
+}
+.k-agf-box[data-idle] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--artifact-writing) 45%, transparent);
+}
+
+/* A sheet: the cells the call writes tinted, the cell it is at boxed, its mark on another tab. */
+.k-agf-cells {
+  position: absolute;
+  z-index: 2;
+  background: var(--artifact-writing-tint);
+  pointer-events: none;
+}
+.k-agf-cell {
+  position: absolute;
+  z-index: 3;
+  box-shadow: inset 0 0 0 2px var(--artifact-writing);
+  pointer-events: none;
+}
+.k-agf-cell[data-idle] {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--artifact-writing) 45%, transparent);
+}
+/* The value the call is writing into its cell, over the cell's old one, ended by its caret. */
+.k-agf-typed {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  overflow: hidden;
+  background:
+    linear-gradient(var(--artifact-writing-tint), var(--artifact-writing-tint)), var(--bg-app);
+  font: 400 11pt / 1 var(--font-sans);
+  font-feature-settings: 'tnum';
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.k-agf-typed[data-number] {
+  justify-content: flex-end;
+}
+.k-agf-typed::after {
+  content: '';
+  flex: none;
+  width: 2px;
+  height: 15px;
+  margin-left: 1px;
+  border-radius: 1px;
+  background: var(--artifact-writing);
+}
+.k-agf-flag--end {
+  border-radius: 6px 6px 1px 6px;
+}
+.k-agf-tabmark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 5px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 1.5px var(--artifact-writing);
+  color: var(--artifact-writing);
+  vertical-align: -4px;
+}
+.k-agf-status b {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+/* A canvas frame an agent's call writes: a 2 px edge in the writing color. */
+.k-ce-page[data-working][data-writing] {
+  box-shadow:
+    0 0 0 calc(2px * var(--unscale)) var(--artifact-writing),
+    var(--elevation-page-drop);
+}

@@ -390,3 +390,89 @@ describe('holdsIdleBack', () => {
     expect(mapper.holdsIdleBack()).toBe(true)
   })
 })
+
+describe('an artifact write whose arguments stream', () => {
+  const stream = (event: Record<string, unknown>) => ({ type: 'stream_event', event })
+  const start = [
+    stream({ type: 'message_start', message: { id: 'm1' } }),
+    stream({
+      type: 'content_block_start',
+      index: 1,
+      content_block: {
+        type: 'tool_use',
+        id: 'tu1',
+        name: 'mcp__kettu__update_artifact',
+        input: {},
+      },
+    }),
+    stream({
+      type: 'content_block_delta',
+      index: 1,
+      delta: { type: 'input_json_delta', partial_json: '{"id":"art_1",' },
+    }),
+    stream({
+      type: 'content_block_delta',
+      index: 1,
+      delta: { type: 'input_json_delta', partial_json: '"edits":[{"old_text":"a"' },
+    }),
+    stream({ type: 'content_block_stop', index: 1 }),
+  ]
+  const writes = (effects: MapperEffect[]) => effects.filter((e) => e.kind === 'artifactWrite')
+
+  it('hands on all of its arguments so far as they arrive, then once whole', () => {
+    expect(writes(run(start).effects)).toEqual([
+      {
+        kind: 'artifactWrite',
+        call: 'tu1',
+        tool: 'update_artifact',
+        json: '{"id":"art_1",',
+        phase: 'delta',
+      },
+      {
+        kind: 'artifactWrite',
+        call: 'tu1',
+        tool: 'update_artifact',
+        json: '{"id":"art_1","edits":[{"old_text":"a"',
+        phase: 'delta',
+      },
+      {
+        kind: 'artifactWrite',
+        call: 'tu1',
+        tool: 'update_artifact',
+        json: '{"id":"art_1","edits":[{"old_text":"a"',
+        phase: 'done',
+      },
+    ])
+  })
+
+  it('says it failed when its result is an error, and leaves other tools alone', () => {
+    const { effects } = run([
+      ...start,
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu1', is_error: true, content: 'no' }],
+        },
+        parent_tool_use_id: null,
+      },
+      stream({
+        type: 'content_block_start',
+        index: 2,
+        content_block: {
+          type: 'tool_use',
+          id: 'tu2',
+          name: 'mcp__kettu__read_artifact',
+          input: {},
+        },
+      }),
+      stream({
+        type: 'content_block_delta',
+        index: 2,
+        delta: { type: 'input_json_delta', partial_json: '{"id":"art_1"}' },
+      }),
+    ])
+    expect(writes(effects).at(-1)).toMatchObject({ call: 'tu1', phase: 'failed' })
+    expect(writes(effects).some((e) => 'call' in e && e.call === 'tu2')).toBe(false)
+  })
+})

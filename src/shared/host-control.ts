@@ -6,6 +6,7 @@ import type { DeviceCall, DeviceCallAnswer } from './device-agent'
 import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
 import type { ArtifactExportFormat, ArtifactTypeInfo, ExportedFile } from './artifact-types'
+import type { SheetResults } from './artifact-sheet'
 import type { AttachmentGrant } from './attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from './bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from './host-dispatch'
@@ -208,6 +209,10 @@ export type MainToHost =
       id: string
       version: number
       format: ArtifactExportFormat
+      /** For CSV, the sheet to write, from 0. */
+      sheet?: number
+      /** For a workbook, its formula cells' results as a viewer worked them out. */
+      results?: SheetResults
     }
   | { type: 'host:power'; state: 'suspend' | 'resume' }
   // The window's color mode, right after host:init at every start and whenever it changes.

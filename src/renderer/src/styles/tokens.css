@@ -487,6 +487,11 @@
   --kind-canvas: #7653c9;
   /* The dots of a canvas's ground in the artifact viewer. */
   --canvas-dot: #d2d2d6;
+  /* The canvas viewer's stage, and the hairline and lift of a frame on it. */
+  --canvas-stage: var(--bg-app);
+  --canvas-frame-shadow:
+    0 0 0 1px rgb(17 17 20 / 10%), 0 1px 2px rgb(0 0 0 / 5%), 0 6px 16px rgb(0 0 0 / 5%);
+  --canvas-frame-lift: 0 8px 22px rgb(0 0 0 / 8%);
   --kind-canvas-tint: #f1edfb;
   --kind-document: #2f6bd1;
   --kind-document-tint: #e8f0fc;
@@ -494,15 +499,15 @@
   --kind-slides-tint: #fcefe5;
   --kind-sheet: #1f7a4d;
   --kind-sheet-tint: #e5f3eb;
-  /* The glow behind an artifact card's page: each kind's light color, bright enough to glow on the
-     card's panel in either theme, at the strength the theme gives it. */
+  /* The glow behind an artifact card's page: each kind's light color, faint in light and none in
+     dark, where it muddied the page. */
   --kind-web-glow: #6cc0d2;
   --kind-canvas-glow: #a88beb;
   --kind-document-glow: #7fa9f2;
   --kind-slides-glow: #f2a066;
   --kind-sheet-glow: #74cf9c;
-  --artifact-glow: 0.62;
-  --artifact-glow-hover: 0.82;
+  --artifact-glow: 0.34;
+  --artifact-glow-hover: 0.5;
   --artifact-card-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 12px 32px rgb(0 0 0 / 6%);
   --artifact-card-shadow-hover: 0 1px 2px rgb(0 0 0 / 6%), 0 16px 36px rgb(0 0 0 / 9%);
   --artifact-page-lift:
@@ -1029,6 +1034,9 @@
     --kind-web-tint: #1e3236;
     --kind-canvas: #a88beb;
     --canvas-dot: #3a3a40;
+    --canvas-stage: color-mix(in srgb, #000000 22%, #141416);
+    --canvas-frame-shadow: 0 0 0 1px rgb(255 255 255 / 10%), 0 8px 22px rgb(0 0 0 / 40%);
+    --canvas-frame-lift: 0 8px 22px rgb(0 0 0 / 40%);
     --kind-canvas-tint: #2b2540;
     --kind-document: #7fa9f2;
     --kind-document-tint: #1f2a3d;
@@ -1036,8 +1044,8 @@
     --kind-slides-tint: #3a271b;
     --kind-sheet: #74cf9c;
     --kind-sheet-tint: #1b2f25;
-    --artifact-glow: 0.46;
-    --artifact-glow-hover: 0.64;
+    --artifact-glow: 0;
+    --artifact-glow-hover: 0;
     --artifact-card-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px rgb(0 0 0 / 30%);
     --artifact-card-shadow-hover: 0 1px 2px rgb(0 0 0 / 45%), 0 16px 36px rgb(0 0 0 / 40%);
     --artifact-page-lift:
@@ -1504,6 +1512,9 @@
   --kind-web-tint: #1e3236;
   --kind-canvas: #a88beb;
   --canvas-dot: #3a3a40;
+  --canvas-stage: color-mix(in srgb, #000000 22%, #141416);
+  --canvas-frame-shadow: 0 0 0 1px rgb(255 255 255 / 10%), 0 8px 22px rgb(0 0 0 / 40%);
+  --canvas-frame-lift: 0 8px 22px rgb(0 0 0 / 40%);
   --kind-canvas-tint: #2b2540;
   --kind-document: #7fa9f2;
   --kind-document-tint: #1f2a3d;
@@ -1511,8 +1522,8 @@
   --kind-slides-tint: #3a271b;
   --kind-sheet: #74cf9c;
   --kind-sheet-tint: #1b2f25;
-  --artifact-glow: 0.46;
-  --artifact-glow-hover: 0.64;
+  --artifact-glow: 0;
+  --artifact-glow-hover: 0;
   --artifact-card-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px rgb(0 0 0 / 30%);
   --artifact-card-shadow-hover: 0 1px 2px rgb(0 0 0 / 45%), 0 16px 36px rgb(0 0 0 / 40%);
   --artifact-page-lift:

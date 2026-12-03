@@ -455,7 +455,10 @@ function FleetPopoverRow({ node, onClose }: { node: FleetNodeSnapshot; onClose: 
       right = <TurnDots phase="working" />
       break
     case 'failed':
-      note = node.error || t('fleet.failedGeneric')
+      note =
+        node.error === 'update_foreground'
+          ? t('fleet.failedForeground')
+          : node.error || t('fleet.failedGeneric')
       noteClass = 'text-danger'
       right = (
         <Button

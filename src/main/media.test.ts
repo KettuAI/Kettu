@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DOCX_TYPE, XLS_TYPE, XLSX_TYPE } from '@shared/media'
+import { DOCX_TYPE, PPTX_TYPE, XLS_TYPE, XLSX_TYPE } from '@shared/media'
 import { MediaGrants, respondMedia } from './media'
 
 const TOKEN = 'abcdefghijklmnopqrstuvwxyz'
@@ -96,6 +96,7 @@ describe('respondMedia for Word and Excel files', () => {
     ['report.docx', DOCX_TYPE],
     ['numbers.xlsx', XLSX_TYPE],
     ['old.xls', XLS_TYPE],
+    ['deck.pptx', PPTX_TYPE],
   ] as const)(
     'serves %s with its own type, never sniffed into anything else',
     async (name, type) => {

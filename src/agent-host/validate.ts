@@ -24,6 +24,8 @@ import { EXPORT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-type
 import { CanvasError, parseCanvasOps, type CanvasOp } from '@shared/canvas-doc'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
+import { projectFileProblem } from '@shared/artifact-project-file'
+import { officeFileProblem } from '@shared/artifact-office-file'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -208,6 +210,7 @@ import { TITLE_CHARS } from './session-tools'
 import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from './storage'
 import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
+import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
 
 const ID_CHARS = 256
 const ACP_ID_CHARS = 1_024
@@ -4508,6 +4511,51 @@ export function createValidators(platform: Platform): Validators {
       }
       return { id: artifactId(o), title }
     },
+    'artifacts.saveToProject': (params) => {
+      const o = fields(params)
+      const path = o.path
+      const problem = typeof path === 'string' ? projectFileProblem(path) : 'must be a string'
+      if (problem !== null) throw invalidParams(`path ${problem}`)
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        path: path as string,
+        sync: flag(o, 'sync'),
+        replace: flag(o, 'replace'),
+      }
+    },
+    'artifacts.stopSync': artifact,
+    'artifacts.openOfficeFile': (params) => {
+      const o = fields(params)
+      const path = relativePath(o, 'path', platform)
+      const problem = officeFileProblem(path)
+      if (problem !== null) throw invalidParams(`path ${problem}`)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path,
+        sync: flag(o, 'sync'),
+      }
+    },
+    'artifacts.officeSummary': (params) => {
+      const o = fields(params)
+      const path = relativePath(o, 'path', platform)
+      const problem = officeFileProblem(path)
+      if (problem !== null) throw invalidParams(`path ${problem}`)
+      return { projectPath: absolutePath(o, 'projectPath', platform), path }
+    },
+    'artifacts.saveBack': (params) => {
+      const o = fields(params)
+      const sync = optionalFlag(o, 'sync')
+      const ask = optionalFlag(o, 'ask')
+      const replace = optionalFlag(o, 'replace')
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        ...(sync === undefined ? {} : { sync }),
+        ...(ask === undefined ? {} : { ask }),
+        ...(replace === undefined ? {} : { replace }),
+      }
+    },
     'artifacts.delete': (params) => {
       const o = fields(params)
       const permanently = optionalFlag(o, 'permanently')
@@ -4631,6 +4679,7 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'artifacts.canvas': artifact,
+    'artifacts.canvasConvert': artifact,
     'artifacts.canvasOps': (params) => {
       const o = fields(params)
       let ops: CanvasOp[]
@@ -4669,10 +4718,31 @@ export function createValidators(platform: Platform): Validators {
       if (!formats.has(format)) {
         throw invalidParams(`format must be one of ${[...formats].join(', ')}`)
       }
+      const sheet = o.sheet
+      if (
+        sheet !== undefined &&
+        (!Number.isSafeInteger(sheet) ||
+          (sheet as number) < 0 ||
+          (sheet as number) >= SHEET_LIMITS.sheets)
+      ) {
+        throw invalidParams(`sheet must be a sheet's index from 0 to ${SHEET_LIMITS.sheets - 1}`)
+      }
+      const results = o.results
+      if (
+        results !== undefined &&
+        (!Array.isArray(results) ||
+          results.length > SHEET_LIMITS.sheets ||
+          !results.every((r) => typeof r === 'object' && r !== null && !Array.isArray(r)))
+      ) {
+        throw invalidParams("results must be a list of each sheet's results by cell")
+      }
       return {
         id: artifactId(o),
         version: version(o, 'version'),
         format: format as ArtifactExportFormat,
+        ...(sheet !== undefined && { sheet: sheet as number }),
+        // Each result is checked against the version's own formula cells when it is written.
+        ...(results !== undefined && { results: results as SheetResults }),
       }
     },
     // The host checks the answer's shape as it checks main's.

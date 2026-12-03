@@ -17,6 +17,8 @@ import {
   type ArtifactFocus,
   type ArtifactPiece,
   type ArtifactSession,
+  type ArtifactWriting,
+  type ArtifactWritingPlace,
   type ArtifactState,
   type VersionSummary,
 } from '@shared/artifacts'
@@ -86,11 +88,18 @@ export interface ArtifactStoreDeps {
   changed(): void
   /** A new version, for the ports watching the artifact. */
   version(portIds: Iterable<string>, id: string, version: number): void
+  /** A new version of an artifact, whoever made it and whether or not anyone watches it. */
+  versioned?(id: string, version: number): void
   activity(portIds: Iterable<string>, activity: ArtifactActivity): void
   /** Its comments changed, for the ports watching the artifact. */
   comments?(portIds: Iterable<string>, id: string): void
   /** The owner's seen version of it moved, for every port, since every device lists it. */
   seen?(id: string, version: number): void
+  /**
+   * Where agents write it now moved, for every port, so a card in a thread follows it without
+   * watching the artifact; null once none writes it.
+   */
+  writing?(id: string, writing: ArtifactWritingPlace | null): void
   /** The last port watching the artifact stopped. */
   unwatched?(id: string): void
   /** A canvas being worked on changed, for the ports watching the artifact. */
@@ -159,6 +168,9 @@ export function versionSummary(record: VersionRecord): VersionSummary {
   return { version, createdAt, author, note, size }
 }
 
+/** How often a streaming write's place and text reach the viewers at most. */
+const WRITING_EVERY_MS = 80
+
 export class ArtifactStore {
   /** The watches of each artifact, counted per port, since one window can show it twice. */
   private readonly watches = new Map<string, Map<string, number>>()
@@ -171,9 +183,14 @@ export class ArtifactStore {
         editing: boolean
         last: { doing: ArtifactDoing; focus: ArtifactFocus } | null
         held: ArtifactPiece[]
+        writing: ArtifactWriting | null
       }
     >
   >()
+  /** The artifacts whose writers' places are sent at the next tick, while their text streams. */
+  private readonly soon = new Map<string, ReturnType<typeof setTimeout>>()
+  /** The writing place each artifact's ports last heard of, so only a move is sent. */
+  private readonly writingSent = new Map<string, string>()
   private timer: ReturnType<typeof setInterval> | null = null
   /** The canvas page each port shows each artifact at. */
   private readonly views = new Map<string, Map<string, string | null>>()
@@ -324,7 +341,10 @@ export class ArtifactStore {
         ? { project: reach.project, accountId: this.currentAccountId }
         : { project: null, deleted: reach.deleted ?? false, accountId: this.currentAccountId },
     )
-    return listed.map((artifact) => ({ ...artifact, editing: this.editing(artifact.id) }))
+    return listed.map((artifact) => {
+      const writing = this.writingPlace(artifact.id)
+      return { ...artifact, editing: this.editing(artifact.id), ...(writing ? { writing } : {}) }
+    })
   }
 
   /** The artifact and one of its versions, the latest by default, with the version's files. */
@@ -566,6 +586,7 @@ export class ArtifactStore {
     const ports = this.watches.get(id)
     if (ports) this.deps.version(ports.keys(), id, version)
     this.canvases.versioned(id)
+    this.deps.versioned?.(id, version)
   }
 
   /**
@@ -945,6 +966,7 @@ export class ArtifactStore {
           editing: use.editing,
           ...(use.last ? { doing: use.last.doing, focus: use.last.focus } : {}),
           held: use.held,
+          ...(use.writing ? { writing: use.writing } : {}),
         }))
       : []
   }
@@ -974,15 +996,69 @@ export class ArtifactStore {
     }
     const was = sessions.get(turn.session)
     const held = withPieces(was?.held ?? [], pieces)
+    // A write that landed leaves its place, faded, until the turn ends.
+    const writing =
+      editing && was?.writing?.live ? { ...was.writing, live: false } : (was?.writing ?? null)
     // A session that read and then wrote is editing; one that only read stays reading.
     const now = {
       editing: (was?.editing ?? false) || editing,
       last: last ?? was?.last ?? null,
       held,
+      writing,
     }
-    if (was && was.editing === now.editing && was.last === now.last && was.held === held) return
+    if (
+      was &&
+      was.editing === now.editing &&
+      was.last === now.last &&
+      was.held === held &&
+      was.writing === writing
+    ) {
+      return
+    }
     sessions.set(turn.session, now)
     this.sendActivity(id)
+  }
+
+  /**
+   * Where a session's running turn is writing the artifact now, which counts it as editing; null
+   * takes the place of that call away, as when it failed. Sent at the next tick, so a streaming
+   * text reaches the viewers a few times a second however fast it arrives.
+   */
+  setWriting(id: string, turn: SessionTurn, call: string, writing: ArtifactWriting | null): void {
+    if (!turn.current()) return
+    let sessions = this.users.get(id)
+    const was = sessions?.get(turn.session)
+    if (writing === null) {
+      if (!was?.writing || was.writing.call !== call) return
+      sessions!.set(turn.session, { ...was, writing: null })
+    } else {
+      // A late read of a call that already landed does not bring its live place back.
+      if (was?.writing?.call === call && !was.writing.live) return
+      if (!sessions) {
+        sessions = new Map()
+        this.users.set(id, sessions)
+      }
+      sessions.set(turn.session, {
+        editing: true,
+        last: was?.last ?? null,
+        held: was?.held ?? [],
+        writing,
+      })
+      if (!was?.editing) this.deps.changed()
+    }
+    if (this.soon.has(id)) return
+    const timer = setTimeout(() => {
+      this.soon.delete(id)
+      this.sendActivity(id)
+    }, WRITING_EVERY_MS)
+    timer.unref?.()
+    this.soon.set(id, timer)
+  }
+
+  /** The place a session's call is writing, while it is live. */
+  liveWriting(id: string, sessionId: string): ArtifactWriting | null {
+    const writing = this.users.get(id)?.get(sessionId)?.writing
+    return writing?.live ? writing : null
   }
 
   /** The pieces a session's write of `version` wrote, by what changed from the version before. */
@@ -1061,7 +1137,26 @@ export class ArtifactStore {
     if (edited) this.deps.changed()
   }
 
+  /** Where agents write the artifact now: a live call's place first, else the last one placed. */
+  private writingPlace(id: string): ArtifactWritingPlace | null {
+    const writes = [...(this.users.get(id)?.values() ?? [])].flatMap((use) =>
+      use.writing?.place ? [use.writing] : [],
+    )
+    const writing = writes.find((w) => w.live) ?? writes[0]
+    return writing?.place ? { place: writing.place, name: writing.name ?? null } : null
+  }
+
+  private sendWriting(id: string): void {
+    const writing = this.writingPlace(id)
+    const key = writing ? JSON.stringify(writing) : ''
+    if ((this.writingSent.get(id) ?? '') === key) return
+    if (key) this.writingSent.set(id, key)
+    else this.writingSent.delete(id)
+    this.deps.writing?.(id, writing)
+  }
+
   private sendActivity(id: string): void {
+    this.sendWriting(id)
     const ports = this.watches.get(id)
     if (!ports) return
     let viewers = 0

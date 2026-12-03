@@ -22,8 +22,15 @@ import type { DeviceAccessDecision } from './device-agent'
 import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
+import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
-import type { ArtifactContent, ArtifactSession, ArtifactSummary, VersionSummary } from './artifacts'
+import type {
+  ArtifactContent,
+  ArtifactSession,
+  ArtifactSummary,
+  ArtifactWritingPlace,
+  VersionSummary,
+} from './artifacts'
 import type { CommentAnchor, CommentThread } from './artifact-comments'
 import type { CanvasEvent, CanvasState } from './artifact-canvas'
 import type { CanvasOp } from './canvas-doc'
@@ -31,6 +38,7 @@ import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { SheetResults } from './artifact-sheet'
 import type {
   BotAvatarMimeType,
   BotChannelBinding,
@@ -2854,6 +2862,36 @@ export interface HostContract {
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }
+  // A document's version written into its project as `path`, a `.md` file relative to the
+  // project, with its pictures under `images/` beside it; `conflict` when a file is there and
+  // `replace` is false. With `sync`, every later version is written there too. The answer is the
+  // path written.
+  'artifacts.saveToProject': {
+    params: { id: string; version: number; path: string; sync: boolean; replace: boolean }
+    result: { path: string }
+  }
+  // Stops writing new versions to the file `projectFile` names, or `officeFile`; the file stays.
+  'artifacts.stopSync': { params: { id: string }; result: void }
+  // A Word, PowerPoint, Excel or CSV file of the project at `projectPath` opened as a document,
+  // slides or sheet artifact in that project, linked to the file as its `officeFile`; with `sync`
+  // every version is written back to it. The answer is the new artifact.
+  'artifacts.openOfficeFile': {
+    params: { projectPath: string; path: string; sync: boolean }
+    result: { id: string }
+  }
+  // What an Office file of the project at `projectPath` holds, counted by the conversion
+  // `artifacts.openOfficeFile` runs, so the user sees what comes in before it is opened.
+  'artifacts.officeSummary': {
+    params: { projectPath: string; path: string }
+    result: OfficeSummary
+  }
+  // A version written over the `officeFile` it was opened from, in that file's format; `sync` and
+  // `ask` change how later saves go where given. The answer is the path written. A file changed
+  // outside Kettu since it was opened or last written is `conflict` unless `replace`.
+  'artifacts.saveBack': {
+    params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
+    result: { path: string }
+  }
   // Permanently only from Recently deleted.
   'artifacts.delete': { params: { id: string; permanently?: boolean }; result: void }
   'artifacts.undelete': { params: { id: string }; result: void }
@@ -2928,6 +2966,12 @@ export interface HostContract {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
   }
+  // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
+  // `from` is the version converted, null when it already was a canvas document.
+  'artifacts.canvasConvert': {
+    params: { id: string }
+    result: { version: number; from: number | null }
+  }
   // The user's direct edit of one element as a new version; `conflict` when the file changed since
   // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
   // element that holds text alone.
@@ -2958,7 +3002,15 @@ export interface HostContract {
   // A typed version converted on the host to one of its type's formats: one file, or Markdown with
   // its pictures under their paths. A deck's PDF is printed by a desktop app instead.
   'artifacts.export': {
-    params: { id: string; version: number; format: ArtifactExportFormat }
+    // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out. `results`:
+    // a workbook's formula cells' results as a viewer worked them out, checked against the version.
+    params: {
+      id: string
+      version: number
+      format: ArtifactExportFormat
+      sheet?: number
+      results?: SheetResults
+    }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
   // A desktop app's side of the browser calls the host sent its port, as main's is for the host's
@@ -3587,6 +3639,11 @@ export const HOST_METHODS = [
   'artifacts.versions',
   'artifacts.changes',
   'artifacts.rename',
+  'artifacts.saveToProject',
+  'artifacts.stopSync',
+  'artifacts.openOfficeFile',
+  'artifacts.officeSummary',
+  'artifacts.saveBack',
   'artifacts.delete',
   'artifacts.undelete',
   'artifacts.restoreVersion',
@@ -3608,6 +3665,7 @@ export const HOST_METHODS = [
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasConvert',
   'artifacts.runtime',
   'artifacts.consent',
   'artifacts.consents',
@@ -3728,6 +3786,11 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
+  // Syncing an Office file stopped on its own: the file changed outside Kettu
+  | { type: 'artifacts.syncStopped'; id: string; path: string }
+  // To every port: where agents write the artifact now, null once none does. Hearing it does not
+  // count as showing the artifact.
+  | { type: 'artifacts.writing'; id: string; writing: ArtifactWritingPlace | null }
   // `clients` are the other clients showing it, as `session.viewers` names them for the receiver.
   | {
       type: 'artifacts.activity'

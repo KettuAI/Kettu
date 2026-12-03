@@ -8,6 +8,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { wordDiff } from './word-diff'
+import { plainLines } from './agent-cursor'
 
 /** What the window marks, by the index of the document's top-level nodes. */
 export interface Marks {
@@ -21,8 +22,8 @@ export interface Marks {
   step: number | null
   focus: number | null
   quote: string | null
-  /** The nodes an agent is writing, from and to, and its tag. */
-  held: { from: number; to: number; tag: string } | null
+  /** The nodes an agent is writing, from and to, its tag, and its cursor when the window knows. */
+  held: { from: number; to: number; tag: string; cursor: AgentCursor | null } | null
   room: { index: number; height: number } | null
   byline: readonly string[] | null
 }
@@ -38,6 +39,16 @@ export const NO_MARKS: Marks = {
   held: null,
   room: null,
   byline: null,
+}
+
+/** An agent's cursor in what it holds: its mark and name, what it wrote so far and replaces. */
+export interface AgentCursor {
+  /** Draws the agent's mark into an element of the cursor's flag. */
+  mark: (into: HTMLElement) => () => void
+  name: string
+  text: string | null
+  replacing: string | null
+  live: boolean
 }
 
 const marksKey = new PluginKey<{ marks: Marks; set: DecorationSet; held: Held | null }>('kdMarks')
@@ -116,7 +127,7 @@ function build(doc: PMNode, marks: Marks): DecorationSet {
         }),
       )
     }
-    if (held && index === marks.held!.from) {
+    if (held && index === marks.held!.from && !marks.held!.cursor) {
       out.push(
         Decoration.widget(
           offset,
@@ -181,6 +192,7 @@ function build(doc: PMNode, marks: Marks): DecorationSet {
       )
     }
   })
+  if (marks.held?.cursor) out.push(...cursorDecorations(doc, marks.held, marks.held.cursor))
   for (const gone of marks.removed.filter((r) => r.index >= count)) {
     out.push(
       Decoration.widget(
@@ -191,6 +203,99 @@ function build(doc: PMNode, marks: Marks): DecorationSet {
     )
   }
   return DecorationSet.create(doc, out)
+}
+
+/**
+ * The text of the top-level nodes `from` to `to`, its characters' positions in the document, and
+ * where each text block ends.
+ */
+function textOf(doc: PMNode, from: number, to: number) {
+  let text = ''
+  const at: number[] = []
+  let lastEnd = -1
+  doc.forEach((node, offset, index) => {
+    if (index < from || index >= to) return
+    node.descendants((child, pos) => {
+      if (child.isTextblock) lastEnd = offset + 1 + pos + 1 + child.content.size
+      if (!child.isText || !child.text) return
+      for (let i = 0; i < child.text.length; i++) at.push(offset + 1 + pos + i)
+      text += child.text
+    })
+  })
+  return { text, at, lastEnd }
+}
+
+/**
+ * The agent's caret with its flag and what it wrote so far, after the last line of the text it
+ * replaces where that is found, else at the end of what it holds; the line it replaces struck
+ * while new words take its place.
+ */
+function cursorDecorations(
+  doc: PMNode,
+  held: NonNullable<Marks['held']>,
+  cursor: AgentCursor,
+): Decoration[] {
+  const { text, at, lastEnd } = textOf(doc, held.from, held.to)
+  const old = plainLines(cursor.replacing ?? '')
+  const line = old.at(-1) ?? ''
+  const found = line ? text.lastIndexOf(line) : -1
+  let pos = lastEnd
+  const out: Decoration[] = []
+  let fresh = ''
+  if (cursor.live && cursor.text !== null) {
+    const wrote = plainLines(cursor.text).join('\n')
+    const was = old.join('\n')
+    fresh = wrote.startsWith(was) ? wrote.slice(was.length) : wrote
+    if (!wrote.startsWith(was) && found >= 0 && old.length === 1) {
+      out.push(
+        Decoration.inline(at[found]!, at[found + line.length - 1]! + 1, { class: 'kd-agent-del' }),
+      )
+    }
+  }
+  if (found >= 0) pos = at[found + line.length - 1]! + 1
+  if (pos < 0) return out
+  out.push(
+    Decoration.widget(
+      pos,
+      () => {
+        const wrap = el('span', 'kd-agent')
+        if (fresh) wrap.append(el('span', 'kd-agent-fresh', fresh))
+        const caret = el('span', 'kd-agent-caret')
+        if (!cursor.live) caret.dataset.idle = ''
+        const flag = el('span', 'kd-agent-flag')
+        const mark = el('span', 'kd-agent-mark')
+        flag.append(mark, el('span', '', cursor.name))
+        caret.append(flag)
+        wrap.append(caret)
+        const undraw = cursor.mark(mark)
+        // At a line's end the flag would run past the column, so it hangs to the caret's left.
+        const fit = new ResizeObserver(() => {
+          const column = wrap.closest('.kd-prose')
+          if (!column) return
+          delete flag.dataset.end
+          if (flag.getBoundingClientRect().right > column.getBoundingClientRect().right) {
+            flag.dataset.end = ''
+          }
+        })
+        queueMicrotask(() => {
+          const column = wrap.closest('.kd-prose')
+          if (column) fit.observe(column)
+        })
+        ;(wrap as HTMLElement & { undraw?: () => void }).undraw = () => {
+          fit.disconnect()
+          undraw()
+        }
+        return wrap
+      },
+      {
+        side: 1,
+        key: `agent-${cursor.name}-${cursor.live}-${fresh}`,
+        ignoreSelection: true,
+        destroy: (node) => (node as HTMLElement & { undraw?: () => void }).undraw?.(),
+      },
+    ),
+  )
+  return out
 }
 
 /** Sets what the window marks. */

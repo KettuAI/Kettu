@@ -3,8 +3,10 @@ import {
   ArrowDown01Icon,
   BubbleChatAddIcon,
   Clock01Icon,
+  Folder01Icon,
   LaptopIcon,
   Settings02Icon,
+  Shield01Icon,
   SparklesIcon,
   Task01Icon,
   Tick02Icon,
@@ -13,6 +15,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { highestGrantLevel } from '@shared/bot-grants'
 import type { BotView } from '@shared/bots'
 import type { SlashCommand } from '@shared/thread'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
@@ -72,6 +75,7 @@ import {
 } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
+import './bot-pages.css'
 
 const NO_COMMANDS: SlashCommand[] = []
 
@@ -100,19 +104,36 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     void refreshTargets(homeHostId)
   }, [homeHostId, refreshTargets])
 
+  const hasWork = useBotsStore((s) => {
+    const current = s.byId[botId]
+    if (
+      current &&
+      (current.activeCount > 0 ||
+        current.needsYouCount > 0 ||
+        current.pendingHostCount > 0 ||
+        current.todayCount > 0)
+    ) {
+      return true
+    }
+    return Object.values(s.requestsById).some(
+      (request) => request.botId === botId && request.archivedAt === null,
+    )
+  })
+
   const panel = bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
     useViewStore.setState({ botPagePanel: { botId, panel } })
   }, [botId, panel])
 
-  // The first time a panel shows on the page, its row gets Work and Memory, Work shown.
+  // Register Work and Memory tabs the first time this panel opens; keep the side panel collapsed
+  // when the Bot has no work records yet (or on narrow windows) so the empty composer stays centered.
   useEffect(() => {
+    if (!bot) return
     if (useViewStore.getState().sideTabs[panel]?.includes('botWork')) return
-    // A narrow window lays the panel over the chat, so it waits for the user there.
-    if (isNarrowWindow() || isPhoneWindow()) addSideTab(panel, 'botWork')
-    else toggleSidePane(panel, 'botWork', true)
+    if (hasWork && !isNarrowWindow() && !isPhoneWindow()) toggleSidePane(panel, 'botWork', true)
+    else addSideTab(panel, 'botWork')
     addSideTab(panel, 'botMemory')
-  }, [panel])
+  }, [bot, hasWork, panel])
 
   // Before the main chat exists, the side panel works in the Bot's own folder.
   const needsFolder = !!bot && !mainSummary
@@ -203,7 +224,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     )
   } else {
     content = (
-      <div className="flex h-full min-h-0 flex-col">
+      <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
         <PausedStrip bot={bot} />
         <BotEmptyComposer
@@ -280,108 +301,120 @@ export function BotTopBar({
     }
   }
 
+  const canStartNewTopic = Boolean(bot.mainSessionId) || Boolean(viewing)
+
   return (
     <TopBar>
-      <NoDrag className="min-w-0 gap-2 overflow-x-clip">
+      <NoDrag className="kbw-ident">
         <BotAvatar
           avatar={bot.avatar}
           name={bot.name}
           botId={bot.id}
-          size={24}
+          size={22}
           status={bot.status}
         />
-        <h1 className="min-w-8 shrink truncate text-label font-semibold text-primary">
-          {bot.name}
-        </h1>
-        <span className="shrink-0 font-mono text-caption text-tertiary">@{bot.handle}</span>
+        <h1 className="kbw-ident__name">{bot.name}</h1>
+        <span className="kbw-ident__handle">@{bot.handle}</span>
+        <span aria-hidden className="kbw-ident__dot">
+          ·
+        </span>
         <button
           type="button"
           onClick={() => openBotManage(bot.id, 'advanced')}
-          className="ks-chip ks-workspace-chip app-region-no-drag ml-1 min-w-0 shrink-1000"
+          className="kbw-ident__home"
         >
-          <Glyph icon={LaptopIcon} size={13} className="shrink-0" />
-          <span className="ks-chip__text">{t('page.livesOn', { host: hostName })}</span>
+          <Glyph icon={LaptopIcon} size={13} />
+          <span>{t('page.livesOn', { host: hostName })}</span>
         </button>
       </NoDrag>
       <span className="flex-1" />
-      <NoDrag className="kp-bar-tools shrink-0 gap-1.5">
-        <div className="flex items-center gap-px">
-          <Button
+      <NoDrag className="kbw-bar-actions">
+        {topics.length > 0 && (
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={t('workbench.mainHistory')}
+                        className="kbw-bar-icon"
+                      />
+                    }
+                  />
+                }
+              >
+                <Glyph icon={Clock01Icon} size={15} />
+              </TooltipTrigger>
+              <TooltipContent>{t('workbench.mainHistory')}</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="end" sideOffset={6} className="w-72">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{t('workbench.mainHistory')}</DropdownMenuLabel>
+                <DropdownMenuItem onClick={() => onView(null)}>
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-medium text-primary">
+                      {t('workbench.currentMainThread')}
+                    </span>
+                    <span className="truncate text-[11px] text-tertiary">
+                      {current ? sessionTitle(current) : t('workbench.newMainThreadState')}
+                    </span>
+                  </div>
+                  {viewing === null && (
+                    <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {topics.map((item) => {
+                  const when = item.archivedAt ?? item.updatedAt
+                  return (
+                    <DropdownMenuItem key={item.id} onClick={() => onView(item.id)}>
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-primary">{sessionTitle(item)}</span>
+                        <span className="text-[11px] text-tertiary" title={fullTime(when)}>
+                          {mediumAgo(when, now)}
+                        </span>
+                      </div>
+                      {viewing === item.id && (
+                        <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
+                      )}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {canStartNewTopic && (
+          <button
             type="button"
-            variant="outline"
-            size="sm"
-            disabled={resetting || !bot.mainSessionId}
-            className={cn(topics.length > 0 && 'rounded-r-none')}
+            disabled={resetting}
+            aria-label={t('resetMain')}
+            title={t('resetMain')}
+            className="kbw-bar-btn"
             onClick={() => void newTopic()}
           >
             <Glyph icon={BubbleChatAddIcon} size={14} />
             <span className="@max-[520px]/top-bar:hidden">{t('resetMain')}</span>
-          </Button>
-          {topics.length > 0 && (
-            <DropdownMenu>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <DropdownMenuTrigger
-                      render={
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-label={t('workbench.mainHistory')}
-                          className="rounded-l-none px-1.5"
-                        />
-                      }
-                    />
-                  }
-                >
-                  <Glyph icon={ArrowDown01Icon} size={13} />
-                </TooltipTrigger>
-                <TooltipContent>{t('workbench.mainHistory')}</TooltipContent>
-              </Tooltip>
-              <DropdownMenuContent align="end" sideOffset={6} className="w-72">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>{t('workbench.mainHistory')}</DropdownMenuLabel>
-                  <DropdownMenuItem onClick={() => onView(null)}>
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate font-medium text-primary">
-                        {t('workbench.currentMainThread')}
-                      </span>
-                      <span className="truncate text-[11px] text-tertiary">
-                        {current ? sessionTitle(current) : t('workbench.newMainThreadState')}
-                      </span>
-                    </div>
-                    {viewing === null && (
-                      <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
-                    )}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  {topics.map((item) => {
-                    const when = item.archivedAt ?? item.updatedAt
-                    return (
-                      <DropdownMenuItem key={item.id} onClick={() => onView(item.id)}>
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="truncate text-primary">{sessionTitle(item)}</span>
-                          <span className="text-[11px] text-tertiary" title={fullTime(when)}>
-                            {mediumAgo(when, now)}
-                          </span>
-                        </div>
-                        {viewing === item.id && (
-                          <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
-                        )}
-                      </DropdownMenuItem>
-                    )
-                  })}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-        </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => openBotManage(bot.id)}>
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label={t('page.manage')}
+          title={t('page.manage')}
+          className="kbw-bar-btn"
+          onClick={() => openBotManage(bot.id)}
+        >
           <Glyph icon={Settings02Icon} size={14} />
           <span className="@max-[520px]/top-bar:hidden">{t('page.manage')}</span>
-        </Button>
-        {projectPath && <SidePanelButton panel={panel} projectPath={projectPath} />}
+        </button>
+        {projectPath && (
+          <>
+            <span aria-hidden className="kbw-bar-sep" />
+            <SidePanelButton panel={panel} projectPath={projectPath} />
+          </>
+        )}
       </NoDrag>
     </TopBar>
   )
@@ -535,6 +568,16 @@ export function BotEmptyComposer({
   }
 
   const placeholder = t('page.placeholder', { name: bot.name })
+  const description = bot.description.trim()
+  const grantCount = bot.grants.length
+  const onlyProjects = grantCount > 0 && bot.grants.every((grant) => grant.kind === 'project')
+  const grantsLabel =
+    grantCount === 0
+      ? t('manage.noGrants')
+      : onlyProjects
+        ? t('workbench.authorizedProjectCount', { count: grantCount })
+        : t('workbench.grantsCount', { count: grantCount })
+  const highestGrant = highestGrantLevel(bot.grants)
   const starters = [
     { text: t('workbench.starter1'), icon: SparklesIcon },
     { text: t('workbench.starter2'), icon: Task01Icon },
@@ -546,139 +589,163 @@ export function BotEmptyComposer({
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       {...drop.handlers}
     >
-      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 pb-14">
-        <div className="mb-6 flex max-w-[440px] flex-col items-center text-center">
-          <BotAvatar
-            avatar={bot.avatar}
-            name={bot.name}
-            botId={bot.id}
-            size={56}
-            status={bot.status}
-          />
-          <h2 className="mt-3.5 text-[20px] leading-snug font-semibold tracking-tight text-primary">
-            {bot.name}
-          </h2>
-          <p className="mt-1 text-[13px] leading-relaxed text-tertiary">
-            {bot.description || t('workbench.emptyBody', { name: bot.name })}
-          </p>
-        </div>
-
-        <div
-          className="kettu-composer w-full max-w-(--thread-column)"
-          data-composer=""
-          data-composer-session={draft}
-          data-variant="new"
-        >
-          {offline && awayBar ? (
-            awayBar
-          ) : (
-            <ChatComposer
-              field={
-                <PromptBox
-                  box={box}
-                  agentId={bot.agentId}
-                  hostId={null}
-                  agentName={botAgentName}
-                  commands={commands}
-                  placeholder={placeholder}
-                  label={placeholder}
-                  size={{
-                    minHeight: 'calc(2 * var(--prose-size) + 14px)',
-                    padding: '0',
-                    lineHeight: 'calc(var(--prose-size) + 7px)',
-                  }}
-                  onKeyDown={onKeyDown}
-                />
-              }
-              onFieldFocus={box.focus}
-              addSections={add.sections.map((section) => ({
-                ...section,
-                rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
-              }))}
-              onAttach={(id) => {
-                if (!disabled) add.onAttach(id)
-              }}
-              addRequest={box.addRequest}
-              approvalModes={[]}
-              models={[]}
-              modelSlot={
-                <button
-                  type="button"
-                  onClick={() => openBotManage(bot.id, 'advanced')}
-                  title={t('editor.harness')}
-                  className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium text-secondary transition-colors hover:bg-(--bg-hover) hover:text-primary"
-                >
-                  <AgentMark agent={bot.agentId} size={14} hostId={null} />
-                  <span className="truncate">{bot.model || botAgentName}</span>
-                </button>
-              }
-              voice={false}
-              send={
-                blocked && holdsMessage ? (
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                      <SendButton disabled label={t('workbench.send')} />
-                    </TooltipTrigger>
-                    <TooltipContent>{blocked}</TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <SendButton
-                    disabled={!canSend}
-                    label={t('workbench.send')}
-                    onClick={() => void submitFirstPrompt()}
-                  />
-                )
-              }
-              labels={{
-                composer: placeholder,
-                add: tc('attachments.add'),
-                addMenu: tc('attachments.add'),
-                approvalMenu: tc('controls.permissionMode'),
-                selected: (label) => tc('controls.selected', { label }),
-                voiceInput: tc('controls.voiceInput'),
-                discardRecording: tc('controls.discardRecording'),
-                useRecording: tc('controls.useRecording'),
-              }}
-              foot={
-                <div className="ui-as-composer__tray kettu-tray">
-                  <TrayStyles />
-                  <span className="kettu-tray__group">
-                    <HostChip hostId={hostId} />
-                    <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                      <ProjectMark open />
-                      <span className="kettu-tray-link__text">
-                        {t('workbench.space', { name: bot.name })}
-                      </span>
-                    </span>
-                    <BotLevelLink />
-                  </span>
-                  {shownError && (
-                    <p className="kettu-tray__error" role="alert" title={shownError}>
-                      {shownError}
-                    </p>
-                  )}
-                </div>
-              }
+      <div className="kbw-empty">
+        <div className="kbw-empty__inner">
+          <div className="kbw-hero">
+            <BotAvatar
+              avatar={bot.avatar}
+              name={bot.name}
+              botId={bot.id}
+              size={56}
+              status={bot.status}
             />
+            <h2 className="kbw-hero__title">{bot.name}</h2>
+            {description && <p className="kbw-hero__desc">{description}</p>}
+            <div className="kbw-hero__meta">
+              <button
+                type="button"
+                className="kbw-hero__meta-link"
+                onClick={() => openBotManage(bot.id, 'grants')}
+              >
+                <Glyph icon={Folder01Icon} size={13} />
+                <span>{grantsLabel}</span>
+              </button>
+              {highestGrant && (
+                <>
+                  <span aria-hidden className="kbw-hero__meta-dot">
+                    ·
+                  </span>
+                  <span className="kbw-hero__meta-static">
+                    <Glyph icon={Shield01Icon} size={13} />
+                    <span>
+                      {t('workbench.maxGrantLevel', {
+                        level: t(`grants.levels.${highestGrant}`),
+                      })}
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div
+            className="kettu-composer kbw-composer"
+            data-composer=""
+            data-composer-session={draft}
+            data-variant="new"
+          >
+            {offline && awayBar ? (
+              awayBar
+            ) : (
+              <ChatComposer
+                field={
+                  <PromptBox
+                    box={box}
+                    agentId={bot.agentId}
+                    hostId={null}
+                    agentName={botAgentName}
+                    commands={commands}
+                    placeholder={placeholder}
+                    label={placeholder}
+                    size={{
+                      minHeight: 'calc(2 * var(--prose-size) + 14px)',
+                      padding: '0',
+                      lineHeight: 'calc(var(--prose-size) + 7px)',
+                    }}
+                    onKeyDown={onKeyDown}
+                  />
+                }
+                onFieldFocus={box.focus}
+                addSections={add.sections.map((section) => ({
+                  ...section,
+                  rows: section.rows.map((row) => ({ ...row, disabled: row.disabled || disabled })),
+                }))}
+                onAttach={(id) => {
+                  if (!disabled) add.onAttach(id)
+                }}
+                addRequest={box.addRequest}
+                approvalModes={[]}
+                models={[]}
+                modelSlot={
+                  <button
+                    type="button"
+                    onClick={() => openBotManage(bot.id, 'advanced')}
+                    title={t('editor.harness')}
+                    className="kbw-model-btn"
+                  >
+                    <AgentMark agent={bot.agentId} size={15} hostId={hostId} />
+                    <span className="kbw-model-btn__name">{bot.model || botAgentName}</span>
+                    <Glyph icon={ArrowDown01Icon} size={13} className="kbw-model-btn__chev" />
+                  </button>
+                }
+                voice={false}
+                send={
+                  blocked && holdsMessage ? (
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                        <SendButton disabled label={t('workbench.send')} />
+                      </TooltipTrigger>
+                      <TooltipContent>{blocked}</TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    <SendButton
+                      disabled={!canSend}
+                      label={t('workbench.send')}
+                      onClick={() => void submitFirstPrompt()}
+                    />
+                  )
+                }
+                labels={{
+                  composer: placeholder,
+                  add: tc('attachments.add'),
+                  addMenu: tc('attachments.add'),
+                  approvalMenu: tc('controls.permissionMode'),
+                  selected: (label) => tc('controls.selected', { label }),
+                  voiceInput: tc('controls.voiceInput'),
+                  discardRecording: tc('controls.discardRecording'),
+                  useRecording: tc('controls.useRecording'),
+                }}
+                foot={
+                  <div className="ui-as-composer__tray kettu-tray">
+                    <TrayStyles />
+                    <span className="kettu-tray__group">
+                      <HostChip hostId={hostId} />
+                      <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
+                        <ProjectMark open />
+                        <span className="kettu-tray-link__text">
+                          {t('workbench.space', { name: bot.name })}
+                        </span>
+                      </span>
+                      <BotLevelLink />
+                    </span>
+                    {shownError && (
+                      <p className="kettu-tray__error" role="alert" title={shownError}>
+                        {shownError}
+                      </p>
+                    )}
+                  </div>
+                }
+              />
+            )}
+          </div>
+
+          {!offline && (
+            <div className="kbw-starters">
+              {starters.map((starter) => (
+                <button
+                  key={starter.text}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => applyStarter(starter.text)}
+                  className="kbw-starter"
+                >
+                  <Glyph icon={starter.icon} size={13} />
+                  <span>{starter.text}</span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
-
-        {!offline && (
-          <div className="mt-4 flex max-w-[640px] flex-wrap justify-center gap-1.5">
-            {starters.map((starter) => (
-              <button
-                key={starter.text}
-                type="button"
-                disabled={disabled}
-                onClick={() => applyStarter(starter.text)}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--bg-hover)/75 px-3 text-[12px] text-secondary shadow-[inset_0_0_0_1px_var(--border-subtle)] transition-colors hover:bg-(--bg-hover) hover:text-primary disabled:opacity-45"
-              >
-                <Glyph icon={starter.icon} size={12} className="text-tertiary" />
-                <span>{starter.text}</span>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />

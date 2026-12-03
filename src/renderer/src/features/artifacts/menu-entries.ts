@@ -9,13 +9,16 @@ import {
   MessageAdd01Icon,
   PencilEdit02Icon,
   RefreshIcon,
+  FolderExportIcon,
   RotateLeft01Icon,
   Share08Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { NO_SESSION } from '@shared/artifacts'
+import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
 import { EXPORT_FORMATS, type ArtifactTypeName } from '@shared/artifact-types'
+import { basename } from '@renderer/lib/format'
 import { artifactRefOf, errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
@@ -27,6 +30,7 @@ import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { openSessionWithArtifact } from '@renderer/stores/view'
 import { useArtifactPublished } from './artifact-host'
 import { removeCard } from './card-dust'
+import { saveBack, stopSaveBackSync } from './save-back'
 
 /** Whether this browser can save a folder, which exporting a version of several files needs. */
 export function canSaveFolders(): boolean {
@@ -110,6 +114,10 @@ export interface MenuTarget {
   deletedAt: number | null
   /** The type it was made from, which exports to its own formats; null for a page. */
   type?: ArtifactTypeName | null
+  /** The Office file of its project it was opened from, which it saves back to. */
+  officeFile?: ArtifactOfficeFile | null
+  /** The workbook's sheet shown in the viewer, from 0, which CSV writes. */
+  sheet?: number
 }
 
 export interface MenuOptions {
@@ -207,7 +215,12 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
             disabled: blocked,
             run: () =>
               exportWith(target.title, () =>
-                window.kettu.artifacts.exportAs(artifactRefOf(target.id), target.version, format),
+                window.kettu.artifacts.exportAs(
+                  artifactRefOf(target.id),
+                  target.version,
+                  format,
+                  format === 'csv' ? target.sheet : undefined,
+                ),
               ),
           }
         })
@@ -224,6 +237,30 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
             ),
         },
       ]
+  const office = target.officeFile ?? null
+  if (office) {
+    exports.push(
+      {
+        key: 'save-back',
+        label: t('saveBack.menu', { file: basename(office.path) }),
+        icon: FolderExportIcon,
+        divider: true,
+        run: () => saveBack(target.id, target.version, office, office.sync),
+      },
+      {
+        key: 'save-back-sync',
+        label: t('saveBack.sync'),
+        icon: RefreshIcon,
+        checked: office.sync,
+        note:
+          !office.sync && office.stopped === 'changed' ? t('saveBack.stoppedChanged') : undefined,
+        run: () =>
+          office.sync
+            ? stopSaveBackSync(target.id, office)
+            : saveBack(target.id, target.version, office, true),
+      },
+    )
+  }
   const entries: Entry[] = []
   if (options.onReference) {
     entries.push({

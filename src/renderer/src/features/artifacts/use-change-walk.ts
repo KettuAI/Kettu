@@ -77,6 +77,8 @@ export function useChangeWalk({
   /** Whether the newest version is shown, not an earlier one or a deleted artifact. */
   latest: boolean
 }): {
+  /** The last open request the viewer took. */
+  request: OpenRequest | null
   walk: ChangeWalk | null
   /** The place the content is asked to bring into view, until `done`. */
   ask: PlaceAsk | null
@@ -253,6 +255,7 @@ export function useChangeWalk({
       : null
 
   return {
+    request: askedNow,
     walk,
     ask,
     landed: landedFor === landKey,

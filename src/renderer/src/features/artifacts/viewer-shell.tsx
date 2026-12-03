@@ -55,6 +55,13 @@ export interface LeftCard {
   byDefault: boolean
   open: boolean | null
   onOpenChange: (open: boolean) => void
+  /** Its width, when not the shell's usual one. */
+  width?: number
+  /**
+   * In the side panel or where the viewer is narrow, it pops under the content's top left over
+   * the content instead of standing along the left edge.
+   */
+  pop?: boolean
 }
 
 /**
@@ -115,7 +122,9 @@ export function ArtifactShell({
   useBackLayer(narrow && leftShown && Boolean(left), () => left?.onOpenChange(false))
   useBackLayer(narrow && Boolean(right), () => right?.onClose())
 
-  const leftRoom = leftShown ? LEFT_W + EDGE : 0
+  const leftPops = (left?.pop ?? false) && (narrow || where === 'panel')
+  const leftWidth = left?.width ?? LEFT_W
+  const leftRoom = leftShown && !leftPops ? leftWidth + EDGE : 0
   const rightRoom = rightShown && !narrow ? RIGHT_W + EDGE : 0
   // Beside content gives the cards room; over a canvas they only move the fit and the chrome.
   const contentRoom: Insets =
@@ -173,10 +182,17 @@ export function ArtifactShell({
     bottomCard.current = observer
   }, [])
 
-  const slide = (side: 'left' | 'right' | 'bottom') => {
+  const slide = (side: 'left' | 'right' | 'bottom' | 'top') => {
     if (reduce)
       return { initial: false as const, exit: { opacity: 0, transition: { duration: 0 } } }
-    const from = side === 'left' ? { x: -12 } : side === 'right' ? { x: 12 } : { y: 12 }
+    const from =
+      side === 'left'
+        ? { x: -12 }
+        : side === 'right'
+          ? { x: 12 }
+          : side === 'top'
+            ? { y: -8 }
+            : { y: 12 }
     return {
       initial: { opacity: 0, filter: 'blur(6px)', ...from },
       animate: { opacity: 1, filter: 'blur(0px)', x: 0, y: 0, transition: cardIn },
@@ -215,7 +231,9 @@ export function ArtifactShell({
           >
             {children}
             <div ref={pillTarget} className="avs-pill" />
-            {start && <div className="avs-float avs-float--start">{start}</div>}
+            {start && !(leftShown && !leftPops) && (
+              <div className="avs-float avs-float--start">{start}</div>
+            )}
             <div className="avs-float avs-float--end">
               <div ref={cornerTarget} className="avs-float__slot" />
               {corner}
@@ -229,7 +247,16 @@ export function ArtifactShell({
           </div>
           <AnimatePresence initial={false}>
             {leftShown && left && (
-              <motion.div key="left" className="avs-card" data-side="left" {...slide('left')}>
+              <motion.div
+                key="left"
+                className="avs-card"
+                data-side="left"
+                data-pop={leftPops || undefined}
+                style={
+                  left.width ? { width: `min(${left.width}px, calc(100% - 24px))` } : undefined
+                }
+                {...slide(leftPops ? 'top' : 'left')}
+              >
                 <div className="avs-card__head">
                   <div className="avs-card__title">{left.title}</div>
                   <div ref={leftHeadTarget} className="avs-card__acts" />
