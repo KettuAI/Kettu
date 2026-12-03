@@ -176,6 +176,9 @@
 .kbf[data-state='paused'] .kbf__closed {
   opacity: 1;
 }
+.kbf[data-marks][data-state='paused'] .kbf__pose {
+  opacity: 0.55;
+}
 .kbf[data-state='paused'] :is(.kbf__pose, .kbf__p) {
   transition-duration: 0.75s;
   transition-timing-function: cubic-bezier(0.45, 0, 0.25, 1);

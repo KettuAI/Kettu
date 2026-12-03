@@ -154,7 +154,8 @@ export function BotAvatar({
   const still = quiet || size < 40
   // From 28 px up an animal names its state in its corner; smaller ones and the other kinds
   // keep the badge, and the sidebar row needs neither.
-  const badge = quiet ? undefined : preset && size >= 28 ? undefined : status
+  const marks = !quiet && preset !== null && size >= 28
+  const badge = quiet || marks ? undefined : status
 
   return (
     <span
@@ -165,7 +166,8 @@ export function BotAvatar({
         className={cn(
           'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
           size >= 28 && 'shadow-2xs',
-          paused && 'opacity-55 grayscale',
+          // With a corner mark the animal fades itself, so its sleeping z stays readable.
+          paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
         )}
         style={{
           ...paletteStyle,
@@ -192,7 +194,7 @@ export function BotAvatar({
               preset={preset}
               state={figureState}
               small={size <= 24}
-              marks={!quiet && size >= 28}
+              marks={marks}
               quiet={still}
             />
           </span>

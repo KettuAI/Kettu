@@ -18,6 +18,7 @@ import {
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
+  botAvatarPreset,
   type BotAvatar as BotAvatarSpec,
   type BotChannelView,
   type BotChanges,
@@ -302,7 +303,8 @@ function ProfilePage({ bot, title }: { bot: BotView; title: string }) {
               <span className="kbm-avatars">
                 {BOT_AVATAR_PRESETS.map((preset) => {
                   const palette = bot.avatar.kind === 'image' ? 'fox' : bot.avatar.palette
-                  const on = bot.avatar.kind === 'preset' && bot.avatar.preset === preset
+                  const on =
+                    bot.avatar.kind === 'preset' && botAvatarPreset(bot.avatar.preset) === preset
                   return (
                     <button
                       key={preset}

@@ -259,6 +259,7 @@ export function BotFigure({
       data-fig={preset}
       data-state={state}
       data-quiet={quiet || beat ? '' : undefined}
+      data-marks={marks ? '' : undefined}
     >
       <span className="kbf__glow" />
       <Drawing preset={preset} small={small} />
