@@ -16,6 +16,8 @@ import { harnessOf, START_MODE_CHARS } from '@shared/agents'
 import { longer } from '@shared/artifacts'
 import { callerLevelOfRank } from '@shared/bot-grants'
 import {
+  BOT_FOLDER_ACCESS_LEVELS,
+  BOT_GRANT_LEVELS,
   botProjectBasename,
   normalizeBotProjectPath,
   type BotAvatar,
@@ -763,6 +765,17 @@ export const SESSION_TOOLS: Tool[] = [
                 'name',
               ]),
             },
+            extra_folders: {
+              type: 'array',
+              items: object(
+                {
+                  path: { type: 'string' },
+                  name: { type: 'string' },
+                  access: { type: 'string', enum: [...BOT_FOLDER_ACCESS_LEVELS] },
+                },
+                ['path', 'name', 'access'],
+              ),
+            },
             agents: {
               type: 'array',
               items: object(
@@ -770,9 +783,9 @@ export const SESSION_TOOLS: Tool[] = [
                   id: { type: 'string' },
                   name: { type: 'string' },
                   harness: { type: 'string' },
-                  status: { type: 'string', enum: [...AGENT_STATUSES] },
+                  status: { type: 'string', enum: [...AGENT_STATUSES, 'unavailable'] },
                 },
-                ['id', 'name', 'harness', 'status'],
+                ['id', 'name', 'status'],
               ),
             },
           },
@@ -822,7 +835,14 @@ export const SESSION_TOOLS: Tool[] = [
             efforts: EFFORTS,
             service_tiers: {
               type: ['array', 'null'],
-              items: object({ id: { type: 'string' }, name: { type: 'string' } }, ['id', 'name']),
+              items: object(
+                {
+                  id: { type: 'string' },
+                  name: { type: 'string' },
+                  description: { type: 'string' },
+                },
+                ['id', 'name'],
+              ),
             },
           },
           ['id', 'name', 'harness', 'is_you', 'status', 'modes', 'models', 'efforts'],
@@ -1013,11 +1033,15 @@ export const SESSION_TOOLS: Tool[] = [
       'id',
       'text',
     ]),
-    outputSchema: output({
-      id: ID,
-      delivered: { type: 'string', enum: ['sent', 'queued', 'steered', 'interrupted'] },
-      reason: { type: 'string' },
-    }),
+    outputSchema: output(
+      {
+        id: ID,
+        delivered: { type: 'string', enum: ['sent', 'queued', 'steered', 'interrupted'] },
+        reason: { type: 'string' },
+        level: { type: 'string', enum: [...BOT_GRANT_LEVELS] },
+      },
+      ['id', 'delivered'],
+    ),
     annotations: { destructiveHint: false, openWorldHint: true },
   },
   {
