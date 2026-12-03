@@ -5,7 +5,7 @@ import type { ArtifactWriting } from '@shared/artifacts'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import type { LogFn } from '../storage'
 import type { ArtifactStore, SessionTurn } from './store'
-import { partialJson, type WriteBase, writePlace, writeTarget } from './writing'
+import { partialJson, placeName, type WriteBase, writePlace, writeTarget } from './writing'
 
 /** How often a streamed call's arguments are read again at most while they arrive. */
 const PARSE_EVERY_MS = 60
@@ -152,6 +152,7 @@ export class ArtifactWriters {
         text: streamed ? clipped(target.text) : null,
         replacing: streamed ? clipped(target.replacing) : null,
         live: true,
+        name: placeName(loaded.base, place, path),
       }
       this.deps.store.setWriting(target.id, turn, call, writing)
     } catch (error) {

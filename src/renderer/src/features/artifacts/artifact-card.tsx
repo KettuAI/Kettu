@@ -6,8 +6,9 @@ import {
   MoreHorizontalIcon,
   RotateLeft01Icon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ArtifactSummary, ThumbnailPart } from '@shared/artifacts'
+import type { ArtifactSummary, ArtifactWritingPlace, ThumbnailPart } from '@shared/artifacts'
 import type { AgentId } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -24,6 +25,7 @@ import { longAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { restoreArtifact, type ArtifactStanding } from '@renderer/stores/artifacts'
+import { useWritingPlace } from '@renderer/stores/artifact-writing'
 import { useChanges } from '@renderer/features/session/entries/artifact-changes'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, useArtifactShares, usePartThumbnails } from './artifact-host'
@@ -134,10 +136,13 @@ export const ArtifactCard = memo(function ArtifactCard({
   const access = useAccess(id)
   const shares = useArtifactShares(id)
   const writing = current && live && (summary?.editing.length ?? 0) > 0
-  // Where the agent writes, as far as its last version tells: the first place that version changed.
+  // Where the agent writes now, as its host tells; else as far as its last version tells, the
+  // first place that version changed.
   const head = summary?.version ?? 0
-  const lastWrite = useChanges(id, head - 1, head, writing && head >= 2 && inView)
-  const place = writing && lastWrite ? placeName(lastWrite) : null
+  const writingAt = useWritingPlace(id)
+  const liveName = writing && writingAt ? writingName(writingAt, t) : null
+  const lastWrite = useChanges(id, head - 1, head, writing && !liveName && head >= 2 && inView)
+  const place = liveName ?? (writing && lastWrite ? placeName(lastWrite) : null)
   const parts = usePartThumbnails(id)
   // The place the card opens on, drawn alone; all of it while that cannot be drawn.
   const partWanted = parts && part !== null && still !== null && standing !== 'erased'
@@ -577,6 +582,14 @@ function Sep() {
 }
 
 /** The first place a version changed, by name: a frame, a section, a slide, a file or cells. */
+/** A live writing place's name: the host's, else a slide's number. */
+function writingName(writing: ArtifactWritingPlace, t: TFunction<'artifacts'>): string | null {
+  if (writing.name) return writing.name
+  return writing.place.kind === 'slide'
+    ? t('deck.slide', { number: writing.place.number })
+    : null
+}
+
 function placeName(changes: Parameters<typeof changeNames>[0]): string | null {
   const first = changeNames(changes)[0]
   if (!first) return null

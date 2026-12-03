@@ -767,6 +767,7 @@ function stateKey(value: unknown): string | null {
       return idKey('files', fields.projectPath)
     case 'artifacts.version':
     case 'artifacts.seen':
+    case 'artifacts.writing':
     case 'artifacts.activity':
     case 'artifacts.comments':
       return idKey(kind, fields.id)

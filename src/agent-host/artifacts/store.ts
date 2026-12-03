@@ -18,6 +18,7 @@ import {
   type ArtifactPiece,
   type ArtifactSession,
   type ArtifactWriting,
+  type ArtifactWritingPlace,
   type ArtifactState,
   type VersionSummary,
 } from '@shared/artifacts'
@@ -94,6 +95,11 @@ export interface ArtifactStoreDeps {
   comments?(portIds: Iterable<string>, id: string): void
   /** The owner's seen version of it moved, for every port, since every device lists it. */
   seen?(id: string, version: number): void
+  /**
+   * Where agents write it now moved, for every port, so a card in a thread follows it without
+   * watching the artifact; null once none writes it.
+   */
+  writing?(id: string, writing: ArtifactWritingPlace | null): void
   /** The last port watching the artifact stopped. */
   unwatched?(id: string): void
   /** A canvas being worked on changed, for the ports watching the artifact. */
@@ -183,6 +189,8 @@ export class ArtifactStore {
   >()
   /** The artifacts whose writers' places are sent at the next tick, while their text streams. */
   private readonly soon = new Map<string, ReturnType<typeof setTimeout>>()
+  /** The writing place each artifact's ports last heard of, so only a move is sent. */
+  private readonly writingSent = new Map<string, string>()
   private timer: ReturnType<typeof setInterval> | null = null
   /** The canvas page each port shows each artifact at. */
   private readonly views = new Map<string, Map<string, string | null>>()
@@ -1126,7 +1134,26 @@ export class ArtifactStore {
     if (edited) this.deps.changed()
   }
 
+  /** Where agents write the artifact now: a live call's place first, else the last one placed. */
+  private writingPlace(id: string): ArtifactWritingPlace | null {
+    const writes = [...(this.users.get(id)?.values() ?? [])].flatMap((use) =>
+      use.writing?.place ? [use.writing] : [],
+    )
+    const writing = writes.find((w) => w.live) ?? writes[0]
+    return writing?.place ? { place: writing.place, name: writing.name ?? null } : null
+  }
+
+  private sendWriting(id: string): void {
+    const writing = this.writingPlace(id)
+    const key = writing ? JSON.stringify(writing) : ''
+    if ((this.writingSent.get(id) ?? '') === key) return
+    if (key) this.writingSent.set(id, key)
+    else this.writingSent.delete(id)
+    this.deps.writing?.(id, writing)
+  }
+
   private sendActivity(id: string): void {
+    this.sendWriting(id)
     const ports = this.watches.get(id)
     if (!ports) return
     let viewers = 0

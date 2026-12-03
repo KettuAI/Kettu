@@ -150,6 +150,17 @@ export interface ArtifactWriting {
   text: string | null
   replacing: string | null
   live: boolean
+  /**
+   * What the place is called in the version the write starts from: a section's heading, a slide's
+   * title, a frame's or a sheet's name with its range; null when it has none, absent from older hosts.
+   */
+  name?: string | null
+}
+
+/** Where agents write an artifact now, as a card in a thread names it. */
+export interface ArtifactWritingPlace {
+  place: ArtifactPlace
+  name: string | null
 }
 
 /**

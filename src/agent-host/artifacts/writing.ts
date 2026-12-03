@@ -353,3 +353,34 @@ export function writePlace(
   if (!base.type && isHtmlPath(path)) return { place: { kind: 'file', path }, path }
   return { place: null, path }
 }
+
+/**
+ * What a place is called in `base`, as a card names where an agent writes: a section's heading, a
+ * slide's title, a frame's name, a sheet's name with its range or a page file's name; null when it
+ * has none, as a slide without a title.
+ */
+export function placeName(base: WriteBase, place: ArtifactPlace | null, path: string): string | null {
+  switch (place?.kind) {
+    case undefined:
+      return null
+    case 'frame':
+    case 'page':
+      return base.canvas?.pages.find((page) => page.id === place.id)?.name ?? null
+    case 'section': {
+      const text = base.text(path)
+      return text === null
+        ? null
+        : (documentSections(text).find((s) => s.slug === place.slug)?.heading ?? null)
+    }
+    case 'slide': {
+      const text = base.text(path)
+      const parsed = text === null ? null : parseDeck(text)
+      const slide = parsed && 'deck' in parsed ? parsed.deck.slides[place.number - 1] : undefined
+      return slide ? slideTitle(slide) : null
+    }
+    case 'range':
+      return `${place.sheet} ${place.range}`
+    case 'file':
+      return place.path.split('/').pop() ?? place.path
+  }
+}
