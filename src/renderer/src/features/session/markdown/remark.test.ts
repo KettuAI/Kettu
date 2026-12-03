@@ -1,20 +1,29 @@
+import { cjk, type CjkPlugin } from '@streamdown/cjk'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { defaultRehypePlugins, Streamdown } from 'streamdown'
 import { describe, expect, it } from 'vitest'
-import { cjkPlugin, defaultRemarkPluginsNoSingleTilde } from './cjk-plugin'
+import {
+  cjkPlugin,
+  createSingleTildeSafeCjkPlugin,
+  defaultRemarkPluginsNoSingleTilde,
+} from './cjk-plugin'
 import { remarkPlugins } from './remark'
 
 const rehypePlugins = Object.values(defaultRehypePlugins)
 
-function renderMarkdown(markdown: string, plugins: typeof remarkPlugins = remarkPlugins): string {
+function renderMarkdown(
+  markdown: string,
+  plugins: typeof remarkPlugins = remarkPlugins,
+  cjkOverride: CjkPlugin = cjkPlugin,
+): string {
   return renderToStaticMarkup(
     createElement(
       Streamdown,
       {
         mode: 'streaming',
         parseIncompleteMarkdown: false,
-        plugins: { cjk: cjkPlugin },
+        plugins: { cjk: cjkOverride },
         remarkPlugins: plugins,
         rehypePlugins,
         linkSafety: { enabled: false },
@@ -77,6 +86,61 @@ describe('markdown remark & cjkPlugin single-tilde strikethrough handling', () =
     expect(html).toContain('<del')
     expect(html).toContain('中文删除线')
     expect(html).not.toContain('<del>/a and ')
+  })
+
+  it('disables single-tilde strikethrough even when plugin function names are minified (#3762)', () => {
+    const renameToMinified = (plugin: CjkPlugin['remarkPluginsAfter'][number]) => {
+      if (typeof plugin !== 'function') return plugin
+      const wrapped = function (this: unknown, ...args: unknown[]) {
+        return (plugin as (this: unknown, ...args: unknown[]) => unknown).apply(this, args)
+      }
+      Object.defineProperty(wrapped, 'name', { value: 'pN' })
+      return wrapped as unknown as CjkPlugin['remarkPluginsAfter'][number]
+    }
+
+    const minifiedBase: CjkPlugin = {
+      ...cjk,
+      remarkPluginsBefore: cjk.remarkPluginsBefore.map(renameToMinified),
+      remarkPluginsAfter: cjk.remarkPluginsAfter.map(renameToMinified),
+    }
+    const safeCjk = createSingleTildeSafeCjkPlugin(minifiedBase)
+
+    const samples = [
+      '预计需要 1~2 天,测试 3~5 个文件。',
+      '版本 v1.2~v1.5 都受影响,改动约~30行。',
+      '大约~3秒,最多~5秒。',
+    ]
+    for (const sample of samples) {
+      const html = renderMarkdown(sample, remarkPlugins, safeCjk)
+      expect(html).not.toContain('<del')
+      expect(html).toContain(sample)
+    }
+
+    const doubleTilde = renderMarkdown('~~这一句本来就该被划掉~~', remarkPlugins, safeCjk)
+    expect(doubleTilde).toContain('<del')
+    expect(doubleTilde).toContain('这一句本来就该被划掉')
+
+    // Also verify tuple-form strikethrough plugins override singleTilde to false.
+    const tupleBase: CjkPlugin = {
+      ...minifiedBase,
+      remarkPluginsAfter: minifiedBase.remarkPluginsAfter.map((plugin) =>
+        typeof plugin === 'function'
+          ? ([plugin, { singleTilde: true }] as unknown as CjkPlugin['remarkPluginsAfter'][number])
+          : plugin,
+      ),
+    }
+    const tupleSafeCjk = createSingleTildeSafeCjkPlugin(tupleBase)
+    const tupleHtml = renderMarkdown(samples[0], remarkPlugins, tupleSafeCjk)
+    expect(tupleHtml).not.toContain('<del')
+    expect(tupleHtml).toContain(samples[0])
+  })
+
+  it('throws when no strikethrough plugin can be found in the base CJK plugin', () => {
+    const baseWithoutStrikethrough: CjkPlugin = {
+      ...cjk,
+      remarkPluginsAfter: [],
+    }
+    expect(() => createSingleTildeSafeCjkPlugin(baseWithoutStrikethrough)).toThrow(/strikethrough/i)
   })
 })
 
