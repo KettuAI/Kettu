@@ -388,7 +388,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (device) await running.addDevice(device)
       return {
         ...info,
-        name: settings.get().remote.name ?? os.hostname(),
+        name: settings.get().remote.name?.trim() || os.hostname(),
         platform: process.platform,
         version: options.version,
         service: options.env[SERVICE_ENV] === '1',
@@ -472,7 +472,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     log.error(`The account cannot be used: ${(error as Error).message}`)
   }
   // `kettu login` writes the sign-in; the daemon refreshes its tokens for the relay from it.
-  const hostName = (): string => settings.get().remote.name ?? os.hostname()
+  const hostName = (): string => settings.get().remote.name?.trim() || os.hostname()
   let account: Account | null = null
   let relayToken: RelayToken | null = null
   if (accountBase) {

@@ -611,7 +611,7 @@ async function account(kind: 'login' | 'logout', data: string): Promise<number> 
         ])
         return clientInfo({
           kind: 'daemon',
-          name: settings.remote.name ?? os.hostname(),
+          name: settings.remote.name?.trim() || os.hostname(),
           os: osRelease,
           arch: process.arch,
           version,

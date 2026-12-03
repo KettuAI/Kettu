@@ -845,7 +845,7 @@ async function start(): Promise<void> {
       }),
   })
   hostRef.current = agentHost
-  const hostName = (): string => settings.get().remote.name ?? hostname()
+  const hostName = (): string => settings.get().remote.name?.trim() || hostname()
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null

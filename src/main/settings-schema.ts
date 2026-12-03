@@ -2234,6 +2234,7 @@ function readStartModes(raw: unknown, problems: string[]): SettingsFile['startMo
 export function hostSettings(settings: SettingsFile, systemLocale: Locale): HostSettings {
   return {
     locale: resolveLocale(settings.general.language, systemLocale),
+    hostName: settings.remote.name?.trim() || null,
     initialSetupDone: settings.initialSetup.done,
     agents: structuredClone(settings.agents),
     addedAgents: structuredClone(settings.addedAgents),
@@ -2294,6 +2295,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'computerUse',
   'cloud',
   'updates',
+  'remote',
 ])
 
 /** Whether a change touches what the agent host is sent; a language change is checked apart. */

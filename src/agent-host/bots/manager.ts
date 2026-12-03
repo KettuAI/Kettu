@@ -1918,7 +1918,7 @@ export class BotManager {
         ).length
     const selfTarget: BotHostTarget = {
       hostId: null,
-      name: this.deps.hostName() || os.hostname(),
+      name: this.deps.hostName().trim() || os.hostname(),
       platform: this.deps.platform,
       online: true,
       self: true,
@@ -3198,7 +3198,7 @@ export class BotManager {
       prompt,
       source: params.source ?? { kind: 'main' },
       targetHostId: null,
-      targetHostName: this.deps.hostName() || os.hostname(),
+      targetHostName: this.deps.hostName().trim() || os.hostname(),
       targetPlatform: this.deps.platform,
       projectPath: await this.storage.ensureWorkspace(bot.id),
       projectName: bot.name,
@@ -3768,7 +3768,7 @@ export class BotManager {
         senderLabel: params.routine.name,
       },
       targetHostId: null,
-      targetHostName: this.deps.hostName() || os.hostname(),
+      targetHostName: this.deps.hostName().trim() || os.hostname(),
       targetPlatform: this.deps.platform,
       projectPath: params.projectPath,
       projectName: matched?.name ?? (path.basename(params.projectPath) || params.projectPath),
@@ -4638,12 +4638,24 @@ export class BotManager {
     await this.applySessionState(request, update)
   }
 
+  /** Marks active Bot main sessions dirty and notifies clients when this computer is renamed. */
+  hostNameChanged(): void {
+    for (const bot of this.bots.values()) {
+      if (bot.mainSessionId) {
+        this.deps.sessions.markBotContextDirty?.(bot.mainSessionId)
+      }
+    }
+    this.deps.emit({ type: 'bot.targetsChanged' })
+  }
+
   /** Handles remote host online/offline and remote session state events pushed by main. */
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
     await this.load()
     if (event.kind === 'host_online') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
-        t.hostId === event.hostId ? { ...t, online: true } : t,
+        t.hostId === event.hostId
+          ? { ...t, online: true, name: event.hostName.trim() || t.name }
+          : t,
       )
       this.remoteTargetsCacheAt = 0
       await this.settleCutWork(event.hostId)
