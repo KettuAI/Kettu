@@ -71,6 +71,8 @@ export function ArtifactShell({
   left,
   right,
   expanded = false,
+  corner,
+  start,
   children,
 }: {
   where: 'main' | 'panel'
@@ -81,6 +83,10 @@ export function ArtifactShell({
   left: LeftCard | null
   right: RightContent | null
   expanded?: boolean
+  /** The content's top right: the mode, and in the side panel More. */
+  corner?: ReactNode
+  /** The content's top left, where a kind's navigation folds. */
+  start?: ReactNode
   children: ReactNode
 }) {
   const { t } = useTranslation(['artifacts', 'common'])
@@ -128,6 +134,7 @@ export function ArtifactShell({
   const rightTarget = useCallback((el: HTMLElement | null) => setTarget('right', el), [])
   const dockTarget = useCallback((el: HTMLElement | null) => setTarget('dock', el), [])
   const pillTarget = useCallback((el: HTMLElement | null) => setTarget('pill', el), [])
+  const cornerTarget = useCallback((el: HTMLElement | null) => setTarget('corner', el), [])
   // The dock's button reads these when pressed, so the shell's value stays the same across renders.
   const latest = useRef({ left, right, tier })
   useLayoutEffect(() => {
@@ -208,6 +215,11 @@ export function ArtifactShell({
           >
             {children}
             <div ref={pillTarget} className="avs-pill" />
+            {start && <div className="avs-float avs-float--start">{start}</div>}
+            <div className="avs-float avs-float--end">
+              <div ref={cornerTarget} className="avs-float__slot" />
+              {corner}
+            </div>
             <div
               ref={dockTarget}
               role="toolbar"

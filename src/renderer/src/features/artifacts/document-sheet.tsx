@@ -23,7 +23,6 @@ import {
   Link01Icon,
   MinusSignIcon,
   MoreHorizontalIcon,
-  PencilEdit02Icon,
   PlusSignIcon,
   QuoteDownIcon,
   Redo02Icon,
@@ -36,7 +35,6 @@ import {
   TextItalicIcon,
   TextStrikethroughIcon,
   Undo02Icon,
-  ViewIcon,
   CodeIcon,
 } from '@hugeicons/core-free-icons'
 import { useReducedMotionConfig } from 'motion/react'
@@ -75,7 +73,7 @@ import { sheetSave } from './sheet-save'
 import { useUnsaved } from './unsaved'
 import { SaveChip } from './tool-parts'
 import { framePageUrl, type ShownVersion } from './use-artifact'
-import { DockButton, DockRule } from './viewer-shell'
+import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import './document-sheet.css'
 
@@ -807,16 +805,14 @@ export function DocumentSheet({
           </button>
         )}
       </div>
-      {latest && (
-        <div className="ads-float ads-float--end">
-          {save &&
-            !(save.state === 'saved' && (save.version === null || save.version < shown.version)) &&
-            (mode === 'edit' || save.state !== 'saved') && (
-              <SaveChip save={sheetSave(save, t)} onRetry={() => ask('retry')} />
-            )}
-          <ModePill mode={mode} onMode={onMode} />
-        </div>
-      )}
+      {latest &&
+        save &&
+        !(save.state === 'saved' && (save.version === null || save.version < shown.version)) &&
+        (mode === 'edit' || save.state !== 'saved') && (
+          <ViewerSlot slot="corner">
+            <SaveChip save={sheetSave(save, t)} onRetry={() => ask('retry')} />
+          </ViewerSlot>
+        )}
       <Capsule
         id={id}
         editing={editing}
@@ -859,50 +855,6 @@ function sectionComments(headings: readonly DocHeading[], offsets: readonly numb
     if (slug) out.set(slug, (out.get(slug) ?? 0) + 1)
   }
   return out
-}
-
-/** Edit or View, with what each does, on a pill over the page's top right corner. */
-function ModePill({ mode, onMode }: { mode: ViewerMode; onMode: (mode: ViewerMode) => void }) {
-  const { t } = useTranslation('artifacts')
-  const edit = mode === 'edit'
-  const items: MenuItem[] = [
-    {
-      label: t('doc.mode.edit'),
-      description: t('doc.mode.editNote'),
-      icon: PencilEdit02Icon,
-      checked: edit,
-      onSelect: () => onMode('edit'),
-    },
-    {
-      label: t('doc.mode.view'),
-      description: t('doc.mode.viewNote'),
-      icon: ViewIcon,
-      checked: !edit,
-      onSelect: () => onMode('view'),
-    },
-  ]
-  return (
-    <Dropdown
-      align="end"
-      className="ads-modes"
-      items={items}
-      trigger={({ open, toggle }) => (
-        <button
-          type="button"
-          className="ads-mode"
-          data-mode={edit ? 'edit' : 'view'}
-          data-open={open || undefined}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={toggle}
-        >
-          <Icon icon={edit ? PencilEdit02Icon : ViewIcon} size={14} />
-          {edit ? t('doc.mode.edit') : t('doc.mode.view')}
-          <Icon icon={ArrowDown01Icon} size={12} />
-        </button>
-      )}
-    />
-  )
 }
 
 type BlockKey =
