@@ -382,6 +382,7 @@
   "switcher": {
     "search": "查找或新建分支",
     "searchLabel": "查找或新建分支",
+    "refresh": "刷新分支列表",
     "thisSession": "此会话",
     "recent": "最近",
     "default": "默认",

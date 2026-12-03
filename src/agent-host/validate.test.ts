@@ -2192,6 +2192,10 @@ describe('worktree requests', () => {
     expect(create({ base: 'main', branch: 'kettu/fix-login' })).toMatchObject({
       worktree: { base: 'main', branch: 'kettu/fix-login' },
     })
+    expect(create({ base: 'origin/main', syncBase: false })).toMatchObject({
+      worktree: { base: 'origin/main', syncBase: false },
+    })
+    rejects(() => create({ base: 'main', syncBase: 'yes' }))
     expect(create({ base: 'refs/heads/feat/x' })).toMatchObject({
       worktree: { base: 'refs/heads/feat/x' },
     })

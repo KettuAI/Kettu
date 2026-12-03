@@ -555,7 +555,7 @@ export interface TaskStart {
   /** Who does steps for this task only, by step id. */
   pins?: Record<string, StepPick>
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
-  worktree?: { base: string; branch?: string; repositories?: string[] }
+  worktree?: { base: string; branch?: string; repositories?: string[]; syncBase?: boolean }
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
   language?: string
 }

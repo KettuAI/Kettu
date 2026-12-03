@@ -313,4 +313,159 @@ describe('createWorktreeGit', () => {
       }
     },
   )
+
+  describe('syncing the base branch before creating a worktree', () => {
+    let syncDir: string
+    let syncRepo: string
+    let peer: string
+    let syncWorktrees: WorktreeGit
+
+    beforeAll(async () => {
+      syncDir = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-worktrees-sync-')))
+      syncRepo = path.join(syncDir, 'repo')
+      peer = path.join(syncDir, 'peer')
+      const bare = path.join(syncDir, 'origin.git')
+      git(syncDir, 'init', '-q', '--bare', bare)
+      await mkdir(syncRepo)
+      git(syncRepo, 'init', '-q', '-b', 'main')
+      await commit(syncRepo, 'a.txt', 'v1\n')
+      git(syncRepo, 'remote', 'add', 'origin', bare)
+      git(syncRepo, 'push', '-q', '-u', 'origin', 'main')
+      git(bare, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+      git(syncDir, 'clone', '-q', bare, peer)
+      syncWorktrees = createWorktreeGit({
+        exec,
+        platform: PLATFORM,
+        homeDir: path.join(syncDir, 'home'),
+        random: () => '1234567890',
+      })
+    })
+
+    afterAll(async () => {
+      await rm(syncDir, { recursive: true, force: true })
+    })
+
+    it('fetches an origin/ remote branch to its latest commit before cutting a worktree', async () => {
+      await commit(peer, 'remote-1.txt', 'r1\n')
+      git(peer, 'push', '-q', 'origin', 'main')
+      const remoteHead = git(peer, 'rev-parse', 'HEAD').trim()
+
+      // Without syncBase, refs/remotes/origin/main is still stale.
+      const stale = await syncWorktrees.create({
+        projectPath: syncRepo,
+        root: null,
+        base: 'origin/main',
+        template: 'kettu/{slug}',
+        text: 'stale remote',
+        syncBase: false,
+      })
+      expect(stale.baseOid).not.toBe(remoteHead)
+
+      // With syncBase: true, origin/main is fetched first so the worktree gets remoteHead.
+      const fresh = await syncWorktrees.create({
+        projectPath: syncRepo,
+        root: null,
+        base: 'origin/main',
+        template: 'kettu/{slug}',
+        text: 'fresh remote',
+        syncBase: true,
+      })
+      expect(fresh.base).toBe('origin/main')
+      expect(fresh.baseOid).toBe(remoteHead)
+      expect(git(fresh.path, 'rev-parse', 'HEAD').trim()).toBe(remoteHead)
+    })
+
+    it('fast-forwards a checked-out local branch and an unchecked-out local branch before cutting', async () => {
+      await commit(peer, 'remote-2.txt', 'r2\n')
+      git(peer, 'push', '-q', 'origin', 'main')
+      const head2 = git(peer, 'rev-parse', 'HEAD').trim()
+
+      // Checked-out main in syncRepo is behind origin/main; syncBase fast-forwards it.
+      const wt1 = await syncWorktrees.create({
+        projectPath: syncRepo,
+        root: null,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'ff checked out',
+        syncBase: true,
+      })
+      expect(wt1.baseOid).toBe(head2)
+      expect(git(syncRepo, 'rev-parse', 'main').trim()).toBe(head2)
+
+      // Switch syncRepo away from main, push another commit from peer, then cut from main again.
+      git(syncRepo, 'checkout', '-q', '-b', 'topic')
+      await commit(peer, 'remote-3.txt', 'r3\n')
+      git(peer, 'push', '-q', 'origin', 'main')
+      const head3 = git(peer, 'rev-parse', 'HEAD').trim()
+
+      const wt2 = await syncWorktrees.create({
+        projectPath: syncRepo,
+        root: null,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'ff not checked out',
+        syncBase: true,
+      })
+      expect(wt2.baseOid).toBe(head3)
+      expect(git(syncRepo, 'rev-parse', 'refs/heads/main').trim()).toBe(head3)
+      git(syncRepo, 'checkout', '-q', 'main')
+    })
+
+    it('keeps colliding dirty local changes untouched while cutting the worktree from latest upstream', async () => {
+      await writeFile(path.join(peer, 'a.txt'), 'remote-conflict\n')
+      git(peer, 'add', 'a.txt')
+      git(peer, 'commit', '-q', '-m', 'remote edit a.txt')
+      git(peer, 'push', '-q', 'origin', 'main')
+      const remoteHead = git(peer, 'rev-parse', 'HEAD').trim()
+      const localBefore = git(syncRepo, 'rev-parse', 'main').trim()
+
+      // Dirty uncommitted edit to a.txt in syncRepo collides with remoteHead.
+      await writeFile(path.join(syncRepo, 'a.txt'), 'local-dirty\n')
+      try {
+        const wt = await syncWorktrees.create({
+          projectPath: syncRepo,
+          root: null,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'dirty main still gets latest',
+          syncBase: true,
+        })
+        expect(wt.baseOid).toBe(remoteHead)
+        expect(git(syncRepo, 'rev-parse', 'main').trim()).toBe(localBefore)
+      } finally {
+        git(syncRepo, 'checkout', '--', 'a.txt')
+        git(syncRepo, 'merge', '-q', '--ff-only', 'origin/main')
+      }
+    })
+
+    it('preserves local commits ahead of upstream and rejects diverged bases', async () => {
+      await commit(syncRepo, 'local-ahead.txt', 'ahead\n')
+      const aheadHead = git(syncRepo, 'rev-parse', 'main').trim()
+
+      const wtAhead = await syncWorktrees.create({
+        projectPath: syncRepo,
+        root: null,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'ahead stays ahead',
+        syncBase: true,
+      })
+      expect(wtAhead.baseOid).toBe(aheadHead)
+
+      // Now diverge by pushing a different commit from peer.
+      await commit(peer, 'diverge.txt', 'diverge\n')
+      git(peer, 'push', '-q', 'origin', 'main')
+
+      await expect(
+        syncWorktrees.create({
+          projectPath: syncRepo,
+          root: null,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'diverged fails',
+          syncBase: true,
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+    })
+  })
 })

@@ -8605,7 +8605,7 @@ export class SessionManager {
       /** Optional BCP 47 UI language tag of the client sending the first message. */
       language?: string
       /** A new worktree to work in, cut from `base`; a sub-session takes its parent's instead. */
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      worktree?: { base: string; branch?: string; repositories?: string[]; syncBase?: boolean }
       /** A role to start as, by its reference. */
       role?: string
       /** Permission ceiling enforced on this session (e.g. remote Bot work sessions). */
@@ -8692,6 +8692,7 @@ export class SessionManager {
       }
       const request: Parameters<WorktreeManager['create']>[1] = {
         base: params.worktree.base,
+        syncBase: params.worktree.syncBase ?? true,
         ...(params.worktree.branch === undefined ? {} : { branch: params.worktree.branch }),
         ...(params.worktree.repositories === undefined
           ? {}
@@ -8700,6 +8701,12 @@ export class SessionManager {
       }
       worktree = await this.createWorktree(projectPath, request, params, prompt ?? null)
       newWorktree = true
+      if (request.syncBase) {
+        void this.deps
+          .git()
+          ?.status(projectPath)
+          .catch(() => {})
+      }
     }
     const now = this.now()
     const givenTitle = params.title?.trim() ? params.title : null

@@ -615,6 +615,7 @@ function DraftComposer({
     if (!startAgentId || !taskPath) return
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
+    const syncBase = useWorktreeChoice.getState().syncBase?.[taskPath] ?? true
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
     try {
       const view = await useTasksStore.getState().start(
@@ -627,7 +628,7 @@ function DraftComposer({
           options: modelPolicy === 'auto' ? {} : options,
           ...(pins ? { pins } : {}),
           ...(permissionMode ? { permissionMode } : {}),
-          ...(base ? { worktree: { base } } : {}),
+          ...(base ? { worktree: { base, ...(syncBase ? {} : { syncBase: false }) } } : {}),
         },
         hostId,
       )

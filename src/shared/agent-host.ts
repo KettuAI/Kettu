@@ -1869,8 +1869,9 @@ export interface HostContract {
       prompt?: UserContent[]
       preparedId?: string
       // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
-      // and `repositories` lists selected source repository roots for multi-repository projects.
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      // `repositories` lists selected source repository roots for multi-repository projects, and
+      // `syncBase` fetches/fast-forwards `base` before cutting (default true).
+      worktree?: { base: string; branch?: string; repositories?: string[]; syncBase?: boolean }
       // A role to start as, by its `ref`: its instructions go to the agent with the session.
       role?: string
       // Optional explicit session title (used by remote Bot work dispatches).

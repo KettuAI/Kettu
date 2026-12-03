@@ -163,7 +163,7 @@ export interface TaskSessions {
 export interface TaskWorktrees {
   create(
     projectPath: string,
-    request: { base: string; branch?: string; text: string },
+    request: { base: string; syncBase?: boolean; branch?: string; text: string },
     first?: Pick<TaskStart, 'agentId' | 'options'>,
   ): Promise<WorktreeRecord>
   /** Removes a worktree that is done with, never one with changes not committed. */
@@ -729,6 +729,7 @@ export class TaskEngine implements TaskSessionHooks {
             projectPath,
             {
               base: params.worktree?.base ?? 'HEAD',
+              syncBase: params.worktree?.syncBase ?? true,
               ...(params.worktree?.branch ? { branch: params.worktree.branch } : {}),
               text: params.text,
             },

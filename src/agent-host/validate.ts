@@ -719,15 +719,17 @@ function repositoryPaths(
 function worktreeRequest(
   value: unknown,
   platform: Platform,
-): { base: string; branch?: string; repositories?: string[] } {
+): { base: string; branch?: string; repositories?: string[]; syncBase?: boolean } {
   const o = fields(value)
   const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
   const repositories =
     o.repositories === undefined ? undefined : repositoryPaths(o, 'repositories', platform, false)
+  const syncBase = o.syncBase === undefined ? undefined : flag(o, 'syncBase')
   return {
     base: baseRef(o, 'base'),
     ...(branch === undefined ? {} : { branch }),
     ...(repositories === undefined ? {} : { repositories }),
+    ...(syncBase === undefined ? {} : { syncBase }),
   }
 }
 

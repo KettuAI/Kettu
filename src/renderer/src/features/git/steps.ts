@@ -1,7 +1,7 @@
 // Runs the branch popover's and the Files pane's git writes and tells how each went in a toast,
 // with the next step as its action.
 
-import type { GitOperation, GitStatus, PushTag } from '@shared/git'
+import type { BranchList, GitOperation, GitStatus, PushTag } from '@shared/git'
 import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { focusedPane } from '@renderer/features/split/layout'
@@ -10,6 +10,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import {
   openGitDialog,
+  refreshGitProject,
   runGitOperation,
   setCheckingPush,
   useGitStore,
@@ -207,6 +208,40 @@ function runNext(projectPath: string, next: NextStep, sessionId?: string | null)
       openGitDialog(projectPath, { kind: 'log' })
       return
   }
+}
+
+/** Error thrown by `refreshBranchList` when `git.fetch` failed but local branches were still read. */
+export class BranchRefreshPartialError extends Error {
+  constructor(
+    message: string,
+    readonly list: BranchList,
+  ) {
+    super(message)
+  }
+}
+
+/**
+ * Fetches remote updates when a remote exists, refreshes project status, and reads the updated
+ * branch list. When fetching fails, local branches are still read and attached to the thrown error.
+ */
+export async function refreshBranchList(
+  projectPath: string,
+  hasRemote: boolean,
+): Promise<BranchList> {
+  let fetchFailure: string | null = null
+  if (hasRemote) {
+    const op = await runGitOperation(projectPath, { kind: 'fetch' })
+    if (!op) {
+      const failed = useGitStore.getState().failed[projectPath]
+      if (failed) show(projectPath, failureNote({ kind: 'fetch' }, failed.log, failed.busy))
+      fetchFailure = failed?.log || 'fetch failed'
+    }
+  } else {
+    refreshGitProject(projectPath)
+  }
+  const list = await host('git.branches', { projectPath })
+  if (fetchFailure !== null) throw new BranchRefreshPartialError(fetchFailure, list)
+  return list
 }
 
 /** Toasts a pull request that was just created, with Open. */

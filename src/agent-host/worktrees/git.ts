@@ -1,6 +1,6 @@
-// The git and file system side of a session's worktree: creating it with its branch, inspecting
-// what removing it would lose, and removing or recreating it. Nothing here fetches, removes
-// changes the user was not shown, or changes the repository's config.
+// The git and file system side of a session's worktree: creating it with its branch (optionally
+// fetching and fast-forwarding the base ref first), inspecting what removing it would lose, and
+// removing or recreating it. Nothing here removes changes the user was not shown or alters config.
 
 import { createHash, randomBytes } from 'node:crypto'
 import { access, constants, lstat, mkdir, realpath, stat, unlink } from 'node:fs/promises'
@@ -15,6 +15,7 @@ import { HostError, invalidParams, notFound } from '../errors'
 import {
   commandFailureText,
   failureText,
+  FETCH_TIMEOUT_MS,
   GIT_TIMEOUT_MS,
   type Exec,
   type ExecResult,
@@ -238,6 +239,150 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return value === '' ? null : value
   }
 
+  async function gitConfigValue(cwd: string, key: string): Promise<string | null> {
+    const result = await git(cwd, ['config', '--get', key])
+    if (result.failure === null && result.code === 1) return null
+    if (!ok(result)) throw gitError('git config', result)
+    const value = result.stdout.trim()
+    return value === '' ? null : value
+  }
+
+  async function listRemotes(cwd: string): Promise<string[]> {
+    const result = await git(cwd, ['remote'])
+    if (!ok(result)) return []
+    return result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+  }
+
+  async function parseRemoteBranch(
+    cwd: string,
+    ref: string,
+  ): Promise<{ remote: string; branch: string; trackingRef: string } | null> {
+    const candidate = ref.startsWith('refs/remotes/') ? ref.slice('refs/remotes/'.length) : ref
+    const remotes = await listRemotes(cwd)
+    for (const remote of remotes) {
+      if (remote.startsWith('-')) continue
+      if (candidate.startsWith(`${remote}/`) && candidate.length > remote.length + 1) {
+        return {
+          remote,
+          branch: candidate.slice(remote.length + 1),
+          trackingRef: `refs/remotes/${candidate}`,
+        }
+      }
+    }
+    return null
+  }
+
+  async function syncLocalBranch(
+    cwd: string,
+    localBranch: string,
+    localOid: string,
+  ): Promise<string> {
+    const remote = await gitConfigValue(cwd, `branch.${localBranch}.remote`)
+    const merge = await gitConfigValue(cwd, `branch.${localBranch}.merge`)
+    if (!remote || !merge) return localOid
+
+    const mergeRef = merge.startsWith('refs/heads/') ? merge : `refs/heads/${merge}`
+    let upstreamRef: string | null = null
+    if (remote === '.') {
+      upstreamRef = mergeRef
+    } else {
+      if (remote.startsWith('-')) return localOid
+      const sym = await git(cwd, [
+        'rev-parse',
+        '--symbolic-full-name',
+        `refs/heads/${localBranch}@{upstream}`,
+      ])
+      const resolvedUpstream = ok(sym) ? sym.stdout.trim() : ''
+      if (resolvedUpstream.startsWith('refs/remotes/')) {
+        upstreamRef = resolvedUpstream
+      }
+      const refspec = upstreamRef ? `+${mergeRef}:${upstreamRef}` : mergeRef
+      const fetched = await git(cwd, ['fetch', '--', remote, refspec], FETCH_TIMEOUT_MS)
+      if (!ok(fetched)) throw gitError('git fetch', fetched)
+    }
+
+    const upstreamOid =
+      (upstreamRef ? await resolveCommit(cwd, upstreamRef) : null) ??
+      (await resolveCommit(cwd, `refs/heads/${localBranch}@{upstream}`)) ??
+      (remote === '.' ? null : await resolveCommit(cwd, 'FETCH_HEAD'))
+    if (!upstreamOid || upstreamOid === localOid) return localOid
+
+    if (await isAncestor(cwd, localOid, upstreamOid)) {
+      const listed = await listWorktrees(cwd)
+      const checkedOut = listed.filter((entry) => entry.branch === localBranch)
+      if (checkedOut.length === 0) {
+        const updated = await git(cwd, [
+          'update-ref',
+          `refs/heads/${localBranch}`,
+          upstreamOid,
+          localOid,
+        ])
+        if (!ok(updated)) throw gitError('git update-ref', updated)
+      } else {
+        for (const wt of checkedOut) {
+          const ff = await git(wt.path, ['merge', '--ff-only', upstreamOid])
+          if (!ok(ff)) {
+            deps.log?.(
+              'warn',
+              `Could not fast-forward ${localBranch} in ${wt.path}; cutting worktree from ${upstreamOid}: ${failureText(ff)}`,
+            )
+          }
+        }
+      }
+      return upstreamOid
+    }
+
+    if (await isAncestor(cwd, upstreamOid, localOid)) {
+      return localOid
+    }
+
+    const upstreamLabel = upstreamRef?.startsWith('refs/remotes/')
+      ? upstreamRef.slice('refs/remotes/'.length)
+      : `${remote}/${mergeRef.slice('refs/heads/'.length)}`
+    throw new HostError(
+      'conflict',
+      t('worktree.baseDiverged', { base: localBranch, upstream: upstreamLabel }),
+    )
+  }
+
+  /**
+   * Fetches and fast-forwards `base` before cutting a worktree when `base` is a local branch with
+   * an upstream or a remote-tracking branch. Returns the synced commit OID, or null for non-branch
+   * refs such as `HEAD` or raw commit hashes.
+   */
+  async function syncBaseCommit(cwd: string, base: string): Promise<string | null> {
+    if (base === 'HEAD') return null
+    if (!base.startsWith('refs/remotes/')) {
+      const localBranch = base.startsWith('refs/heads/') ? base.slice('refs/heads/'.length) : base
+      const localOid = await resolveCommit(cwd, `refs/heads/${localBranch}`)
+      if (localOid !== null) {
+        return syncLocalBranch(cwd, localBranch, localOid)
+      }
+    }
+
+    const remoteTarget = await parseRemoteBranch(cwd, base)
+    if (remoteTarget !== null) {
+      const fetched = await git(
+        cwd,
+        [
+          'fetch',
+          '--',
+          remoteTarget.remote,
+          `+refs/heads/${remoteTarget.branch}:${remoteTarget.trackingRef}`,
+        ],
+        FETCH_TIMEOUT_MS,
+      )
+      if (!ok(fetched)) throw gitError('git fetch', fetched)
+      return resolveCommit(cwd, remoteTarget.trackingRef)
+    }
+
+    return null
+  }
+
   /**
    * Resolves the base ref for one repository inside a task folder: prefers `preferred`, then
    * falls back to the repository's own default branch (`origin/HEAD`, current `HEAD` branch,
@@ -246,9 +391,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function resolveRepoBase(
     repo: string,
     preferred: string,
+    syncBase: boolean,
   ): Promise<{ base: string; baseOid: string }> {
     const preferredOid = await resolveCommit(repo, preferred)
-    if (preferredOid !== null) return { base: preferred, baseOid: preferredOid }
+    if (preferredOid !== null) {
+      const synced = syncBase ? await syncBaseCommit(repo, preferred) : null
+      return { base: preferred, baseOid: synced ?? preferredOid }
+    }
 
     const originHead = await symbolicRefShort(repo, 'refs/remotes/origin/HEAD')
     if (originHead) {
@@ -256,15 +405,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         ? originHead.slice('origin/'.length)
         : originHead
       const localOid = await resolveCommit(repo, localName)
-      if (localOid !== null) return { base: localName, baseOid: localOid }
+      if (localOid !== null) {
+        const synced = syncBase ? await syncBaseCommit(repo, localName) : null
+        return { base: localName, baseOid: synced ?? localOid }
+      }
       const remoteOid = await resolveCommit(repo, originHead)
-      if (remoteOid !== null) return { base: originHead, baseOid: remoteOid }
+      if (remoteOid !== null) {
+        const synced = syncBase ? await syncBaseCommit(repo, originHead) : null
+        return { base: originHead, baseOid: synced ?? remoteOid }
+      }
     }
 
     const headBranch = await symbolicRefShort(repo, 'HEAD')
     if (headBranch) {
       const branchOid = await resolveCommit(repo, headBranch)
-      if (branchOid !== null) return { base: headBranch, baseOid: branchOid }
+      if (branchOid !== null) {
+        const synced = syncBase ? await syncBaseCommit(repo, headBranch) : null
+        return { base: headBranch, baseOid: synced ?? branchOid }
+      }
     }
 
     const headOid = await resolveCommit(repo, 'HEAD')
@@ -287,7 +445,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   async function createSingle(request: WorktreeRequest): Promise<WorktreeRecord> {
     const project = request.projectPath
-    const baseOid = await resolveCommit(project, request.base)
+    const baseOid =
+      (request.syncBase ? await syncBaseCommit(project, request.base) : null) ??
+      (await resolveCommit(project, request.base))
     if (baseOid === null)
       throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
 
@@ -368,7 +528,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const selected = selection.selected
     const resolvedBases = await mapLimit(selected, TASK_FOLDER_CONCURRENCY, async (repo) => ({
       repo,
-      ...(await resolveRepoBase(repo, request.base)),
+      ...(await resolveRepoBase(repo, request.base, request.syncBase ?? false)),
     }))
     const baseByKey = new Map(resolvedBases.map((entry) => [pathKey(entry.repo, platform), entry]))
 
@@ -888,7 +1048,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const existing = record.repositories.find((item) => samePath(item.repo, repo, platform))
     if (existing) return existing
 
-    const { base, baseOid } = await resolveRepoBase(repo, request.base ?? record.base)
+    const { base, baseOid } = await resolveRepoBase(repo, request.base ?? record.base, false)
     const containerRoot = await canonical(record.path).catch(() => record.path)
     const targetPath = resolveAddedRepositoryPath({
       containerRoot,

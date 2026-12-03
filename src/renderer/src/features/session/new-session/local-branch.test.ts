@@ -40,6 +40,7 @@ import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { receiveGitStatus, useGitStore } from '@renderer/stores/git'
 import {
   chooseBase,
+  chooseSyncBase,
   chooseWhere,
   useWorktreeChoice,
   worktreeRequest,
@@ -148,6 +149,7 @@ describe('local branch picker model and switching', () => {
     useWorktreeChoice.setState({
       where: {},
       base: {},
+      syncBase: {},
       slug: null,
       template: {},
       templateError: {},
@@ -407,6 +409,15 @@ describe('local branch picker model and switching', () => {
     const projectPath = '/tmp/repo'
     chooseWhere(projectPath, 'worktree')
     chooseBase(projectPath, 'fix/sidebar-scroll')
+    expect(worktreeRequest(projectPath, 'main')).toEqual({ base: 'fix/sidebar-scroll' })
+
+    chooseSyncBase(projectPath, false)
+    expect(worktreeRequest(projectPath, 'main')).toEqual({
+      base: 'fix/sidebar-scroll',
+      syncBase: false,
+    })
+
+    chooseSyncBase(projectPath, true)
     expect(worktreeRequest(projectPath, 'main')).toEqual({ base: 'fix/sidebar-scroll' })
 
     chooseWhere(projectPath, 'local')
